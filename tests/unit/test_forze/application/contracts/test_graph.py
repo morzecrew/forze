@@ -1007,6 +1007,17 @@ class TestPropertyFilterHelpers:
 
         assert property_filter_forms({"bare": Decimal("5")}) == {"bare": ["5"]}
 
+    def test_the_earlier_text_is_written_out_only_up_to_an_exponent_of_100(self) -> None:
+        """An earlier forze model wrote ``1.0E+101`` (exponent 100) out in full and kept
+        ``1.0E+102`` (exponent 101) scientific; the filter's earlier form does the same."""
+
+        assert property_filter_forms({"edge": Decimal("1.0E+101")}) == {
+            "edge": ["1E+101", "1" + "0" * 101, "1.0E+101"]
+        }
+        assert property_filter_forms({"past": Decimal("1.0E+102")}) == {
+            "past": ["1E+102", "1.0E+102"]
+        }
+
     def test_a_filter_form_is_what_a_forze_model_stores(self) -> None:
         """Whatever the value's shape, one of its forms is the text a forze model's JSON
         dump writes for it — a set in its one order (mixed types included), its Decimals as

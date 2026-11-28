@@ -251,6 +251,9 @@ class TestListingDeletedRows:
             ({"$values": {"is_deleted": True}}, True),
             ({"$fields": {"is_deleted": "is_archived"}}, True),
             ({"$fields": {"is_archived": {"$neq": "is_deleted"}}}, True),
+            # A field compare between other fields leaves the exclusion on, however many.
+            ({"$fields": {"title": "subtitle", "rank": {"$gt": "floor"}}}, False),
+            ({"$fields": {"title": "subtitle", "is_archived": "is_deleted"}}, True),
             ({"$or": [{"$values": {"title": "x"}}, {"$values": {"is_deleted": False}}]}, True),
             ({"$not": {"$and": [{"$values": {"is_deleted": True}}]}}, True),
             # Inside a quantifier the key is the element's own field, not the row's flag.
