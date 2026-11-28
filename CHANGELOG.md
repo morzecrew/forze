@@ -31,7 +31,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **A generated list can return soft-deleted rows.** With `list_deleted="on_filter"` on `AggregateKit` or `soft_delete_wiring`, a list whose filter names `is_deleted` returns them; other lists still hide them. `exclude_soft_deleted_unless_filtered_mapper` does the same for a search.
 
-- **An outbox route can be relayed in order across a leader handover.** `OutboxRelay(in_order=True)` on Postgres `storage="consume"` holds the route per pass, so a new leader's pass waits for the old one's, and stops at the first refused publish. `outbox_pass_scope` takes `in_order=`.
+- **An outbox route can be relayed in order, across a handover too.** `in_order=True` on `OutboxRelay`, `outbox_relay_background_lifecycle_step` or `RelayBinding` (Postgres `storage="consume"`) holds the route per pass and stops at a refused publish. A row refused `max_attempts` times is parked `failed`.
 
 ### Changed
 

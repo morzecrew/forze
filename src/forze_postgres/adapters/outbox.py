@@ -538,7 +538,7 @@ class PostgresOutboxStore[M: BaseModel](
         ids: Sequence[UUID],
         *,
         attempts: int,
-        available_at: datetime,
+        available_at: datetime | None,
         error: str | None = None,
     ) -> int:
         if self.transactional_passes:

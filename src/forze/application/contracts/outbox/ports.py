@@ -130,14 +130,14 @@ class OutboxQueryPort(Protocol):
         ids: Sequence[UUID],
         *,
         attempts: int,
-        available_at: datetime,
+        available_at: datetime | None,
         error: str | None = None,
     ) -> Awaitable[int]:
         """Reschedule claimed rows for a future retry; returns rows updated.
 
         Returns claimed rows to ``pending`` with the durable retry counter set
         to *attempts* and the row invisible to :meth:`claim_pending` until
-        *available_at*.
+        *available_at*. ``None`` leaves them claimable at once.
         """
         ...  # pragma: no cover
 

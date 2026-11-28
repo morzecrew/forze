@@ -49,6 +49,7 @@ class _Payload(BaseModel):
 
 _T0 = datetime(2026, 1, 1, 12, 0, 0, tzinfo=UTC)
 _DECRYPT = "forze_kits.integrations.outbox._relay_core.decrypt_outbox_payload"
+_CORE_LOGGER = "forze_kits.integrations.outbox._relay_core.logger"
 _SPEC: OutboxSpec[_Payload] = OutboxSpec(name="events", codec=PydanticModelCodec(_Payload))
 
 
@@ -469,7 +470,7 @@ class TestRelayInOrder:
         assert caught.value.code == "outbox_in_order_unsupported"
         assert seen == []
 
-    async def test_a_refused_publish_ends_the_pass_and_leaves_its_row_unmarked(self) -> None:
+    async def test_a_refused_publish_counts_an_attempt_and_ends_the_pass(self) -> None:
         seen: list[bool] = []
         sent: list[int] = []
 
@@ -489,11 +490,41 @@ class TestRelayInOrder:
         assert sent == [0]
         assert (result.claimed, result.published, result.retried) == (3, 1, 1)
         assert rows[0].status == OutboxStatus.PUBLISHED
-        # As the claim left them: no attempt counted, no retry scheduled, no error kept.
+        # The refused row is claimable again at once; the row behind it is untouched.
         assert [(row.attempts, row.available_at, row.last_error) for row in rows[1:]] == [
-            (0, None, None),
+            (1, None, "broker down"),
             (0, None, None),
         ]
+        assert rows[1].status == OutboxStatus.PENDING
+
+    async def test_a_row_refused_to_the_cap_is_parked_and_the_route_goes_on(self) -> None:
+        sent: list[int] = []
+
+        async def publish(claim: OutboxClaim, payload: Any) -> None:
+            if payload.n == 0:
+                raise RuntimeError("too large")
+
+            sent.append(payload.n)
+
+        async with _context() as (ctx, state):
+            rows = _seed(state, 3)
+
+            with _scoped(_in_order_scope([])), patch(_CORE_LOGGER) as log:
+                results = [
+                    await _relay(ctx, publish, in_order=True, max_attempts=2, limit=1)
+                    for _ in range(4)
+                ]
+
+        assert [(one.retried, one.failed, one.published) for one in results] == [
+            (1, 0, 0),
+            (0, 1, 0),
+            (0, 0, 1),
+            (0, 0, 1),
+        ]
+        assert sent == [1, 2]
+        assert (rows[0].status, rows[0].last_error) == (OutboxStatus.FAILED, "too large")
+        [parked] = log.error.call_args_list
+        assert str(rows[0].event_id) in str(parked.args)
 
     @pytest.mark.parametrize("in_order", [True, False])
     async def test_the_relay_asks_its_scope_for_the_route_only_in_order(

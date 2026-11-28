@@ -33,11 +33,13 @@ In order
 An ``in_order`` pass keeps a route in claim order instead, at the cost of
 head-of-line blocking. Its scope holds the route, so a second in-order pass
 waits for it rather than claiming past rows it holds. A transient publish
-error ends the pass: the refused row and the rest of the batch are left as
-the claim found them, unmarked and with no attempt counted, and the next pass
-starts from the refused row. Poison is still parked, since no pass could
-publish it. It needs a store whose passes run in one transaction, so that a
-relay that dies leaves nothing claimed for a later pass to relay out of order.
+error counts an attempt and ends the pass: the refused row stays claimable at
+once, with no backoff, the rest of the batch is left as the claim found it,
+and the next pass starts from the refused row. A row that reaches
+``max_attempts`` is parked ``failed`` and logged, and the pass goes on past it:
+the one gap in the route's order. Poison is parked at once, as before. It
+needs a store whose passes run in one transaction, so that a relay that dies
+leaves nothing claimed for a later pass to relay out of order.
 
 Pass scope
 ==========
@@ -448,9 +450,30 @@ async def _relay_pass(
                 else str(e)
             )
 
+            if attempts >= max_attempts:
+                if in_order:
+                    # The one gap in-order relaying leaves: the rows behind it go on without it.
+                    logger.error(
+                        "In-order outbox relay for %r parked event %s (ordering key %r) after "
+                        "%d refused publishes (%s); later rows of the route go out without it "
+                        "until it is requeued",
+                        str(outbox_spec.name),
+                        claim.event_id,
+                        claim.ordering_key,
+                        attempts,
+                        error,
+                    )
+
+                await query.mark_failed([claim.id], error=error)
+                failed += 1
+                continue
+
             if in_order:
-                # Rescheduling it would let the next pass relay the rows after it first, so
-                # it and the rest of the batch stay as claimed, for the next pass.
+                # A backoff would let the next pass relay the rows after it first: the row is
+                # claimable again at once, and it and the rest of the batch wait for that pass.
+                await query.mark_retry(
+                    [claim.id], attempts=attempts, available_at=None, error=error
+                )
                 logger.warning(
                     "In-order outbox relay for %r stopped at a refused publish (%s); the row "
                     "and the rest of its batch wait for the next pass",
@@ -459,11 +482,6 @@ async def _relay_pass(
                 )
                 retried += 1
                 break
-
-            if attempts >= max_attempts:
-                await query.mark_failed([claim.id], error=error)
-                failed += 1
-                continue
 
             ids, errors = retry_groups.setdefault(attempts, ([], []))
             ids.append(claim.id)

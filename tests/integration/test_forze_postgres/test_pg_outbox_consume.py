@@ -860,12 +860,41 @@ class TestConsumeInOrder:
             second = await _relay(ctx, publish, in_order=True)
 
         assert (first.claimed, first.published, first.retried) == (3, 1, 1)
+        # The refused row counts its attempt and stays claimable at once; a2 is untouched.
         assert {label: (row["attempts"], row["available_at"]) for label, row in held.items()} == {
-            "a1": (0, None),
+            "a1": (1, None),
             "a2": (0, None),
         }
         assert second.published == 2
         assert sent == ["a0", "a1", "a2"]
+
+    async def test_a_row_refused_to_the_cap_is_parked_and_the_rows_behind_it_go_in_order(
+        self, pg_client: PostgresClient, outbox_table: str
+    ) -> None:
+        runtime = _runtime(pg_client, outbox_table)
+        sent: list[str] = []
+
+        async def publish(claim: OutboxClaim, payload: Any) -> None:
+            if payload.label == "a1":
+                raise RuntimeError("message too large")
+
+            sent.append(payload.label)
+
+        async with runtime.scope():
+            ctx = runtime.get_context()
+            await _stage(ctx, ["a0", "a1", "a2", "a3"])
+            results = [await _relay(ctx, publish, in_order=True, max_attempts=3) for _ in range(3)]
+            rows = await _rows(pg_client, outbox_table)
+
+        assert [(one.published, one.retried, one.failed) for one in results] == [
+            (1, 1, 0),
+            (0, 1, 0),
+            (2, 0, 1),
+        ]
+        assert sent == ["a0", "a2", "a3"]
+        assert {label: (row["status"], row["last_error"]) for label, row in rows.items()} == {
+            "a1": ("failed", "message too large")
+        }
 
     async def test_a_retain_store_refuses_an_in_order_pass(
         self, pg_client: PostgresClient, outbox_table: str

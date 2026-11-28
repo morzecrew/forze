@@ -327,12 +327,13 @@ class OutboxRelay:
     """Relay the route in claim order, blocking at the head of the line. A pass holds the
     route until it commits, so a second in-order pass, such as a new leader's while the old
     leader's pass is still in flight, waits for it instead of relaying past the rows it
-    holds. A transient publish error ends the pass with the refused row and the rest of the
-    batch unmarked and no attempt counted, so the next pass starts from that row; it counts
-    in ``retried``, and :attr:`max_attempts` and the retry backoff do not apply. Poison is
-    still parked ``failed``. Needs a store that runs a pass in one transaction (Postgres
-    ``storage="consume"``); any other refuses with a ``configuration`` error coded
-    ``outbox_in_order_unsupported``."""
+    holds. A transient publish error counts an attempt and ends the pass: the refused row is
+    claimable again at once, with no backoff, the rest of the batch is left unmarked, and
+    the next pass starts from that row; it counts in ``retried``. At :attr:`max_attempts` the
+    row is parked ``failed`` and logged, and the route goes on without it, the one gap in its
+    order. Poison is parked at once, as always. Needs a store that runs a pass in one
+    transaction (Postgres ``storage="consume"``); any other refuses with a ``configuration``
+    error coded ``outbox_in_order_unsupported``."""
 
     # ....................... #
 

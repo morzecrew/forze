@@ -184,8 +184,8 @@ class OutboxRelayResult:
     """Rows marked terminally failed during relay."""
 
     retried: int = 0
-    """Rows rescheduled for a future retry after a transient publish error. An in-order pass
-    reschedules nothing: this counts the refused row it left for the next pass."""
+    """Rows rescheduled for a future retry after a transient publish error. For an in-order
+    pass, the refused row it left claimable at once for the next pass."""
 
     reclaimed: int = 0
     """Rows reset from processing to pending before claim."""
