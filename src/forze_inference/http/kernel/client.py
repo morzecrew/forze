@@ -100,6 +100,7 @@ class InferenceHttpClient(InferenceHttpClientPort):
     """Thin wrapper around :class:`httpx.AsyncClient` for model-serving endpoints."""
 
     __client: httpx.AsyncClient | None = attrs.field(default=None, init=False)
+    __transport: httpx.AsyncBaseTransport | None = attrs.field(default=None, init=False)
     __lifecycle: GuardedLifecycle = attrs.field(factory=GuardedLifecycle, init=False)
 
     # ....................... #
@@ -113,9 +114,10 @@ class InferenceHttpClient(InferenceHttpClientPort):
         transport: httpx.AsyncBaseTransport | None = None,
         transport_factory: InferenceTransportFactory | None = None,
     ) -> None:
-        """Open the client, once; a call on an open client does nothing.
+        """Open the client, once; a call on an open client does nothing but close *transport*.
 
-        :param transport: The transport to use, which the client then owns.
+        :param transport: The transport to use, which the client then owns: an open client
+            closes it unused.
         :param transport_factory: Builds the transport, only when the client opens, so a
             repeated call builds none. Not with *transport*.
         :raises CoreException: ``configuration`` when both are given.
@@ -126,7 +128,10 @@ class InferenceHttpClient(InferenceHttpClientPort):
                 "InferenceHttpClient.initialize takes a transport or a transport factory, not both."
             )
 
+        taken = False
+
         async def setup() -> None:
+            nonlocal taken
             client_kwargs: dict[str, Any] = {
                 "base_url": base_url,
                 "timeout": httpx.Timeout(timeout_s),
@@ -134,6 +139,7 @@ class InferenceHttpClient(InferenceHttpClientPort):
             }
 
             used = transport_factory() if transport_factory is not None else transport
+            taken = True
 
             if used is not None:
                 client_kwargs["transport"] = used
@@ -142,6 +148,7 @@ class InferenceHttpClient(InferenceHttpClientPort):
             # client that cannot be built, as for a base URL with no valid port, closes it.
             try:
                 self.__client = httpx.AsyncClient(**client_kwargs)
+                self.__transport = used
 
             except BaseException:
                 if used is not None:
@@ -149,10 +156,17 @@ class InferenceHttpClient(InferenceHttpClientPort):
 
                 raise
 
-        await self.__lifecycle.initialize(
-            setup,
-            ready=lambda: self.__client is not None,
-        )
+        try:
+            await self.__lifecycle.initialize(
+                setup,
+                ready=lambda: self.__client is not None,
+            )
+
+        finally:
+            # An open client never reaches setup, so a transport it does not already hold has
+            # no owner.
+            if transport is not None and not taken and transport is not self.__transport:
+                await transport.aclose()
 
     # ....................... #
 
@@ -217,6 +231,7 @@ class InferenceHttpClient(InferenceHttpClientPort):
         if self.__client is not None:
             await self.__client.aclose()
             self.__client = None
+            self.__transport = None
 
     async def close(self) -> None:
         await self.__lifecycle.close(self.aclose)
