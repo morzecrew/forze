@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- ...
+- **Event-loop pauses can be measured and cut.** `loop_lag_lifecycle_step()` records how late the loop wakes on `forze.event_loop.lag` and logs stalls. `interpreter_settle_lifecycle_step()` freezes the heap once startup has finished, so full collections skip it, and takes `switch_interval=`.
 
 ### Changed
 
