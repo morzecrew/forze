@@ -66,7 +66,20 @@ from forze_fastapi.exceptions import register_exception_handlers
 register_exception_handlers(app)
 ```
 
+To answer with RFC 9457 problem documents, or to give one error code a status of its own, pass an `ErrorRendering`. The security and logging middlewares read it from `app.state`, so every error keeps one shape:
+
+```python
+from forze_fastapi.exceptions import ErrorRendering, register_exception_handlers
+
+register_exception_handlers(
+    app,
+    ErrorRendering(problem_documents=True, status_by_code={"revision_mismatch": 409}),
+)
+```
+
 ## Anti-patterns
+
+- **Writing your own exception handler to change one error's status** — map its code in `ErrorRendering.status_by_code`.
 
 - **Raising raw provider exceptions from adapters** — map them to `CoreException`.
 - **Using plain strings as error categories** — use `code` and `details`.

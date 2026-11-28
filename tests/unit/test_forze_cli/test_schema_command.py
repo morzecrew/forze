@@ -57,8 +57,8 @@ class TestSql:
         result = runner.invoke(app, ["schema", "sql", "--deps", _DEPS])
 
         assert result.exit_code == 0, result.output
-        # Twelve tables, and the delivery log's DEFAULT partition.
-        assert result.stdout.count("CREATE TABLE") == 13
+        # Thirteen tables, and the delivery log's DEFAULT partition.
+        assert result.stdout.count("CREATE TABLE") == 14
         assert "CREATE INDEX ON public.durable_run (status, name, created_at);" in result.stdout
 
     def test_a_sequence_holding_one_deps_module_is_accepted(self) -> None:
@@ -196,8 +196,8 @@ class TestDiff:
         result = runner.invoke(app, ["schema", "diff", "--deps", _DEPS])
 
         assert result.exit_code == schema_cli.EXIT_DELTA
-        # Twelve tables, and the delivery log's DEFAULT partition.
-        assert result.stdout.count("CREATE TABLE") == 13
+        # Thirteen tables, and the delivery log's DEFAULT partition.
+        assert result.stdout.count("CREATE TABLE") == 14
 
     def test_a_refusal_exits_11(self, monkeypatch: pytest.MonkeyPatch) -> None:
         _patch_deltas(monkeypatch, CatalogRelation(kind="view"))

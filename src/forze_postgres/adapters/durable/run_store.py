@@ -14,15 +14,18 @@ from psycopg.types.json import Jsonb
 from forze.application.contracts.crypto import BytesCipherPort
 from forze.application.contracts.durable.function import (
     PURGEABLE_STATUSES,
+    DurableCoalesceDue,
     DurableLeaseRenewal,
     DurableRunAdminPort,
     DurableRunControlAware,
     DurableRunControlCapabilities,
+    DurableRunDueAware,
     DurableRunPage,
     DurableRunRecord,
     DurableRunStatus,
     DurableRunStorePort,
     build_run_page,
+    check_enqueue_due,
     check_enqueue_keys,
     check_purge,
     decode_run_cursor,
@@ -70,6 +73,23 @@ _T_COLUMNS = (
 """Row projection for RETURNING out of an ``UPDATE ... FROM picked`` join (qualified to
 resolve the ``run_id`` shared with the ``picked`` CTE); column names stay unqualified."""
 
+_COALESCE_DUE_SET: dict[DurableCoalesceDue, sql.Composable] = {
+    # A no-op write: the waiting run comes back as it is.
+    DurableCoalesceDue.KEEP: sql.SQL("coalesce_key = EXCLUDED.coalesce_key"),
+    # NULL is due now, the soonest there is: it wins, and nothing moves a NULL later.
+    DurableCoalesceDue.SOONER: sql.SQL(
+        "available_at = CASE WHEN EXCLUDED.available_at IS NULL "
+        "OR t.available_at > EXCLUDED.available_at "
+        "THEN EXCLUDED.available_at ELSE t.available_at END, "
+        "updated_at = EXCLUDED.updated_at"
+    ),
+    DurableCoalesceDue.REPLACE: sql.SQL(
+        "available_at = EXCLUDED.available_at, updated_at = EXCLUDED.updated_at"
+    ),
+}
+"""How a submit joining the waiting run under its ``coalesce_key`` sets that run's due
+time, per :class:`DurableCoalesceDue`."""
+
 
 def _scope_idem(idempotency_key: str | None, tenant_id: UUID | None) -> str | None:
     """Namespace an idempotency key under its tenant for the stored ``idempotency_key``.
@@ -96,6 +116,7 @@ class PostgresDurableRunStore(
     DurableRunStorePort,
     DurableRunAdminPort,
     DurableRunControlAware,
+    DurableRunDueAware,
 ):
     """Postgres-backed durable-run store.
 
@@ -200,8 +221,17 @@ class PostgresDurableRunStore(
         tenant_id: UUID | None = None,
         available_at: datetime | None = None,
         coalesce_key: str | None = None,
+        available_in: timedelta | None = None,
+        coalesce_due: DurableCoalesceDue = DurableCoalesceDue.KEEP,
+        wake: bool = True,
     ) -> DurableRunRecord:
         check_enqueue_keys(idempotency_key, coalesce_key)
+        coalesce_due = check_enqueue_due(
+            available_at=available_at,
+            available_in=available_in,
+            coalesce_key=coalesce_key,
+            coalesce_due=coalesce_due,
+        )
 
         # One effective tenant for the row's column, its scoped idempotency key *and* the
         # relation it lands in — resolving the relation from the binding while tagging from
@@ -214,48 +244,70 @@ class PostgresDurableRunStore(
         stored_idem = _scope_idem(idempotency_key, tenant_id)
 
         key_column = sql.SQL("idempotency_key")
-        conflict = sql.SQL("ON CONFLICT (idempotency_key) DO NOTHING")
-        returning = sql.SQL("run_id")
+        conflict: sql.Composable = sql.SQL("ON CONFLICT (idempotency_key) DO NOTHING")
+        returning = sql.SQL("run_id, name, available_at")
         key = stored_idem
 
         if coalesce_key is not None:
             # The partial unique index admits one unclaimed pending run per key. DO UPDATE
-            # (a no-op write) hands back that run under its row lock, atomically: if a claim
-            # takes it first, the row leaves the index and this insert goes ahead instead.
-            # Only this path names the column, so a table without it serves every other.
+            # hands back that run under its row lock, atomically: if a claim takes it first,
+            # the row leaves the index and this insert goes ahead instead. Only this path
+            # names the column, so a table without it serves every other.
             key_column = sql.SQL("coalesce_key")
             conflict = sql.SQL(
                 "ON CONFLICT (coalesce_key) WHERE status = 'pending' AND attempts = 0 "
-                "DO UPDATE SET coalesce_key = EXCLUDED.coalesce_key"
-            )
+                "DO UPDATE SET {}"
+            ).format(_COALESCE_DUE_SET[coalesce_due])
             returning = sql.SQL(_COLUMNS)
             key = scope_tenant_key(coalesce_key, tenant_id)
 
-        row = await self.client.fetch_one(
-            sql.SQL(
-                """
-                INSERT INTO {table}
-                    (run_id, name, status, {key_column}, input, tenant_id,
-                     attempts, leased_until, available_at, created_at, updated_at)
-                VALUES
-                    ({run_id}, {name}, 'pending', {key}, {input}, {tenant_id},
-                     0, NULL, {available_at}, {now}, {now})
-                {conflict}
-                RETURNING {returning}
-                """
+        statement: sql.Composed = sql.SQL(
+            """
+            INSERT INTO {table} AS t
+                (run_id, name, status, {key_column}, input, tenant_id,
+                 attempts, leased_until, available_at, created_at, updated_at)
+            VALUES
+                ({run_id}, {name}, 'pending', {key}, {input}, {tenant_id},
+                 0, NULL,
+                 COALESCE({available_at}::timestamptz,
+                          clock_timestamp() + {available_in}::interval),
+                 {now}, {now})
+            {conflict}
+            RETURNING {returning}
+            """
+        ).format(
+            table=table.ident(),
+            key_column=key_column,
+            run_id=sql.Placeholder("run_id"),
+            name=sql.Placeholder("name"),
+            key=sql.Placeholder("key"),
+            input=sql.Placeholder("input"),
+            tenant_id=sql.Placeholder("tenant_id"),
+            available_at=sql.Placeholder("available_at"),
+            available_in=sql.Placeholder("available_in"),
+            now=sql.Placeholder("now"),
+            conflict=conflict,
+            returning=returning,
+        )
+
+        if wake and self.config.wake_channel is not None:
+            # One statement, so the run and its announcement commit or fail together. It
+            # names the stored run's function: a submit of another function can join it
+            # under the same key. A join announces only when it may have moved the due time.
+            statement = sql.SQL(
+                "WITH stored AS ({insert}) "
+                "SELECT stored.*, CASE WHEN stored.run_id = {run_id} OR {moves} "
+                "THEN pg_notify({channel}, stored.name) END AS announced "
+                "FROM stored"
             ).format(
-                table=table.ident(),
-                key_column=key_column,
+                insert=statement,
                 run_id=sql.Placeholder("run_id"),
-                name=sql.Placeholder("name"),
-                key=sql.Placeholder("key"),
-                input=sql.Placeholder("input"),
-                tenant_id=sql.Placeholder("tenant_id"),
-                available_at=sql.Placeholder("available_at"),
-                now=sql.Placeholder("now"),
-                conflict=conflict,
-                returning=returning,
-            ),
+                moves=sql.Literal(coalesce_due is not DurableCoalesceDue.KEEP),
+                channel=sql.Literal(self.config.wake_channel),
+            )
+
+        row = await self.client.fetch_one(
+            statement,
             {
                 "run_id": run_id,
                 "name": name,
@@ -263,6 +315,7 @@ class PostgresDurableRunStore(
                 "input": None if stored_input is None else Jsonb(stored_input),
                 "tenant_id": tenant_id,
                 "available_at": available_at,
+                "available_in": available_in,
                 "now": now,
             },
         )
@@ -280,7 +333,7 @@ class PostgresDurableRunStore(
                 input_json=input_json,
                 tenant_id=tenant_id,
                 attempts=0,
-                available_at=available_at,
+                available_at=row["available_at"],
                 created_at=now,
             )
 
@@ -392,24 +445,8 @@ class PostgresDurableRunStore(
         functions: frozenset[str] | None = None,
     ) -> Sequence[DurableRunRecord]:
         table = await self._table()
-        params: dict[str, object] = {"limit": limit, "lease": lease_for}
-
-        # Scope the scan to the bound tenant when one is bound (per-tenant recovery on a
-        # tagged table); unbound, it recovers every tenant's runs (the runner re-binds each
-        # run's tenant to execute it). On a namespace table the resolved table is already
-        # per-tenant, so the filter is a redundant no-op.
-        tenant_id = self._tenant_id_for_resolve()
-        filters: sql.Composable = sql.SQL("")
-
-        if tenant_id is not None:
-            filters = sql.SQL("AND tenant_id = %(tenant_id)s")
-            params["tenant_id"] = tenant_id
-
-        if functions is not None:
-            # Inside the locked pick, so a run another worker's functions own is never
-            # locked, let alone leased, by this one.
-            filters = sql.SQL("{} AND name = ANY(%(functions)s)").format(filters)
-            params["functions"] = sorted(functions)
+        filters, params = self._scan_filters(functions)
+        params |= {"limit": limit, "lease": lease_for}
 
         rows = await self.client.fetch_all(
             sql.SQL(
@@ -446,6 +483,57 @@ class PostgresDurableRunStore(
         )
 
         return await self._open_claimed(rows, lease_for)
+
+    # ....................... #
+
+    def _scan_filters(
+        self, functions: frozenset[str] | None
+    ) -> tuple[sql.Composable, dict[str, object]]:
+        """The recovery scan's filters, shared by the claim and by :meth:`next_due_in`."""
+
+        params: dict[str, object] = {}
+
+        # Scope the scan to the bound tenant when one is bound (per-tenant recovery on a
+        # tagged table); unbound, it recovers every tenant's runs (the runner re-binds each
+        # run's tenant to execute it). On a namespace table the resolved table is already
+        # per-tenant, so the filter is a redundant no-op.
+        tenant_id = self._tenant_id_for_resolve()
+        filters: sql.Composable = sql.SQL("")
+
+        if tenant_id is not None:
+            filters = sql.SQL("AND tenant_id = %(tenant_id)s")
+            params["tenant_id"] = tenant_id
+
+        if functions is not None:
+            # Inside the locked pick, so a run another worker's functions own is never
+            # locked, let alone leased, by this one.
+            filters = sql.SQL("{} AND name = ANY(%(functions)s)").format(filters)
+            params["functions"] = sorted(functions)
+
+        return filters, params
+
+    # ....................... #
+
+    async def next_due_in(
+        self,
+        *,
+        functions: frozenset[str] | None = None,
+    ) -> timedelta | None:
+        """How long until the earliest delayed ``PENDING`` run is due, by the database's
+        clock, which the claim compares against too."""
+
+        table = await self._table()
+        filters, params = self._scan_filters(functions)
+
+        return await self.client.fetch_value(
+            sql.SQL(
+                """
+                SELECT min(available_at) - now() FROM {table}
+                WHERE status = 'pending' AND available_at > now() {filters}
+                """
+            ).format(table=table.ident(), filters=filters),
+            params,
+        )
 
     # ....................... #
 

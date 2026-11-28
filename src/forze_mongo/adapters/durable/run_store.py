@@ -19,15 +19,18 @@ from pymongo.asynchronous.collection import AsyncCollection
 from forze.application.contracts.crypto import BytesCipherPort
 from forze.application.contracts.durable.function import (
     PURGEABLE_STATUSES,
+    DurableCoalesceDue,
     DurableLeaseRenewal,
     DurableRunAdminPort,
     DurableRunControlAware,
     DurableRunControlCapabilities,
+    DurableRunDueAware,
     DurableRunPage,
     DurableRunRecord,
     DurableRunStatus,
     DurableRunStorePort,
     build_run_page,
+    check_enqueue_due,
     check_enqueue_keys,
     check_purge,
     decode_run_cursor,
@@ -85,6 +88,7 @@ class MongoDurableRunStore(
     DurableRunStorePort,
     DurableRunAdminPort,
     DurableRunControlAware,
+    DurableRunDueAware,
 ):
     """Mongo-backed durable-run store.
 
@@ -256,8 +260,17 @@ class MongoDurableRunStore(
         tenant_id: UUID | None = None,
         available_at: datetime | None = None,
         coalesce_key: str | None = None,
+        available_in: timedelta | None = None,
+        coalesce_due: DurableCoalesceDue = DurableCoalesceDue.KEEP,
+        wake: bool = True,  # Mongo announces nothing: its recovery scan polls
     ) -> DurableRunRecord:
         check_enqueue_keys(idempotency_key, coalesce_key)
+        coalesce_due = check_enqueue_due(
+            available_at=available_at,
+            available_in=available_in,
+            coalesce_key=coalesce_key,
+            coalesce_due=coalesce_due,
+        )
 
         # One effective tenant for the document's field, its scoped idempotency key *and*
         # the collection it lands in — resolving the collection from the binding while
@@ -267,6 +280,14 @@ class MongoDurableRunStore(
         run_id = str(uuid7())
         now = utcnow()
         stored_input = await self._seal(input_json, run_id, "input", tenant_id)
+
+        if available_in is not None:
+            # The scan compares against this process's clock (``utcnow``), so the delay is
+            # counted on it too, from after sealing, which may wait on a KMS; and in the
+            # milliseconds Mongo keeps, so the record returned is the one stored.
+            due = utcnow() + available_in
+            available_at = due.replace(microsecond=due.microsecond // 1000 * 1000)
+
         stored_idem = (
             None if idempotency_key is None else scope_tenant_key(idempotency_key, tenant_id)
         )
@@ -292,7 +313,7 @@ class MongoDurableRunStore(
         if coalesce_key is not None:
             document["coalesce_key"] = scope_tenant_key(coalesce_key, tenant_id)
 
-            return await self._enqueue_coalesced(coll, document, input_json)
+            return await self._enqueue_coalesced(coll, document, input_json, coalesce_due)
 
         if stored_idem is None:
             # No key, nothing to converge on: a plain insert, and every call is its own run.
@@ -347,6 +368,7 @@ class MongoDurableRunStore(
         coll: AsyncCollection[JsonDict],
         document: dict[str, Any],
         input_json: JsonDict | None,
+        coalesce_due: DurableCoalesceDue,
     ) -> DurableRunRecord:
         # Join-or-insert in one findAndModify on the unclaimed pending run for the key. A
         # claim moves that run out of the filter (and out of the partial unique index), so
@@ -380,6 +402,9 @@ class MongoDurableRunStore(
             if existing["_id"] == document["_id"]:
                 return self._record_from_document(document, input_json=input_json)
 
+            if coalesce_due is not DurableCoalesceDue.KEEP:
+                existing = await self._move_due(coll, existing, document, coalesce_due)
+
             return await self._record_from_row(existing)
 
         # Every pass lost the slot to a run that a claim then took before the next pass
@@ -389,6 +414,67 @@ class MongoDurableRunStore(
         await self.client.insert_one(coll, document)
 
         return self._record_from_document(document, input_json=input_json)
+
+    # ....................... #
+
+    async def _move_due(
+        self,
+        coll: AsyncCollection[JsonDict],
+        waiting: dict[str, Any],
+        document: dict[str, Any],
+        coalesce_due: DurableCoalesceDue,
+    ) -> dict[str, Any]:
+        """Move the joined run's due time as *coalesce_due* asks, while it still waits.
+
+        A second findAndModify, since the join's ``$setOnInsert`` cannot also set the field
+        on a match. A claim that takes the run in between leaves it as the claim left it,
+        and that run reads this submit's change anyway.
+        """
+
+        due = document["available_at"]
+        match: dict[str, Any] = {"_id": waiting["_id"], "status": _PENDING, "attempts": 0}
+
+        if coalesce_due is DurableCoalesceDue.SOONER:
+            # Unset is due now, the soonest there is: it moves any run, and none moves it.
+            match["available_at"] = {"$ne": None} if due is None else {"$gt": due}
+
+        moved = await self.client.find_one_and_update(
+            coll,
+            match,
+            {"$set": {"available_at": due, "updated_at": document["updated_at"]}},
+        )
+
+        return waiting if moved is None else moved
+
+    # ....................... #
+
+    async def next_due_in(
+        self,
+        *,
+        functions: frozenset[str] | None = None,
+    ) -> timedelta | None:
+        """How long until the earliest delayed ``PENDING`` run is due, by this process's
+        clock, which the claim compares against too."""
+
+        coll = await self._collection()
+        now = utcnow()
+        delayed: dict[str, Any] = {
+            "status": _PENDING,
+            "available_at": {"$gt": now},
+            **self._tenant_filter(),
+        }
+
+        if functions is not None:
+            delayed["name"] = {"$in": sorted(functions)}
+
+        soonest = await self.client.find_one(
+            coll,
+            delayed,
+            projection={"available_at": 1},
+            sort=[("available_at", 1)],
+        )
+
+        return None if soonest is None else soonest["available_at"] - now
 
     # ....................... #
 

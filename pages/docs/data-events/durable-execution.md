@@ -143,8 +143,9 @@ pending runs.
 
 To **coalesce** "recompute after a change", enqueue with a `coalesce_key`: a submit joins the
 run waiting unclaimed under that key and records a new run once that one is claimed. A
-joined submit's own input and `run_at` are discarded — the record returned is the joined run,
-with its own — so the run should read the state it recomputes rather than carry it. A burst of changes then causes one run, and a change that lands
+joined submit's own input is discarded, and so is its due time unless `coalesce_due` says
+otherwise (below). The record returned is the joined run, with its own, so the run should
+read the state it recomputes rather than carry it. A burst of changes then causes one run, and a change that lands
 after the run started causes another, which reads it. A run waiting for a retry, or requeued,
 is not joined. The join is atomic at the store — a partial unique index — and needs the
 column and index in the [schema](../reference/durable-schema.md); it cannot be combined with
@@ -156,9 +157,67 @@ a missed change.
 await runner.enqueue(
     ctx, "reindex-catalog", {"catalog_id": str(catalog_id)},
     coalesce_key=f"catalog:{catalog_id}",
-    run_at=utcnow() + timedelta(seconds=30),
+    run_in=timedelta(seconds=30),
 )
 ```
+
+`run_in` delays the run on the store's clock, the one its scan compares due times against,
+so a delay holds whatever the caller's clock says; `run_at` names an instant instead.
+`coalesce_due` decides what a joining submit does to the waiting run's due time. The default
+`keep` leaves it, so a burst is due when its first submit asked. `sooner` moves it up to the
+submit's when that is sooner: a write leaves a recompute 5 s out, and a screen asking for it
+now pulls it forward. `replace` re-arms it to the submit's either way, a debounce: a burst
+is due 30 s after its last submit. The waiting run keeps its own input in every mode.
+
+### Starting runs when they are recorded
+
+A recovery worker claims a due run when it sweeps, so a run recorded just after a sweep
+waits most of the interval to start. Cutting the interval to a second gets runs started
+sooner, at the price of a claim query a second per worker. A **wake** starts the run as
+soon as it is recorded instead, and leaves the interval at its default as the fallback.
+
+On Postgres, name a channel on the run store and give the recovery step a listener on it:
+
+```python
+from forze_postgres.adapters.durable import PostgresDurableRunWakes
+from forze_postgres.execution.deps.configs import DURABLE_RUN_WAKE_CHANNEL
+
+deps = PostgresDepsModule(
+    client=client,
+    durable_step=PostgresDurableStepConfig(relation=("public", "durable_step")),
+    durable_run=PostgresDurableRunConfig(
+        relation=("public", "durable_run"), wake_channel=DURABLE_RUN_WAKE_CHANNEL
+    ),
+)
+
+durable_recovery_background_lifecycle_step(
+    runner=runner,
+    wake=PostgresDurableRunWakes(dsn=settings.postgres.dsn),
+)
+```
+
+Each enqueue then sends a `pg_notify` with the function's name in its own transaction, so
+the worker hears of the run when it commits and never for one rolled back. Every worker on
+the channel hears it and sweeps, and the sweep's claim stays the only way to take the run.
+A duplicate or late wake costs an empty sweep, never a second execution. A worker ignores
+runs of functions outside its queues. `run_now` sends no wake, since it claims the run
+itself.
+
+The listener holds a connection of its own, outside the pool, for as long as the worker
+runs. A transaction-pooling proxy, such as PgBouncer in `transaction` mode, cannot carry a
+`LISTEN`, so point its `dsn` at Postgres itself or at a session-pooled endpoint. While the
+listener is down the worker sweeps on its interval and reconnects after a backoff. Once it
+is listening again it sweeps, because nothing it missed was ever sent again.
+
+Postgres serializes the commits of transactions that notify, so each enqueue that wakes
+adds a short database-wide step to its commit. A submit that joins a waiting run under
+`coalesce_due="keep"` sends nothing, as nothing about the run changed. MongoDB has no wake
+source, and its workers keep sweeping on their interval. The mock's is
+`MockState.durable_wakes`.
+
+Every self-hosted store also says when its earliest delayed run is due. A worker that has
+nothing due sleeps until that run is due rather than for a whole interval, wake or not, so
+a run enqueued with `run_in` starts on time.
 
 **Multi-tenant.** The stores resolve their table under the bound tenant. On a **tagged**
 shared table (a `tenant_id` column), an unbound scanner recovers every tenant's runs and the

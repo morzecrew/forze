@@ -19,6 +19,7 @@ from typing import Any, Final
 from forze_postgres import PostgresClient, PostgresDepsModule
 from forze_postgres.execution.deps.configs import (
     PostgresCounterConfig,
+    PostgresDistributedLockConfig,
     PostgresDurableRunConfig,
     PostgresDurableScheduleConfig,
     PostgresDurableStepConfig,
@@ -73,6 +74,7 @@ def deps_for(schema: str) -> PostgresDepsModule:
         inboxes={"events": PostgresInboxConfig(relation=relation("inbox"))},
         idempotencies={"commands": PostgresIdempotencyConfig(relation=relation("idempotency"))},
         counters={"sequences": PostgresCounterConfig(relation=relation("counters"))},
+        dlocks={"jobs": PostgresDistributedLockConfig(relation=relation("dlocks"))},
         principal_epochs=PostgresPrincipalEpochConfig(relation=relation("principal_epochs")),
         rotating_credentials=PostgresRotatingCredentialsConfig(
             relation=relation("rotating_credentials"), exchanger=_NO_EXCHANGE

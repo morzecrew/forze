@@ -1,7 +1,7 @@
 ---
 title: Store table schema
 icon: lucide/table
-summary: The application-owned idempotency, counter, principal epoch and rotating-credential tables — columns, keys and indexes, for Postgres
+summary: The application-owned idempotency, counter, lock lease, principal epoch and rotating-credential tables — columns, keys and indexes, for Postgres
 ---
 
 These Postgres store tables are application-owned: you apply their DDL with your migration
@@ -59,6 +59,29 @@ CREATE TABLE app.counters (
   without it serves every other call, and refuses a `ttl` with `counter_ttl_unsupported`.
 - A table-wide scheduled purge wants its own index; see
   [Postgres](../integrations/postgres.md). The store's own `purge_expired` needs none.
+
+## Distributed lock leases
+
+For `PostgresDistributedLockConfig(relation=("app", "dlocks"))`:
+
+```sql
+CREATE TABLE app.dlocks (
+    lock_route text        NOT NULL,
+    tenant_id  text        NOT NULL,
+    lock_key   text        NOT NULL,
+    owner      text,
+    expires_at timestamptz,
+    fence      bigint      NOT NULL,
+    PRIMARY KEY (lock_route, tenant_id, lock_key)
+);
+```
+
+- `lock_route` is the lock spec's name, so several lock routes share one table without
+  sharing keys. `tenant_id` is `''` when no tenant is bound.
+- `owner` and `expires_at` are `NULL` while the lock is free. A lease lapses on the database's
+  clock.
+- A released row stays, so `fence` keeps rising across releases and restarts. Never delete a
+  row while a store might hold a fence drawn from it.
 
 ## Principal epochs
 
