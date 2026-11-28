@@ -882,3 +882,53 @@ class TestGuardedReentrantUse:
             assert reg.peek("a") == outer
 
         assert reg.peek("a") is None
+
+    @pytest.mark.asyncio
+    async def test_a_key_s_own_lease_wins_over_another_key_s_on_its_new_slot(self) -> None:
+        slots = {"a": "x", "b": "y"}
+        create = AsyncMock(side_effect=lambda k: f"v-{slots[k]}")
+        dispose = AsyncMock()
+        reg = GuardedLruRegistry(
+            max_entries=4, create=create, dispose=dispose, dedup_key=slots.__getitem__
+        )
+
+        async with reg.use("a") as outer:
+            await reg.evict("a")  # a rotation: "a" now maps to "b"'s slot
+            slots["a"] = "y"
+
+            async with reg.use("b"):
+                async with reg.use("a") as nested:
+                    assert nested == outer
+
+    @pytest.mark.asyncio
+    async def test_a_key_taken_through_a_shared_slot_keeps_it_after_its_own_rotation(
+        self,
+    ) -> None:
+        slots = {"a": "x", "b": "x"}
+        create = AsyncMock(side_effect=lambda k: f"v-{slots[k]}-{create.await_count}")
+        dispose = AsyncMock()
+        reg = GuardedLruRegistry(
+            max_entries=4, create=create, dispose=dispose, dedup_key=slots.__getitem__
+        )
+
+        async with reg.use("a") as outer:
+            async with reg.use("b") as shared:
+                assert shared == outer
+                slots["b"] = "y"  # "b" rotates while its scope is open
+
+                async with reg.use("b") as nested:
+                    assert nested == outer
+
+    @pytest.mark.asyncio
+    async def test_peek_inside_a_scope_answers_none_for_a_key_with_no_slot(self) -> None:
+        slots = {"a": "x"}
+        reg = GuardedLruRegistry(
+            max_entries=4,
+            create=AsyncMock(return_value="v-x"),
+            dispose=AsyncMock(),
+            dedup_key=slots.__getitem__,
+        )
+
+        async with reg.use("a"):
+            # "z" has no slot yet: a tenant whose credentials were never resolved.
+            assert reg.peek("z") is None
