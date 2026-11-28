@@ -191,6 +191,41 @@ class OperationRegistry:
 
     # ....................... #
 
+    def without(
+        self,
+        *ops: StrKey,
+        namespace: StrKeyNamespace | None = None,
+    ) -> Self:
+        """Return a registry without *ops*: their handlers, plans and descriptors.
+
+        Plan patches stay, since they apply by selector to whatever is left. An operation
+        the registry has no handler for raises ``exc.internal``, so a renamed operation
+        fails at wiring rather than surviving silently.
+        """
+
+        if not ops:
+            raise exc.internal("No operations to remove")
+
+        if namespace is not None:
+            ops = tuple(namespace.key(op) for op in ops)
+
+        drop = {str(op) for op in ops}
+
+        if unknown := drop - {str(op) for op in self._handlers}:
+            raise exc.internal(f"No handler registered for operations: {sorted(unknown)}")
+
+        def keep[V](mapping: StrKeyMapping[V]) -> dict[StrKey, V]:
+            return {op: value for op, value in mapping.items() if str(op) not in drop}
+
+        return attrs.evolve(
+            self,
+            handlers=keep(self._handlers),
+            plans=keep(self._plans),
+            descriptors=keep(self._descriptors),
+        )
+
+    # ....................... #
+
     def bind(
         self,
         *ops: StrKey,

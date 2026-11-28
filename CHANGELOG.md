@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- ...
+- **`OperationRegistry.without(*ops, namespace=None)` drops operations from a registry**: their handlers, plans and descriptors, keeping plan patches. A name the registry has no handler for is refused.
 
 ### Changed
 
