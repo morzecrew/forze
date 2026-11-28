@@ -40,11 +40,11 @@ _held_leases: ContextVar[tuple[tuple[Any, Any, Any], ...]] = ContextVar(
 )
 """The ``(registry, logical key, entry)`` leases open ``use`` scopes hold in this context.
 
-A nested :meth:`GuardedLruRegistry.use` for a key its own context already leases takes
-that entry again rather than waiting for it to drain: the drain finishes only after the
-outer scope exits, which is waiting for the nested call. A task started inside the scope
-inherits the leases, so it reuses the entry too, but only while a lease on it is still
-open.
+A nested :meth:`GuardedLruRegistry.use` for a key its own context already leases, or for
+another key on the same slot, takes that entry again rather than waiting for it to drain:
+the drain finishes only after the outer scope exits, which is waiting for the nested call.
+A task started inside the scope inherits the leases, so it reuses the entry too, but only
+while a lease on it is still open and the registry still holds it.
 """
 
 # ....................... #
@@ -639,20 +639,53 @@ class GuardedLruRegistry(Generic[K, V, R]):
 
     # ....................... #
 
-    def _held(self, key: K) -> _GuardedEntry[V, R] | None:
-        """The entry this context's open scopes lease for *key*, while a lease on it is open.
+    def _current_slot(self, key: K) -> R | None:
+        """The slot *key* maps to, worked out without touching the index; ``None`` if unknown.
 
-        ``refcount > 0`` means some scope still holds it, so it is not disposed yet. A task
-        that outlived the scope it inherited the lease from finds ``0`` (or a disposal
-        under way) and takes the ordinary path.
+        A failing ``dedup_key`` answers ``None``: the ordinary path works the slot out again
+        and raises there.
         """
 
-        for registry, held_key, entry in reversed(_held_leases.get()):
-            if registry is self and held_key == key:
-                if entry.refcount > 0 and not entry.disposing:
-                    return entry
+        if self.dedup_key is None:
+            return key  # type: ignore[return-value]
 
-                return None
+        slot = self._dedup.logical_to_resource.get(key)
+
+        if slot is not None:
+            return slot
+
+        try:
+            return self.dedup_key(key)
+
+        except Exception:
+            return None
+
+    # ....................... #
+
+    def _held(self, key: K) -> _GuardedEntry[V, R] | None:
+        """The entry this context's open scopes lease for *key* or its slot, while live.
+
+        Live means a scope still holds it (``refcount > 0``), no disposal is under way, and
+        the registry still holds it, active or draining: ``close_all`` disposes entries that
+        scopes still hold. A task that outlived the scope it inherited a lease from finds no
+        live entry and takes the ordinary path.
+        """
+
+        leases = _held_leases.get()
+
+        if not leases:
+            return None
+
+        slot = self._current_slot(key)
+
+        for registry, held_key, entry in reversed(leases):
+            if registry is not self or (held_key != key and entry.key != slot):
+                continue
+
+            owned = self._slots.get(entry.key) is entry or self._draining.get(entry.key) is entry
+
+            if entry.refcount > 0 and not entry.disposing and owned:
+                return entry
 
         return None
 

@@ -810,3 +810,35 @@ class TestGuardedReentrantUse:
 
         await reg.evict("a")
         dispose.assert_awaited_once_with("v-a")
+
+    @pytest.mark.asyncio
+    async def test_a_nested_use_after_close_all_does_not_take_the_closed_entry(self) -> None:
+        create = AsyncMock(side_effect=lambda k: f"v-{k}-{create.await_count}")
+        dispose = AsyncMock()
+        reg = GuardedLruRegistry(max_entries=4, create=create, dispose=dispose)
+
+        async with reg.use("a") as outer:
+            await reg.close_all()
+            dispose.assert_awaited_once_with(outer)
+
+            async with reg.use("a") as nested:
+                assert nested != outer
+
+    @pytest.mark.asyncio
+    async def test_a_nested_use_of_another_key_on_the_same_slot_takes_it_while_it_drains(
+        self,
+    ) -> None:
+        slots = {"a": "shared", "b": "shared", "c": "other"}
+        create = AsyncMock(side_effect=lambda k: f"v-{slots[k]}-{create.await_count}")
+        dispose = AsyncMock()
+        reg = GuardedLruRegistry(
+            max_entries=1, create=create, dispose=dispose, dedup_key=slots.__getitem__
+        )
+
+        async with reg.use("a") as outer:
+            async with reg.use("c"):
+                pass  # "shared" is in use, so it drains
+
+            async with asyncio.timeout(1):
+                async with reg.use("b") as nested:
+                    assert nested == outer
