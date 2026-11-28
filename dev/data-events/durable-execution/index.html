@@ -1857,6 +1857,17 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#starting-runs-when-they-are-recorded" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Starting runs when they are recorded
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#who-a-run-executes-as" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -6804,6 +6815,17 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#starting-runs-when-they-are-recorded" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Starting runs when they are recorded
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#who-a-run-executes-as" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -7130,8 +7152,9 @@ the <a href="../../reference/durable-schema/">schema</a>, or each scan reads the
 pending runs.</p>
 <p>To <strong>coalesce</strong> "recompute after a change", enqueue with a <code>coalesce_key</code>: a submit joins the
 run waiting unclaimed under that key and records a new run once that one is claimed. A
-joined submit's own input and <code>run_at</code> are discarded — the record returned is the joined run,
-with its own — so the run should read the state it recomputes rather than carry it. A burst of changes then causes one run, and a change that lands
+joined submit's own input is discarded, and so is its due time unless <code>coalesce_due</code> says
+otherwise (below). The record returned is the joined run, with its own, so the run should
+read the state it recomputes rather than carry it. A burst of changes then causes one run, and a change that lands
 after the run started causes another, which reads it. A run waiting for a retry, or requeued,
 is not joined. The join is atomic at the store — a partial unique index — and needs the
 column and index in the <a href="../../reference/durable-schema/">schema</a>; it cannot be combined with
@@ -7141,9 +7164,57 @@ a missed change.</p>
 <div class="highlight"><pre><span></span><code><span class="k">await</span> <span class="n">runner</span><span class="o">.</span><span class="n">enqueue</span><span class="p">(</span>
     <span class="n">ctx</span><span class="p">,</span> <span class="s2">"reindex-catalog"</span><span class="p">,</span> <span class="p">{</span><span class="s2">"catalog_id"</span><span class="p">:</span> <span class="nb">str</span><span class="p">(</span><span class="n">catalog_id</span><span class="p">)},</span>
     <span class="n">coalesce_key</span><span class="o">=</span><span class="sa">f</span><span class="s2">"catalog:</span><span class="si">{</span><span class="n">catalog_id</span><span class="si">}</span><span class="s2">"</span><span class="p">,</span>
-    <span class="n">run_at</span><span class="o">=</span><span class="n">utcnow</span><span class="p">()</span> <span class="o">+</span> <span class="n">timedelta</span><span class="p">(</span><span class="n">seconds</span><span class="o">=</span><span class="mi">30</span><span class="p">),</span>
+    <span class="n">run_in</span><span class="o">=</span><span class="n">timedelta</span><span class="p">(</span><span class="n">seconds</span><span class="o">=</span><span class="mi">30</span><span class="p">),</span>
 <span class="p">)</span>
 </code></pre></div>
+<p><code>run_in</code> delays the run on the store's clock, the one its scan compares due times against,
+so a delay holds whatever the caller's clock says; <code>run_at</code> names an instant instead.
+<code>coalesce_due</code> decides what a joining submit does to the waiting run's due time. The default
+<code>keep</code> leaves it, so a burst is due when its first submit asked. <code>sooner</code> moves it up to the
+submit's when that is sooner: a write leaves a recompute 5 s out, and a screen asking for it
+now pulls it forward. <code>replace</code> re-arms it to the submit's either way, a debounce: a burst
+is due 30 s after its last submit. The waiting run keeps its own input in every mode.</p>
+<h3 id="starting-runs-when-they-are-recorded">Starting runs when they are recorded<a class="headerlink" href="#starting-runs-when-they-are-recorded" title="Permanent link">&para;</a></h3>
+<p>A recovery worker claims a due run when it sweeps, so a run recorded just after a sweep
+waits most of the interval to start. Cutting the interval to a second gets runs started
+sooner, at the price of a claim query a second per worker. A <strong>wake</strong> starts the run as
+soon as it is recorded instead, and leaves the interval at its default as the fallback.</p>
+<p>On Postgres, name a channel on the run store and give the recovery step a listener on it:</p>
+<div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">forze_postgres.adapters.durable</span><span class="w"> </span><span class="kn">import</span> <span class="n">PostgresDurableRunWakes</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">forze_postgres.execution.deps.configs</span><span class="w"> </span><span class="kn">import</span> <span class="n">DURABLE_RUN_WAKE_CHANNEL</span>
+
+<span class="n">deps</span> <span class="o">=</span> <span class="n">PostgresDepsModule</span><span class="p">(</span>
+    <span class="n">client</span><span class="o">=</span><span class="n">client</span><span class="p">,</span>
+    <span class="n">durable_step</span><span class="o">=</span><span class="n">PostgresDurableStepConfig</span><span class="p">(</span><span class="n">relation</span><span class="o">=</span><span class="p">(</span><span class="s2">"public"</span><span class="p">,</span> <span class="s2">"durable_step"</span><span class="p">)),</span>
+    <span class="n">durable_run</span><span class="o">=</span><span class="n">PostgresDurableRunConfig</span><span class="p">(</span>
+        <span class="n">relation</span><span class="o">=</span><span class="p">(</span><span class="s2">"public"</span><span class="p">,</span> <span class="s2">"durable_run"</span><span class="p">),</span> <span class="n">wake_channel</span><span class="o">=</span><span class="n">DURABLE_RUN_WAKE_CHANNEL</span>
+    <span class="p">),</span>
+<span class="p">)</span>
+
+<span class="n">durable_recovery_background_lifecycle_step</span><span class="p">(</span>
+    <span class="n">runner</span><span class="o">=</span><span class="n">runner</span><span class="p">,</span>
+    <span class="n">wake</span><span class="o">=</span><span class="n">PostgresDurableRunWakes</span><span class="p">(</span><span class="n">dsn</span><span class="o">=</span><span class="n">settings</span><span class="o">.</span><span class="n">postgres</span><span class="o">.</span><span class="n">dsn</span><span class="p">),</span>
+<span class="p">)</span>
+</code></pre></div>
+<p>Each enqueue then sends a <code>pg_notify</code> with the function's name in its own transaction, so
+the worker hears of the run when it commits and never for one rolled back. Every worker on
+the channel hears it and sweeps, and the sweep's claim stays the only way to take the run.
+A duplicate or late wake costs an empty sweep, never a second execution. A worker ignores
+runs of functions outside its queues. <code>run_now</code> sends no wake, since it claims the run
+itself.</p>
+<p>The listener holds a connection of its own, outside the pool, for as long as the worker
+runs. A transaction-pooling proxy, such as PgBouncer in <code>transaction</code> mode, cannot carry a
+<code>LISTEN</code>, so point its <code>dsn</code> at Postgres itself or at a session-pooled endpoint. While the
+listener is down the worker sweeps on its interval and reconnects after a backoff. Once it
+is listening again it sweeps, because nothing it missed was ever sent again.</p>
+<p>Postgres serializes the commits of transactions that notify, so each enqueue that wakes
+adds a short database-wide step to its commit. A submit that joins a waiting run under
+<code>coalesce_due="keep"</code> sends nothing, as nothing about the run changed. MongoDB has no wake
+source, and its workers keep sweeping on their interval. The mock's is
+<code>MockState.durable_wakes</code>.</p>
+<p>Every self-hosted store also says when its earliest delayed run is due. A worker that has
+nothing due sleeps until that run is due rather than for a whole interval, wake or not, so
+a run enqueued with <code>run_in</code> starts on time.</p>
 <p><strong>Multi-tenant.</strong> The stores resolve their table under the bound tenant. On a <strong>tagged</strong>
 shared table (a <code>tenant_id</code> column), an unbound scanner recovers every tenant's runs and the
 runner re-binds each run's tenant to execute it. On a <strong>namespace</strong> store (a per-tenant

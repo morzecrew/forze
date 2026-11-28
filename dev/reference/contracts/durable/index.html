@@ -6967,7 +6967,7 @@ queue's delayed jobs.</p>
 </tr>
 <tr>
 <td><code>DurableRunStoreDepKey</code></td>
-<td>the run store behind the self-hosted tier — enqueue (with an <code>idempotency_key</code>, or a <code>coalesce_key</code> that joins the run waiting unclaimed under it) / begin / renew / complete / fail, <code>claim_abandoned</code> recovery (of every function, or only the named ones), the fenced terminal landings <code>mark_cancelled</code> / <code>mark_timed_out</code>, and <code>mark_retry</code>, which sends a running run back to <code>pending</code> for its retry</td>
+<td>the run store behind the self-hosted tier — enqueue (with an <code>idempotency_key</code>, or a <code>coalesce_key</code> that joins the run waiting unclaimed under it, and a <code>coalesce_due</code> that may move its due time; due at <code>available_at</code>, or after <code>available_in</code> on the store's clock) / begin / renew / complete / fail, <code>claim_abandoned</code> recovery (of every function, or only the named ones), the fenced terminal landings <code>mark_cancelled</code> / <code>mark_timed_out</code>, and <code>mark_retry</code>, which sends a running run back to <code>pending</code> for its retry</td>
 </tr>
 <tr>
 <td><code>DurableRunAdminDepKey</code></td>
@@ -6979,6 +6979,13 @@ queue's delayed jobs.</p>
 </tr>
 </tbody>
 </table>
+<p>Two optional contracts let the recovery loop start a run sooner than its interval. A
+<code>DurableRunWakeSource</code> calls the loop back with a run's function name each time one is
+recorded (<code>None</code> once it starts listening, for whatever it did not hear); a store that is
+<code>DurableRunDueAware</code> answers <code>next_due_in(functions=None)</code>, the time until its earliest
+delayed <code>pending</code> run is due, on the clock its scan compares against. Neither claims
+anything, so the claim stays the store's atomic statement. <code>DurableCoalesceDue</code> is <code>keep</code>
+(the default), <code>sooner</code> or <code>replace</code>.</p>
 <p>A <code>DurableFunctionEventSpec</code> binds an event channel to its payload codec. A run's status is
 a <code>DurableRunStatus</code> — <code>pending</code> / <code>running</code> / <code>completed</code> / <code>failed</code> / <code>forward_incomplete</code>
 / <code>cancelled</code> / <code>timed_out</code> / <code>quarantined</code>. <code>quarantined</code> is not terminal: recovery could not
@@ -7108,9 +7115,14 @@ forward).</p>
 <td>Postgres, MongoDB</td>
 <td><a href="../../../integrations/postgres/">Postgres</a>, <a href="../../../integrations/mongo/">MongoDB</a> — see <a href="../../../data-events/durable-execution/#self-hosted-on-your-own-database">Durable execution → Self-hosted</a></td>
 </tr>
+<tr>
+<td>Run wakes (<code>DurableRunWakeSource</code>)</td>
+<td>Postgres <code>LISTEN</code></td>
+<td><code>PostgresDurableRunWakes</code> — see <a href="../../../data-events/durable-execution/#starting-runs-when-they-are-recorded">Durable execution → Starting runs when they are recorded</a></td>
+</tr>
 </tbody>
 </table>
-<p>A mock implements the surfaces so durable flows are testable without an engine.</p>
+<p>A mock implements the surfaces so durable flows are testable without an engine, wakes included (<code>MockState.durable_wakes</code>).</p>
 
 
 

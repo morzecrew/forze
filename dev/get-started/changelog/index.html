@@ -11496,7 +11496,15 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 <h2 id="unreleased"><a href="https://github.com/morzecrew/forze/compare/v0.25.0...HEAD">Unreleased</a><a class="headerlink" href="#unreleased" title="Permanent link">&para;</a></h2>
 <h3 id="added">Added<a class="headerlink" href="#added" title="Permanent link">&para;</a></h3>
 <ul>
-<li><code>ErrorRendering</code> for <code>register_exception_handlers</code> renders errors as RFC 9457 problem documents and sets a status per error code. The security and logging middlewares answer in the same shape, and <code>apply_openapi_conventions</code> documents it.</li>
+<li>
+<p><code>ErrorRendering</code> for <code>register_exception_handlers</code> renders errors as RFC 9457 problem documents and sets a status per error code. The security and logging middlewares answer in the same shape, and <code>apply_openapi_conventions</code> documents it.</p>
+</li>
+<li>
+<p><strong>Durable runs start when recorded.</strong> <code>durable_recovery_background_lifecycle_step(wake=...)</code> sweeps when a <code>DurableRunWakeSource</code> hears one: <code>PostgresDurableRunWakes</code> with <code>PostgresDurableRunConfig(wake_channel=...)</code>, or <code>MockState.durable_wakes</code>. Idle workers sleep until a delayed run is due (<code>DurableRunDueAware</code>).</p>
+</li>
+<li>
+<p><strong>Keyed timers for durable runs.</strong> <code>enqueue(..., coalesce_due=DurableCoalesceDue.SOONER | REPLACE)</code> lets a submit that joins the waiting run move its due time, sooner only or re-armed as a debounce, and <code>run_in=</code> / <code>available_in=</code> delays a run on the store's clock.</p>
+</li>
 </ul>
 <h3 id="changed">Changed<a class="headerlink" href="#changed" title="Permanent link">&para;</a></h3>
 <ul>
