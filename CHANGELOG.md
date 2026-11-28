@@ -39,6 +39,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `MockTenantManagementPort.detach_principal` drops the grants seeded for the principal in that tenant, as the real tenant management revokes the roles held there. Global grants stay.
 
+- `forze schema diff` refuses a time column with fewer fractional digits than declared, such as `timestamptz(0)`, which rounds every write, and a `numeric` with a precision where forze declares none. Startup warns about both; it used to read them as in sync.
+
 ## [0.25.0] - 2026-11-27
 
 ### Added

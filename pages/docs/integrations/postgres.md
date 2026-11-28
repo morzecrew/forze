@@ -169,7 +169,8 @@ cannot serve its adapter:
 
 It warns about everything else: an optional column (and an index over it) or a recommended
 index missing, a length-limited text column such as `varchar(36)`, which refuses a long value
-with an error rather than cutting it, or an index forze has retired. A unique index
+with an error rather than cutting it, a time column with fewer fractional digits than
+declared, such as `timestamptz(0)`, or an index forze has retired. A unique index
 matches in any column order, since `ON CONFLICT` reads only its set of columns. A relation on a per-tenant resolver is
 skipped with a warning. `owned_relations(pg_deps, specs=registry)` also binds the tables of
 framework-owned document specs, for `forze schema`; the step leaves those to document schema

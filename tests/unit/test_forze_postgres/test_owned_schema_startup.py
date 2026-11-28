@@ -35,12 +35,34 @@ from forze_postgres.kernel.catalog.owned import (
     CatalogRelation,
     diff_relation,
 )
+from forze_postgres.kernel.catalog.owned.matching import narrower
 from forze_postgres.kernel.client.value_objects import PostgresTransactionOptions
 from tests.support.execution_context import context_from_deps
 
 pytestmark = pytest.mark.unit
 
 # ----------------------- #
+
+
+@pytest.mark.parametrize(
+    ("declared", "base", "formatted", "expected"),
+    [
+        ("timestamptz", "timestamptz", "timestamp with time zone", False),
+        ("timestamptz", "timestamptz", "timestamp(6) with time zone", False),
+        ("timestamptz", "timestamptz", "timestamp(3) with time zone", True),
+        ("timestamptz", "timestamptz", "timestamp(0) with time zone", True),
+        ("timestamp", "timestamp", "timestamp(0) without time zone", True),
+        ("numeric", "numeric", "numeric", False),
+        ("numeric", "numeric", "numeric(5,2)", True),
+        ("numeric(5,2)", "numeric", "numeric(5,2)", False),
+    ],
+)
+def test_a_type_modifier_that_rounds_or_refuses_a_write_is_narrower(
+    declared: str, base: str, formatted: str, expected: bool
+) -> None:
+    found = PostgresType(base=base, is_array=False, not_null=True, formatted=formatted)
+
+    assert narrower(declared, found) is expected
 
 
 def _counter() -> BoundOwnedRelation:

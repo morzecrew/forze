@@ -609,18 +609,40 @@ _LENGTH_LIMITED: Final = re.compile(
 )
 
 
+_FRACTIONAL_DIGITS: Final = re.compile(r"(?:timestamp|time)\s*\(\s*(\d+)\s*\)", re.IGNORECASE)
+"""A time type's precision modifier, as ``format_type`` spells it: ``timestamp(3) with time
+zone``. Without one a time type keeps 6 fractional digits."""
+
+_TIME_TYPES: Final = frozenset({"timestamptz", "timestamp", "timetz", "time"})
+
+
+def _fractional_digits(type_text: str) -> int:
+    match = _FRACTIONAL_DIGITS.search(type_text)
+
+    return 6 if match is None else int(match.group(1))
+
+
 def narrower(declared: str, found: PostgresType) -> bool:
-    """Whether *found*, of *declared*'s family, can refuse a value forze writes: a smaller
-    integer, or a text type with a length limit (``character`` alone is one character)."""
+    """Whether *found*, of *declared*'s family, can refuse or change a value forze writes: a
+    smaller integer, a text type with a length limit (``character`` alone is one character),
+    a time type keeping fewer fractional digits, which rounds every write, or a ``numeric``
+    with a precision where forze declares none."""
 
     if found.is_array:
         return False
 
     want = normalize_pg_type(strip_type_modifier(declared))
     have = normalize_pg_type(strip_type_modifier(found.base))
+    spelled = found.formatted or found.base
 
     if want in _INTEGER_BYTES and have in _INTEGER_BYTES:
         return _INTEGER_BYTES[have] < _INTEGER_BYTES[want]
+
+    if want in _TIME_TYPES and have == want:
+        return _fractional_digits(spelled) < _fractional_digits(declared)
+
+    if want == "numeric" and have == "numeric":
+        return "(" in spelled and "(" not in declared
 
     if type_family(declared) == "text":
         # name holds 63 bytes and truncates the rest, which a name declared asks for.
