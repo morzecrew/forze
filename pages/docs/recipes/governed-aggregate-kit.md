@@ -41,8 +41,11 @@ Each concern is opt-in and independently useful on its own:
 - **`soft_delete`** — the generated `LIST` excludes soft-deleted rows and `GET` 404s
   one; you get `delete`/`restore` ops and an optional after-commit `purge`. With
   `get_deleted="read"`, `GET` returns the deleted row with `is_deleted` set instead, so a
-  reference to it still resolves. A model can name companion fields that change only in the
-  write that deletes or restores the row (`soft_delete_companions = frozenset({"deleted_with"})`),
+  reference to it still resolves. With `list_deleted="on_filter"`, a list whose filter names
+  `is_deleted` itself (`{"$values": {"is_deleted": True}}`) returns the deleted rows, for a
+  trash screen; every other list still hides them. A model can name companion fields that
+  change only in the write that deletes or restores the row
+  (`soft_delete_companions = frozenset({"deleted_with"})`),
   such as a cascade marker the delete sets and the restore clears; any other update that
   touches one is refused. Declare `hard_delete=False` on the spec when no document operation
   may erase a row: the kit then generates no `kill` and refuses a handler that adds one.

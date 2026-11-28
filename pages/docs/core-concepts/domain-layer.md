@@ -51,9 +51,11 @@ fields so you don't redefine identity and versioning every time:
 
 !!! note "How a model writes itself in JSON"
 
-    Every forze model (`Document`, `BaseDTO`, `ReadDocument`) writes a `Decimal` field in
-    fixed point (`0.00000000`, not `0E-8`); past an exponent of 100 either way it keeps
-    scientific form, so a huge exponent cannot expand. A `set` or `frozenset` field is
+    Every forze model (`Document`, `BaseDTO`, `ReadDocument`) writes a `Decimal` field
+    exactly, in plain notation without trailing zeros: `5` for `5.0000` (as a `numeric(18, 4)`
+    column returns it), `50` for `5E+1`, `0` for `0E-8`. Past an exponent of 100 either way
+    it keeps scientific form, so a huge exponent cannot expand. Python mode
+    (`model_dump()`) keeps the `Decimal` itself, scale included. A `set` or `frozenset` field is
     written as a list in one order in every process: sorted when its items are strings,
     numbers, dates, UUIDs or tuples of those, and by each item's canonical JSON text
     otherwise (a set of mixed types, or of sets). Lists and

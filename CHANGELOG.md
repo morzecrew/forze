@@ -17,9 +17,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Keyed timers for durable runs.** `enqueue(..., coalesce_due=DurableCoalesceDue.SOONER | REPLACE)` lets a submit that joins the waiting run move its due time, sooner only or re-armed as a debounce, and `run_in=` / `available_in=` delays a run on the store's clock.
 
+- **A generated list can return soft-deleted rows.** With `list_deleted="on_filter"` on `AggregateKit` or `soft_delete_wiring`, a list whose filter names `is_deleted` returns them; other lists still hide them. `exclude_soft_deleted_unless_filtered_mapper` does the same for a search.
+
 ### Changed
 
-- ...
+- **A forze model writes a `Decimal` without trailing zeros** (**Breaking**): `5.0000` comes out `"5"`, `5E+1` `"50"`, `-0E-8` `"0"`. A client that read the scale off the text must take it from the schema. A graph property filter still matches the old text; a vertex keyed by it keeps that key.
 
 ### Fixed
 
