@@ -115,7 +115,9 @@ class PostgresDistributedLockAdapter(
             tenant=sql.Placeholder("tenant"),
             key=sql.Placeholder("key"),
             owner=sql.Placeholder("owner"),
-            ttl=sql.Placeholder("ttl"),
+            # Elapsed seconds: an interval carrying days would add calendar days in the
+            # session's time zone, so a lease across a DST change would be an hour off.
+            ttl=sql.SQL("make_interval(secs => {})").format(sql.Placeholder("ttl")),
             past=sql.Placeholder("past"),
             max=sql.Placeholder("max"),
         )
@@ -165,7 +167,9 @@ class PostgresDistributedLockAdapter(
         left alone too, and the refusal names it.
         """
 
-        params = self._params(key, owner=owner, ttl=self.spec.ttl, max=FENCE_MAX_VALUE)
+        params = self._params(
+            key, owner=owner, ttl=self.spec.ttl.total_seconds(), max=FENCE_MAX_VALUE
+        )
         token = await self._value(
             "INSERT INTO {table} AS cur (lock_route, tenant_id, lock_key, owner, expires_at, fence) "
             "VALUES ({route}, {tenant}, {key}, {owner}, clock_timestamp() + {ttl}, 1) "
@@ -234,7 +238,7 @@ class PostgresDistributedLockAdapter(
         extended = await self._value(
             "UPDATE {table} SET expires_at = clock_timestamp() + {ttl} "
             "WHERE {where} AND {live} AND owner = {owner} RETURNING 1",
-            self._params(key, owner=owner, ttl=self.spec.ttl),
+            self._params(key, owner=owner, ttl=self.spec.ttl.total_seconds()),
         )
 
         return extended is not None

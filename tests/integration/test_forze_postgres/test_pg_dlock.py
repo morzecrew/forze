@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator, Callable
 from datetime import timedelta
+from urllib.parse import quote
 from uuid import uuid4
 
 import pytest
@@ -61,9 +62,7 @@ def lock_for(pg_client: PostgresClient, table: str) -> LockFactory:
 async def other_client(postgres_container) -> AsyncIterator[PostgresClient]:
     """A second process's client: its own pool on the same database."""
 
-    url = postgres_container.get_connection_url().replace(
-        "postgresql+psycopg://", "postgresql://"
-    )
+    url = postgres_container.get_connection_url().replace("postgresql+psycopg://", "postgresql://")
     client = PostgresClient()
     await client.initialize(dsn=url, config=PostgresConfig(min_size=1, max_size=2))
 
@@ -166,3 +165,54 @@ async def test_the_owner_cannot_take_its_own_live_lease_again(lock_for: LockFact
     assert await lock.acquire("k", "alice") is not None
 
     assert await lock.acquire("k", "alice") is None
+
+
+# ....................... #
+
+_FROZEN_AT = "2027-03-13 12:00:00 America/Denver"
+"""A day before Denver moves its clocks forward: one calendar day later is 23 hours later."""
+
+
+@pytest_asyncio.fixture
+async def denver_client(
+    pg_client: PostgresClient, postgres_container
+) -> AsyncIterator[PostgresClient]:
+    """A client whose sessions run in Denver time, with ``clock_timestamp()`` frozen.
+
+    A ``clock_timestamp()`` in a schema searched before ``pg_catalog`` shadows the built-in, so
+    the adapter's own statements read the frozen instant.
+    """
+
+    schema = f"frozen_{uuid4().hex[:8]}"
+    await pg_client.execute(f"CREATE SCHEMA {schema}")  # type: ignore[arg-type]
+    await pg_client.execute(
+        f"CREATE FUNCTION {schema}.clock_timestamp() RETURNS timestamptz "  # type: ignore[arg-type]
+        f"LANGUAGE sql AS $$ SELECT '{_FROZEN_AT}'::timestamptz $$"
+    )
+    url = postgres_container.get_connection_url().replace("postgresql+psycopg://", "postgresql://")
+    options = f"-c search_path={schema},public,pg_catalog -c TimeZone=America/Denver"
+    client = PostgresClient()
+    await client.initialize(
+        dsn=f"{url}?options={quote(options)}", config=PostgresConfig(min_size=1, max_size=2)
+    )
+
+    yield client
+
+    await client.close()
+
+
+async def test_a_lease_lasts_its_ttl_in_elapsed_time_whatever_the_session_time_zone(
+    lock_for: LockFactory, denver_client: PostgresClient, table: str
+) -> None:
+    lock = lock_for(client=denver_client, ttl=timedelta(hours=24))
+    assert await lock.acquire("k", "alice") is not None
+
+    elapsed = await denver_client.fetch_value(
+        f"SELECT expires_at - '{_FROZEN_AT}'::timestamptz FROM public.{table}",  # type: ignore[arg-type]
+    )
+    assert elapsed == timedelta(hours=24)
+
+    assert await lock.reset("k", "alice") is True
+    assert await denver_client.fetch_value(
+        f"SELECT expires_at - '{_FROZEN_AT}'::timestamptz FROM public.{table}",  # type: ignore[arg-type]
+    ) == timedelta(hours=24)
