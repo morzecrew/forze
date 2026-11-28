@@ -45,9 +45,12 @@ async def each_tenant(
 ) -> AsyncIterator[TenantIdentity]:
     """Every tenant *manager* lists, in id order, a page at a time.
 
-    Pages by the last id seen (``list_tenants(after=...)``), so a tenant provisioned during the
-    walk is neither visited twice nor pushes another out of it. Deactivated tenants are
-    included unless *active_only*, as :meth:`TenantManagementPort.list_tenants` explains.
+    Pages by the last id seen (``list_tenants(after=...)``), so each tenant that existed when
+    the walk began is visited once, whatever is provisioned meanwhile; a tenant provisioned
+    during the walk is visited only if its id sorts past the page reached. The walk ends at
+    its first short page, and a tenant added after that read is left to the next walk.
+    Deactivated tenants are included unless *active_only*, as
+    :meth:`TenantManagementPort.list_tenants` explains.
     """
 
     if page_size < 1:

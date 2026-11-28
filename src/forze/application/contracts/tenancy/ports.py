@@ -79,8 +79,10 @@ class TenantManagementPort(Protocol):
         """Page through **every** tenant, with the total. Not membership-scoped.
 
         Tenants come in id order. *after* starts the page past that id, and the total then
-        counts only the tenants past it: paging by the last id seen, rather than by offset,
-        neither skips nor repeats a tenant when one is provisioned during the walk.
+        counts only the tenants past it. Paging by the last id seen, rather than by offset,
+        never skips or repeats a tenant that existed when the walk began, whatever is
+        provisioned or deactivated meanwhile. A tenant provisioned during the walk is listed
+        only if its id sorts past the page the walk has reached.
 
         The global enumeration that drives per-tenant work: a sweep, a migration, an export.
         :meth:`list_principal_tenants` cannot do that job — it answers "which tenants may

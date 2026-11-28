@@ -158,6 +158,12 @@ class TestEachTenant:
         assert walked == sorted(t.tenant_id for t in tenants)
         assert active == sorted(t.tenant_id for t in tenants[1:])
 
+    async def test_a_page_size_below_one_is_refused(self) -> None:
+        port = MockTenantManagementPort(state=MockState(), route="tenancy")
+
+        with pytest.raises(CoreException, match="page_size"):
+            [t async for t in each_tenant(port, page_size=0)]
+
     async def test_it_drives_for_each_tenant(self) -> None:
         port = MockTenantManagementPort(state=MockState(), route="tenancy")
         tenants = [await port.provision_tenant() for _ in range(3)]

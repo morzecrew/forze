@@ -148,8 +148,10 @@ Like the rest of the admin plane, this lists **every** tenant in the deployment,
 the caller belongs to none of — put it behind your authz hooks.
 
 Tenants come in id order. To walk them all, page by the last id rather than by offset:
-`list_tenants(after=last_id)` neither skips nor repeats a tenant provisioned during the walk.
-`each_tenant` does the paging:
+`list_tenants(after=last_id)` never skips or repeats a tenant that existed when the walk
+began, where an offset shifts when a tenant is added or removed. A tenant provisioned during
+the walk is visited only if its id sorts past the page the walk has reached, so a sweep that
+must reach every tenant runs again later. `each_tenant` does the paging:
 
 ```python
 from forze_kits.integrations.tenants import each_tenant
