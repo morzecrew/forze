@@ -12,7 +12,7 @@ from email.utils import format_datetime
 from http import HTTPStatus
 from types import MappingProxyType
 from typing import Final
-from urllib.parse import quote
+from urllib.parse import quote, quote_from_bytes
 
 import attrs
 from fastapi import FastAPI, Request
@@ -234,8 +234,29 @@ def _retry_after_header(exc: CoreException) -> str | None:
 # ....................... #
 
 
+_URI_PATH_SAFE: Final[str] = "/:@!$&'()*+,;=-._~"
+"""The characters a URI path carries unescaped (RFC 3986 ``pchar`` and ``/``)."""
+
+
 def _path(scope: Scope | None) -> str | None:
-    return None if scope is None else scope.get("path")
+    """The request path as a URI reference, for a problem's ``instance``.
+
+    ASGI's ``path`` is percent-decoded, so ``/a%23b`` arrives as ``/a#b``, a fragment. The
+    path as sent (``raw_path``) is used when the server gives it, keeping its escapes and
+    escaping any byte a URI path cannot carry; otherwise the decoded path is re-encoded.
+    """
+
+    if scope is None:
+        return None
+
+    raw = scope.get("raw_path")
+
+    if isinstance(raw, bytes):
+        return quote_from_bytes(raw, safe=_URI_PATH_SAFE + "%")
+
+    path = scope.get("path")
+
+    return None if path is None else quote(path, safe=_URI_PATH_SAFE)
 
 
 def build_core_exception_response(exc: CoreException, scope: Scope | None = None) -> JSONResponse:
@@ -334,7 +355,7 @@ async def _http_problem_handler(request: Request, exc_: Exception) -> Response:
         status=exc_.status_code,
         detail=exc_.detail,
         code=None,
-        instance=request.scope.get("path"),
+        instance=_path(request.scope),
     )
 
     return JSONResponse(

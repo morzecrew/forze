@@ -7,6 +7,7 @@ handlers, Starlette's own HTTP errors, and the middlewares that answer an error 
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterator
 from typing import Any
 
@@ -30,6 +31,7 @@ from forze_fastapi.exceptions import (
     ERROR_CODE_HEADER,
     PROBLEM_CONTENT_TYPE,
     ErrorRendering,
+    build_core_exception_response,
     register_exception_handlers,
 )
 from forze_fastapi.middlewares import SecurityContextMiddleware
@@ -60,6 +62,10 @@ def _app(rendering: ErrorRendering | None, error: BaseException) -> FastAPI:
     @app.post("/parse")
     async def parse(body: Body) -> int:
         return body.n
+
+    @app.get("/files/{name:path}")
+    async def file(name: str) -> None:
+        raise error
 
     return app
 
@@ -158,6 +164,20 @@ class TestProblemDocuments:
             "detail": "Not Found",
             "instance": "/nowhere",
         }
+
+    def test_the_instance_is_the_path_as_the_client_sent_it(self) -> None:
+        app = _app(PROBLEMS, exc.not_found("Gone"))
+
+        assert _get(app, "/files/a%23b%20c").json()["instance"] == "/files/a%23b%20c"
+        assert _get(app, "/nowhere%20at%23all").json()["instance"] == "/nowhere%20at%23all"
+
+    def test_without_a_raw_path_the_instance_is_encoded(self) -> None:
+        response = build_core_exception_response(
+            exc.not_found("Gone"),
+            {"type": "http", "path": "/a#b c%", "app": _app(PROBLEMS, exc.not_found("x"))},
+        )
+
+        assert json.loads(response.body)["instance"] == "/a%23b%20c%25"
 
     def test_a_wrong_method_keeps_its_allow_header(self) -> None:
         response = TestClient(_app(PROBLEMS, exc.internal("unused"))).delete("/fail")
