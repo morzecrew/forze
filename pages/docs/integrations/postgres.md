@@ -215,8 +215,9 @@ nothing loses them the way a Redis without persistence does.
 
 For a section that a Postgres session holds, take an advisory lock on the client instead. A
 session lock holds a key for as long as its scope, on a pool connection of its own. A
-transaction lock holds it until the transaction ends. Both take `shared=True`, so a long
-writer can exclude many short readers:
+transaction lock holds it until the transaction ends. Each is exclusive by default, and
+`shared=True` makes it shared: shared holders exclude only exclusive ones. So a long writer
+holding the key exclusively waits out, and then excludes, many short readers sharing it:
 
 ```python
 from forze.base.primitives import advisory_lock_key
