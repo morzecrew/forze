@@ -100,6 +100,7 @@ class StoreSampler:
         self._outbox: list[str] = []
         self._own: list[int] = []
         self._lock = asyncio.Lock()
+        self._reads = 0
         self.notes: list[str] = []
 
     async def __aenter__(self) -> Self:
@@ -183,13 +184,23 @@ class StoreSampler:
         """Read the counters now. A failure is recorded in the snapshot, never raised.
 
         A soak's window edges can overlap when a read is slower than a window, and the one
-        connection takes one read at a time. A read that waited for the one before it is
-        marked :attr:`Snapshot.late`. The wait and the read each take at most
+        connection takes one read at a time. A read that starts while another is still
+        outstanding is marked :attr:`Snapshot.late`. The wait and the read each take at most
         :attr:`timeout_s`.
         """
 
-        late = self._lock.locked()
+        # Counted, not read off the lock: a released lock reads free before its next waiter
+        # resumes, and a read starting then would queue behind that waiter unmarked.
+        late = self._reads > 0
+        self._reads += 1
 
+        try:
+            return await self._read(late=late)
+
+        finally:
+            self._reads -= 1
+
+    async def _read(self, *, late: bool) -> Snapshot:
         try:
             async with asyncio.timeout(self.timeout_s):
                 await self._lock.acquire()

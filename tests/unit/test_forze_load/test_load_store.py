@@ -56,6 +56,23 @@ class _SlowSampler(StoreSampler):
         return Snapshot(statements=taken, exec_ms=0.0, dealloc=0, wal_bytes=taken)
 
 
+class _GatedSampler(StoreSampler):
+    """A sampler whose first read holds the connection until *gate* is set."""
+
+    def __init__(self, gate: asyncio.Event) -> None:
+        super().__init__(PostgresStore(dsn_env="FORZE_LOAD_TEST_STORE_DSN"), timeout_s=5.0)
+        self.gate = gate
+        self.order: list[int] = []
+
+    async def _snapshot(self) -> Snapshot:
+        self.order.append(len(self.order) + 1)
+
+        if len(self.order) == 1:
+            await self.gate.wait()
+
+        return Snapshot(statements=0, dealloc=0)
+
+
 class TestStoreSampler:
     async def test_a_read_queued_behind_another_does_not_mark_its_edge(self) -> None:
         # Edge 2 is asked for once ten statements ran, and reads its counters after twenty:
@@ -77,6 +94,23 @@ class TestStoreSampler:
         assert record["statements_per_call"] is None
         assert record["wal_kb_per_1k_calls"] is None
         assert "late" in record["note"]
+
+    async def test_a_read_that_starts_as_the_lock_changes_hands_is_late_too(self) -> None:
+        # The first read releases the connection to the second, and before the second
+        # resumes, a third starts: the lock reads free, yet the third queues behind it.
+        gate = asyncio.Event()
+        sampler = _GatedSampler(gate)
+        first_read = asyncio.create_task(sampler.snapshot())
+        await asyncio.sleep(0)
+        second_read = asyncio.create_task(sampler.snapshot())
+        await asyncio.sleep(0)
+        gate.set()
+        third_read = asyncio.create_task(sampler.snapshot())
+
+        first, second, third = await asyncio.gather(first_read, second_read, third_read)
+
+        assert sampler.order == [1, 2, 3]
+        assert (first.late, second.late, third.late) == (False, True, True)
 
 
 class TestStoreRecord:
