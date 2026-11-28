@@ -109,9 +109,10 @@ class LoggingMiddleware:
         except Exception as exc:
             # fallback only for unhandled exceptions
             process_time_ms = int((time.perf_counter() - start_time) * 1000)
-            self._log_exception(request, scope, process_time_ms, exc)
-
+            # Built first: an app's status_by_code may answer it with another status.
             response = build_unhandled_exception_response(scope)
+            self._log_exception(request, scope, process_time_ms, exc, response.status_code)
+
             await response(scope, receive, send)
 
     # ....................... #
@@ -170,8 +171,9 @@ class LoggingMiddleware:
         scope: Scope,
         process_time_ms: int,
         exc: BaseException,
+        status_code: int,
     ) -> None:
-        log_extra = self._prepare_log_extra(request, scope, 500, process_time_ms)
+        log_extra = self._prepare_log_extra(request, scope, status_code, process_time_ms)
         logger.critical_exception("Unhandled exception", exc=exc, **log_extra)
 
 

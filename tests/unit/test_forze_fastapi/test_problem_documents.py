@@ -352,6 +352,26 @@ class TestStatusByCode:
 
         assert rendering.status_by_code["x"] == 409
 
+    def test_an_unhandled_error_logs_the_status_it_answers_with(self) -> None:
+        app = _app(ErrorRendering(status_by_code={"core.internal": 503}), exc.internal("x"))
+        app.add_middleware(_Raising, error=RuntimeError("boom"))
+        app.add_middleware(LoggingMiddleware)
+        logged: list[int] = []
+        original = LoggingMiddleware._prepare_log_extra
+
+        def spy(self: Any, request: Any, scope: Any, status: int, ms: int) -> Any:
+            logged.append(status)
+            return original(self, request, scope, status, ms)
+
+        LoggingMiddleware._prepare_log_extra = spy  # type: ignore[method-assign]
+        try:
+            response = _get(app, "/anything")
+        finally:
+            LoggingMiddleware._prepare_log_extra = original  # type: ignore[method-assign]
+
+        assert response.status_code == 503
+        assert logged == [503]
+
     def test_the_mapping_cannot_be_changed_after_construction(self) -> None:
         codes = {"x": 409}
         rendering = ErrorRendering(status_by_code=codes)
