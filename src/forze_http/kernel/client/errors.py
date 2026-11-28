@@ -22,7 +22,13 @@ from forze.base.exceptions import (
 )
 from forze.base.primitives import utcnow
 
+from .value_objects import RetryAfterHeader
+
 # ----------------------- #
+
+RETRY_AFTER_HEADERS_EXTENSION = "forze.retry_after_headers"
+"""Request extension carrying the client's :attr:`HttpConfig.retry_after_headers` to the
+mapper, which sees only the failed exchange."""
 
 
 def _response_status(exc: BaseException) -> int | None:
@@ -36,9 +42,32 @@ _MAX_RETRY_AFTER = 3600.0
 """The longest ``Retry-After`` carried, in seconds: past it the value is noise, not a schedule."""
 
 
-def _retry_after(response: httpx.Response) -> float | None:
-    """Seconds the upstream asked to wait (``Retry-After`` as seconds or an HTTP date),
-    within ``[0, 3600]``, or ``None`` when it sent none that parses."""
+def _upstream_retry_after(response: httpx.Response, header: RetryAfterHeader) -> float | None:
+    """Seconds an upstream-specific *header* asks to wait, or ``None`` unless it holds a
+    finite non-negative number."""
+
+    try:
+        value = float(response.headers.get(header.name, "").strip())
+
+    except ValueError:
+        return None
+
+    if not 0 <= value < float("inf"):  # also refuses NaN
+        return None
+
+    return value / 1000 if header.unit == "milliseconds" else value
+
+
+def _retry_after(
+    response: httpx.Response, headers: tuple[RetryAfterHeader, ...] = ()
+) -> float | None:
+    """Seconds the upstream asked to wait — the first of *headers* that parses, else
+    ``Retry-After`` as seconds or an HTTP date — within ``[0, 3600]``, or ``None`` when it
+    sent none that parses."""
+
+    for header in headers:
+        if (seconds := _upstream_retry_after(response, header)) is not None:
+            return min(seconds, _MAX_RETRY_AFTER)
 
     value = response.headers.get("retry-after", "").strip()
 
@@ -105,7 +134,10 @@ def _httpx_eh(  # skipcq: PY-R1000
                 )
 
             if status == 429:
-                retry_after = _retry_after(http_err.response)
+                retry_after = _retry_after(
+                    http_err.response,
+                    http_err.request.extensions.get(RETRY_AFTER_HEADERS_EXTENSION, ()),
+                )
 
                 return forze_exc.throttled(
                     "HTTP request throttled.",

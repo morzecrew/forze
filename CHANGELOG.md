@@ -15,6 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Access tokens can be signed with EdDSA**: `LocalAsymmetricSigner(private_key=<Ed25519 key>, algorithm="EdDSA")`, published by `jwks_document` as an `OKP` key.
 
+- **An outbound HTTP client reads an upstream's own retry header on a 429**: `HttpConfig(retry_after_headers=(RetryAfterHeader("X-Lognex-Retry-After", "milliseconds"), ...))`, read in order before `Retry-After` into the `throttled` error's `retry_after`.
+
 ### Changed
 
 - ...

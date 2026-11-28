@@ -4,7 +4,7 @@ from .client import HttpClient
 from .port import HttpClientPort
 from .routed_client import RoutedHttpClient
 from .routing_credentials import HttpRoutingCredentials
-from .value_objects import HttpConfig
+from .value_objects import HttpConfig, RetryAfterHeader
 
 # ----------------------- #
 
@@ -13,5 +13,6 @@ __all__ = [
     "HttpClientPort",
     "HttpConfig",
     "HttpRoutingCredentials",
+    "RetryAfterHeader",
     "RoutedHttpClient",
 ]

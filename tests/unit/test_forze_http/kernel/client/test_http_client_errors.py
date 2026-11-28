@@ -7,11 +7,17 @@ import httpx
 import pytest
 
 from forze.base.exceptions import (
+    CoreException,
     ExceptionKind,
     exception_egress_policy,
     make_http_exception_mapper,
 )
-from forze_http.kernel.client.errors import _httpx_eh, exc_interceptor
+from forze_http.kernel.client import HttpClient, HttpConfig, RetryAfterHeader
+from forze_http.kernel.client.errors import (
+    RETRY_AFTER_HEADERS_EXTENSION,
+    _httpx_eh,
+    exc_interceptor,
+)
 
 # ----------------------- #
 
@@ -175,3 +181,78 @@ def test_assembled_chain_reaches_httpx_mapper() -> None:
     assert out is not None
     assert out.kind == ExceptionKind.NOT_FOUND
     assert out.code != "core.unhandled"
+
+
+# ....................... #
+
+
+_LOGNEX = RetryAfterHeader("X-Lognex-Retry-After", "milliseconds")
+_WB = RetryAfterHeader("X-Ratelimit-Retry")
+
+
+def _throttled_with(headers: dict[str, str], hints: tuple[RetryAfterHeader, ...]) -> float | None:
+    error = _status_error(429, dict(headers))
+    error.request.extensions[RETRY_AFTER_HEADERS_EXTENSION] = hints
+    mapped = _httpx_eh(error, site="http.test")
+
+    assert mapped is not None and mapped.kind is ExceptionKind.THROTTLED
+    return (mapped.details or {}).get("retry_after")
+
+
+@pytest.mark.parametrize(
+    ("headers", "expected"),
+    [
+        ({"X-Lognex-Retry-After": "1500"}, 1.5),
+        ({"X-Ratelimit-Retry": "4"}, 4.0),
+        # The first configured header that parses wins over the rest and over Retry-After.
+        ({"X-Lognex-Retry-After": "250", "X-Ratelimit-Retry": "9", "Retry-After": "30"}, 0.25),
+        ({"X-Lognex-Retry-After": "soon", "X-Ratelimit-Retry": "2.5"}, 2.5),
+        ({"X-Lognex-Retry-After": "-1", "Retry-After": "30"}, 30.0),
+        ({"X-Ratelimit-Retry": "nan", "Retry-After": "30"}, 30.0),
+        ({"X-Ratelimit-Retry": "inf"}, None),
+        ({"X-Ratelimit-Retry": "99999"}, 3600.0),
+        ({}, None),
+    ],
+)
+def test_a_throttle_reads_the_configured_headers_first(
+    headers: dict[str, str], expected: float | None
+) -> None:
+    assert _throttled_with(headers, (_LOGNEX, _WB)) == expected
+
+
+def test_an_unconfigured_vendor_header_is_ignored() -> None:
+    assert _throttled_with({"X-Ratelimit-Retry": "4"}, ()) is None
+
+
+async def test_the_client_carries_its_configured_headers_to_the_error() -> None:
+    client = HttpClient()
+    await client.initialize(
+        "https://upstream.test",
+        config=HttpConfig(retry_after_headers=(_LOGNEX,)),
+        transport=httpx.MockTransport(
+            lambda _request: httpx.Response(429, headers={"X-Lognex-Retry-After": "2000"})
+        ),
+    )
+
+    try:
+        with pytest.raises(CoreException) as caught:
+            await client.request("GET", "/items")
+
+        with pytest.raises(CoreException) as streamed:
+            async with client.stream("GET", "/items"):
+                pass
+
+    finally:
+        await client.close()
+
+    for error in (caught.value, streamed.value):
+        assert error.kind is ExceptionKind.THROTTLED
+        assert error.details is not None and error.details["retry_after"] == 2.0
+
+
+def test_a_retry_after_header_needs_a_name_and_a_known_unit() -> None:
+    with pytest.raises(ValueError):
+        RetryAfterHeader("")
+
+    with pytest.raises(ValueError):
+        RetryAfterHeader("X-Wait", "minutes")  # type: ignore[arg-type]
