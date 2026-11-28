@@ -2,10 +2,11 @@
 
 import pytest
 
+from forze.application.execution.operations.descriptors import OperationDescriptor
 from forze.application.execution.operations.planning import OperationPlan
 from forze.application.execution.operations.registry import OperationRegistry
 from forze.base.exceptions import exc
-from forze.base.primitives import StrKeyNamespace
+from forze.base.primitives import StrKeyNamespace, str_key_selector
 
 
 class TestOperationRegistryMutations:
@@ -68,3 +69,63 @@ class TestOperationRegistryMutations:
         )
 
         assert ns.key("get") in reg.get_plans()
+
+
+class TestOperationRegistryWithout:
+    def test_drops_handler_plan_and_descriptor(self) -> None:
+        ns = StrKeyNamespace(prefix="docs")
+        reg = (
+            OperationRegistry()
+            .set_handlers({"get": lambda _ctx: None, "kill": lambda _ctx: None}, namespace=ns)
+            .set_descriptors(
+                {
+                    "get": OperationDescriptor(title="Get"),
+                    "kill": OperationDescriptor(title="Kill"),
+                },
+                namespace=ns,
+            )
+            .extend_plan("kill", OperationPlan(), namespace=ns)
+            .commit_patch(str_key_selector.all_keys(), OperationPlan())
+        )
+
+        left = reg.without("kill", namespace=ns)
+
+        assert left.operation_keys() == {ns.key("get")}
+        assert ns.key("kill") not in left.get_plans()
+        assert set(left.get_descriptors()) == {ns.key("get")}
+        assert left.get_patches() == reg.get_patches()
+        assert ns.key("kill") in reg.operation_keys()
+
+    def test_a_patch_left_matching_nothing_still_freezes(self) -> None:
+        reg = (
+            OperationRegistry()
+            .set_handlers({"get": lambda _ctx: None, "kill": lambda _ctx: None})
+            .set_descriptors(
+                {"get": OperationDescriptor(title="Get"), "kill": OperationDescriptor(title="Kill")}
+            )
+            .commit_patch(str_key_selector.exact("kill"), OperationPlan())
+        )
+
+        left = reg.without("kill")
+
+        assert left.get_patches() == ()
+        assert set(left.freeze().handlers) == {"get"}
+
+    def test_a_patch_for_operations_a_later_merge_adds_stays(self) -> None:
+        reg = (
+            OperationRegistry()
+            .set_handlers({"get": lambda _ctx: None, "kill": lambda _ctx: None})
+            .commit_patch(str_key_selector.prefix("search."), OperationPlan())
+        )
+
+        assert reg.without("kill").get_patches() == reg.get_patches()
+
+    def test_unknown_operation_is_refused(self) -> None:
+        reg = OperationRegistry(handlers={"op": lambda _ctx: None})
+
+        with pytest.raises(exc, match="missing"):
+            reg.without("op", "missing")
+
+    def test_requires_operations(self) -> None:
+        with pytest.raises(exc, match="No operations"):
+            OperationRegistry().without()

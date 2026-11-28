@@ -20,9 +20,9 @@ from forze.base.exceptions._utils import reraise_mapped
 from forze.base.primitives import GuardedLifecycle, JsonDict
 
 from .._logger import logger
-from .errors import exc_interceptor
+from .errors import RETRY_AFTER_HEADERS_EXTENSION, exc_interceptor
 from .port import HttpClientPort
-from .value_objects import HttpConfig
+from .value_objects import HttpConfig, RetryAfterHeader
 
 # ----------------------- #
 
@@ -309,6 +309,7 @@ class HttpClient(HttpClientPort):
     __client: httpx.AsyncClient | None = attrs.field(default=None, init=False)
     __base_url: str | None = attrs.field(default=None, init=False)
     __max_response_bytes: int | None = attrs.field(default=None, init=False)
+    __retry_after_headers: tuple[RetryAfterHeader, ...] = attrs.field(default=(), init=False)
     __default_headers: dict[str, str] = attrs.field(factory=dict, init=False)
     __lifecycle: GuardedLifecycle = attrs.field(factory=GuardedLifecycle, init=False)
     __in_flight: int = attrs.field(default=0, init=False)
@@ -354,6 +355,7 @@ class HttpClient(HttpClientPort):
             cfg = config or HttpConfig()
             self.__base_url = base_url
             self.__max_response_bytes = cfg.max_response_bytes
+            self.__retry_after_headers = cfg.retry_after_headers
             self.__default_headers = dict(default_headers or {})
 
             # A cap holds only on codings decoded here step by step, so ask for no other.
@@ -382,6 +384,16 @@ class HttpClient(HttpClientPort):
             setup,
             ready=lambda: self.__client is not None,
         )
+
+    # ....................... #
+
+    def __extensions(self) -> dict[str, Any] | None:
+        """Request extensions the error mapper reads: the configured retry-after headers."""
+
+        if not self.__retry_after_headers:
+            return None
+
+        return {RETRY_AFTER_HEADERS_EXTENSION: self.__retry_after_headers}
 
     # ....................... #
 
@@ -451,6 +463,7 @@ class HttpClient(HttpClientPort):
                 data=data,
                 headers=headers,
                 timeout=request_timeout,
+                extensions=self.__extensions(),
             ) as streaming:
                 response = await _buffered(streaming, max_bytes)
 
@@ -487,6 +500,7 @@ class HttpClient(HttpClientPort):
                 data=data,
                 headers=headers,
                 timeout=request_timeout,
+                extensions=self.__extensions(),
             ) as streaming:
                 # A rejected response is read whole under the same cap as `request`, so the
                 # error carries its body; only a success is handed over unread.

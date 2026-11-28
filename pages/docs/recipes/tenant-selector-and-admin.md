@@ -147,6 +147,43 @@ admin view, where that genuinely is the question.
 Like the rest of the admin plane, this lists **every** tenant in the deployment, including ones
 the caller belongs to none of — put it behind your authz hooks.
 
+Tenants come in id order. To walk them all, page by the last id rather than by offset:
+`list_tenants(after=last_id)` never skips or repeats a tenant that existed when the walk
+began, where an offset shifts when a tenant is added or removed. A tenant provisioned during
+the walk is visited only if its id sorts past the page the walk has reached, so a sweep that
+must reach every tenant runs again later. `each_tenant` does the paging:
+
+```python
+from forze_kits.integrations.tenants import each_tenant
+
+async for tenant in each_tenant(mgmt, active_only=True):
+    ...
+```
+
+### Run a pass for every tenant
+
+`for_each_tenant` runs your work once per tenant, with that tenant bound on the context, and
+keeps going when one tenant fails:
+
+```python
+from forze_kits.integrations.tenants import each_tenant, for_each_tenant
+
+async def maintain(tenant: TenantIdentity) -> int:
+    return await compact_lake(ctx, tenant.tenant_id)
+
+fan = await for_each_tenant(
+    ctx, each_tenant(mgmt, active_only=True), maintain, what="Lake maintenance"
+)
+fan.results    # {tenant_id: 12, ...}
+fan.failures   # {tenant_id: CoreException(...)}, each already logged
+```
+
+A tenant whose work raises is logged as "Lake maintenance failed for tenant" and recorded in
+`failures`. Cancellation stops the pass, and so does a wiring error no tenant can clear, such as
+a binding the deployment is missing. `tenants` also takes a plain list of ids. With
+`concurrency=4`, up to four tenants run at once, each in a task of its own, so their work must
+not share a transaction.
+
 ## Notes
 
 - **Both build on the base wiring.** The middleware, deps modules, and enforcement hooks come

@@ -1,4 +1,4 @@
-"""Pluggable JWT signers — symmetric (HS256) and asymmetric (RS256/ES256).
+"""Pluggable JWT signers — symmetric (HS256) and asymmetric (RS256/ES256/EdDSA).
 
 The :class:`SignerPort` abstracts how an access token's ``header.payload`` signing
 input is signed and verified, so the private key can live anywhere: an in-process
@@ -17,7 +17,7 @@ from collections.abc import Awaitable
 from typing import Any, Protocol, final
 
 import attrs
-from jwt.algorithms import ECAlgorithm, HMACAlgorithm, RSAAlgorithm
+from jwt.algorithms import ECAlgorithm, HMACAlgorithm, OKPAlgorithm, RSAAlgorithm
 
 from forze.base.exceptions import exc
 
@@ -31,7 +31,7 @@ class SignerPort(Protocol):
 
     @property
     def algorithm(self) -> str:
-        """JWS algorithm (e.g. ``HS256``, ``RS256``, ``ES256``) written to the header."""
+        """JWS algorithm (e.g. ``HS256``, ``RS256``, ``ES256``, ``EdDSA``) written to the header."""
 
         ...  # pragma: no cover
 
@@ -63,7 +63,10 @@ class SignerPort(Protocol):
 # ....................... #
 
 
-def _asymmetric_algorithm(algorithm: str) -> RSAAlgorithm | ECAlgorithm:
+def _asymmetric_algorithm(algorithm: str) -> RSAAlgorithm | ECAlgorithm | OKPAlgorithm:
+    if algorithm == "EdDSA":
+        return OKPAlgorithm()
+
     digest = f"SHA{algorithm[2:]}"  # RS256 -> SHA256, ES384 -> SHA384, ...
 
     if algorithm.startswith("RS"):
@@ -109,7 +112,7 @@ class Hs256Signer:
 @final
 @attrs.define(slots=True, frozen=True, kw_only=True)
 class LocalAsymmetricSigner:
-    """Asymmetric signer using an in-process private key (RS256/ES256).
+    """Asymmetric signer using an in-process private key (RS256/ES256/EdDSA).
 
     The key is held by the process — for a BYOK posture where the private key
     never leaves a KMS, implement :class:`SignerPort` against that KMS instead.
@@ -117,10 +120,11 @@ class LocalAsymmetricSigner:
     """
 
     private_key: Any = attrs.field(repr=False)
-    """A ``cryptography`` private key (RSA or EC)."""
+    """A ``cryptography`` private key: RSA, EC, or Ed25519 for ``EdDSA``."""
 
     algorithm: str = "RS256"
-    """``RS256``/``RS384``/``RS512`` or ``ES256``/``ES384``/``ES512``."""
+    """``RS256``/``RS384``/``RS512``, ``ES256``/``ES384``/``ES512``, or ``EdDSA`` (an
+    Ed25519 key, published as an ``OKP`` JWK)."""
 
     kid: str | None = None
     """Optional key id, surfaced in the public JWK for key rotation."""
@@ -151,7 +155,7 @@ async def jwks_document(*signers: SignerPort) -> dict[str, Any]:
     """Build a JWKS (``{"keys": [...]}``) from the asymmetric *signers*.
 
     Symmetric signers contribute nothing (their key must stay secret). Serve the
-    result at a ``jwks_uri`` so verifiers can validate RS256/ES256 tokens.
+    result at a ``jwks_uri`` so verifiers can validate RS256/ES256/EdDSA tokens.
     """
 
     keys = [jwk for signer in signers if (jwk := await signer.public_jwk()) is not None]
