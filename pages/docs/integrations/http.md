@@ -225,6 +225,9 @@ config = HttpConfig(
 )
 ```
 
+`HttpSettings` takes the same list as a mapping from header name to unit, in order:
+`{"X-Lognex-Retry-After": "milliseconds", "X-Ratelimit-Retry": "seconds"}`.
+
 A refused credential is `infrastructure` rather than `configuration` because a supervised
 loop stops for good on `configuration`, so a rotated credential would need a restart.
 

@@ -7,12 +7,13 @@ constant somewhere in the caller.
 """
 
 from datetime import timedelta
+from typing import Literal
 
 from pydantic import BaseModel, Field, SecretStr
 
 from forze.base.settings import configured_fields
 
-from .kernel.client import HttpConfig
+from .kernel.client import HttpConfig, RetryAfterHeader
 
 # ----------------------- #
 
@@ -47,6 +48,10 @@ class HttpSettings(BaseModel):
     """Cap on a buffered response body. Unset keeps :class:`HttpConfig`'s own default —
     which is the one an outbound call to a service that starts streaming depends on."""
 
+    retry_after_headers: dict[str, Literal["seconds", "milliseconds"]] | None = None
+    """Upstream-specific headers naming the wait a ``429`` asks for, each with its unit, read
+    in the order given before ``Retry-After`` (:attr:`HttpConfig.retry_after_headers`)."""
+
     # ....................... #
 
     @property
@@ -58,7 +63,14 @@ class HttpSettings(BaseModel):
         settings object that is otherwise fine.
         """
 
-        return HttpConfig(**configured_fields(self, CLIENT_FIELDS))
+        fields = configured_fields(self, CLIENT_FIELDS)
+
+        if self.retry_after_headers is not None:
+            fields["retry_after_headers"] = tuple(
+                RetryAfterHeader(name, unit) for name, unit in self.retry_after_headers.items()
+            )
+
+        return HttpConfig(**fields)
 
 
 # ....................... #
