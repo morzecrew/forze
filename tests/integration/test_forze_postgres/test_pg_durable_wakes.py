@@ -20,6 +20,7 @@ pytest.importorskip("psycopg")
 
 from forze.application.contracts.durable.function import DurableCoalesceDue
 from forze.application.execution import DepsRegistry, ExecutionContext, ExecutionRuntime
+from forze.base.exceptions import CoreException
 from forze_kits.integrations.durable import (
     DurableFunctionRegistry,
     DurableFunctionRunner,
@@ -138,6 +139,30 @@ class TestAnnouncements:
             "reindex", input_json=None, coalesce_key="c", coalesce_due=DurableCoalesceDue.SOONER
         )
         assert await asyncio.wait_for(heard.get(), timeout=5) == "reindex"
+
+    async def test_a_joined_run_is_announced_under_its_own_function(
+        self, store: PostgresDurableRunStore, heard: asyncio.Queue[str | None]
+    ) -> None:
+        # Coalesce keys are not per function: another function's submit can join the run.
+        await store.enqueue(
+            "reindex", input_json=None, coalesce_key="c", available_in=timedelta(hours=1)
+        )
+        assert await asyncio.wait_for(heard.get(), timeout=5) == "reindex"
+
+        await store.enqueue(
+            "report", input_json=None, coalesce_key="c", coalesce_due=DurableCoalesceDue.SOONER
+        )
+
+        assert await asyncio.wait_for(heard.get(), timeout=5) == "reindex"
+
+    async def test_a_run_whose_announcement_fails_is_not_recorded(
+        self, pg_client: PostgresClient, run_table: str, store: PostgresDurableRunStore
+    ) -> None:
+        # Postgres refuses a notification payload of 8000 bytes or more.
+        with pytest.raises(CoreException):
+            await store.enqueue("x" * 9000, input_json=None)
+
+        assert await pg_client.fetch_value(f"SELECT count(*) FROM {run_table}") == 0
 
     async def test_a_submit_that_claims_its_own_run_announces_nothing(
         self, store: PostgresDurableRunStore, heard: asyncio.Queue[str | None]

@@ -287,6 +287,27 @@ class TestRunNow:
 
         assert heard == [None, "draft"]
 
+    async def test_a_joined_run_is_announced_under_its_own_function(self) -> None:
+        state = MockState()
+        runner = _runner()
+        runtime = _runtime(state)
+        heard: list[str | None] = []
+        listener = asyncio.create_task(state.durable_wakes.listen(heard.append))
+        await asyncio.sleep(0)
+
+        async with runtime.scope():
+            ctx = runtime.get_context()
+            await runner.enqueue(ctx, "load", coalesce_key="k", run_in=timedelta(hours=1))
+            # Coalesce keys are not per function: another function's submit joins the run.
+            await runner.enqueue(
+                ctx, "draft", coalesce_key="k", coalesce_due=DurableCoalesceDue.SOONER
+            )
+
+        listener.cancel()
+        await asyncio.gather(listener, return_exceptions=True)
+
+        assert heard == [None, "load", "load"]
+
     async def test_a_due_mode_without_a_coalesce_key_is_refused(self) -> None:
         state = MockState()
         runtime = _runtime(state)

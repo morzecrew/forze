@@ -245,7 +245,7 @@ class PostgresDurableRunStore(
 
         key_column = sql.SQL("idempotency_key")
         conflict: sql.Composable = sql.SQL("ON CONFLICT (idempotency_key) DO NOTHING")
-        returning = sql.SQL("run_id, available_at")
+        returning = sql.SQL("run_id, name, available_at")
         key = stored_idem
 
         if coalesce_key is not None:
@@ -261,35 +261,53 @@ class PostgresDurableRunStore(
             returning = sql.SQL(_COLUMNS)
             key = scope_tenant_key(coalesce_key, tenant_id)
 
-        row = await self.client.fetch_one(
-            sql.SQL(
-                """
-                INSERT INTO {table} AS t
-                    (run_id, name, status, {key_column}, input, tenant_id,
-                     attempts, leased_until, available_at, created_at, updated_at)
-                VALUES
-                    ({run_id}, {name}, 'pending', {key}, {input}, {tenant_id},
-                     0, NULL,
-                     COALESCE({available_at}::timestamptz,
-                              clock_timestamp() + {available_in}::interval),
-                     {now}, {now})
-                {conflict}
-                RETURNING {returning}
-                """
+        statement: sql.Composed = sql.SQL(
+            """
+            INSERT INTO {table} AS t
+                (run_id, name, status, {key_column}, input, tenant_id,
+                 attempts, leased_until, available_at, created_at, updated_at)
+            VALUES
+                ({run_id}, {name}, 'pending', {key}, {input}, {tenant_id},
+                 0, NULL,
+                 COALESCE({available_at}::timestamptz,
+                          clock_timestamp() + {available_in}::interval),
+                 {now}, {now})
+            {conflict}
+            RETURNING {returning}
+            """
+        ).format(
+            table=table.ident(),
+            key_column=key_column,
+            run_id=sql.Placeholder("run_id"),
+            name=sql.Placeholder("name"),
+            key=sql.Placeholder("key"),
+            input=sql.Placeholder("input"),
+            tenant_id=sql.Placeholder("tenant_id"),
+            available_at=sql.Placeholder("available_at"),
+            available_in=sql.Placeholder("available_in"),
+            now=sql.Placeholder("now"),
+            conflict=conflict,
+            returning=returning,
+        )
+
+        if wake and self.config.wake_channel is not None:
+            # One statement, so the run and its announcement commit or fail together. It
+            # names the stored run's function: a submit of another function can join it
+            # under the same key. A join announces only when it may have moved the due time.
+            statement = sql.SQL(
+                "WITH stored AS ({insert}) "
+                "SELECT stored.*, CASE WHEN stored.run_id = {run_id} OR {moves} "
+                "THEN pg_notify({channel}, stored.name) END AS announced "
+                "FROM stored"
             ).format(
-                table=table.ident(),
-                key_column=key_column,
+                insert=statement,
                 run_id=sql.Placeholder("run_id"),
-                name=sql.Placeholder("name"),
-                key=sql.Placeholder("key"),
-                input=sql.Placeholder("input"),
-                tenant_id=sql.Placeholder("tenant_id"),
-                available_at=sql.Placeholder("available_at"),
-                available_in=sql.Placeholder("available_in"),
-                now=sql.Placeholder("now"),
-                conflict=conflict,
-                returning=returning,
-            ),
+                moves=sql.Literal(coalesce_due is not DurableCoalesceDue.KEEP),
+                channel=sql.Literal(self.config.wake_channel),
+            )
+
+        row = await self.client.fetch_one(
+            statement,
             {
                 "run_id": run_id,
                 "name": name,
@@ -303,17 +321,10 @@ class PostgresDurableRunStore(
         )
 
         if row is not None and row["run_id"] != run_id:
-            # Coalesced onto the run already waiting for this key. Only a submit that may
-            # have moved its due time has news for a recovery loop.
-            if wake and coalesce_due is not DurableCoalesceDue.KEEP:
-                await self._wake(name)
-
+            # Coalesced onto the run already waiting for this key.
             return await self._record_from_row(row)
 
         if row is not None:
-            if wake:
-                await self._wake(name)
-
             return DurableRunRecord(
                 run_id=run_id,
                 name=name,
@@ -522,21 +533,6 @@ class PostgresDurableRunStore(
                 """
             ).format(table=table.ident(), filters=filters),
             params,
-        )
-
-    # ....................... #
-
-    async def _wake(self, name: str) -> None:
-        """Tell the recovery loops listening on the configured channel that a run of *name*
-        is waiting. Inside a transaction Postgres delivers it on commit, so no loop sweeps
-        for a run it cannot see yet, and a rollback sends nothing."""
-
-        if self.config.wake_channel is None:
-            return
-
-        await self.client.execute(
-            "SELECT pg_notify(%(channel)s, %(name)s)",
-            {"channel": self.config.wake_channel, "name": name},
         )
 
     # ....................... #

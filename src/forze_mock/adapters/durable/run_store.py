@@ -145,7 +145,7 @@ class MockDurableRunStore(
                             data["updated_at"] = utcnow()
 
                             if wake:
-                                self.state.durable_wakes.notify(name)
+                                self.state.durable_wakes.notify(data["name"])
 
                         return _to_record(data)
 
