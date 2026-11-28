@@ -16,13 +16,14 @@ backend.
 """
 
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from decimal import Decimal
 
 from pydantic_core import to_jsonable_python
 
 from forze.base.exceptions import exc
 from forze.base.serialization import decimal_text, sorted_set_items
+from forze.base.serialization.decimal import FIXED_POINT_EXPONENT
 
 # ----------------------- #
 
@@ -69,7 +70,7 @@ def normalize_property_filter(
 
     Keys are left alone; :func:`validate_property_filter_keys` owns those. A forze model
     writes a ``Decimal`` (and a set) differently, so an adapter matches with
-    :func:`property_filter_forms`, which gives both forms.
+    :func:`property_filter_forms`, which gives every form.
 
     A ``None`` value is not a way to ask for "unset": equality against null matches nothing
     on every backend, following Cypher's three-valued logic. Filtering for absent properties
@@ -85,18 +86,30 @@ def normalize_property_filter(
 # ....................... #
 
 
-def _model_text(value: object) -> object:
-    """*value* as a forze model writes it in JSON: a ``Decimal`` in fixed point and a set
+def _scaled_text(value: Decimal) -> str:
+    """*value* as an earlier forze model wrote it: fixed point with its trailing zeros
+    (``0.00000000``), unless its exponent is past :data:`FIXED_POINT_EXPONENT`."""
+
+    exponent = value.as_tuple().exponent
+
+    if isinstance(exponent, int) and abs(exponent) <= FIXED_POINT_EXPONENT:
+        return format(value, "f")
+
+    return str(value)
+
+
+def _model_text(value: object, decimal: Callable[[Decimal], str] = decimal_text) -> object:
+    """*value* as a forze model writes it in JSON: a ``Decimal`` by *decimal* and a set
     sorted, at any depth of a list or mapping; anything else as pydantic writes it."""
 
     if isinstance(value, Decimal):
-        return decimal_text(value)
+        return decimal(value)
 
     if isinstance(value, (list, tuple)):
-        return [_model_text(item) for item in value]
+        return [_model_text(item, decimal) for item in value]
 
     if isinstance(value, Mapping):
-        return {key: _model_text(item) for key, item in value.items()}
+        return {key: _model_text(item, decimal) for key, item in value.items()}
 
     if isinstance(value, (set, frozenset)):
         return to_jsonable_python(sorted_set_items(value))
@@ -105,20 +118,29 @@ def _model_text(value: object) -> object:
 
 
 def _stored_forms(value: object) -> list[object]:
-    """The texts *value* may be stored as: as a forze model writes it, and as a plain
-    pydantic model (and data written before forze did) does — one when they agree. A whole
-    write is one or the other, so two forms cover a value of any depth."""
+    """The texts *value* may be stored as: as a forze model writes it, as an earlier forze
+    model did (trailing zeros kept), and as a plain pydantic model (and data written before
+    forze did) does — without repeats. A whole write is one of them, so three forms cover a
+    value of any depth."""
 
-    forms = [_model_text(value), to_jsonable_python(value)]
+    forms: list[object] = []
 
-    return forms[:1] if forms[0] == forms[1] else forms
+    for form in (
+        _model_text(value),
+        _model_text(value, _scaled_text),
+        to_jsonable_python(value),
+    ):
+        if form not in forms:
+            forms.append(form)
+
+    return forms
 
 
 def property_filter_forms(
     property_filter: Mapping[str, object] | None,
 ) -> dict[str, list[object]] | None:
     """Each filter key with the stored values it matches, as :func:`normalize_property_filter`
-    normalizes them; a ``Decimal`` matches either of its two texts.
+    normalizes them; a ``Decimal`` matches any of its texts.
 
     A property matches when it equals any of its key's values. What an adapter evaluates;
     ``None`` for an empty filter.

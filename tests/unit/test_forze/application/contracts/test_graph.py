@@ -979,18 +979,25 @@ class TestPropertyFilterHelpers:
 
         assert normalized == {"ref": str(ref), "count": 3, "name": "x"}
 
-    def test_a_decimal_filter_matches_either_text_it_may_be_stored_as(self) -> None:
-        """A forze model writes ``0.00000000`` where a plain model (and data written before
-        forze did) holds ``0E-8``; a filter on the value matches both."""
+    def test_a_decimal_filter_matches_any_text_it_may_be_stored_as(self) -> None:
+        """A forze model writes ``0``, an earlier one wrote ``0.00000000``, and a plain model
+        (and data written before forze did) holds ``0E-8``; a filter on the value matches
+        all three."""
 
         forms = property_filter_forms(
-            {"zero": Decimal("0E-8"), "big": Decimal("1E+3"), "plain": Decimal("1.5")}
+            {
+                "zero": Decimal("0E-8"),
+                "big": Decimal("1E+3"),
+                "plain": Decimal("1.5"),
+                "scaled": Decimal("5.0000"),
+            }
         )
 
         assert forms == {
-            "zero": ["0.00000000", "0E-8"],
+            "zero": ["0", "0.00000000", "0E-8"],
             "big": ["1000", "1E+3"],
             "plain": ["1.5"],
+            "scaled": ["5", "5.0000"],
         }
         assert property_filter_forms(None) is None
 
