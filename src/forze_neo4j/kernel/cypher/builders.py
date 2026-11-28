@@ -634,7 +634,7 @@ def _where(*preds: str) -> str:
 
 def property_predicate(alias: str, keys: Sequence[str]) -> str:
     """``AND`` predicate over *keys*, each property equal to one of the list ``$pf_<key>``
-    holds (one value, or a ``Decimal``'s two texts); empty for no keys.
+    holds (one value, or a ``Decimal``'s texts); empty for no keys.
 
     Each key lands inside a ``$pf_<key>`` parameter *name*, which — unlike the property
     access, protected by :func:`quote` — cannot be backtick-quoted. Keys are therefore

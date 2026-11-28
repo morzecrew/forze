@@ -18,6 +18,7 @@ from forze.base.exceptions import exc
 
 from ._target import require_path
 from .auth import Auth, AuthSession, HeadersFn
+from .store import PostgresStore
 
 # ----------------------- #
 
@@ -283,6 +284,11 @@ class LoadPlan:
     """Where a :class:`~forze_load.Soak` scrapes the app's Prometheus text: a path on the
     target, read without a credential. ``None`` soaks on client numbers only. Ramps never
     read it."""
+
+    store: PostgresStore | None = None
+    """A database to read beside the app around each step or window: statements and
+    database time per call, WAL per thousand calls, and the outbox's backlog. ``None``
+    reads nothing from the store. Realtime runs never read it."""
 
     allow_writes: bool = False
     """Allow scenarios declared ``writes=True``. Even then the host must be allowlisted."""

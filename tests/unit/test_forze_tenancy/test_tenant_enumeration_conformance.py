@@ -132,3 +132,34 @@ async def test_paging_walks_every_tenant_exactly_once() -> None:
 
     assert len(seen) == total == 5
     assert len({t.tenant_id for t in seen}) == 5  # no repeats across page boundaries
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("make", [_real_adapter, _mock_port])
+async def test_paging_after_the_last_id_walks_every_tenant_once(make: Any) -> None:
+    port = make()
+    tenants, deactivated = await _script(port)
+
+    async def _walk(*, active_only: bool) -> tuple[list[TenantIdentity], list[int]]:
+        seen: list[TenantIdentity] = []
+        totals: list[int] = []
+        after = None
+
+        while True:
+            page, total = await port.list_tenants(limit=2, after=after, active_only=active_only)
+            totals.append(total)
+
+            if not page:
+                return seen, totals
+
+            seen.extend(page)
+            after = page[-1].tenant_id
+
+    every, totals = await _walk(active_only=False)
+    active, _ = await _walk(active_only=True)
+
+    assert [t.tenant_id for t in every] == sorted(t.tenant_id for t in tenants)
+    assert totals == [5, 3, 1, 0]  # the total counts what is left past `after`
+    assert [t.tenant_id for t in active] == sorted(
+        t.tenant_id for t in tenants if t.tenant_id != deactivated.tenant_id
+    )

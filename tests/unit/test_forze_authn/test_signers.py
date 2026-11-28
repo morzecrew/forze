@@ -7,7 +7,7 @@ from uuid import uuid4
 
 import jwt
 import pytest
-from cryptography.hazmat.primitives.asymmetric import ec, rsa
+from cryptography.hazmat.primitives.asymmetric import ec, ed25519, rsa
 from jwt import PyJWK
 
 from forze.base.exceptions import CoreException
@@ -45,6 +45,7 @@ async def test_hs256_round_trip() -> None:
     [
         (lambda: rsa.generate_private_key(public_exponent=65537, key_size=2048), "RS256"),
         (lambda: ec.generate_private_key(ec.SECP256R1()), "ES256"),
+        (ed25519.Ed25519PrivateKey.generate, "EdDSA"),
     ],
 )
 async def test_asymmetric_round_trip(signer_factory, alg) -> None:  # type: ignore[no-untyped-def]
@@ -77,6 +78,24 @@ async def test_asymmetric_token_verifiable_via_jwks() -> None:
 
     public_key = PyJWK(doc["keys"][0]).key
     claims = jwt.decode(token, key=public_key, algorithms=["RS256"], issuer="it", audience="api")
+    assert claims["sub"] == str(pid)
+
+
+async def test_eddsa_token_verifiable_via_an_okp_jwk() -> None:
+    """An external verifier validates our EdDSA token using only its published OKP key."""
+
+    signer = LocalAsymmetricSigner(
+        private_key=ed25519.Ed25519PrivateKey.generate(), algorithm="EdDSA", kid="ed-1"
+    )
+    pid = uuid4()
+    token = await _svc(signer).issue_token(principal_id=pid)
+
+    (jwk,) = (await jwks_document(signer))["keys"]
+    assert (jwk["kty"], jwk["crv"], jwk["alg"], jwk["kid"]) == ("OKP", "Ed25519", "EdDSA", "ed-1")
+    assert jwt.get_unverified_header(token)["alg"] == "EdDSA"
+
+    public_key = PyJWK(jwk).key
+    claims = jwt.decode(token, key=public_key, algorithms=["EdDSA"], issuer="it", audience="api")
     assert claims["sub"] == str(pid)
 
 

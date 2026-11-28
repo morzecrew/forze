@@ -979,20 +979,44 @@ class TestPropertyFilterHelpers:
 
         assert normalized == {"ref": str(ref), "count": 3, "name": "x"}
 
-    def test_a_decimal_filter_matches_either_text_it_may_be_stored_as(self) -> None:
-        """A forze model writes ``0.00000000`` where a plain model (and data written before
-        forze did) holds ``0E-8``; a filter on the value matches both."""
+    def test_a_decimal_filter_matches_any_text_it_may_be_stored_as(self) -> None:
+        """A forze model writes ``0``, an earlier one wrote ``0.00000000``, and a plain model
+        (and data written before forze did) holds ``0E-8``; a filter on the value matches
+        all three."""
 
         forms = property_filter_forms(
-            {"zero": Decimal("0E-8"), "big": Decimal("1E+3"), "plain": Decimal("1.5")}
+            {
+                "zero": Decimal("0E-8"),
+                "big": Decimal("1E+3"),
+                "plain": Decimal("1.5"),
+                "scaled": Decimal("5.0000"),
+            }
         )
 
         assert forms == {
-            "zero": ["0.00000000", "0E-8"],
+            "zero": ["0", "0.00000000", "0E-8"],
             "big": ["1000", "1E+3"],
             "plain": ["1.5"],
+            "scaled": ["5", "5.0000"],
         }
         assert property_filter_forms(None) is None
+
+    def test_a_decimal_filter_carries_its_own_scale_only(self) -> None:
+        """The texts are those of the value as given: a filter without the trailing zeros does
+        not reach a property an earlier forze model stored with them (``"5.0000"``)."""
+
+        assert property_filter_forms({"bare": Decimal("5")}) == {"bare": ["5"]}
+
+    def test_the_earlier_text_is_written_out_only_up_to_an_exponent_of_100(self) -> None:
+        """An earlier forze model wrote ``1.0E+101`` (exponent 100) out in full and kept
+        ``1.0E+102`` (exponent 101) scientific; the filter's earlier form does the same."""
+
+        assert property_filter_forms({"edge": Decimal("1.0E+101")}) == {
+            "edge": ["1E+101", "1" + "0" * 101, "1.0E+101"]
+        }
+        assert property_filter_forms({"past": Decimal("1.0E+102")}) == {
+            "past": ["1E+102", "1.0E+102"]
+        }
 
     def test_a_filter_form_is_what_a_forze_model_stores(self) -> None:
         """Whatever the value's shape, one of its forms is the text a forze model's JSON

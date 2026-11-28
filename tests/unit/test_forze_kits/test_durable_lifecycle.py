@@ -37,6 +37,7 @@ from forze_kits.integrations.durable import (
     resolve_durable_run_store,
 )
 from forze_kits.integrations.durable import lifecycle as lifecycle_mod
+from forze_kits.integrations.tenants import fan_out as fan_out_mod
 from forze_kits.integrations.durable.lifecycle import (
     _DurableRecoveryBackgroundShutdown,
     _DurableRecoveryBackgroundStartup,
@@ -195,7 +196,7 @@ class TestRecoveryPerTenant:
         a, b = uuid4(), uuid4()
         startup = _recovery_startup(runner=runner, tenants=lambda: [a, b])
 
-        with patch.object(lifecycle_mod, "logger") as log:
+        with patch.object(fan_out_mod, "logger") as log:
             await startup._recover_tick(ctx, [a, b])  # must not raise
 
         assert runner.recover.await_count == 2  # tenant b still swept after a failed
@@ -318,7 +319,7 @@ class TestSchedulerPerTenant:
         a, b = uuid4(), uuid4()
         startup = _scheduler_startup(scheduler=scheduler, tenants=lambda: [a, b])
 
-        with patch.object(lifecycle_mod, "logger") as log:
+        with patch.object(fan_out_mod, "logger") as log:
             await startup._fire_tick(ctx, [a, b])
 
         assert scheduler.tick.await_count == 2

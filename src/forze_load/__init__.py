@@ -29,6 +29,11 @@ times each write's frame at every subscriber it addresses, and drops every strea
 measure the resume from the last durable id each saw: ``Last-Event-ID`` on SSE, the
 ``last_event_id`` query parameter on a WebSocket.
 
+A plan that names a ``PostgresStore`` also reads the database around each step or window:
+statements and database time per call from ``pg_stat_statements``, WAL per thousand calls,
+and the outbox's backlog, so ``compare`` can gate on a call that started running more
+statements.
+
 Writes are off by default: a scenario declared ``writes=True`` is refused unless the plan
 allows writes and its host is loopback or allowlisted. Credentials come from environment
 variables only. Needs the ``load`` extra.
@@ -64,6 +69,7 @@ from .plan import (
 )
 from .realtime import Realtime
 from .report import Comparison, RunFile, compare_runs, parse_fail_on, read_run, summarize
+from .store import PostgresStore
 
 # ----------------------- #
 
@@ -82,6 +88,7 @@ __all__ = [
     "OpenRamp",
     "PasswordLogin",
     "PlanScenario",
+    "PostgresStore",
     "Principal",
     "Profile",
     "ReadSweep",

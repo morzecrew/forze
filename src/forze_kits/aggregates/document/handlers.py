@@ -81,6 +81,10 @@ class UpdateDocument[In: Bd, Cmd: Bd, Out: Bm](Handler[Du[In], Dur[Out]]):
     mapper: Mapper[In, Cmd]
     """Mapper that converts input DTO to update command."""
 
+    merge: bool = True
+    """Whether a stale revision merges (see :meth:`DocumentCommandPort.update`); ``False``
+    refuses any revision but the stored one with ``revision_mismatch``."""
+
     # ....................... #
 
     async def __call__(self, args: Du[In]) -> Dur[Out]:
@@ -97,6 +101,7 @@ class UpdateDocument[In: Bd, Cmd: Bd, Out: Bm](Handler[Du[In], Dur[Out]]):
             rev=args.rev,
             dto=cmd,
             return_diff=True,
+            merge=self.merge,
         )
 
         return DocumentUpdateRes(data=res, diff=diff)
@@ -115,6 +120,10 @@ class UpdateDocumentRecord[In: Bd, Cmd: Bd, Out: Bm](Handler[Du[In], Out]):
     mapper: Mapper[In, Cmd]
     """Mapper that converts input DTO to update command."""
 
+    merge: bool = True
+    """Whether a stale revision merges (see :meth:`DocumentCommandPort.update`); ``False``
+    refuses any revision but the stored one with ``revision_mismatch``."""
+
     # ....................... #
 
     async def __call__(self, args: Du[In]) -> Out:
@@ -126,7 +135,7 @@ class UpdateDocumentRecord[In: Bd, Cmd: Bd, Out: Bm](Handler[Du[In], Out]):
 
         cmd = await self.mapper(args.dto)
 
-        return await self.doc.update(pk=args.id, rev=args.rev, dto=cmd)
+        return await self.doc.update(pk=args.id, rev=args.rev, dto=cmd, merge=self.merge)
 
 
 # ....................... #

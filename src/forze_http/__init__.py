@@ -11,6 +11,7 @@ from forze_http.kernel.client import (
     HttpClientPort,
     HttpConfig,
     HttpRoutingCredentials,
+    RetryAfterHeader,
     RoutedHttpClient,
 )
 from forze_http.observability import instrument_http_clients
@@ -30,6 +31,7 @@ __all__ = [
     "HttpServiceTransport",
     "HttpAuthConfig",
     "HttpRoutingCredentials",
+    "RetryAfterHeader",
     "RoutedHttpClient",
     "http_lifecycle_step",
     "http_service_transport",

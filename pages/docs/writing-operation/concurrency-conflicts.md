@@ -75,6 +75,9 @@ that changes nothing. The check is atomic: the write matches the revision you
 passed, so a writer committing between the store's read and its write makes it
 fail too. `merge=False` with no revision to check is refused as `configuration`.
 
+A generated update asks for the same with `strict_revision=True` on `AggregateKit` or
+`build_document_registry`.
+
 An update that changes nothing writes nothing. Postgres checks its revision under
 a row lock, and Firestore in its transaction's read; both keep the row until
 commit. Mongo checks the revision it read and keeps nothing, since it locks a
