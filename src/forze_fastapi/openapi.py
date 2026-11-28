@@ -27,7 +27,7 @@ from fastapi.routing import APIRoute, iter_route_contexts
 from forze.base.exceptions import exc
 from forze.base.logging import Logger
 
-from .exceptions import ERROR_CODE_HEADER
+from .exceptions import ERROR_CODE_HEADER, PROBLEM_CONTENT_TYPE, _rendering_of
 
 # ----------------------- #
 
@@ -46,7 +46,6 @@ _REQUIRED_MARKER: Final = "x-forze-sent-fields-required"
 own, so asking for it in a later application still takes effect."""
 
 _ERROR_SCHEMA: Final = "ForzeErrorResponse"
-_ERROR_REF: Final = f"#/components/schemas/{_ERROR_SCHEMA}"
 
 _FASTAPI_ERROR_SCHEMAS: Final = ("HTTPValidationError", "ValidationError")
 """FastAPI's own 422 schemas; ``HTTPValidationError`` first, since it references the other."""
@@ -121,7 +120,33 @@ _ERROR_SCHEMA_BODY: Final[dict[str, Any]] = {
 }
 
 
-def _error_response(description: str) -> dict[str, Any]:
+_PROBLEM_SCHEMA: Final = "ForzeProblemDetails"
+
+_PROBLEM_SCHEMA_BODY: Final[dict[str, Any]] = {
+    "type": "object",
+    "title": _PROBLEM_SCHEMA,
+    "description": "The RFC 9457 problem document a failed request answers with.",
+    "required": ["type", "title", "status", "detail"],
+    "properties": {
+        "type": {
+            "type": "string",
+            "format": "uri-reference",
+            "description": "The problem type: the error code under the app's base URI, or `about:blank`.",
+        },
+        "title": {"type": "string", "description": "The HTTP status phrase."},
+        "status": {"type": "integer", "description": "The HTTP status code."},
+        "detail": _ERROR_SCHEMA_BODY["properties"]["detail"],
+        "instance": {
+            "type": "string",
+            "format": "uri-reference",
+            "description": "The path of the request that failed.",
+        },
+        **{name: _ERROR_SCHEMA_BODY["properties"][name] for name in ("code", "kind", "context")},
+    },
+}
+
+
+def _error_response(description: str, name: str, media_type: str) -> dict[str, Any]:
     return {
         "description": description,
         "headers": {
@@ -130,7 +155,7 @@ def _error_response(description: str) -> dict[str, Any]:
                 "schema": {"type": "string"},
             }
         },
-        "content": {"application/json": {"schema": {"$ref": _ERROR_REF}}},
+        "content": {media_type: {"schema": {"$ref": f"#/components/schemas/{name}"}}},
     }
 
 
@@ -315,15 +340,20 @@ def _render_text(node: Any, *, names: bool = False) -> None:
 # ....................... #
 
 
-def _document_errors(schema: dict[str, Any]) -> None:
+def _document_errors(schema: dict[str, Any], *, problems: bool) -> None:
     schemas = schema.setdefault("components", {}).setdefault("schemas", {})
+    name, body, media_type = (
+        (_PROBLEM_SCHEMA, _PROBLEM_SCHEMA_BODY, PROBLEM_CONTENT_TYPE)
+        if problems
+        else (_ERROR_SCHEMA, _ERROR_SCHEMA_BODY, "application/json")
+    )
 
     # Checked before anything is rewritten, so a refusal leaves FastAPI's cached schema whole.
     # The name is namespaced, but an app could still hold it; overwriting would re-document
     # every reference to the app's model as this envelope.
-    if schemas.get(_ERROR_SCHEMA, _ERROR_SCHEMA_BODY) != _ERROR_SCHEMA_BODY:
+    if schemas.get(name, body) != body:
         raise exc.configuration(
-            f"The OpenAPI schema already has a different {_ERROR_SCHEMA!r} component; "
+            f"The OpenAPI schema already has a different {name!r} component; "
             "rename that model so the error envelope can be documented under its name.",
             code="openapi_component_conflict",
         )
@@ -338,19 +368,19 @@ def _document_errors(schema: dict[str, Any]) -> None:
 
             # Only FastAPI's own 422: one an app declared with its own schema is its statement.
             if default_422.get("schema", {}).get("$ref") == _FASTAPI_422_REF:
-                responses["422"] = _error_response("Validation error")
+                responses["422"] = _error_response("Validation error", name, media_type)
 
-            responses.setdefault("default", _error_response("Error"))
+            responses.setdefault("default", _error_response("Error", name, media_type))
 
-    schemas[_ERROR_SCHEMA] = deepcopy(_ERROR_SCHEMA_BODY)
+    schemas[name] = deepcopy(body)
 
-    for name in _FASTAPI_ERROR_SCHEMAS:
-        if (body := schemas.pop(name, None)) is None:
+    for fastapi_name in _FASTAPI_ERROR_SCHEMAS:
+        if (fastapi_body := schemas.pop(fastapi_name, None)) is None:
             continue
 
         # An app route may still reference it; then it stays.
-        if f'"#/components/schemas/{name}"' in json.dumps(schema):
-            schemas[name] = body
+        if f'"#/components/schemas/{fastapi_name}"' in json.dumps(schema):
+            schemas[fastapi_name] = fastapi_body
 
 
 # ....................... #
@@ -606,7 +636,7 @@ def apply_openapi_conventions(
         schema = original()
 
         if not schema.get(_APPLIED_MARKER):
-            _document_errors(schema)
+            _document_errors(schema, problems=_rendering_of(app).problem_documents)
             _render_text(schema)
             schema[_APPLIED_MARKER] = True
 
