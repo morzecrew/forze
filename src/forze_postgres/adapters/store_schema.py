@@ -1,7 +1,7 @@
 """The Postgres store tables' declared shapes: the one copy of their DDL (RFC 0080 §5.1).
 
 The outbox, its delivery log and the HLC checkpoint; the inbox; idempotency claims; counters;
-principal epochs; and rotating credentials. ``forze schema sql`` renders these, ``forze schema
+distributed lock leases; principal epochs; and rotating credentials. ``forze schema sql`` renders these, ``forze schema
 diff`` compares them with a live database, the reference pages print their render, and the
 integration tests create their tables from it. A change to one of these tables is an edit
 here, in the same PR as the adapter change that needs it.
@@ -15,6 +15,7 @@ from typing import Final
 
 from forze_postgres.execution.deps.configs import (
     PostgresCounterConfig,
+    PostgresDistributedLockConfig,
     PostgresHlcCheckpointConfig,
     PostgresIdempotencyConfig,
     PostgresInboxConfig,
@@ -302,6 +303,36 @@ def counter_shape(config: PostgresCounterConfig) -> OwnedRelationShape:
             ),
         ),
         primary_key=("tenant_id", "suffix"),
+        indexes=(),
+    )
+
+
+# ....................... #
+
+
+def dlock_shape(config: PostgresDistributedLockConfig) -> OwnedRelationShape:
+    """The leases :class:`PostgresDistributedLockAdapter` takes, one row per lock key.
+    ``tenant_id`` is ``''`` when no tenant is bound, and several lock routes may share the
+    table. A released row stays, with no owner, so its ``fence`` keeps counting."""
+
+    del config  # tenant_aware changes the stored tenant_id, not the shape
+
+    return OwnedRelationShape(
+        owner="PostgresDistributedLockAdapter",
+        since="0.26.0",
+        columns=(
+            OwnedColumn(name="lock_route", type="text", nullable=False),
+            OwnedColumn(name="tenant_id", type="text", nullable=False),
+            OwnedColumn(name="lock_key", type="text", nullable=False),
+            OwnedColumn(name="owner", type="text", comment="NULL while the lock is free"),
+            OwnedColumn(
+                name="expires_at",
+                type="timestamptz",
+                comment="when the lease lapses, on the database clock; NULL while free",
+            ),
+            OwnedColumn(name="fence", type="bigint", nullable=False),
+        ),
+        primary_key=("lock_route", "tenant_id", "lock_key"),
         indexes=(),
     )
 

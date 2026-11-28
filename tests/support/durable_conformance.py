@@ -41,9 +41,11 @@ from forze.application.contracts.crypto import (
 )
 from forze.application.contracts.durable.function import (
     REQUEUE_UNSCOPED_CODE,
+    DurableCoalesceDue,
     DurableFunctionStepPort,
     DurableRunAdminPort,
     DurableRunContext,
+    DurableRunDueAware,
     DurableRunStatus,
     DurableRunStorePort,
     DurableScheduleRecord,
@@ -1608,6 +1610,175 @@ COALESCE_OUTCOME: dict[str, Any] = {
     "concurrent_runs": 1,
 }
 """What :func:`run_coalesce_scenario` answers on every engine, the mock included."""
+
+
+# ....................... #
+
+
+async def _refused(submit: Awaitable[Any]) -> str:
+    try:
+        await submit
+    except CoreException as error:
+        return error.kind.value
+
+    return "allowed"  # pragma: no cover - a store that allows it is the failure being pinned
+
+
+async def run_coalesce_due_scenario(store: DurableRunStorePort) -> dict[str, Any]:
+    """Move a waiting run's due time from a joining submit, and delay one on the store's clock.
+
+    ``SOONER`` pulls the waiting run forward to the submit's due time and never pushes it
+    back, an unset due time (now) being the soonest; ``REPLACE`` re-arms it to the submit's
+    either way; ``KEEP`` leaves it. Every mode keeps the waiting run's input. A moved due
+    time is stored, not only returned. ``available_in`` delays a run by that long.
+    """
+
+    # Whole seconds: Mongo keeps milliseconds, and the joined run is read back from it.
+    later = utcnow().replace(microsecond=0) + timedelta(hours=1)
+    sooner = later - timedelta(minutes=30)
+    out: dict[str, Any] = {}
+
+    def submit(key: str, due: Any, mode: DurableCoalesceDue) -> Awaitable[Any]:
+        return store.enqueue(
+            "fn",
+            input_json={"due": str(due)},
+            coalesce_key=key,
+            available_at=due,
+            coalesce_due=mode,
+        )
+
+    first = await submit("s", later, DurableCoalesceDue.KEEP)
+    pulled = await submit("s", sooner, DurableCoalesceDue.SOONER)
+    out["sooner_joins_and_keeps_input"] = (
+        pulled.run_id == first.run_id and pulled.input_json == first.input_json
+    )
+    out["sooner_pulls_forward"] = pulled.available_at == sooner
+    out["sooner_never_pushes_back"] = (
+        await submit("s", later, DurableCoalesceDue.SOONER)
+    ).available_at == sooner
+    out["sooner_to_now"] = (await submit("s", None, DurableCoalesceDue.SOONER)).available_at
+    out["now_stays_now"] = (await submit("s", later, DurableCoalesceDue.SOONER)).available_at
+
+    armed = await submit("r", sooner, DurableCoalesceDue.KEEP)
+    pushed = await submit("r", later, DurableCoalesceDue.REPLACE)
+    out["replace_pushes_back"] = pushed.run_id == armed.run_id and pushed.available_at == later
+    out["replace_keeps_input"] = pushed.input_json == armed.input_json
+    out["replace_pulls_forward"] = (
+        await submit("r", sooner, DurableCoalesceDue.REPLACE)
+    ).available_at == sooner
+    stored = await store.load(armed.run_id)
+    out["moved_due_is_stored"] = stored is not None and stored.available_at == sooner
+
+    kept = await submit("k", later, DurableCoalesceDue.KEEP)
+    out["keep_leaves_due"] = (await submit("k", sooner, DurableCoalesceDue.KEEP)).available_at == (
+        kept.available_at
+    )
+
+    delayed = await store.enqueue("fn", input_json=None, available_in=timedelta(hours=2))
+    assert delayed.available_at is not None
+    wait = delayed.available_at - utcnow()
+    # The store's clock, not this one: allow for the two disagreeing a little.
+    out["available_in_delays"] = (
+        timedelta(hours=2) - timedelta(minutes=1)
+        < wait
+        <= (timedelta(hours=2) + timedelta(minutes=1))
+    )
+    reread = await store.load(delayed.run_id)
+    out["available_in_is_stored"] = (
+        reread is not None and reread.available_at == delayed.available_at
+    )
+
+    out["both_due_times"] = await _refused(
+        store.enqueue("fn", input_json=None, available_at=later, available_in=timedelta(seconds=1))
+    )
+    out["negative_delay"] = await _refused(
+        store.enqueue("fn", input_json=None, available_in=timedelta(seconds=-1))
+    )
+    out["due_mode_without_key"] = await _refused(
+        store.enqueue("fn", input_json=None, coalesce_due=DurableCoalesceDue.SOONER)
+    )
+
+    return out
+
+
+COALESCE_DUE_OUTCOME: dict[str, Any] = {
+    "sooner_joins_and_keeps_input": True,
+    "sooner_pulls_forward": True,
+    "sooner_never_pushes_back": True,
+    "sooner_to_now": None,
+    "now_stays_now": None,
+    "replace_pushes_back": True,
+    "replace_keeps_input": True,
+    "replace_pulls_forward": True,
+    "moved_due_is_stored": True,
+    "keep_leaves_due": True,
+    "available_in_delays": True,
+    "available_in_is_stored": True,
+    "both_due_times": "validation",
+    "negative_delay": "validation",
+    "due_mode_without_key": "validation",
+}
+"""What :func:`run_coalesce_due_scenario` answers on every engine, the mock included."""
+
+
+# ....................... #
+
+
+async def run_next_due_scenario(
+    store_for: Callable[[UUID | None], DurableRunStorePort],
+) -> dict[str, Any]:
+    """Report how long until the earliest delayed run is due, as the recovery scan sees it.
+
+    A run already due is not counted, nor one claimed; *functions* narrows it to those
+    names; a bound tenant sees its own runs only, and unbound sees every tenant's.
+    """
+
+    def due_in(tenant: UUID | None = None, **kw: Any) -> Awaitable[timedelta | None]:
+        return cast(DurableRunDueAware, store_for(tenant)).next_due_in(**kw)
+
+    def within(due: timedelta | None, minutes: int) -> bool:
+        return due is not None and timedelta(minutes=minutes - 1) < due <= timedelta(
+            minutes=minutes
+        )
+
+    store = store_for(None)
+    out: dict[str, Any] = {"due_aware": isinstance(store, DurableRunDueAware)}
+    out["empty"] = await due_in()
+
+    await store.enqueue("now", input_json=None)
+    out["due_now_not_counted"] = await due_in()
+
+    await store.enqueue("ten", input_json=None, available_in=timedelta(minutes=10))
+    five = await store.enqueue("five", input_json=None, available_in=timedelta(minutes=5))
+    out["soonest"] = within(await due_in(), 5)
+    out["by_function"] = within(await due_in(functions=frozenset({"ten"})), 10)
+    out["no_such_function"] = await due_in(functions=frozenset({"none"}))
+
+    claimed = await store.begin(five.run_id, lease_for=timedelta(minutes=5))
+    out["claimed_not_counted"] = claimed is not None and within(await due_in(), 10)
+
+    tenant = UUID("00000000-0000-0000-0000-00000000000c")
+    await store_for(tenant).enqueue("one", input_json=None, available_in=timedelta(minutes=1))
+    out["bound_sees_its_own"] = within(await due_in(tenant), 1)
+    out["bound_sees_no_other"] = await due_in(tenant, functions=frozenset({"ten"}))
+    out["unbound_sees_every_tenant"] = within(await due_in(), 1)
+
+    return out
+
+
+NEXT_DUE_OUTCOME: dict[str, Any] = {
+    "due_aware": True,
+    "empty": None,
+    "due_now_not_counted": None,
+    "soonest": True,
+    "by_function": True,
+    "no_such_function": None,
+    "claimed_not_counted": True,
+    "bound_sees_its_own": True,
+    "bound_sees_no_other": None,
+    "unbound_sees_every_tenant": True,
+}
+"""What :func:`run_next_due_scenario` answers on every engine, the mock included."""
 
 
 # ....................... #

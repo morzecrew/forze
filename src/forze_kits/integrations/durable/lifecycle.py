@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable, Sequence, Set
+from contextlib import suppress
 from datetime import timedelta
-from typing import Any, final
+from typing import Any, Final, final
 from uuid import UUID
 
 import attrs
@@ -13,7 +14,9 @@ import attrs
 from forze.application.contracts.durable.function import (
     PURGEABLE_STATUSES,
     DurableFunctionSpec,
+    DurableRunDueAware,
     DurableRunStatus,
+    DurableRunWakeSource,
     check_purge,
 )
 from forze.application.contracts.execution import LifecycleHook, LifecycleStep
@@ -39,6 +42,13 @@ from .scheduler import DurableScheduler
 
 # ----------------------- #
 
+_WAKE_RETRY_FIRST: Final[float] = 1.0
+"""Seconds before listening again after a wake source fails, or the interval if shorter;
+doubles up to the interval."""
+
+_DUE_FLOOR_SECONDS: Final[float] = 0.01
+"""The shortest sleep until a delayed run is due."""
+
 
 @final
 @attrs.define(slots=True, kw_only=True)
@@ -55,7 +65,7 @@ class _DurableRecoveryBackgroundStartup(LifecycleHook):
     """Multiplicative sleep jitter in ``[0, 1)`` (desynchronizes N replicas' scanners)."""
 
     limit: int
-    """Runs claimed per sweep batch (also the drain-detection threshold)."""
+    """Runs claimed per sweep batch."""
 
     max_batches_per_tick: int
     """Safety cap on batches per sweep so a large backlog cannot starve the loop."""
@@ -74,6 +84,9 @@ class _DurableRecoveryBackgroundStartup(LifecycleHook):
     functions: frozenset[str] | None = None
     """Claim only runs of these registered functions; exclusive with :attr:`queues`."""
 
+    wake: DurableRunWakeSource | None = None
+    """When set, sweep as soon as it hears a run recorded rather than on the next tick."""
+
     claimable: frozenset[str] | None = attrs.field(default=None, init=False)
     """The function names :attr:`queues` or :attr:`functions` resolved to at startup."""
 
@@ -85,6 +98,10 @@ class _DurableRecoveryBackgroundStartup(LifecycleHook):
         init=False,
     )
     """Stop signal and bounded teardown, shared with every other background loop."""
+
+    woken: asyncio.Event = attrs.field(factory=asyncio.Event, init=False)
+    """Set when :attr:`wake` hears a run this worker claims; cleared before each sweep.
+    Created fresh at every startup, like the stop signal."""
 
     # ....................... #
 
@@ -164,8 +181,19 @@ class _DurableRecoveryBackgroundStartup(LifecycleHook):
 
     # ....................... #
 
-    async def _drain(self, ctx: ExecutionContext) -> None:
-        """Drain abandoned runs (under whatever tenant is bound): recover until short."""
+    async def _drain(self, ctx: ExecutionContext) -> float | None:
+        """Drain abandoned runs (under whatever tenant is bound): recover until a batch
+        claims nothing.
+
+        Not until a short batch: a batch executes the runs it claims, and a delayed run that
+        comes due meanwhile is not counted by the due time read afterwards, which counts
+        only runs not due yet. So each batch that claimed a run is followed by another.
+
+        :returns: when the earliest delayed run this worker claims is due, on the event
+            loop's clock, when the store can say (:class:`DurableRunDueAware`); ``None``
+            otherwise. An instant rather than a delay, so time spent after it was read,
+            draining other tenants, is not slept on top of it.
+        """
 
         for _ in range(self.max_batches_per_tick):
             claimed = await self.runner.recover(
@@ -175,8 +203,20 @@ class _DurableRecoveryBackgroundStartup(LifecycleHook):
                 functions=self.claimable,
             )
 
-            if claimed < self.limit:
+            if claimed == 0:
                 break
+
+        store = resolve_durable_run_store(ctx)
+
+        if not isinstance(store, DurableRunDueAware):
+            return None
+
+        due = await store.next_due_in(functions=self.claimable)
+
+        if due is None:
+            return None
+
+        return asyncio.get_running_loop().time() + due.total_seconds()
 
     # ....................... #
 
@@ -184,14 +224,66 @@ class _DurableRecoveryBackgroundStartup(LifecycleHook):
         self,
         ctx: ExecutionContext,
         tenants: Sequence[UUID] | None,
-    ) -> None:
-        if tenants is None:
-            await self._drain(ctx)
-            return
+    ) -> tuple[float | None, bool]:
+        """Sweep every assigned tenant, or the whole store unbound.
 
-        await for_each_tenant(
+        :returns: when the soonest delayed run of any of them is due, on the event loop's
+            clock, or ``None``; and whether any tenant's sweep failed.
+        """
+
+        if tenants is None:
+            return await self._drain(ctx), False
+
+        fan = await for_each_tenant(
             ctx, tenants, lambda _tenant: self._drain(ctx), what="Durable recovery"
         )
+        dues = [due for due in fan.results.values() if due is not None]
+
+        return (min(dues) if dues else None), bool(fan.failures)
+
+    # ....................... #
+
+    def _heard(self, name: str | None) -> None:
+        """A run was recorded: sweep now, unless it is one this worker never claims."""
+
+        if name is None or self.claimable is None or name in self.claimable:
+            self.woken.set()
+
+    # ....................... #
+
+    async def _listen(self, source: DurableRunWakeSource) -> None:
+        """Keep listening to *source*, again after a backoff each time it fails.
+
+        While it is down the loop sweeps on its interval, and it misses nothing: a source
+        that starts listening again wakes the loop to sweep what it did not hear.
+        """
+
+        clock = asyncio.get_running_loop()
+        # Never past the interval: the loop sweeps on it while the source is down anyway.
+        longest = self.interval.total_seconds()
+        first = min(_WAKE_RETRY_FIRST, longest)
+        backoff = first
+
+        while True:
+            started = clock.time()
+
+            try:
+                await source.listen(self._heard)
+                logger.warning("Durable wake source stopped listening; listening again")
+
+            except asyncio.CancelledError:
+                raise
+
+            except Exception:
+                logger.exception(
+                    "Durable wake source failed; recovery sweeps on its interval until it is back"
+                )
+
+            if clock.time() - started > longest:
+                backoff = first
+
+            await asyncio.sleep(backoff)
+            backoff = min(backoff * 2, longest)
 
     # ....................... #
 
@@ -214,10 +306,17 @@ class _DurableRecoveryBackgroundStartup(LifecycleHook):
                 functions=sorted(self.claimable),
             )
 
-        async def _loop() -> None:
+        async def _sweep() -> None:
+            clock = asyncio.get_running_loop()
+
             while True:
+                # Cleared before the sweep, so a run heard during it gets a sweep of its own.
+                self.woken.clear()
+                due: float | None = None
+                failed = False
+
                 try:
-                    await self._recover_tick(ctx, tenants)
+                    due, failed = await self._recover_tick(ctx, tenants)
                 except asyncio.CancelledError:
                     raise
                 except Exception as error:
@@ -229,23 +328,50 @@ class _DurableRecoveryBackgroundStartup(LifecycleHook):
                         return
 
                     logger.exception("Durable recovery sweep failed")
+                    failed = True
 
                 # Multiplicative jitter desynchronizes N replicas' scanners so they don't
                 # synchronize into a thundering herd against the claim query.
-                if await self.control.sleep_or_stop(
-                    self.interval.total_seconds()
-                    * (
-                        1.0
-                        + current_entropy_source().as_random().uniform(-self.jitter, self.jitter)
-                    )
-                ):
+                delay = self.interval.total_seconds() * (
+                    1.0 + current_entropy_source().as_random().uniform(-self.jitter, self.jitter)
+                )
+
+                if due is not None:
+                    # Up when the earliest delayed run is due, floored so a run due in a
+                    # microsecond cannot turn the loop into a spin.
+                    delay = min(delay, max(due - clock.time(), _DUE_FLOOR_SECONDS))
+
+                # After a failed sweep, one tenant's included, a wake waits out the delay
+                # too, so runs recorded while a store is failing cannot drive a retry storm.
+                woken = None if self.wake is None or failed else self.woken
+
+                if await self.control.sleep_or_stop(delay, wake=woken):
                     return
+
+        async def _loop() -> None:
+            if self.wake is None:
+                await _sweep()
+                return
+
+            listener = asyncio.create_task(
+                self._listen(self.wake), name=f"{self.control.loop_name}:wake"
+            )
+
+            try:
+                await _sweep()
+
+            finally:
+                listener.cancel()
+
+                with suppress(asyncio.CancelledError):
+                    await listener
 
         if self.control.running:
             logger.warning("Durable recovery already running; ignoring duplicate startup")
             return
 
         self.control.arm()
+        self.woken = asyncio.Event()
         self.control.task = asyncio.create_task(_loop(), name=self.control.loop_name)
         ctx.drainables.register(self)
 
@@ -285,14 +411,23 @@ def durable_recovery_background_lifecycle_step(
     tenants: Callable[[], Sequence[UUID]] | None = None,
     queues: Set[str] | None = None,
     functions: Set[str] | None = None,
+    wake: DurableRunWakeSource | None = None,
     step_id: StrKey = "durable_recovery",
 ) -> LifecycleStep:
     """Build a lifecycle step that recovers abandoned durable runs on a background interval.
 
     Each sweep **drains the backlog**: batches of up to *limit* abandoned runs (a due
     ``PENDING`` run or a ``RUNNING`` run past its lease) are re-claimed and re-invoked until
-    a sweep returns fewer than *limit*, capped at *max_batches_per_tick*; then the task
-    sleeps *interval* with multiplicative *jitter*. A run's completed steps replay from the
+    a batch claims none, capped at *max_batches_per_tick*; then the task
+    sleeps *interval* with multiplicative *jitter*, or less: until the earliest delayed run
+    it claims is due, when the store can say (``DurableRunDueAware``, as every self-hosted
+    store can).
+
+    *wake* starts a run as soon as it is recorded: the loop listens to the source and
+    sweeps when it hears a run of a function it claims. The interval stays the fallback for
+    a source that is down; the loop sweeps on it meanwhile and listens again after a
+    backoff. A wake claims nothing itself, so a duplicate or late one costs an empty sweep,
+    never a second execution. A run's completed steps replay from the
     journal rather than re-running (exactly-once for the recorded result; a body may re-run if
     a worker is reclaimed / crashes before it journals, so keep step bodies idempotent).
     *max_concurrency* bounds how many runs a batch recovers at once (``None`` = sequential).
@@ -338,6 +473,7 @@ def durable_recovery_background_lifecycle_step(
         tenants=tenants,
         queues=None if queues is None else frozenset(queues),
         functions=None if functions is None else frozenset(functions),
+        wake=wake,
     )
     shutdown = _DurableRecoveryBackgroundShutdown(startup=startup)
 

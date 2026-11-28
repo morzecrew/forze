@@ -150,14 +150,15 @@ class TestRecoveryConfigValidation:
 
 
 class TestRecoveryDrain:
-    async def test_drain_loops_until_a_short_batch(self) -> None:
+    async def test_drain_loops_until_a_batch_claims_nothing(self) -> None:
         runner = MagicMock()
-        runner.recover = AsyncMock(side_effect=[5, 5, 3])  # two full batches, then short
+        # A short batch is not the end: a delayed run may come due while it executes.
+        runner.recover = AsyncMock(side_effect=[5, 5, 3, 0])
         startup = _recovery_startup(runner=runner, limit=5, max_batches_per_tick=10)
 
         await startup._drain(MagicMock())
 
-        assert runner.recover.await_count == 3
+        assert runner.recover.await_count == 4
 
     async def test_drain_stops_at_the_batch_cap(self) -> None:
         runner = MagicMock()

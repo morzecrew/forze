@@ -2,6 +2,7 @@
 
 from .analytics import ConfigurablePostgresAnalytics
 from .counter import ConfigurablePostgresCounter, ConfigurablePostgresCounterAdmin
+from .dlock import ConfigurablePostgresDistributedLock
 from .document import (
     ConfigurablePostgresDocument,
     ConfigurablePostgresReadOnlyDocument,
@@ -42,6 +43,7 @@ __all__ = [
     "ConfigurablePostgresAnalytics",
     "ConfigurablePostgresCounter",
     "ConfigurablePostgresCounterAdmin",
+    "ConfigurablePostgresDistributedLock",
     "ConfigurablePostgresIdempotency",
     "ConfigurablePostgresInbox",
     "ConfigurablePostgresOutbox",

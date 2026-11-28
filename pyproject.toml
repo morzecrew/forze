@@ -639,7 +639,7 @@ engines = ["postgres"]
 [tool.conformance_manifest.planes.dlock]
 scenario = "tests.support.dlock_conformance:DLOCK_BATTERY"
 dep_keys = ["distributed_lock_command", "distributed_lock_query"]
-engines = ["mock", "redis"]
+engines = ["mock", "postgres", "redis"]
 
 [tool.conformance_manifest.planes.sandbox]
 scenario = "tests.support.sandbox_conformance:SANDBOX_BATTERY"

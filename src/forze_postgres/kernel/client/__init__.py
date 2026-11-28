@@ -1,4 +1,4 @@
-from .client import PostgresClient
+from .client import ADVISORY_KEY_OUT_OF_RANGE_CODE, PostgresClient
 from .db_gather import gather_db_work
 from .port import PostgresClientPort
 from .routed_client import RoutedPostgresClient
@@ -12,6 +12,7 @@ from .value_objects import PostgresConfig, PostgresTransactionOptions
 # ----------------------- #
 
 __all__ = [
+    "ADVISORY_KEY_OUT_OF_RANGE_CODE",
     "PostgresClient",
     "PostgresClientPort",
     "PostgresConfig",

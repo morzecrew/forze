@@ -60,9 +60,11 @@ from tests.support.durable_cancel_races import (
     run_stale_holder_race,
 )
 from tests.support.durable_conformance import (
+    COALESCE_DUE_OUTCOME,
     COALESCE_OUTCOME,
     FUNCTION_FILTER_OUTCOME,
     LOOKALIKE_OUTCOME,
+    NEXT_DUE_OUTCOME,
     PURGE_OUTCOME,
     PURGE_WINDOW_OUTCOME,
     QUARANTINE_ADMIN_OUTCOME,
@@ -72,6 +74,7 @@ from tests.support.durable_conformance import (
     FirstCallRuns,
     mock_quarantine,
     run_claim_scenario,
+    run_coalesce_due_scenario,
     run_coalesce_race_scenario,
     run_coalesce_scenario,
     run_control_scenario,
@@ -79,6 +82,7 @@ from tests.support.durable_conformance import (
     run_lifecycle_scenario,
     run_list_scenario,
     run_lookalike_scenario,
+    run_next_due_scenario,
     run_purge_race_scenario,
     run_purge_scenario,
     run_purge_window_scenario,
@@ -494,6 +498,39 @@ class TestDurableMockVsMongo:
         )
 
         assert mock_out == mongo_out == COALESCE_OUTCOME
+
+    async def test_mock_matches_mongo_for_moving_a_joined_runs_due_time(
+        self, mongo_client: MongoClient, run_collection: tuple[str, str]
+    ) -> None:
+        mock_out = await run_coalesce_due_scenario(MockDurableRunStore(state=MockState()))
+        mongo_out = await run_coalesce_due_scenario(
+            MongoDurableRunStore(
+                client=mongo_client,
+                config=MongoDurableRunConfig(collection=run_collection),
+            )
+        )
+
+        assert mock_out == mongo_out == COALESCE_DUE_OUTCOME
+
+    async def test_mock_matches_mongo_for_the_next_delayed_run(
+        self, mongo_client: MongoClient, run_collection: tuple[str, str]
+    ) -> None:
+        mock_state = MockState()
+        mock_out = await run_next_due_scenario(
+            lambda tenant: MockDurableRunStore(
+                state=mock_state,
+                tenant_provider=tenant_provider_for(tenant),
+            )
+        )
+        mongo_out = await run_next_due_scenario(
+            lambda tenant: MongoDurableRunStore(
+                client=mongo_client,
+                config=MongoDurableRunConfig(collection=run_collection),
+                tenant_provider=tenant_provider_for(tenant),
+            )
+        )
+
+        assert mock_out == mongo_out == NEXT_DUE_OUTCOME
 
     async def test_mock_matches_mongo_for_untagged_lookalike_keys(
         self,

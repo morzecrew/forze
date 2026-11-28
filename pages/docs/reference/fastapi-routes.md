@@ -885,6 +885,11 @@ attached after the call. Responses a route sends
 with no body at all, such as a storage download's `304` and `416`, are not
 envelopes; the `default` entry does not describe them.
 
+An app that registered its handlers with `ErrorRendering(problem_documents=True)` gets
+the `ForzeProblemDetails` schema instead, under `application/problem+json`, with `type`,
+`title`, `status` and `detail` required. The same rules apply to a different model of
+yours already named `ForzeProblemDetails`.
+
 Every `description` and `summary` then has its reST rendered as Markdown without
 losing prose: roles and ``` ``literals`` ``` become code spans, field lists
 (`:param:`, `:returns:`, …) are dropped, `code-block` and `::` literal blocks
