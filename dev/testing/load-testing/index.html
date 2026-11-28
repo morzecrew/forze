@@ -2693,6 +2693,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#read-what-the-database-did" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Read what the database did
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#compare-two-runs" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -6870,6 +6881,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#read-what-the-database-did" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Read what the database did
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#compare-two-runs" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -7325,6 +7347,70 @@ whose goodput falls more than 5 % below the offered rate less its <code>conflict
 answers; either is confirmed only when the next rate repeats it. A step whose client was
 saturated, that was misconfigured, or that retired scenarios (<code>sample_exhausted</code>) is never
 named and never confirms a knee; the summary's <code>note</code> says why no knee was named.</p>
+<h2 id="read-what-the-database-did">Read what the database did<a class="headerlink" href="#read-what-the-database-did" title="Permanent link">&para;</a></h2>
+<p>Latency says a call got slower, not why. A list that now runs eleven statements a call where
+it ran three is the usual reason, and the app's <code>/metrics</code> cannot show it. Name the database
+in the plan, and every step or window also records what Postgres did for its calls:</p>
+<div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">forze_load</span><span class="w"> </span><span class="kn">import</span> <span class="n">LoadPlan</span><span class="p">,</span> <span class="n">PostgresStore</span>
+
+<span class="n">plan</span> <span class="o">=</span> <span class="n">LoadPlan</span><span class="p">(</span>
+    <span class="n">base_url</span><span class="o">=</span><span class="s2">"http://localhost:8000"</span><span class="p">,</span>
+    <span class="n">principals</span><span class="o">=</span><span class="n">principals</span><span class="p">,</span>
+    <span class="n">scenarios</span><span class="o">=</span><span class="n">scenarios</span><span class="p">,</span>
+    <span class="n">store</span><span class="o">=</span><span class="n">PostgresStore</span><span class="p">(</span><span class="n">dsn_env</span><span class="o">=</span><span class="s2">"FORZE_LOAD_STORE_DSN"</span><span class="p">,</span> <span class="n">outbox</span><span class="o">=</span><span class="p">[</span><span class="s2">"public.outbox"</span><span class="p">]),</span>
+<span class="p">)</span>
+</code></pre></div>
+<p>The DSN comes from the environment variable, like every credential, and never reaches the
+run file. Connect straight to Postgres rather than through a pooler, as the role the app
+uses or one with <code>pg_read_all_stats</code>; the store is only read. It needs <code>psycopg</code>, which the
+<code>postgres</code> extra installs. The run connects before anyone signs in: a missing variable, a
+refused connection, or a database that does not answer within the plan's <code>timeout_s</code> stops
+it, and the command exits 2. Each later read waits at most <code>timeout_s</code> for the one before
+it, and as long again to answer. The meta line's <code>store</code> says what the database could
+answer (<code>statements</code>, <code>wal</code>, the <code>outbox</code> tables found) and why anything is missing
+(<code>notes</code>).</p>
+<p>A ramp reads the database as each step's measured window opens and closes; a soak reads it
+at every window edge, the first before any load. Each row's <code>store</code> divides what the
+database did between the two reads by the calls the row counts:</p>
+<table>
+<thead>
+<tr>
+<th>Field</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>statements_per_call</code></td>
+<td>Top-level statements in the target database, from <code>pg_stat_statements</code>; <code>null</code> without the extension</td>
+</tr>
+<tr>
+<td><code>db_ms_per_call</code></td>
+<td>Their execution time, in milliseconds</td>
+</tr>
+<tr>
+<td><code>wal_kb_per_1k_calls</code></td>
+<td>WAL written, in KiB per thousand calls, from the current WAL position</td>
+</tr>
+<tr>
+<td><code>outbox</code></td>
+<td>Per table, at the window's end: <code>backlog</code> (rows <code>pending</code> or <code>processing</code>) and <code>oldest_s</code> (the oldest one's age)</td>
+</tr>
+<tr>
+<td><code>note</code></td>
+<td>Why the statement and WAL numbers are withheld: <code>pg_stat_statements</code> evicted or reset entries during the window, or a read at one of its edges was late, behind a read slower than a window</td>
+</tr>
+<tr>
+<td><code>error</code></td>
+<td>The read failed, or took longer than the plan's <code>timeout_s</code>; the row carries only this, and the run goes on</td>
+</tr>
+</tbody>
+</table>
+<p>The counts are the whole database's, not only the run's calls: a relay, a scheduler or
+another client running beside it counts too, so read them against a stack nothing else
+uses. WAL is the cluster's. Calls in flight at a window's edges land on one side only, so
+<code>statements_per_call</code> is exact only over many calls. The store's own queries are left out.
+A realtime run does not read the store.</p>
 <h2 id="compare-two-runs">Compare two runs<a class="headerlink" href="#compare-two-runs" title="Permanent link">&para;</a></h2>
 <div class="highlight"><pre><span></span><code>forze<span class="w"> </span>load<span class="w"> </span>compare<span class="w"> </span>base.jsonl<span class="w"> </span>head.jsonl
 forze<span class="w"> </span>load<span class="w"> </span>compare<span class="w"> </span>base.jsonl<span class="w"> </span>head.jsonl<span class="w"> </span>--fail-on<span class="w"> </span>p95:15%,goodput:10%
@@ -7333,8 +7419,8 @@ forze<span class="w"> </span>load<span class="w"> </span>compare<span class="w">
 p50, p95 and p99 are printed side by side. A file that cannot be read as a run exits 2,
 with or without <code>--fail-on</code>. Without <code>--fail-on</code> the command only reports: load runs vary
 far more than micro-benchmarks, and a default threshold would make a CI gate flaky.
-<code>--fail-on</code> names <code>goodput</code>, <code>p50</code>, <code>p95</code> or <code>p99</code>, each with a positive percentage. With
-it, the command exits 1 when a named metric is worse by more than its share, or has a value
+<code>--fail-on</code> names <code>goodput</code>, <code>p50</code>, <code>p95</code>, <code>p99</code>, <code>statements</code>, <code>db_ms</code> or <code>wal_kb</code>, each
+with a positive percentage. With it, the command exits 1 when a named metric is worse by more than its share, or has a value
 in the base run and none in the head (no call answered), and 2 when no step appears in both
 runs: a gate that compared nothing does not pass. A step either run cut short (<code>cut_short</code>)
 is printed with a warning and never gated, since its window was shorter; a gate left with
@@ -7343,6 +7429,11 @@ When the two meta lines differ in any field but the start time (the target,
 the client's cores, Python or event loop, the <code>forze_load</code> version, the profile, the
 principal weights or mixes), the command compares anyway and names each field in a warning:
 another host, runtime or mix is another measurement, not a regression.</p>
+<p>When either run read a store, <code>statements</code>, <code>db_ms</code> and <code>wal_kb</code> (per thousand calls) are
+printed too, each worse when it rises. Statements per call barely varies between runs, so it
+makes a gate that holds where a latency gate would flake: <code>--fail-on statements:10%</code> catches
+a call that started running more queries. A gate on a store number fails a step either run
+did not measure it in, and one that rose from zero, since no share of zero exists.</p>
 <h2 id="soak-a-steady-load">Soak a steady load<a class="headerlink" href="#soak-a-steady-load" title="Permanent link">&para;</a></h2>
 <p>A ramp finds where the server fills up. A soak asks whether it stays healthy at a load it can
 carry, for hours: the leaks only time shows are pool connections never returned,
@@ -7630,7 +7721,7 @@ that never measured anything:</p>
 </tr>
 <tr>
 <td>2</td>
-<td>The plan cannot be loaded or is refused; an operation does not resolve; the OpenAPI document or a soak's metrics route cannot be read; a credential is missing; a sign-in fails; a sample fails or comes back empty; a refresh fails after the token expired; an option is invalid; the run file cannot be written; your plan's code (its module, factory or a scenario) raises or exits, which prints its traceback</td>
+<td>The plan cannot be loaded or is refused; an operation does not resolve; the OpenAPI document or a soak's metrics route cannot be read; the plan's store cannot be connected to; a credential is missing; a sign-in fails; a sample fails or comes back empty; a refresh fails after the token expired; an option is invalid; the run file cannot be written; your plan's code (its module, factory or a scenario) raises or exits, which prints its traceback</td>
 <td>A file cannot be read as a run, with or without <code>--fail-on</code>; the <code>--fail-on</code> spec is invalid; <code>--fail-on</code> finds no whole step in both runs, as with two realtime runs; an option is invalid</td>
 </tr>
 </tbody>

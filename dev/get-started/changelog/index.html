@@ -11509,6 +11509,9 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 <p><strong>Keyed timers for durable runs.</strong> <code>enqueue(..., coalesce_due=DurableCoalesceDue.SOONER | REPLACE)</code> lets a submit that joins the waiting run move its due time, sooner only or re-armed as a debounce, and <code>run_in=</code> / <code>available_in=</code> delays a run on the store's clock.</p>
 </li>
 <li>
+<p><strong><code>forze_load</code> reads what the database did per call.</strong> <code>LoadPlan(store=PostgresStore(dsn_env=...))</code> records each step's statements and database time per call (<code>pg_stat_statements</code>), WAL per thousand calls and the outbox backlog, and <code>forze load compare --fail-on statements:10%</code> gates on them.</p>
+</li>
+<li>
 <p><strong><code>OperationRegistry.without(*ops, namespace=None)</code> drops operations from a registry</strong>: their handlers, plans and descriptors, and a plan patch that matched only them. A name the registry has no handler for is refused.</p>
 </li>
 <li>
