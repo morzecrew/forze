@@ -128,6 +128,29 @@ async def test_the_time_between_two_scopes_is_not_lag() -> None:
     assert _lag(reader).max < 150
 
 
+@pytest.mark.asyncio
+async def test_a_stall_before_a_restart_is_not_reported_after_it() -> None:
+    meter, _reader = _meter()
+    logger = MagicMock()
+    runtime = _runtime(meter=meter, stall=timedelta(milliseconds=50))
+
+    with (
+        patch("forze.application.execution.background.loop_lag.logger", logger),
+        patch("forze.application.execution.background.loop_lag._STALL_REPORT_SECONDS", 0.3),
+    ):
+        # A stall, then the scope ends before its window reports it.
+        async with runtime.scope():
+            await asyncio.sleep(0.02)
+            time.sleep(0.08)
+            await asyncio.sleep(0.02)
+
+        # A quiet scope, long enough for its own window to report.
+        async with runtime.scope():
+            await asyncio.sleep(0.5)
+
+    logger.warning.assert_not_called()
+
+
 @pytest.mark.parametrize(
     "kwargs",
     [{"every": timedelta(0)}, {"stall": timedelta(0)}, {"stall": timedelta(seconds=-1)}],

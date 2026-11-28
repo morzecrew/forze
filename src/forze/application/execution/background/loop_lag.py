@@ -99,8 +99,9 @@ class _LagSampler:
 @final
 @attrs.define(slots=True, frozen=True, kw_only=True)
 class _FreshStart(LifecycleHook):
-    """Forget the last wake before the loop starts, so a scope run again in the same
-    process does not record the time between the two as lag."""
+    """Forget the last wake and the unreported stalls before the loop starts, so a scope
+    run again in the same process neither records the time between the two as lag nor
+    reports the previous run's stalls."""
 
     sampler: _LagSampler
     start: LifecycleHook
@@ -109,6 +110,8 @@ class _FreshStart(LifecycleHook):
 
     async def __call__(self, ctx: ExecutionContext) -> None:
         self.sampler.last = None
+        self.sampler.stalls = 0
+        self.sampler.longest = 0.0
         await self.start(ctx)
 
 
