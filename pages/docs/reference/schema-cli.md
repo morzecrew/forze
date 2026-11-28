@@ -44,8 +44,39 @@ or any other list is `jsonb`; a sealed field is `text`. A field that is not `T |
 `UniqueTogether` guarantee and a unique entry of a spec's `required_indexes` render as
 required indexes, led by `tenant_id` on a tenant-aware route, with `NULLS NOT DISTINCT`
 where a nullable key counts `NULL` as one value; a plain entry, which only speeds reads,
-renders as a recommended one. A route with `bookkeeping_strategy="database"` gets a note:
-the trigger is yours. No trigger, function or history table is printed.
+renders as a recommended one. A route with `bookkeeping_strategy="database"` gets a note
+pointing at its triggers, below. No history table is printed.
+
+### Bookkeeping triggers
+
+Both commands also cover every `rw_documents` route with `bookkeeping_strategy="database"`,
+framework or not, `--specs` or not: the write gateway leaves `rev`, and on a set-based update
+`last_update_at`, to the database, and writes no history row. `sql` prints, after the tables:
+
+| Printed | Once per | What it does |
+|---|---|---|
+| `forze_bump_revision()` | schema of a write table | Sets `rev` to the old one plus one, and `last_update_at` to `statement_timestamp()` when the update left it as it was |
+| `forze_write_history()` | schema of a write table whose route names `history=` | Inserts `(source, id, rev, created_at, data)` into the history table for every row a statement wrote: its `last_update_at` as `created_at`, the whole row as `data` |
+| `forze_bump_revision` trigger | write table | `BEFORE UPDATE … FOR EACH ROW`: only a row trigger can change the row written |
+| `forze_history_insert`, `forze_history_update` triggers | write table with a history table | `AFTER INSERT` and `AFTER UPDATE … REFERENCING NEW TABLE … FOR EACH STATEMENT`: one `INSERT … SELECT` per statement. A transition table takes one event, so there are two |
+
+The functions live in the write table's schema, shared by every table in it. The table and
+the history table are yours unless forze prints them: create them first. Routes that name
+one write table are one, and two of them naming different history tables are refused as a
+configuration error. A tenant-scoped write or history relation is skipped as above.
+
+| Found in the catalog | Printed |
+|---|---|
+| Write table missing | A refusal: its triggers cannot be created before it |
+| A function missing, or with another body than this version's | `CREATE OR REPLACE FUNCTION` |
+| A forze trigger missing | `CREATE TRIGGER` |
+| A forze trigger missing, the table keeping that job with its own (a `BEFORE UPDATE … FOR EACH ROW` trigger, or for history one on every `INSERT` or a row trigger on `UPDATE` and `DELETE`) | A note, and no second trigger: two revision bumps would bump twice |
+| Forze's revision trigger beside one of the table's own | A warning: each update bumps `rev` more than once |
+| A forze trigger disabled, or on another event, function or argument | A warning with its `DROP TRIGGER` and `CREATE TRIGGER` commented |
+
+Startup validation still refuses a write table with no enabled `BEFORE UPDATE … FOR EACH ROW`
+trigger, forze's or the table's own, and warns about history as
+[Postgres](../integrations/postgres.md) describes.
 
 `--tenant`, repeated, binds each such relation once per tenant id: the resolver is called
 for the tenant, and awaited when it returns an awaitable, as the adapters resolve it. The

@@ -64,7 +64,8 @@ async def validate_postgres_document_bookkeeping(
                     f"Postgres bookkeeping validation failed for {label!r}: "
                     f"bookkeeping_strategy='database' requires an enabled user "
                     "BEFORE UPDATE ... FOR EACH ROW trigger on the write relation, or on each "
-                    f"of its partitions, to bump rev (for example {relation!r}_bump_rev).",
+                    "of its partitions, to bump rev: `forze schema sql` prints forze's "
+                    "(forze_bump_revision).",
                     code="postgres_bookkeeping_validation_failed",
                     details={
                         "document": spec.name,

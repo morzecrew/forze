@@ -319,7 +319,10 @@ async with pg.transaction():
     See [Lifetimes](../reference/contracts/stores.md#lifetimes-ttl).
 - **Bookkeeping.** `bookkeeping_strategy="application"` bumps `rev` /
   `last_update_at` in the write gateway; `"database"` defers to a
-  `BEFORE UPDATE … FOR EACH ROW` trigger you supply. With `history_enabled`, your triggers also write
+  `BEFORE UPDATE … FOR EACH ROW` trigger. `forze schema sql` prints forze's, and the history
+  triggers of a route that names `history=`
+  ([Bookkeeping triggers](../reference/schema-cli.md#bookkeeping-triggers)), or you supply
+  your own. With `history_enabled`, the triggers also write
   history, which forze reads only to merge an update made at an older revision. They write
   either each new row, the created one included, or each superseded row (`OLD`), in which
   case history does not hold the current revision. Startup validation warns when no trigger

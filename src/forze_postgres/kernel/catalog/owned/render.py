@@ -197,8 +197,14 @@ def join_blocks(blocks: Iterable[Block]) -> str:
     return "\n\n".join(block.text() for block in blocks) + "\n"
 
 
-def render_sql(relations: Sequence[BoundOwnedRelation], *, version: str) -> str:
-    """``forze schema sql``: each relation's header, table and indexes."""
+def render_sql(
+    relations: Sequence[BoundOwnedRelation],
+    *,
+    version: str,
+    after: Sequence[Block] = (),
+) -> str:
+    """``forze schema sql``: each relation's header, table and indexes, then *after*, such as
+    the bookkeeping triggers that go on tables once they exist."""
 
     blocks: list[Block] = []
 
@@ -212,6 +218,8 @@ def render_sql(relations: Sequence[BoundOwnedRelation], *, version: str) -> str:
             )
         )
         blocks.extend(install[1:])
+
+    blocks.extend(after)
 
     if not blocks:
         return ""

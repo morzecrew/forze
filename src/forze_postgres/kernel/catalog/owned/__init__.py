@@ -1,5 +1,13 @@
 """Declared shapes of the tables forze owns, their render and their diff (RFC 0080)."""
 
+from .bookkeeping import (
+    BookkeepingBinding,
+    BookkeepingCatalog,
+    BookkeepingDelta,
+    bookkeeping_blocks,
+    diff_bookkeeping,
+    read_bookkeeping_catalog,
+)
 from .diff import (
     CatalogRelation,
     DiffOutcome,
@@ -24,6 +32,9 @@ from .shapes import (
 # ----------------------- #
 
 __all__ = [
+    "BookkeepingBinding",
+    "BookkeepingCatalog",
+    "BookkeepingDelta",
     "BoundOwnedRelation",
     "CatalogRelation",
     "DiffOutcome",
@@ -32,13 +43,16 @@ __all__ = [
     "OwnedRelationShape",
     "RelationDelta",
     "Retired",
+    "bookkeeping_blocks",
     "comment",
+    "diff_bookkeeping",
     "diff_outcome",
     "diff_relation",
     "document_shape",
     "is_constant_default",
     "qualified",
     "quote_ident",
+    "read_bookkeeping_catalog",
     "read_catalog",
     "render_diff",
     "render_sql",

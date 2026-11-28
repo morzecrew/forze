@@ -48,7 +48,7 @@ from ...adapters.store_schema import (
     principal_epoch_shape,
     rotating_credentials_shape,
 )
-from ...kernel.catalog.owned import BoundOwnedRelation, OwnedRelationShape
+from ...kernel.catalog.owned import BookkeepingBinding, BoundOwnedRelation, OwnedRelationShape
 from ...kernel.catalog.owned.documents import document_shape
 from ...kernel.catalog.owned.render import default_partition_name
 from .configs import PostgresDocumentConfig, PostgresOutboxConfig
@@ -73,6 +73,14 @@ class OwnedRelations:
     """Each bound framework-owned document table, by route name. Empty unless the spec
     registry was given. The startup step leaves these to document schema validation (RFC 0080
     row 36), so a missing column is reported once."""
+
+    bookkeeping: tuple[BookkeepingBinding, ...] = ()
+    """Each read-write document route with ``bookkeeping_strategy="database"``, with the
+    triggers it needs, by route name. The startup step leaves these to bookkeeping
+    validation."""
+
+    bookkeeping_skipped: tuple[str, ...] = ()
+    """Such routes whose write or history relation is a tenant-scoped resolver."""
 
     # ....................... #
 
@@ -294,6 +302,52 @@ async def _for_tenant(config: PostgresDocumentConfig, tenant: UUID) -> PostgresD
     )
 
 
+def _database_bookkept(deps: PostgresDepsModule) -> list[tuple[str, PostgresDocumentConfig]]:
+    return [
+        (str(route), config)
+        for route, config in sorted((deps.rw_documents or {}).items())
+        if config.bookkeeping_strategy == "database"
+    ]
+
+
+def _bookkeeping_binding(
+    route: str, config: PostgresDocumentConfig, *, label: str | None = None
+) -> BookkeepingBinding:
+    schema, table = cast(tuple[str, str], config.write)
+    history = None if config.history is None else cast(tuple[str, str], config.history)
+
+    return BookkeepingBinding(route=label or route, schema=schema, table=table, history=history)
+
+
+def _joined(bindings: Iterable[BookkeepingBinding]) -> tuple[BookkeepingBinding, ...]:
+    """One binding per write table, its routes joined.
+
+    :raises CoreException: ``configuration``, code ``postgres_owned_relation_shared``, when
+        routes over one table name different history tables, whose triggers share one name.
+    """
+
+    tables: dict[tuple[str, str], BookkeepingBinding] = {}
+
+    for binding in bindings:
+        key = (binding.schema, binding.table)
+        found = tables.get(key)
+
+        if found is None:
+            tables[key] = binding
+            continue
+
+        if found.history != binding.history:
+            raise exc.configuration(
+                f"Routes {found.route} and {binding.route} keep {binding.schema}.{binding.table} "
+                "with database bookkeeping but name different history tables.",
+                code="postgres_owned_relation_shared",
+            )
+
+        tables[key] = attrs.evolve(found, route=f"{found.route}, {binding.route}")
+
+    return tuple(tables.values())
+
+
 def owned_relations(
     deps: PostgresDepsModule,
     *,
@@ -312,15 +366,24 @@ def owned_relations(
     """
 
     documents = _framework_documents(deps, specs)
+    bookkept = _database_bookkept(deps)
 
-    return _bind(
-        _entries(deps),
-        documents=[
-            _document_entry(route, config, spec)
-            for route, config, spec in documents
+    return attrs.evolve(
+        _bind(
+            _entries(deps),
+            documents=[
+                _document_entry(route, config, spec)
+                for route, config, spec in documents
+                if not _is_dynamic(config)
+            ],
+            skipped_documents=[route for route, config, _ in documents if _is_dynamic(config)],
+        ),
+        bookkeeping=_joined(
+            _bookkeeping_binding(route, config)
+            for route, config in bookkept
             if not _is_dynamic(config)
-        ],
-        skipped_documents=[route for route, config, _ in documents if _is_dynamic(config)],
+        ),
+        bookkeeping_skipped=tuple(route for route, config in bookkept if _is_dynamic(config)),
     )
 
 
@@ -370,4 +433,24 @@ async def resolve_owned_relations(
             bound = await _for_tenant(config, tenant)
             documents.append(_document_entry(route, bound, spec, label=f"{route}[{tenant}]"))
 
-    return _bind(entries, documents=documents, skipped_documents=skipped)
+    bookkeeping: list[BookkeepingBinding] = []
+    bookkeeping_skipped: list[str] = []
+
+    for route, config in _database_bookkept(deps):
+        if not _is_dynamic(config):
+            bookkeeping.append(_bookkeeping_binding(route, config))
+            continue
+
+        if not tenants:
+            bookkeeping_skipped.append(route)
+            continue
+
+        for tenant in tenants:
+            bound = await _for_tenant(config, tenant)
+            bookkeeping.append(_bookkeeping_binding(route, bound, label=f"{route}[{tenant}]"))
+
+    return attrs.evolve(
+        _bind(entries, documents=documents, skipped_documents=skipped),
+        bookkeeping=_joined(bookkeeping),
+        bookkeeping_skipped=tuple(bookkeeping_skipped),
+    )

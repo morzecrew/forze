@@ -1,0 +1,266 @@
+"""The bookkeeping triggers ``forze schema sql`` prints for a database-bookkept document route,
+and what ``forze schema diff`` makes of a catalog against them."""
+
+from __future__ import annotations
+
+import pytest
+
+from forze.base.exceptions import CoreException
+from forze_postgres import PostgresClient, PostgresDepsModule, owned_relations
+from forze_postgres.execution.deps.configs import PostgresDocumentConfig
+from forze_postgres.kernel.catalog.introspect import TriggerInfo
+from forze_postgres.kernel.catalog.owned import (
+    BookkeepingBinding,
+    BookkeepingCatalog,
+    bookkeeping_blocks,
+    diff_bookkeeping,
+    render_sql,
+)
+from forze_postgres.kernel.catalog.owned.bookkeeping import BUMP_SOURCE, HISTORY_SOURCE
+from tests.support.sql_statements import split_sql
+
+# ----------------------- #
+
+ORDERS = BookkeepingBinding(route="orders", schema="app", table="orders")
+LINES = BookkeepingBinding(
+    route="lines", schema="app", table="lines", history=("audit", "lines_history")
+)
+
+
+def _statements(*bindings: BookkeepingBinding) -> list[str]:
+    return split_sql(
+        render_sql([], version="9.9.9", after=bookkeeping_blocks(bindings, version="9.9.9"))
+    )
+
+
+def _config(
+    write: object, *, strategy: str = "database", history: object = None
+) -> PostgresDocumentConfig:
+    return PostgresDocumentConfig(
+        read=write,  # type: ignore[arg-type]
+        write=write,  # type: ignore[arg-type]
+        history=history,  # type: ignore[arg-type]
+        bookkeeping_strategy=strategy,  # type: ignore[arg-type]
+    )
+
+
+class TestTheRender:
+    def test_one_function_per_schema_and_a_trigger_per_table(self) -> None:
+        other = BookkeepingBinding(route="other", schema="app", table="other")
+        statements = _statements(ORDERS, other)
+
+        functions = [s for s in statements if s.startswith("CREATE OR REPLACE FUNCTION")]
+        triggers = [s for s in statements if s.startswith("CREATE TRIGGER")]
+
+        assert functions == [s for s in functions if "app.forze_bump_revision()" in s]
+        assert len(functions) == 1
+        assert [t.split(" ON ")[1].split("\n")[0] for t in triggers] == ["app.orders", "app.other"]
+        assert all("BEFORE UPDATE" in t and "FOR EACH ROW" in t for t in triggers)
+
+    def test_a_route_with_history_gets_two_statement_triggers(self) -> None:
+        statements = _statements(LINES)
+        history = [s for s in statements if "forze_history_" in s]
+
+        assert any("app.forze_write_history()" in s for s in statements)
+        assert [s.split()[2] for s in history] == ["forze_history_insert", "forze_history_update"]
+
+        for statement, event in zip(history, ("INSERT", "UPDATE"), strict=True):
+            assert f"AFTER {event} ON app.lines" in statement
+            assert "REFERENCING NEW TABLE AS forze_written" in statement
+            assert "FOR EACH STATEMENT" in statement
+            assert "forze_write_history('audit', 'lines_history', 'app.lines')" in statement
+
+    def test_a_route_without_history_gets_no_history_function(self) -> None:
+        assert not any("forze_write_history" in s for s in _statements(ORDERS))
+
+    def test_an_argument_with_a_quote_is_escaped(self) -> None:
+        odd = BookkeepingBinding(route="odd", schema="app", table="it's", history=("app", "h"))
+
+        (insert,) = [s for s in _statements(odd) if "forze_history_insert" in s]
+
+        assert "'app.it''s'" in insert
+
+    def test_the_bump_moves_rev_and_a_timestamp_the_update_left(self) -> None:
+        assert "NEW.rev := OLD.rev + 1;" in BUMP_SOURCE
+        assert "IF NEW.last_update_at IS NOT DISTINCT FROM OLD.last_update_at" in BUMP_SOURCE
+        assert "to_jsonb(w) FROM forze_written" in HISTORY_SOURCE
+
+
+# ....................... #
+
+
+class TestTheBinding:
+    def test_only_database_bookkept_routes_are_bound(self) -> None:
+        deps = PostgresDepsModule(
+            client=PostgresClient(),
+            rw_documents={
+                "kept": _config(("app", "kept"), history=("app", "kept_history")),
+                "plain": _config(("app", "plain"), strategy="application"),
+            },
+        )
+
+        relations = owned_relations(deps)
+
+        assert relations.bookkeeping == (
+            BookkeepingBinding(
+                route="kept", schema="app", table="kept", history=("app", "kept_history")
+            ),
+        )
+        assert relations.bookkeeping_skipped == ()
+
+    def test_a_tenant_scoped_route_is_skipped(self) -> None:
+        deps = PostgresDepsModule(
+            client=PostgresClient(),
+            rw_documents={"per_tenant": _config(lambda tenant: ("app", f"t_{tenant}"))},
+        )
+
+        relations = owned_relations(deps)
+
+        assert (relations.bookkeeping, relations.bookkeeping_skipped) == ((), ("per_tenant",))
+
+    def test_routes_over_one_table_are_joined(self) -> None:
+        deps = PostgresDepsModule(
+            client=PostgresClient(),
+            rw_documents={"a": _config(("app", "t")), "b": _config(("app", "t"))},
+        )
+
+        (binding,) = owned_relations(deps).bookkeeping
+
+        assert binding.route == "a, b"
+
+    def test_routes_over_one_table_with_two_histories_are_refused(self) -> None:
+        deps = PostgresDepsModule(
+            client=PostgresClient(),
+            rw_documents={
+                "a": _config(("app", "t"), history=("app", "h1")),
+                "b": _config(("app", "t"), history=("app", "h2")),
+            },
+        )
+
+        with pytest.raises(CoreException) as refused:
+            owned_relations(deps)
+
+        assert refused.value.code == "postgres_owned_relation_shared"
+
+
+# ....................... #
+
+
+def _trigger(
+    name: str,
+    tgtype: int,
+    function: str,
+    *args: str,
+    new_table: str | None = None,
+    enabled: bool = True,
+) -> TriggerInfo:
+    return TriggerInfo(
+        name=name,
+        enabled=enabled,
+        tgtype=tgtype,
+        function=("app", function),
+        arguments=args,
+        new_table=new_table,
+    )
+
+
+_BUMP = _trigger("forze_bump_revision", 1 | 2 | 16, "forze_bump_revision")
+_HISTORY = (
+    _trigger(
+        "forze_history_insert",
+        4,
+        "forze_write_history",
+        "audit",
+        "lines_history",
+        "app.lines",
+        new_table="forze_written",
+    ),
+    _trigger(
+        "forze_history_update",
+        16,
+        "forze_write_history",
+        "audit",
+        "lines_history",
+        "app.lines",
+        new_table="forze_written",
+    ),
+)
+_FUNCTIONS = {
+    ("app", "forze_bump_revision"): BUMP_SOURCE,
+    ("app", "forze_write_history"): HISTORY_SOURCE,
+}
+
+
+def _diff(
+    binding: BookkeepingBinding,
+    triggers: tuple[TriggerInfo, ...] | None,
+    functions: dict | None = None,
+):
+    catalog = BookkeepingCatalog(
+        functions=_FUNCTIONS if functions is None else functions,
+        triggers={(binding.schema, binding.table): triggers},
+    )
+
+    return diff_bookkeeping([binding], catalog)
+
+
+class TestTheDiff:
+    def test_a_catalog_holding_everything_is_in_sync(self) -> None:
+        assert _diff(LINES, (_BUMP, *_HISTORY)) == []
+
+    def test_a_missing_or_changed_function_is_created_or_replaced(self) -> None:
+        (missing,) = _diff(ORDERS, (_BUMP,), functions={})
+        (changed,) = _diff(
+            ORDERS, (_BUMP,), functions={("app", "forze_bump_revision"): "BEGIN RETURN NEW; END;"}
+        )
+
+        for delta in (missing, changed):
+            (block,) = delta.statements
+            assert block.statement is not None
+            assert block.statement.startswith(
+                "CREATE OR REPLACE FUNCTION app.forze_bump_revision()"
+            )
+
+    def test_a_dropped_trigger_is_created_again(self) -> None:
+        (delta,) = _diff(LINES, (_BUMP, _HISTORY[0]))
+
+        (block,) = delta.statements
+        assert block.statement is not None
+        assert block.statement.startswith("CREATE TRIGGER forze_history_update AFTER UPDATE")
+        assert (delta.refusals, delta.warnings) == ((), ())
+
+    def test_a_table_keeping_its_own_revision_gets_no_second_bump(self) -> None:
+        own = _trigger("orders_rev", 1 | 2 | 16, "rev_bump")
+
+        (delta,) = _diff(ORDERS, (own,))
+
+        assert delta.statements == ()
+        assert "orders_rev" in " ".join(delta.notes[0].comments)
+
+    def test_a_table_with_both_bumps_is_warned_about(self) -> None:
+        own = _trigger("orders_rev", 1 | 2 | 16, "rev_bump")
+
+        (delta,) = _diff(ORDERS, (own, _BUMP))
+
+        assert [block.finding for block in delta.warnings] == ["bookkeeping_bumped_twice"]
+
+    def test_a_table_writing_its_own_history_gets_none_of_forzes(self) -> None:
+        own = _trigger("lines_history", 1 | 8 | 16, "log_history")
+
+        (delta,) = _diff(LINES, (_BUMP, own))
+
+        assert delta.statements == ()
+        assert len(delta.notes) == 2
+
+    def test_a_forze_trigger_that_differs_is_a_warning(self) -> None:
+        disabled = _trigger("forze_bump_revision", 1 | 2 | 16, "forze_bump_revision", enabled=False)
+
+        (delta,) = _diff(ORDERS, (disabled,))
+
+        assert [block.finding for block in delta.warnings] == ["bookkeeping_trigger_differs"]
+        assert delta.statements == ()
+
+    def test_a_missing_table_is_a_refusal(self) -> None:
+        (delta,) = _diff(ORDERS, None)
+
+        assert [block.finding for block in delta.refusals] == ["bookkeeping_table_missing"]

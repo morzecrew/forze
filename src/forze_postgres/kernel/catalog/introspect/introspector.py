@@ -29,6 +29,7 @@ from .types import (
     PostgresRelationKind,
     PostgresRelationTriggers,
     PostgresType,
+    TriggerInfo,
     UniqueIndexInfo,
 )
 from .utils import (
@@ -1293,6 +1294,91 @@ class PostgresIntrospector:
 
         # tgtype bits 1, 8 and 16 are TRIGGER_TYPE_ROW, _DELETE and _UPDATE (pg_trigger.h).
         return await self._fetch_covering_triggers(schema, relation, tgtype=1 | 8 | 16)
+
+    # ....................... #
+
+    async def triggers(
+        self,
+        *,
+        schema: str | None,
+        relation: str,
+    ) -> tuple[TriggerInfo, ...]:
+        """Every user trigger defined on *relation* itself, enabled or not, ordered by name.
+
+        A partition's clone of its parent's trigger is listed on the partition, not here.
+        Uncached, like :meth:`indexes`: a schema diff reads it once per relation.
+        """
+
+        schema = self.__normalize_schema(schema)
+        stmt = sql.SQL(
+            """
+            SELECT
+              t.tgname AS name,
+              t.tgenabled IN ('O', 'A') AS enabled,
+              t.tgtype::int AS tgtype,
+              fn.nspname AS function_schema,
+              p.proname AS function_name,
+              t.tgnargs AS nargs,
+              t.tgargs AS arguments,
+              t.tgnewtable AS new_table
+            FROM pg_trigger t
+            JOIN pg_class c ON c.oid = t.tgrelid
+            JOIN pg_namespace n ON n.oid = c.relnamespace
+            JOIN pg_proc p ON p.oid = t.tgfoid
+            JOIN pg_namespace fn ON fn.oid = p.pronamespace
+            WHERE n.nspname = {schema}
+              AND c.relname = {relation}
+              AND NOT t.tgisinternal
+              AND t.tgparentid = 0
+            ORDER BY t.tgname
+            """
+        ).format(schema=sql.Placeholder(), relation=sql.Placeholder())
+
+        rows = await self.client.fetch_all(
+            stmt,
+            [schema, relation],
+            row_factory="dict",
+            commit=False,
+        )
+
+        return tuple(
+            TriggerInfo(
+                name=str(row["name"]),
+                enabled=bool(row["enabled"]),
+                tgtype=int(row["tgtype"]),
+                function=(str(row["function_schema"]), str(row["function_name"])),
+                # tgargs holds each argument followed by a NUL byte.
+                arguments=tuple(
+                    arg.decode()
+                    for arg in bytes(row["arguments"] or b"").split(b"\0")[: int(row["nargs"])]
+                ),
+                new_table=None if row["new_table"] is None else str(row["new_table"]),
+            )
+            for row in rows
+        )
+
+    # ....................... #
+
+    async def trigger_function_source(self, *, schema: str | None, name: str) -> str | None:
+        """The body of the argument-less trigger function ``schema.name``, as
+        ``pg_proc.prosrc`` holds it, or ``None`` when there is none."""
+
+        schema = self.__normalize_schema(schema)
+        stmt = sql.SQL(
+            """
+            SELECT p.prosrc
+            FROM pg_proc p
+            JOIN pg_namespace n ON n.oid = p.pronamespace
+            WHERE n.nspname = {schema}
+              AND p.proname = {name}
+              AND p.pronargs = 0
+              AND p.prorettype = 'trigger'::regtype
+            """
+        ).format(schema=sql.Placeholder(), name=sql.Placeholder())
+
+        source = await self.client.fetch_value(stmt, [schema, name])
+
+        return None if source is None else str(source)
 
     # ....................... #
 

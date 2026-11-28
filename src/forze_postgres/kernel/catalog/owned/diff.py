@@ -17,6 +17,7 @@ import attrs
 
 from ..introspect import IndexShapeInfo, PostgresIntrospector, PostgresRelationKind, PostgresType
 from ..introspect.utils import normalize_pg_type
+from .bookkeeping import BookkeepingDelta
 from .matching import (
     catalog_keys,
     catalog_type_family,
@@ -162,6 +163,11 @@ class RelationDelta:
         """Every block, in print order."""
 
         return (*self.statements, *self.refusals, *self.warnings, *self.notes)
+
+    def header(self, *, version: str) -> str:
+        """The relation's header, as comment text."""
+
+        return relation_header(self.relation, version=version)
 
 
 # ....................... #
@@ -741,7 +747,7 @@ def diff_relation(
 # ....................... #
 
 
-def diff_outcome(deltas: Sequence[RelationDelta]) -> DiffOutcome:
+def diff_outcome(deltas: Sequence[RelationDelta | BookkeepingDelta]) -> DiffOutcome:
     """``refusal`` when anything needs a person (a refusal or a warning), ``delta`` when
     statements were printed, ``in_sync`` otherwise. Notes count for nothing."""
 
@@ -754,7 +760,7 @@ def diff_outcome(deltas: Sequence[RelationDelta]) -> DiffOutcome:
     return "in_sync"
 
 
-def render_diff(deltas: Sequence[RelationDelta], *, version: str) -> str:
+def render_diff(deltas: Sequence[RelationDelta | BookkeepingDelta], *, version: str) -> str:
     """The diff as SQL text, empty when every relation is in sync."""
 
     blocks: list[Block] = []
@@ -763,7 +769,7 @@ def render_diff(deltas: Sequence[RelationDelta], *, version: str) -> str:
         body = delta.blocks
 
         if body:
-            blocks.append(Block(comments=(relation_header(delta.relation, version=version),)))
+            blocks.append(Block(comments=(delta.header(version=version),)))
             blocks.extend(body)
 
     if not blocks:

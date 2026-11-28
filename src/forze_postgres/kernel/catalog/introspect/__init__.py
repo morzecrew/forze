@@ -10,6 +10,7 @@ from .types import (
     PostgresRelationCache,
     PostgresRelationKind,
     PostgresType,
+    TriggerInfo,
     UniqueIndexInfo,
 )
 
@@ -27,5 +28,6 @@ __all__ = [
     "PostgresIndexEngine",
     "PostgresRelationCache",
     "PostgresRelationKind",
+    "TriggerInfo",
     "UniqueIndexInfo",
 ]

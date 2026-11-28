@@ -133,6 +133,31 @@ class UniqueIndexInfo:
 
 
 @attrs.define(slots=True, frozen=True, kw_only=True)
+class TriggerInfo:
+    """One user trigger defined on a relation, in the terms a declared trigger is matched
+    against."""
+
+    name: str
+    """The trigger's name, unquoted, as the catalog holds it."""
+
+    enabled: bool
+    """Whether it fires in the default session replication role (``tgenabled`` ``O`` or
+    ``A``)."""
+
+    tgtype: int
+    """``pg_trigger.tgtype``: the row, timing and event bits."""
+
+    function: tuple[str, str]
+    """The trigger function's ``(schema, name)``."""
+
+    arguments: tuple[str, ...]
+    """The arguments it passes the function, as text."""
+
+    new_table: str | None
+    """The name its ``REFERENCING NEW TABLE`` clause gives, ``None`` without one."""
+
+
+@attrs.define(slots=True, frozen=True, kw_only=True)
 class IndexShapeInfo:
     """One index on a relation, valid or not, in the terms a declared index shape is matched
     against.
