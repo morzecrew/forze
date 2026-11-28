@@ -63,7 +63,7 @@ class _DurableRecoveryBackgroundStartup(LifecycleHook):
     """Multiplicative sleep jitter in ``[0, 1)`` (desynchronizes N replicas' scanners)."""
 
     limit: int
-    """Runs claimed per sweep batch (also the drain-detection threshold)."""
+    """Runs claimed per sweep batch."""
 
     max_batches_per_tick: int
     """Safety cap on batches per sweep so a large backlog cannot starve the loop."""
@@ -180,7 +180,12 @@ class _DurableRecoveryBackgroundStartup(LifecycleHook):
     # ....................... #
 
     async def _drain(self, ctx: ExecutionContext) -> float | None:
-        """Drain abandoned runs (under whatever tenant is bound): recover until short.
+        """Drain abandoned runs (under whatever tenant is bound): recover until a batch
+        claims nothing.
+
+        Not until a short batch: a batch executes the runs it claims, and a delayed run that
+        comes due meanwhile is not counted by the due time read afterwards, which counts
+        only runs not due yet. So each batch that claimed a run is followed by another.
 
         :returns: when the earliest delayed run this worker claims is due, on the event
             loop's clock, when the store can say (:class:`DurableRunDueAware`); ``None``
@@ -196,7 +201,7 @@ class _DurableRecoveryBackgroundStartup(LifecycleHook):
                 functions=self.claimable,
             )
 
-            if claimed < self.limit:
+            if claimed == 0:
                 break
 
         store = resolve_durable_run_store(ctx)
@@ -426,7 +431,7 @@ def durable_recovery_background_lifecycle_step(
 
     Each sweep **drains the backlog**: batches of up to *limit* abandoned runs (a due
     ``PENDING`` run or a ``RUNNING`` run past its lease) are re-claimed and re-invoked until
-    a sweep returns fewer than *limit*, capped at *max_batches_per_tick*; then the task
+    a batch claims none, capped at *max_batches_per_tick*; then the task
     sleeps *interval* with multiplicative *jitter*, or less: until the earliest delayed run
     it claims is due, when the store can say (``DurableRunDueAware``, as every self-hosted
     store can).

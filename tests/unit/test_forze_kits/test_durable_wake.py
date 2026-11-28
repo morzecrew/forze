@@ -260,6 +260,28 @@ class TestDue:
             assert await _completes(state, record.run_id, within=2)
             await step.shutdown(ctx)
 
+    async def test_a_run_due_while_a_batch_executes_starts_after_it(self) -> None:
+        async def slow(ctx: ExecutionContext, input_json: dict[str, Any] | None) -> None:
+            await asyncio.sleep(0.3)
+
+        registry = DurableFunctionRegistry()
+        registry.register("slow", slow)
+        registry.register("load", _body)
+        runner = DurableFunctionRunner(registry=registry)
+        state = MockState()
+        step = durable_recovery_background_lifecycle_step(runner=runner, interval=_INTERVAL)
+        runtime = _runtime(state)
+
+        async with runtime.scope():
+            ctx = runtime.get_context()
+            await runner.enqueue(ctx, "slow")
+            # Not due when the sweep claims "slow", due before "slow" finishes.
+            record = await runner.enqueue(ctx, "load", run_in=timedelta(seconds=0.1))
+            await step.startup(ctx)
+
+            assert await _completes(state, record.run_id, within=1.5)
+            await step.shutdown(ctx)
+
     async def test_a_tenant_drained_late_does_not_delay_another_tenants_due_run(self) -> None:
         state = MockState()
         runner = _runner()
