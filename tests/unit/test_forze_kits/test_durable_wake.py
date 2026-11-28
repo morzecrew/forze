@@ -241,6 +241,19 @@ class TestWake:
 
         assert 1 <= sweeps <= 5
 
+    async def test_a_listener_that_fails_on_its_first_wake_is_not_left_registered(self) -> None:
+        state = MockState()
+
+        def refuse(name: str | None) -> None:
+            raise RuntimeError("callback failed")
+
+        with pytest.raises(RuntimeError):
+            await state.durable_wakes.listen(refuse)
+
+        # A later run must not reach the abandoned callback.
+        state.durable_wakes.notify("load")
+        assert state.durable_wakes._listeners == {}
+
     async def test_shutdown_stops_the_listener_too(self) -> None:
         state = MockState()
         step = durable_recovery_background_lifecycle_step(

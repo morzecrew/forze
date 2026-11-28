@@ -224,9 +224,10 @@ class MockDurableRunWakes:
 
         token = object()
         self._listeners[token] = wake
-        wake(None)
 
         try:
+            # Inside, so a callback that fails here is not left registered.
+            wake(None)
             await asyncio.Event().wait()
 
         finally:
