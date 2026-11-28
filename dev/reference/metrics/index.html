@@ -2154,6 +2154,35 @@
   
   
     <li class="md-nav__item">
+      <a href="../../running-in-prod/event-loop-pauses/" class="md-nav__link">
+        
+  
+  
+    <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-timer" viewBox="0 0 24 24"><path d="M10 2h4M12 14l3-3"/><circle cx="12" cy="14" r="8"/></svg>
+  
+  <span class="md-ellipsis">
+    
+  
+  Event-loop pauses
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../running-in-prod/shutdown-and-fleets/" class="md-nav__link">
         
   
@@ -6648,6 +6677,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#event-loop" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Event loop
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#durable-execution" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -6923,6 +6963,17 @@
     <span class="md-ellipsis">
       <span class="md-typeset">
         Process
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#event-loop" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Event loop
       </span>
     </span>
   </a>
@@ -7575,6 +7626,32 @@ renders a registry without it.</p>
 whichever worker takes the scrape, unless every worker writes a snapshot through
 <code>worker_metrics_reader()</code> and <code>MetricsSnapshots</code>, which label each series
 <code>service_instance_id</code>. See <a href="../../running-in-prod/grafana-stack/#several-workers-one-scrape">Several workers, one scrape</a>.</p>
+<h2 id="event-loop">Event loop<a class="headerlink" href="#event-loop" title="Permanent link">&para;</a></h2>
+<p><code>loop_lag_lifecycle_step()</code> — a background lifecycle step rather than an <code>instrument_*</code>
+call: add it to the lifecycle plan. See <a href="../../running-in-prod/event-loop-pauses/">Event-loop pauses</a>.</p>
+<table>
+<thead>
+<tr>
+<th>Metric</th>
+<th>Instrument</th>
+<th>Unit</th>
+<th>Labels</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>forze.event_loop.lag</code></td>
+<td>histogram</td>
+<td>ms</td>
+<td>—</td>
+<td>how much later than asked the loop woke a timed wait, sampled every 50 ms by default; ms-ladder buckets installed by <code>bootstrap_telemetry</code></td>
+</tr>
+</tbody>
+</table>
+<p>A healthy loop stays under a millisecond. A p99 of tens of milliseconds means something
+holds the loop: a long callback, a full garbage collection, or a thread holding the
+interpreter.</p>
 <h2 id="durable-execution">Durable execution<a class="headerlink" href="#durable-execution" title="Permanent link">&para;</a></h2>
 <p><code>DurableTelemetry.create()</code>, wired into the durable runner.</p>
 <table>

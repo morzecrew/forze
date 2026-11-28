@@ -4609,6 +4609,35 @@
   
   
     <li class="md-nav__item">
+      <a href="../../running-in-prod/event-loop-pauses/" class="md-nav__link">
+        
+  
+  
+    <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-timer" viewBox="0 0 24 24"><path d="M10 2h4M12 14l3-3"/><circle cx="12" cy="14" r="8"/></svg>
+  
+  <span class="md-ellipsis">
+    
+  
+  Event-loop pauses
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../running-in-prod/shutdown-and-fleets/" class="md-nav__link">
         
   
@@ -11528,6 +11557,9 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 </li>
 <li>
 <p><strong>A generated list can return soft-deleted rows.</strong> With <code>list_deleted="on_filter"</code> on <code>AggregateKit</code> or <code>soft_delete_wiring</code>, a list whose filter names <code>is_deleted</code> returns them; other lists still hide them. <code>exclude_soft_deleted_unless_filtered_mapper</code> does the same for a search.</p>
+</li>
+<li>
+<p><strong>Event-loop pauses can be measured and cut.</strong> <code>loop_lag_lifecycle_step()</code> records how late the loop wakes on <code>forze.event_loop.lag</code> and logs stalls. <code>interpreter_settle_lifecycle_step()</code> freezes the heap once startup has finished, so full collections skip it, and takes <code>switch_interval=</code>.</p>
 </li>
 </ul>
 <h3 id="changed">Changed<a class="headerlink" href="#changed" title="Permanent link">&para;</a></h3>

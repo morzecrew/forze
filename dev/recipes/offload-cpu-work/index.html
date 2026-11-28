@@ -2158,6 +2158,35 @@
   
   
     <li class="md-nav__item">
+      <a href="../../running-in-prod/event-loop-pauses/" class="md-nav__link">
+        
+  
+  
+    <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-timer" viewBox="0 0 24 24"><path d="M10 2h4M12 14l3-3"/><circle cx="12" cy="14" r="8"/></svg>
+  
+  <span class="md-ellipsis">
+    
+  
+  Event-loop pauses
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../running-in-prod/shutdown-and-fleets/" class="md-nav__link">
         
   
@@ -6916,8 +6945,10 @@ synchronous call from monopolizing the loop, not to parse faster.</p>
 <h2 id="when-the-gil-itself-is-the-problem">When the GIL itself is the problem<a class="headerlink" href="#when-the-gil-itself-is-the-problem" title="Permanent link">&para;</a></h2>
 <p>A thread keeps the loop running, but the loop still shares the GIL with it. While a long
 pure-Python call runs, a concurrent request waits for the GIL each time its I/O completes,
-and a request that makes a few dozen such handoffs slows down noticeably. Pass
-<code>isolated=True</code> to run the call in a worker process that has its own GIL:</p>
+and a request that makes a few dozen such handoffs slows down noticeably. A shorter
+<a href="../../running-in-prod/event-loop-pauses/#shorten-the-switch-interval">switch interval</a>
+makes each wait shorter. Pass <code>isolated=True</code> to run the call in a worker process that has
+its own GIL:</p>
 <div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">forze.base.primitives</span><span class="w"> </span><span class="kn">import</span> <span class="n">run_cpu</span>
 
 
