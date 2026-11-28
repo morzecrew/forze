@@ -244,6 +244,7 @@ async def test_routed_scope_methods_delegate_to_the_tenant_client() -> None:
     inner.fetch_one = AsyncMock(return_value={"a": 1})
     inner.fetch_value = AsyncMock(return_value=42)
     inner.fetch_all_scoped = AsyncMock(return_value=[{"a": 3}])
+    inner.advisory_xact_lock = AsyncMock()
 
     @asynccontextmanager
     async def _yield(value):  # type: ignore[no-untyped-def]
@@ -252,6 +253,7 @@ async def test_routed_scope_methods_delegate_to_the_tenant_client() -> None:
     inner.bound_connection = lambda: _yield("conn")
     inner.transaction = lambda *, options=None: _yield("tx-conn")
     inner.detached = lambda: _yield(None)
+    inner.advisory_session_lock = MagicMock(return_value=_yield(None))
 
     async def _batched(*args, **kwargs):  # type: ignore[no-untyped-def]
         yield [{"a": 1}]
@@ -285,5 +287,13 @@ async def test_routed_scope_methods_delegate_to_the_tenant_client() -> None:
 
         async with routed.detached():
             pass
+
+        await routed.advisory_xact_lock(7, shared=True)
+        inner.advisory_xact_lock.assert_awaited_once_with(7, shared=True)
+
+        async with routed.advisory_session_lock(9):
+            pass
+
+        inner.advisory_session_lock.assert_called_once_with(9, shared=False)
 
     await routed.close()

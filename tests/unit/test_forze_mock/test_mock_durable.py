@@ -508,6 +508,43 @@ async def test_the_mock_coalesces_onto_the_unclaimed_run() -> None:
     )
 
 
+async def test_the_mock_moves_a_joined_runs_due_time_as_asked() -> None:
+    """# covers: DurableRunStorePort.enqueue"""
+
+    from forze_mock.adapters.durable import MockDurableRunStore
+    from tests.support.durable_conformance import (
+        COALESCE_DUE_OUTCOME,
+        run_coalesce_due_scenario,
+    )
+
+    assert (
+        await run_coalesce_due_scenario(MockDurableRunStore(state=MockState()))
+        == COALESCE_DUE_OUTCOME
+    )
+
+
+async def test_the_mock_reports_when_its_next_delayed_run_is_due() -> None:
+    """# covers: DurableRunDueAware.next_due_in"""
+
+    from forze_mock.adapters.durable import MockDurableRunStore
+    from tests.support.durable_conformance import (
+        NEXT_DUE_OUTCOME,
+        run_next_due_scenario,
+        tenant_provider_for,
+    )
+
+    state = MockState()
+
+    assert (
+        await run_next_due_scenario(
+            lambda tenant: MockDurableRunStore(
+                state=state, tenant_provider=tenant_provider_for(tenant)
+            )
+        )
+        == NEXT_DUE_OUTCOME
+    )
+
+
 async def test_the_mock_keeps_untagged_lookalike_keys_off_a_tenants_records() -> None:
     """# covers: DurableRunStorePort.enqueue, DurableScheduleStorePort.put"""
 

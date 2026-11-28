@@ -21,6 +21,10 @@ from forze.application.contracts.deps import (
     merge_deps,
     routed_from_mapping,
 )
+from forze.application.contracts.dlock import (
+    DistributedLockCommandDepKey,
+    DistributedLockQueryDepKey,
+)
 from forze.application.contracts.document import (
     DocumentCommandDepKey,
     DocumentQueryDepKey,
@@ -69,6 +73,7 @@ from ...kernel.client import PostgresClientPort, RoutedPostgresClient
 from .configs import (
     PostgresAnalyticsConfig,
     PostgresCounterConfig,
+    PostgresDistributedLockConfig,
     PostgresDocumentConfig,
     PostgresDurableRunConfig,
     PostgresDurableScheduleConfig,
@@ -91,6 +96,7 @@ from .factories import (
     ConfigurablePostgresAnalytics,
     ConfigurablePostgresCounter,
     ConfigurablePostgresCounterAdmin,
+    ConfigurablePostgresDistributedLock,
     ConfigurablePostgresDocument,
     ConfigurablePostgresDurableRun,
     ConfigurablePostgresDurableSchedule,
@@ -295,6 +301,15 @@ class PostgresDepsModule(DepsModule):
     Monotonic sequence allocation over an application-provided counters table; every
     operation is one atomic upsert-increment statement. The admin (enumeration) port is
     registered from the same config, so a wired counter is always exportable."""
+
+    dlocks: StrKeyMapping[PostgresDistributedLockConfig] | None = attrs.field(
+        default=None,
+        converter=MappingConverter.to_str_key_frozen,  # type: ignore[misc]
+    )
+    """Mapping from distributed lock spec names to their Postgres-specific configurations.
+
+    A lease row per key on an application-provided table, with a fencing counter that
+    survives releases and restarts; both lock ports are registered from the same config."""
 
     hlc_checkpoint: PostgresHlcCheckpointConfig | None = attrs.field(default=None)
     """Optional Postgres HLC high-water-mark store (node-global; default unwired).
@@ -632,6 +647,25 @@ class PostgresDepsModule(DepsModule):
                     fields=[("relation", counter_cfg.relation)],
                 )
 
+        for name, lock_cfg in (self.dlocks or {}).items():
+            per_tenant = callable(lock_cfg.relation)
+            routes.append(
+                PostgresTenancyRouteSpec(
+                    name=str(name),
+                    tenant_aware=lock_cfg.tenant_aware,
+                    kind="dlock",
+                    has_namespace_routing=per_tenant,
+                    has_per_tenant_relation=per_tenant,
+                    tenant_global=lock_cfg.tenant_global,
+                ),
+            )
+            warn_dynamic_relation_with_tenant_aware(
+                route_name=str(name),
+                kind="dlock",
+                tenant_aware=lock_cfg.tenant_aware,
+                fields=[("relation", lock_cfg.relation)],
+            )
+
         if self.rotating_credentials is not None:
             # The store holding third-party credentials must clear the same isolation floor
             # as any other route — leaving it out would let a deployment declare
@@ -895,6 +929,20 @@ class PostgresDepsModule(DepsModule):
                 }
             )
 
+        dlock_deps = Deps()
+
+        if self.dlocks:
+            lock_factories = {
+                name: ConfigurablePostgresDistributedLock(config=config)
+                for name, config in self.dlocks.items()
+            }
+            dlock_deps = Deps.routed(
+                {
+                    DistributedLockQueryDepKey: lock_factories,
+                    DistributedLockCommandDepKey: lock_factories,
+                }
+            )
+
         hlc_checkpoint_deps = Deps()
 
         if self.hlc_checkpoint is not None:
@@ -991,6 +1039,7 @@ class PostgresDepsModule(DepsModule):
             inbox_deps,
             idempotency_deps,
             counter_deps,
+            dlock_deps,
             hlc_checkpoint_deps,
             principal_epoch_deps,
             rotating_credentials_deps,

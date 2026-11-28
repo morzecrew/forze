@@ -1,7 +1,8 @@
 """Shared distributed-lock conformance battery.
 
-The Redis lock and the in-memory mock implement the same command and query ports, and the
-mock is what unit tests and simulation resolve. So every promise below runs against both:
+The Redis and Postgres locks and the in-memory mock implement the same command and query
+ports, and the mock is what unit tests and simulation resolve. So every promise below runs
+against all three:
 
 1. The lock's own lifecycle — exclusion, owner, release by owner only, and a fencing token
    that rises by one per acquisition while ``reset`` keeps it.
@@ -51,7 +52,7 @@ class FencedLock(
     FenceAdvancing,
     Protocol,
 ):
-    """What both backends are: a command and query port that fences and can advance."""
+    """What every backend is: a command and query port that fences and can advance."""
 
 
 @attrs.define(slots=True, kw_only=True, frozen=True)
@@ -93,7 +94,7 @@ async def _draw_to(lock: FencedLock, key: str, count: int) -> None:
 
 
 async def check_reports_fence_advance(h: DlockHarness) -> None:
-    """Both backends report the capability the fail-closed resolve reads."""
+    """Every backend reports the capability the fail-closed resolve reads."""
 
     caps = h.lock.capabilities()
 

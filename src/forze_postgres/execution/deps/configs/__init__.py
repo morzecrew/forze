@@ -2,8 +2,10 @@
 
 from .analytics import PostgresAnalyticsConfig, PostgresQueryConfig
 from .counter import PostgresCounterConfig
+from .dlock import PostgresDistributedLockConfig
 from .document import PostgresDocumentConfig, PostgresReadOnlyDocumentConfig
 from .durable import (
+    DURABLE_RUN_WAKE_CHANNEL,
     PostgresDurableRunConfig,
     PostgresDurableScheduleConfig,
     PostgresDurableStepConfig,
@@ -40,6 +42,7 @@ from .search import (
 # ----------------------- #
 
 __all__ = [
+    "DURABLE_RUN_WAKE_CHANNEL",
     "FtsEngine",
     "PgroongaAuto",
     "PgroongaEngine",
@@ -60,6 +63,7 @@ __all__ = [
     "PostgresHubSearchConfig",
     "PostgresHubSearchMemberConfig",
     "PostgresCounterConfig",
+    "PostgresDistributedLockConfig",
     "PostgresIdempotencyConfig",
     "PostgresInboxConfig",
     "PostgresOutboxConfig",

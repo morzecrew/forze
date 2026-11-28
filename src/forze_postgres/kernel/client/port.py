@@ -89,6 +89,37 @@ class PostgresClientPort(Protocol):
 
     def detached(self) -> AbstractAsyncContextManager[None]: ...  # pragma: no cover
 
+    def advisory_xact_lock(self, key: int, *, shared: bool = False) -> Awaitable[None]:
+        """Take Postgres's transaction-scoped advisory lock on *key* until the transaction ends.
+
+        Exclusive by default; *shared* holders exclude only exclusive ones. Waits for a
+        conflicting holder, transaction- or session-scoped alike.
+
+        :raises CoreException: ``precondition`` (``tx_lock_outside_transaction``) outside a
+            transaction, and ``precondition`` (``advisory_key_out_of_range``) for a key that
+            is not a signed 64-bit ``int``.
+        """
+
+        ...  # pragma: no cover
+
+    def advisory_session_lock(
+        self,
+        key: int,
+        *,
+        shared: bool = False,
+    ) -> AbstractAsyncContextManager[None]:
+        """Hold Postgres's session-scoped advisory lock on *key* for the scope's duration.
+
+        The lock lives on a pool connection of its own, kept out of the pool until the scope
+        ends, so statements inside the scope run as they would without it. A process that dies
+        closes that connection, and Postgres frees the lock with it.
+
+        :raises CoreException: ``precondition`` (``advisory_key_out_of_range``) for a key that
+            is not a signed 64-bit ``int``.
+        """
+
+        ...  # pragma: no cover
+
     @property
     def acquire_timeout(self) -> timedelta:
         """Pool-connection acquire timeout — the client-side wait a statement can

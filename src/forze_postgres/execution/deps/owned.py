@@ -1,8 +1,8 @@
 """The owned tables a :class:`PostgresDepsModule` binds (RFC 0080 §5.1, §5.7).
 
 Every store table: the three durable tables, the outbox and its delivery log, the HLC
-checkpoint, the inbox, idempotency claims, counters, principal epochs and rotating
-credentials. Several routes may name one table (two outbox routes, say), each with its own
+checkpoint, the inbox, idempotency claims, counters, lock leases, principal epochs and
+rotating credentials. Several routes may name one table (two outbox routes, say), each with its own
 config, so a table is bound once, with the union of its routes' shapes: a column one route's
 switch leaves out stays while another route writes it.
 
@@ -39,6 +39,7 @@ from ...adapters.durable.schema import (
 )
 from ...adapters.store_schema import (
     counter_shape,
+    dlock_shape,
     hlc_checkpoint_shape,
     idempotency_shape,
     inbox_shape,
@@ -219,6 +220,7 @@ def _entries(deps: PostgresDepsModule) -> list[_Entry]:
         *_routes("inboxes", deps.inboxes, inbox_shape),
         *_routes("idempotencies", deps.idempotencies, idempotency_shape),
         *_routes("counters", deps.counters, counter_shape),
+        *_routes("dlocks", deps.dlocks, dlock_shape),
         *_single("principal_epochs", deps.principal_epochs, principal_epoch_shape),
         *_single("rotating_credentials", deps.rotating_credentials, rotating_credentials_shape),
     ]

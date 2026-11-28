@@ -11,6 +11,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `ErrorRendering` for `register_exception_handlers` renders errors as RFC 9457 problem documents and sets a status per error code. The security and logging middlewares answer in the same shape, and `apply_openapi_conventions` documents it.
 
+- **Distributed locks without Redis.** `PostgresDepsModule(dlocks=...)` with `PostgresDistributedLockConfig` takes leases on a table `forze schema sql` prints; fencing tokens survive restarts. `PostgresClient.advisory_session_lock()` and `advisory_xact_lock()` take advisory locks, exclusive or `shared=True`.
+
+- **Durable runs start when recorded.** `durable_recovery_background_lifecycle_step(wake=...)` sweeps when a `DurableRunWakeSource` hears one: `PostgresDurableRunWakes` with `PostgresDurableRunConfig(wake_channel=...)`, or `MockState.durable_wakes`. Idle workers sleep until a delayed run is due (`DurableRunDueAware`).
+
+- **Keyed timers for durable runs.** `enqueue(..., coalesce_due=DurableCoalesceDue.SOONER | REPLACE)` lets a submit that joins the waiting run move its due time, sooner only or re-armed as a debounce, and `run_in=` / `available_in=` delays a run on the store's clock.
+
 - **A generated list can return soft-deleted rows.** With `list_deleted="on_filter"` on `AggregateKit` or `soft_delete_wiring`, a list whose filter names `is_deleted` returns them; other lists still hide them. `exclude_soft_deleted_unless_filtered_mapper` does the same for a search.
 
 ### Changed
