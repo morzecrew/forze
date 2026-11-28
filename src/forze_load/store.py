@@ -246,7 +246,8 @@ class StoreSampler:
                 await conn.close()
 
     async def _one(self, query: Any, params: Sequence[Any] | None = None) -> Any:
-        assert self._conn is not None  # nosec B101 - snapshot and open connect first
+        if self._conn is None:  # open and snapshot connect first
+            raise exc.internal("The store sampler read before it connected")
 
         cursor = await self._conn.execute(query, params)
 
