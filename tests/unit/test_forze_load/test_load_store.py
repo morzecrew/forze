@@ -68,6 +68,14 @@ class TestStoreRecord:
         assert "evicted" in record["note"]
         assert record["wal_kb_per_1k_calls"] == 1.0
 
+    def test_a_reset_withholds_the_statements_even_when_the_total_grew_past_it(self) -> None:
+        before = Snapshot(statements=100, exec_ms=1.0, dealloc=0, wal_bytes=0, reset_at="t1")
+        after = Snapshot(statements=200, exec_ms=2.0, dealloc=0, wal_bytes=0, reset_at="t2")
+        record = store_record(before, after, 10)
+
+        assert record["statements_per_call"] is None
+        assert "reset" in record["note"]
+
     def test_a_window_without_calls_has_no_ratio(self) -> None:
         before = Snapshot(statements=1, exec_ms=0.0, dealloc=0, wal_bytes=0)
         after = Snapshot(statements=5, exec_ms=1.0, dealloc=0, wal_bytes=9)

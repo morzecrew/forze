@@ -29,7 +29,8 @@ if TYPE_CHECKING:
 # The sampler's own queries are left out by their query ids: pg_stat_statements strips
 # comments, so a marker in the text would not survive.
 _STATEMENTS: Final = """SELECT coalesce(sum(calls), 0)::bigint, coalesce(sum(total_exec_time), 0)::float8,
-       (SELECT dealloc FROM pg_stat_statements_info)
+       (SELECT dealloc FROM pg_stat_statements_info),
+       (SELECT stats_reset::text FROM pg_stat_statements_info)
   FROM pg_stat_statements
  WHERE toplevel
    AND dbid = (SELECT oid FROM pg_database WHERE datname = current_database())
@@ -71,6 +72,7 @@ class Snapshot:
     statements: int | None = None
     exec_ms: float | None = None
     dealloc: int | None = None
+    reset_at: str | None = None
     wal_bytes: int | None = None
     outbox: Mapping[str, Mapping[str, Any]] = attrs.field(factory=dict)
     error: str | None = None
@@ -176,10 +178,10 @@ class StoreSampler:
             if self._conn is None or self._conn.closed:
                 await self._connect()
 
-            statements = exec_ms = dealloc = wal = None
+            statements = exec_ms = dealloc = reset_at = wal = None
 
             if self._statements and (row := await self._one(_STATEMENTS, (self._own,))):
-                statements, exec_ms, dealloc = int(row[0]), float(row[1]), row[2]
+                statements, exec_ms, dealloc, reset_at = int(row[0]), float(row[1]), row[2], row[3]
 
             if self._wal and (row := await self._one(_WAL)) is not None:
                 wal = int(row[0])
@@ -203,6 +205,7 @@ class StoreSampler:
             statements=statements,
             exec_ms=exec_ms,
             dealloc=None if dealloc is None else int(dealloc),
+            reset_at=reset_at,
             wal_bytes=wal,
             outbox=outbox,
         )
@@ -277,9 +280,14 @@ def store_record(before: Snapshot, after: Snapshot, calls: int) -> dict[str, Any
     }
 
     if before.statements is not None and after.statements is not None and calls > 0:
-        # An entry evicted between the two reads takes its counts with it: the sums no
-        # longer describe the window, so they are withheld rather than understated.
-        if before.dealloc != after.dealloc or after.statements < before.statements:
+        # An entry evicted or reset between the two reads takes its counts with it: the
+        # sums no longer describe the window, so they are withheld rather than understated.
+        # A reset is caught by its time, since enough work after it can pass the old total.
+        if (
+            before.dealloc != after.dealloc
+            or before.reset_at != after.reset_at
+            or after.statements < before.statements
+        ):
             record["note"] = "pg_stat_statements evicted or reset entries in this window"
 
         else:
