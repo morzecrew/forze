@@ -246,7 +246,7 @@ class SecurityContextMiddleware:
                 # This middleware runs above Starlette's ExceptionMiddleware, so the
                 # registered CoreException handler never sees errors raised here.
                 # Convert them to the standard JSON error response in place.
-                response = build_core_exception_response(error)
+                response = build_core_exception_response(error, scope)
                 await response(scope, receive, send)
                 return
 

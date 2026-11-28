@@ -366,6 +366,55 @@ read the same keys the same way, through `retry_hint`. `retry_after` is also wha
 [HTTP client](http.md) puts on an upstream `429`, so a throttle passed through keeps its
 hint — but the client caps it at 3600 seconds, so a longer upstream wait arrives as 3600.
 
+### Problem documents and statuses per code
+
+Pass an `ErrorRendering` to change two things: the body's shape and the status a code
+answers with.
+
+```python
+from forze_fastapi.exceptions import ErrorRendering, register_exception_handlers
+
+register_exception_handlers(
+    app,
+    ErrorRendering(
+        problem_documents=True,
+        problem_type_base="https://errors.example.com/",
+        status_by_code={"revision_mismatch": 409},
+    ),
+)
+# a stale ?rev= on an update → 409, application/problem+json:
+# {"type": "https://errors.example.com/revision_mismatch", "title": "Conflict",
+#  "status": 409, "detail": "...", "instance": "<the request path>",
+#  "code": "revision_mismatch", "kind": "precondition"}
+```
+
+With `problem_documents`, every error is an [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457)
+problem document. `type` is the code under `problem_type_base`, percent-encoded, or
+`about:blank` without a base. `title` is the status phrase, and `instance` is the request
+path. `code`, `kind` and `context` are extension members, and they follow the same egress
+rules as the envelope: a server error keeps its generic `detail` and has no `context`.
+A request that fails FastAPI's parsing carries its field errors in `context.errors`, as it
+does in the envelope.
+
+Starlette's own HTTP errors become problem documents too: a 404 for an unknown path, a 405
+with its `Allow` header, and an `HTTPException` your code raises with a string `detail`.
+They carry no `code`, so their `type` is `about:blank` and no `X-Error-Code` is sent.
+An `HTTPException` with a status below 400, or a `detail` that is not a string, answers as
+FastAPI's default handler does.
+
+`status_by_code` maps an error code to the status it answers with, in place of the one its
+kind maps to. Each status must be an `int` from 400 to 599. A mapped status changes nothing
+that is masked, since masking follows the error's kind. The map is keyed on the code the
+client receives, so under a non-disclosing [denial posture](../reference/errors.md#non-disclosing-denials)
+a collapsed denial answers as `core.not_found` does, whatever its own code maps to.
+
+`register_exception_handlers` keeps the rendering on `app.state`. `SecurityContextMiddleware`
+and `LoggingMiddleware` read it there when they answer an error themselves, so a refused
+credential has the same shape as every other error. An error response you build yourself
+follows it when you pass the request's scope: `build_core_exception_response(error, scope)`.
+`apply_openapi_conventions` then documents the `ForzeProblemDetails` schema under
+`application/problem+json` instead of the envelope.
+
 ## Readiness probe
 
 `attach_readiness_route(router, runtime)` adds a `GET /readyz` that reflects
@@ -933,7 +982,7 @@ runs them. The surface, at a glance:
 | `drain_ahead_of_uvicorn` | the `SIGTERM` drain `runtime_lifespan` installs, for a lifespan that does not use `runtime_lifespan` |
 | `InvocationMetadataMiddleware` / `SecurityContextMiddleware` | bind per-request context, identity, and tenant |
 | `CustomHeadersMiddleware` / `LoggingMiddleware` | inject response headers; sampled, probe-excluded access logs |
-| `register_exception_handlers` | map a `CoreException` to an HTTP response by kind |
+| `register_exception_handlers` / `ErrorRendering` | map a `CoreException` to an HTTP response by kind; optionally as RFC 9457 problem documents, with a status per error code |
 | `attach_readiness_route` | a drain-aware `GET /readyz` probe, optionally sweeping dependency `health()` |
 | `attach_metrics_route` / `MetricsSnapshots` / `worker_metrics_reader` | a Prometheus `GET /metrics` pull endpoint; with snapshots, one scrape for every worker of a pre-fork group |
 | `attach_document_routes` / `attach_search_routes` / `attach_storage_routes` / `attach_authn_routes` | project a frozen registry's operations onto a router |
