@@ -11,15 +11,18 @@ import attrs
 
 from forze.application.contracts.durable.function import (
     PURGEABLE_STATUSES,
+    DurableCoalesceDue,
     DurableLeaseRenewal,
     DurableRunAdminPort,
     DurableRunControlAware,
     DurableRunControlCapabilities,
+    DurableRunDueAware,
     DurableRunPage,
     DurableRunRecord,
     DurableRunStatus,
     DurableRunStorePort,
     build_run_page,
+    check_enqueue_due,
     check_enqueue_keys,
     check_purge,
     decode_run_cursor,
@@ -36,7 +39,12 @@ from forze_mock.state import MockState
 
 @final
 @attrs.define(slots=True, kw_only=True)
-class MockDurableRunStore(DurableRunStorePort, DurableRunAdminPort, DurableRunControlAware):
+class MockDurableRunStore(
+    DurableRunStorePort,
+    DurableRunAdminPort,
+    DurableRunControlAware,
+    DurableRunDueAware,
+):
     """Back durable runs with :attr:`MockState.durable_runs`.
 
     Same lifecycle and lease/claim semantics as the Postgres store (``PENDING`` →
@@ -90,8 +98,20 @@ class MockDurableRunStore(DurableRunStorePort, DurableRunAdminPort, DurableRunCo
         tenant_id: UUID | None = None,
         available_at: datetime | None = None,
         coalesce_key: str | None = None,
+        available_in: timedelta | None = None,
+        coalesce_due: DurableCoalesceDue = DurableCoalesceDue.KEEP,
+        wake: bool = True,
     ) -> DurableRunRecord:
         check_enqueue_keys(idempotency_key, coalesce_key)
+        coalesce_due = check_enqueue_due(
+            available_at=available_at,
+            available_in=available_in,
+            coalesce_key=coalesce_key,
+            coalesce_due=coalesce_due,
+        )
+
+        if available_in is not None:
+            available_at = utcnow() + available_in
 
         # One effective tenant for the stored tag and for convergence — the same rule the
         # relational stores apply to their relation, tag and scoped key together.
@@ -118,6 +138,15 @@ class MockDurableRunStore(DurableRunStorePort, DurableRunAdminPort, DurableRunCo
                         and data["status"] == DurableRunStatus.PENDING.value
                         and data["attempts"] == 0
                     ):
+                        if coalesce_due is not DurableCoalesceDue.KEEP and _moves_due(
+                            data["available_at"], available_at, coalesce_due
+                        ):
+                            data["available_at"] = available_at
+                            data["updated_at"] = utcnow()
+
+                            if wake:
+                                self.state.durable_wakes.notify(data["name"])
+
                         return _to_record(data)
 
             run_id = str(uuid7())
@@ -141,6 +170,9 @@ class MockDurableRunStore(DurableRunStorePort, DurableRunAdminPort, DurableRunCo
                 "cancel_refused_at": None,
             }
             self.state.durable_runs[run_id] = data
+
+            if wake:
+                self.state.durable_wakes.notify(name)
 
             return _to_record(data)
 
@@ -231,6 +263,29 @@ class MockDurableRunStore(DurableRunStorePort, DurableRunAdminPort, DurableRunCo
                 claimed.append(_to_record(data))
 
         return claimed
+
+    # ....................... #
+
+    async def next_due_in(
+        self,
+        *,
+        functions: frozenset[str] | None = None,
+    ) -> timedelta | None:
+        now = utcnow()
+        bound_tenant = self._bound_tenant()
+
+        with self.state.lock:
+            delayed = [
+                data["available_at"]
+                for data in self.state.durable_runs.values()
+                if data["status"] == DurableRunStatus.PENDING.value
+                and data["available_at"] is not None
+                and data["available_at"] > now
+                and (bound_tenant is None or data["tenant_id"] == bound_tenant)
+                and (functions is None or data["name"] in functions)
+            ]
+
+        return min(delayed) - now if delayed else None
 
     # ....................... #
 
@@ -607,6 +662,26 @@ def _is_abandoned(data: dict[str, Any], now: Any) -> bool:
     leased_until = data["leased_until"]
 
     return leased_until is None or leased_until <= now
+
+
+def _moves_due(
+    waiting: datetime | None,
+    asked: datetime | None,
+    coalesce_due: DurableCoalesceDue,
+) -> bool:
+    """Whether a joining submit due at *asked* moves the run waiting due at *waiting*.
+
+    ``None`` is due now, the soonest there is: ``SOONER`` takes it over any instant and
+    moves a ``None`` nowhere.
+    """
+
+    if coalesce_due is DurableCoalesceDue.REPLACE:
+        return True
+
+    if waiting is None:
+        return False
+
+    return asked is None or asked < waiting
 
 
 # ....................... #

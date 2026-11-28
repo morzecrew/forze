@@ -189,6 +189,17 @@ class TestPostgresDepsModule:
 
         assert deps.plain_deps[DurableRunStoreDepKey].journal is False
 
+    @pytest.mark.parametrize("channel", ["", "a\x00b", "c" * 64])
+    def test_a_wake_channel_postgres_cannot_listen_on_is_refused(self, channel: str) -> None:
+        """# covers: PostgresDurableRunConfig.wake_channel"""
+
+        from forze_postgres.execution.deps.configs import PostgresDurableRunConfig
+
+        with pytest.raises(CoreException) as caught:
+            PostgresDurableRunConfig(relation=("public", "durable_run"), wake_channel=channel)
+
+        assert caught.value.kind.value == "configuration"
+
     async def test_a_hand_built_run_store_refuses_to_purge_without_its_journal(self) -> None:
         from datetime import timedelta
 

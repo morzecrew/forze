@@ -110,11 +110,12 @@ class BackgroundLoopControl:
 
     # ....................... #
 
-    async def sleep_or_stop(self, delay: float) -> bool:
+    async def sleep_or_stop(self, delay: float, *, wake: asyncio.Event | None = None) -> bool:
         """Wait out a tick interval; ``True`` when a stop was requested.
 
         Interruptible, so shutdown neither sits through a whole interval nor has to cancel the
-        loop mid-tick to end it.
+        loop mid-tick to end it. *wake* ends the wait early too, for a loop told its next unit
+        of work has arrived; the loop clears it before doing that work.
         """
 
         event = self.event
@@ -123,8 +124,22 @@ class BackgroundLoopControl:
             await asyncio.sleep(delay)
             return False
 
-        with suppress(TimeoutError):
-            await asyncio.wait_for(event.wait(), timeout=delay)
+        if wake is None:
+            with suppress(TimeoutError):
+                await asyncio.wait_for(event.wait(), timeout=delay)
+
+            return event.is_set()
+
+        waits = {asyncio.ensure_future(event.wait()), asyncio.ensure_future(wake.wait())}
+
+        try:
+            await asyncio.wait(waits, timeout=delay, return_when=asyncio.FIRST_COMPLETED)
+
+        finally:
+            for waiting in waits:
+                waiting.cancel()
+
+            await asyncio.gather(*waits, return_exceptions=True)
 
         return event.is_set()
 
