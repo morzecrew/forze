@@ -17,6 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **An outbound HTTP client reads an upstream's own retry header on a 429**: `HttpConfig(retry_after_headers=(RetryAfterHeader("X-Lognex-Retry-After", "milliseconds"), ...))`, read in order before `Retry-After` into the `throttled` error's `retry_after`.
 
+- **Per-tenant work that one failing tenant does not stop**: `for_each_tenant(ctx, tenants, work, concurrency=1)` in `forze_kits.integrations.tenants` binds each tenant and collects failures (`TenantFanOut`). `each_tenant(manager)` walks tenants by id via `list_tenants(after=...)`.
+
 ### Changed
 
 - ...

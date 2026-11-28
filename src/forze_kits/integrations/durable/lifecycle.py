@@ -27,6 +27,7 @@ from forze.base.exceptions import exc
 from forze.base.primitives import StrKey, current_entropy_source
 from forze_kits.integrations._logger import logger
 from forze_kits.integrations._wiring import is_wiring_error
+from forze_kits.integrations.tenants import for_each_tenant
 
 from ._resolve import (
     resolve_durable_run_admin,
@@ -188,21 +189,9 @@ class _DurableRecoveryBackgroundStartup(LifecycleHook):
             await self._drain(ctx)
             return
 
-        for tenant in tenants:
-            try:
-                with ctx.inv_ctx.bind_identity(tenant=TenantIdentity(tenant_id=tenant)):
-                    await self._drain(ctx)
-
-            except asyncio.CancelledError:
-                raise
-
-            except Exception as error:
-                # Wiring is every tenant's; any other error, a configuration one such as
-                # this tenant's key state included, must not skip the rest of the shard.
-                if is_wiring_error(error):
-                    raise
-
-                logger.exception("Durable recovery failed for tenant", tenant=str(tenant))
+        await for_each_tenant(
+            ctx, tenants, lambda _tenant: self._drain(ctx), what="Durable recovery"
+        )
 
     # ....................... #
 
@@ -453,21 +442,9 @@ class _DurableSchedulerBackgroundStartup(LifecycleHook):
             await self._drain(ctx)
             return
 
-        for tenant in tenants:
-            try:
-                with ctx.inv_ctx.bind_identity(tenant=TenantIdentity(tenant_id=tenant)):
-                    await self._drain(ctx)
-
-            except asyncio.CancelledError:
-                raise
-
-            except Exception as error:
-                # Wiring is every tenant's; any other error, a configuration one such as
-                # this tenant's key state included, must not skip the rest of the shard.
-                if is_wiring_error(error):
-                    raise
-
-                logger.exception("Durable scheduler failed for tenant", tenant=str(tenant))
+        await for_each_tenant(
+            ctx, tenants, lambda _tenant: self._drain(ctx), what="Durable scheduler"
+        )
 
     # ....................... #
 
@@ -708,19 +685,9 @@ class _DurableRetentionBackgroundStartup(LifecycleHook):
             await self._drain(ctx)
             return
 
-        for tenant in tenants:
-            try:
-                with ctx.inv_ctx.bind_identity(tenant=TenantIdentity(tenant_id=tenant)):
-                    await self._drain(ctx)
-
-            except asyncio.CancelledError:
-                raise
-
-            except Exception as error:
-                if is_wiring_error(error):
-                    raise
-
-                logger.exception("Durable run retention failed for tenant", tenant=str(tenant))
+        await for_each_tenant(
+            ctx, tenants, lambda _tenant: self._drain(ctx), what="Durable run retention"
+        )
 
     # ....................... #
 
