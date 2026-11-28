@@ -72,7 +72,9 @@ from forze_kits.aggregates.search import (
 )
 from forze_kits.aggregates.soft_deletion import (
     GetDeleted,
+    ListDeleted,
     PurgeHook,
+    SoftDeleteWiring,
     SoftDeletionKernelOp,
     exclude_soft_deleted_mapper,
     soft_delete_wiring,
@@ -198,6 +200,12 @@ class AggregateKit(Generic[R, D, C, U]):
     """What ``GET`` answers for a soft-deleted row (only with :attr:`soft_delete`): ``"not_found"``
     (default) or ``"read"``, which returns the row flagged. See
     :attr:`~forze_kits.aggregates.soft_deletion.SoftDeleteWiring.get_deleted`."""
+
+    list_deleted: ListDeleted = "hidden"
+    """Whether the document lists return soft-deleted rows (only with :attr:`soft_delete`):
+    ``"hidden"`` (default) or ``"on_filter"``, when the list's filter names ``is_deleted``. See
+    :attr:`~forze_kits.aggregates.soft_deletion.SoftDeleteWiring.list_deleted`. The kit's search
+    reads hide them either way: its index drops a row once it is deleted."""
 
     search: SearchSpec[R] | None = None
     """Wire an external search index: its query ops plus index-on-write sync (delivery per
@@ -350,9 +358,15 @@ class AggregateKit(Generic[R, D, C, U]):
                 "take effect without soft_delete=True, because no row is ever soft-deleted.",
             )
 
+        if self.list_deleted != "hidden" and not self.soft_delete:
+            raise exc.configuration(
+                f"AggregateKit {self.spec.name!r}: list_deleted={self.list_deleted!r} would never "
+                "take effect without soft_delete=True, because no row is ever soft-deleted.",
+            )
+
         if self.soft_delete:
             # Built here only for its refusals, so they surface at declaration, not composition.
-            soft_delete_wiring(self.spec, purge=self.purge, get_deleted=self.get_deleted)
+            self._soft_delete_wiring()
 
         if (
             self.soft_delete
@@ -736,15 +750,19 @@ class AggregateKit(Generic[R, D, C, U]):
 
     # ....................... #
 
+    def _soft_delete_wiring(self) -> SoftDeleteWiring:
+        return soft_delete_wiring(
+            self.spec,
+            purge=self.purge,
+            get_deleted=self.get_deleted,
+            list_deleted=self.list_deleted,
+        )
+
     def _compose(self, *, tx_route: StrKey) -> OperationRegistry:
         spec = self.spec
         ns = spec.default_namespace
 
-        soft = (
-            soft_delete_wiring(spec, purge=self.purge, get_deleted=self.get_deleted)
-            if self.soft_delete
-            else None
-        )
+        soft = self._soft_delete_wiring() if self.soft_delete else None
         mappers: DocumentMappers[Any, Any, Any, Any] = self.mappers or DocumentMappers()
         dtos = self.dtos
         versioned = (
