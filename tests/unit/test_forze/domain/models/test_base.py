@@ -93,6 +93,23 @@ def test_a_decimal_with_a_huge_exponent_stays_scientific() -> None:
     assert Amount(value=Decimal("1.0E+101")).model_dump(mode="json") == {"value": "1E+101"}
 
 
+def test_a_decimal_at_the_largest_exponent_strips_its_zeros() -> None:
+    import decimal
+    from decimal import Decimal
+
+    class Amount(BaseDTO):
+        value: Decimal
+
+    # Stripping keeps the adjusted exponent, which a Decimal never has past MAX_EMAX, so the
+    # stripped value is always one Decimal can hold.
+    top = Decimal("1" + "0" * 20 + f"E+{decimal.MAX_EMAX - 20}")
+
+    assert Amount(value=top).model_dump(mode="json") == {"value": f"1E+{decimal.MAX_EMAX}"}
+
+    with pytest.raises(decimal.InvalidOperation):
+        Decimal((0, (1, 0), decimal.MAX_EMAX))  # one past it cannot be built at all
+
+
 _SETS_SCRIPT = """
 from forze.domain.models import BaseDTO
 from forze.base.serialization.pydantic import pydantic_model_hash
