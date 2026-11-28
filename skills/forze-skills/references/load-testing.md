@@ -186,19 +186,32 @@ def realtime_run(plan):
   `instrument_realtime_hub`, the app counts each drop as `forze.realtime.hub.dropped`. The run
   scrapes nothing, so read that from your own metrics.
 
+## Read what the database did
+
+Set `LoadPlan(store=PostgresStore(dsn_env="FORZE_LOAD_STORE_DSN"))` to read Postgres around
+each step or window; it needs `psycopg` (the `postgres` extra). Each row's `store` carries
+`statements_per_call` and `db_ms_per_call` from `pg_stat_statements`,
+`wal_kb_per_1k_calls`, and the `outbox` tables' `backlog` and `oldest_s`. A database without
+`pg_stat_statements` still reports WAL and the outbox; the meta line's `store.notes` says
+what was not read. The counts are the whole database's, so run against a stack nothing else
+uses.
+
 ## Gate on a comparison
 
 ```bash
 forze load compare base.jsonl head.jsonl --fail-on p95:15%,goodput:10%
+forze load compare base.jsonl head.jsonl --fail-on statements:10%
 ```
 
-`--fail-on` takes `goodput`, `p50`, `p95` and `p99`. Without it, `compare` only reports. The
-exit codes:
+`--fail-on` takes `goodput`, `p50`, `p95`, `p99`, and the store's `statements`, `db_ms` and
+`wal_kb`. Statements per call barely varies between runs, so it gates an N+1 query reliably;
+a gate on a store number fails a step either run did not measure it in. Without `--fail-on`,
+`compare` only reports. The exit codes:
 
 - **0**: `run` finished, a stop included; `compare` crossed no threshold.
 - **1**: `compare` found a metric worse than its threshold.
-- **2**: no verdict. The plan, an operation, the OpenAPI document, a soak's metrics route, a
-  credential, a sign-in or a sample failed; a scenario raised; a run file cannot be read; the
+- **2**: no verdict. The plan, an operation, the OpenAPI document, a soak's metrics route, the
+  plan's store, a credential, a sign-in or a sample failed; a scenario raised; a run file cannot be read; the
   `--fail-on` spec is invalid; `--fail-on` matched no whole step in both runs, as with two
   realtime runs; or the `load` extra is missing.
 

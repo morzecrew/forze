@@ -1,7 +1,7 @@
 ---
 title: Load testing
 icon: lucide/gauge
-summary: Ramp a running app as several principals, find where its throughput stops rising, soak it for drift, time realtime delivery, and compare two runs
+summary: Ramp a running app as several principals, find where its throughput stops rising, soak it for drift, time realtime delivery, read what the database did per call, and compare two runs
 ---
 
 A generic load tool knows nothing about your app. It signs in as one admin, sends the same
@@ -242,6 +242,50 @@ answers; either is confirmed only when the next rate repeats it. A step whose cl
 saturated, that was misconfigured, or that retired scenarios (`sample_exhausted`) is never
 named and never confirms a knee; the summary's `note` says why no knee was named.
 
+## Read what the database did
+
+Latency says a call got slower, not why. A list that now runs eleven statements a call where
+it ran three is the usual reason, and the app's `/metrics` cannot show it. Name the database
+in the plan, and every step or window also records what Postgres did for its calls:
+
+```python
+from forze_load import LoadPlan, PostgresStore
+
+plan = LoadPlan(
+    base_url="http://localhost:8000",
+    principals=principals,
+    scenarios=scenarios,
+    store=PostgresStore(dsn_env="FORZE_LOAD_STORE_DSN", outbox=["public.outbox"]),
+)
+```
+
+The DSN comes from the environment variable, like every credential, and never reaches the
+run file. Connect straight to Postgres rather than through a pooler, as the role the app
+uses or one with `pg_read_all_stats`; the store is only read. It needs `psycopg`, which the
+`postgres` extra installs. The run connects before anyone signs in: a missing variable or a
+refused connection stops it, and the command exits 2. The meta line's `store` says what the
+database could answer (`statements`, `wal`, the `outbox` tables found) and why anything is
+missing (`notes`).
+
+A ramp reads the database as each step's measured window opens and closes; a soak reads it
+at every window edge, the first before any load. Each row's `store` divides what the
+database did between the two reads by the calls the row counts:
+
+| Field | Meaning |
+| --- | --- |
+| `statements_per_call` | Top-level statements in the target database, from `pg_stat_statements`; `null` without the extension |
+| `db_ms_per_call` | Their execution time, in milliseconds |
+| `wal_kb_per_1k_calls` | WAL written, in KiB per thousand calls, from the current WAL position |
+| `outbox` | Per table, at the window's end: `backlog` (rows `pending` or `processing`) and `oldest_s` (the oldest one's age) |
+| `note` | `pg_stat_statements` evicted or reset entries during the window, so its numbers are withheld rather than understated |
+| `error` | The read failed; the row carries only this, and the run goes on |
+
+The counts are the whole database's, not only the run's calls: a relay, a scheduler or
+another client running beside it counts too, so read them against a stack nothing else
+uses. WAL is the cluster's. Calls in flight at a window's edges land on one side only, so
+`statements_per_call` is exact only over many calls. The store's own queries are left out.
+A realtime run does not read the store.
+
 ## Compare two runs
 
 ```bash
@@ -253,8 +297,8 @@ Steps are matched by worker count or rate, a soak's windows by their number, and
 p50, p95 and p99 are printed side by side. A file that cannot be read as a run exits 2,
 with or without `--fail-on`. Without `--fail-on` the command only reports: load runs vary
 far more than micro-benchmarks, and a default threshold would make a CI gate flaky.
-`--fail-on` names `goodput`, `p50`, `p95` or `p99`, each with a positive percentage. With
-it, the command exits 1 when a named metric is worse by more than its share, or has a value
+`--fail-on` names `goodput`, `p50`, `p95`, `p99`, `statements`, `db_ms` or `wal_kb`, each
+with a positive percentage. With it, the command exits 1 when a named metric is worse by more than its share, or has a value
 in the base run and none in the head (no call answered), and 2 when no step appears in both
 runs: a gate that compared nothing does not pass. A step either run cut short (`cut_short`)
 is printed with a warning and never gated, since its window was shorter; a gate left with
@@ -263,6 +307,12 @@ When the two meta lines differ in any field but the start time (the target,
 the client's cores, Python or event loop, the `forze_load` version, the profile, the
 principal weights or mixes), the command compares anyway and names each field in a warning:
 another host, runtime or mix is another measurement, not a regression.
+
+When either run read a store, `statements`, `db_ms` and `wal_kb` (per thousand calls) are
+printed too, each worse when it rises. Statements per call barely varies between runs, so it
+makes a gate that holds where a latency gate would flake: `--fail-on statements:10%` catches
+a call that started running more queries. A gate on a store number fails a step either run
+did not measure it in.
 
 ## Soak a steady load
 
@@ -523,7 +573,7 @@ that never measured anything:
 | --- | --- | --- |
 | 0 | The run finished, a stop included: the stop rule or an emptied sample. A soak's drift flags never fail it | The runs were compared, and no `--fail-on` threshold was crossed |
 | 1 | Never: `run` has no threshold to cross | A `--fail-on` metric is worse by more than its share, or has a value in the base run and none in the head |
-| 2 | The plan cannot be loaded or is refused; an operation does not resolve; the OpenAPI document or a soak's metrics route cannot be read; a credential is missing; a sign-in fails; a sample fails or comes back empty; a refresh fails after the token expired; an option is invalid; the run file cannot be written; your plan's code (its module, factory or a scenario) raises or exits, which prints its traceback | A file cannot be read as a run, with or without `--fail-on`; the `--fail-on` spec is invalid; `--fail-on` finds no whole step in both runs, as with two realtime runs; an option is invalid |
+| 2 | The plan cannot be loaded or is refused; an operation does not resolve; the OpenAPI document or a soak's metrics route cannot be read; the plan's store cannot be connected to; a credential is missing; a sign-in fails; a sample fails or comes back empty; a refresh fails after the token expired; an option is invalid; the run file cannot be written; your plan's code (its module, factory or a scenario) raises or exits, which prints its traceback | A file cannot be read as a run, with or without `--fail-on`; the `--fail-on` spec is invalid; `--fail-on` finds no whole step in both runs, as with two realtime runs; an option is invalid |
 
 Every `forze load` command exits 2 when the `load` extra is not installed.
 

@@ -1,0 +1,263 @@
+"""The store's numbers: per-call arithmetic, how runs carry them, and how ``compare`` gates.
+
+The database itself is faked here; ``tests/integration/test_forze_load/test_load_store.py``
+reads a real Postgres with ``pg_stat_statements``.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any, Self
+
+import attrs
+import httpx
+import pytest
+
+from forze.base.exceptions import CoreException
+from forze_load import (
+    Call,
+    ClosedRamp,
+    LoadPlan,
+    PostgresStore,
+    Principal,
+    Scenario,
+    Soak,
+    compare_runs,
+    engine,
+    parse_fail_on,
+    read_run,
+    run,
+    summarize,
+)
+from forze_load.report import SCHEMA, RunFile
+from forze_load.store import Snapshot, store_record
+
+pytestmark = pytest.mark.unit
+
+_STATEMENTS_PER_CALL = 3
+
+# ----------------------- #
+
+
+class TestStoreRecord:
+    def test_it_divides_the_window_by_the_calls_it_counted(self) -> None:
+        before = Snapshot(statements=100, exec_ms=10.0, dealloc=0, wal_bytes=0)
+        after = Snapshot(
+            statements=400,
+            exec_ms=70.0,
+            dealloc=0,
+            wal_bytes=1024 * 200,
+            outbox={"outbox": {"backlog": 2, "oldest_s": 1.5}},
+        )
+
+        assert store_record(before, after, 100) == {
+            "statements_per_call": 3.0,
+            "db_ms_per_call": 0.6,
+            "wal_kb_per_1k_calls": 2000.0,
+            "outbox": {"outbox": {"backlog": 2, "oldest_s": 1.5}},
+        }
+
+    def test_an_eviction_withholds_the_statements_rather_than_understating_them(self) -> None:
+        before = Snapshot(statements=100, exec_ms=1.0, dealloc=0, wal_bytes=0)
+        after = Snapshot(statements=40, exec_ms=2.0, dealloc=1, wal_bytes=10)
+        record = store_record(before, after, 10)
+
+        assert record["statements_per_call"] is None
+        assert record["db_ms_per_call"] is None
+        assert "evicted" in record["note"]
+        assert record["wal_kb_per_1k_calls"] == 1.0
+
+    def test_a_window_without_calls_has_no_ratio(self) -> None:
+        before = Snapshot(statements=1, exec_ms=0.0, dealloc=0, wal_bytes=0)
+        after = Snapshot(statements=5, exec_ms=1.0, dealloc=0, wal_bytes=9)
+
+        assert store_record(before, after, 0) == {
+            "statements_per_call": None,
+            "db_ms_per_call": None,
+            "wal_kb_per_1k_calls": None,
+        }
+
+    def test_a_failed_read_is_the_record(self) -> None:
+        record = store_record(Snapshot(statements=1), Snapshot(error="OperationalError"), 5)
+
+        assert record == {"error": "OperationalError"}
+
+
+# ....................... #
+
+
+def _row(workers: int, statements: float | None, **store: Any) -> dict[str, Any]:
+    return {
+        "kind": "step",
+        "workers": workers,
+        "goodput_rps": 100.0,
+        "ms": {"p50": 1.0, "p95": 2.0, "p99": 3.0},
+        "outcomes": {"server_error": 0, "transport": 0},
+        "misconfigured": False,
+        "client": {"saturated": False},
+        "store": {
+            "statements_per_call": statements,
+            "db_ms_per_call": 0.5,
+            "wal_kb_per_1k_calls": None,
+            **store,
+        },
+    }
+
+
+def _run(*rows: dict[str, Any]) -> RunFile:
+    meta = {"kind": "meta", "schema": SCHEMA, "target": "http://a", "model": "closed"}
+
+    return RunFile(meta=meta, rows=list(rows), summary=None)
+
+
+class TestCompare:
+    def test_a_call_that_runs_more_statements_fails_its_gate(self) -> None:
+        result = compare_runs(
+            _run(_row(1, 3.0)), _run(_row(1, 4.0)), fail_on=parse_fail_on("statements:10%")
+        )
+
+        assert "statements 3 -> 4 (worse 33.3%)" in result.lines[0]
+        assert result.failures == ["workers=1: statements worse by 33.3% (limit 10%)"]
+
+    def test_a_gated_store_number_either_run_lacks_fails(self) -> None:
+        bare = _row(1, 3.0)
+        del bare["store"]
+
+        result = compare_runs(_run(bare), _run(_row(1, 3.0)), fail_on={"statements": 0.1})
+
+        assert result.failures == ["workers=1: statements not measured in base"]
+
+    def test_runs_without_a_store_print_no_store_numbers(self) -> None:
+        bare = _row(1, 3.0)
+        del bare["store"]
+
+        line = compare_runs(_run(bare), _run(bare)).lines[0]
+
+        assert "statements" not in line
+        assert "db_ms" not in line
+
+    def test_a_non_finite_store_number_is_refused_on_read(self, tmp_path: Path) -> None:
+        meta = {"kind": "meta", "schema": SCHEMA, "plan": {}}
+        path = tmp_path / "run.jsonl"
+        path.write_text(
+            "\n".join(json.dumps(line) for line in (meta, _row(1, float("nan")))) + "\n"
+        )
+
+        with pytest.raises(CoreException) as error:
+            read_run(path)
+
+        assert error.value.code == "load_run_file_invalid"
+
+    def test_summarize_prints_statements_and_database_time(self) -> None:
+        row = {**_row(1, 3.0), "outcomes": {}}
+        lines = summarize([row], {"knee": None})
+
+        assert "3 statements/call, db 0.5 ms/call" in lines[0]
+
+
+# ....................... #
+
+
+@attrs.define
+class _FakeStore:
+    """A database whose statements count three per call the app has answered."""
+
+    answered: list[int]
+    opened: bool = False
+    closed: bool = False
+
+    async def __aenter__(self) -> Self:
+        return self
+
+    async def __aexit__(self, *_: object) -> None:
+        self.closed = True
+
+    async def open(self) -> dict[str, Any]:
+        self.opened = True
+
+        return {"statements": True, "wal": True, "outbox": [], "notes": []}
+
+    async def snapshot(self) -> Snapshot:
+        total = self.answered[0] * _STATEMENTS_PER_CALL
+
+        return Snapshot(statements=total, exec_ms=float(total), dealloc=0, wal_bytes=total)
+
+
+async def _get(call: Call) -> httpx.Response:
+    return await call.request("GET", "/items")
+
+
+def _plan(**kw: Any) -> LoadPlan:
+    return LoadPlan(
+        base_url="http://127.0.0.1:9",
+        principals=[Principal(name="viewer", mix={"get": 1})],
+        scenarios=[Scenario("get", _get, writes=False)],
+        store=PostgresStore(dsn_env="FORZE_LOAD_TEST_STORE_DSN"),
+        **kw,
+    )
+
+
+@pytest.fixture
+def fake_store(monkeypatch: pytest.MonkeyPatch) -> tuple[list[int], httpx.MockTransport]:
+    answered = [0]
+
+    async def handler(_request: httpx.Request) -> httpx.Response:
+        answered[0] += 1
+
+        return httpx.Response(200)
+
+    monkeypatch.setattr(engine, "StoreSampler", lambda _store: _FakeStore(answered))
+
+    return answered, httpx.MockTransport(handler)
+
+
+class TestRunReadsTheStore:
+    async def test_each_ramp_step_carries_the_statements_its_calls_ran(
+        self, fake_store: tuple[list[int], httpx.MockTransport]
+    ) -> None:
+        _, transport = fake_store
+        result = await run(
+            _plan(), ClosedRamp(steps=[1, 2], step_s=0.3, warm_s=0.05), transport=transport
+        )
+
+        assert result.meta["store"]["statements"] is True
+
+        for row in result.rows:
+            # Calls in flight at the window's edges land on one side only.
+            ratio = row["store"]["statements_per_call"]
+            assert ratio == pytest.approx(_STATEMENTS_PER_CALL, rel=0.2)
+
+    async def test_each_soak_window_carries_the_statements_its_calls_ran(
+        self, fake_store: tuple[list[int], httpx.MockTransport]
+    ) -> None:
+        _, transport = fake_store
+        result = await run(
+            _plan(metrics=None),
+            Soak(duration_s=1.2, window_s=0.2, workers=1, warm_windows=2),
+            transport=transport,
+        )
+
+        assert len(result.rows) == 6
+        assert all(
+            row["store"]["statements_per_call"] == pytest.approx(_STATEMENTS_PER_CALL, rel=0.2)
+            for row in result.rows
+        )
+
+    async def test_a_missing_dsn_refuses_the_run_before_any_call(self) -> None:
+        sent: list[httpx.Request] = []
+
+        async def handler(request: httpx.Request) -> httpx.Response:
+            sent.append(request)
+
+            return httpx.Response(200)
+
+        with pytest.raises(CoreException) as error:
+            await run(
+                _plan(),
+                ClosedRamp(steps=[1], step_s=0.1, warm_s=0.0),
+                transport=httpx.MockTransport(handler),
+            )
+
+        assert error.value.code == "load_credential_missing"
+        assert sent == []
