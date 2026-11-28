@@ -97,6 +97,47 @@ class TestForEachTenant:
 
         assert caught.value.code == TENANT_GLOBAL_REQUIRED_CODE
 
+    @pytest.mark.parametrize("concurrency", [1, 2])
+    async def test_a_tenant_whose_work_is_cancelled_stops_the_pass(self, concurrency: int) -> None:
+        ctx = _ctx()
+        cancelled, other = uuid4(), uuid4()
+        finished: list[UUID] = []
+
+        async def work(tenant: TenantIdentity) -> None:
+            if tenant.tenant_id == cancelled:
+                future = asyncio.get_running_loop().create_future()
+                future.cancel()
+                await future
+
+            await asyncio.sleep(0.05)
+            finished.append(tenant.tenant_id)
+
+        with pytest.raises(asyncio.CancelledError):
+            await for_each_tenant(ctx, [cancelled, other], work, concurrency=concurrency)
+
+        assert finished == []
+
+    async def test_cancelling_a_concurrent_pass_cancels_its_tenants(self) -> None:
+        ctx = _ctx()
+        started = asyncio.Event()
+        finished: list[UUID] = []
+
+        async def work(tenant: TenantIdentity) -> None:
+            started.set()
+            await asyncio.sleep(10)
+            finished.append(tenant.tenant_id)
+
+        task = asyncio.create_task(
+            for_each_tenant(ctx, [uuid4(), uuid4()], work, concurrency=2)
+        )
+        await started.wait()
+        task.cancel()
+
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        assert finished == []
+
     async def test_concurrency_below_one_is_refused(self) -> None:
         async def work(tenant: TenantIdentity) -> None:
             return None

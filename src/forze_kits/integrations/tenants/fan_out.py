@@ -70,6 +70,10 @@ async def each_tenant(
 # ....................... #
 
 
+class _WorkCancelled(Exception):
+    """A tenant's work raised :class:`asyncio.CancelledError` in a concurrent pass."""
+
+
 async def _identities(tenants: TenantSource) -> AsyncIterator[TenantIdentity]:
     def identity(tenant: UUID | TenantIdentity) -> TenantIdentity:
         return tenant if isinstance(tenant, TenantIdentity) else TenantIdentity(tenant_id=tenant)
@@ -136,6 +140,17 @@ async def for_each_tenant[T](
             try:
                 await _one(tenant)
 
+            except asyncio.CancelledError:
+                task = asyncio.current_task()
+
+                # Cancelled by the group or the caller: the group already stops the pass.
+                if task is not None and task.cancelling():
+                    raise
+
+                # The work itself was cancelled. A task group takes a cancelled task for a
+                # finished one, so it is raised as an error that stops the group instead.
+                raise _WorkCancelled from None
+
             finally:
                 slots.release()
 
@@ -148,7 +163,13 @@ async def for_each_tenant[T](
                     group.create_task(_slotted(tenant))
 
         except BaseExceptionGroup as errors:
-            # Only a wiring error escapes `_one`; the first is the one to report.
-            raise errors.exceptions[0] from None
+            # Only a wiring error or a cancelled work escapes `_slotted`; the first is the
+            # one to report.
+            first = errors.exceptions[0]
+
+            if isinstance(first, _WorkCancelled):
+                raise asyncio.CancelledError from None
+
+            raise first from None
 
     return TenantFanOut(results=results, failures=failures)
