@@ -37,7 +37,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- ...
+- `MockTenantManagementPort.detach_principal` drops the grants seeded for the principal in that tenant, as the real tenant management revokes the roles held there. Global grants stay.
 
 ## [0.25.0] - 2026-11-27
 

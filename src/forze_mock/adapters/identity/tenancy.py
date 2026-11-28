@@ -19,6 +19,8 @@ from forze.base.exceptions import exc
 from forze.base.primitives import utcnow, uuid7
 from forze_mock.state import MockState
 
+from .authz import drop_tenant_grants
+
 # ----------------------- #
 
 
@@ -163,6 +165,9 @@ class MockTenantManagementPort(_TenantRouteStore, TenantManagementPort):
         tenant_id: UUID,
     ) -> None:
         with self.state.lock:
+            # As TenancyDepsModule(authz_route=...) revokes the roles held in the tenant: the
+            # mock's authz plane always shares this state, so its tenant grants go too.
+            drop_tenant_grants(self.state, principal_id, tenant_id)
             entry = self._tenants().get(str(tenant_id))
 
             if entry is None:

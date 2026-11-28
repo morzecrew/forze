@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 from uuid import uuid4
 
+import attrs
 import pytest
 
 from forze.application.contracts.document import DocumentCommandDepKey, DocumentQueryDepKey
@@ -21,6 +22,11 @@ from tests.support.authz_grants import (
     wide_catalog,
 )
 from tests.support.execution_context import context_from_deps
+from tests.support.tenancy_detach_conformance import (
+    assigned_roles,
+    run_detach_drops_tenant_grants,
+)
+from tests.support.tenant_memberships import TENANCY_SPECS, management
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
@@ -46,6 +52,16 @@ async def test_tenant_held_role_bindings(mongo_client: MongoClient) -> None:
     ra, principal_id = await seeded_role_assignment(ctx)
 
     await tenant_held_roles(ctx, ra, principal_id)
+
+
+async def test_leaving_a_tenant_drops_the_roles_held_in_it(mongo_client: MongoClient) -> None:
+    ctx = _context(mongo_client, TENANT_ROLE_SPECS + TENANCY_SPECS)
+    ra, principal_id = await seeded_role_assignment(ctx)
+    grant, held = assigned_roles(ctx, ra)
+
+    await run_detach_drops_tenant_grants(
+        attrs.evolve(management(ctx), role_assignment=ra), principal_id, grant=grant, held=held
+    )
 
 
 async def test_a_principal_past_one_in_batch_resolves_in_full(mongo_client: MongoClient) -> None:
