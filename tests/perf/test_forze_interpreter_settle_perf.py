@@ -26,7 +26,9 @@ import pytest
 # ----------------------- #
 
 _RECORDS = 100_000
-"""Each record is three tracked containers: the instance, its list and its dict."""
+"""Each record is three tracked containers: the instance, its list and its dict. The dict
+holds the list, so the collector tracks it on every supported version: 3.13 does not
+track a dict holding only atomic values."""
 
 _ROUNDS = 50
 """Fixed, so both sides run the same count: a frozen collection takes microseconds, and
@@ -42,7 +44,10 @@ class _Record:
 
 @pytest.fixture
 def startup_heap() -> Iterator[list[_Record]]:
-    heap = [_Record(name=f"r{i}", tags=[f"t{i}"], meta={"index": i}) for i in range(_RECORDS)]
+    heap = [
+        _Record(name=f"r{i}", tags=(tags := [f"t{i}"]), meta={"index": i, "tags": tags})
+        for i in range(_RECORDS)
+    ]
     gc.collect()
 
     yield heap

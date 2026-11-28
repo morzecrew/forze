@@ -50,8 +50,8 @@ lifecycle = LifecyclePlan.from_steps(
 
 Once every step's startup has returned, it collects once, then calls `gc.freeze()`. The
 collector then skips the frozen objects, and a full collection walks only what was made
-since startup. Over a heap of 300 000 long-lived objects, a full collection took about
-**21 ms** before the freeze, and under a microsecond after it with nothing made since
+since startup. Over a heap of 300 000 long-lived objects, a full collection took
+**20–25 ms** before the freeze, and under a microsecond after it with nothing made since
 (`tests/perf/test_forze_interpreter_settle_perf.py`). In a serving process what remains is
 the time to walk the objects it made after startup and still holds.
 
