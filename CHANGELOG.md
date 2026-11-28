@@ -35,11 +35,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **A forze model writes a `Decimal` without trailing zeros** (**Breaking**): `5.0000` comes out `"5"`, `5E+1` `"50"`, `-0E-8` `"0"`. A client that read the scale off the text must take it from the schema. A graph property filter still matches the old text; a vertex keyed by it keeps that key.
 
+- **Startup refuses a Postgres column that rounds what forze writes** (**Breaking**): a time column with fewer fractional digits, such as `timestamptz(0)`, or a `numeric` with a smaller scale. `forze schema diff` refuses both too. Alter the column to forze's declared type.
+
 ### Fixed
 
 - `MockTenantManagementPort.detach_principal` drops the grants seeded for the principal in that tenant, as the real tenant management revokes the roles held there. Global grants stay.
-
-- `forze schema diff` refuses a time column with fewer fractional digits than declared, such as `timestamptz(0)`, which rounds every write, and a `numeric` with a precision where forze declares none. Startup warns about both; it used to read them as in sync.
 
 - `InferenceHttpClient.initialize` and `HttpClient.initialize` close a `transport` given to a client that is already open, which keeps the one it holds. `HttpClient` also closes it when the client cannot be built.
 

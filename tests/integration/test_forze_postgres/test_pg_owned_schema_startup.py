@@ -190,6 +190,22 @@ async def test_a_name_column_reads_as_narrower_text_and_refuses_startup(
     assert "inbox_route" in str(caught.value) and "narrower" in str(caught.value)
 
 
+async def test_a_time_column_that_rounds_refuses_startup(pg_client: PostgresClient) -> None:
+    # timestamptz(0) rounds every write to the second, without an error.
+    schema = f"owned_start_{uuid4().hex[:8]}"
+    deps = await _create(pg_client, schema)
+    await pg_client.execute(
+        sql.SQL("ALTER TABLE {} ALTER COLUMN processed_at TYPE timestamptz(0)").format(
+            sql.Identifier(schema, "inbox")
+        )
+    )
+
+    with pytest.raises(CoreException) as caught:
+        await _check(pg_client, deps)
+
+    assert "processed_at" in str(caught.value) and "rounds" in str(caught.value)
+
+
 async def test_an_optional_column_missing_with_its_index_only_warns(
     pg_client: PostgresClient,
 ) -> None:

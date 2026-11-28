@@ -100,8 +100,10 @@ Type families: `text`, `varchar`, `char` and `citext` are one; `smallint`, `inte
 declared is refused, since a value the adapter writes may not fit or may change: a smaller
 integer, a text type with a length limit (`varchar(36)`, `char(8)`, and `name`, which holds 63
 bytes), a time type with fewer fractional digits (`timestamptz(0)` rounds every write to the
-second), or a `numeric` with a precision where forze declares none. A wider one is the
-application's call.
+second), or a `numeric` with a smaller scale or fewer integer digits than declared, or with a
+modifier where forze declares none. A wider one is the application's call. The startup check
+refuses the ones that change a value without an error (`name`, a time type with fewer digits,
+a smaller `numeric` scale) and warns about the ones that raise one.
 
 An index **matches** a declared one when it is a b-tree over the same keys in the same order
 and direction, with the same uniqueness and predicate, and default operator classes and

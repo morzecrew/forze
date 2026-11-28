@@ -622,27 +622,72 @@ def _fractional_digits(type_text: str) -> int:
     return 6 if match is None else int(match.group(1))
 
 
-def narrower(declared: str, found: PostgresType) -> bool:
-    """Whether *found*, of *declared*'s family, can refuse or change a value forze writes: a
-    smaller integer, a text type with a length limit (``character`` alone is one character),
-    a time type keeping fewer fractional digits, which rounds every write, or a ``numeric``
-    with a precision where forze declares none."""
+_NUMERIC_MODIFIER: Final = re.compile(
+    r"numeric\s*\(\s*(\d+)\s*(?:,\s*(-?\d+)\s*)?\)", re.IGNORECASE
+)
+
+
+def _numeric_digits(type_text: str) -> tuple[int, int] | None:
+    """The integer digits and the scale a ``numeric`` keeps; ``None`` when it has no
+    modifier and keeps any. ``numeric(p)`` is ``numeric(p, 0)``."""
+
+    match = _NUMERIC_MODIFIER.search(type_text)
+
+    if match is None:
+        return None
+
+    precision, scale = int(match.group(1)), int(match.group(2) or 0)
+
+    return precision - scale, scale
+
+
+def _compared(declared: str, found: PostgresType) -> tuple[str, str, str]:
+    want = normalize_pg_type(strip_type_modifier(declared))
+    have = normalize_pg_type(strip_type_modifier(found.base))
+
+    return want, have, found.formatted or found.base
+
+
+def rounds(declared: str, found: PostgresType) -> bool:
+    """Whether *found* changes a value forze writes without an error: a time type keeping
+    fewer fractional digits, or a ``numeric`` with a smaller scale, rounds it."""
 
     if found.is_array:
         return False
 
-    want = normalize_pg_type(strip_type_modifier(declared))
-    have = normalize_pg_type(strip_type_modifier(found.base))
-    spelled = found.formatted or found.base
-
-    if want in _INTEGER_BYTES and have in _INTEGER_BYTES:
-        return _INTEGER_BYTES[have] < _INTEGER_BYTES[want]
+    want, have, spelled = _compared(declared, found)
 
     if want in _TIME_TYPES and have == want:
         return _fractional_digits(spelled) < _fractional_digits(declared)
 
     if want == "numeric" and have == "numeric":
-        return "(" in spelled and "(" not in declared
+        kept, wanted = _numeric_digits(spelled), _numeric_digits(declared)
+
+        return kept is not None and (wanted is None or kept[1] < wanted[1])
+
+    return False
+
+
+def narrower(declared: str, found: PostgresType) -> bool:
+    """Whether *found*, of *declared*'s family, can refuse or change a value forze writes: a
+    smaller integer, a text type with a length limit (``character`` alone is one character),
+    one that :func:`rounds`, or a ``numeric`` with fewer integer digits, which overflows."""
+
+    if found.is_array:
+        return False
+
+    want, have, spelled = _compared(declared, found)
+
+    if want in _INTEGER_BYTES and have in _INTEGER_BYTES:
+        return _INTEGER_BYTES[have] < _INTEGER_BYTES[want]
+
+    if rounds(declared, found):
+        return True
+
+    if want == "numeric" and have == "numeric":
+        kept, wanted = _numeric_digits(spelled), _numeric_digits(declared)
+
+        return kept is not None and wanted is not None and kept[0] < wanted[0]
 
     if type_family(declared) == "text":
         # name holds 63 bytes and truncates the rest, which a name declared asks for.

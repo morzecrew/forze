@@ -35,7 +35,7 @@ from forze_postgres.kernel.catalog.owned import (
     CatalogRelation,
     diff_relation,
 )
-from forze_postgres.kernel.catalog.owned.matching import narrower
+from forze_postgres.kernel.catalog.owned.matching import narrower, rounds
 from forze_postgres.kernel.client.value_objects import PostgresTransactionOptions
 from tests.support.execution_context import context_from_deps
 
@@ -45,24 +45,30 @@ pytestmark = pytest.mark.unit
 
 
 @pytest.mark.parametrize(
-    ("declared", "base", "formatted", "expected"),
+    ("declared", "base", "formatted", "narrow", "rounding"),
     [
-        ("timestamptz", "timestamptz", "timestamp with time zone", False),
-        ("timestamptz", "timestamptz", "timestamp(6) with time zone", False),
-        ("timestamptz", "timestamptz", "timestamp(3) with time zone", True),
-        ("timestamptz", "timestamptz", "timestamp(0) with time zone", True),
-        ("timestamp", "timestamp", "timestamp(0) without time zone", True),
-        ("numeric", "numeric", "numeric", False),
-        ("numeric", "numeric", "numeric(5,2)", True),
-        ("numeric(5,2)", "numeric", "numeric(5,2)", False),
+        ("timestamptz", "timestamptz", "timestamp with time zone", False, False),
+        ("timestamptz", "timestamptz", "timestamp(6) with time zone", False, False),
+        ("timestamptz", "timestamptz", "timestamp(3) with time zone", True, True),
+        ("timestamptz", "timestamptz", "timestamp(0) with time zone", True, True),
+        ("timestamp", "timestamp", "timestamp(0) without time zone", True, True),
+        ("numeric", "numeric", "numeric", False, False),
+        # A scale where forze declares none rounds to it.
+        ("numeric", "numeric", "numeric(5,2)", True, True),
+        ("numeric(5,2)", "numeric", "numeric(5,2)", False, False),
+        ("numeric(10,4)", "numeric", "numeric(10,2)", True, True),
+        # Fewer integer digits at the same scale overflow with an error instead.
+        ("numeric(10,2)", "numeric", "numeric(8,2)", True, False),
+        ("numeric(10,2)", "numeric", "numeric(12,4)", False, False),
+        ("numeric(10,2)", "numeric", "numeric", False, False),
     ],
 )
 def test_a_type_modifier_that_rounds_or_refuses_a_write_is_narrower(
-    declared: str, base: str, formatted: str, expected: bool
+    declared: str, base: str, formatted: str, narrow: bool, rounding: bool
 ) -> None:
     found = PostgresType(base=base, is_array=False, not_null=True, formatted=formatted)
 
-    assert narrower(declared, found) is expected
+    assert (narrower(declared, found), rounds(declared, found)) == (narrow, rounding)
 
 
 def _counter() -> BoundOwnedRelation:
@@ -262,6 +268,23 @@ class TestGrade:
         refused = grade([relation], [diff_relation(relation, _catalog(relation, suffix=name))])
 
         assert len(refused.refusals) == 1 and "narrower" in refused.refusals[0]
+
+    def test_a_time_column_that_rounds_is_refused(self) -> None:
+        # timestamptz(0) rounds every write to the second, without an error.
+        relation = _counter()
+        rounding = PostgresType(
+            base="timestamptz",
+            is_array=False,
+            not_null=False,
+            formatted="timestamp(0) with time zone",
+        )
+
+        refused = grade(
+            [relation], [diff_relation(relation, _catalog(relation, expires_at=rounding))]
+        )
+
+        assert len(refused.refusals) == 1 and "rounds" in refused.refusals[0]
+        assert refused.warnings == ()
 
     def test_a_column_declared_name_is_not_narrower(self) -> None:
         # The cut past 63 bytes is what the declaration asked for.

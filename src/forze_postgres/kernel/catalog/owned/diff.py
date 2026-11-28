@@ -27,6 +27,7 @@ from .matching import (
     key_columns,
     narrower,
     retired_mismatch,
+    rounds,
     same_keys,
     satisfies,
     text_columns,
@@ -197,15 +198,20 @@ def _add_column(relation: BoundOwnedRelation, column: OwnedColumn) -> Block:
 
 
 def _narrower_finding(declared: str, found: PostgresType) -> str:
-    """The finding for a column narrower than declared, of the family *declared*.
+    """The finding for a column narrower than the declared type *declared*.
 
-    Packed HLCs and epoch milliseconds overflow a smaller integer on every write, and
-    ``name`` cuts a value past 63 bytes without an error, so two keys sharing a prefix
-    become one. A length-limited text column refuses only a long value, and says so.
+    Packed HLCs and epoch milliseconds overflow a smaller integer on every write. A time type
+    with fewer fractional digits, or a ``numeric`` with a smaller scale, rounds a value
+    without an error, and ``name`` cuts one past 63 bytes, so two keys sharing a prefix
+    become one. A length-limited text column, or a ``numeric`` with fewer integer digits,
+    refuses only a value that does not fit, and says so.
     """
 
-    if declared == "integer":
+    if type_family(declared) == "integer":
         return "narrower_integer"
+
+    if rounds(declared, found):
+        return "rounding"
 
     if normalize_pg_type(found.base) == "name":
         return "truncating"
@@ -240,13 +246,20 @@ def _compare_column(
 
     if narrower(column.type, found):
         found_type = quote_ident(found.formatted or found.base)
-        refusals.append(
-            _refusal(
-                f"column {name} of {table} is {found_type}, narrower than forze's {column.type}.",
+        finding = _narrower_finding(column.type, found)
+        narrower_than = f"column {name} of {table} is {found_type}, narrower than forze's"
+        lines = (
+            (
+                f"{narrower_than} {column.type}: it rounds what the adapter writes, without an error.",
+                f"Alter the column to {column.type}.",
+            )
+            if finding == "rounding"
+            else (
+                f"{narrower_than} {column.type}.",
                 "A value the adapter writes may not fit; widen the column.",
-                finding=_narrower_finding(declared, found),
             )
         )
+        refusals.append(_refusal(*lines, finding=finding))
 
     if not column.nullable and not found.not_null:
         refusals.append(

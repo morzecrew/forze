@@ -159,8 +159,10 @@ cannot serve its adapter:
   use it yet;
 - a column of another type family, or an integer smaller than declared, which a packed HLC or
   an epoch in milliseconds overflows on every write;
-- a `name` column where forze declares text, which cuts a value past 63 bytes without an
-  error, so two keys sharing a prefix become one;
+- a column that changes what the adapter writes without an error: a `name` column where forze
+  declares text, which cuts a value past 63 bytes, so two keys sharing a prefix become one; a
+  time column with fewer fractional digits than declared, such as `timestamptz(0)`, which
+  rounds every write; or a `numeric` with a smaller scale than declared;
 - a column that is `NOT NULL` where forze writes `NULL`;
 - a primary key on other columns, or a deferrable one;
 - a unique index that breaks a conflict target;
@@ -168,9 +170,9 @@ cannot serve its adapter:
 - a partitioned table with no partition.
 
 It warns about everything else: an optional column (and an index over it) or a recommended
-index missing, a length-limited text column such as `varchar(36)`, which refuses a long value
-with an error rather than cutting it, a time column with fewer fractional digits than
-declared, such as `timestamptz(0)`, or an index forze has retired. A unique index
+index missing, a column that refuses a value with an error rather than changing it (a
+length-limited text column such as `varchar(36)`, or a `numeric` with fewer integer digits),
+or an index forze has retired. A unique index
 matches in any column order, since `ON CONFLICT` reads only its set of columns. A relation on a per-tenant resolver is
 skipped with a warning. `owned_relations(pg_deps, specs=registry)` also binds the tables of
 framework-owned document specs, for `forze schema`; the step leaves those to document schema
