@@ -70,7 +70,10 @@ and details exposed only when `expose_details` is set; kinds with no status of
 their own (`configuration`, `infrastructure`, `internal`) map to `500`. Every
 transport masks a `>= 500` error's summary and logs it as a server error, except
 `unavailable`: its 503 reports a state an operator chose, not a fault, so its
-summary reaches the client and nothing is logged as an error.
+summary reaches the client and nothing is logged as an error. An app can give one code
+a status of its own, and render errors as RFC 9457 problem documents, with an
+[`ErrorRendering`](../integrations/fastapi.md#problem-documents-and-statuses-per-code);
+neither changes what is masked.
 
 ## Non-disclosing denials
 
