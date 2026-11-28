@@ -35,7 +35,7 @@ from contextlib import (
 )
 from contextvars import ContextVar
 from datetime import timedelta
-from typing import Any, Literal, final, overload
+from typing import Any, Final, Literal, final, overload
 from weakref import WeakKeyDictionary
 
 import attrs
@@ -44,6 +44,7 @@ from psycopg.abc import Params, QueryNoTemplate
 from psycopg_pool import AsyncConnectionPool, PoolTimeout
 
 from forze.application.contracts.pools import ConnectionPoolStats
+from forze.application.contracts.transaction import require_tx_lock_in_transaction
 from forze.base.exceptions import CoreException, exc
 from forze.base.exceptions._utils import reraise_mapped
 from forze.base.primitives import JsonDict, uuid4
@@ -62,6 +63,41 @@ from .value_objects import (
 )
 
 # ----------------------- #
+
+ADVISORY_KEY_OUT_OF_RANGE_CODE: Final[str] = "advisory_key_out_of_range"
+"""Error code for an advisory lock key that is not a signed 64-bit ``int``."""
+
+_XACT_LOCK: Final[dict[bool, sql.SQL]] = {
+    False: sql.SQL("SELECT pg_advisory_xact_lock(%s)"),
+    True: sql.SQL("SELECT pg_advisory_xact_lock_shared(%s)"),
+}
+"""The transaction-scoped advisory lock statement, by ``shared``."""
+
+_SESSION_LOCK: Final[dict[bool, tuple[sql.SQL, sql.SQL]]] = {
+    False: (sql.SQL("SELECT pg_advisory_lock(%s)"), sql.SQL("SELECT pg_advisory_unlock(%s)")),
+    True: (
+        sql.SQL("SELECT pg_advisory_lock_shared(%s)"),
+        sql.SQL("SELECT pg_advisory_unlock_shared(%s)"),
+    ),
+}
+"""The session-scoped advisory lock and unlock statements, by ``shared``."""
+
+
+def _check_advisory_key(key: int) -> None:
+    """Refuse a key Postgres's ``bigint`` lock functions would not take as one.
+
+    ``bool`` is refused with the rest of the ``int`` subclasses: it would lock key 0 or 1.
+    """
+
+    if type(key) is not int or not -(2**63) <= key < 2**63:
+        raise exc.precondition(
+            f"An advisory lock key is a signed 64-bit int, got {key!r}; derive one with "
+            "forze.base.primitives.advisory_lock_key.",
+            code=ADVISORY_KEY_OUT_OF_RANGE_CODE,
+        )
+
+
+# ....................... #
 
 
 def _prepare_copy(
@@ -963,6 +999,80 @@ class PostgresClient(PostgresClientPort):
             self.__ctx_conn.reset(token_conn)
             self.__ctx_depth.reset(token_depth)
             self.__ctx_pending.reset(token_pending)
+
+    # ....................... #
+
+    async def advisory_xact_lock(self, key: int, *, shared: bool = False) -> None:
+        """Take ``pg_advisory_xact_lock`` (or ``_shared``) on *key* in the open transaction.
+
+        Held until the root transaction ends; taken in a nested scope, it belongs to that
+        savepoint and goes with its rollback. The wait is bounded as any statement's is: the
+        pool's ``lock_timeout`` and ``statement_timeout``, and the operation's deadline where
+        it is pushed down.
+
+        :raises CoreException: ``precondition`` (``tx_lock_outside_transaction``) outside a
+            transaction, ``precondition`` (``advisory_key_out_of_range``) for a bad key.
+        """
+
+        _check_advisory_key(key)
+        require_tx_lock_in_transaction(self.is_in_transaction())
+        await self.execute(_XACT_LOCK[shared], [key])
+
+    # ....................... #
+
+    @exc_interceptor.asynccontextmanager("postgres.advisory_session_lock")  # type: ignore[untyped-decorator]
+    @asynccontextmanager
+    async def advisory_session_lock(
+        self,
+        key: int,
+        *,
+        shared: bool = False,
+    ) -> AsyncGenerator[None]:
+        """Hold ``pg_advisory_lock`` (or ``_shared``) on *key* until the scope exits.
+
+        The lock is a session's, so it lives on a pool connection checked out for the scope
+        and never bound to the context: statements inside the scope, transactions included,
+        run on connections of their own. The pool is one connection short meanwhile. A
+        process that dies closes the connection, which frees the lock.
+
+        A wait or an unlock that does not finish cleanly (cancelled, timed out, the
+        connection broken) closes the connection rather than returning it to the pool, so a
+        lock the server granted anyway is freed with the session and never handed on. The
+        wait is bounded by the pool's ``lock_timeout`` and ``statement_timeout`` when they are
+        set, and otherwise waits as long as the holder holds.
+
+        Behind a pooler in transaction mode (PgBouncer's ``pool_mode = transaction``) a
+        session lock is unsafe: the server session is handed to another client between
+        statements. Point the client straight at Postgres, or at a session-mode pool.
+
+        :raises CoreException: ``precondition`` (``advisory_key_out_of_range``) for a bad key.
+        """
+
+        _check_advisory_key(key)
+        lock, unlock = _SESSION_LOCK[shared]
+
+        async with self._acquire() as conn:
+            # Autocommit, so the connection sits idle rather than idle in a transaction.
+            await conn.set_autocommit(True)
+
+            try:
+                await conn.execute(lock, [key])
+
+            except BaseException:
+                await conn.close()
+                raise
+
+            try:
+                yield
+
+            finally:
+                try:
+                    await conn.execute(unlock, [key])
+                    await conn.set_autocommit(False)
+
+                except BaseException:
+                    await conn.close()
+                    raise
 
     # ....................... #
 

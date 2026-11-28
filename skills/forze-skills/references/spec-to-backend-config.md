@@ -96,6 +96,8 @@ For FastAPI idempotency, either register a plain `idempotency` config or use a r
 
 **Counters are not Redis-only.** Postgres, Mongo and Firestore also implement `CounterPort` — map the same `CounterSpec.name` through that module's `counters={...}` instead, which keeps sequences next to the data rather than adding Redis for one plane. Postgres needs an app-migrated counter table. Whichever backend you pick, an allocation runs on its own connection and **never joins the caller's transaction**: a rollback does not hand the number back. A counter keyed by period (`quota:{user}:{date}`, a lockout window) should pass `ttl=` so dead periods expire instead of piling up; the lifetime is fixed when the counter is created, and on Postgres a `ttl` needs the optional `expires_at timestamptz` column on the counter table, plus `postgres_counter_purge_lifecycle_step(specs=[...])` to delete lapsed rows.
 
+**Locks are not Redis-only either.** Map the same `DistributedLockSpec.name` through `PostgresDepsModule(dlocks={...: PostgresDistributedLockConfig(relation=("app", "dlocks"))})`, with the lease table `forze schema sql` prints. A lease never joins the caller's transaction, lapses on the database's clock, and its fencing counter survives restarts. Mark a lock taken by lifecycle steps with no tenant bound (leadership, singletons) `tenant_global=True`. For a section one Postgres session holds, such as a long build that page writes must wait for, use the client's `advisory_session_lock(key)` and `advisory_xact_lock(key, shared=True)` instead of a lease.
+
 ## Storage, queue, and workflow routes
 
 ```python

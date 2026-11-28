@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- ...
+- **Distributed locks without Redis.** `PostgresDepsModule(dlocks=...)` with `PostgresDistributedLockConfig` takes leases on a table `forze schema sql` prints; fencing tokens survive restarts. `PostgresClient.advisory_session_lock()` and `advisory_xact_lock()` take advisory locks, exclusive or `shared=True`.
 
 ### Changed
 
