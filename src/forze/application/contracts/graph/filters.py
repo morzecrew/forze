@@ -144,6 +144,11 @@ def property_filter_forms(
 
     A property matches when it equals any of its key's values. What an adapter evaluates;
     ``None`` for an empty filter.
+
+    A ``Decimal``'s texts are those of the value as given, scale included: ``Decimal("5.0000")``
+    matches ``"5"`` (a forze model now) and ``"5.0000"`` (an earlier one), but ``Decimal("5")``
+    matches only ``"5"``. A property an earlier forze model stored with trailing zeros is found
+    by a filter carrying the same scale, or after it is written again.
     """
 
     if not property_filter:

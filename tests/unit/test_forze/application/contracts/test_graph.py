@@ -1001,6 +1001,12 @@ class TestPropertyFilterHelpers:
         }
         assert property_filter_forms(None) is None
 
+    def test_a_decimal_filter_carries_its_own_scale_only(self) -> None:
+        """The texts are those of the value as given: a filter without the trailing zeros does
+        not reach a property an earlier forze model stored with them (``"5.0000"``)."""
+
+        assert property_filter_forms({"bare": Decimal("5")}) == {"bare": ["5"]}
+
     def test_a_filter_form_is_what_a_forze_model_stores(self) -> None:
         """Whatever the value's shape, one of its forms is the text a forze model's JSON
         dump writes for it — a set in its one order (mixed types included), its Decimals as
