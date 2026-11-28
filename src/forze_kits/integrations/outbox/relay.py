@@ -291,6 +291,8 @@ class OutboxRelay:
     ``mark_failed``. Each publish forwards the claim's invocation envelope as transport
     headers and passes ``key = ordering_key or str(event_id)`` for partitioning on capable
     transports; the event id always rides the ``forze_event_id`` header for consumer dedup.
+
+    Set :attr:`in_order` to relay a route strictly in claim order instead.
     """
 
     outbox_spec: OutboxSpec[Any]
@@ -320,6 +322,17 @@ class OutboxRelay:
     deadline. Set it per run. Rows claimed but not reached are left as a cut pass leaves
     them: pending again for a store that runs a pass in one transaction, ``processing``
     until reclaim for one that does not."""
+
+    in_order: bool = False
+    """Relay the route in claim order, blocking at the head of the line. A pass holds the
+    route until it commits, so a second in-order pass, such as a new leader's while the old
+    leader's pass is still in flight, waits for it instead of relaying past the rows it
+    holds. A transient publish error ends the pass with the refused row and the rest of the
+    batch unmarked and no attempt counted, so the next pass starts from that row; it counts
+    in ``retried``, and :attr:`max_attempts` and the retry backoff do not apply. Poison is
+    still parked ``failed``. Needs a store that runs a pass in one transaction (Postgres
+    ``storage="consume"``); any other refuses with a ``configuration`` error coded
+    ``outbox_in_order_unsupported``."""
 
     # ....................... #
 
@@ -501,4 +514,5 @@ class OutboxRelay:
             retry_max_backoff=self.retry_max_backoff,
             publish_timeout=self.publish_timeout,
             publish_until=self.publish_until,
+            in_order=self.in_order,
         )

@@ -29,6 +29,7 @@ from psycopg import sql
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel
 
+from forze.application.contracts.dlock import DistributedLockSpec
 from forze.application.contracts.outbox import (
     IntegrationEvent,
     OutboxClaim,
@@ -44,12 +45,20 @@ from forze.base.serialization import PydanticModelCodec
 from forze_kits.integrations.outbox import OutboxRelay, outbox_relay_background_lifecycle_step
 from forze_kits.integrations.outbox._relay_core import relay_outbox_claims
 from forze_kits.integrations.outbox.lifecycle import _OutboxRelayBackgroundStartup
+from forze_kits.lifecycle import LeadershipSpec, Term, leadership_lifecycle_step
 from forze_mock import MockDepsModule
 from forze_mock.adapters import MockState
 from forze_mock.adapters.queue import MockQueueAdapter
-from forze_postgres.adapters.store_schema import outbox_delivery_log_shape, outbox_shape
+from forze_postgres.adapters.store_schema import (
+    dlock_shape,
+    outbox_delivery_log_shape,
+    outbox_shape,
+)
 from forze_postgres.execution.deps import PostgresDepsModule
-from forze_postgres.execution.deps.configs import PostgresOutboxConfig
+from forze_postgres.execution.deps.configs import (
+    PostgresDistributedLockConfig,
+    PostgresOutboxConfig,
+)
 from forze_postgres.kernel.client import PostgresClient, PostgresConfig
 from tests.support.owned_schema import UNUSED_RELATION, create_owned_table
 
@@ -660,6 +669,220 @@ class TestConsumeCrashesAndConcurrency:
         assert result.published == 2
         assert timeouts == ["7s"]
         assert [rows[label]["status"] for label in ("e0", "e1")] == ["pending", "pending"]
+
+
+# ....................... #
+
+
+@pytest.mark.integration
+class TestConsumeInOrder:
+    async def test_a_new_pass_never_relays_past_one_still_in_flight(
+        self, pg_client: PostgresClient, outbox_table: str
+    ) -> None:
+        # A handover the lease cannot settle: the old leader's pass is still publishing — it
+        # was paused, its batch was slow, or the lock backend lost the lease — when the new
+        # leader's first pass starts.
+        runtime = _runtime(pg_client, outbox_table)
+        sent: list[str] = []
+        stalled = asyncio.Event()
+        resume = asyncio.Event()
+
+        async def old_leader(claim: OutboxClaim, payload: Any) -> None:
+            if payload.label == "a1":
+                stalled.set()
+                await resume.wait()
+
+            sent.append(payload.label)
+
+        async def new_leader(claim: OutboxClaim, payload: Any) -> None:
+            sent.append(payload.label)
+
+        async with runtime.scope():
+            ctx = runtime.get_context()
+            await _stage(ctx, ["a0", "a1", "a2"])
+            old = asyncio.create_task(_relay(ctx, old_leader, in_order=True))
+            await asyncio.wait_for(stalled.wait(), timeout=10)
+            await _stage(ctx, ["b0", "b1"])
+            new = asyncio.create_task(_relay(ctx, new_leader, in_order=True))
+            await asyncio.sleep(0.3)  # time for the new pass to relay, were it free to
+            resume.set()
+            await asyncio.wait_for(asyncio.gather(old, new), timeout=10)
+
+        assert sent == ["a0", "a1", "a2", "b0", "b1"]
+
+    async def test_a_lease_lost_mid_pass_hands_the_route_over_in_order(
+        self, pg_client: PostgresClient, outbox_table: str
+    ) -> None:
+        # The documented single relay: a leadership body that checks its lease before each
+        # pass. The old leader's pass stalls on a publish, the lease lapses under it, and the
+        # new leader starts relaying before the old one's renewal finds the lease gone.
+        lease_table = f"lease_{uuid4().hex[:8]}"
+        lease_shape = dlock_shape(PostgresDistributedLockConfig(relation=UNUSED_RELATION))
+        await create_owned_table(pg_client, lease_shape, "public", lease_table)
+        lease = LeadershipSpec(
+            lock=DistributedLockSpec(name="relay-lease", ttl=timedelta(seconds=3)),
+            key=_ROUTE,
+            renew_every=timedelta(seconds=1),
+            campaign_every=timedelta(milliseconds=100),
+            margin=timedelta(milliseconds=200),
+            yield_grace=timedelta(milliseconds=500),
+            release_timeout=timedelta(milliseconds=500),
+            verify=True,
+        )
+        sent: list[str] = []
+        stalled = asyncio.Event()
+
+        def replica(name: str) -> tuple[ExecutionRuntime, Any]:
+            module = PostgresDepsModule(
+                client=pg_client,
+                tx={"default"},
+                outboxes={
+                    _ROUTE: PostgresOutboxConfig(
+                        relation=("public", outbox_table),
+                        storage="consume",
+                        pass_statement_timeout=timedelta(seconds=3),
+                    )
+                },
+                dlocks={
+                    "relay-lease": PostgresDistributedLockConfig(relation=("public", lease_table))
+                },
+            )
+
+            async def publish(claim: OutboxClaim, payload: Any) -> None:
+                if name == "old" and payload.label == "a1":
+                    stalled.set()
+                    await asyncio.Event().wait()  # a publish that never answers
+
+                sent.append(payload.label)
+
+            async def lead(ctx: ExecutionContext, term: Term) -> None:
+                while await term.held():
+                    await _relay(ctx, publish, in_order=True)
+                    await asyncio.sleep(0.05)
+
+            step = leadership_lifecycle_step(lease, owner=name, lead=lead, step_id=name)
+
+            return ExecutionRuntime(deps=DepsRegistry.from_modules(module).freeze()), step
+
+        (old_runtime, old_step), (new_runtime, new_step) = replica("old"), replica("new")
+
+        async with old_runtime.scope(), new_runtime.scope():
+            old_ctx, new_ctx = old_runtime.get_context(), new_runtime.get_context()
+
+            try:
+                await _stage(old_ctx, ["a0", "a1", "a2"])
+                await old_step.startup(old_ctx)
+                await asyncio.wait_for(stalled.wait(), timeout=10)
+                await _stage(old_ctx, ["b0", "b1"])
+                # The lease lapses where the old leader cannot see it until it next renews.
+                await pg_client.execute(
+                    sql.SQL("UPDATE {t} SET owner = NULL, expires_at = NULL").format(
+                        t=sql.Identifier("public", lease_table)
+                    )
+                )
+                await new_step.startup(new_ctx)
+
+                async with asyncio.timeout(10):
+                    while not {"a2", "b1"} <= set(sent):
+                        await asyncio.sleep(0.05)
+
+            finally:
+                await asyncio.gather(
+                    old_ctx.drainables.stop_all(grace=5), new_ctx.drainables.stop_all(grace=5)
+                )
+                await pg_client.execute(
+                    sql.SQL("DROP TABLE IF EXISTS {t}").format(
+                        t=sql.Identifier("public", lease_table)
+                    )
+                )
+
+        # At-least-once: the old leader's a0 rolled back with its pass and went again. A
+        # consumer deduplicating on event id sees the staging order.
+        assert list(dict.fromkeys(sent)) == ["a0", "a1", "a2", "b0", "b1"]
+
+    async def test_a_waiting_pass_gives_up_at_its_lock_timeout_and_claims_nothing(
+        self, pg_client: PostgresClient, outbox_table: str
+    ) -> None:
+        runtime = _runtime(
+            pg_client, outbox_table, pass_statement_timeout=timedelta(milliseconds=300)
+        )
+        sent: list[str] = []
+        stalled = asyncio.Event()
+        resume = asyncio.Event()
+
+        async def old_leader(claim: OutboxClaim, payload: Any) -> None:
+            stalled.set()
+            await resume.wait()
+            sent.append(payload.label)
+
+        async with runtime.scope():
+            ctx = runtime.get_context()
+            await _stage(ctx, ["a0", "b0"])
+            old = asyncio.create_task(_relay(ctx, old_leader, limit=1, in_order=True))
+            await asyncio.wait_for(stalled.wait(), timeout=10)
+            started = time.monotonic()
+
+            try:
+                with pytest.raises(CoreException):
+                    await asyncio.wait_for(_relay(ctx, _publish_ok, in_order=True), timeout=20)
+
+                elapsed = time.monotonic() - started
+
+            finally:
+                resume.set()
+                await asyncio.wait_for(old, timeout=10)
+
+            rows = await _rows(pg_client, outbox_table)
+
+        assert elapsed < 3
+        assert sent == ["a0"]
+        assert rows["b0"]["status"] == "pending"
+
+    async def test_a_refused_publish_holds_back_the_rest_of_its_batch(
+        self, pg_client: PostgresClient, outbox_table: str
+    ) -> None:
+        runtime = _runtime(pg_client, outbox_table)
+        sent: list[str] = []
+        refusals = ["a1"]
+
+        async def publish(claim: OutboxClaim, payload: Any) -> None:
+            if payload.label in refusals:
+                refusals.remove(payload.label)
+                raise RuntimeError("broker down")
+
+            sent.append(payload.label)
+
+        async with runtime.scope():
+            ctx = runtime.get_context()
+            await _stage(ctx, ["a0", "a1", "a2"])
+            first = await _relay(ctx, publish, in_order=True)
+            held = await _rows(pg_client, outbox_table)
+            second = await _relay(ctx, publish, in_order=True)
+
+        assert (first.claimed, first.published, first.retried) == (3, 1, 1)
+        assert {label: (row["attempts"], row["available_at"]) for label, row in held.items()} == {
+            "a1": (0, None),
+            "a2": (0, None),
+        }
+        assert second.published == 2
+        assert sent == ["a0", "a1", "a2"]
+
+    async def test_a_retain_store_refuses_an_in_order_pass(
+        self, pg_client: PostgresClient, outbox_table: str
+    ) -> None:
+        runtime = _runtime(pg_client, outbox_table, MockState(), storage="retain")
+
+        async with runtime.scope():
+            ctx = runtime.get_context()
+            await _stage(ctx, ["a0"])
+
+            with pytest.raises(CoreException) as caught:
+                await OutboxRelay(outbox_spec=_SPEC, in_order=True).to_queue(ctx, _QUEUE)
+
+            rows = await _rows(pg_client, outbox_table)
+
+        assert caught.value.code == "outbox_in_order_unsupported"
+        assert rows["a0"]["status"] == "pending"
 
 
 # ....................... #

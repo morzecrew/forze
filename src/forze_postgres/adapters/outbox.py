@@ -28,7 +28,7 @@ from forze.application.contracts.outbox import (
 from forze.application.contracts.querying import QueryValueCaster
 from forze.application.contracts.tenancy import TenancyMixin
 from forze.base.exceptions import exc
-from forze.base.primitives import HlcTimestamp, utcnow, uuid7
+from forze.base.primitives import HlcTimestamp, advisory_lock_key, utcnow, uuid7
 from forze_postgres.execution.deps.configs.outbox import PostgresOutboxConfig
 from forze_postgres.kernel.client import PostgresClientPort
 from forze_postgres.kernel.gateways.base import PostgresQualifiedName
@@ -70,7 +70,9 @@ class PostgresOutboxStore[M: BaseModel](
     ``SKIP LOCKED`` hands disjoint row sets to different relays, so two messages sharing an
     ``ordering_key`` can publish out of order. Per-key order is preserved only with a single
     relay (or a deployment that pins each ``ordering_key`` to one relay, e.g. partition
-    affinity). Within one relay's claim, rows are emitted in ``hlc``/``created_at`` order.
+    affinity), and across a handover from one such relay to the next only with in-order
+    passes, below. Within one relay's claim, rows are emitted in ``hlc``/``created_at``
+    order.
 
     **Schema.** The table and its claim index are declared once, by
     :func:`forze_postgres.adapters.store_schema.outbox_shape` for the route's config, which
@@ -83,6 +85,13 @@ class PostgresOutboxStore[M: BaseModel](
     are never written, and a row is never ``processing``, so nothing is left to reclaim
     after a relay dies: its transaction rolls back and the rows are pending again. With a
     ``delivery_log``, the delete also appends each row to it, in the same statement.
+
+    **In-order passes.** ``pass_scope(in_order=True)`` also takes a transaction-scoped
+    advisory lock on the route (and the tenant, when the outbox is tenant-aware) before the
+    claim, so in-order passes of a route run one at a time: a pass waits, bounded by
+    ``pass_statement_timeout``, for the one before it to commit or roll back, and never
+    claims past the rows it held. Only consume storage has them; ``outbox_pass_scope``
+    refuses the rest.
     """
 
     client: PostgresClientPort
@@ -97,16 +106,18 @@ class PostgresOutboxStore[M: BaseModel](
 
     # ....................... #
 
-    def pass_scope(self) -> AbstractAsyncContextManager[OutboxPassBudget | None]:
+    def pass_scope(
+        self, *, in_order: bool = False
+    ) -> AbstractAsyncContextManager[OutboxPassBudget | None]:
         if not self.transactional_passes:
             return nullcontext(None)
 
-        return self._consume_pass()
+        return self._consume_pass(in_order=in_order)
 
     # ....................... #
 
     @asynccontextmanager
-    async def _consume_pass(self) -> AsyncGenerator[OutboxPassBudget]:
+    async def _consume_pass(self, *, in_order: bool) -> AsyncGenerator[OutboxPassBudget]:
         """Run a consume pass in a transaction on the client, bounded on both sides.
 
         Inside a caller's transaction this is a savepoint and sets nothing: ``SET LOCAL``
@@ -152,7 +163,23 @@ class PostgresOutboxStore[M: BaseModel](
                     {"statement": statement_ms, "idle": idle_ms},
                 )
 
+            if in_order:
+                await self.client.advisory_xact_lock(await self._route_lock_key())
+
             yield budget
+
+    # ....................... #
+
+    async def _route_lock_key(self) -> int:
+        """The advisory-lock key in-order passes of this route take, equal in every process."""
+
+        table = await self._table()
+        tenant_id = self.require_tenant_if_aware()
+        tenant = () if tenant_id is None else (tenant_id,)
+
+        return advisory_lock_key(
+            "forze.outbox.in_order", table.schema, table.name, str(self.spec.name), *tenant
+        )
 
     # ....................... #
 

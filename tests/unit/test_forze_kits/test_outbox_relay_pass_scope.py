@@ -29,6 +29,7 @@ from forze.application.contracts.outbox import (
     TransactionalOutboxPasses,
     outbox_pass_scope,
 )
+from forze.application.contracts.queue import QueueSpec
 from forze.application.execution import DepsRegistry, ExecutionRuntime
 from forze.application.execution.context import ExecutionContext
 from forze.base.exceptions import CoreException, exc
@@ -418,3 +419,95 @@ class TestRelayPublishTimeout:
             await _relay(ctx, publish, publish_timeout=timedelta(seconds=5))
 
         assert row.last_error == "broker down"
+
+
+# ....................... #
+
+
+def _in_order_scope(seen: list[bool]) -> Any:
+    """A pass scope that records whether each pass asked for the route in order."""
+
+    @asynccontextmanager
+    async def scope(_self: Any, *, in_order: bool = False) -> AsyncGenerator[OutboxPassBudget]:
+        seen.append(in_order)
+        yield OutboxPassBudget(deadline=asyncio.get_running_loop().time() + 60)
+
+    return scope
+
+
+class TestRelayInOrder:
+    async def test_a_store_without_the_extension_refuses_an_in_order_pass(self) -> None:
+        async with _context() as (ctx, state):
+            [row] = _seed(state, 1)
+
+            with pytest.raises(CoreException) as caught:
+                await _relay(ctx, _publish_ok, in_order=True)
+
+        assert caught.value.code == "outbox_in_order_unsupported"
+        assert row.status == OutboxStatus.PENDING
+
+    async def test_a_store_whose_passes_commit_as_they_go_refuses_an_in_order_pass(
+        self,
+    ) -> None:
+        seen: list[bool] = []
+
+        async with _context() as (ctx, _state):
+            store = ctx.outbox.query(_SPEC)
+
+            with (
+                _scoped(_in_order_scope(seen)),
+                patch.object(
+                    MockOutboxStore,
+                    "transactional_passes",
+                    new_callable=PropertyMock,
+                    return_value=False,
+                ),
+                pytest.raises(CoreException) as caught,
+            ):
+                outbox_pass_scope(store, in_order=True)
+
+        assert caught.value.code == "outbox_in_order_unsupported"
+        assert seen == []
+
+    async def test_a_refused_publish_ends_the_pass_and_leaves_its_row_unmarked(self) -> None:
+        seen: list[bool] = []
+        sent: list[int] = []
+
+        async def publish(claim: OutboxClaim, payload: Any) -> None:
+            if payload.n == 1:
+                raise RuntimeError("broker down")
+
+            sent.append(payload.n)
+
+        async with _context() as (ctx, state):
+            rows = _seed(state, 3)
+
+            with _scoped(_in_order_scope(seen)):
+                result = await _relay(ctx, publish, in_order=True)
+
+        assert seen == [True]
+        assert sent == [0]
+        assert (result.claimed, result.published, result.retried) == (3, 1, 1)
+        assert rows[0].status == OutboxStatus.PUBLISHED
+        # As the claim left them: no attempt counted, no retry scheduled, no error kept.
+        assert [(row.attempts, row.available_at, row.last_error) for row in rows[1:]] == [
+            (0, None, None),
+            (0, None, None),
+        ]
+
+    @pytest.mark.parametrize("in_order", [True, False])
+    async def test_the_relay_asks_its_scope_for_the_route_only_in_order(
+        self, in_order: bool
+    ) -> None:
+        seen: list[bool] = []
+
+        async with _context() as (ctx, state):
+            _seed(state, 1)
+
+            with _scoped(_in_order_scope(seen)):
+                result = await OutboxRelay(
+                    outbox_spec=_SPEC, reclaim_stale_after=None, in_order=in_order
+                ).to_queue(ctx, QueueSpec(name="jobs", codec=_SPEC.codec))
+
+        assert seen == [in_order]
+        assert result.published == 1

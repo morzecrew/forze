@@ -8,6 +8,8 @@ from uuid import UUID
 
 from pydantic import BaseModel
 
+from forze.base.exceptions import exc
+
 from ..deps.keys import implements
 from .specs import OutboxSpec
 from .value_objects import IntegrationEvent, OutboxClaim, OutboxPassBudget, StagedOutboxEntry
@@ -179,11 +181,18 @@ class TransactionalOutboxPasses(Protocol):
         """
         ...  # pragma: no cover
 
-    def pass_scope(self) -> AbstractAsyncContextManager[OutboxPassBudget | None]:
+    def pass_scope(
+        self, *, in_order: bool = False
+    ) -> AbstractAsyncContextManager[OutboxPassBudget | None]:
         """Scope one relay pass: its claim, publishes and marks.
 
         A store whose claim only locks its rows runs the pass in a transaction here and yields
         the :class:`~.OutboxPassBudget` that bounds it; otherwise the scope does nothing.
+
+        With *in_order*, the pass also holds its route until it ends: another in-order pass of
+        the route waits for it to commit or roll back before it claims, so it never claims
+        past rows this one still holds. A store with no in-order passes need not accept the
+        argument; :func:`outbox_pass_scope` passes it only when it is set.
         """
         ...  # pragma: no cover
 
@@ -191,14 +200,32 @@ class TransactionalOutboxPasses(Protocol):
 # ....................... #
 
 
-def outbox_pass_scope(port: object) -> AbstractAsyncContextManager[OutboxPassBudget | None]:
+def outbox_pass_scope(
+    port: object, *, in_order: bool = False
+) -> AbstractAsyncContextManager[OutboxPassBudget | None]:
     """*port*'s pass scope when its backend implements :class:`TransactionalOutboxPasses`.
 
     Any other port gets a scope that does nothing and yields ``None``. The scope is taken
     from *port* itself, so the wrappers resolution put around it still apply.
+
+    :raises CoreException: ``configuration`` (``outbox_in_order_unsupported``) for an
+        *in_order* pass on a port whose passes do not run in one transaction: its claims
+        commit, so a relay that dies leaves rows claimed that are relayed after newer ones.
     """
 
+    passes = cast(TransactionalOutboxPasses, port)
+
+    if in_order:
+        if not implements(port, TransactionalOutboxPasses) or not passes.transactional_passes:
+            raise exc.configuration(
+                "An in-order outbox relay needs a store that runs each pass in one "
+                "transaction, such as Postgres with storage='consume'",
+                code="outbox_in_order_unsupported",
+            )
+
+        return passes.pass_scope(in_order=True)
+
     if implements(port, TransactionalOutboxPasses):
-        return cast(TransactionalOutboxPasses, port).pass_scope()
+        return passes.pass_scope()
 
     return nullcontext(None)

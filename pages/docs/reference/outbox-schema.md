@@ -177,6 +177,15 @@ keeps `retain`.
   `pass_statement_timeout`, so keep `shutdown_drain_timeout` at least five times
   `pass_statement_timeout`; the defaults, 5 s and 1 s, just meet it. A closing statement
   that waits on a lock past the drain's end is cut with it, and that pass rolls back.
+- **An in-order pass holds its route.** With `OutboxRelay(in_order=True)` the pass first
+  takes a transaction-scoped advisory lock on the route, and on the tenant when the outbox
+  is tenant-aware, so a second in-order pass of the route waits for it to commit or roll
+  back instead of skipping its locked rows. The wait is cut at `pass_statement_timeout`,
+  and that pass fails and claims nothing. Inside your own transaction the lock lasts until
+  that transaction ends, and only its own timeouts bound the wait. `retain` has no in-order
+  passes: its claims commit, so a relay that dies leaves rows `processing` that reclaim
+  hands back after newer ones. See
+  [Relaying a route in order](../recipes/transactional-outbox.md#relaying-a-route-in-order).
 - **A pass inside your transaction sets nothing.** Run a relay in a transaction of your own,
   for example to check a lease before committing, and the pass becomes a savepoint in it:
   your transaction's timeouts apply, and its rollback returns every row.

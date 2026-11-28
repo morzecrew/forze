@@ -219,6 +219,68 @@ partition keys), same-key events deliver in staged order on the happy path.
     rescheduled or `failed` row deliberately does not stall later rows of the same key,
     so one poison event never head-of-line blocks its aggregate. Consumers dedupe on
     `event_id` and tolerate reordering, via the [inbox](../data-events/events-sagas.md).
+    When a route must arrive in order, relay it [in order](#relaying-a-route-in-order).
+
+## Relaying a route in order
+
+Some routes cannot be reordered at all: a stream of frames a client applies in sequence,
+a feed whose consumer drops anything older than what it has seen. Relay those with one
+relay at a time, elected with
+[`leadership_lifecycle_step`](../running-in-prod/shutdown-and-fleets.md#run-one-replicas-worth-of-work),
+and set `in_order=True` on its relay. The store must run each pass in one transaction,
+which today means Postgres with `storage="consume"`:
+
+```python
+import asyncio
+
+from forze.base.exceptions import CoreException, ExceptionKind
+from forze_kits.integrations.outbox import OutboxRelay
+
+
+async def relay_in_order(ctx, term):
+    relay = OutboxRelay(outbox_spec=FRAMES, reclaim_stale_after=None, in_order=True)
+
+    while await term.held():  # one lease check before each pass
+        try:
+            result = await relay.to_stream(ctx, FRAME_STREAM, limit=100)
+
+        except CoreException as error:
+            if error.kind is ExceptionKind.CONFIGURATION:
+                raise
+
+            await asyncio.sleep(1)  # a failed pass, such as one that waited too long
+            continue
+
+        if result.retried or result.claimed < 100:
+            await asyncio.sleep(0.05)
+```
+
+A lease cannot settle every handover by itself. The old leader's pass may still be
+publishing when the new leader's first pass starts: the old process was paused, its batch
+was slow, or the lock backend lost the lease. An ordinary pass skips the rows another pass
+has locked, so the new leader would publish the newer rows of the route before the old
+leader's batch. An in-order pass holds its route until it commits instead, and the new
+leader's pass waits for the old one to commit or roll back, then claims from the oldest row
+still pending.
+
+The pass also stops at the first publish the destination refuses. That row and the rest
+of the batch stay pending as they were, with no attempt counted, and the next pass starts
+from it: a backoff would let the rows after it go first. The result counts the refused row
+in `retried`, which the loop above uses to wait before trying again.
+
+- **A refused row holds the route.** `max_attempts` and the retry backoff do not apply, so
+  a row the destination always refuses stops the route until it is accepted. Watch the
+  outbox's `oldest_pending_age`. A row that cannot be decoded is still parked `failed`,
+  since no pass could publish it.
+- **The wait is bounded.** A pass that waits longer than `pass_statement_timeout` for the
+  one before it fails and claims nothing; the loop's next pass tries again. Left uncaught,
+  the error would end the term.
+- **Duplicates stay possible.** A pass that rolls back publishes its rows again in the next
+  one, and a paused process may, once it resumes, publish rows of the batch it held after
+  its successor has. Consumers still dedupe on `event_id`; what they keep after
+  deduplicating is in staging order.
+- **Every relay of the route must be in order.** An ordinary relay running beside it still
+  skips locked rows.
 
 ## Table schema
 

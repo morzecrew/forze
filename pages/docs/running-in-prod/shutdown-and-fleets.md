@@ -414,7 +414,9 @@ lease is gone.
 
 Work that tolerates running everywhere needs neither. The framework's outbox relay,
 durable recovery and scheduler pollers and realtime sweeps are safe on every replica, so
-run them unwrapped.
+run them unwrapped. An outbox route that must arrive in order is the exception: relay it
+from the leader, [in order](../recipes/transactional-outbox.md#relaying-a-route-in-order),
+so a handover cannot reorder it.
 
 ```python
 from forze.application.contracts.dlock import DistributedLockSpec

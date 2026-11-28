@@ -27,6 +27,18 @@ at-least-once and ordering is **not** preserved across failures/retries —
 consumers must key on ``event_id`` and tolerate reordering as well as
 redelivery.
 
+In order
+========
+
+An ``in_order`` pass keeps a route in claim order instead, at the cost of
+head-of-line blocking. Its scope holds the route, so a second in-order pass
+waits for it rather than claiming past rows it holds. A transient publish
+error ends the pass: the refused row and the rest of the batch are left as
+the claim found them, unmarked and with no attempt counted, and the next pass
+starts from the refused row. Poison is still parked, since no pass could
+publish it. It needs a store whose passes run in one transaction, so that a
+relay that dies leaves nothing claimed for a later pass to relay out of order.
+
 Pass scope
 ==========
 
@@ -227,6 +239,7 @@ async def relay_outbox_claims(
     retry_max_backoff: timedelta = timedelta(minutes=5),
     publish_timeout: timedelta | None = None,
     publish_until: float | None = None,
+    in_order: bool = False,
 ) -> OutboxRelayResult:
     """Claim pending rows, decode payloads, invoke *publish_one*, and mark outcomes.
 
@@ -249,6 +262,8 @@ async def relay_outbox_claims(
     The whole pass, reclaim included, runs inside the query port's pass scope
     (see "Pass scope" in the module docstring). *publish_until* (a ``loop.time()``
     value) ends publishing like the scope's budget does, whichever comes first.
+    *in_order* holds the route for the pass and ends it at the first transient publish
+    error (see "In order" in the module docstring).
     """
 
     if reclaim_stale_after is not None and reclaim_stale_after.total_seconds() <= 0:
@@ -263,7 +278,7 @@ async def relay_outbox_claims(
 
     query = ctx.outbox.query(outbox_spec)
 
-    async with outbox_pass_scope(query) as scoped:
+    async with outbox_pass_scope(query, in_order=in_order) as scoped:
         # Only a real budget bounds the pass; a test double's stand-in bounds nothing.
         deadline = scoped.deadline if isinstance(scoped, OutboxPassBudget) else None
         stops = [at for at in (deadline, publish_until) if at is not None]
@@ -280,6 +295,7 @@ async def relay_outbox_claims(
             retry_base_delay=retry_base_delay,
             retry_max_backoff=retry_max_backoff,
             publish_timeout=publish_timeout,
+            in_order=in_order,
         )
 
 
@@ -299,6 +315,7 @@ async def _relay_pass(
     retry_base_delay: timedelta,
     retry_max_backoff: timedelta,
     publish_timeout: timedelta | None,
+    in_order: bool,
 ) -> OutboxRelayResult:
     """One pass of :func:`relay_outbox_claims`; it starts no publish after *stop_at*."""
 
@@ -430,6 +447,18 @@ async def _relay_pass(
                 if bound_at is not None and bound.expired()
                 else str(e)
             )
+
+            if in_order:
+                # Rescheduling it would let the next pass relay the rows after it first, so
+                # it and the rest of the batch stay as claimed, for the next pass.
+                logger.warning(
+                    "In-order outbox relay for %r stopped at a refused publish (%s); the row "
+                    "and the rest of its batch wait for the next pass",
+                    str(outbox_spec.name),
+                    error,
+                )
+                retried += 1
+                break
 
             if attempts >= max_attempts:
                 await query.mark_failed([claim.id], error=error)
