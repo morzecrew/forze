@@ -6,6 +6,7 @@ call on its own connection, so the run's statements per call is known in advance
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator, Iterator
 
 import httpx
@@ -163,3 +164,21 @@ async def test_an_outbox_the_role_cannot_read_is_skipped_with_a_note(postgres: s
     assert any(note.startswith("outbox table 'outbox' not read") for note in meta["notes"])
     assert snapshot.error is None
     assert snapshot.statements is not None
+
+
+async def test_a_blocked_read_is_recorded_rather_than_waited_on(postgres: str) -> None:
+    async with StoreSampler(PostgresStore(dsn_env=_DSN_ENV), timeout_s=0.5) as sampler:
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setenv(_DSN_ENV, postgres)
+            await sampler.open()
+
+        async with await psycopg.AsyncConnection.connect(postgres) as locker:
+            await locker.execute("LOCK TABLE outbox IN ACCESS EXCLUSIVE MODE")
+            blocked = await asyncio.wait_for(sampler.snapshot(), timeout=3)
+            await locker.rollback()
+
+        after = await sampler.snapshot()
+
+    assert blocked.error is not None
+    assert after.error is None
+    assert after.outbox["outbox"]["backlog"] == 2

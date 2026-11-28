@@ -341,7 +341,7 @@ async def run(
         model, connections = "realtime", inflight_cap(profile.rate, plan.timeout_s)
 
     store = (
-        StoreSampler(plan.store)
+        StoreSampler(plan.store, timeout_s=plan.timeout_s)
         if plan.store is not None and not isinstance(profile, Realtime)
         else None
     )

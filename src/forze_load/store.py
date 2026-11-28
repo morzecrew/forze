@@ -85,8 +85,11 @@ class Snapshot:
 class StoreSampler:
     """One connection to the store, read at each step's or window's edges."""
 
-    def __init__(self, store: PostgresStore) -> None:
+    def __init__(self, store: PostgresStore, *, timeout_s: float = 10.0) -> None:
         self.store = store
+        self.timeout_s = timeout_s
+        """How long the start, or one snapshot, may wait for the database."""
+
         self._dsn = ""
         self._conn: AsyncConnection[Any] | None = None
         self._statements = False
@@ -113,7 +116,7 @@ class StoreSampler:
         :raises CoreException: ``configuration`` — ``load_credential_missing`` when the DSN
             variable is not set, ``load_store_driver_missing`` without ``psycopg`` (the
             ``postgres`` extra), ``load_store_unavailable`` when the database refuses the
-            connection.
+            connection or does not answer within :attr:`timeout_s`.
         """
 
         self._dsn = read_env(self.store.dsn_env)
@@ -128,15 +131,20 @@ class StoreSampler:
             ) from error
 
         try:
-            await self._connect()
+            async with asyncio.timeout(self.timeout_s):
+                return await self._open()
 
         except Exception as error:
+            await self._drop()
+
             # The driver's message can carry the DSN's host and user: say only what failed.
             raise exc.configuration(
                 f"The store in {self.store.dsn_env} cannot be read: {_kind(error)}",
                 code="load_store_unavailable",
             ) from error
 
+    async def _open(self) -> dict[str, Any]:
+        await self._connect()
         self._wal = await self._probe(_WAL, None, "WAL position")
 
         for table in self.store.outbox:
@@ -173,7 +181,15 @@ class StoreSampler:
 
         # A soak's window edges can overlap: one snapshot at a time on the one connection.
         async with self._lock:
-            return await self._snapshot()
+            try:
+                # A read blocked behind a lock, or a silent network, must not hold the run.
+                async with asyncio.timeout(self.timeout_s):
+                    return await self._snapshot()
+
+            except TimeoutError as error:
+                await self._drop()
+
+                return Snapshot(error=_kind(error))
 
     async def _snapshot(self) -> Snapshot:
         try:

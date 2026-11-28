@@ -1,6 +1,7 @@
 """The store's numbers: per-call arithmetic, how runs carry them, and how ``compare`` gates.
 
-The database itself is faked here; ``tests/integration/test_forze_load/test_load_store.py``
+The database itself is faked here;
+``tests/integration/test_forze_load/test_load_store_postgres.py``
 reads a real Postgres with ``pg_stat_statements``.
 """
 
@@ -228,7 +229,7 @@ def fake_store(monkeypatch: pytest.MonkeyPatch) -> tuple[list[int], httpx.MockTr
 
         return httpx.Response(200)
 
-    monkeypatch.setattr(engine, "StoreSampler", lambda _store: _FakeStore(answered))
+    monkeypatch.setattr(engine, "StoreSampler", lambda _store, **_: _FakeStore(answered))
 
     return answered, httpx.MockTransport(handler)
 

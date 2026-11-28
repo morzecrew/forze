@@ -262,10 +262,11 @@ plan = LoadPlan(
 The DSN comes from the environment variable, like every credential, and never reaches the
 run file. Connect straight to Postgres rather than through a pooler, as the role the app
 uses or one with `pg_read_all_stats`; the store is only read. It needs `psycopg`, which the
-`postgres` extra installs. The run connects before anyone signs in: a missing variable or a
-refused connection stops it, and the command exits 2. The meta line's `store` says what the
-database could answer (`statements`, `wal`, the `outbox` tables found) and why anything is
-missing (`notes`).
+`postgres` extra installs. The run connects before anyone signs in: a missing variable, a
+refused connection, or a database that does not answer within the plan's `timeout_s` stops
+it, and the command exits 2. Each later read waits at most `timeout_s` too. The meta line's
+`store` says what the database could answer (`statements`, `wal`, the `outbox` tables
+found) and why anything is missing (`notes`).
 
 A ramp reads the database as each step's measured window opens and closes; a soak reads it
 at every window edge, the first before any load. Each row's `store` divides what the
@@ -278,7 +279,7 @@ database did between the two reads by the calls the row counts:
 | `wal_kb_per_1k_calls` | WAL written, in KiB per thousand calls, from the current WAL position |
 | `outbox` | Per table, at the window's end: `backlog` (rows `pending` or `processing`) and `oldest_s` (the oldest one's age) |
 | `note` | `pg_stat_statements` evicted or reset entries during the window, so its numbers are withheld rather than understated |
-| `error` | The read failed; the row carries only this, and the run goes on |
+| `error` | The read failed, or took longer than the plan's `timeout_s`; the row carries only this, and the run goes on |
 
 The counts are the whole database's, not only the run's calls: a relay, a scheduler or
 another client running beside it counts too, so read them against a stack nothing else
