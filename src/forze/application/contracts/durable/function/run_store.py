@@ -36,6 +36,54 @@ def check_enqueue_keys(idempotency_key: str | None, coalesce_key: str | None) ->
         )
 
 
+class DurableCoalesceDue(StrEnum):
+    """What a submit that joins the run waiting under its ``coalesce_key`` does to that
+    run's due time. The waiting run keeps its own input in every case."""
+
+    KEEP = "keep"
+    """The waiting run's due time stands; this submit's is discarded. A burst of submits is
+    due when the first of them asked."""
+
+    SOONER = "sooner"
+    """The waiting run moves up to this submit's due time when that is sooner, so an ask
+    for now pulls forward a run a write left delayed. It never moves later."""
+
+    REPLACE = "replace"
+    """The waiting run takes this submit's due time, sooner or later: each submit re-arms
+    the timer, so a burst of submits is due a delay after the last of them (a debounce)."""
+
+
+def check_enqueue_due(
+    *,
+    available_at: datetime | None,
+    available_in: timedelta | None,
+    coalesce_key: str | None,
+    coalesce_due: DurableCoalesceDue,
+) -> None:
+    """Refuse an enqueue whose due time cannot be honoured as asked.
+
+    A run is due at an instant or after a delay, not both; a delay is never negative; and a
+    *coalesce_due* other than ``KEEP`` decides how a submit joins a waiting run, so it needs
+    the *coalesce_key* that run waits under.
+
+    :raises CoreException: ``validation`` for any of the three.
+    """
+
+    if available_at is not None and available_in is not None:
+        raise exc.validation(
+            "A durable run is due at available_at or after available_in, not both.",
+        )
+
+    if available_in is not None and available_in < timedelta(0):
+        raise exc.validation("A durable run's available_in must not be negative.")
+
+    if coalesce_due is not DurableCoalesceDue.KEEP and coalesce_key is None:
+        raise exc.validation(
+            f"coalesce_due={coalesce_due.value!r} decides how a submit joins the run waiting "
+            "under its coalesce_key, and none was given.",
+        )
+
+
 def scope_tenant_key(key: str, tenant_id: UUID | None) -> str:
     """Return *key* as a store keys it: ``{tenant}:{key}``, or ``:{key}`` untagged.
 
@@ -261,24 +309,39 @@ class DurableRunStorePort(Protocol):
         tenant_id: UUID | None = None,
         available_at: datetime | None = None,
         coalesce_key: str | None = None,
+        available_in: timedelta | None = None,
+        coalesce_due: DurableCoalesceDue = DurableCoalesceDue.KEEP,
+        wake: bool = True,
     ) -> Awaitable[DurableRunRecord]:
         """Record a new ``PENDING`` run and return it.
 
         When *idempotency_key* is set and a run already exists for it, the existing run is
         returned unchanged (re-submits converge on one run). Convergence is **per tenant**:
         two tenants reusing one key stay distinct runs. *available_at* delays when the
-        recovery scan may claim it (``None`` = immediately).
+        recovery scan may claim it (``None`` = immediately). *available_in* delays it by a
+        duration counted on the store's own clock, the one its recovery scan compares
+        against, so the delay holds whatever the caller's clock says; the two cannot be
+        combined (see :func:`check_enqueue_due`).
+
+        A store wired to wake recovery loops (:class:`DurableRunWakeSource`) tells them
+        when this records a run or moves a waiting one's due time, once the run is
+        visible: on commit, inside a transaction. *wake* ``False`` tells nobody, for a
+        caller that claims the run itself straight after (``run_now``), which a woken loop
+        would otherwise race for it.
 
         When *coalesce_key* is set and a ``PENDING`` run never claimed (``attempts`` of 0)
-        exists for it, that run is returned unchanged: this submit's *input_json* and
-        *available_at* are discarded, and the record returned carries the joined run's own
-        (and its own ``run_id``, which is how a caller tells it joined). Otherwise a new
+        exists for it, that run is returned: this submit's *input_json* is discarded, and
+        its due time too unless *coalesce_due* says otherwise, and the record returned
+        carries the joined run's own (and its own ``run_id``, which is how a caller tells
+        it joined). Otherwise a new
         run is recorded under the key. So a burst of
         submits causes one run, and a submit after the run was claimed causes another,
         which reads whatever changed meanwhile. A run waiting for a retry, or requeued, is
         never joined: its journaled steps replay rather than re-read. Atomic at the store
         (a unique key over unclaimed pending runs) and **per tenant**, like the
         idempotency key; the two cannot be combined (see :func:`check_enqueue_keys`).
+        *coalesce_due* lets a joining submit move the waiting run's due time
+        (:class:`DurableCoalesceDue`): sooner, or re-armed to this submit's for a debounce.
         """
         ...  # pragma: no cover
 
