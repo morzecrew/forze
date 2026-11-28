@@ -309,16 +309,14 @@ def store_record(before: Snapshot, after: Snapshot, calls: int) -> dict[str, Any
         ):
             record["note"] = "pg_stat_statements evicted or reset entries in this window"
 
+        # Unrounded: a gate compares shares, and rounding a small rate to zero would turn
+        # a few percent more work into a rise from zero. `compare` rounds for display.
         else:
-            record["statements_per_call"] = round((after.statements - before.statements) / calls, 2)
-            record["db_ms_per_call"] = round(
-                ((after.exec_ms or 0.0) - (before.exec_ms or 0.0)) / calls, 3
-            )
+            record["statements_per_call"] = (after.statements - before.statements) / calls
+            record["db_ms_per_call"] = ((after.exec_ms or 0.0) - (before.exec_ms or 0.0)) / calls
 
     if before.wal_bytes is not None and after.wal_bytes is not None and calls > 0:
-        record["wal_kb_per_1k_calls"] = round(
-            (after.wal_bytes - before.wal_bytes) / 1024 * 1000 / calls, 1
-        )
+        record["wal_kb_per_1k_calls"] = (after.wal_bytes - before.wal_bytes) / 1024 * 1000 / calls
 
     if after.outbox:
         record["outbox"] = dict(after.outbox)

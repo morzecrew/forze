@@ -67,7 +67,7 @@ class TestStoreRecord:
         assert record["statements_per_call"] is None
         assert record["db_ms_per_call"] is None
         assert "evicted" in record["note"]
-        assert record["wal_kb_per_1k_calls"] == 1.0
+        assert record["wal_kb_per_1k_calls"] == pytest.approx(10 / 1024 * 1000 / 10)
 
     def test_a_reset_withholds_the_statements_even_when_the_total_grew_past_it(self) -> None:
         before = Snapshot(statements=100, exec_ms=1.0, dealloc=0, wal_bytes=0, reset_at="t1")
@@ -150,6 +150,17 @@ class TestCompare:
 
         assert result.failures == ["workers=1: statements rose from 0 to 2"]
 
+    def test_a_small_rate_is_compared_as_measured_not_as_rounded(self) -> None:
+        def measured(statements: int) -> dict[str, Any]:
+            record = store_record(Snapshot(statements=0), Snapshot(statements=statements), 10_000)
+
+            return {**_row(1, None), "store": record}
+
+        # 49 and 51 statements over 10,000 calls: 4% more work, not a rise from zero.
+        result = compare_runs(_run(measured(49)), _run(measured(51)), fail_on={"statements": 0.1})
+
+        assert result.failures == []
+
     def test_runs_without_a_store_print_no_store_numbers(self) -> None:
         bare = _row(1, 3.0)
         del bare["store"]
@@ -214,7 +225,7 @@ class _FakeStore:
 
 
 def _per_call(before: int, after: int, row: dict[str, Any]) -> float | None:
-    return round((after - before) / row["calls"], 2) if row["calls"] else None
+    return (after - before) / row["calls"] if row["calls"] else None
 
 
 async def _get(call: Call) -> httpx.Response:
