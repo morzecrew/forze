@@ -210,6 +210,24 @@ A failed call raises a `CoreException` whose kind follows the counterparty's ans
 | any other 4xx | `internal`: it rejected the request this service built | no |
 | 2xx whose body fails validation, or is empty when the operation needs one | `internal` | no |
 
+An upstream that names its wait in a header of its own reads it once you list it in
+`HttpConfig(retry_after_headers=...)`. Listed headers are read in order before `Retry-After`,
+and the first holding a non-negative number wins, under the same 3600-second cap:
+
+```python
+from forze_http import HttpConfig, RetryAfterHeader
+
+config = HttpConfig(
+    retry_after_headers=(
+        RetryAfterHeader("X-Lognex-Retry-After", "milliseconds"),
+        RetryAfterHeader("X-Ratelimit-Retry"),  # seconds
+    ),
+)
+```
+
+`HttpSettings` takes the same list as a mapping from header name to unit, in order:
+`{"X-Lognex-Retry-After": "milliseconds", "X-Ratelimit-Retry": "seconds"}`.
+
 A refused credential is `infrastructure` rather than `configuration` because a supervised
 loop stops for good on `configuration`, so a rotated credential would need a restart.
 

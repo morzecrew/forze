@@ -19,9 +19,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **`forze_load` reads what the database did per call.** `LoadPlan(store=PostgresStore(dsn_env=...))` records each step's statements and database time per call (`pg_stat_statements`), WAL per thousand calls and the outbox backlog, and `forze load compare --fail-on statements:10%` gates on them.
 
+- **`OperationRegistry.without(*ops, namespace=None)` drops operations from a registry**: their handlers, plans and descriptors, and a plan patch that matched only them. A name the registry has no handler for is refused.
+
+- **A generated update can refuse a stale revision instead of merging it**: `AggregateKit(strict_revision=True)` or `build_document_registry(strict_revision=True)` raises `revision_mismatch` for any revision but the stored one, as `update(..., merge=False)` does.
+
+- **Access tokens can be signed with EdDSA**: `LocalAsymmetricSigner(private_key=<Ed25519 key>, algorithm="EdDSA")`, published by `jwks_document` as an `OKP` key.
+
+- **An outbound HTTP client reads an upstream's own retry header on a 429**: `HttpConfig(retry_after_headers=(RetryAfterHeader("X-Lognex-Retry-After", "milliseconds"), ...))`, or `HttpSettings(retry_after_headers={name: unit})`, read in order before `Retry-After` into the error's `retry_after`.
+
+- **Per-tenant work that one failing tenant does not stop**: `for_each_tenant(ctx, tenants, work, concurrency=1)` in `forze_kits.integrations.tenants` binds each tenant and collects failures (`TenantFanOut`). `each_tenant(manager)` walks tenants by id via `list_tenants(after=...)`.
+
+- **A generated list can return soft-deleted rows.** With `list_deleted="on_filter"` on `AggregateKit` or `soft_delete_wiring`, a list whose filter names `is_deleted` returns them; other lists still hide them. `exclude_soft_deleted_unless_filtered_mapper` does the same for a search.
+
 ### Changed
 
-- ...
+- **A forze model writes a `Decimal` without trailing zeros** (**Breaking**): `5.0000` comes out `"5"`, `5E+1` `"50"`, `-0E-8` `"0"`. A client that read the scale off the text must take it from the schema. A graph property filter still matches the old text; a vertex keyed by it keeps that key.
 
 ### Fixed
 

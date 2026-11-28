@@ -6,7 +6,7 @@ from pydantic import SecretStr
 
 pytest.importorskip("httpx")
 
-from forze_http.kernel.client import HttpConfig
+from forze_http.kernel.client import HttpConfig, RetryAfterHeader
 from forze_http.settings import CLIENT_FIELDS, HttpSettings
 
 # ----------------------- #
@@ -20,6 +20,17 @@ class TestSettings:
 
     def test_set_knobs_reach_the_client_config(self) -> None:
         assert HttpSettings(max_response_bytes=1024).config.max_response_bytes == 1024
+
+    def test_retry_after_headers_reach_the_client_config_in_order(self) -> None:
+        settings = HttpSettings.model_validate_json(
+            '{"retry_after_headers": {"X-Lognex-Retry-After": "milliseconds",'
+            ' "X-Ratelimit-Retry": "seconds"}}'
+        )
+
+        assert settings.config.retry_after_headers == (
+            RetryAfterHeader("X-Lognex-Retry-After", "milliseconds"),
+            RetryAfterHeader("X-Ratelimit-Retry", "seconds"),
+        )
 
     # ....................... #
 

@@ -1,13 +1,32 @@
 """HTTP client configuration."""
 
 from datetime import timedelta
-from typing import final
+from typing import Literal, final
 
 import attrs
 
 from forze.base.exceptions import exc
 
 # ----------------------- #
+
+
+@final
+@attrs.define(slots=True, frozen=True)
+class RetryAfterHeader:
+    """A response header in which a throttled upstream names how long to wait, beside the
+    standard ``Retry-After`` — ``RetryAfterHeader("X-Lognex-Retry-After", "milliseconds")``.
+    Its value is a non-negative number in :attr:`unit`."""
+
+    name: str = attrs.field(validator=attrs.validators.min_len(1))
+    """Header name, matched case-insensitively."""
+
+    unit: Literal["seconds", "milliseconds"] = attrs.field(
+        default="seconds", validator=attrs.validators.in_(("seconds", "milliseconds"))
+    )
+    """Unit of the header's value."""
+
+
+# ....................... #
 
 
 @final
@@ -35,6 +54,12 @@ class HttpConfig:
     refuses a response in any other content coding. A ``stream`` holds only a rejected body
     to it: an accepted one is never buffered. ``send`` — what a service transport uses —
     holds every body to it, accepted or not."""
+
+    retry_after_headers: tuple[RetryAfterHeader, ...] = attrs.field(default=(), converter=tuple)
+    """Upstream-specific headers carrying the wait a ``429`` asks for, read in order before
+    ``Retry-After``; the first that parses wins. The wait is carried as ``retry_after`` on the
+    ``throttled`` error, capped like ``Retry-After``. Empty (default) reads ``Retry-After``
+    only."""
 
     # ....................... #
 

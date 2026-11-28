@@ -214,6 +214,7 @@ class MockTenantManagementPort(_TenantRouteStore, TenantManagementPort):
         offset: int = 0,
         *,
         active_only: bool = False,
+        after: UUID | None = None,
     ) -> tuple[Sequence[TenantIdentity], int]:
         with self.state.lock:
             # Inactive tenants are included unless asked otherwise: deactivation is a flag,
@@ -225,7 +226,8 @@ class MockTenantManagementPort(_TenantRouteStore, TenantManagementPort):
                         tenant_key=str(entry.get("tenant_key", tid)),
                     )
                     for tid, entry in self._tenants().items()
-                    if not active_only or entry.get("active", True)
+                    if (not active_only or entry.get("active", True))
+                    and (after is None or UUID(tid) > after)
                 ),
                 key=lambda identity: identity.tenant_id,
             )

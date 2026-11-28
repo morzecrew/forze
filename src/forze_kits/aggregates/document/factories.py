@@ -256,6 +256,7 @@ def build_document_registry(
     *,
     ns: StrKeyNamespace | None = None,
     update_returns: UpdateReturns = "result",
+    strict_revision: bool = False,
 ) -> OperationRegistry:
     """Build document operation registry.
 
@@ -268,6 +269,9 @@ def build_document_registry(
     :param ns: Optional namespace.
     :param update_returns: ``"result"`` (default) returns the record with its diff;
         ``"record"`` returns the updated read model itself, and skips computing the diff.
+    :param strict_revision: ``True`` makes ``update`` refuse any revision but the stored
+        one (``revision_mismatch``) instead of merging a stale one, for a write a caller
+        must not apply over changes it has not read.
     :returns: Operation registry with all supported operations. A spec declaring
         ``hard_delete=False`` gets no ``kill`` operation.
     """
@@ -362,13 +366,17 @@ def build_document_registry(
                 (
                     (
                         lambda ctx: UpdateDocumentRecord[U, U_cmd, R](
-                            doc=ctx.doc.command(spec), mapper=_update_mapper(ctx)
+                            doc=ctx.doc.command(spec),
+                            mapper=_update_mapper(ctx),
+                            merge=not strict_revision,
                         )
                     )
                     if update_returns == "record"
                     else (
                         lambda ctx: UpdateDocument[U, U_cmd, R](
-                            doc=ctx.doc.command(spec), mapper=_update_mapper(ctx)
+                            doc=ctx.doc.command(spec),
+                            mapper=_update_mapper(ctx),
+                            merge=not strict_revision,
                         )
                     )
                 ),

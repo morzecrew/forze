@@ -84,6 +84,15 @@ The built-in document operations cover the usual surface:
 Cursor pagination, projections, and aggregates add more variants; soft
 delete and restore come from `build_soft_deletion_registry`.
 
+To leave one of them out — a hard delete a child collection must not expose, say —
+call `without` before freezing. It drops the operations' handlers, plans and
+descriptors, and any plan patch that matched only them; it refuses a name the registry does
+not have:
+
+```python
+registry = registry.without("kill", namespace=order_spec.default_namespace)
+```
+
 ## Composing behaviour with stage hooks
 
 Cross-cutting behaviour — a precondition, an audit entry, an after-commit

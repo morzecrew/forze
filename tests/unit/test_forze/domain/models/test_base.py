@@ -24,7 +24,7 @@ def test_base_dto_is_frozen() -> None:
         dto.value = 2  # type: ignore[misc]
 
 
-def test_a_decimal_is_written_in_fixed_point_in_json() -> None:
+def test_a_decimal_is_written_in_plain_notation_in_json() -> None:
     from decimal import Decimal
 
     from pydantic import Field
@@ -37,12 +37,20 @@ def test_a_decimal_is_written_in_fixed_point_in_json() -> None:
 
     dto = Amounts(
         zero=Decimal("0.00000000"),
-        many=[Decimal("1E+3"), Decimal("-0E-8"), Decimal("1.5")],
+        many=[
+            Decimal("1E+3"),
+            Decimal("-0E-8"),
+            Decimal("1.5"),
+            Decimal("5.0000"),
+            Decimal("5E+1"),
+            Decimal("-1.2300"),
+            Decimal("120.0"),
+        ],
         maybe=Decimal("2.5E-7"),
     )
     expected = {
-        "zero": "0.00000000",
-        "many": ["1000", "-0.00000000", "1.5"],
+        "zero": "0",
+        "many": ["1000", "0", "1.5", "5", "50", "-1.23", "120"],
         "maybe": "0.00000025",
         "odd": "NaN",
     }
@@ -51,6 +59,19 @@ def test_a_decimal_is_written_in_fixed_point_in_json() -> None:
     assert Amounts.model_validate_json(dto.model_dump_json()).zero == dto.zero
     # Python mode keeps the Decimal itself, for the stores.
     assert dto.model_dump()["zero"] == Decimal("0.00000000")
+
+
+def test_a_decimal_past_the_context_precision_is_written_exactly() -> None:
+    from decimal import Decimal
+
+    class Amount(BaseDTO):
+        value: Decimal
+
+    # 34 significant digits: ``Decimal.normalize`` would round them to the context's 28.
+    text = "1234567890.123456789012345678901234"
+
+    assert Amount(value=Decimal(text + "000")).model_dump(mode="json") == {"value": text}
+    assert Amount(value=Decimal("-" + text)).model_dump(mode="json") == {"value": "-" + text}
 
 
 def test_a_decimal_with_a_huge_exponent_stays_scientific() -> None:
@@ -66,6 +87,27 @@ def test_a_decimal_with_a_huge_exponent_stays_scientific() -> None:
     # An exponent of 100 either way is still written out.
     assert Amount(value=Decimal("1E+100")).model_dump(mode="json") == {"value": "1" + "0" * 100}
     assert Amount(value=Decimal("1E-100")).model_dump(mode="json") == {"value": "0." + "0" * 99 + "1"}
+
+    # Trailing zeros go first, so only the value's own exponent counts.
+    assert Amount(value=Decimal("1." + "0" * 150)).model_dump(mode="json") == {"value": "1"}
+    assert Amount(value=Decimal("1.0E+101")).model_dump(mode="json") == {"value": "1E+101"}
+
+
+def test_a_decimal_at_the_largest_exponent_strips_its_zeros() -> None:
+    import decimal
+    from decimal import Decimal
+
+    class Amount(BaseDTO):
+        value: Decimal
+
+    # Stripping keeps the adjusted exponent, which a Decimal never has past MAX_EMAX, so the
+    # stripped value is always one Decimal can hold.
+    top = Decimal("1" + "0" * 20 + f"E+{decimal.MAX_EMAX - 20}")
+
+    assert Amount(value=top).model_dump(mode="json") == {"value": f"1E+{decimal.MAX_EMAX}"}
+
+    with pytest.raises(decimal.InvalidOperation):
+        Decimal((0, (1, 0), decimal.MAX_EMAX))  # one past it cannot be built at all
 
 
 _SETS_SCRIPT = """

@@ -5,10 +5,12 @@ from .handlers import DeleteDocument, RestoreDocument
 from .operations import SoftDeletionKernelOp
 from .wiring import (
     GetDeleted,
+    ListDeleted,
     PurgeHook,
     SoftDeleteAwareGet,
     SoftDeleteWiring,
     exclude_soft_deleted_mapper,
+    exclude_soft_deleted_unless_filtered_mapper,
     soft_delete_wiring,
 )
 
@@ -20,9 +22,11 @@ __all__ = [
     "SoftDeletionKernelOp",
     "build_soft_deletion_registry",
     "GetDeleted",
+    "ListDeleted",
     "PurgeHook",
     "SoftDeleteAwareGet",
     "SoftDeleteWiring",
     "exclude_soft_deleted_mapper",
+    "exclude_soft_deleted_unless_filtered_mapper",
     "soft_delete_wiring",
 ]
