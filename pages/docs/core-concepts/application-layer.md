@@ -86,7 +86,8 @@ delete and restore come from `build_soft_deletion_registry`.
 
 To leave one of them out — a hard delete a child collection must not expose, say —
 call `without` before freezing. It drops the operations' handlers, plans and
-descriptors, keeps plan patches, and refuses a name the registry does not have:
+descriptors, and any plan patch that matched only them; it refuses a name the registry does
+not have:
 
 ```python
 registry = registry.without("kill", namespace=order_spec.default_namespace)

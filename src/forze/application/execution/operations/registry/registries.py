@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any, Self
 
 import attrs
@@ -198,9 +199,11 @@ class OperationRegistry:
     ) -> Self:
         """Return a registry without *ops*: their handlers, plans and descriptors.
 
-        Plan patches stay, since they apply by selector to whatever is left. An operation
-        the registry has no handler for raises ``exc.internal``, so a renamed operation
-        fails at wiring rather than surviving silently.
+        A plan patch that matched only *ops* goes with them, since it would be left an orphan
+        that :meth:`freeze` refuses; every other patch stays, applying by selector to what is
+        left or to what a later merge adds. An operation the registry has no handler for
+        raises ``exc.internal``, so a renamed operation fails at wiring rather than surviving
+        silently.
         """
 
         if not ops:
@@ -217,11 +220,21 @@ class OperationRegistry:
         def keep[V](mapping: StrKeyMapping[V]) -> dict[StrKey, V]:
             return {op: value for op, value in mapping.items() if str(op) not in drop}
 
+        handlers = keep(self._handlers)
+
+        def matches_any(patch: PlanPatch, keys: Iterable[StrKey]) -> bool:
+            return any(str_key_selector.matches(patch.selector, str(op)) for op in keys)
+
         return attrs.evolve(
             self,
-            handlers=keep(self._handlers),
+            handlers=handlers,
             plans=keep(self._plans),
             descriptors=keep(self._descriptors),
+            patches=tuple(
+                patch
+                for patch in self._patches
+                if matches_any(patch, handlers) or not matches_any(patch, drop)
+            ),
         )
 
     # ....................... #

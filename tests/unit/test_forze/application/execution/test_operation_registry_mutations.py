@@ -96,6 +96,30 @@ class TestOperationRegistryWithout:
         assert left.get_patches() == reg.get_patches()
         assert ns.key("kill") in reg.operation_keys()
 
+    def test_a_patch_left_matching_nothing_still_freezes(self) -> None:
+        reg = (
+            OperationRegistry()
+            .set_handlers({"get": lambda _ctx: None, "kill": lambda _ctx: None})
+            .set_descriptors(
+                {"get": OperationDescriptor(title="Get"), "kill": OperationDescriptor(title="Kill")}
+            )
+            .commit_patch(str_key_selector.exact("kill"), OperationPlan())
+        )
+
+        left = reg.without("kill")
+
+        assert left.get_patches() == ()
+        assert set(left.freeze().handlers) == {"get"}
+
+    def test_a_patch_for_operations_a_later_merge_adds_stays(self) -> None:
+        reg = (
+            OperationRegistry()
+            .set_handlers({"get": lambda _ctx: None, "kill": lambda _ctx: None})
+            .commit_patch(str_key_selector.prefix("search."), OperationPlan())
+        )
+
+        assert reg.without("kill").get_patches() == reg.get_patches()
+
     def test_unknown_operation_is_refused(self) -> None:
         reg = OperationRegistry(handlers={"op": lambda _ctx: None})
 
