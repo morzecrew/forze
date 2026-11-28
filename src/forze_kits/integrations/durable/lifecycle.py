@@ -182,8 +182,10 @@ class _DurableRecoveryBackgroundStartup(LifecycleHook):
     async def _drain(self, ctx: ExecutionContext) -> float | None:
         """Drain abandoned runs (under whatever tenant is bound): recover until short.
 
-        :returns: seconds until the earliest delayed run this worker claims is due, when the
-            store can say (:class:`DurableRunDueAware`); ``None`` otherwise.
+        :returns: when the earliest delayed run this worker claims is due, on the event
+            loop's clock, when the store can say (:class:`DurableRunDueAware`); ``None``
+            otherwise. An instant rather than a delay, so time spent after it was read,
+            draining other tenants, is not slept on top of it.
         """
 
         for _ in range(self.max_batches_per_tick):
@@ -204,7 +206,10 @@ class _DurableRecoveryBackgroundStartup(LifecycleHook):
 
         due = await store.next_due_in(functions=self.claimable)
 
-        return None if due is None else due.total_seconds()
+        if due is None:
+            return None
+
+        return asyncio.get_running_loop().time() + due.total_seconds()
 
     # ....................... #
 
@@ -212,16 +217,18 @@ class _DurableRecoveryBackgroundStartup(LifecycleHook):
         self,
         ctx: ExecutionContext,
         tenants: Sequence[UUID] | None,
-    ) -> float | None:
+    ) -> tuple[float | None, bool]:
         """Sweep every assigned tenant, or the whole store unbound.
 
-        :returns: seconds until the soonest delayed run of any of them is due, or ``None``.
+        :returns: when the soonest delayed run of any of them is due, on the event loop's
+            clock, or ``None``; and whether any tenant's sweep failed.
         """
 
         if tenants is None:
-            return await self._drain(ctx)
+            return await self._drain(ctx), False
 
         soonest: float | None = None
+        failed = False
 
         for tenant in tenants:
             try:
@@ -241,8 +248,9 @@ class _DurableRecoveryBackgroundStartup(LifecycleHook):
                     raise
 
                 logger.exception("Durable recovery failed for tenant", tenant=str(tenant))
+                failed = True
 
-        return soonest
+        return soonest, failed
 
     # ....................... #
 
@@ -307,6 +315,8 @@ class _DurableRecoveryBackgroundStartup(LifecycleHook):
             )
 
         async def _sweep() -> None:
+            clock = asyncio.get_running_loop()
+
             while True:
                 # Cleared before the sweep, so a run heard during it gets a sweep of its own.
                 self.woken.clear()
@@ -314,7 +324,7 @@ class _DurableRecoveryBackgroundStartup(LifecycleHook):
                 failed = False
 
                 try:
-                    due = await self._recover_tick(ctx, tenants)
+                    due, failed = await self._recover_tick(ctx, tenants)
                 except asyncio.CancelledError:
                     raise
                 except Exception as error:
@@ -337,10 +347,10 @@ class _DurableRecoveryBackgroundStartup(LifecycleHook):
                 if due is not None:
                     # Up when the earliest delayed run is due, floored so a run due in a
                     # microsecond cannot turn the loop into a spin.
-                    delay = min(delay, max(due, _DUE_FLOOR_SECONDS))
+                    delay = min(delay, max(due - clock.time(), _DUE_FLOOR_SECONDS))
 
-                # After a failed sweep a wake waits out the delay too, so runs recorded
-                # while the store is failing cannot drive the loop into a retry storm.
+                # After a failed sweep, one tenant's included, a wake waits out the delay
+                # too, so runs recorded while a store is failing cannot drive a retry storm.
                 woken = None if self.wake is None or failed else self.woken
 
                 if await self.control.sleep_or_stop(delay, wake=woken):

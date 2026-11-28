@@ -13,6 +13,7 @@ import asyncio
 from datetime import timedelta
 from typing import Any
 from unittest.mock import patch
+from uuid import uuid4
 
 import pytest
 
@@ -187,6 +188,34 @@ class TestWake:
 
         assert 1 <= sweeps <= 5
 
+    async def test_a_failing_tenant_waits_out_its_delay_whatever_it_hears(self) -> None:
+        state = MockState()
+        sweeps = 0
+
+        async def failing(*args: Any, **kwargs: Any) -> int:
+            nonlocal sweeps
+            sweeps += 1
+            state.durable_wakes.notify("load")
+            raise RuntimeError("tenant store down")
+
+        step = durable_recovery_background_lifecycle_step(
+            runner=_runner(),
+            interval=timedelta(seconds=0.2),
+            jitter=0.0,
+            tenants=lambda: [uuid4()],
+            wake=state.durable_wakes,
+        )
+        runtime = _runtime(state)
+
+        with patch.object(DurableFunctionRunner, "recover", failing):
+            async with runtime.scope():
+                ctx = runtime.get_context()
+                await step.startup(ctx)
+                await asyncio.sleep(0.5)
+                await step.shutdown(ctx)
+
+        assert 1 <= sweeps <= 5
+
     async def test_shutdown_stops_the_listener_too(self) -> None:
         state = MockState()
         step = durable_recovery_background_lifecycle_step(
@@ -230,6 +259,37 @@ class TestDue:
             assert not await _completes(state, record.run_id, within=0.1)
             assert await _completes(state, record.run_id, within=2)
             await step.shutdown(ctx)
+
+    async def test_a_tenant_drained_late_does_not_delay_another_tenants_due_run(self) -> None:
+        state = MockState()
+        runner = _runner()
+        early, slow = uuid4(), uuid4()
+        recover = DurableFunctionRunner.recover
+
+        async def slow_for_one(self: DurableFunctionRunner, ctx: Any, **kwargs: Any) -> int:
+            tenant = ctx.inv_ctx.get_tenant()
+
+            if tenant is not None and tenant.tenant_id == slow:
+                await asyncio.sleep(0.6)
+
+            return await recover(self, ctx, **kwargs)
+
+        step = durable_recovery_background_lifecycle_step(
+            runner=runner, interval=_INTERVAL, jitter=0.0, tenants=lambda: [early, slow]
+        )
+        runtime = _runtime(state)
+
+        with patch.object(DurableFunctionRunner, "recover", slow_for_one):
+            async with runtime.scope():
+                ctx = runtime.get_context()
+                record = await runner.enqueue(
+                    ctx, "load", tenant_id=early, run_in=timedelta(seconds=1)
+                )
+                await step.startup(ctx)
+
+                # Due 1 s after enqueue; the slow tenant's 0.6 s must not be added to that.
+                assert await _completes(state, record.run_id, within=1.35)
+                await step.shutdown(ctx)
 
     async def test_a_debounced_run_starts_a_delay_after_the_last_submit(self) -> None:
         state = MockState()
