@@ -203,11 +203,20 @@ class TenantManagementAdapter(TenantManagementPort):
         offset: int = 0,
         *,
         active_only: bool = False,
+        after: UUID | None = None,
     ) -> tuple[Sequence[TenantIdentity], int]:
         # Unfiltered by default: a deactivated tenant is a flag on a row, not a deleted row,
         # so its data is all still there and a sweep that skipped it would drop real records
         # and report success.
-        filters: Any = {"$values": {"is_active": True}} if active_only else None
+        values: dict[str, Any] = {}
+
+        if active_only:
+            values["is_active"] = True
+
+        if after is not None:
+            values["id"] = {"$gt": after}
+
+        filters: Any = {"$values": values} if values else None
 
         # Ordered by id so the offset walk is stable and pages do not overlap or gap. (Rows are
         # not moving during an export — the fleet is stopped — but an admin paging a live

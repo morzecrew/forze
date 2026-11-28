@@ -303,6 +303,10 @@ A write option whose operation is not generated — a create mapper on a read-on
 - **`update_returns="record"`** — the generated update returns the updated record instead of
   `{data, diff}`, and its route advertises the read model. The typed facade keeps the default's
   return type.
+- **`strict_revision=True`** — the generated update refuses any revision but the stored one
+  (`revision_mismatch`) instead of merging a stale one through history, for an aggregate whose
+  write must not land over changes the caller has not read
+  ([details](../writing-operation/concurrency-conflicts.md#refusing-any-change-since-you-read)).
 
 ## The escape hatch
 

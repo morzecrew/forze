@@ -17,6 +17,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Keyed timers for durable runs.** `enqueue(..., coalesce_due=DurableCoalesceDue.SOONER | REPLACE)` lets a submit that joins the waiting run move its due time, sooner only or re-armed as a debounce, and `run_in=` / `available_in=` delays a run on the store's clock.
 
+- **`OperationRegistry.without(*ops, namespace=None)` drops operations from a registry**: their handlers, plans and descriptors, and a plan patch that matched only them. A name the registry has no handler for is refused.
+
+- **A generated update can refuse a stale revision instead of merging it**: `AggregateKit(strict_revision=True)` or `build_document_registry(strict_revision=True)` raises `revision_mismatch` for any revision but the stored one, as `update(..., merge=False)` does.
+
+- **Access tokens can be signed with EdDSA**: `LocalAsymmetricSigner(private_key=<Ed25519 key>, algorithm="EdDSA")`, published by `jwks_document` as an `OKP` key.
+
+- **An outbound HTTP client reads an upstream's own retry header on a 429**: `HttpConfig(retry_after_headers=(RetryAfterHeader("X-Lognex-Retry-After", "milliseconds"), ...))`, or `HttpSettings(retry_after_headers={name: unit})`, read in order before `Retry-After` into the error's `retry_after`.
+
+- **Per-tenant work that one failing tenant does not stop**: `for_each_tenant(ctx, tenants, work, concurrency=1)` in `forze_kits.integrations.tenants` binds each tenant and collects failures (`TenantFanOut`). `each_tenant(manager)` walks tenants by id via `list_tenants(after=...)`.
+
 - **A generated list can return soft-deleted rows.** With `list_deleted="on_filter"` on `AggregateKit` or `soft_delete_wiring`, a list whose filter names `is_deleted` returns them; other lists still hide them. `exclude_soft_deleted_unless_filtered_mapper` does the same for a search.
 
 ### Changed

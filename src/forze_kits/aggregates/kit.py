@@ -301,6 +301,11 @@ class AggregateKit(Generic[R, D, C, U]):
     ``"record"`` returns the updated read model itself. The typed facade's ``update`` keeps the
     default's static type, so call through the registry, or cast, in ``"record"`` mode."""
 
+    strict_revision: bool = False
+    """Make the generated update refuse any revision but the stored one
+    (``revision_mismatch``) instead of merging a stale one, for an aggregate a caller must not
+    overwrite with changes it has not read."""
+
     audit: Mapping[StrKey, Audited] = attrs.field(
         factory=dict[StrKey, Audited],
         converter=MappingConverter.frozen,  # type: ignore[misc]
@@ -438,6 +443,7 @@ class AggregateKit(Generic[R, D, C, U]):
             "mappers.update": mappers.update is not None and not (updating or correcting),
             "dtos.update": dtos is not None and dtos.update is not None and not updates,
             'update_returns="record"': self.update_returns == "record" and not updating,
+            "strict_revision=True": self.strict_revision and not updating,
         }
 
         if ignored := [name for name, refused in declared.items() if refused]:
@@ -793,7 +799,11 @@ class AggregateKit(Generic[R, D, C, U]):
         )
 
         reg = build_document_registry(
-            spec, dtos=dtos, mappers=mappers, update_returns=self.update_returns
+            spec,
+            dtos=dtos,
+            mappers=mappers,
+            update_returns=self.update_returns,
+            strict_revision=self.strict_revision,
         )
 
         if self.search is not None:

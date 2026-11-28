@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any, Self
 
 import attrs
@@ -188,6 +189,53 @@ class OperationRegistry:
             new_descriptors[op] = descriptor
 
         return attrs.evolve(self, descriptors=new_descriptors)
+
+    # ....................... #
+
+    def without(
+        self,
+        *ops: StrKey,
+        namespace: StrKeyNamespace | None = None,
+    ) -> Self:
+        """Return a registry without *ops*: their handlers, plans and descriptors.
+
+        A plan patch that matched only *ops* goes with them, since it would be left an orphan
+        that :meth:`freeze` refuses; every other patch stays, applying by selector to what is
+        left or to what a later merge adds. An operation the registry has no handler for
+        raises ``exc.internal``, so a renamed operation fails at wiring rather than surviving
+        silently.
+        """
+
+        if not ops:
+            raise exc.internal("No operations to remove")
+
+        if namespace is not None:
+            ops = tuple(namespace.key(op) for op in ops)
+
+        drop = {str(op) for op in ops}
+
+        if unknown := drop - {str(op) for op in self._handlers}:
+            raise exc.internal(f"No handler registered for operations: {sorted(unknown)}")
+
+        def keep[V](mapping: StrKeyMapping[V]) -> dict[StrKey, V]:
+            return {op: value for op, value in mapping.items() if str(op) not in drop}
+
+        handlers = keep(self._handlers)
+
+        def matches_any(patch: PlanPatch, keys: Iterable[StrKey]) -> bool:
+            return any(str_key_selector.matches(patch.selector, str(op)) for op in keys)
+
+        return attrs.evolve(
+            self,
+            handlers=handlers,
+            plans=keep(self._plans),
+            descriptors=keep(self._descriptors),
+            patches=tuple(
+                patch
+                for patch in self._patches
+                if matches_any(patch, handlers) or not matches_any(patch, drop)
+            ),
+        )
 
     # ....................... #
 

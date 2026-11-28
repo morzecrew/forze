@@ -10,7 +10,7 @@ transaction legs observe the depth an operation runs at, not only that a binding
 from __future__ import annotations
 
 from typing import Any, Final
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
 from pydantic import ConfigDict, field_validator
@@ -23,6 +23,7 @@ from forze.base.exceptions import CoreException, ExceptionKind
 from forze.domain.models import BaseDTO, CreateDocumentCmd, ReadDocument
 from forze_kits.aggregates import AggregateKit
 from forze_kits.aggregates.document import DocumentDTOs, DocumentMappers
+from forze_kits.aggregates.document.handlers import UpdateDocument, UpdateDocumentRecord
 from forze_kits.aggregates.document.dto import DocumentIdRevDTO, DocumentUpdateDTO, ListRequestDTO
 from forze_kits.aggregates.document.operations import DocumentKernelOp
 from forze_kits.aggregates.soft_deletion import SoftDeletionKernelOp
@@ -367,6 +368,60 @@ class TestTransactionalWrites:
 
 
 # ....................... #
+
+
+class _RecordingUpdates:
+    """A command port that records the ``merge`` each update asks for."""
+
+    def __init__(self) -> None:
+        self.merges: list[bool] = []
+
+    async def update(self, **kwargs: Any) -> Any:
+        self.merges.append(kwargs["merge"])
+        return (kwargs["dto"], {}) if kwargs.get("return_diff") else kwargs["dto"]
+
+
+class TestStrictRevision:
+    """The store refuses a stale revision only when asked (``merge=False``): with revision
+    history on, it merges one by default. The mock keeps no history and is always strict, so
+    these check what the generated update asks the store for."""
+
+    @pytest.mark.parametrize("returns", ["result", "record"])
+    @pytest.mark.parametrize(("strict", "merge"), [(False, True), (True, False)])
+    async def test_the_generated_update_asks_for_the_kits_mode(
+        self, returns: Any, strict: bool, merge: bool
+    ) -> None:
+        kit = AggregateKit(spec=WIDGETS, update_returns=returns, strict_revision=strict)
+        reg = kit.build_unfrozen(tx_route=_TX)
+        runtime = build_runtime(MockDepsModule())
+
+        async with runtime.scope():
+            handler = reg._handlers[_key(WIDGETS, DocumentKernelOp.UPDATE)](
+                runtime.get_context()
+            )
+
+        assert handler.merge is merge
+
+    @pytest.mark.parametrize("handler_type", [UpdateDocument, UpdateDocumentRecord])
+    @pytest.mark.parametrize("merge", [True, False])
+    async def test_the_handler_passes_its_mode_to_the_store(
+        self, handler_type: Any, merge: bool
+    ) -> None:
+        port = _RecordingUpdates()
+
+        async def _same(dto: Any) -> Any:
+            return dto
+
+        handler = handler_type(doc=port, mapper=_same, merge=merge)
+        await handler(DocumentUpdateDTO(id=uuid4(), rev=1, dto=WidgetUpdate(qty=1)))
+
+        assert port.merges == [merge]
+
+    def test_strict_without_an_update_is_refused(self) -> None:
+        read_only = DocumentSpec(name="widgets_read_only", read=WidgetRead)
+
+        with pytest.raises(CoreException, match="strict_revision=True"):
+            AggregateKit(spec=read_only, strict_revision=True)
 
 
 class TestUpdateReturnsTheRecord:
