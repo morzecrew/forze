@@ -8034,6 +8034,10 @@ the schema request fails with a configuration error, since routers can still be
 attached after the call. Responses a route sends
 with no body at all, such as a storage download's <code>304</code> and <code>416</code>, are not
 envelopes; the <code>default</code> entry does not describe them.</p>
+<p>An app that registered its handlers with <code>ErrorRendering(problem_documents=True)</code> gets
+the <code>ForzeProblemDetails</code> schema instead, under <code>application/problem+json</code>, with <code>type</code>,
+<code>title</code>, <code>status</code> and <code>detail</code> required. The same rules apply to a different model of
+yours already named <code>ForzeProblemDetails</code>.</p>
 <p>Every <code>description</code> and <code>summary</code> then has its reST rendered as Markdown without
 losing prose: roles and <code>``literals``</code> become code spans, field lists
 (<code>:param:</code>, <code>:returns:</code>, …) are dropped, <code>code-block</code> and <code>::</code> literal blocks

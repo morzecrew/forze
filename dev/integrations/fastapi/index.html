@@ -3943,6 +3943,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Map errors to HTTP">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#problem-documents-and-statuses-per-code" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Problem documents and statuses per code
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -6968,6 +6985,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Map errors to HTTP">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#problem-documents-and-statuses-per-code" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Problem documents and statuses per code
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -7577,6 +7611,47 @@ is not, nor one whose zone raises), no header is sent, never an error. The <a hr
 read the same keys the same way, through <code>retry_hint</code>. <code>retry_after</code> is also what the
 <a href="../http/">HTTP client</a> puts on an upstream <code>429</code>, so a throttle passed through keeps its
 hint — but the client caps it at 3600 seconds, so a longer upstream wait arrives as 3600.</p>
+<h3 id="problem-documents-and-statuses-per-code">Problem documents and statuses per code<a class="headerlink" href="#problem-documents-and-statuses-per-code" title="Permanent link">&para;</a></h3>
+<p>Pass an <code>ErrorRendering</code> to change two things: the body's shape and the status a code
+answers with.</p>
+<div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">forze_fastapi.exceptions</span><span class="w"> </span><span class="kn">import</span> <span class="n">ErrorRendering</span><span class="p">,</span> <span class="n">register_exception_handlers</span>
+
+<span class="n">register_exception_handlers</span><span class="p">(</span>
+    <span class="n">app</span><span class="p">,</span>
+    <span class="n">ErrorRendering</span><span class="p">(</span>
+        <span class="n">problem_documents</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
+        <span class="n">problem_type_base</span><span class="o">=</span><span class="s2">"https://errors.example.com/"</span><span class="p">,</span>
+        <span class="n">status_by_code</span><span class="o">=</span><span class="p">{</span><span class="s2">"revision_mismatch"</span><span class="p">:</span> <span class="mi">409</span><span class="p">},</span>
+    <span class="p">),</span>
+<span class="p">)</span>
+<span class="c1"># a stale ?rev= on an update → 409, application/problem+json:</span>
+<span class="c1"># {"type": "https://errors.example.com/revision_mismatch", "title": "Conflict",</span>
+<span class="c1">#  "status": 409, "detail": "...", "instance": "&lt;the request path&gt;",</span>
+<span class="c1">#  "code": "revision_mismatch", "kind": "precondition"}</span>
+</code></pre></div>
+<p>With <code>problem_documents</code>, every error is an <a href="https://www.rfc-editor.org/rfc/rfc9457">RFC 9457</a>
+problem document. <code>type</code> is the code under <code>problem_type_base</code>, percent-encoded, or
+<code>about:blank</code> without a base. <code>title</code> is the status phrase, and <code>instance</code> is the request
+path. <code>code</code>, <code>kind</code> and <code>context</code> are extension members, and they follow the same egress
+rules as the envelope: a server error keeps its generic <code>detail</code> and has no <code>context</code>.
+A request that fails FastAPI's parsing carries its field errors in <code>context.errors</code>, as it
+does in the envelope.</p>
+<p>Starlette's own HTTP errors become problem documents too: a 404 for an unknown path, a 405
+with its <code>Allow</code> header, and an <code>HTTPException</code> your code raises with a string <code>detail</code>.
+They carry no <code>code</code>, so their <code>type</code> is <code>about:blank</code> and no <code>X-Error-Code</code> is sent.
+An <code>HTTPException</code> with a status below 400, or a <code>detail</code> that is not a string, answers as
+FastAPI's default handler does.</p>
+<p><code>status_by_code</code> maps an error code to the status it answers with, in place of the one its
+kind maps to. Each status must be an <code>int</code> from 400 to 599. A mapped status changes nothing
+that is masked, since masking follows the error's kind. The map is keyed on the code the
+client receives, so under a non-disclosing <a href="../../reference/errors/#non-disclosing-denials">denial posture</a>
+a collapsed denial answers as <code>core.not_found</code> does, whatever its own code maps to.</p>
+<p><code>register_exception_handlers</code> keeps the rendering on <code>app.state</code>. <code>SecurityContextMiddleware</code>
+and <code>LoggingMiddleware</code> read it there when they answer an error themselves, so a refused
+credential has the same shape as every other error. An error response you build yourself
+follows it when you pass the request's scope: <code>build_core_exception_response(error, scope)</code>.
+<code>apply_openapi_conventions</code> then documents the <code>ForzeProblemDetails</code> schema under
+<code>application/problem+json</code> instead of the envelope.</p>
 <h2 id="readiness-probe">Readiness probe<a class="headerlink" href="#readiness-probe" title="Permanent link">&para;</a></h2>
 <p><code>attach_readiness_route(router, runtime)</code> adds a <code>GET /readyz</code> that reflects
 the runtime's scope state: <code>200</code> once lifecycle startup finished, <code>503 draining</code>
@@ -8101,8 +8176,8 @@ runs them. The surface, at a glance:</p>
 <td>inject response headers; sampled, probe-excluded access logs</td>
 </tr>
 <tr>
-<td><code>register_exception_handlers</code></td>
-<td>map a <code>CoreException</code> to an HTTP response by kind</td>
+<td><code>register_exception_handlers</code> / <code>ErrorRendering</code></td>
+<td>map a <code>CoreException</code> to an HTTP response by kind; optionally as RFC 9457 problem documents, with a status per error code</td>
 </tr>
 <tr>
 <td><code>attach_readiness_route</code></td>
