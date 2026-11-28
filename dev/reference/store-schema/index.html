@@ -6320,6 +6320,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#distributed-lock-leases" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Distributed lock leases
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#principal-epochs" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -6701,6 +6712,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#distributed-lock-leases" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Distributed lock leases
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#principal-epochs" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -6877,6 +6899,26 @@ that name one table share it.</p>
   without it serves every other call, and refuses a <code>ttl</code> with <code>counter_ttl_unsupported</code>.</li>
 <li>A table-wide scheduled purge wants its own index; see
   <a href="../../integrations/postgres/">Postgres</a>. The store's own <code>purge_expired</code> needs none.</li>
+</ul>
+<h2 id="distributed-lock-leases">Distributed lock leases<a class="headerlink" href="#distributed-lock-leases" title="Permanent link">&para;</a></h2>
+<p>For <code>PostgresDistributedLockConfig(relation=("app", "dlocks"))</code>:</p>
+<div class="highlight"><pre><span></span><code><span class="k">CREATE</span><span class="w"> </span><span class="k">TABLE</span><span class="w"> </span><span class="n">app</span><span class="p">.</span><span class="n">dlocks</span><span class="w"> </span><span class="p">(</span>
+<span class="w">    </span><span class="n">lock_route</span><span class="w"> </span><span class="nb">text</span><span class="w">        </span><span class="k">NOT</span><span class="w"> </span><span class="k">NULL</span><span class="p">,</span>
+<span class="w">    </span><span class="n">tenant_id</span><span class="w">  </span><span class="nb">text</span><span class="w">        </span><span class="k">NOT</span><span class="w"> </span><span class="k">NULL</span><span class="p">,</span>
+<span class="w">    </span><span class="n">lock_key</span><span class="w">   </span><span class="nb">text</span><span class="w">        </span><span class="k">NOT</span><span class="w"> </span><span class="k">NULL</span><span class="p">,</span>
+<span class="w">    </span><span class="k">owner</span><span class="w">      </span><span class="nb">text</span><span class="p">,</span>
+<span class="w">    </span><span class="n">expires_at</span><span class="w"> </span><span class="n">timestamptz</span><span class="p">,</span>
+<span class="w">    </span><span class="n">fence</span><span class="w">      </span><span class="nb">bigint</span><span class="w">      </span><span class="k">NOT</span><span class="w"> </span><span class="k">NULL</span><span class="p">,</span>
+<span class="w">    </span><span class="k">PRIMARY</span><span class="w"> </span><span class="k">KEY</span><span class="w"> </span><span class="p">(</span><span class="n">lock_route</span><span class="p">,</span><span class="w"> </span><span class="n">tenant_id</span><span class="p">,</span><span class="w"> </span><span class="n">lock_key</span><span class="p">)</span>
+<span class="p">);</span>
+</code></pre></div>
+<ul>
+<li><code>lock_route</code> is the lock spec's name, so several lock routes share one table without
+  sharing keys. <code>tenant_id</code> is <code>''</code> when no tenant is bound.</li>
+<li><code>owner</code> and <code>expires_at</code> are <code>NULL</code> while the lock is free. A lease lapses on the database's
+  clock.</li>
+<li>A released row stays, so <code>fence</code> keeps rising across releases and restarts. Never delete a
+  row while a store might hold a fence drawn from it.</li>
 </ul>
 <h2 id="principal-epochs">Principal epochs<a class="headerlink" href="#principal-epochs" title="Permanent link">&para;</a></h2>
 <p>For <code>PostgresPrincipalEpochConfig(relation=("app", "principal_epochs"))</code>, which verifying

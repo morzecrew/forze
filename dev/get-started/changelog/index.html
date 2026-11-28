@@ -11500,6 +11500,9 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 <p><code>ErrorRendering</code> for <code>register_exception_handlers</code> renders errors as RFC 9457 problem documents and sets a status per error code. The security and logging middlewares answer in the same shape, and <code>apply_openapi_conventions</code> documents it.</p>
 </li>
 <li>
+<p><strong>Distributed locks without Redis.</strong> <code>PostgresDepsModule(dlocks=...)</code> with <code>PostgresDistributedLockConfig</code> takes leases on a table <code>forze schema sql</code> prints; fencing tokens survive restarts. <code>PostgresClient.advisory_session_lock()</code> and <code>advisory_xact_lock()</code> take advisory locks, exclusive or <code>shared=True</code>.</p>
+</li>
+<li>
 <p><strong>Durable runs start when recorded.</strong> <code>durable_recovery_background_lifecycle_step(wake=...)</code> sweeps when a <code>DurableRunWakeSource</code> hears one: <code>PostgresDurableRunWakes</code> with <code>PostgresDurableRunConfig(wake_channel=...)</code>, or <code>MockState.durable_wakes</code>. Idle workers sleep until a delayed run is due (<code>DurableRunDueAware</code>).</p>
 </li>
 <li>

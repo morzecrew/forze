@@ -3279,6 +3279,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Wire it">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#locks-without-redis" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Locks without Redis
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -6774,6 +6791,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Wire it">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#locks-without-redis" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Locks without Redis
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -7041,6 +7075,53 @@ search added later is warmed too:</p>
     <span class="n">federated_searches</span><span class="o">=</span><span class="n">pg_deps</span><span class="o">.</span><span class="n">federated_searches</span><span class="p">,</span>
 <span class="p">)</span>
 </code></pre></div>
+<h3 id="locks-without-redis">Locks without Redis<a class="headerlink" href="#locks-without-redis" title="Permanent link">&para;</a></h3>
+<p>Map each <code>DistributedLockSpec</code> name to a lease table in <code>dlocks</code>. The same table serves
+<code>ctx.dlock.query(spec)</code>, <code>ctx.dlock.command(spec)</code>, <code>DistributedLockScope</code> and the leadership
+and singleton lifecycle steps:</p>
+<div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">forze_postgres</span><span class="w"> </span><span class="kn">import</span> <span class="n">PostgresDepsModule</span><span class="p">,</span> <span class="n">PostgresDistributedLockConfig</span>
+
+<span class="n">pg_deps</span> <span class="o">=</span> <span class="n">PostgresDepsModule</span><span class="p">(</span>
+    <span class="n">client</span><span class="o">=</span><span class="n">pg</span><span class="p">,</span>
+    <span class="n">dlocks</span><span class="o">=</span><span class="p">{</span>
+        <span class="s2">"invoices"</span><span class="p">:</span> <span class="n">PostgresDistributedLockConfig</span><span class="p">(</span><span class="n">relation</span><span class="o">=</span><span class="p">(</span><span class="s2">"app"</span><span class="p">,</span> <span class="s2">"dlocks"</span><span class="p">),</span> <span class="n">tenant_aware</span><span class="o">=</span><span class="kc">True</span><span class="p">),</span>
+        <span class="c1"># Taken from lifecycle hooks with no tenant bound.</span>
+        <span class="s2">"leader"</span><span class="p">:</span> <span class="n">PostgresDistributedLockConfig</span><span class="p">(</span><span class="n">relation</span><span class="o">=</span><span class="p">(</span><span class="s2">"app"</span><span class="p">,</span> <span class="s2">"dlocks"</span><span class="p">),</span> <span class="n">tenant_global</span><span class="o">=</span><span class="kc">True</span><span class="p">),</span>
+    <span class="p">},</span>
+<span class="p">)</span>
+</code></pre></div>
+<p><code>forze schema sql</code> prints the table (<a href="../../reference/store-schema/">Store table schema</a>). Each
+call is one statement, run outside the caller's transaction, so a lease taken in a
+transaction that rolls back is still held. Leases lapse on the database's clock. The fencing
+counter is a column that a release keeps, so tokens stay monotonic across restarts, and
+nothing loses them the way a Redis without persistence does.</p>
+<p>For a section that a Postgres session holds, take an advisory lock on the client instead. A
+session lock holds a key for as long as its scope, on a pool connection of its own. A
+transaction lock holds it until the transaction ends. Each is exclusive by default, and
+<code>shared=True</code> makes it shared: shared holders exclude only exclusive ones. So a long writer
+holding the key exclusively waits out, and then excludes, many short readers sharing it:</p>
+<div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">forze.base.primitives</span><span class="w"> </span><span class="kn">import</span> <span class="n">advisory_lock_key</span>
+
+<span class="n">key</span> <span class="o">=</span> <span class="n">advisory_lock_key</span><span class="p">(</span><span class="s2">"warehouse"</span><span class="p">,</span> <span class="n">workspace_id</span><span class="p">)</span>
+
+<span class="c1"># The build holds the workspace alone for its whole run.</span>
+<span class="k">async</span> <span class="k">with</span> <span class="n">pg</span><span class="o">.</span><span class="n">advisory_session_lock</span><span class="p">(</span><span class="n">key</span><span class="p">):</span>
+    <span class="k">await</span> <span class="n">rebuild</span><span class="p">(</span><span class="n">workspace_id</span><span class="p">)</span>
+
+<span class="c1"># Each page that lands shares the key, so it waits while a build runs.</span>
+<span class="k">async</span> <span class="k">with</span> <span class="n">pg</span><span class="o">.</span><span class="n">transaction</span><span class="p">():</span>
+    <span class="k">await</span> <span class="n">pg</span><span class="o">.</span><span class="n">advisory_xact_lock</span><span class="p">(</span><span class="n">key</span><span class="p">,</span> <span class="n">shared</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+    <span class="k">await</span> <span class="n">land_page</span><span class="p">(</span><span class="n">workspace_id</span><span class="p">,</span> <span class="n">page</span><span class="p">)</span>
+</code></pre></div>
+<ul>
+<li>A process that dies closes its connection, and Postgres frees the session lock with it.</li>
+<li>The session lock keeps one pool connection out of the pool until its scope ends.</li>
+<li>Its wait is bounded by the pool's <code>lock_timeout</code> and <code>statement_timeout</code>, when they are set.</li>
+<li>Behind PgBouncer in transaction mode, a session lock is unsafe: the server session passes to
+  another client between statements. Point the client at Postgres, or at a session-mode pool.</li>
+<li>A key is a signed 64-bit <code>int</code>. <code>advisory_lock_key</code> derives one that is the same in every
+  process. Anything else is refused with <code>advisory_key_out_of_range</code>.</li>
+</ul>
 <h2 id="what-it-provides">What it provides<a class="headerlink" href="#what-it-provides" title="Permanent link">&para;</a></h2>
 <table>
 <thead>
@@ -7087,6 +7168,11 @@ search added later is warmed too:</p>
 <td>atomic upsert-increment over an app-provided table (admin enumeration included)</td>
 </tr>
 <tr>
+<td>Distributed lock</td>
+<td><code>DistributedLockSpec.name</code> (<code>dlocks</code>)</td>
+<td>a lease row per key with a durable fencing counter; see <a href="#locks-without-redis">Locks without Redis</a></td>
+</tr>
+<tr>
 <td>Procedures</td>
 <td><code>ProcedureSpec.name</code> (<code>procedures</code>)</td>
 <td>named, governed SQL command / compute; a route in a transaction is bounded by <code>statement_timeout</code> (60 s unless set) (<a href="../../data-events/procedures/">procedures</a>)</td>
@@ -7103,7 +7189,7 @@ search added later is warmed too:</p>
 <li><strong>You own the schema.</strong> Forze <em>introspects</em> existing relations; it never
   creates application tables. Provision read / write / history / search relations
   (and extensions) with your migration tool first. For forze's store tables (durable
-  execution, outbox and inbox, idempotency, counters, principal epochs, rotating
+  execution, outbox and inbox, idempotency, counters, lock leases, principal epochs, rotating
   credentials), <code>forze schema</code> prints the SQL and you apply it
   (<a href="../../running-in-prod/upgrading-forze-tables/">Upgrading forze's tables</a>).</li>
 <li>
