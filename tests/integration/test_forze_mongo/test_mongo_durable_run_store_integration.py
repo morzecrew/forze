@@ -22,6 +22,7 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from datetime import UTC, timedelta
 from typing import Any, cast
+from unittest.mock import patch
 from uuid import UUID, uuid4
 
 import pytest
@@ -238,6 +239,26 @@ async def test_concurrent_enqueues_of_one_key_converge(
 
     assert winner is not None
     assert all(run.input_json == winner.input_json for run in runs)
+
+
+async def test_a_delay_counts_from_when_the_run_is_written(
+    mongo_client: MongoClient, run_collection: tuple[str, str]
+) -> None:
+    """# covers: DurableRunStorePort.enqueue"""
+
+    seal = MongoDurableRunStore._seal
+
+    async def slow_seal(self: MongoDurableRunStore, *args: Any) -> Any:
+        await asyncio.sleep(0.3)  # a KMS round trip
+        return await seal(self, *args)
+
+    store = _store(mongo_client, run_collection)
+
+    with patch.object(MongoDurableRunStore, "_seal", slow_seal):
+        record = await store.enqueue("fn", input_json=None, available_in=timedelta(seconds=1))
+
+    assert record.available_at is not None
+    assert record.available_at - utcnow() > timedelta(seconds=0.9)
 
 
 async def test_two_tenants_may_reuse_one_idempotency_key(

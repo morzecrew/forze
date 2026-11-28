@@ -279,14 +279,15 @@ class MongoDurableRunStore(
         coll = await self._collection(tenant_id)
         run_id = str(uuid7())
         now = utcnow()
+        stored_input = await self._seal(input_json, run_id, "input", tenant_id)
 
         if available_in is not None:
             # The scan compares against this process's clock (``utcnow``), so the delay is
-            # counted on it too; in the milliseconds Mongo keeps, so the record returned is
-            # the one stored.
-            due = now + available_in
+            # counted on it too, from after sealing, which may wait on a KMS; and in the
+            # milliseconds Mongo keeps, so the record returned is the one stored.
+            due = utcnow() + available_in
             available_at = due.replace(microsecond=due.microsecond // 1000 * 1000)
-        stored_input = await self._seal(input_json, run_id, "input", tenant_id)
+
         stored_idem = (
             None if idempotency_key is None else scope_tenant_key(idempotency_key, tenant_id)
         )
