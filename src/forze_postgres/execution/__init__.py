@@ -32,14 +32,17 @@ from .deps import (
 )
 from .lifecycle import (
     POSTGRES_CLIENT_CAPABILITY,
+    DeliveryLogRotation,
     PostgresLifecycleModule,
     postgres_catalog_warmup_lifecycle_step,
     postgres_counter_purge_lifecycle_step,
+    postgres_delivery_log_retention_lifecycle_step,
     postgres_document_schema_spec_for_binding,
     postgres_document_schema_specs,
     postgres_document_schema_validation_lifecycle_step,
     postgres_lifecycle_step,
     postgres_owned_schema_validation_lifecycle_step,
+    rotate_delivery_log,
     routed_postgres_lifecycle_step,
     warm_postgres_catalog,
 )
@@ -58,6 +61,9 @@ __all__ = [
     "routed_postgres_lifecycle_step",
     "postgres_catalog_warmup_lifecycle_step",
     "postgres_counter_purge_lifecycle_step",
+    "postgres_delivery_log_retention_lifecycle_step",
+    "rotate_delivery_log",
+    "DeliveryLogRotation",
     "postgres_document_schema_spec_for_binding",
     "postgres_document_schema_specs",
     "postgres_document_schema_validation_lifecycle_step",
