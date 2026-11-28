@@ -13,7 +13,7 @@ from http import HTTPStatus
 from typing import Any
 
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 from starlette.testclient import TestClient
 from starlette.types import Receive, Scope, Send
@@ -179,6 +179,22 @@ class TestProblemDocuments:
         )
 
         assert json.loads(response.body)["instance"] == "/a%23b%20c%25"
+
+    def test_an_exceptions_own_content_headers_do_not_override_the_problem(self) -> None:
+        error = HTTPException(
+            404, "Missing", headers={"content-type": "text/plain", "Content-Length": "7"}
+        )
+        app = FastAPI()
+        register_exception_handlers(app, PROBLEMS)
+
+        @app.get("/raw")
+        async def raw() -> None:
+            raise error
+
+        response = _get(app, "/raw")
+
+        assert response.headers["content-type"] == PROBLEM_CONTENT_TYPE
+        assert response.json()["detail"] == "Missing"
 
     def test_a_wrong_method_keeps_its_allow_header(self) -> None:
         response = TestClient(_app(PROBLEMS, exc.internal("unused"))).delete("/fail")

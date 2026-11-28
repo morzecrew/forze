@@ -338,7 +338,8 @@ async def _http_problem_handler(request: Request, exc_: Exception) -> Response:
 
     Registered only for :attr:`ErrorRendering.problem_documents`. Such an error carries no
     error code, so its ``type`` is ``about:blank``; its headers (``Allow``,
-    ``WWW-Authenticate``) are kept. A status below 400, or a ``detail`` that is not a string,
+    ``WWW-Authenticate``) are kept, except a ``Content-Type`` or ``Content-Length``, which
+    describe the body it replaces. A status below 400, or a ``detail`` that is not a string,
     answers as FastAPI's default handler would: a problem document has no member for either.
     """
 
@@ -363,10 +364,17 @@ async def _http_problem_handler(request: Request, exc_: Exception) -> Response:
         instance=_path(request.scope),
     )
 
+    # Starlette keeps a given content-type or content-length over the ones of the new body.
+    headers = {
+        name: value
+        for name, value in (exc_.headers or {}).items()
+        if name.lower() not in {"content-type", "content-length"}
+    }
+
     return JSONResponse(
         status_code=exc_.status_code,
         content=problem,
-        headers=exc_.headers,
+        headers=headers,
         media_type=PROBLEM_CONTENT_TYPE,
     )
 
