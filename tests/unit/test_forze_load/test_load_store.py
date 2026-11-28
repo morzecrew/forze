@@ -183,11 +183,17 @@ class TestCompare:
 
 @attrs.define
 class _FakeStore:
-    """A database whose statements count three per call the app has answered."""
+    """A database whose statements count three per call the app has answered.
+
+    ``reads`` keeps each snapshot's total in the order the run took them, so a test checks
+    the row against the very reads its window spans instead of an expected ratio, which a
+    stalled event loop moves: a window that sends a few calls is off by a whole call.
+    """
 
     answered: list[int]
     opened: bool = False
     closed: bool = False
+    reads: list[int] = attrs.field(factory=lambda: list[int]())
 
     async def __aenter__(self) -> Self:
         return self
@@ -202,8 +208,13 @@ class _FakeStore:
 
     async def snapshot(self) -> Snapshot:
         total = self.answered[0] * _STATEMENTS_PER_CALL
+        self.reads.append(total)
 
         return Snapshot(statements=total, exec_ms=float(total), dealloc=0, wal_bytes=total)
+
+
+def _per_call(before: int, after: int, row: dict[str, Any]) -> float | None:
+    return round((after - before) / row["calls"], 2) if row["calls"] else None
 
 
 async def _get(call: Call) -> httpx.Response:
@@ -221,39 +232,41 @@ def _plan(**kw: Any) -> LoadPlan:
 
 
 @pytest.fixture
-def fake_store(monkeypatch: pytest.MonkeyPatch) -> tuple[list[int], httpx.MockTransport]:
-    answered = [0]
+def fake_store(monkeypatch: pytest.MonkeyPatch) -> tuple[_FakeStore, httpx.MockTransport]:
+    store = _FakeStore(answered=[0])
 
     async def handler(_request: httpx.Request) -> httpx.Response:
-        answered[0] += 1
+        store.answered[0] += 1
 
         return httpx.Response(200)
 
-    monkeypatch.setattr(engine, "StoreSampler", lambda _store, **_: _FakeStore(answered))
+    monkeypatch.setattr(engine, "StoreSampler", lambda _store, **_: store)
 
-    return answered, httpx.MockTransport(handler)
+    return store, httpx.MockTransport(handler)
 
 
 class TestRunReadsTheStore:
-    async def test_each_ramp_step_carries_the_statements_its_calls_ran(
-        self, fake_store: tuple[list[int], httpx.MockTransport]
+    async def test_each_ramp_step_divides_its_own_window_by_its_calls(
+        self, fake_store: tuple[_FakeStore, httpx.MockTransport]
     ) -> None:
-        _, transport = fake_store
+        store, transport = fake_store
         result = await run(
             _plan(), ClosedRamp(steps=[1, 2], step_s=0.3, warm_s=0.05), transport=transport
         )
 
         assert result.meta["store"]["statements"] is True
+        assert store.opened and store.closed
+        # Each step reads the store as its measured window opens and as it closes.
+        assert len(store.reads) == 2 * len(result.rows)
 
-        for row in result.rows:
-            # Calls in flight at the window's edges land on one side only.
-            ratio = row["store"]["statements_per_call"]
-            assert ratio == pytest.approx(_STATEMENTS_PER_CALL, rel=0.2)
+        for step, row in enumerate(result.rows):
+            before, after = store.reads[2 * step], store.reads[2 * step + 1]
+            assert row["store"]["statements_per_call"] == _per_call(before, after, row)
 
-    async def test_each_soak_window_carries_the_statements_its_calls_ran(
-        self, fake_store: tuple[list[int], httpx.MockTransport]
+    async def test_each_soak_window_divides_the_reads_at_its_edges_by_its_calls(
+        self, fake_store: tuple[_FakeStore, httpx.MockTransport]
     ) -> None:
-        _, transport = fake_store
+        store, transport = fake_store
         result = await run(
             _plan(metrics=None),
             Soak(duration_s=1.2, window_s=0.2, workers=1, warm_windows=2),
@@ -261,10 +274,13 @@ class TestRunReadsTheStore:
         )
 
         assert len(result.rows) == 6
-        assert all(
-            row["store"]["statements_per_call"] == pytest.approx(_STATEMENTS_PER_CALL, rel=0.2)
-            for row in result.rows
-        )
+        # One read before any load, then one at each window's end, shared with the next.
+        assert store.reads[0] == 0
+        assert len(store.reads) == len(result.rows) + 1
+
+        for window, row in enumerate(result.rows):
+            before, after = store.reads[window], store.reads[window + 1]
+            assert row["store"]["statements_per_call"] == _per_call(before, after, row)
 
     async def test_a_missing_dsn_refuses_the_run_before_any_call(self) -> None:
         sent: list[httpx.Request] = []
