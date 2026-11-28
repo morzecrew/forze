@@ -312,7 +312,7 @@ When either run read a store, `statements`, `db_ms` and `wal_kb` (per thousand c
 printed too, each worse when it rises. Statements per call barely varies between runs, so it
 makes a gate that holds where a latency gate would flake: `--fail-on statements:10%` catches
 a call that started running more queries. A gate on a store number fails a step either run
-did not measure it in.
+did not measure it in, and one that rose from zero, since no share of zero exists.
 
 ## Soak a steady load
 

@@ -233,7 +233,7 @@ def compare_runs(
     Rows are matched by worker count or rate, a soak's by window. Goodput is worse when it
     falls, latency and the store's numbers per call when they rise; the store's are printed
     when either run read a store, and a gate on one fails a step either run did not measure
-    it in. Without *fail_on* nothing fails: load runs vary far more
+    it in, or that rose from zero. Without *fail_on* nothing fails: load runs vary far more
     than micro-benchmarks, so a default threshold would make a gate flaky. A step that a
     stop cut short in either run (``cut_short``) is reported with a warning and never gated:
     its window was shorter. Nor is a soak's warm-up window (``warm``).
@@ -274,13 +274,15 @@ def compare_runs(
         stored = any("store" in rows[key] for rows in (base_rows, head_rows))
 
         for metric in _METRICS:
-            if metric in _STORE_METRICS and not stored:
+            limit = (fail_on or {}).get(metric)
+
+            # Runs that read no store print no store numbers, unless the gate asks for one.
+            if metric in _STORE_METRICS and not stored and limit is None:
                 continue
 
             old, new = _metric(base_rows[key], metric), _metric(head_rows[key], metric)
             change = _change(old, new, metric)
             cells.append(f"{metric} {_fmt(old)} -> {_fmt(new)}{_fmt_change(change)}")
-            limit = (fail_on or {}).get(metric)
 
             if limit is None or short or warm:
                 continue
@@ -296,6 +298,10 @@ def compare_runs(
             # A latency the head run lost (no call answered) is not "unchanged": it fails.
             elif old is not None and new is None:
                 failures.append(f"{label}: {metric} has no value in head (base {_fmt(old)})")
+
+            # No share of zero exists to compare: database work where there was none fails.
+            elif metric in _STORE_METRICS and old == 0 and new is not None and new > 0:
+                failures.append(f"{label}: {metric} rose from 0 to {_fmt(new)}")
 
             elif change is not None and change > limit:
                 failures.append(f"{label}: {metric} worse by {change:.1%} (limit {limit:.0%})")

@@ -128,6 +128,19 @@ class TestCompare:
 
         assert result.failures == ["workers=1: statements not measured in base"]
 
+    def test_a_gate_on_a_store_number_neither_run_measured_fails(self) -> None:
+        bare = _row(1, 3.0)
+        del bare["store"]
+
+        result = compare_runs(_run(bare), _run(bare), fail_on={"statements": 0.1})
+
+        assert result.failures == ["workers=1: statements not measured in base and head"]
+
+    def test_database_work_where_there_was_none_fails_its_gate(self) -> None:
+        result = compare_runs(_run(_row(1, 0.0)), _run(_row(1, 2.0)), fail_on={"statements": 0.1})
+
+        assert result.failures == ["workers=1: statements rose from 0 to 2"]
+
     def test_runs_without_a_store_print_no_store_numbers(self) -> None:
         bare = _row(1, 3.0)
         del bare["store"]

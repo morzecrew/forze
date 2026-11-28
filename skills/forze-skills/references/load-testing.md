@@ -205,8 +205,8 @@ forze load compare base.jsonl head.jsonl --fail-on statements:10%
 
 `--fail-on` takes `goodput`, `p50`, `p95`, `p99`, and the store's `statements`, `db_ms` and
 `wal_kb`. Statements per call barely varies between runs, so it gates an N+1 query reliably;
-a gate on a store number fails a step either run did not measure it in. Without `--fail-on`,
-`compare` only reports. The exit codes:
+a gate on a store number fails a step either run did not measure it in, or that rose from
+zero. Without `--fail-on`, `compare` only reports. The exit codes:
 
 - **0**: `run` finished, a stop included; `compare` crossed no threshold.
 - **1**: `compare` found a metric worse than its threshold.
