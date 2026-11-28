@@ -11,7 +11,7 @@ three things are checked against them:
 1. the reference table in `pages/docs/reference/metrics.md`, in **both** directions;
 2. every metric referenced by a shipped dashboard or alert rule exists;
 3. the millisecond histogram ladder in `forze.base.telemetry` — which has to spell its
-   two instrument names as literals, because `forze.base` may not import the layers that
+   instrument names as literals, because `forze.base` may not import the layers that
    declare them — still names real metrics.
 """
 
