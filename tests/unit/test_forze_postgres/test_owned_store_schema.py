@@ -18,6 +18,7 @@ from forze_postgres.adapters.durable.schema import (
 )
 from forze_postgres.adapters.store_schema import (
     counter_shape,
+    dlock_shape,
     hlc_checkpoint_shape,
     idempotency_shape,
     inbox_shape,
@@ -28,6 +29,7 @@ from forze_postgres.adapters.store_schema import (
 )
 from forze_postgres.execution.deps.configs import (
     PostgresCounterConfig,
+    PostgresDistributedLockConfig,
     PostgresDurableRunConfig,
     PostgresDurableScheduleConfig,
     PostgresDurableStepConfig,
@@ -102,6 +104,7 @@ def _every_shape() -> Iterator[OwnedRelationShape]:
     yield inbox_shape(PostgresInboxConfig(relation=("a", "b")))
     yield idempotency_shape(PostgresIdempotencyConfig(relation=("a", "b")))
     yield counter_shape(PostgresCounterConfig(relation=("a", "b")))
+    yield dlock_shape(PostgresDistributedLockConfig(relation=("a", "b")))
     yield principal_epoch_shape(PostgresPrincipalEpochConfig(relation=("a", "b")))
     yield rotating_credentials_shape(_credentials())
 
@@ -119,6 +122,7 @@ def _every_store(**outbox: Any) -> PostgresDepsModule:
         inboxes={"orders": PostgresInboxConfig(relation=("app", "inbox"))},
         idempotencies={"orders": PostgresIdempotencyConfig(relation=("app", "idempotency"))},
         counters={"orders": PostgresCounterConfig(relation=("app", "counters"))},
+        dlocks={"jobs": PostgresDistributedLockConfig(relation=("app", "dlocks"))},
         principal_epochs=PostgresPrincipalEpochConfig(relation=("app", "principal_epochs")),
         rotating_credentials=_credentials(),
     )
@@ -198,12 +202,13 @@ class TestEveryDeclaration:
             "inboxes.orders",
             "idempotencies.orders",
             "counters.orders",
+            "dlocks.jobs",
             "principal_epochs",
             "rotating_credentials",
         ]
         assert relations.skipped == ()
-        # Eleven tables and the delivery log's DEFAULT partition.
-        assert text.count("CREATE TABLE") == 12
+        # Twelve tables and the delivery log's DEFAULT partition.
+        assert text.count("CREATE TABLE") == 13
         assert all(
             statement.startswith(("CREATE TABLE", "CREATE INDEX", "CREATE UNIQUE INDEX"))
             for statement in split_sql(text)

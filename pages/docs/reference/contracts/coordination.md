@@ -71,6 +71,6 @@ the term. The rule, and when to call `advance_fence`, are in
 | Contract | Backend | Integration |
 |----------|---------|-------------|
 | Idempotency | Redis, Postgres | [Redis](../../integrations/redis.md) · [Postgres](../../integrations/postgres.md) |
-| Distributed lock | Redis | [Redis](../../integrations/redis.md) |
+| Distributed lock | Redis, Postgres | [Redis](../../integrations/redis.md) · [Postgres](../../integrations/postgres.md#locks-without-redis) |
 
 A mock implements both for tests.

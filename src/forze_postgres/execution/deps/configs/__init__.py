@@ -2,6 +2,7 @@
 
 from .analytics import PostgresAnalyticsConfig, PostgresQueryConfig
 from .counter import PostgresCounterConfig
+from .dlock import PostgresDistributedLockConfig
 from .document import PostgresDocumentConfig, PostgresReadOnlyDocumentConfig
 from .durable import (
     DURABLE_RUN_WAKE_CHANNEL,
@@ -62,6 +63,7 @@ __all__ = [
     "PostgresHubSearchConfig",
     "PostgresHubSearchMemberConfig",
     "PostgresCounterConfig",
+    "PostgresDistributedLockConfig",
     "PostgresIdempotencyConfig",
     "PostgresInboxConfig",
     "PostgresOutboxConfig",
