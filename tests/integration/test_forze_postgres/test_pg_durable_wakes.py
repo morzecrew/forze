@@ -73,12 +73,15 @@ async def heard(postgres_container: Any, channel: str) -> AsyncIterator[asyncio.
     wakes = PostgresDurableRunWakes(dsn=_dsn(postgres_container), channel=channel)
     task = asyncio.create_task(wakes.listen(queue.put_nowait))
 
-    assert await asyncio.wait_for(queue.get(), timeout=10) is None
+    try:
+        assert await asyncio.wait_for(queue.get(), timeout=10) is None
 
-    yield queue
+        yield queue
 
-    task.cancel()
-    await asyncio.gather(task, return_exceptions=True)
+    finally:
+        # Also when the listener never came up, so its connection does not outlive the test.
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
 
 
 async def _nothing(queue: asyncio.Queue[str | None]) -> bool:

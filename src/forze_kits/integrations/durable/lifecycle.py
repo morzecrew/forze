@@ -42,7 +42,8 @@ from .scheduler import DurableScheduler
 # ----------------------- #
 
 _WAKE_RETRY_FIRST: Final[float] = 1.0
-"""Seconds before listening again after a wake source fails; doubles up to the interval."""
+"""Seconds before listening again after a wake source fails, or the interval if shorter;
+doubles up to the interval."""
 
 _DUE_FLOOR_SECONDS: Final[float] = 0.01
 """The shortest sleep until a delayed run is due."""
@@ -275,7 +276,10 @@ class _DurableRecoveryBackgroundStartup(LifecycleHook):
         """
 
         clock = asyncio.get_running_loop()
-        backoff = _WAKE_RETRY_FIRST
+        # Never past the interval: the loop sweeps on it while the source is down anyway.
+        longest = self.interval.total_seconds()
+        first = min(_WAKE_RETRY_FIRST, longest)
+        backoff = first
 
         while True:
             started = clock.time()
@@ -292,11 +296,11 @@ class _DurableRecoveryBackgroundStartup(LifecycleHook):
                     "Durable wake source failed; recovery sweeps on its interval until it is back"
                 )
 
-            if clock.time() - started > self.interval.total_seconds():
-                backoff = _WAKE_RETRY_FIRST
+            if clock.time() - started > longest:
+                backoff = first
 
             await asyncio.sleep(backoff)
-            backoff = min(backoff * 2, self.interval.total_seconds())
+            backoff = min(backoff * 2, longest)
 
     # ....................... #
 

@@ -7,7 +7,7 @@ before. The baseline is a 1 s sweep (a deployment that cut the 30 s default to s
 sooner, paying a claim query a second per worker); the wake keeps the 30 s default and
 starts each run when its enqueue commits.
 
-Measured from the enqueue's return to the body's first line, one run at a time.
+Measured from the enqueue call to the body's first line, one run at a time.
 """
 
 from __future__ import annotations
@@ -94,8 +94,9 @@ async def _latencies(pg_client: PostgresClient, container: Any, *, wake: bool) -
             await asyncio.sleep(0.5)
 
             for n in range(_RUNS):
-                await runner.enqueue(ctx, "measured", {"n": str(n)})
+                # Read before the call: a woken worker may start the body before it returns.
                 recorded = time.perf_counter()
+                await runner.enqueue(ctx, "measured", {"n": str(n)})
                 await asyncio.wait_for(seen.get(), timeout=10)
                 latencies.append(started[str(n)] - recorded)
                 await asyncio.sleep(_GAPS[n % len(_GAPS)])

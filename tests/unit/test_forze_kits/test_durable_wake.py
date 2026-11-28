@@ -160,6 +160,31 @@ class TestWake:
             assert await _completes(state, record.run_id, within=2)
             await step.shutdown(ctx)
 
+    async def test_a_failed_wake_source_is_retried_within_a_short_interval(self) -> None:
+        state = MockState()
+        listens: list[float] = []
+        clock = asyncio.get_running_loop()
+
+        class _Down:
+            async def listen(self, wake: DurableRunWake) -> None:
+                listens.append(clock.time())
+                raise ConnectionError("listener connection lost")
+
+        step = durable_recovery_background_lifecycle_step(
+            runner=_runner(), interval=timedelta(seconds=0.2), wake=_Down()
+        )
+        runtime = _runtime(state)
+
+        async with runtime.scope():
+            ctx = runtime.get_context()
+            await step.startup(ctx)
+            await asyncio.sleep(0.5)
+            await step.shutdown(ctx)
+
+        # Never backed off past the interval the loop sweeps on anyway.
+        assert len(listens) >= 3
+        assert max(b - a for a, b in zip(listens, listens[1:])) < 0.3
+
     async def test_a_failing_sweep_waits_out_its_delay_whatever_it_hears(self) -> None:
         state = MockState()
         sweeps = 0
