@@ -27,7 +27,13 @@ from fastapi.routing import APIRoute, iter_route_contexts
 from forze.base.exceptions import exc
 from forze.base.logging import Logger
 
-from .exceptions import ERROR_CODE_HEADER, PROBLEM_CONTENT_TYPE, _rendering_of
+from .exceptions import (
+    ERROR_CODE_HEADER,
+    PROBLEM_CONTENT_TYPE,
+    REQUEST_VALIDATION_CODE,
+    ErrorRendering,
+    _rendering_of,
+)
 
 # ----------------------- #
 
@@ -340,11 +346,12 @@ def _render_text(node: Any, *, names: bool = False) -> None:
 # ....................... #
 
 
-def _document_errors(schema: dict[str, Any], *, problems: bool) -> None:
+def _document_errors(schema: dict[str, Any], rendering: ErrorRendering) -> None:
     schemas = schema.setdefault("components", {}).setdefault("schemas", {})
+    validation_status = str(rendering.status_by_code.get(REQUEST_VALIDATION_CODE, 422))
     name, body, media_type = (
         (_PROBLEM_SCHEMA, _PROBLEM_SCHEMA_BODY, PROBLEM_CONTENT_TYPE)
-        if problems
+        if rendering.problem_documents
         else (_ERROR_SCHEMA, _ERROR_SCHEMA_BODY, "application/json")
     )
 
@@ -366,9 +373,13 @@ def _document_errors(schema: dict[str, Any], *, problems: bool) -> None:
             responses = operation.setdefault("responses", {})
             default_422 = responses.get("422", {}).get("content", {}).get("application/json", {})
 
-            # Only FastAPI's own 422: one an app declared with its own schema is its statement.
+            # Only FastAPI's own 422: one an app declared with its own schema is its statement,
+            # as is an entry the route declares at the status the app maps validation to.
             if default_422.get("schema", {}).get("$ref") == _FASTAPI_422_REF:
-                responses["422"] = _error_response("Validation error", name, media_type)
+                del responses["422"]
+                responses.setdefault(
+                    validation_status, _error_response("Validation error", name, media_type)
+                )
 
             responses.setdefault("default", _error_response("Error", name, media_type))
 
@@ -636,7 +647,7 @@ def apply_openapi_conventions(
         schema = original()
 
         if not schema.get(_APPLIED_MARKER):
-            _document_errors(schema, problems=_rendering_of(app).problem_documents)
+            _document_errors(schema, _rendering_of(app))
             _render_text(schema)
             schema[_APPLIED_MARKER] = True
 

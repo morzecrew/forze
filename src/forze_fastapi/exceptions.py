@@ -41,6 +41,9 @@ ERROR_CODE_HEADER: Final[str] = "X-Error-Code"
 PROBLEM_CONTENT_TYPE: Final[str] = "application/problem+json"
 """Media type of an RFC 9457 problem document."""
 
+REQUEST_VALIDATION_CODE: Final[str] = "request_validation_error"
+"""Error code of a request that fails FastAPI's own parsing."""
+
 error_logger = Logger("fastapi.errors")
 """Logger for FastAPI server-side error diagnostics."""
 
@@ -406,7 +409,7 @@ async def _request_validation_handler(
     ]
     core = exc.validation(
         "Request validation failed",
-        code="request_validation_error",
+        code=REQUEST_VALIDATION_CODE,
         details={"errors": errors},
     )
 

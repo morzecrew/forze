@@ -405,6 +405,35 @@ class TestOpenApi:
             "detail",
         ]
 
+    def test_a_remapped_validation_status_is_documented_at_that_status(self) -> None:
+        app = _app(
+            ErrorRendering(status_by_code={"request_validation_error": 400}),
+            exc.internal("unused"),
+        )
+        apply_openapi_conventions(app)
+
+        responses = app.openapi()["paths"]["/parse"]["post"]["responses"]
+
+        assert "422" not in responses
+        assert responses["400"]["description"] == "Validation error"
+
+    def test_a_status_the_route_declares_itself_is_left_alone(self) -> None:
+        app = FastAPI()
+        register_exception_handlers(
+            app, ErrorRendering(status_by_code={"request_validation_error": 400})
+        )
+
+        @app.post("/parse", responses={400: {"description": "Mine"}})
+        async def parse(body: Body) -> int:
+            return body.n
+
+        apply_openapi_conventions(app)
+
+        responses = app.openapi()["paths"]["/parse"]["post"]["responses"]
+
+        assert responses["400"]["description"] == "Mine"
+        assert "422" not in responses
+
     def test_the_envelope_stays_documented_by_default(self) -> None:
         app = _app(None, exc.internal("unused"))
         apply_openapi_conventions(app)
