@@ -26,6 +26,10 @@ class KafkaStreamCommandAdapter[M](StreamCommandPort[M], TenancyMixin):
     headers, and ``timestamp`` the native record timestamp. The returned id is the
     canonical ``"{topic}:{partition}:{offset}"`` from the produce metadata, so a
     consumed message's :class:`StreamPosition` round-trips it.
+
+    ``append_many`` keeps the port's default, one ``send_and_wait`` per item. Sending a
+    batch without waiting would let a record queued after a failed one still be written,
+    and, unless the producer is idempotent, a retried record land after a later one.
     """
 
     client: KafkaClientPort

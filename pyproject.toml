@@ -614,6 +614,15 @@ messages, so the gateway's store-then-forward crash windows do not map onto it. 
 the commit_stream gap, which names it explicitly.\
 """
 
+[tool.conformance_manifest.planes.stream_append]
+scenario = "tests.support.stream_append_conformance:STREAM_APPEND_BATTERY"
+dep_keys = []
+engines = ["mock", "redis", "kafka"]
+# The stream command port is claimed by the realtime_delivery plane; this battery is one more
+# claim on it — whoever provides a stream command owes a leg showing a batch reads back as
+# the same appends would.
+derive_from = ["stream_command"]
+
 [tool.conformance_manifest.planes.realtime_cursor]
 scenario = "forze_kits.integrations.realtime.conformance:run_capped_replay_boundary"
 # No dep_keys of its own: the offline mailbox is kit code over the document ports, which

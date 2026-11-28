@@ -178,6 +178,23 @@ class RedisClientPort(Protocol):
         limit: int | None = None,
     ) -> Awaitable[str]: ...  # pragma: no cover
 
+    def xadd_many(
+        self,
+        entries: Sequence[tuple[str, JsonDict]],
+        *,
+        maxlen: int | None = None,
+        approx: bool = True,
+    ) -> Awaitable[list[str]]:
+        """``XADD`` every ``(stream, data)`` entry in one ``MULTI``/``EXEC`` round trip and
+        return the ids in input order.
+
+        Redis refuses the whole transaction when it refuses an entry while queuing it, and
+        nothing is appended when the connection drops before ``EXEC``. An entry that fails
+        while ``EXEC`` runs (a key holding another type) fails alone: the others are
+        appended, and the call raises.
+        """
+        ...  # pragma: no cover
+
     def xread(
         self,
         streams: dict[str, str],

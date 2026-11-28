@@ -6,14 +6,14 @@ it reaches the backend. The stream codec forwards the wrapper opaquely and a con
 decrypts it from the ``event_id``/``tenant`` headers — the same path the outbox relay uses.
 """
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import cast, final
 
 import attrs
 
 from forze.application.contracts.crypto import BytesCipherPort
-from forze.application.contracts.stream import StreamCommandPort, StreamSpec
+from forze.application.contracts.stream import StreamAppend, StreamCommandPort, StreamSpec
 from forze.application.contracts.tenancy import TenantProviderPort
 from forze.application.integrations.crypto import (
     MESSAGE_PAYLOAD_DOMAIN,
@@ -46,6 +46,35 @@ class EncryptingStreamCommand[M](StreamCommandPort[M]):
         timestamp: datetime | None = None,
         headers: Mapping[str, str] | None = None,
     ) -> str:
+        wrapper, sealed_headers = await self._seal(payload, headers)
+        return await self.inner.append(
+            stream,
+            wrapper,
+            type=type,
+            key=key,
+            timestamp=timestamp,
+            headers=sealed_headers,
+        )
+
+    # ....................... #
+
+    async def append_many(self, items: Sequence[StreamAppend[M]]) -> list[str]:
+        """Seal every payload, then hand the batch to the wrapped command in one call, so it
+        keeps that command's round trips and failure semantics."""
+
+        sealed: list[StreamAppend[M]] = []
+
+        for item in items:
+            wrapper, sealed_headers = await self._seal(item.payload, item.headers)
+            sealed.append(attrs.evolve(item, payload=wrapper, headers=sealed_headers))
+
+        return await self.inner.append_many(sealed)
+
+    # ....................... #
+
+    async def _seal(
+        self, payload: M, headers: Mapping[str, str] | None
+    ) -> tuple[M, Mapping[str, str]]:
         tenant = self.tenant_provider()
         wrapper, sealed_headers = await seal_message_payload(
             self.cipher,
@@ -55,14 +84,7 @@ class EncryptingStreamCommand[M](StreamCommandPort[M]):
             tenant_id=None if tenant is None else tenant.tenant_id,
             headers=headers,
         )
-        return await self.inner.append(
-            stream,
-            cast(M, wrapper),
-            type=type,
-            key=key,
-            timestamp=timestamp,
-            headers=sealed_headers,
-        )
+        return cast(M, wrapper), sealed_headers
 
 
 # ....................... #

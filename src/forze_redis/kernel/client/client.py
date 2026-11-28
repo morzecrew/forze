@@ -321,7 +321,7 @@ class RedisClient(RedisClientPort):
 
         Value-returning methods (``get``, ``mget``, ``exists``, ``pttl``,
         ``pttl_raw_ms``, ``run_script``, ``incr``, ``decr``, ``reset``,
-        ``scan``, ``xadd``, ``xread``, ``xgroup_read``, ``xgroup_create``,
+        ``scan``, ``xadd``, ``xadd_many``, ``xread``, ``xgroup_read``, ``xgroup_create``,
         ``xack``, ``xautoclaim``, ``xpending``)
         raise a ``precondition`` error with code ``redis_read_in_pipeline``
         when called inside the scope — their results cannot be observed before
@@ -891,6 +891,29 @@ class RedisClient(RedisClientPort):
         )
 
         return res.decode("utf-8") if isinstance(res, bytes) else str(res)  # type: ignore[reportUnknownReturnType]
+
+    # ....................... #
+
+    @exc_interceptor.coroutine("redis.xadd_many")  # type: ignore[untyped-decorator]
+    async def xadd_many(
+        self,
+        entries: Sequence[tuple[str, JsonDict]],
+        *,
+        maxlen: int | None = None,
+        approx: bool = True,
+    ) -> list[str]:
+        self.__require_no_pipeline("xadd_many")
+
+        if not entries:
+            return []
+
+        async with self.__require_client().pipeline(transaction=True) as pipe:
+            for stream, data in entries:
+                await pipe.xadd(stream, data, maxlen=maxlen, approximate=approx)  # type: ignore[arg-type]
+
+            ids = await pipe.execute()
+
+        return [i.decode("utf-8") if isinstance(i, bytes) else str(i) for i in ids]  # type: ignore[reportUnknownVariableType]
 
     # ....................... #
 
