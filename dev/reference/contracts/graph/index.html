@@ -7136,13 +7136,16 @@ str-valued enum, which reach the store as text — and keep the number as an ord
 property.</p>
 <p>A <code>Decimal</code> key <strong>is</strong> allowed: properties are written through <code>model_dump(mode="json")</code>,
 which renders it as a string, so Neo4j holds <code>STRING</code> and every keyed read resolves.
-Note that the key is that <em>text</em>: a forze model writes it in fixed point
-(<code>Decimal("1E+3")</code> is keyed <code>"1000"</code>), a plain pydantic model as <code>str</code> writes it
-(<code>"1E+3"</code>), and <code>Decimal("1.50")</code> and <code>Decimal("1.5")</code> are two different keys even though
-Python calls them equal. A property filter on a <code>Decimal</code> matches either text, but a key
-lookup takes the exact text: a vertex keyed before forze wrote fixed point keeps its
-scientific-form key (<code>"1E+3"</code>), so look it up by that text or re-create it, with its
-edges, under the new one.</p>
+Note that the key is that <em>text</em>: a forze model writes it in plain notation without
+trailing zeros (<code>Decimal("1E+3")</code> is keyed <code>"1000"</code>, <code>Decimal("1.50")</code> <code>"1.5"</code>), while a
+plain pydantic model writes it as <code>str</code> does (<code>"1E+3"</code>, <code>"1.50"</code>), so there
+<code>Decimal("1.50")</code> and <code>Decimal("1.5")</code> are two different keys even though Python calls
+them equal. A property filter on a <code>Decimal</code> matches any of these texts of its own value,
+scale included, and the one an earlier forze model wrote: <code>Decimal("1.50")</code> matches
+<code>"1.5"</code> and <code>"1.50"</code>, but <code>Decimal("1.5")</code> matches only <code>"1.5"</code>. A key lookup takes the
+exact text: a vertex keyed by an earlier forze in another text (<code>"1E+3"</code>, or <code>"1.50"</code>
+with its trailing zero) keeps that key, so look it up by that text or re-create it, with
+its edges, under the new one.</p>
 </div>
 <div class="admonition note">
 <p class="admonition-title">A bounded <code>neighbors</code> call returns an <em>arbitrary</em> subset</p>

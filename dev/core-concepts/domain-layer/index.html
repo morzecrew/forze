@@ -6938,9 +6938,11 @@ fields so you don't redefine identity and versioning every time:</p>
 </table>
 <div class="admonition note">
 <p class="admonition-title">How a model writes itself in JSON</p>
-<p>Every forze model (<code>Document</code>, <code>BaseDTO</code>, <code>ReadDocument</code>) writes a <code>Decimal</code> field in
-fixed point (<code>0.00000000</code>, not <code>0E-8</code>); past an exponent of 100 either way it keeps
-scientific form, so a huge exponent cannot expand. A <code>set</code> or <code>frozenset</code> field is
+<p>Every forze model (<code>Document</code>, <code>BaseDTO</code>, <code>ReadDocument</code>) writes a <code>Decimal</code> field
+exactly, in plain notation without trailing zeros: <code>5</code> for <code>5.0000</code> (as a <code>numeric(18, 4)</code>
+column returns it), <code>50</code> for <code>5E+1</code>, <code>0</code> for <code>0E-8</code>. Past an exponent of 100 either way
+it keeps scientific form, so a huge exponent cannot expand. Python mode
+(<code>model_dump()</code>) keeps the <code>Decimal</code> itself, scale included. A <code>set</code> or <code>frozenset</code> field is
 written as a list in one order in every process: sorted when its items are strings,
 numbers, dates, UUIDs or tuples of those, and by each item's canonical JSON text
 otherwise (a set of mixed types, or of sets). Lists and

@@ -11508,10 +11508,13 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 <li>
 <p><strong>Keyed timers for durable runs.</strong> <code>enqueue(..., coalesce_due=DurableCoalesceDue.SOONER | REPLACE)</code> lets a submit that joins the waiting run move its due time, sooner only or re-armed as a debounce, and <code>run_in=</code> / <code>available_in=</code> delays a run on the store's clock.</p>
 </li>
+<li>
+<p><strong>A generated list can return soft-deleted rows.</strong> With <code>list_deleted="on_filter"</code> on <code>AggregateKit</code> or <code>soft_delete_wiring</code>, a list whose filter names <code>is_deleted</code> returns them; other lists still hide them. <code>exclude_soft_deleted_unless_filtered_mapper</code> does the same for a search.</p>
+</li>
 </ul>
 <h3 id="changed">Changed<a class="headerlink" href="#changed" title="Permanent link">&para;</a></h3>
 <ul>
-<li>...</li>
+<li><strong>A forze model writes a <code>Decimal</code> without trailing zeros</strong> (<strong>Breaking</strong>): <code>5.0000</code> comes out <code>"5"</code>, <code>5E+1</code> <code>"50"</code>, <code>-0E-8</code> <code>"0"</code>. A client that read the scale off the text must take it from the schema. A graph property filter still matches the old text; a vertex keyed by it keeps that key.</li>
 </ul>
 <h3 id="fixed">Fixed<a class="headerlink" href="#fixed" title="Permanent link">&para;</a></h3>
 <ul>
