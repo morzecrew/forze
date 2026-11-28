@@ -434,6 +434,15 @@ class TestOpenApi:
         assert responses["400"]["description"] == "Mine"
         assert "422" not in responses
 
+    def test_registering_a_new_rendering_rebuilds_a_cached_schema(self) -> None:
+        app = _app(None, exc.internal("unused"))
+        apply_openapi_conventions(app)
+        app.openapi()
+
+        register_exception_handlers(app, PROBLEMS)
+
+        assert "ForzeProblemDetails" in app.openapi()["components"]["schemas"]
+
     def test_the_envelope_stays_documented_by_default(self) -> None:
         app = _app(None, exc.internal("unused"))
         apply_openapi_conventions(app)

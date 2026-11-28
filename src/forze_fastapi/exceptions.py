@@ -424,10 +424,15 @@ def register_exception_handlers(app: FastAPI, rendering: ErrorRendering | None =
 
     *rendering* is kept on ``app.state``, where the Forze middlewares that answer an error
     themselves (security, logging) read it, so every error the app sends has one shape.
-    Without it, the default :class:`ErrorRendering`.
+    Without it, the default :class:`ErrorRendering`. A rendering other than the one already
+    registered drops a cached OpenAPI schema, which documents the errors' shape.
     """
 
     rendering = rendering or _DEFAULT_RENDERING
+
+    if _rendering_of(app) != rendering:
+        app.openapi_schema = None
+
     setattr(app.state, _RENDERING_STATE_KEY, rendering)
 
     app.exception_handler(RequestValidationError)(_request_validation_handler)
