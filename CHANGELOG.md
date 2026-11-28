@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- ...
+- `ErrorRendering` for `register_exception_handlers` renders errors as RFC 9457 problem documents and sets a status per error code. The security and logging middlewares answer in the same shape, and `apply_openapi_conventions` documents it.
 
 ### Changed
 
