@@ -17,8 +17,8 @@ domain + update command on the ``is_deleted`` mixins (a type precondition, not m
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
-from typing import TYPE_CHECKING, Any, Final, Literal, final, get_args
+from collections.abc import Awaitable, Callable, Mapping
+from typing import TYPE_CHECKING, Any, Final, Literal, cast, final, get_args
 
 import attrs
 from pydantic import BaseModel
@@ -57,6 +57,10 @@ _PURGE_STEP_ID: Final[StrKey] = "soft_delete_purge"
 GetDeleted = Literal["not_found", "read"]
 """What GET answers for a soft-deleted row: ``"not_found"`` (404) or ``"read"`` (the row, flagged)."""
 
+ListDeleted = Literal["hidden", "on_filter"]
+"""Whether a list may return soft-deleted rows: ``"hidden"`` (never) or ``"on_filter"`` (when its
+filter names ``is_deleted`` itself)."""
+
 
 def _exclusion() -> QueryFilterExpression:
     """A fresh ``is_deleted == False`` equality predicate (never a shared mutable)."""
@@ -83,6 +87,49 @@ def exclude_soft_deleted_mapper(ctx: ExecutionContext) -> Mapper[Any, Any]:
 
     async def _map(source: Any) -> Any:
         return source.model_copy(update={"filters": _merge_exclusion(source.filters)})
+
+    return _map
+
+
+def _names_soft_delete_field(filters: object) -> bool:
+    """Whether *filters* constrains ``is_deleted`` anywhere: a ``$values`` key, either side of a
+    ``$fields`` compare, at any depth of ``$and`` / ``$or`` / ``$not``. A key inside an element
+    quantifier (``$any`` …) names the element's field, not the row's, so it does not count."""
+
+    if not isinstance(filters, Mapping):
+        return False
+
+    tree = cast(Mapping[str, Any], filters)
+    values = tree.get("$values")
+
+    if isinstance(values, Mapping) and SOFT_DELETE_FIELD in values:
+        return True
+
+    fields = tree.get("$fields")
+
+    if isinstance(fields, Mapping):
+        for left, right in cast(Mapping[str, Any], fields).items():
+            rights = (
+                cast(Mapping[str, Any], right).values() if isinstance(right, Mapping) else [right]
+            )
+
+            if left == SOFT_DELETE_FIELD or SOFT_DELETE_FIELD in rights:
+                return True
+
+    nested = [*tree.get("$and", ()), *tree.get("$or", ()), tree.get("$not")]
+
+    return any(_names_soft_delete_field(node) for node in nested)
+
+
+def exclude_soft_deleted_unless_filtered_mapper(ctx: ExecutionContext) -> Mapper[Any, Any]:
+    """:func:`exclude_soft_deleted_mapper`, except for a request whose ``filters`` name
+    ``is_deleted`` themselves, which passes as it is — how a trash screen lists the rows it can
+    restore. Every other list still hides them."""
+
+    exclude = exclude_soft_deleted_mapper(ctx)
+
+    async def _map(source: Any) -> Any:
+        return source if _names_soft_delete_field(source.filters) else await exclude(source)
 
     return _map
 
@@ -149,7 +196,13 @@ class SoftDeleteWiring:
     """What GET answers for a soft-deleted row. ``"not_found"`` (default) answers 404, as if the row
     were gone; ``"read"`` returns it with ``is_deleted`` set, so a reference to it still resolves,
     and needs the read model to expose a stored ``is_deleted``. The list operations exclude it
-    either way."""
+    either way, unless :attr:`list_deleted` lets a filter ask for it."""
+
+    list_deleted: ListDeleted = "hidden"
+    """Whether a list returns soft-deleted rows. ``"hidden"`` (default) leaves them out of every
+    list; ``"on_filter"`` leaves a list whose filter names ``is_deleted`` itself as it is, so
+    ``{"$values": {"is_deleted": True}}`` lists the rows a restore can bring back, while every
+    other list still hides them."""
 
     # ....................... #
 
@@ -158,6 +211,12 @@ class SoftDeleteWiring:
             raise exc.configuration(
                 f"get_deleted must be one of {list(get_args(GetDeleted))}, "
                 f"not {self.get_deleted!r}."
+            )
+
+        if self.list_deleted not in get_args(ListDeleted):
+            raise exc.configuration(
+                f"list_deleted must be one of {list(get_args(ListDeleted))}, "
+                f"not {self.list_deleted!r}."
             )
 
         # A lenient flag is hydrated from its default, so it would read False on a deleted row.
@@ -180,24 +239,23 @@ class SoftDeleteWiring:
 
         Runs the exclusion *after* each list-family mapper *base* already carries rather than
         replacing it, so a caller's own restriction still applies; create/update mappers are
-        preserved.
+        preserved. With ``list_deleted="on_filter"`` a filter naming ``is_deleted`` passes as it is.
         """
 
         base = base if base is not None else DocumentMappers()
+        exclude = (
+            exclude_soft_deleted_unless_filtered_mapper
+            if self.list_deleted == "on_filter"
+            else exclude_soft_deleted_mapper
+        )
 
         return attrs.evolve(
             base,
-            list=compose_mapper_factories(base.list, exclude_soft_deleted_mapper),
-            projected_list=compose_mapper_factories(
-                base.projected_list, exclude_soft_deleted_mapper
-            ),
-            cursor_list=compose_mapper_factories(base.cursor_list, exclude_soft_deleted_mapper),
-            projected_cursor_list=compose_mapper_factories(
-                base.projected_cursor_list, exclude_soft_deleted_mapper
-            ),
-            aggregated_list=compose_mapper_factories(
-                base.aggregated_list, exclude_soft_deleted_mapper
-            ),
+            list=compose_mapper_factories(base.list, exclude),
+            projected_list=compose_mapper_factories(base.projected_list, exclude),
+            cursor_list=compose_mapper_factories(base.cursor_list, exclude),
+            projected_cursor_list=compose_mapper_factories(base.projected_cursor_list, exclude),
+            aggregated_list=compose_mapper_factories(base.aggregated_list, exclude),
         )
 
     # ....................... #
@@ -254,11 +312,16 @@ def soft_delete_wiring(
     *,
     purge: PurgeHook | None = None,
     get_deleted: GetDeleted = "not_found",
+    list_deleted: ListDeleted = "hidden",
 ) -> SoftDeleteWiring:
     """Build the reusable soft-delete wiring for *spec* (read exclusion + delete/restore + purge).
 
     :param get_deleted: What GET answers for a soft-deleted row (see
         :attr:`SoftDeleteWiring.get_deleted`).
+    :param list_deleted: Whether a list returns soft-deleted rows its filter asks for (see
+        :attr:`SoftDeleteWiring.list_deleted`).
     """
 
-    return SoftDeleteWiring(spec=spec, purge=purge, get_deleted=get_deleted)
+    return SoftDeleteWiring(
+        spec=spec, purge=purge, get_deleted=get_deleted, list_deleted=list_deleted
+    )

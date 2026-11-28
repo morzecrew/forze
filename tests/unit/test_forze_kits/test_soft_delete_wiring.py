@@ -199,6 +199,95 @@ class TestReadSideExclusion:
         with pytest.raises(CoreException, match="is_deleted"):
             AggregateKit(spec=BARE_SPEC, soft_delete=True, get_deleted="read")
 
+
+# ....................... #
+
+
+def _listed(reg, ctx, filters):
+    return run_operation(reg, _key(DocumentKernelOp.LIST), ListRequestDTO(filters=filters), ctx)
+
+
+class TestListingDeletedRows:
+    async def test_a_filter_on_the_flag_lists_deleted_rows_when_allowed(self) -> None:
+        # A trash screen asks for the deleted rows; every other list still hides them.
+        runtime = build_runtime(MockDepsModule())
+        reg = _registry(list_deleted="on_filter")
+
+        async with runtime.scope():
+            ctx = runtime.get_context()
+            kept = await _create(reg, ctx, "kept")
+            gone = await _create(reg, ctx, "gone")
+            await _delete(reg, ctx, gone)
+
+            trash = await _listed(reg, ctx, {"$values": {"is_deleted": True}})
+            assert [hit.id for hit in trash.hits] == [gone.id]
+
+            nested = {"$and": [{"$values": {"title": "gone"}}, {"$not": {"$values": {"is_deleted": False}}}]}
+            assert [hit.id for hit in (await _listed(reg, ctx, nested)).hits] == [gone.id]
+
+            everything = await _listed(reg, ctx, {"$values": {"is_deleted": {"$in": [True, False]}}})
+            assert {hit.id for hit in everything.hits} == {kept.id, gone.id}
+
+            live = await _listed(reg, ctx, {"$values": {"title": {"$in": ["kept", "gone"]}}})
+            assert [hit.id for hit in live.hits] == [kept.id]
+
+    async def test_by_default_a_filter_on_the_flag_still_hides_them(self) -> None:
+        runtime = build_runtime(MockDepsModule())
+        reg = _registry()
+
+        async with runtime.scope():
+            ctx = runtime.get_context()
+            gone = await _create(reg, ctx, "gone")
+            await _delete(reg, ctx, gone)
+
+            trash = await _listed(reg, ctx, {"$values": {"is_deleted": True}})
+            assert trash.hits == []
+
+    @pytest.mark.parametrize(
+        ("filters", "names"),
+        [
+            (None, False),
+            ({"$values": {"title": "x"}}, False),
+            ({"$values": {"is_deleted": True}}, True),
+            ({"$fields": {"is_deleted": "is_archived"}}, True),
+            ({"$fields": {"is_archived": {"$neq": "is_deleted"}}}, True),
+            ({"$or": [{"$values": {"title": "x"}}, {"$values": {"is_deleted": False}}]}, True),
+            ({"$not": {"$and": [{"$values": {"is_deleted": True}}]}}, True),
+            # Inside a quantifier the key is the element's own field, not the row's flag.
+            ({"$values": {"items": {"$any": {"$values": {"is_deleted": True}}}}}, False),
+        ],
+    )
+    def test_what_counts_as_a_filter_on_the_flag(self, filters, names) -> None:
+        from forze_kits.aggregates.soft_deletion.wiring import _names_soft_delete_field
+
+        assert _names_soft_delete_field(filters) is names
+
+    def test_an_unknown_choice_is_refused(self) -> None:
+        with pytest.raises(CoreException, match="list_deleted") as ei:
+            soft_delete_wiring(NOTE_SPEC, list_deleted="always")  # type: ignore[arg-type]
+
+        assert ei.value.kind is ExceptionKind.CONFIGURATION
+
+    def test_the_kit_refuses_it_without_soft_delete(self) -> None:
+        with pytest.raises(CoreException, match="list_deleted") as ei:
+            AggregateKit(spec=NOTE_SPEC, list_deleted="on_filter")
+
+        assert ei.value.kind is ExceptionKind.CONFIGURATION
+
+    async def test_the_kit_lists_deleted_rows_a_filter_asks_for(self) -> None:
+        kit = AggregateKit(spec=NOTE_SPEC, soft_delete=True, list_deleted="on_filter")
+        reg = kit.registry(tx_route=_MOCK_TX)
+        runtime = build_runtime(MockDepsModule())
+
+        async with runtime.scope():
+            ctx = runtime.get_context()
+            gone = await _create(reg, ctx, "gone")
+            await _delete(reg, ctx, gone)
+
+            trash = await _listed(reg, ctx, {"$values": {"is_deleted": True}})
+            assert [hit.id for hit in trash.hits] == [gone.id]
+            assert (await _listed(reg, ctx, None)).hits == []
+
     def test_an_unknown_get_deleted_is_refused(self) -> None:
         with pytest.raises(CoreException) as ei:
             soft_delete_wiring(NOTE_SPEC, get_deleted="hide")  # type: ignore[arg-type]
