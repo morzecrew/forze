@@ -151,8 +151,11 @@ class PostgresDistributedLockAdapter(
     # ....................... #
 
     async def get_ttl(self, key: str) -> timedelta | None:
+        # One reading of the clock for the filter and the difference, so a lease lapsing
+        # between two readings is not reported live with a negative remainder.
         return await self._value(
-            "SELECT expires_at - clock_timestamp() FROM {table} WHERE {where} AND {live}",
+            "SELECT expires_at - clock.at FROM {table}, (SELECT clock_timestamp() AS at) AS clock "
+            "WHERE {where} AND owner IS NOT NULL AND expires_at > clock.at",
             self._params(key),
         )
 

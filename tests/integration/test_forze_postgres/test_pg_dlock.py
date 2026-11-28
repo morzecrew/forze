@@ -216,3 +216,41 @@ async def test_a_lease_lasts_its_ttl_in_elapsed_time_whatever_the_session_time_z
     assert await denver_client.fetch_value(
         f"SELECT expires_at - '{_FROZEN_AT}'::timestamptz FROM public.{table}",  # type: ignore[arg-type]
     ) == timedelta(hours=24)
+
+
+@pytest_asyncio.fixture
+async def stepping_client(
+    pg_client: PostgresClient, postgres_container
+) -> AsyncIterator[PostgresClient]:
+    """A client whose ``clock_timestamp()`` moves an hour forward on every call."""
+
+    schema = f"stepping_{uuid4().hex[:8]}"
+    await pg_client.execute(f"CREATE SCHEMA {schema}")  # type: ignore[arg-type]
+    await pg_client.execute(f"CREATE SEQUENCE {schema}.ticks")  # type: ignore[arg-type]
+    await pg_client.execute(
+        f"CREATE FUNCTION {schema}.clock_timestamp() RETURNS timestamptz "  # type: ignore[arg-type]
+        f"LANGUAGE sql AS $$ SELECT '2027-01-01 00:00:00+00'::timestamptz "
+        f"+ nextval('{schema}.ticks') * interval '1 hour' $$"
+    )
+    url = postgres_container.get_connection_url().replace("postgresql+psycopg://", "postgresql://")
+    options = f"-c search_path={schema},public,pg_catalog"
+    client = PostgresClient()
+    await client.initialize(
+        dsn=f"{url}?options={quote(options)}", config=PostgresConfig(min_size=1, max_size=2)
+    )
+
+    yield client
+
+    await client.close()
+
+
+async def test_the_remaining_ttl_reads_the_clock_once(
+    lock_for: LockFactory, stepping_client: PostgresClient, table: str
+) -> None:
+    # Lapses at 01:30, between the first reading (01:00) and a second one (02:00).
+    await stepping_client.execute(
+        f"INSERT INTO public.{table} VALUES "  # type: ignore[arg-type]
+        "('jobs', '', 'k', 'alice', '2027-01-01 01:30:00+00', 1)"
+    )
+
+    assert await lock_for(client=stepping_client).get_ttl("k") == timedelta(minutes=30)
