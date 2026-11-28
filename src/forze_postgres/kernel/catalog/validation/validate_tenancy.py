@@ -30,6 +30,7 @@ PostgresTenancyRouteKind = Literal[
     "inbox",
     "idempotency",
     "counter",
+    "dlock",
     "rotating_credentials",
     "durable_step",
     "durable_run",
@@ -52,7 +53,7 @@ class PostgresTenancyRouteSpec:
 
     has_per_tenant_relation: bool = False
     """Whether any relation this route names resolves per tenant; read only to refuse a
-    :attr:`tenant_global` route, and no Postgres route is one yet. See
+    :attr:`tenant_global` route (a lock route may be one). See
     :attr:`~forze.application.contracts.tenancy.TenancyRouteSpec.has_per_tenant_relation`."""
 
     origin: StatementOrigin = "structured"

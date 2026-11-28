@@ -1,13 +1,32 @@
 """Postgres durable-execution integration configuration."""
 
-from typing import final
+from typing import Any, Final, final
 
 import attrs
 
 from forze.application.contracts.resolution import RelationSpec, coerce_relation_spec
 from forze.application.contracts.tenancy import TenantAwareIntegrationConfig
+from forze.base.exceptions import exc
 
 # ----------------------- #
+
+DURABLE_RUN_WAKE_CHANNEL: Final[str] = "forze_durable_run"
+"""The ``NOTIFY`` channel a durable-run store and its wake listener agree on by default."""
+
+_MAX_CHANNEL_BYTES: Final[int] = 63
+"""Postgres truncates an identifier past ``NAMEDATALEN - 1`` bytes, and ``LISTEN`` takes one."""
+
+
+def _check_wake_channel(_instance: Any, _attribute: Any, value: str | None) -> None:
+    if value is None:
+        return
+
+    # Postgres strings end at a NUL byte, so neither LISTEN nor pg_notify can carry one.
+    if not 0 < len(value.encode()) <= _MAX_CHANNEL_BYTES or "\x00" in value:
+        raise exc.configuration(
+            f"A durable wake channel is 1 to {_MAX_CHANNEL_BYTES} bytes with no NUL byte, "
+            f"got {value!r}.",
+        )
 
 
 @final
@@ -46,6 +65,16 @@ class PostgresDurableRunConfig(TenantAwareIntegrationConfig):
     """Seal journaled run input/output at rest under the wired keyring.
 
     When ``True`` the factory fails closed at resolve if no keyring is registered.
+    """
+
+    wake_channel: str | None = attrs.field(default=None, validator=_check_wake_channel)
+    """Postgres ``NOTIFY`` channel to announce each recorded run on, for a
+    :class:`~forze_postgres.adapters.durable.wakes.PostgresDurableRunWakes` listening on the
+    same channel to start it at once. ``None`` (the default) announces nothing.
+
+    Each announcement is a ``pg_notify`` in the enqueuing transaction, delivered on commit.
+    Postgres serializes the commits of notifying transactions, so this adds a short
+    database-wide step to every enqueue that announces.
     """
 
     admin: bool = False

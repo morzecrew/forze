@@ -16,6 +16,7 @@ from typing import Any, Final
 import pytest
 
 from forze_postgres.adapters.counter import PostgresCounterAdapter
+from forze_postgres.adapters.dlock import PostgresDistributedLockAdapter
 from forze_postgres.adapters.hlc_checkpoint import PostgresHlcCheckpointStore
 from forze_postgres.adapters.idempotency import PostgresIdempotencyStore
 from forze_postgres.adapters.inbox import PostgresInboxStore
@@ -24,6 +25,7 @@ from forze_postgres.adapters.principal_epoch import PostgresPrincipalEpochStore
 from forze_postgres.adapters.rotating_credentials import PostgresRotatingCredentialStore
 from forze_postgres.adapters.store_schema import (
     counter_shape,
+    dlock_shape,
     hlc_checkpoint_shape,
     idempotency_shape,
     inbox_shape,
@@ -34,6 +36,7 @@ from forze_postgres.adapters.store_schema import (
 )
 from forze_postgres.execution.deps.configs import (
     PostgresCounterConfig,
+    PostgresDistributedLockConfig,
     PostgresHlcCheckpointConfig,
     PostgresIdempotencyConfig,
     PostgresInboxConfig,
@@ -104,6 +107,7 @@ def test_the_store_page_prints_the_render_of_its_tables() -> None:
     assert _statements(_page("store-schema.md")) == _rendered(
         ("idempotency", idempotency_shape(PostgresIdempotencyConfig(relation=_RELATION))),
         ("counters", counter_shape(PostgresCounterConfig(relation=_RELATION))),
+        ("dlocks", dlock_shape(PostgresDistributedLockConfig(relation=_RELATION))),
         (
             "principal_epochs",
             principal_epoch_shape(PostgresPrincipalEpochConfig(relation=_RELATION)),
@@ -120,6 +124,7 @@ def test_the_store_page_prints_the_render_of_its_tables() -> None:
         (PostgresInboxStore, "inbox_shape"),
         (PostgresIdempotencyStore, "idempotency_shape"),
         (PostgresCounterAdapter, "counter_shape"),
+        (PostgresDistributedLockAdapter, "dlock_shape"),
         (PostgresPrincipalEpochStore, "principal_epoch_shape"),
         (PostgresRotatingCredentialStore, "rotating_credentials_shape"),
     ],

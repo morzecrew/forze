@@ -188,6 +188,60 @@ PostgresLifecycleModule(
 )
 ```
 
+### Locks without Redis
+
+Map each `DistributedLockSpec` name to a lease table in `dlocks`. The same table serves
+`ctx.dlock.query(spec)`, `ctx.dlock.command(spec)`, `DistributedLockScope` and the leadership
+and singleton lifecycle steps:
+
+```python
+from forze_postgres import PostgresDepsModule, PostgresDistributedLockConfig
+
+pg_deps = PostgresDepsModule(
+    client=pg,
+    dlocks={
+        "invoices": PostgresDistributedLockConfig(relation=("app", "dlocks"), tenant_aware=True),
+        # Taken from lifecycle hooks with no tenant bound.
+        "leader": PostgresDistributedLockConfig(relation=("app", "dlocks"), tenant_global=True),
+    },
+)
+```
+
+`forze schema sql` prints the table ([Store table schema](../reference/store-schema.md)). Each
+call is one statement, run outside the caller's transaction, so a lease taken in a
+transaction that rolls back is still held. Leases lapse on the database's clock. The fencing
+counter is a column that a release keeps, so tokens stay monotonic across restarts, and
+nothing loses them the way a Redis without persistence does.
+
+For a section that a Postgres session holds, take an advisory lock on the client instead. A
+session lock holds a key for as long as its scope, on a pool connection of its own. A
+transaction lock holds it until the transaction ends. Each is exclusive by default, and
+`shared=True` makes it shared: shared holders exclude only exclusive ones. So a long writer
+holding the key exclusively waits out, and then excludes, many short readers sharing it:
+
+```python
+from forze.base.primitives import advisory_lock_key
+
+key = advisory_lock_key("warehouse", workspace_id)
+
+# The build holds the workspace alone for its whole run.
+async with pg.advisory_session_lock(key):
+    await rebuild(workspace_id)
+
+# Each page that lands shares the key, so it waits while a build runs.
+async with pg.transaction():
+    await pg.advisory_xact_lock(key, shared=True)
+    await land_page(workspace_id, page)
+```
+
+- A process that dies closes its connection, and Postgres frees the session lock with it.
+- The session lock keeps one pool connection out of the pool until its scope ends.
+- Its wait is bounded by the pool's `lock_timeout` and `statement_timeout`, when they are set.
+- Behind PgBouncer in transaction mode, a session lock is unsafe: the server session passes to
+  another client between statements. Point the client at Postgres, or at a session-mode pool.
+- A key is a signed 64-bit `int`. `advisory_lock_key` derives one that is the same in every
+  process. Anything else is refused with `advisory_key_out_of_range`.
+
 ## What it provides
 
 | Contract | Keyed by | Notes |
@@ -199,6 +253,7 @@ PostgresLifecycleModule(
 | Outbox / inbox | `OutboxSpec.name` (`outboxes`), `InboxSpec.name` (`inboxes`) | transactional outbox + consumer-side dedup inbox |
 | Idempotency | `IdempotencySpec.name` (`idempotencies`) | co-located store — the record commits inside the business transaction; add the optional `owner uuid` column to fence a reclaimed claim ([idempotency](../writing-operation/idempotency.md)) |
 | Counter | `CounterSpec.name` (`counters`) | atomic upsert-increment over an app-provided table (admin enumeration included) |
+| Distributed lock | `DistributedLockSpec.name` (`dlocks`) | a lease row per key with a durable fencing counter; see [Locks without Redis](#locks-without-redis) |
 | Procedures | `ProcedureSpec.name` (`procedures`) | named, governed SQL command / compute; a route in a transaction is bounded by `statement_timeout` (60 s unless set) ([procedures](../data-events/procedures.md)) |
 | Durable execution | `durable_step` / `durable_run` / `durable_schedule` | step memo, run store, and cron schedules — optional |
 
@@ -207,7 +262,7 @@ PostgresLifecycleModule(
 - **You own the schema.** Forze *introspects* existing relations; it never
   creates application tables. Provision read / write / history / search relations
   (and extensions) with your migration tool first. For forze's store tables (durable
-  execution, outbox and inbox, idempotency, counters, principal epochs, rotating
+  execution, outbox and inbox, idempotency, counters, lock leases, principal epochs, rotating
   credentials), `forze schema` prints the SQL and you apply it
   ([Upgrading forze's tables](../running-in-prod/upgrading-forze-tables.md)).
 - **Values a column rounds or pads.** An update compares a value as its column stores it, so

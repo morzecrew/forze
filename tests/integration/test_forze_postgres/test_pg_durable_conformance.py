@@ -59,9 +59,11 @@ from tests.support.durable_cancel_races import (
     run_stale_holder_race,
 )
 from tests.support.durable_conformance import (
+    COALESCE_DUE_OUTCOME,
     COALESCE_OUTCOME,
     FUNCTION_FILTER_OUTCOME,
     LOOKALIKE_OUTCOME,
+    NEXT_DUE_OUTCOME,
     PURGE_OUTCOME,
     PURGE_WINDOW_OUTCOME,
     QUARANTINE_ADMIN_OUTCOME,
@@ -71,6 +73,7 @@ from tests.support.durable_conformance import (
     FirstCallRuns,
     mock_quarantine,
     run_claim_scenario,
+    run_coalesce_due_scenario,
     run_coalesce_race_scenario,
     run_coalesce_scenario,
     run_control_scenario,
@@ -78,6 +81,7 @@ from tests.support.durable_conformance import (
     run_lifecycle_scenario,
     run_list_scenario,
     run_lookalike_scenario,
+    run_next_due_scenario,
     run_purge_race_scenario,
     run_purge_scenario,
     run_purge_window_scenario,
@@ -482,6 +486,39 @@ class TestDurableMockVsPostgres:
         )
 
         assert mock_out == pg_out == COALESCE_OUTCOME
+
+    async def test_mock_matches_postgres_for_moving_a_joined_runs_due_time(
+        self, pg_client: PostgresClient, run_table: str
+    ) -> None:
+        mock_out = await run_coalesce_due_scenario(MockDurableRunStore(state=MockState()))
+        pg_out = await run_coalesce_due_scenario(
+            PostgresDurableRunStore(
+                client=pg_client,
+                config=PostgresDurableRunConfig(relation=("public", run_table)),
+            )
+        )
+
+        assert mock_out == pg_out == COALESCE_DUE_OUTCOME
+
+    async def test_mock_matches_postgres_for_the_next_delayed_run(
+        self, pg_client: PostgresClient, run_table: str
+    ) -> None:
+        mock_state = MockState()
+        mock_out = await run_next_due_scenario(
+            lambda tenant: MockDurableRunStore(
+                state=mock_state,
+                tenant_provider=tenant_provider_for(tenant),
+            )
+        )
+        pg_out = await run_next_due_scenario(
+            lambda tenant: PostgresDurableRunStore(
+                client=pg_client,
+                config=PostgresDurableRunConfig(relation=("public", run_table)),
+                tenant_provider=tenant_provider_for(tenant),
+            )
+        )
+
+        assert mock_out == pg_out == NEXT_DUE_OUTCOME
 
     async def test_mock_matches_postgres_for_untagged_lookalike_keys(
         self,

@@ -240,6 +240,24 @@ class RoutedPostgresClient(DsnRoutedTenantClientBase[PostgresClient], PostgresCl
 
     # ....................... #
 
+    async def advisory_xact_lock(self, key: int, *, shared: bool = False) -> None:
+        async with self.client_scope() as inner:
+            await inner.advisory_xact_lock(key, shared=shared)
+
+    # ....................... #
+
+    @asynccontextmanager
+    async def advisory_session_lock(
+        self,
+        key: int,
+        *,
+        shared: bool = False,
+    ) -> AsyncGenerator[None]:
+        async with self.client_scope() as inner, inner.advisory_session_lock(key, shared=shared):
+            yield
+
+    # ....................... #
+
     @overload
     async def execute(
         self,
