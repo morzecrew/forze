@@ -62,7 +62,8 @@ class PostgresStore:
 
     outbox: Sequence[str] = attrs.field(default=("outbox",), converter=tuple)
     """Outbox tables whose undelivered rows each step reports, ``schema.table`` or a name
-    on the search path. A table that does not exist is skipped with a note."""
+    on the search path. A table that does not exist, or that the role cannot read, is
+    skipped with a note."""
 
 
 @attrs.frozen
@@ -141,11 +142,12 @@ class StoreSampler:
         for table in self.store.outbox:
             row = await self._one(_EXISTS, (table,))
 
-            if row is not None and row[0]:
-                self._outbox.append(table)
-
-            else:
+            if row is None or not row[0]:
                 self.notes.append(f"outbox table {table!r} not found")
+
+            # A role may see the table without the right to read it: skip it, keep the rest.
+            elif await self._probe(_backlog(table), None, f"outbox table {table!r}"):
+                self._outbox.append(table)
 
         self._statements = await self._probe(_STATEMENTS, ([],), "pg_stat_statements")
 
@@ -234,7 +236,7 @@ class StoreSampler:
 
         return await cursor.fetchone()
 
-    async def _probe(self, query: str, params: Sequence[Any] | None, what: str) -> bool:
+    async def _probe(self, query: Any, params: Sequence[Any] | None, what: str) -> bool:
         """Whether *query* answers; a refusal becomes a note, not a failed run."""
 
         try:

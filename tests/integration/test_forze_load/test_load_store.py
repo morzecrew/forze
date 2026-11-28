@@ -15,6 +15,7 @@ import pytest_asyncio
 pytest.importorskip("psycopg")
 
 import psycopg
+from psycopg.conninfo import make_conninfo
 from testcontainers.postgres import PostgresContainer
 
 from forze_load import Call, ClosedRamp, LoadPlan, PostgresStore, Principal, Scenario, run
@@ -41,6 +42,7 @@ def postgres() -> Iterator[str]:
         with psycopg.connect(dsn, autocommit=True) as conn:
             conn.execute("CREATE EXTENSION pg_stat_statements")
             conn.execute("CREATE DATABASE bare")
+            conn.execute("CREATE ROLE monitor LOGIN PASSWORD 'monitor' IN ROLE pg_read_all_stats")
             conn.execute(
                 "CREATE TABLE outbox (id serial PRIMARY KEY, status text NOT NULL, "
                 "created_at timestamptz NOT NULL)"
@@ -144,3 +146,20 @@ async def test_a_database_without_the_extension_still_reports_wal(postgres: str)
     assert "outbox table 'outbox' not found" in meta["notes"]
     assert snapshot.statements is None
     assert snapshot.wal_bytes is not None
+
+
+async def test_an_outbox_the_role_cannot_read_is_skipped_with_a_note(postgres: str) -> None:
+    monitor = make_conninfo(postgres, user="monitor", password="monitor")
+
+    async with StoreSampler(PostgresStore(dsn_env=_DSN_ENV)) as sampler:
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setenv(_DSN_ENV, monitor)
+            meta = await sampler.open()
+
+        snapshot = await sampler.snapshot()
+
+    assert meta["statements"] is True
+    assert meta["outbox"] == []
+    assert any(note.startswith("outbox table 'outbox' not read") for note in meta["notes"])
+    assert snapshot.error is None
+    assert snapshot.statements is not None
