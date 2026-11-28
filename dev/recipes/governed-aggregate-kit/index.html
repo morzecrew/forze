@@ -7286,7 +7286,11 @@ over <code>registry()</code> with your deps module and the
 <code>update_returns="record"</code> with the update slot left empty — is refused when the kit is built.
 - <strong><code>update_returns="record"</code></strong> — the generated update returns the updated record instead of
   <code>{data, diff}</code>, and its route advertises the read model. The typed facade keeps the default's
-  return type.</p>
+  return type.
+- <strong><code>strict_revision=True</code></strong> — the generated update refuses any revision but the stored one
+  (<code>revision_mismatch</code>) instead of merging a stale one through history, for an aggregate whose
+  write must not land over changes the caller has not read
+  (<a href="../../writing-operation/concurrency-conflicts/#refusing-any-change-since-you-read">details</a>).</p>
 <h2 id="the-escape-hatch">The escape hatch<a class="headerlink" href="#the-escape-hatch" title="Permanent link">&para;</a></h2>
 <p>The kit gives the governed-CRUD floor; a bespoke lifecycle comes through a first-class
 escape hatch, not a fall-off-the-cliff:</p>

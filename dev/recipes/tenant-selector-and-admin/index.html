@@ -5035,6 +5035,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Enumerating every tenant">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#run-a-pass-for-every-tenant" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Run a pass for every tenant
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -6734,6 +6751,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Enumerating every tenant">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#run-a-pass-for-every-tenant" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Run a pass for every tenant
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -6975,6 +7009,35 @@ answer is what you get unless you ask for less. Pass <code>active_only=True</cod
 admin view, where that genuinely is the question.</p>
 <p>Like the rest of the admin plane, this lists <strong>every</strong> tenant in the deployment, including ones
 the caller belongs to none of — put it behind your authz hooks.</p>
+<p>Tenants come in id order. To walk them all, page by the last id rather than by offset:
+<code>list_tenants(after=last_id)</code> never skips or repeats a tenant that existed when the walk
+began, where an offset shifts when a tenant is added or removed. A tenant provisioned during
+the walk is visited only if its id sorts past the page the walk has reached, so a sweep that
+must reach every tenant runs again later. <code>each_tenant</code> does the paging:</p>
+<div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">forze_kits.integrations.tenants</span><span class="w"> </span><span class="kn">import</span> <span class="n">each_tenant</span>
+
+<span class="k">async</span> <span class="k">for</span> <span class="n">tenant</span> <span class="ow">in</span> <span class="n">each_tenant</span><span class="p">(</span><span class="n">mgmt</span><span class="p">,</span> <span class="n">active_only</span><span class="o">=</span><span class="kc">True</span><span class="p">):</span>
+    <span class="o">...</span>
+</code></pre></div>
+<h3 id="run-a-pass-for-every-tenant">Run a pass for every tenant<a class="headerlink" href="#run-a-pass-for-every-tenant" title="Permanent link">&para;</a></h3>
+<p><code>for_each_tenant</code> runs your work once per tenant, with that tenant bound on the context, and
+keeps going when one tenant fails:</p>
+<div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">forze_kits.integrations.tenants</span><span class="w"> </span><span class="kn">import</span> <span class="n">each_tenant</span><span class="p">,</span> <span class="n">for_each_tenant</span>
+
+<span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">maintain</span><span class="p">(</span><span class="n">tenant</span><span class="p">:</span> <span class="n">TenantIdentity</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">int</span><span class="p">:</span>
+    <span class="k">return</span> <span class="k">await</span> <span class="n">compact_lake</span><span class="p">(</span><span class="n">ctx</span><span class="p">,</span> <span class="n">tenant</span><span class="o">.</span><span class="n">tenant_id</span><span class="p">)</span>
+
+<span class="n">fan</span> <span class="o">=</span> <span class="k">await</span> <span class="n">for_each_tenant</span><span class="p">(</span>
+    <span class="n">ctx</span><span class="p">,</span> <span class="n">each_tenant</span><span class="p">(</span><span class="n">mgmt</span><span class="p">,</span> <span class="n">active_only</span><span class="o">=</span><span class="kc">True</span><span class="p">),</span> <span class="n">maintain</span><span class="p">,</span> <span class="n">what</span><span class="o">=</span><span class="s2">"Lake maintenance"</span>
+<span class="p">)</span>
+<span class="n">fan</span><span class="o">.</span><span class="n">results</span>    <span class="c1"># {tenant_id: 12, ...}</span>
+<span class="n">fan</span><span class="o">.</span><span class="n">failures</span>   <span class="c1"># {tenant_id: CoreException(...)}, each already logged</span>
+</code></pre></div>
+<p>A tenant whose work raises is logged as "Lake maintenance failed for tenant" and recorded in
+<code>failures</code>. Cancellation stops the pass, and so does a wiring error no tenant can clear, such as
+a binding the deployment is missing. <code>tenants</code> also takes a plain list of ids. With
+<code>concurrency=4</code>, up to four tenants run at once, each in a task of its own, so their work must
+not share a transaction.</p>
 <h2 id="notes">Notes<a class="headerlink" href="#notes" title="Permanent link">&para;</a></h2>
 <ul>
 <li><strong>Both build on the base wiring.</strong> The middleware, deps modules, and enforcement hooks come

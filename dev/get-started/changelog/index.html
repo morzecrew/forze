@@ -11509,6 +11509,21 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 <p><strong>Keyed timers for durable runs.</strong> <code>enqueue(..., coalesce_due=DurableCoalesceDue.SOONER | REPLACE)</code> lets a submit that joins the waiting run move its due time, sooner only or re-armed as a debounce, and <code>run_in=</code> / <code>available_in=</code> delays a run on the store's clock.</p>
 </li>
 <li>
+<p><strong><code>OperationRegistry.without(*ops, namespace=None)</code> drops operations from a registry</strong>: their handlers, plans and descriptors, and a plan patch that matched only them. A name the registry has no handler for is refused.</p>
+</li>
+<li>
+<p><strong>A generated update can refuse a stale revision instead of merging it</strong>: <code>AggregateKit(strict_revision=True)</code> or <code>build_document_registry(strict_revision=True)</code> raises <code>revision_mismatch</code> for any revision but the stored one, as <code>update(..., merge=False)</code> does.</p>
+</li>
+<li>
+<p><strong>Access tokens can be signed with EdDSA</strong>: <code>LocalAsymmetricSigner(private_key=&lt;Ed25519 key&gt;, algorithm="EdDSA")</code>, published by <code>jwks_document</code> as an <code>OKP</code> key.</p>
+</li>
+<li>
+<p><strong>An outbound HTTP client reads an upstream's own retry header on a 429</strong>: <code>HttpConfig(retry_after_headers=(RetryAfterHeader("X-Lognex-Retry-After", "milliseconds"), ...))</code>, or <code>HttpSettings(retry_after_headers={name: unit})</code>, read in order before <code>Retry-After</code> into the error's <code>retry_after</code>.</p>
+</li>
+<li>
+<p><strong>Per-tenant work that one failing tenant does not stop</strong>: <code>for_each_tenant(ctx, tenants, work, concurrency=1)</code> in <code>forze_kits.integrations.tenants</code> binds each tenant and collects failures (<code>TenantFanOut</code>). <code>each_tenant(manager)</code> walks tenants by id via <code>list_tenants(after=...)</code>.</p>
+</li>
+<li>
 <p><strong>A generated list can return soft-deleted rows.</strong> With <code>list_deleted="on_filter"</code> on <code>AggregateKit</code> or <code>soft_delete_wiring</code>, a list whose filter names <code>is_deleted</code> returns them; other lists still hide them. <code>exclude_soft_deleted_unless_filtered_mapper</code> does the same for a search.</p>
 </li>
 </ul>

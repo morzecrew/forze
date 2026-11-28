@@ -6881,6 +6881,8 @@ quote. Any change since the reviewer read it should send them back. Pass
 that changes nothing. The check is atomic: the write matches the revision you
 passed, so a writer committing between the store's read and its write makes it
 fail too. <code>merge=False</code> with no revision to check is refused as <code>configuration</code>.</p>
+<p>A generated update asks for the same with <code>strict_revision=True</code> on <code>AggregateKit</code> or
+<code>build_document_registry</code>.</p>
 <p>An update that changes nothing writes nothing. Postgres checks its revision under
 a row lock, and Firestore in its transaction's read; both keep the row until
 commit. Mongo checks the revision it read and keeps nothing, since it locks a

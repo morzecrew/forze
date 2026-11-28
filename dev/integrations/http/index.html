@@ -7182,6 +7182,20 @@ each pooled client's requests in flight with
 </tr>
 </tbody>
 </table>
+<p>An upstream that names its wait in a header of its own reads it once you list it in
+<code>HttpConfig(retry_after_headers=...)</code>. Listed headers are read in order before <code>Retry-After</code>,
+and the first holding a non-negative number wins, under the same 3600-second cap:</p>
+<div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">forze_http</span><span class="w"> </span><span class="kn">import</span> <span class="n">HttpConfig</span><span class="p">,</span> <span class="n">RetryAfterHeader</span>
+
+<span class="n">config</span> <span class="o">=</span> <span class="n">HttpConfig</span><span class="p">(</span>
+    <span class="n">retry_after_headers</span><span class="o">=</span><span class="p">(</span>
+        <span class="n">RetryAfterHeader</span><span class="p">(</span><span class="s2">"X-Lognex-Retry-After"</span><span class="p">,</span> <span class="s2">"milliseconds"</span><span class="p">),</span>
+        <span class="n">RetryAfterHeader</span><span class="p">(</span><span class="s2">"X-Ratelimit-Retry"</span><span class="p">),</span>  <span class="c1"># seconds</span>
+    <span class="p">),</span>
+<span class="p">)</span>
+</code></pre></div>
+<p><code>HttpSettings</code> takes the same list as a mapping from header name to unit, in order:
+<code>{"X-Lognex-Retry-After": "milliseconds", "X-Ratelimit-Retry": "seconds"}</code>.</p>
 <p>A refused credential is <code>infrastructure</code> rather than <code>configuration</code> because a supervised
 loop stops for good on <code>configuration</code>, so a rotated credential would need a restart.</p>
 <p>The details stay on the exception for your code; a client sees none of them.</p>

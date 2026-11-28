@@ -6938,6 +6938,12 @@ across every request.</p>
 </table>
 <p>Cursor pagination, projections, and aggregates add more variants; soft
 delete and restore come from <code>build_soft_deletion_registry</code>.</p>
+<p>To leave one of them out — a hard delete a child collection must not expose, say —
+call <code>without</code> before freezing. It drops the operations' handlers, plans and
+descriptors, and any plan patch that matched only them; it refuses a name the registry does
+not have:</p>
+<div class="highlight"><pre><span></span><code><span class="n">registry</span> <span class="o">=</span> <span class="n">registry</span><span class="o">.</span><span class="n">without</span><span class="p">(</span><span class="s2">"kill"</span><span class="p">,</span> <span class="n">namespace</span><span class="o">=</span><span class="n">order_spec</span><span class="o">.</span><span class="n">default_namespace</span><span class="p">)</span>
+</code></pre></div>
 <h2 id="composing-behaviour-with-stage-hooks">Composing behaviour with stage hooks<a class="headerlink" href="#composing-behaviour-with-stage-hooks" title="Permanent link">&para;</a></h2>
 <p>Cross-cutting behaviour — a precondition, an audit entry, an after-commit
 dispatch — attaches as a <strong>stage hook</strong> on the registry, never inside the
