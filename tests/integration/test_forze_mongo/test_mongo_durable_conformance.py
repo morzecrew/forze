@@ -28,6 +28,7 @@ rule, written twice: reading the code proves nothing here and only running both 
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Awaitable, Callable
 from datetime import timedelta
 from typing import Any, cast
@@ -47,6 +48,7 @@ from forze_mock import (
 from forze_mongo.adapters.durable import (
     MongoDurableFunctionStepAdapter,
     MongoDurableRunStore,
+    MongoDurableRunWakes,
     MongoDurableScheduleStore,
 )
 from forze_mongo.execution.deps.configs import (
@@ -71,6 +73,7 @@ from tests.support.durable_conformance import (
     REQUEUE_FAILED_OUTCOME,
     RETRY_OUTCOME,
     SCHEDULE_INPUT_RACE_OUTCOME,
+    WAKE_OUTCOME,
     FirstCallRuns,
     mock_quarantine,
     run_claim_scenario,
@@ -93,6 +96,7 @@ from tests.support.durable_conformance import (
     run_schedule_input_race_scenario,
     run_schedule_scenario,
     run_tenancy_scenario,
+    run_wake_scenario,
     tenant_provider_for,
 )
 
@@ -111,6 +115,17 @@ async def run_collection(mongo_client: MongoClient) -> tuple[str, str]:
     unclaimed pending run a coalescing enqueue joins.
     """
 
+    return await _run_collection(mongo_client)
+
+
+@pytest_asyncio.fixture
+async def replica_run_collection(mongo_client_replica: MongoClient) -> tuple[str, str]:
+    """A run collection on a replica set, which serves change streams."""
+
+    return await _run_collection(mongo_client_replica)
+
+
+async def _run_collection(mongo_client: MongoClient) -> tuple[str, str]:
     db_name = (await mongo_client.db()).name
     name = f"durable_run_{uuid4().hex[:8]}"
     coll = await mongo_client.collection(name, db_name=db_name)
@@ -531,6 +546,39 @@ class TestDurableMockVsMongo:
         )
 
         assert mock_out == mongo_out == NEXT_DUE_OUTCOME
+
+    async def test_mock_matches_mongo_for_every_run_left_waiting(
+        self, mongo_client_replica: MongoClient, replica_run_collection: tuple[str, str]
+    ) -> None:
+        mock_state = MockState()
+        mock_out = await run_wake_scenario(
+            MockDurableRunStore(state=mock_state), mock_state.durable_wakes, quiet=0.05
+        )
+        config = MongoDurableRunConfig(collection=replica_run_collection)
+        mongo_out = await run_wake_scenario(
+            MongoDurableRunStore(client=mongo_client_replica, config=config),
+            MongoDurableRunWakes(client=mongo_client_replica, config=config),
+        )
+
+        assert mock_out == mongo_out == WAKE_OUTCOME
+
+    async def test_a_standalone_server_wakes_nothing_and_leaves_the_interval(
+        self, mongo_client: MongoClient, run_collection: tuple[str, str]
+    ) -> None:
+        heard: list[str | None] = []
+        wakes = MongoDurableRunWakes(
+            client=mongo_client, config=MongoDurableRunConfig(collection=run_collection)
+        )
+        listener = asyncio.create_task(wakes.listen(heard.append))
+
+        await asyncio.sleep(0.5)
+
+        # Neither a wake nor a failure, which the loop would retry on a backoff forever.
+        assert not listener.done()
+        assert heard == []
+
+        listener.cancel()
+        await asyncio.gather(listener, return_exceptions=True)
 
     async def test_mock_matches_mongo_for_untagged_lookalike_keys(
         self,

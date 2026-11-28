@@ -10,7 +10,7 @@ require_mongo()
 
 from collections.abc import Collection, Sequence
 from datetime import datetime, timedelta
-from typing import Any, final
+from typing import Any, Final, final
 from uuid import UUID
 
 import attrs
@@ -76,6 +76,10 @@ def _unscope_key(stored: str | None, tenant_id: UUID | None) -> str | None:
 
 _PENDING = DurableRunStatus.PENDING.value
 _RUNNING = DurableRunStatus.RUNNING.value
+
+UNANNOUNCED_FIELD: Final[str] = "wake"
+"""Set to ``False`` on a run enqueued with ``wake=False``, so a change-stream wake source
+skips its insert; absent on every other run."""
 _QUARANTINED = DurableRunStatus.QUARANTINED.value
 _REQUEUEABLE = [DurableRunStatus.FAILED.value, DurableRunStatus.TIMED_OUT.value]
 """The landed states :meth:`MongoDurableRunStore.requeue_failed` returns to ``PENDING``."""
@@ -262,7 +266,7 @@ class MongoDurableRunStore(
         coalesce_key: str | None = None,
         available_in: timedelta | None = None,
         coalesce_due: DurableCoalesceDue = DurableCoalesceDue.KEEP,
-        wake: bool = True,  # Mongo announces nothing: its recovery scan polls
+        wake: bool = True,
     ) -> DurableRunRecord:
         check_enqueue_keys(idempotency_key, coalesce_key)
         coalesce_due = check_enqueue_due(
@@ -309,6 +313,10 @@ class MongoDurableRunStore(
             "cancel_requested_at": None,
             "cancel_refused_at": None,
         }
+
+        if not wake:
+            # The change stream a wake source watches skips an insert marked so.
+            document[UNANNOUNCED_FIELD] = False
 
         if coalesce_key is not None:
             document["coalesce_key"] = scope_tenant_key(coalesce_key, tenant_id)

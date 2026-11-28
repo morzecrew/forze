@@ -27,13 +27,22 @@ from forze_kits.integrations.durable import (
     durable_recovery_background_lifecycle_step,
 )
 from forze_postgres import PostgresDepsModule
-from forze_postgres.adapters.durable import PostgresDurableRunStore, PostgresDurableRunWakes
+from forze_postgres.adapters.durable import (
+    PostgresDurableRunStore,
+    PostgresDurableRunWakes,
+    RoutedPostgresDurableRunWakes,
+)
 from forze_postgres.execution.deps.configs import (
     PostgresDurableRunConfig,
     PostgresDurableStepConfig,
 )
-from forze_postgres.kernel.client import PostgresClient
+from forze_postgres.kernel.client import PostgresClient, PostgresConfig, RoutedPostgresClient
 from tests.support.durable_schema import create_durable_table
+from tests.support.secrets_fixtures import (
+    MemSecretsTenantByPath,
+    tenant_holder,
+    tenant_secret_ref,
+)
 
 # ----------------------- #
 
@@ -233,3 +242,73 @@ class TestRecoveryLoop:
 
             finally:
                 await step.shutdown(ctx)
+
+
+# ....................... #
+
+
+class TestRoutedDatabases:
+    async def test_each_routed_database_is_heard_while_its_pool_is_open(
+        self, pg_client: PostgresClient, postgres_container: Any, channel: str
+    ) -> None:
+        base = _dsn(postgres_container)
+        other_db = f"wake_{uuid4().hex[:8]}"
+        await pg_client.execute(f"CREATE DATABASE {other_db}")
+        other_dsn = f"{base.rsplit('/', 1)[0]}/{other_db}"
+        table = f"durable_run_{uuid4().hex[:8]}"
+        other = PostgresClient()
+        await other.initialize(dsn=other_dsn, config=PostgresConfig(min_size=1, max_size=2))
+        here, there = uuid4(), uuid4()
+        tenant, bind = tenant_holder()
+        routed = RoutedPostgresClient(
+            secrets=MemSecretsTenantByPath(
+                resource_suffix="dsn", values_by_tenant={here: base, there: other_dsn}
+            ),
+            secret_ref_for_tenant=lambda tid: tenant_secret_ref(tid, "dsn"),
+            tenant_provider=tenant,
+            pool_config=PostgresConfig(min_size=1, max_size=2),
+        )
+        store = PostgresDurableRunStore(
+            client=routed,
+            config=PostgresDurableRunConfig(relation=("public", table), wake_channel=channel),
+        )
+        heard: asyncio.Queue[str | None] = asyncio.Queue()
+
+        await create_durable_table(pg_client, "run", "public", table)
+        await create_durable_table(other, "run", "public", table)
+        await routed.startup()
+        listener = asyncio.create_task(
+            RoutedPostgresDurableRunWakes(client=routed, channel=channel).listen(heard.put_nowait)
+        )
+
+        async def next_heard() -> str | None:
+            return await asyncio.wait_for(heard.get(), timeout=5)
+
+        try:
+            assert await next_heard() is None  # listening, with no database open yet
+
+            for tid, name in ((here, "here"), (there, "there")):
+                bind(tid)
+                # The first routed call opens the tenant's pool, and so its database's
+                # listener, which asks for a sweep once it listens.
+                await routed.fetch_value("SELECT 1")
+                assert await next_heard() is None
+                await store.enqueue(name, input_json=None)
+                assert await next_heard() == name
+
+            await routed.evict_tenant(there)
+            await asyncio.sleep(_QUIET)
+            await other.execute(f"SELECT pg_notify('{channel}', 'unheard')")
+
+            # The evicted database is no longer heard; the other one still is.
+            assert await _nothing(heard)
+            bind(here)
+            await store.enqueue("here", input_json=None)
+            assert await next_heard() == "here"
+
+        finally:
+            listener.cancel()
+            await asyncio.gather(listener, return_exceptions=True)
+            await routed.close()
+            await other.close()
+            await pg_client.execute(f"DROP DATABASE {other_db} WITH (FORCE)")

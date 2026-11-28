@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import timedelta
+from itertools import pairwise
 from typing import Any
 from unittest.mock import patch
 from uuid import uuid4
@@ -21,6 +22,7 @@ from forze.application.contracts.durable.function import DurableCoalesceDue, Dur
 from forze.application.execution import DepsRegistry, ExecutionContext, ExecutionRuntime
 from forze.application.execution.background import BackgroundLoopControl
 from forze.base.exceptions import CoreException
+from forze.base.primitives import utcnow
 from forze_kits.integrations.durable import (
     DurableFunctionRegistry,
     DurableFunctionRunner,
@@ -29,6 +31,7 @@ from forze_kits.integrations.durable import (
 from forze_kits.integrations.durable import lifecycle as lifecycle_mod
 from forze_kits.integrations.durable.lifecycle import _DurableRecoveryBackgroundStartup
 from forze_mock import MockDepsModule, MockState
+from forze_mock.adapters.durable import MockDurableRunStore
 
 # ----------------------- #
 
@@ -183,7 +186,7 @@ class TestWake:
 
         # Never backed off past the interval the loop sweeps on anyway.
         assert len(listens) >= 3
-        assert max(b - a for a, b in zip(listens, listens[1:])) < 0.3
+        assert max(b - a for a, b in pairwise(listens)) < 0.3
 
     async def test_a_failing_sweep_waits_out_its_delay_whatever_it_hears(self) -> None:
         state = MockState()
@@ -293,6 +296,38 @@ class TestDue:
             ctx = runtime.get_context()
             record = await runner.enqueue(ctx, "load", run_in=timedelta(seconds=0.2))
             await step.startup(ctx)
+
+            assert not await _completes(state, record.run_id, within=0.1)
+            assert await _completes(state, record.run_id, within=2)
+            await step.shutdown(ctx)
+
+    async def test_a_retry_recorded_elsewhere_wakes_a_worker_to_start_it_when_due(
+        self,
+    ) -> None:
+        state = MockState()
+        runner = _runner()
+        store = MockDurableRunStore(state=state)
+        step = durable_recovery_background_lifecycle_step(
+            runner=runner, interval=_INTERVAL, wake=state.durable_wakes
+        )
+        runtime = _runtime(state)
+
+        async with runtime.scope():
+            ctx = runtime.get_context()
+            # Claimed by another process, which then fails it into a retry.
+            record = await store.enqueue("load", input_json=None, wake=False)
+            claimed = await store.begin(record.run_id, lease_for=timedelta(minutes=5))
+            assert claimed is not None
+            await step.startup(ctx)
+            await _settle()
+
+            # The worker sleeps for the interval: nothing it can claim is due or delayed.
+            await store.mark_retry(
+                record.run_id,
+                error="blip",
+                available_at=utcnow() + timedelta(seconds=0.2),
+                fence=claimed.attempts,
+            )
 
             assert not await _completes(state, record.run_id, within=0.1)
             assert await _completes(state, record.run_id, within=2)

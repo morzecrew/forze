@@ -42,6 +42,9 @@ from .value_objects import (
 
 # ----------------------- #
 
+RouteWatch = Callable[[str], None]
+"""Called with the DSN of a per-tenant pool a :class:`RoutedPostgresClient` opened or closed."""
+
 
 @attrs.define(slots=True, kw_only=True)
 class RoutedPostgresClient(DsnRoutedTenantClientBase[PostgresClient], PostgresClientPort):
@@ -92,6 +95,13 @@ class RoutedPostgresClient(DsnRoutedTenantClientBase[PostgresClient], PostgresCl
 
     _gather_sem: asyncio.Semaphore | None = attrs.field(default=None, init=False)
 
+    _route_dsns: dict[int, str] = attrs.field(factory=dict, init=False, repr=False)
+    """Each open per-tenant pool's DSN, keyed by the pool's ``id``."""
+
+    _route_watchers: dict[object, tuple[RouteWatch, RouteWatch]] = attrs.field(
+        factory=dict, init=False, repr=False
+    )
+
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
@@ -129,8 +139,49 @@ class RoutedPostgresClient(DsnRoutedTenantClientBase[PostgresClient], PostgresCl
             config=self.pool_config,
             acquire_timeout=self.acquire_timeout,
         )
+        self._route_dsns[id(client)] = creds
+
+        for opened, _closed in list(self._route_watchers.values()):
+            opened(creds)
 
         return client
+
+    # ....................... #
+
+    async def _dispose_client(self, client: PostgresClient) -> None:
+        dsn = self._route_dsns.pop(id(client), None)
+
+        try:
+            await super()._dispose_client(client)
+
+        finally:
+            if dsn is not None:
+                for _opened, closed in list(self._route_watchers.values()):
+                    closed(dsn)
+
+    # ....................... #
+
+    def watch_routes(self, opened: RouteWatch, closed: RouteWatch) -> Callable[[], None]:
+        """Hear the per-tenant pools this client opens and disposes, by their DSN.
+
+        *opened* is called at once for each pool open now, then as each one opens; *closed*
+        as each one is disposed, evicted or drained. Tenants that share a database open a
+        pool each, so a DSN can open more than once before it closes. Both run on the event
+        loop, inside the routed call that caused them, so they must not block.
+
+        :returns: a callable that stops the watch.
+        """
+
+        token = object()
+        self._route_watchers[token] = (opened, closed)
+
+        for dsn in list(self._route_dsns.values()):
+            opened(dsn)
+
+        def unwatch() -> None:
+            self._route_watchers.pop(token, None)
+
+        return unwatch
 
     async def health(self) -> tuple[str, bool]:
         async with self.client_scope() as inner:

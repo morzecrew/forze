@@ -703,14 +703,15 @@ class PostgresDurableRunStore(
         params: dict[str, object],
     ) -> int:
         # Due at once, keeping attempts (the fence), payloads and cancel stamps.
-        return await self.client.execute(
-            sql.SQL(
-                "UPDATE {table} SET status = 'pending', available_at = NULL, "
-                "updated_at = now() WHERE {where}"
-            ).format(table=table.ident(), where=sql.SQL(" AND ").join(clauses)),
-            params,
-            return_rowcount=True,
-        )
+        update = sql.SQL(
+            "UPDATE {table} SET status = 'pending', available_at = NULL, "
+            "updated_at = now() WHERE {where}"
+        ).format(table=table.ident(), where=sql.SQL(" AND ").join(clauses))
+
+        if self.config.wake_channel is None:
+            return await self.client.execute(update, params, return_rowcount=True)
+
+        return len(await self.client.fetch_all(self._announcing(update), params))
 
     # ....................... #
 
@@ -1095,34 +1096,52 @@ class PostgresDurableRunStore(
             else sql.SQL("")
         )
 
-        await self.client.execute(
-            sql.SQL(
-                """
-                UPDATE {table}
-                SET status = {status}, output = {output}, error = {error},
-                    leased_until = NULL, updated_at = now(){due_clause}
-                WHERE run_id = {run_id} AND status = 'running'{fence_clause}{scope}
-                """
-            ).format(
-                table=table.ident(),
-                status=sql.Placeholder("status"),
-                output=sql.Placeholder("output"),
-                error=sql.Placeholder("error"),
-                due_clause=due_clause,
-                run_id=sql.Placeholder("run_id"),
-                fence_clause=fence_clause,
-                scope=scope_clause,
-            ),
-            {
-                "status": str(status),
-                "output": output,
-                "error": error,
-                "run_id": run_id,
-                **({"fence": fence} if fence is not None else {}),
-                **({"due": available_at} if retry else {}),
-                **scope_params,
-            },
+        update = sql.SQL(
+            """
+            UPDATE {table}
+            SET status = {status}, output = {output}, error = {error},
+                leased_until = NULL, updated_at = now(){due_clause}
+            WHERE run_id = {run_id} AND status = 'running'{fence_clause}{scope}
+            """
+        ).format(
+            table=table.ident(),
+            status=sql.Placeholder("status"),
+            output=sql.Placeholder("output"),
+            error=sql.Placeholder("error"),
+            due_clause=due_clause,
+            run_id=sql.Placeholder("run_id"),
+            fence_clause=fence_clause,
+            scope=scope_clause,
         )
+
+        params: dict[str, Any] = {
+            "status": str(status),
+            "output": output,
+            "error": error,
+            "run_id": run_id,
+            **({"fence": fence} if fence is not None else {}),
+            **({"due": available_at} if retry else {}),
+            **scope_params,
+        }
+
+        # A retry is a run waiting again: announced like a recorded one, due now or not,
+        # so a loop asleep past its due time wakes and reads the new one.
+        if retry and self.config.wake_channel is not None:
+            await self.client.fetch_all(self._announcing(update), params)
+            return
+
+        await self.client.execute(update, params)
+
+    # ....................... #
+
+    def _announcing(self, update: sql.Composed) -> sql.Composed:
+        """*update* in one statement with the announcement of each run it changed, so the
+        two commit or fail together; an announcement names the run's own function."""
+
+        return sql.SQL(
+            "WITH changed AS ({update} RETURNING name) "
+            "SELECT pg_notify({channel}, changed.name) AS announced FROM changed"
+        ).format(update=update, channel=sql.Literal(self.config.wake_channel))
 
     # ....................... #
 
