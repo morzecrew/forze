@@ -860,3 +860,19 @@ class TestGuardedReentrantUse:
                 pass
 
             dispose.assert_awaited_once_with("v-b")
+
+    @pytest.mark.asyncio
+    async def test_peek_finds_the_entry_its_scope_holds_while_it_drains(self) -> None:
+        create = AsyncMock(side_effect=lambda k: f"v-{k}")
+        dispose = AsyncMock()
+        # Deduplicated, as tenant pools are: eviction drops the key's mapping to its slot.
+        reg = GuardedLruRegistry(
+            max_entries=1, create=create, dispose=dispose, dedup_key=lambda k: f"slot-{k}"
+        )
+
+        async with reg.use("a") as outer:
+            await reg.evict("a")
+
+            assert reg.peek("a") == outer
+
+        assert reg.peek("a") is None

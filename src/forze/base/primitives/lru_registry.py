@@ -542,7 +542,16 @@ class GuardedLruRegistry(Generic[K, V, R]):
     # ....................... #
 
     def peek(self, key: K) -> V | None:
-        """Best-effort value lookup from active or draining maps (no lock)."""
+        """Best-effort value lookup from active or draining maps (no lock).
+
+        Inside a scope that leases *key*, the scope's own entry, which is what :meth:`use`
+        would hand out there, even after eviction dropped the key's mapping to its slot.
+        """
+
+        held = self._held(key)
+
+        if held is not None:
+            return held.value
 
         if self.dedup_key is not None:
             slot = self._dedup.logical_to_resource.get(key)

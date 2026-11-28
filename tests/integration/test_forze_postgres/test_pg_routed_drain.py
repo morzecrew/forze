@@ -126,3 +126,16 @@ async def test_a_caller_outside_the_scope_gets_the_replacement(
     replacement = await asyncio.wait_for(outside, timeout=_NESTED_WITHIN)
 
     assert replacement is not held
+
+
+async def test_a_transaction_stays_visible_while_its_client_drains(
+    routed: RoutedPostgresClient,
+) -> None:
+    _TENANT.set(_A)
+
+    async with routed.transaction():
+        await _as(_B, routed)
+
+        # Procedures and SET LOCAL read this to decide whether to restore their settings.
+        assert routed.is_in_transaction() is True
+        routed.require_transaction()
