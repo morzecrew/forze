@@ -37,9 +37,7 @@ async def _exclusive_free(client: PostgresClient, key: int) -> bool:
 
 async def _shared_free(client: PostgresClient, key: int) -> bool:
     async with client.detached(), client.transaction():
-        return bool(
-            await client.fetch_value("SELECT pg_try_advisory_xact_lock_shared(%s)", [key])
-        )
+        return bool(await client.fetch_value("SELECT pg_try_advisory_xact_lock_shared(%s)", [key]))
 
 
 # ....................... #
@@ -93,8 +91,9 @@ async def test_a_transaction_lock_waits_for_a_session_holder(pg_client: Postgres
             order.append("build")
             held.set()
             await release.wait()
-
-        order.append("build done")
+            # Inside the scope: the page may run as soon as the unlock reaches the server,
+            # before this task resumes past the scope's exit.
+            order.append("build done")
 
     async def page() -> None:
         await held.wait()
