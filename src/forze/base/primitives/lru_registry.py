@@ -707,6 +707,11 @@ class GuardedLruRegistry(Generic[K, V, R]):
             held.reserve()
 
             async with held.use_reserved() as value:
+                async with self._registry_lock:
+                    # An LRU touch, as the ordinary path gives; a draining entry stays out.
+                    if self._slots.get(held.key) is held:
+                        self._slots.move_to_end(held.key)
+
                 yield value
 
             return

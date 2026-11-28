@@ -842,3 +842,21 @@ class TestGuardedReentrantUse:
             async with asyncio.timeout(1):
                 async with reg.use("b") as nested:
                     assert nested == outer
+
+    @pytest.mark.asyncio
+    async def test_a_nested_use_refreshes_the_entry_s_place_in_the_lru(self) -> None:
+        create = AsyncMock(side_effect=lambda k: f"v-{k}")
+        dispose = AsyncMock()
+        reg = GuardedLruRegistry(max_entries=2, create=create, dispose=dispose)
+
+        async with reg.use("a"):
+            async with reg.use("b"):
+                pass
+
+            async with reg.use("a"):
+                pass  # "a" is now the most recent, so "b" is the one to go
+
+            async with reg.use("c"):
+                pass
+
+            dispose.assert_awaited_once_with("v-b")
