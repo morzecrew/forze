@@ -77,6 +77,9 @@ class Snapshot:
     wal_bytes: int | None = None
     outbox: Mapping[str, Mapping[str, Any]] = attrs.field(factory=dict)
     error: str | None = None
+    late: bool = False
+    """The read waited for the one before it, so its counters are from after the instant
+    it was asked for, and it does not mark that instant."""
 
 
 # ....................... #
@@ -177,19 +180,38 @@ class StoreSampler:
         }
 
     async def snapshot(self) -> Snapshot:
-        """Read the counters now. A failure is recorded in the snapshot, never raised."""
+        """Read the counters now. A failure is recorded in the snapshot, never raised.
 
-        # A soak's window edges can overlap: one snapshot at a time on the one connection.
-        async with self._lock:
-            try:
-                # A read blocked behind a lock, or a silent network, must not hold the run.
-                async with asyncio.timeout(self.timeout_s):
-                    return await self._snapshot()
+        A soak's window edges can overlap when a read is slower than a window, and the one
+        connection takes one read at a time. A read that waited for the one before it is
+        marked :attr:`Snapshot.late`. The wait and the read each take at most
+        :attr:`timeout_s`.
+        """
 
-            except TimeoutError as error:
-                await self._drop()
+        late = self._lock.locked()
 
-                return Snapshot(error=_kind(error))
+        try:
+            async with asyncio.timeout(self.timeout_s):
+                await self._lock.acquire()
+
+        except TimeoutError as error:
+            # Still the other read's connection: only the read that holds it may drop it.
+            return Snapshot(error=_kind(error), late=True)
+
+        try:
+            # A read blocked behind a table lock, or a silent network, must not hold the run.
+            async with asyncio.timeout(self.timeout_s):
+                snapshot = await self._snapshot()
+
+        except TimeoutError as error:
+            await self._drop()
+
+            return Snapshot(error=_kind(error))
+
+        finally:
+            self._lock.release()
+
+        return attrs.evolve(snapshot, late=True) if late else snapshot
 
     async def _snapshot(self) -> Snapshot:
         try:
@@ -298,7 +320,11 @@ def store_record(before: Snapshot, after: Snapshot, calls: int) -> dict[str, Any
         "wal_kb_per_1k_calls": None,
     }
 
-    if before.statements is not None and after.statements is not None and calls > 0:
+    # A late read spans more, or less, than the window whose calls it would be divided by.
+    if before.late or after.late:
+        record["note"] = "a read at this window's edge was late, behind the one before it"
+
+    elif before.statements is not None and after.statements is not None and calls > 0:
         # An entry evicted or reset between the two reads takes its counts with it: the
         # sums no longer describe the window, so they are withheld rather than understated.
         # A reset is caught by its time, since enough work after it can pass the old total.
@@ -315,7 +341,9 @@ def store_record(before: Snapshot, after: Snapshot, calls: int) -> dict[str, Any
             record["statements_per_call"] = (after.statements - before.statements) / calls
             record["db_ms_per_call"] = ((after.exec_ms or 0.0) - (before.exec_ms or 0.0)) / calls
 
-    if before.wal_bytes is not None and after.wal_bytes is not None and calls > 0:
+    late = before.late or after.late
+
+    if not late and before.wal_bytes is not None and after.wal_bytes is not None and calls > 0:
         record["wal_kb_per_1k_calls"] = (after.wal_bytes - before.wal_bytes) / 1024 * 1000 / calls
 
     if after.outbox:

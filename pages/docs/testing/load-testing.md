@@ -264,9 +264,10 @@ run file. Connect straight to Postgres rather than through a pooler, as the role
 uses or one with `pg_read_all_stats`; the store is only read. It needs `psycopg`, which the
 `postgres` extra installs. The run connects before anyone signs in: a missing variable, a
 refused connection, or a database that does not answer within the plan's `timeout_s` stops
-it, and the command exits 2. Each later read waits at most `timeout_s` too. The meta line's
-`store` says what the database could answer (`statements`, `wal`, the `outbox` tables
-found) and why anything is missing (`notes`).
+it, and the command exits 2. Each later read waits at most `timeout_s` for the one before
+it, and as long again to answer. The meta line's `store` says what the database could
+answer (`statements`, `wal`, the `outbox` tables found) and why anything is missing
+(`notes`).
 
 A ramp reads the database as each step's measured window opens and closes; a soak reads it
 at every window edge, the first before any load. Each row's `store` divides what the
@@ -278,7 +279,7 @@ database did between the two reads by the calls the row counts:
 | `db_ms_per_call` | Their execution time, in milliseconds |
 | `wal_kb_per_1k_calls` | WAL written, in KiB per thousand calls, from the current WAL position |
 | `outbox` | Per table, at the window's end: `backlog` (rows `pending` or `processing`) and `oldest_s` (the oldest one's age) |
-| `note` | `pg_stat_statements` evicted or reset entries during the window, so its numbers are withheld rather than understated |
+| `note` | Why the statement and WAL numbers are withheld: `pg_stat_statements` evicted or reset entries during the window, or a read at one of its edges was late, behind a read slower than a window |
 | `error` | The read failed, or took longer than the plan's `timeout_s`; the row carries only this, and the run goes on |
 
 The counts are the whole database's, not only the run's calls: a relay, a scheduler or

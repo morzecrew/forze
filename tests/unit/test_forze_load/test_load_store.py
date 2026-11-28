@@ -7,6 +7,7 @@ reads a real Postgres with ``pg_stat_statements``.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 from typing import Any, Self
@@ -32,13 +33,50 @@ from forze_load import (
     summarize,
 )
 from forze_load.report import SCHEMA, RunFile
-from forze_load.store import Snapshot, store_record
+from forze_load.store import Snapshot, StoreSampler, store_record
 
 pytestmark = pytest.mark.unit
 
 _STATEMENTS_PER_CALL = 3
 
 # ----------------------- #
+
+
+class _SlowSampler(StoreSampler):
+    """A sampler whose every read takes its counters at once, then answers later."""
+
+    def __init__(self, work: list[int]) -> None:
+        super().__init__(PostgresStore(dsn_env="FORZE_LOAD_TEST_STORE_DSN"), timeout_s=5.0)
+        self.work = work
+
+    async def _snapshot(self) -> Snapshot:
+        taken = self.work[0]
+        await asyncio.sleep(0.05)
+
+        return Snapshot(statements=taken, exec_ms=0.0, dealloc=0, wal_bytes=taken)
+
+
+class TestStoreSampler:
+    async def test_a_read_queued_behind_another_does_not_mark_its_edge(self) -> None:
+        # Edge 2 is asked for once ten statements ran, and reads its counters after twenty:
+        # dividing that by the window's ten calls would report two statements per call.
+        work = [0]
+        sampler = _SlowSampler(work)
+        first_read = asyncio.create_task(sampler.snapshot())
+        await asyncio.sleep(0)
+        work[0] = 10
+        second_read = asyncio.create_task(sampler.snapshot())
+        await asyncio.sleep(0)
+        work[0] = 20
+        first, second = await first_read, await second_read
+
+        record = store_record(first, second, 10)
+
+        assert not first.late
+        assert second.late
+        assert record["statements_per_call"] is None
+        assert record["wal_kb_per_1k_calls"] is None
+        assert "late" in record["note"]
 
 
 class TestStoreRecord:
