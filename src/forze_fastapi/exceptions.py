@@ -52,16 +52,21 @@ _RENDERING_STATE_KEY: Final[str] = "forze_error_rendering"
 
 
 def _checked_status_by_code(value: Mapping[str, int]) -> Mapping[str, int]:
+    checked: dict[str, int] = {}
+
+    # One read of the caller's mapping: what is stored is what was checked.
     for code, status in value.items():
         # bool is an int; a 1xx-3xx would answer an error as a success or a redirect.
-        if type(status) is not int or not 400 <= status <= 599:
+        if not isinstance(status, int) or isinstance(status, bool) or not 400 <= status <= 599:
             raise exc.configuration(
                 f"ErrorRendering.status_by_code maps {code!r} to {status!r}; "
                 "an error status is an int from 400 to 599.",
                 code="error_rendering_status",
             )
 
-    return MappingProxyType(dict(value))
+        checked[code] = int(status)  # an HTTPStatus member is stored as its number
+
+    return MappingProxyType(checked)
 
 
 @attrs.define(slots=True, frozen=True, kw_only=True)

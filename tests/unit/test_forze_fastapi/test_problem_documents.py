@@ -8,7 +8,8 @@ handlers, Starlette's own HTTP errors, and the middlewares that answer an error 
 from __future__ import annotations
 
 import json
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
+from http import HTTPStatus
 from typing import Any
 
 import pytest
@@ -308,6 +309,32 @@ class TestStatusByCode:
             ErrorRendering(problem_type_base="https://errors.example.com/")
 
         assert caught.value.code == "error_rendering_type_base"
+
+    def test_an_http_status_member_is_an_error_status(self) -> None:
+        rendering = ErrorRendering(status_by_code={"x": HTTPStatus.CONFLICT})
+
+        assert rendering.status_by_code["x"] == 409
+        assert type(rendering.status_by_code["x"]) is int
+
+    def test_the_stored_statuses_are_the_ones_checked(self) -> None:
+        class Shifting(Mapping[str, int]):
+            """Reads 409 through ``items()``, 302 through indexing."""
+
+            def __getitem__(self, key: str) -> int:
+                return 302
+
+            def __iter__(self) -> Iterator[str]:
+                return iter(["x"])
+
+            def __len__(self) -> int:
+                return 1
+
+            def items(self) -> Any:
+                return [("x", 409)]
+
+        rendering = ErrorRendering(status_by_code=Shifting())
+
+        assert rendering.status_by_code["x"] == 409
 
     def test_the_mapping_cannot_be_changed_after_construction(self) -> None:
         codes = {"x": 409}
