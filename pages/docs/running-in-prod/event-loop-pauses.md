@@ -83,9 +83,11 @@ To take long pure-Python work off the interpreter entirely, run it with
 
 Both settings are **process-global**: they reach every scope and thread in the process.
 
-- **Shutdown undoes them.** The step unfreezes the heap unless the application had frozen
-  it before, and restores the previous switch interval. A process that runs several
-  scopes, such as a test session, keeps neither.
+- **Shutdown undoes them once the last scope closes.** When the last scope that settled
+  closes, in whatever order the scopes close, the step unfreezes the heap unless the
+  application had frozen it first, and restores the switch interval from before the
+  first. While scopes overlap, the switch interval is the one set last. A process that
+  runs several scopes, such as a test session, keeps neither.
 - **A frozen object is never collected.** An object that startup built and the process
   drops later stays in memory until shutdown. Settle once the heap is the one the process
   keeps, which is what waiting for the end of startup does.

@@ -15,9 +15,10 @@ it asks for the interpreter back.
 import asyncio
 import gc
 import sys
+import threading
 from contextlib import suppress
 from datetime import timedelta
-from typing import TYPE_CHECKING, final
+from typing import TYPE_CHECKING, Final, final
 
 import attrs
 
@@ -34,28 +35,90 @@ if TYPE_CHECKING:
 
 @final
 @attrs.define(slots=True, kw_only=True)
+class _ProcessSettle:
+    """The process-global state every open settle shares, undone when the last scope that
+    holds it closes, in whatever order the scopes close."""
+
+    lock: threading.Lock = attrs.field(factory=threading.Lock)
+
+    freezers: int = 0
+    """Open scopes that froze the heap."""
+
+    unfreeze_at_end: bool = False
+    """The first of them found the heap unfrozen. A freeze the application made itself is
+    left in place."""
+
+    interval_holders: int = 0
+    """Open scopes that set the switch interval."""
+
+    original_interval: float = 0.0
+    """The switch interval before the first of them set it."""
+
+    # ....................... #
+
+    def hold(self, *, freeze: bool, interval: float | None) -> None:
+        with self.lock:
+            if freeze:
+                if self.freezers == 0:
+                    self.unfreeze_at_end = gc.get_freeze_count() == 0
+
+                self.freezers += 1
+                # Collected first, so the frozen heap holds no garbage. Each scope freezes
+                # what its own startup built.
+                gc.collect()
+                gc.freeze()
+
+            if interval is not None:
+                if self.interval_holders == 0:
+                    self.original_interval = sys.getswitchinterval()
+
+                self.interval_holders += 1
+                sys.setswitchinterval(interval)
+
+    # ....................... #
+
+    def release(self, *, freeze: bool, interval: float | None) -> None:
+        with self.lock:
+            if freeze:
+                self.freezers -= 1
+
+                if self.freezers == 0 and self.unfreeze_at_end:
+                    gc.unfreeze()
+
+            if interval is not None:
+                self.interval_holders -= 1
+
+                if self.interval_holders == 0:
+                    sys.setswitchinterval(self.original_interval)
+
+
+_PROCESS: Final[_ProcessSettle] = _ProcessSettle()
+
+
+# ....................... #
+
+
+@final
+@attrs.define(slots=True, kw_only=True)
 class _SettleStartup(LifecycleHook):
     """Settle the interpreter as soon as every step's startup has returned."""
 
     freeze_heap: bool
     switch_interval: float | None
 
-    task: asyncio.Task[None] | None = attrs.field(default=None, init=False)
-    """Waits for the end of startup, then settles."""
-
-    froze: bool = attrs.field(default=False, init=False)
-    """This step froze the heap, so its shutdown unfreezes it."""
-
-    previous_interval: float | None = attrs.field(default=None, init=False)
-    """The switch interval before this step changed it, restored at shutdown."""
+    scopes: dict[int, asyncio.Task[None]] = attrs.field(factory=dict, init=False)
+    """Each open scope's settle, by its context's identity: a frozen plan hands the same
+    hooks to every runtime built on it."""
 
     # ....................... #
 
     async def __call__(self, ctx: "ExecutionContext") -> None:
-        if self.task is not None and not self.task.done():
+        task = self.scopes.get(id(ctx))
+
+        if task is not None and not task.done():
             return
 
-        self.task = asyncio.create_task(self._settle(ctx), name="interpreter_settle")
+        self.scopes[id(ctx)] = asyncio.create_task(self._settle(ctx), name="interpreter_settle")
 
     # ....................... #
 
@@ -64,16 +127,7 @@ class _SettleStartup(LifecycleHook):
         # part of the heap worth freezing.
         await ctx.lifecycle.wait_started()
 
-        if self.freeze_heap:
-            # Collected first, so the frozen heap holds no garbage. Only a freeze made here is
-            # undone at shutdown; one the application made itself stays.
-            gc.collect()
-            self.froze = gc.get_freeze_count() == 0
-            gc.freeze()
-
-        if self.switch_interval is not None:
-            self.previous_interval = sys.getswitchinterval()
-            sys.setswitchinterval(self.switch_interval)
+        _PROCESS.hold(freeze=self.freeze_heap, interval=self.switch_interval)
 
         logger.info(
             "Interpreter settled: %s object(s) frozen, switch interval %.4fs",
@@ -83,24 +137,27 @@ class _SettleStartup(LifecycleHook):
 
     # ....................... #
 
-    async def restore(self) -> None:
-        """Stop a settle still waiting, and undo the one that ran."""
+    async def restore(self, ctx: "ExecutionContext") -> None:
+        """Stop this scope's settle if it is still waiting, or release the one that ran."""
 
-        if self.task is not None and not self.task.done():
-            self.task.cancel()
+        task = self.scopes.pop(id(ctx), None)
+
+        if task is None:
+            return
+
+        if not task.done():
+            # Still waiting for the end of startup, so it holds nothing yet.
+            task.cancel()
 
             with suppress(asyncio.CancelledError):
-                await self.task
+                await task
 
-        self.task = None
+            return
 
-        if self.froze:
-            gc.unfreeze()
-            self.froze = False
+        if task.cancelled() or task.exception() is not None:
+            return
 
-        if self.previous_interval is not None:
-            sys.setswitchinterval(self.previous_interval)
-            self.previous_interval = None
+        _PROCESS.release(freeze=self.freeze_heap, interval=self.switch_interval)
 
 
 # ....................... #
@@ -116,7 +173,7 @@ class _SettleShutdown(LifecycleHook):
     # ....................... #
 
     async def __call__(self, ctx: "ExecutionContext") -> None:
-        await self.startup.restore()
+        await self.startup.restore(ctx)
 
 
 # ....................... #
@@ -141,8 +198,10 @@ def interpreter_settle_lifecycle_step(
       when a thread holds the interpreter for long, such as pure-Python work offloaded to
       a thread pool; with no such thread it changes nothing.
 
-    Both are **process-global**. Shutdown undoes them: it unfreezes the heap unless the
-    application had already frozen it, and restores the previous switch interval.
+    Both are **process-global**. Shutdown undoes them once the last scope that settled
+    closes, whatever order the scopes close in: it unfreezes the heap unless the
+    application had frozen it first, and restores the switch interval from before the
+    first. While scopes overlap, the switch interval is the one set last.
 
     :raises CoreException: ``configuration`` when *switch_interval* is not positive, or
         when the step would change nothing.

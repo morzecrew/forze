@@ -14,6 +14,7 @@ import sys
 from collections.abc import Iterator
 from datetime import timedelta
 
+import attrs
 import pytest
 
 from forze.application.contracts.execution import LifecycleStep
@@ -145,6 +146,80 @@ async def test_failed_startup_never_settles() -> None:
 
     for _ in range(10):
         await asyncio.sleep(0)
+
+    assert gc.get_freeze_count() == 0
+    assert sys.getswitchinterval() == before
+
+
+# ....................... #
+
+
+async def _turns(n: int = 20) -> None:
+    for _ in range(n):
+        await asyncio.sleep(0)
+
+
+@attrs.define(slots=True)
+class _OpenScope:
+    """A runtime scope held open on its own task, so scopes can close in any order."""
+
+    runtime: ExecutionRuntime
+    _leave: asyncio.Event = attrs.field(factory=asyncio.Event)
+    _task: asyncio.Task[None] | None = None
+
+    async def open(self) -> None:
+        entered = asyncio.Event()
+
+        async def hold() -> None:
+            async with self.runtime.scope():
+                entered.set()
+                await self._leave.wait()
+
+        self._task = asyncio.create_task(hold())
+        await entered.wait()
+        await _turns()
+
+    async def close(self) -> None:
+        assert self._task is not None
+        self._leave.set()
+        await self._task
+
+
+def _two_scopes(shared_plan: bool) -> tuple[_OpenScope, _OpenScope]:
+    def step() -> LifecycleStep:
+        return interpreter_settle_lifecycle_step(switch_interval=timedelta(milliseconds=1))
+
+    if shared_plan:
+        # One frozen plan, so both scopes run the same hook objects.
+        plan = LifecyclePlan.from_steps(step()).freeze()
+        deps = DepsRegistry.from_modules(MockDepsModule()).freeze()
+        return (
+            _OpenScope(ExecutionRuntime(deps=deps, lifecycle=plan)),
+            _OpenScope(ExecutionRuntime(deps=deps, lifecycle=plan)),
+        )
+
+    return _OpenScope(_runtime(step())), _OpenScope(_runtime(step()))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("shared_plan", [False, True], ids=["own steps", "shared plan"])
+@pytest.mark.parametrize("first_out", ["first in", "last in"])
+async def test_overlapping_scopes_undo_the_settle_only_when_the_last_closes(
+    shared_plan: bool, first_out: str
+) -> None:
+    before = sys.getswitchinterval()
+    a, b = _two_scopes(shared_plan)
+
+    await a.open()
+    await b.open()
+
+    leaving, staying = (a, b) if first_out == "first in" else (b, a)
+    await leaving.close()
+
+    assert gc.get_freeze_count() > 0, "the scope still open lost its frozen heap"
+    assert sys.getswitchinterval() == pytest.approx(0.001)
+
+    await staying.close()
 
     assert gc.get_freeze_count() == 0
     assert sys.getswitchinterval() == before
