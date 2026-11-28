@@ -88,9 +88,10 @@ Both settings are **process-global**: they reach every scope and thread in the p
   application had frozen it first, and restores the switch interval from before the
   first. While scopes overlap, the switch interval is the one set last. A process that
   runs several scopes, such as a test session, keeps neither.
-- **A frozen object is never collected.** An object that startup built and the process
-  drops later stays in memory until shutdown. Settle once the heap is the one the process
-  keeps, which is what waiting for the end of startup does.
+- **A frozen cycle stays in memory.** CPython still frees a frozen object when its last
+  reference goes. An unreachable reference cycle among frozen objects stays until the
+  heap is unfrozen. Settle once the heap is the one the process keeps, which is what
+  waiting for the end of startup does.
 - **The one collection runs on the loop.** The settle runs on the loop's next turn after
   startup, normally before the host serves its first request. A request that arrives
   first waits out that one collection.
