@@ -41,6 +41,7 @@ from .realtime import Realtime
 from .report import SCHEMA, RunWriter
 from .soak import MIN_FIT_WINDOWS, Fetched, ServerSeries, drift_report
 from .stats import StepRecorder, classify, error_share, find_knee
+from .store import Snapshot, StoreSampler, store_record
 
 # ----------------------- #
 
@@ -301,6 +302,12 @@ async def run(
     process (``server.attribution``); ``none`` or ``interleaved`` means no server series
     will be fitted.
 
+    A plan's :attr:`~forze_load.LoadPlan.store` is connected to before sign-in too, and its
+    meta record (``store``) says what the database can answer. A ramp's step reads it as
+    its measured window opens and closes, a soak's windows at each edge, and each row's
+    ``store`` divides what the database did between the two by the calls the row counts.
+    A realtime run does not read it.
+
     :param plan: Target, principals and scenarios.
     :param profile: :class:`ClosedRamp`, :class:`OpenRamp`, :class:`Soak`, or
         :class:`~forze_load.Realtime` for subscribers, delivery latency and a storm.
@@ -313,7 +320,8 @@ async def run(
     :returns: The meta record, the rows and the summary.
     :raises CoreException: ``configuration`` — the plan is refused (:func:`validate_plan`),
         an operation reference does not resolve (:func:`forze_load.catalog.resolve`), a
-        soak's metrics route cannot be read, a credential is missing, a sign-in fails, a
+        soak's metrics route cannot be read, the plan's store cannot be connected to (or
+        ``psycopg`` is not installed), a credential is missing, a sign-in fails, a
         sample fails or comes back empty, a refresh fails after the token expired, or a
         scenario passes :meth:`Call.request` a URL with a host.
     """
@@ -331,6 +339,12 @@ async def run(
     else:
         profile.check(plan)
         model, connections = "realtime", inflight_cap(profile.rate, plan.timeout_s)
+
+    store = (
+        StoreSampler(plan.store, timeout_s=plan.timeout_s)
+        if plan.store is not None and not isinstance(profile, Realtime)
+        else None
+    )
 
     async with (
         httpx.AsyncClient(
@@ -355,6 +369,7 @@ async def run(
             cookies=no_cookies(),
             event_hooks={"request": [target_guard(plan.base_url)]},
         ) as auth_client,
+        store if store is not None else contextlib.nullcontext(),
     ):
         catalog = await resolve(plan, auth_client)
         server = (
@@ -367,14 +382,20 @@ async def run(
         if server is not None:
             await server.baseline()
 
+        store_meta = await store.open() if store is not None else None
+
         state = _Run(
             plan=plan,
             catalog=catalog,
             client=client,
             auth_client=auth_client,
             cpu_judged=transport is None,
+            store=store,
         )
         meta = _meta(plan, profile, model, catalog)
+
+        if store_meta is not None:
+            meta["store"] = store_meta
 
         # Known from the first scrape: a soak whose series no scrape can tie to one process
         # says so now, not when its drift comes back empty hours later.
@@ -532,6 +553,9 @@ class _Run:
     auth_client: httpx.AsyncClient
     cpu_judged: bool
     probe: _Probe = attrs.field(factory=_Probe)
+    store: StoreSampler | None = None
+    """The database read around each step or window, when the plan names one."""
+
     current: StepRecorder | None = None
     failure: BaseException | None = None
     halt: dict[str, Any] | None = None
@@ -790,11 +814,13 @@ class _Run:
         self.current = step
         await self._sleep_until(step.warm_until)
         self.probe.begin()
+        before = await self.store.snapshot() if self.store is not None else None
         await self._sleep_until(opened + profile.step_s)
         cut_short = self.halt is not None  # stopped before the window's end
         client = self.probe.report(step.scheduled, step.behind, cpu_judged=self.cpu_judged)
         measured = max(time.perf_counter() - step.warm_until, 0.0)
         self.current = None
+        after = await self.store.snapshot() if self.store is not None else None
         await step.drain(self.plan.timeout_s + _DRAIN_MARGIN_S)
 
         if self.failure is not None:
@@ -810,6 +836,9 @@ class _Run:
             "client": client,
             "scenarios": scenarios,
         }
+
+        if before is not None and after is not None:
+            row["store"] = store_record(before, after, row["calls"])
 
         if self.exhausted:
             row["sample_exhausted"], self.exhausted = self.exhausted, []
@@ -944,6 +973,13 @@ async def _soak(
     key: dict[str, Any] = {"workers": int(level)} if model == "closed" else {"rate": level}
     assign = assignments(state.plan.principals)
     inflight: set[asyncio.Task[None]] = set()
+    # The store's counters at each window edge; the first is read before any load starts.
+    edges: list[asyncio.Task[Snapshot]] = []
+
+    if state.store is not None:
+        edges.append(asyncio.create_task(state.store.snapshot()))
+        await edges[0]
+
     load = (
         [
             asyncio.create_task(state.worker(next(assign), profile.think_s))
@@ -965,6 +1001,12 @@ async def _soak(
 
     def close(window: int, recorder: StepRecorder, *, cut_short: bool) -> None:
         ends.append(time.perf_counter() - started)
+        span: tuple[asyncio.Task[Snapshot], asyncio.Task[Snapshot]] | None = None
+
+        if state.store is not None:
+            edges.append(asyncio.create_task(state.store.snapshot()))
+            span = (edges[-2], edges[-1])
+
         client = state.probe.report(
             recorder.scheduled, recorder.behind, cpu_judged=state.cpu_judged
         )
@@ -979,7 +1021,9 @@ async def _soak(
         }
         closing.append(
             asyncio.create_task(
-                _window_row(state, server, recorder, row, client, measured, cut_short=cut_short)
+                _window_row(
+                    state, server, recorder, row, client, measured, cut_short=cut_short, span=span
+                )
             )
         )
         closed.put_nowait(len(closing) - 1)
@@ -1051,7 +1095,7 @@ async def _soak(
 
     finally:
         state.current = None
-        tasks = [*load, *inflight, *closing, rows_done]
+        tasks = [*load, *inflight, *closing, *edges, rows_done]
 
         for task in tasks:
             task.cancel()
@@ -1068,11 +1112,13 @@ async def _window_row(
     measured: float,
     *,
     cut_short: bool,
+    span: tuple[asyncio.Task[Snapshot], asyncio.Task[Snapshot]] | None = None,
 ) -> tuple[dict[str, Any], Fetched | None]:
     """Drain a closed window's calls and take its scrape side by side, then finish its row.
 
     The scrape comes back unrecorded: scrapes can finish out of order, and
-    :meth:`ServerSeries.record` takes them in window order.
+    :meth:`ServerSeries.record` takes them in window order. *span* is the store's
+    snapshots at the window's two edges, when the plan reads a store.
     """
 
     drain = recorder.drain(state.plan.timeout_s + _DRAIN_MARGIN_S)
@@ -1087,6 +1133,9 @@ async def _window_row(
     summary = recorder.summary(measured)
     scenarios = summary.pop("scenarios")
     row.update(summary, client=client, scenarios=scenarios)
+
+    if span is not None:
+        row["store"] = store_record(await span[0], await span[1], row["calls"])
 
     if state.exhausted:
         row["sample_exhausted"], state.exhausted = state.exhausted, []
