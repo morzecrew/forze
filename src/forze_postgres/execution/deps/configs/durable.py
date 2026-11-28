@@ -18,9 +18,14 @@ _MAX_CHANNEL_BYTES: Final[int] = 63
 
 
 def _check_wake_channel(_instance: Any, _attribute: Any, value: str | None) -> None:
-    if value is not None and not 0 < len(value.encode()) <= _MAX_CHANNEL_BYTES:
+    if value is None:
+        return
+
+    # Postgres strings end at a NUL byte, so neither LISTEN nor pg_notify can carry one.
+    if not 0 < len(value.encode()) <= _MAX_CHANNEL_BYTES or "\x00" in value:
         raise exc.configuration(
-            f"A durable wake channel is 1 to {_MAX_CHANNEL_BYTES} bytes, got {value!r}.",
+            f"A durable wake channel is 1 to {_MAX_CHANNEL_BYTES} bytes with no NUL byte, "
+            f"got {value!r}.",
         )
 
 

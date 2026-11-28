@@ -103,7 +103,7 @@ class MockDurableRunStore(
         wake: bool = True,
     ) -> DurableRunRecord:
         check_enqueue_keys(idempotency_key, coalesce_key)
-        check_enqueue_due(
+        coalesce_due = check_enqueue_due(
             available_at=available_at,
             available_in=available_in,
             coalesce_key=coalesce_key,

@@ -58,15 +58,17 @@ def check_enqueue_due(
     available_at: datetime | None,
     available_in: timedelta | None,
     coalesce_key: str | None,
-    coalesce_due: DurableCoalesceDue,
-) -> None:
+    coalesce_due: DurableCoalesceDue | str,
+) -> DurableCoalesceDue:
     """Refuse an enqueue whose due time cannot be honoured as asked.
 
-    A run is due at an instant or after a delay, not both; a delay is never negative; and a
-    *coalesce_due* other than ``KEEP`` decides how a submit joins a waiting run, so it needs
-    the *coalesce_key* that run waits under.
+    A run is due at an instant or after a delay, not both; a delay is never negative;
+    *coalesce_due* is a :class:`DurableCoalesceDue` or its value; and one other than ``KEEP``
+    decides how a submit joins a waiting run, so it needs the *coalesce_key* that run waits
+    under.
 
-    :raises CoreException: ``validation`` for any of the three.
+    :returns: *coalesce_due* as the enum, so a store compares members, not spellings.
+    :raises CoreException: ``validation`` for any of the four.
     """
 
     if available_at is not None and available_in is not None:
@@ -77,11 +79,22 @@ def check_enqueue_due(
     if available_in is not None and available_in < timedelta(0):
         raise exc.validation("A durable run's available_in must not be negative.")
 
-    if coalesce_due is not DurableCoalesceDue.KEEP and coalesce_key is None:
+    try:
+        due = DurableCoalesceDue(coalesce_due)
+
+    except ValueError:
         raise exc.validation(
-            f"coalesce_due={coalesce_due.value!r} decides how a submit joins the run waiting "
+            f"coalesce_due is one of {', '.join(repr(m.value) for m in DurableCoalesceDue)}, "
+            f"not {coalesce_due!r}.",
+        ) from None
+
+    if due is not DurableCoalesceDue.KEEP and coalesce_key is None:
+        raise exc.validation(
+            f"coalesce_due={due.value!r} decides how a submit joins the run waiting "
             "under its coalesce_key, and none was given.",
         )
+
+    return due
 
 
 def scope_tenant_key(key: str, tenant_id: UUID | None) -> str:

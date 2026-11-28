@@ -390,6 +390,35 @@ class TestRunNow:
 
         assert heard == [None, "load", "load"]
 
+    async def test_a_due_mode_named_by_its_string_is_honoured(self) -> None:
+        state = MockState()
+        runner = _runner()
+        runtime = _runtime(state)
+
+        async with runtime.scope():
+            ctx = runtime.get_context()
+            # "keep" is the default by another spelling, so it needs no key.
+            await runner.enqueue(ctx, "load", coalesce_due="keep")  # type: ignore[arg-type]
+            waiting = await runner.enqueue(ctx, "load", coalesce_key="k", run_in=timedelta(hours=1))
+            pulled = await runner.enqueue(
+                ctx,
+                "load",
+                coalesce_key="k",
+                coalesce_due="sooner",  # type: ignore[arg-type]
+            )
+
+            with pytest.raises(CoreException) as caught:
+                await runner.enqueue(
+                    ctx,
+                    "load",
+                    coalesce_key="k",
+                    coalesce_due="later",  # type: ignore[arg-type]
+                )
+
+        assert pulled.run_id == waiting.run_id
+        assert pulled.available_at is None
+        assert caught.value.kind.value == "validation"
+
     async def test_a_due_mode_without_a_coalesce_key_is_refused(self) -> None:
         state = MockState()
         runtime = _runtime(state)
