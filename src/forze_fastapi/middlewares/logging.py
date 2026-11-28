@@ -103,15 +103,16 @@ class LoggingMiddleware:
             # This middleware runs above Starlette's ExceptionMiddleware, so
             # the registered CoreException handler never sees errors raised by
             # sibling middlewares. Convert them to the standard JSON response.
-            response = build_core_exception_response(exc)
+            response = build_core_exception_response(exc, scope)
             await response(scope, receive, send_wrapper)
 
         except Exception as exc:
             # fallback only for unhandled exceptions
             process_time_ms = int((time.perf_counter() - start_time) * 1000)
-            self._log_exception(request, scope, process_time_ms, exc)
+            # Built first: an app's status_by_code may answer it with another status.
+            response = build_unhandled_exception_response(scope)
+            self._log_exception(request, scope, process_time_ms, exc, response.status_code)
 
-            response = build_unhandled_exception_response()
             await response(scope, receive, send)
 
     # ....................... #
@@ -170,8 +171,9 @@ class LoggingMiddleware:
         scope: Scope,
         process_time_ms: int,
         exc: BaseException,
+        status_code: int,
     ) -> None:
-        log_extra = self._prepare_log_extra(request, scope, 500, process_time_ms)
+        log_extra = self._prepare_log_extra(request, scope, status_code, process_time_ms)
         logger.critical_exception("Unhandled exception", exc=exc, **log_extra)
 
 
