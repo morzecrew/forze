@@ -3,7 +3,7 @@
 import asyncio
 from collections import OrderedDict
 from collections.abc import AsyncGenerator, Awaitable, Callable, Hashable
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from contextvars import ContextVar
 from typing import (
     Any,
@@ -33,6 +33,19 @@ _creating_slot: ContextVar[Any | None] = ContextVar(
     "lru_registry_creating_slot",
     default=None,
 )
+
+_held_leases: ContextVar[tuple[tuple[Any, Any, Any], ...]] = ContextVar(
+    "lru_registry_held_leases",
+    default=(),
+)
+"""The ``(registry, logical key, entry)`` leases open ``use`` scopes hold in this context.
+
+A nested :meth:`GuardedLruRegistry.use` for a key its own context already leases takes
+that entry again rather than waiting for it to drain: the drain finishes only after the
+outer scope exits, which is waiting for the nested call. A task started inside the scope
+inherits the leases, so it reuses the entry too, but only while a lease on it is still
+open.
+"""
 
 # ....................... #
 
@@ -451,6 +464,10 @@ class GuardedLruRegistry(Generic[K, V, R]):
 
     Do not call :meth:`use` or nested registry access for the same slot from
     :meth:`create` (raises :exc:`~forze.base.errors.exc.internal` instead of deadlocking).
+
+    :meth:`use` is re-entrant: inside a ``use`` scope, another ``use`` of the same key gets
+    the scope's own entry, even while it drains. A caller outside the scope waits for the
+    drain and gets the replacement.
     """
 
     max_entries: int
@@ -622,9 +639,63 @@ class GuardedLruRegistry(Generic[K, V, R]):
 
     # ....................... #
 
+    def _held(self, key: K) -> _GuardedEntry[V, R] | None:
+        """The entry this context's open scopes lease for *key*, while a lease on it is open.
+
+        ``refcount > 0`` means some scope still holds it, so it is not disposed yet. A task
+        that outlived the scope it inherited the lease from finds ``0`` (or a disposal
+        under way) and takes the ordinary path.
+        """
+
+        for registry, held_key, entry in reversed(_held_leases.get()):
+            if registry is self and held_key == key:
+                if entry.refcount > 0 and not entry.disposing:
+                    return entry
+
+                return None
+
+        return None
+
+    # ....................... #
+
     @asynccontextmanager
     async def use(self, key: K) -> AsyncGenerator[V]:
-        """Resolve *key*, LRU-touch, create if needed, and yield with refcount guard."""
+        """Resolve *key*, LRU-touch, create if needed, and yield with refcount guard.
+
+        Re-entrant: within a scope that leases *key*, this takes the same entry again
+        without waiting, even after an eviction moved it to draining.
+        """
+
+        held = self._held(key)
+
+        if held is not None:
+            # No suspension point between the check and the reservation, so the outer
+            # scope cannot release the last lease in between.
+            held.reserve()
+
+            async with held.use_reserved() as value:
+                yield value
+
+            return
+
+        async with self._use(key) as entry:
+            token = _held_leases.set((*_held_leases.get(), (self, key, entry)))
+
+            try:
+                yield entry.value
+
+            finally:
+                # Closed from another context, as an abandoned async generator is when the
+                # loop finalizes it, the reset raises. A marker left there is harmless: it
+                # is only honoured while a lease on the entry is still open.
+                with suppress(ValueError):
+                    _held_leases.reset(token)
+
+    # ....................... #
+
+    @asynccontextmanager
+    async def _use(self, key: K) -> AsyncGenerator[_GuardedEntry[V, R]]:
+        """The entry for *key*, reserved for the scope: LRU-touched, created if needed."""
 
         async with self._registry_lock:
             slot = self._dedup.slot_for(key)
@@ -642,8 +713,8 @@ class GuardedLruRegistry(Generic[K, V, R]):
                 entry.reserve()
 
         if entry is not None:
-            async with entry.use_reserved() as value:
-                yield value
+            async with entry.use_reserved():
+                yield entry
 
             return
 
@@ -661,8 +732,8 @@ class GuardedLruRegistry(Generic[K, V, R]):
                     entry.reserve()
 
             if entry is not None:
-                async with entry.use_reserved() as value:
-                    yield value
+                async with entry.use_reserved():
+                    yield entry
 
                 return
 
@@ -682,9 +753,9 @@ class GuardedLruRegistry(Generic[K, V, R]):
                 # outside the registry lock: disposal may be slow I/O, and if it
                 # raises, ``use_reserved`` still releases the reservation taken
                 # above (otherwise the entry would be unevictable forever).
-                async with existing.use_reserved() as v:
+                async with existing.use_reserved():
                     await self.dispose(value)
-                    yield v
+                    yield existing
 
                 return
 
@@ -698,13 +769,13 @@ class GuardedLruRegistry(Generic[K, V, R]):
             # The reservation taken above is owned by this scope from here on:
             # overflow eviction (here or in a concurrent task) sees a non-zero
             # refcount and drains instead of disposing the value in use.
-            async with new_entry.use_reserved() as v:
+            async with new_entry.use_reserved():
                 immediate_close = await self._evict_overflow()
 
                 for old in immediate_close:
                     await self.dispose(old)
 
-                yield v
+                yield new_entry
 
     # ....................... #
 
