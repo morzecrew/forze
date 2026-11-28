@@ -129,6 +129,7 @@ _LIVE_FIELDS: Final = frozenset(
         "_MockState__lock",
         "_MockState__tx_serializer",
         "_MockState__cache_push",  # this process's subscribers, not data
+        "_MockState__durable_wakes",  # this process's listeners, not data
         "rotating_credential_locks",
         "write_serialization",
         "row_locks",

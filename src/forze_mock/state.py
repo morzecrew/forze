@@ -15,6 +15,7 @@ from forze.application.contracts.cache import (
     InvalidationCallback,
     Unsubscribe,
 )
+from forze.application.contracts.durable.function import DurableRunWake
 from forze.base.primitives import AsyncLockTable, PerOwnerAsyncLocks, StripedAsyncLocks
 
 if TYPE_CHECKING:
@@ -197,6 +198,48 @@ class MockInvalidationPush:
 
         for _channel, callback in subscribers:
             callback(CacheInvalidation(key=None, ended=True))
+
+
+# ....................... #
+
+
+@final
+@attrs.define(slots=True, eq=False)
+class MockDurableRunWakes:
+    """What ``LISTEN`` on the run store's channel is to Postgres, for the mock run store.
+
+    A :class:`~forze.application.contracts.durable.function.DurableRunWakeSource`: every
+    listener hears each run the mock store records, inside the enqueue that recorded it.
+    """
+
+    _listeners: dict[object, DurableRunWake] = attrs.field(
+        factory=dict[object, DurableRunWake],
+        init=False,
+    )
+
+    # ....................... #
+
+    async def listen(self, wake: DurableRunWake) -> None:
+        """Call *wake* for each recorded run until cancelled, after a ``wake(None)``."""
+
+        token = object()
+        self._listeners[token] = wake
+
+        try:
+            # Inside, so a callback that fails here is not left registered.
+            wake(None)
+            await asyncio.Event().wait()
+
+        finally:
+            self._listeners.pop(token, None)
+
+    # ....................... #
+
+    def notify(self, name: str) -> None:
+        """Tell every listener that a run of *name* is waiting."""
+
+        for wake in list(self._listeners.values()):
+            wake(name)
 
 
 # ....................... #
@@ -472,6 +515,10 @@ class MockState:
         factory=MockInvalidationPush, init=False, repr=False
     )
 
+    __durable_wakes: MockDurableRunWakes = attrs.field(
+        factory=MockDurableRunWakes, init=False, repr=False
+    )
+
     # ....................... #
 
     @property
@@ -486,6 +533,15 @@ class MockState:
         keeps its subscribers and flushes them, as ``FLUSHALL`` does on Redis."""
 
         return self.__cache_push
+
+    # ....................... #
+
+    @property
+    def durable_wakes(self) -> MockDurableRunWakes:
+        """The wake source the mock run store announces recorded runs on. Machinery, like the
+        lock: :meth:`clear` keeps its listeners."""
+
+        return self.__durable_wakes
 
     # ....................... #
 

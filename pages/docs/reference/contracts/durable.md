@@ -57,9 +57,17 @@ queue's delayed jobs.
 |---------|------|
 | `DurableFunctionEventCommandDepKey` | emit events that trigger functions |
 | `DurableFunctionStepDepKey` | run memoized steps inside a function — an engine tier may retry each one; the self-hosted tier runs each once and can retry the run (`DurableFunctionRunner(retry=)`) |
-| `DurableRunStoreDepKey` | the run store behind the self-hosted tier — enqueue (with an `idempotency_key`, or a `coalesce_key` that joins the run waiting unclaimed under it) / begin / renew / complete / fail, `claim_abandoned` recovery (of every function, or only the named ones), the fenced terminal landings `mark_cancelled` / `mark_timed_out`, and `mark_retry`, which sends a running run back to `pending` for its retry |
+| `DurableRunStoreDepKey` | the run store behind the self-hosted tier — enqueue (with an `idempotency_key`, or a `coalesce_key` that joins the run waiting unclaimed under it, and a `coalesce_due` that may move its due time; due at `available_at`, or after `available_in` on the store's clock) / begin / renew / complete / fail, `claim_abandoned` recovery (of every function, or only the named ones), the fenced terminal landings `mark_cancelled` / `mark_timed_out`, and `mark_retry`, which sends a running run back to `pending` for its retry |
 | `DurableRunAdminDepKey` | run listing and control — `list_runs(status=None, name=None, limit=50, cursor=None)` returns a cursor-paged `DurableRunPage`; `request_cancel(run_id)` asks a run to stop; `requeue_quarantined(run_ids=None)` returns quarantined runs to `pending` and says how many — unbound, it must name them while any belongs to a tenant; `requeue_failed(run_ids=None, name=None)` returns the named `failed` and `timed_out` runs to `pending` under their own id, so the steps they journaled replay — it needs `run_ids` or `name`, and skips a run whose cancel ask is unanswered; `purge_finished(older_than, statuses=PURGEABLE_STATUSES, name=None, limit=1000)` deletes up to `limit` runs that landed before the window, with their step journal, and says how many |
 | `DurableScheduleStoreDepKey` | the cron schedule store — put / claim_due / advance / load / delete, and `set_input`, which replaces only a schedule's input and keeps its next fire and pause — only while its `cron` and `tz` still match the ones the caller read, else it returns `False` |
+
+Two optional contracts let the recovery loop start a run sooner than its interval. A
+`DurableRunWakeSource` calls the loop back with a run's function name each time one is
+recorded (`None` once it starts listening, for whatever it did not hear); a store that is
+`DurableRunDueAware` answers `next_due_in(functions=None)`, the time until its earliest
+delayed `pending` run is due, on the clock its scan compares against. Neither claims
+anything, so the claim stays the store's atomic statement. `DurableCoalesceDue` is `keep`
+(the default), `sooner` or `replace`.
 
 A `DurableFunctionEventSpec` binds an event channel to its payload codec. A run's status is
 a `DurableRunStatus` — `pending` / `running` / `completed` / `failed` / `forward_incomplete`
@@ -133,5 +141,6 @@ forward).
 | Workflows + schedules | Temporal | [Temporal](../../integrations/temporal.md) |
 | Event-driven functions | Inngest | [Inngest](../../integrations/inngest.md) |
 | Functions + steps + cron (self-hosted: run/step/schedule stores + `forze_kits` runner) | Postgres, MongoDB | [Postgres](../../integrations/postgres.md), [MongoDB](../../integrations/mongo.md) — see [Durable execution → Self-hosted](../../data-events/durable-execution.md#self-hosted-on-your-own-database) |
+| Run wakes (`DurableRunWakeSource`) | Postgres `LISTEN` | `PostgresDurableRunWakes` — see [Durable execution → Starting runs when they are recorded](../../data-events/durable-execution.md#starting-runs-when-they-are-recorded) |
 
-A mock implements the surfaces so durable flows are testable without an engine.
+A mock implements the surfaces so durable flows are testable without an engine, wakes included (`MockState.durable_wakes`).

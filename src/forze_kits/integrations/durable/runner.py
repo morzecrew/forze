@@ -13,6 +13,7 @@ import attrs
 
 from forze.application.contracts.durable.function import (
     DurableCancelSignal,
+    DurableCoalesceDue,
     DurableRunContext,
     DurableRunRecord,
     DurableRunStatus,
@@ -223,14 +224,19 @@ class DurableFunctionRunner:
         tenant_id: UUID | None = None,
         run_at: datetime | None = None,
         coalesce_key: str | None = None,
+        run_in: timedelta | None = None,
+        coalesce_due: DurableCoalesceDue = DurableCoalesceDue.KEEP,
     ) -> DurableRunRecord:
         """Record a new ``PENDING`` run (idempotency-key re-submits converge on one run).
 
-        *run_at* delays when the recovery scan may claim it (a scheduled/delayed run).
-        *coalesce_key* joins the run already waiting unclaimed under that key and records a
-        new one once that run is claimed — "recompute after a change", where a burst of
-        changes causes one run and none is missed. A joined submit's *input_json* and
-        *run_at* are discarded: the record returned is the joined run, with its own.
+        *run_at* delays when the recovery scan may claim it (a scheduled/delayed run);
+        *run_in* delays it by a duration counted on the store's clock instead, the one the
+        scan compares against. *coalesce_key* joins the run already waiting unclaimed under
+        that key and records a new one once that run is claimed — "recompute after a
+        change", where a burst of changes causes one run and none is missed. A joined
+        submit's *input_json* is discarded: the record returned is the joined run, with its
+        own. So is its due time, unless *coalesce_due* moves the waiting run's: ``SOONER``
+        pulls it forward to this submit's, ``REPLACE`` re-arms it there, a debounce.
         """
 
         store = resolve_durable_run_store(ctx)
@@ -242,6 +248,8 @@ class DurableFunctionRunner:
             tenant_id=tenant_id,
             available_at=run_at,
             coalesce_key=coalesce_key,
+            available_in=run_in,
+            coalesce_due=coalesce_due,
         )
 
     # ....................... #
@@ -301,11 +309,14 @@ class DurableFunctionRunner:
         """
 
         store = resolve_durable_run_store(ctx)
+        # Announced to nobody: this caller claims the run next, and a woken recovery loop
+        # would race it for the claim.
         record = await store.enqueue(
             name,
             input_json=input_json,
             idempotency_key=idempotency_key,
             tenant_id=tenant_id,
+            wake=False,
         )
 
         if record.status is DurableRunStatus.COMPLETED:
