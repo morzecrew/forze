@@ -200,6 +200,28 @@ class TransactionalOutboxPasses(Protocol):
 # ....................... #
 
 
+def require_in_order_passes(port: object) -> None:
+    """Refuse *port* for in-order relaying unless it runs each pass in one transaction.
+
+    :raises CoreException: ``configuration`` (``outbox_in_order_unsupported``) for a port
+        whose passes do not run in one transaction: its claims commit, so a relay that dies
+        leaves rows claimed that are relayed after newer ones.
+    """
+
+    if (
+        not implements(port, TransactionalOutboxPasses)
+        or cast(TransactionalOutboxPasses, port).transactional_passes is not True
+    ):
+        raise exc.configuration(
+            "An in-order outbox relay needs a store that runs each pass in one "
+            "transaction, such as Postgres with storage='consume'",
+            code="outbox_in_order_unsupported",
+        )
+
+
+# ....................... #
+
+
 def outbox_pass_scope(
     port: object, *, in_order: bool = False
 ) -> AbstractAsyncContextManager[OutboxPassBudget | None]:
@@ -209,19 +231,13 @@ def outbox_pass_scope(
     from *port* itself, so the wrappers resolution put around it still apply.
 
     :raises CoreException: ``configuration`` (``outbox_in_order_unsupported``) for an
-        *in_order* pass on a port whose passes do not run in one transaction: its claims
-        commit, so a relay that dies leaves rows claimed that are relayed after newer ones.
+        *in_order* pass on a port :func:`require_in_order_passes` refuses.
     """
 
     passes = cast(TransactionalOutboxPasses, port)
 
     if in_order:
-        if not implements(port, TransactionalOutboxPasses) or not passes.transactional_passes:
-            raise exc.configuration(
-                "An in-order outbox relay needs a store that runs each pass in one "
-                "transaction, such as Postgres with storage='consume'",
-                code="outbox_in_order_unsupported",
-            )
+        require_in_order_passes(port)
 
         return passes.pass_scope(in_order=True)
 

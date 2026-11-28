@@ -19,18 +19,25 @@ import pytest
 from pydantic import BaseModel
 
 from forze.application.contracts.outbox import (
+    OutboxDestination,
     OutboxRelayResult,
     OutboxSpec,
     OutboxStatus,
     TransactionalOutboxPasses,
 )
 from forze.application.contracts.queue import QueueSpec
+from forze.application.contracts.stream import StreamSpec
 from forze.application.execution import DepsRegistry, ExecutionRuntime
 from forze.application.execution.background import BackgroundLoopControl
-from forze.base.exceptions import exc
+from forze.base.exceptions import CoreException, exc
 from forze.base.serialization import PydanticModelCodec
-from forze_kits.integrations.outbox import OutboxRelay
+from forze_kits.integrations.outbox import (
+    OutboxRelay,
+    RelayBinding,
+    outbox_relay_background_lifecycle_step,
+)
 from forze_kits.integrations.outbox.lifecycle import _OutboxRelayBackgroundStartup, _RelayPass
+from forze_kits.integrations.realtime import realtime_relay_lifecycle_step
 from forze_mock import MockDepsModule, MockStateDepKey
 from forze_mock.adapters import MockState
 from forze_mock.adapters.outbox import MockOutboxRow, MockOutboxStore
@@ -356,7 +363,9 @@ def _extension(transactional: Any) -> Iterator[None]:
 
     try:
         with (
-            patch.object(MockOutboxStore, "pass_scope", lambda _self: nullcontext(None), create=True),
+            patch.object(
+                MockOutboxStore, "pass_scope", lambda _self: nullcontext(None), create=True
+            ),
             patch.object(
                 MockOutboxStore,
                 "transactional_passes",
@@ -416,3 +425,78 @@ class TestRollbackModeAtStartup:
                 await startup.stop(deadline=float("inf"))
 
         assert startup.passes_roll_back is False
+
+
+# ....................... #
+
+
+class TestInOrderStep:
+    async def test_a_store_that_cannot_relay_in_order_fails_startup(self) -> None:
+        startup = _startup(passes_roll_back=False, in_order=True, interval=timedelta(hours=1))
+        runtime = _runtime()
+
+        async with runtime.scope():
+            with pytest.raises(CoreException) as caught:
+                await startup(runtime.get_context())
+
+        assert caught.value.code == "outbox_in_order_unsupported"
+        assert startup.task is None
+        assert not startup.control.running
+
+    async def test_an_in_order_step_relays_in_order_once_started(self) -> None:
+        startup = _startup(passes_roll_back=True, in_order=True, interval=timedelta(hours=1))
+        relayed = asyncio.Event()
+        seen: list[bool] = []
+
+        async def to_queue(relay: OutboxRelay, *_: Any, **__: Any) -> OutboxRelayResult:
+            seen.append(relay.in_order)
+            relayed.set()
+            return _full(0)
+
+        runtime = _runtime()
+
+        with _extension(True), patch.object(OutboxRelay, "to_queue", to_queue):
+            async with runtime.scope():
+                await startup(runtime.get_context())
+                await asyncio.wait_for(relayed.wait(), timeout=5)
+                await startup.stop(deadline=float("inf"))
+
+        assert seen and all(seen)
+
+    @pytest.mark.parametrize("in_order", [True, False])
+    async def test_a_refused_in_order_batch_ends_the_tick(self, in_order: bool) -> None:
+        startup = _startup(passes_roll_back=True, in_order=in_order, max_batches_per_tick=3)
+        relay = AsyncMock(return_value=OutboxRelayResult(claimed=10, published=4, retried=1))
+        runtime = _runtime()
+
+        with patch.object(OutboxRelay, "to_queue", relay), patch(_LOGGER, MagicMock()):
+            async with runtime.scope():
+                passed = await startup._relay_once(runtime.get_context())
+
+        assert (relay.await_count, passed.stop) == ((1, "retry") if in_order else (3, "cap"))
+
+
+class TestInOrderFactories:
+    def test_the_binding_and_the_realtime_steps_pass_in_order_through(self) -> None:
+        codec = PydanticModelCodec(_Payload)
+        outbox = OutboxSpec(name="events", codec=codec)
+        stream = StreamSpec(name="signals", codec=codec)
+        steps = [
+            RelayBinding(
+                queue_spec=QueueSpec(name="jobs", codec=codec), in_order=True
+            ).as_lifecycle_step(outbox),
+            realtime_relay_lifecycle_step(
+                outbox_spec=OutboxSpec(
+                    name="signals",
+                    codec=codec,
+                    destination=OutboxDestination.stream(route="signals", channel="signals"),
+                ),
+                stream_spec=stream,
+                in_order=True,
+            ),
+            outbox_relay_background_lifecycle_step(
+                outbox_spec=outbox, queue_spec=QueueSpec(name="jobs", codec=codec)
+            ),
+        ]
+
+        assert [step.startup.in_order for step in steps] == [True, True, False]  # type: ignore[attr-defined]

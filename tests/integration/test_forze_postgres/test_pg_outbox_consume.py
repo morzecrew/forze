@@ -884,6 +884,43 @@ class TestConsumeInOrder:
         assert caught.value.code == "outbox_in_order_unsupported"
         assert rows["a0"]["status"] == "pending"
 
+    @pytest.mark.parametrize("storage", ["retain", "consume"])
+    async def test_the_background_step_checks_the_store_at_startup(
+        self,
+        pg_client: PostgresClient,
+        outbox_table: str,
+        storage: Literal["retain", "consume"],
+    ) -> None:
+        state = MockState()
+        runtime = _runtime(pg_client, outbox_table, state, storage=storage)
+        step = outbox_relay_background_lifecycle_step(
+            outbox_spec=_SPEC, queue_spec=_QUEUE, interval=timedelta(hours=1), in_order=True
+        )
+        startup = step.startup
+        assert isinstance(startup, _OutboxRelayBackgroundStartup)
+
+        async with runtime.scope():
+            ctx = runtime.get_context()
+            await _stage(ctx, ["a0", "a1"])
+
+            if storage == "retain":
+                with pytest.raises(CoreException) as caught:
+                    await startup(ctx)
+
+                assert caught.value.code == "outbox_in_order_unsupported"
+                assert startup.task is None
+                return
+
+            await startup(ctx)
+
+            async with asyncio.timeout(10):
+                while len(_queued(state)) < 2:
+                    await asyncio.sleep(0.02)
+
+            await startup.stop(deadline=float("inf"))
+
+        assert _queued(state) == ["a0", "a1"]
+
 
 # ....................... #
 
