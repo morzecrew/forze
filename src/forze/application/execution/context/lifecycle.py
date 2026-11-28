@@ -45,6 +45,7 @@ class LifecycleState:
     _started: bool = attrs.field(default=False, init=False)
     _announced: bool = attrs.field(default=False, init=False)
     _started_in: Context | None = attrs.field(default=None, init=False, repr=False)
+    _started_event: asyncio.Event = attrs.field(factory=asyncio.Event, init=False, repr=False)
 
     # ....................... #
 
@@ -85,6 +86,19 @@ class LifecycleState:
 
         self._started = True
         self._started_in = copy_context()
+        self._started_event.set()
+
+    # ....................... #
+
+    async def wait_started(self) -> None:
+        """Wait until lifecycle startup finished (:attr:`started`).
+
+        For work that has to follow **every** step's startup rather than run in a wave of its
+        own: a step's startup hook spawns a task that awaits this. A startup that raises never
+        sets it, so the step's shutdown hook (run on rollback) must cancel that task.
+        """
+
+        await self._started_event.wait()
 
     # ....................... #
 
