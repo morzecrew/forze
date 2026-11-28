@@ -7,7 +7,11 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from forze.base.exceptions import CoreException
-from forze.base.primitives.lru_registry import GuardedLruRegistry, SimpleLruRegistry
+from forze.base.primitives.lru_registry import (
+    GuardedLruRegistry,
+    SimpleLruRegistry,
+    _held_leases,
+)
 
 # ----------------------- #
 
@@ -810,6 +814,8 @@ class TestGuardedReentrantUse:
 
         await reg.evict("a")
         dispose.assert_awaited_once_with("v-a")
+        # Nor does the lease stay recorded in the context that opened the scope.
+        assert [lease for lease in _held_leases.get() if lease[0] is reg] == []
 
     @pytest.mark.asyncio
     async def test_a_nested_use_after_close_all_does_not_take_the_closed_entry(self) -> None:

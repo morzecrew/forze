@@ -2,8 +2,8 @@
 
 import asyncio
 from collections import OrderedDict
-from collections.abc import AsyncGenerator, Awaitable, Callable, Hashable
-from contextlib import asynccontextmanager, suppress
+from collections.abc import AsyncGenerator, Awaitable, Callable, Hashable, Sequence
+from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from typing import (
     Any,
@@ -34,7 +34,7 @@ _creating_slot: ContextVar[Any | None] = ContextVar(
     default=None,
 )
 
-_held_leases: ContextVar[tuple[tuple[Any, Any, Any], ...]] = ContextVar(
+_held_leases: ContextVar[Sequence[tuple[Any, Any, Any]]] = ContextVar(
     "lru_registry_held_leases",
     default=(),
 )
@@ -45,6 +45,9 @@ another key on the same slot, takes that entry again rather than waiting for it 
 the drain finishes only after the outer scope exits, which is waiting for the nested call.
 A task started inside the scope inherits the leases, so it reuses the entry too, but only
 while a lease on it is still open and the registry still holds it.
+
+Each scope sets a list of its own, never mutating the one it inherited, so it can take its
+lease back out of that list in place when it is closed from another context.
 """
 
 # ....................... #
@@ -726,17 +729,25 @@ class GuardedLruRegistry(Generic[K, V, R]):
             return
 
         async with self._use(key) as entry:
-            token = _held_leases.set((*_held_leases.get(), (self, key, entry)))
+            lease = (self, key, entry)
+            leases = [*_held_leases.get(), lease]
+            token = _held_leases.set(leases)
 
             try:
                 yield entry.value
 
             finally:
-                # Closed from another context, as an abandoned async generator is when the
-                # loop finalizes it, the reset raises. A marker left there is harmless: it
-                # is only honoured while a lease on the entry is still open.
-                with suppress(ValueError):
+                try:
                     _held_leases.reset(token)
+
+                except ValueError:
+                    # Closed from another context, as the loop closes an abandoned async
+                    # generator. The opening context still holds ``leases``; take the lease
+                    # out of it, or a long-lived task would keep every such entry alive.
+                    for index, item in enumerate(leases):
+                        if item is lease:
+                            del leases[index]
+                            break
 
     # ....................... #
 
