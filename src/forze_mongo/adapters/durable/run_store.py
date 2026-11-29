@@ -77,10 +77,12 @@ def _unscope_key(stored: str | None, tenant_id: UUID | None) -> str | None:
 _PENDING = DurableRunStatus.PENDING.value
 _RUNNING = DurableRunStatus.RUNNING.value
 
-UNANNOUNCED_FIELD: Final[str] = "unannounced_at"
-"""When a write made with ``wake=False`` (recording a run, or moving a waiting one's due
-time) last touched the run, so a change-stream wake source skips that write. A fresh
-instant each time, so the field is among every such update's changed fields."""
+UNANNOUNCED_FIELD: Final[str] = "unannounced"
+"""A token each write made with ``wake=False`` (recording a run, or moving a waiting one's
+due time) stamps on the run, so a change-stream wake source skips that write. A fresh random
+token each time, never a timestamp: two writes in one BSON millisecond, or under a frozen
+clock, would store the same value, leave the field out of the update's changed fields, and
+the move would be announced."""
 _QUARANTINED = DurableRunStatus.QUARANTINED.value
 _REQUEUEABLE = [DurableRunStatus.FAILED.value, DurableRunStatus.TIMED_OUT.value]
 """The landed states :meth:`MongoDurableRunStore.requeue_failed` returns to ``PENDING``."""
@@ -317,7 +319,7 @@ class MongoDurableRunStore(
 
         if not wake:
             # The change stream a wake source watches skips a write marked so.
-            document[UNANNOUNCED_FIELD] = now
+            document[UNANNOUNCED_FIELD] = str(uuid4())
 
         if coalesce_key is not None:
             document["coalesce_key"] = scope_tenant_key(coalesce_key, tenant_id)
@@ -451,7 +453,7 @@ class MongoDurableRunStore(
 
         if UNANNOUNCED_FIELD in document:
             # The submit's own wake=False covers this write too, not only the insert.
-            moved_fields[UNANNOUNCED_FIELD] = utcnow()
+            moved_fields[UNANNOUNCED_FIELD] = str(uuid4())
 
         moved = await self.client.find_one_and_update(coll, match, {"$set": moved_fields})
 

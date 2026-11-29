@@ -32,12 +32,13 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from datetime import timedelta
 from typing import Any, cast
+from unittest.mock import patch
 from uuid import UUID, uuid4
 
 import pytest
 import pytest_asyncio
 
-from forze.application.contracts.durable.function import DurableRunStorePort
+from forze.application.contracts.durable.function import DurableCoalesceDue, DurableRunStorePort
 from forze.base.primitives import utcnow
 from forze_mock import (
     MockDurableFunctionStepAdapter,
@@ -561,6 +562,47 @@ class TestDurableMockVsMongo:
         )
 
         assert mock_out == mongo_out == WAKE_OUTCOME
+
+    async def test_unannounced_writes_in_one_millisecond_stay_unannounced(
+        self, mongo_client_replica: MongoClient, replica_run_collection: tuple[str, str]
+    ) -> None:
+        config = MongoDurableRunConfig(collection=replica_run_collection)
+        store = MongoDurableRunStore(client=mongo_client_replica, config=config)
+        heard: asyncio.Queue[str | None] = asyncio.Queue()
+        listener = asyncio.create_task(
+            MongoDurableRunWakes(client=mongo_client_replica, config=config).listen(
+                heard.put_nowait
+            )
+        )
+        # Every write in the same instant, as a fast pair of writes or a frozen clock gives.
+        instant = utcnow()
+
+        try:
+            assert await asyncio.wait_for(heard.get(), timeout=10) is None
+
+            with patch("forze_mongo.adapters.durable.run_store.utcnow", lambda: instant):
+                await store.enqueue(
+                    "quiet",
+                    input_json=None,
+                    coalesce_key="q",
+                    available_at=instant + timedelta(hours=1),
+                    wake=False,
+                )
+                await store.enqueue(
+                    "quiet",
+                    input_json=None,
+                    coalesce_key="q",
+                    coalesce_due=DurableCoalesceDue.SOONER,
+                    wake=False,
+                )
+
+            await asyncio.sleep(0.4)
+
+            assert heard.empty()
+
+        finally:
+            listener.cancel()
+            await asyncio.gather(listener, return_exceptions=True)
 
     async def test_a_standalone_server_wakes_nothing_and_leaves_the_interval(
         self, mongo_client: MongoClient, run_collection: tuple[str, str]
