@@ -500,3 +500,40 @@ class TestInOrderFactories:
         ]
 
         assert [step.startup.in_order for step in steps] == [True, True, False]  # type: ignore[attr-defined]
+
+
+class TestInOrderDrain:
+    async def test_a_retried_drain_never_attempts_a_row_again(self) -> None:
+        # T1's row is refused and claimable again at once; T2's pass outlasts the budget.
+        startup = _startup(
+            passes_roll_back=True,
+            in_order=True,
+            drain_on_shutdown=True,
+            shutdown_drain_timeout=timedelta(seconds=5),
+        )
+        calls: list[int] = []
+
+        async def to_queue(_relay: OutboxRelay, *_: Any, **__: Any) -> OutboxRelayResult:
+            calls.append(len(calls))
+
+            if len(calls) == 2:
+                await asyncio.sleep(5)
+
+            return OutboxRelayResult(claimed=1, retried=1)
+
+        runtime = _runtime()
+
+        with patch.object(OutboxRelay, "to_queue", to_queue), patch(_LOGGER, MagicMock()):
+            async with runtime.scope():
+                ctx = runtime.get_context()
+                startup.scope_ctx = ctx
+                startup.tenant_shard = [_T1, _T2]
+                clock = asyncio.get_running_loop()
+
+                completed = await startup._bounded_drain(
+                    ctx, deadline=clock.time() + 0.2, label="shutdown drain"
+                )
+                await startup.flush(deadline=clock.time() + 0.2)
+
+        assert completed is False
+        assert calls == [0, 1]

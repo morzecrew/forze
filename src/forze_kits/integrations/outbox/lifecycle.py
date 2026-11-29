@@ -883,6 +883,11 @@ class _OutboxRelayBackgroundStartup(LifecycleHook):
         is safe: it cannot re-claim what the cut pass rescheduled (those rows sit
         out their backoff), and a strict pass ends on the first reschedule it does
         hit.
+
+        An in-order relay keeps the guard either way. Its refused rows are claimable
+        again at once, so a retry would spend a second attempt on them, and the
+        remainder it leaves is pending for the next process: a pass of a store that
+        relays in order rolls back whole.
         """
 
         self.drained = True
@@ -902,13 +907,13 @@ class _OutboxRelayBackgroundStartup(LifecycleHook):
                 if self.passes_roll_back
                 else "claimed rows may sit in 'processing' until reclaim",
             )
-            self.drained = False
+            self.drained = self.in_order
             return False
 
         except BaseException:
             # cancellation or an unexpected raise: not a completed pass — re-arm
             # exactly like the timeout path, then let the interruption propagate
-            self.drained = False
+            self.drained = self.in_order
             raise
 
         return True
