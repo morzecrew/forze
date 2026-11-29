@@ -11568,7 +11568,7 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 </ul>
 <h3 id="fixed">Fixed<a class="headerlink" href="#fixed" title="Permanent link">&para;</a></h3>
 <ul>
-<li>...</li>
+<li><strong>A nested routed call no longer waits for its own scope.</strong> After another tenant evicted a guarded routed client, a call inside an open <code>transaction()</code>, <code>bound_connection()</code>, <code>detached()</code> or <code>advisory_session_lock()</code> on it waited forever. It now reuses that client; outside callers wait for the replacement.</li>
 </ul>
 <h2 id="0250-2026-11-27"><a href="https://github.com/morzecrew/forze/compare/v0.24.1...v0.25.0">0.25.0</a> - 2026-11-27<a class="headerlink" href="#0250-2026-11-27" title="Permanent link">&para;</a></h2>
 <h3 id="added_1">Added<a class="headerlink" href="#added_1" title="Permanent link">&para;</a></h3>
