@@ -99,7 +99,7 @@ whose resolver names one table bind it once. An id that is not a UUID is a usage
 recommended ones, under a header naming the forze version, the table and its adapter. A
 tenant-aware table also gets the `tenant_id`-leading variant of each scan index. A
 partitioned table, the delivery log, also gets its `DEFAULT` partition; the other
-partitions are yours.
+partitions are yours, or the [retention step](outbox-schema.md#delivery-log)'s.
 
 `diff` reads its DSN from `FORZE_SCHEMA_DSN` and refuses `--dsn`. It reads every relation
 in one `READ ONLY`, `REPEATABLE READ` transaction, so its output describes one moment. The

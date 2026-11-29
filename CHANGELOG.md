@@ -21,6 +21,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Keyed timers for durable runs.** `enqueue(..., coalesce_due=DurableCoalesceDue.SOONER | REPLACE)` lets a submit that joins the waiting run move its due time, sooner only or re-armed as a debounce, and `run_in=` / `available_in=` delays a run on the store's clock.
 
+- **A delivery log keeps its own partitions**: `postgres_delivery_log_retention_lifecycle_step(specs=..., retention=...)` makes a consume outbox's `delivery_log` partitions ahead, by day or hour, and drops its own once past `retention`, one replica at a time; `rotate_delivery_log()` runs one rotation.
+
 - **`forze_load` reads what the database did per call.** `LoadPlan(store=PostgresStore(dsn_env=...))` records each step's statements and database time per call (`pg_stat_statements`), WAL per thousand calls and the outbox backlog, and `forze load compare --fail-on statements:10%` gates on them.
 
 - **`OperationRegistry.without(*ops, namespace=None)` drops operations from a registry**: their handlers, plans and descriptors, and a plan patch that matched only them. A name the registry has no handler for is refused.
