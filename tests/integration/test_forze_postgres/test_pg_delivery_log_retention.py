@@ -423,6 +423,8 @@ async def test_drops_stop_when_another_worker_takes_the_log_between_them(
     for k, name in enumerate(expired):
         await _attach(admin, log, name, today - timedelta(days=10 + k), mark=True)
 
+    # The days ahead exist already, so the rotation below takes the lock to read, then to drop.
+    await rotate_delivery_log(client, log, **{**_KEEP, "retention": timedelta(days=30)})
     hold = delivery_retention._hold
     calls: list[int] = []
 
@@ -464,6 +466,49 @@ async def test_a_partition_another_worker_dropped_meanwhile_is_passed_over(
     )
 
     assert outcome == delivery_retention._GONE
+
+
+async def test_a_rotation_inside_a_callers_transaction_is_refused(
+    admin: psycopg.AsyncConnection, client: PostgresClient, log: PostgresQualifiedName
+) -> None:
+    # Its transactions would be savepoints, and each drop's lock would last until the
+    # caller's commit.
+    with pytest.raises(CoreException) as error:
+        async with client.transaction():
+            await rotate_delivery_log(client, log, **_KEEP)
+
+    assert error.value.code == "delivery_log_rotation_in_transaction"
+    assert await _partitions(admin, log) == {f"{_LOG}_default"}
+
+
+async def test_each_attached_day_lets_go_of_the_default_partition_before_the_next(
+    dsn: str, client: PostgresClient, log: PostgresQualifiedName, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # An attach locks DEFAULT while it checks it. Before the next day is named, another
+    # session must be able to lock DEFAULT at once.
+    held_between: list[bool] = []
+    name = delivery_retention.partition_name
+    default = sql.Identifier(log.schema, f"{_LOG}_default")
+
+    def probing(table: str, start: datetime, period: Any) -> str:
+        with psycopg.connect(dsn) as probe:
+            try:
+                probe.execute(
+                    sql.SQL("LOCK TABLE {} IN ACCESS EXCLUSIVE MODE NOWAIT").format(default)
+                )
+                held_between.append(False)
+
+            except psycopg.errors.LockNotAvailable:
+                held_between.append(True)
+
+        return name(table, start, period)
+
+    monkeypatch.setattr(delivery_retention, "partition_name", probing)
+
+    rotation = await rotate_delivery_log(client, log, **_KEEP)
+
+    assert len(rotation.created) == 3
+    assert held_between == [False, False, False]
 
 
 async def test_a_mark_cleared_while_the_drop_waits_keeps_the_partition(

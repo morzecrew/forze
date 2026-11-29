@@ -296,15 +296,18 @@ retention = postgres_delivery_log_retention_lifecycle_step(
   stays in the log for at least `retention`, and at most one period, one tick's sleep and
   the tick's own run more, while each drop gets its lock within `lock_timeout`; a drop that
   does not waits for a later tick.
-- **One worker at a time.** A rotation makes its partitions in one transaction that first
-  takes an advisory lock for the log, and does nothing when another replica holds it, so
-  the step runs on every replica. Each drop is a transaction of its own that takes the lock
-  again and reads the partition again, so the log is locked for one drop at a time,
-  however many have expired.
-- **It waits `lock_timeout` for each lock**, 100 ms by default, and leaves a partition it
-  cannot lock for the next tick; startup refuses a `lock_timeout` that is not under the
-  route's `pass_statement_timeout`. Postgres refuses `DETACH PARTITION … CONCURRENTLY` while
-  a `DEFAULT` partition exists, so a drop's detach takes the same lock a drop would.
+- **One worker at a time, one partition at a time.** Every step of a rotation, the read of
+  the partitions, each partition made and each dropped, is a transaction of its own that
+  first takes an advisory lock for the log; a rotation that finds another replica holding
+  it does nothing, so the step runs on every replica. So the log, and `DEFAULT` while an
+  attach checks it, are locked for one partition at a time, however many are made or
+  dropped. A drop locks the partition before reading its comment again, so a comment you
+  clear meanwhile keeps it.
+- **Each statement runs at most `lock_timeout`**, 100 ms by default, its lock wait included,
+  and a partition that does not finish in time is left for the next tick; startup refuses a
+  `lock_timeout` that is not under the route's `pass_statement_timeout`. Postgres refuses
+  `DETACH PARTITION … CONCURRENTLY` while a `DEFAULT` partition exists, so a drop's detach
+  takes the same lock a drop would.
 - **The `DEFAULT` partition is only counted**, up to 10,000 rows, wherever its schema. A
   period whose range it already holds rows in is left unmade, and each tick logs the count
   as a warning until you move those rows out.
@@ -315,8 +318,9 @@ retention = postgres_delivery_log_retention_lifecycle_step(
   staged again after its row was consumed is delivered again, and consumers dedupe through
   the inbox. So the shortest retention your lookups can live with is the one to set.
 - To run a rotation from your own scheduler instead, call `rotate_delivery_log(client,
-  table, period=..., ahead=..., retention=..., lock_timeout=...)`, which returns what it
-  made, dropped and left, and refuses the settings the step refuses.
+  table, period=..., ahead=..., retention=..., lock_timeout=...)` outside any transaction,
+  since each of its steps commits on its own. It returns what it made, dropped and left, and
+  refuses the settings the step refuses.
 
 - **A row proves a committed delivery:** the event was published and its row's deletion
   committed. An event can have several rows, one per delivery, when it was staged again

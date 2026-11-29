@@ -57,7 +57,10 @@ _NOW: Final = "SELECT now(), date_trunc(%(period)s, now(), 'UTC')"
 
 _LOCK: Final = "SELECT pg_try_advisory_xact_lock(%(key)s)"
 
-_LOCK_TIMEOUT: Final = "SELECT set_config('lock_timeout', %(timeout)s, true)"
+_BOUND: Final = (
+    "SELECT set_config('lock_timeout', %(timeout)s, true), "
+    "set_config('statement_timeout', %(timeout)s, true)"
+)
 
 _PARENT: Final = """
 SELECT EXISTS (
@@ -235,21 +238,35 @@ async def rotate_delivery_log(
     """Make *table*'s partitions from the current period to *ahead* periods on, and drop
     those whose range ends at least *retention* ago.
 
-    One transaction takes an advisory lock for the log, doing nothing when another worker
-    holds it, and makes the partitions ahead: each is built apart, attached, and marked
-    :data:`PARTITION_MARK`. Then each expired partition carrying that mark is detached and
-    dropped in a transaction of its own, which takes the lock again and reads the partition
-    again, so the log is held for one drop at a time however many have expired. Every lock is
-    waited for at most *lock_timeout*: a partition whose lock is not granted in time, whose
-    range the ``DEFAULT`` partition already holds rows in, or that overlaps one the
-    application made, is left for the next rotation. An unmarked partition, ``DEFAULT``
-    included, is never dropped.
+    Every step is a short transaction of its own that first takes an advisory lock for the
+    log, so two workers never rotate it at once: one reads the partitions, doing nothing when
+    another worker holds the lock; then each partition ahead is built apart, attached and
+    marked :data:`PARTITION_MARK`; then each expired partition carrying that mark is locked,
+    read again and detached and dropped. So a lock on the log or on ``DEFAULT`` lasts for one
+    partition at a time, however many are made or dropped. Every statement runs at most
+    *lock_timeout*, its lock wait included: a partition whose lock is not granted in time,
+    whose check of ``DEFAULT`` runs longer, whose range ``DEFAULT`` already holds rows in, or
+    that overlaps one the application made, is left for the next rotation. An unmarked
+    partition, ``DEFAULT`` included, is never dropped.
+
+    Each step must commit on its own, so the rotation refuses to run inside a transaction:
+    there its steps would be savepoints, and their locks would last until the caller's
+    commit.
 
     :raises CoreException: ``configuration`` for settings :func:`check_rotation` refuses, or
-        when *table* is not a partitioned table.
+        when *table* is not a partitioned table; ``precondition``
+        (``delivery_log_rotation_in_transaction``) inside a transaction.
     """
 
     check_rotation(period=period, ahead=ahead, retention=retention, lock_timeout=lock_timeout)
+
+    if client.is_in_transaction():
+        raise exc.precondition(
+            "A delivery log rotation commits each partition on its own, so it cannot run "
+            "inside a transaction: call it outside one",
+            code="delivery_log_rotation_in_transaction",
+        )
+
     label = table.string()
 
     async with client.transaction():
@@ -257,8 +274,10 @@ async def rotate_delivery_log(
             return DeliveryLogRotation(table=label, skipped=True)
 
         state = await _read(client, table, period)
-        created, held = await _make_ahead(client, table, state, period=period, ahead=ahead)
 
+    created, held = await _make_ahead(
+        client, table, state, period=period, ahead=ahead, lock_timeout=lock_timeout
+    )
     dropped: list[str] = []
     horizon = state.now - retention
 
@@ -291,14 +310,19 @@ async def rotate_delivery_log(
 async def _hold(
     client: PostgresClientPort, table: PostgresQualifiedName, lock_timeout: timedelta
 ) -> bool:
-    """Take the log's advisory lock for this transaction, and bound its lock waits; ``False``
-    when another worker holds the log."""
+    """Take the log's advisory lock for this transaction, and bound each statement in it,
+    its lock wait included, by *lock_timeout*; ``False`` when another worker holds the log.
+
+    The statement bound is what keeps a pass short: an attach checks ``DEFAULT`` under a lock
+    that a delivery landing there waits on, and the step keeps *lock_timeout* under every
+    route's ``pass_statement_timeout``.
+    """
 
     if not await client.fetch_value(_LOCK, {"key": _lock_key(table)}):
         return False
 
     timeout = f"{max(int(lock_timeout.total_seconds() * 1000), 1)}ms"
-    await client.execute(_LOCK_TIMEOUT, {"timeout": timeout})
+    await client.execute(_BOUND, {"timeout": timeout})
 
     return True
 
@@ -348,6 +372,7 @@ async def _make_ahead(
     *,
     period: DeliveryLogPeriod,
     ahead: int,
+    lock_timeout: timedelta,
 ) -> tuple[list[str], list[str]]:
     """The partitions made, and those left with why."""
 
@@ -369,13 +394,16 @@ async def _make_ahead(
             held.append(f"{name}: another partition covers part of its range")
             continue
 
-        reason = await _attach(client, table, name, start, end)
+        outcome = await _attach(client, table, name, start, end, lock_timeout=lock_timeout)
 
-        if reason is None:
+        if outcome is None:
             created.append(name)
 
-        else:
-            held.append(f"{name}: {reason}")
+        elif outcome != _GONE:
+            held.append(f"{name}: {outcome}")
+
+            if outcome == _BUSY:
+                break
 
     return created, held
 
@@ -386,14 +414,30 @@ async def _attach(
     name: str,
     start: datetime,
     end: datetime,
+    *,
+    lock_timeout: timedelta,
 ) -> str | None:
-    """Build *name* apart, attach it for ``[start, end)`` and mark it; why not, or ``None``."""
+    """Build *name* apart, attach it for ``[start, end)`` and mark it, in a transaction of
+    its own; ``None`` when made, :data:`_GONE` when another worker made it meanwhile, or why
+    it was left.
+
+    Its own transaction, so ``DEFAULT``, which the attach locks while it checks it, is
+    released before the next partition is made.
+    """
 
     partition = sql.Identifier(table.schema, name)
 
     try:
-        # A savepoint each, so one refusal leaves the partitions made before it.
         async with client.transaction():
+            if not await _hold(client, table, lock_timeout):
+                return _BUSY
+
+            if await client.fetch_value(
+                "SELECT to_regclass(format('%%I.%%I', %(schema)s::text, %(name)s::text)) IS NOT NULL",
+                {"schema": table.schema, "name": name},
+            ):
+                return _GONE
+
             await client.execute(
                 sql.SQL("CREATE TABLE {} (LIKE {})").format(partition, table.ident())
             )
