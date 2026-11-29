@@ -21,6 +21,7 @@ from psycopg import sql
 from pydantic import BaseModel
 
 from forze.application.contracts.outbox import OutboxSpec
+from forze.base.exceptions import CoreException
 from forze.base.serialization import PydanticModelCodec
 from forze.testing import context_from_deps
 from forze_postgres import (
@@ -32,6 +33,7 @@ from forze_postgres import (
 )
 from forze_postgres.execution.deps import PostgresDepsModule
 from forze_postgres.execution.deps.configs import PostgresOutboxConfig
+from forze_postgres.execution.lifecycle import delivery_retention
 from forze_postgres.execution.lifecycle.delivery_retention import (
     DEFAULT_ROWS_COUNTED,
     PARTITION_MARK,
@@ -373,3 +375,92 @@ async def test_a_backlog_of_drops_never_holds_the_log_for_their_sum(
 
     assert result.dropped == (expired[0],)
     assert len(result.held) == 4
+
+
+async def test_a_log_that_is_not_partitioned_is_refused(
+    admin: psycopg.AsyncConnection, client: PostgresClient, log: PostgresQualifiedName
+) -> None:
+    plain = PostgresQualifiedName(log.schema, "plain_log")
+    await admin.execute(sql.SQL("CREATE TABLE {} (id uuid)").format(plain.ident()))
+
+    with pytest.raises(CoreException) as error:
+        await rotate_delivery_log(client, plain, **_KEEP)
+
+    assert error.value.code == "delivery_log_not_partitioned"
+
+
+async def test_a_day_a_partition_of_yours_covers_is_left_unmade(
+    admin: psycopg.AsyncConnection, client: PostgresClient, log: PostgresQualifiedName
+) -> None:
+    today = await _today(admin)
+    week = sql.Identifier(log.schema, f"{_LOG}_week")
+    await admin.execute(sql.SQL("CREATE TABLE {} (LIKE {})").format(week, log.ident()))
+    await admin.execute(
+        sql.SQL("ALTER TABLE {} ATTACH PARTITION {} FOR VALUES FROM ({}) TO ({})").format(
+            log.ident(),
+            week,
+            sql.Literal(today + timedelta(days=1)),
+            sql.Literal(today + timedelta(days=8)),
+        )
+    )
+
+    rotation = await rotate_delivery_log(client, log, **_KEEP)
+
+    assert set(rotation.created) == _days(today, 0)
+    assert len(rotation.held) == 2
+    assert all("another partition covers" in reason for reason in rotation.held)
+
+
+async def test_drops_stop_when_another_worker_takes_the_log_between_them(
+    admin: psycopg.AsyncConnection,
+    client: PostgresClient,
+    log: PostgresQualifiedName,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    today = await _today(admin)
+    expired = [partition_name(_LOG, today - timedelta(days=10 + k), "day") for k in range(2)]
+
+    for k, name in enumerate(expired):
+        await _attach(admin, log, name, today - timedelta(days=10 + k), mark=True)
+
+    hold = delivery_retention._hold
+    calls: list[int] = []
+
+    async def first_only(*args: Any) -> bool:
+        calls.append(1)
+        return await hold(*args) if len(calls) == 1 else False
+
+    monkeypatch.setattr(delivery_retention, "_hold", first_only)
+
+    rotation = await rotate_delivery_log(client, log, **_KEEP)
+
+    assert rotation.dropped == ()
+    assert rotation.held == (f"{expired[0]}: another worker is rotating the log",)
+    assert set(expired) <= await _partitions(admin, log)
+
+
+async def test_a_partition_another_worker_dropped_meanwhile_is_passed_over(
+    admin: psycopg.AsyncConnection, client: PostgresClient, log: PostgresQualifiedName
+) -> None:
+    today = await _today(admin)
+    (expired,) = _days(today, -10)
+    await _attach(admin, log, expired, today - timedelta(days=10), mark=True)
+    gone = delivery_retention._Partition(
+        schema=log.schema,
+        name=expired,
+        catch_all=False,
+        made=True,
+        lower=today - timedelta(days=10),
+        upper=today - timedelta(days=9),
+    )
+    await admin.execute(
+        sql.SQL("ALTER TABLE {} DETACH PARTITION {}").format(
+            log.ident(), sql.Identifier(log.schema, expired)
+        )
+    )
+
+    outcome = await delivery_retention._drop(
+        client, log, gone, retention=timedelta(days=3), lock_timeout=timedelta(milliseconds=200)
+    )
+
+    assert outcome == delivery_retention._GONE

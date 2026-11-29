@@ -11,13 +11,14 @@ from __future__ import annotations
 import asyncio
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from uuid import uuid4
 
 import pytest
 from pydantic import BaseModel
 
 from forze.application.contracts.outbox import OutboxSpec
 from forze.application.execution import ExecutionContext
-from forze.base.exceptions import CoreException, ExceptionKind
+from forze.base.exceptions import CoreException, ExceptionKind, exc
 from forze.base.serialization import PydanticModelCodec
 from forze.testing import context_from_deps
 from forze_mock import MockDepsModule
@@ -85,13 +86,23 @@ class TestFactory:
             ({"ahead": 0}, "at least one partition ahead"),
             ({"lock_timeout": timedelta(0)}, "must be positive"),
             ({"jitter": 1.0}, "Jitter"),
+            ({"interval": timedelta(0)}, "interval must be positive"),
             # Two hours ahead, and a sleep of up to an hour and a half: refused.
             (
                 {"period": "hour", "ahead": 1, "interval": timedelta(hours=1)},
                 "longer than the 1 hour partition",
             ),
         ],
-        ids=["no-specs", "no-retention", "period", "ahead", "lock-timeout", "jitter", "interval"],
+        ids=[
+            "no-specs",
+            "no-retention",
+            "period",
+            "ahead",
+            "lock-timeout",
+            "jitter",
+            "no-interval",
+            "interval",
+        ],
     )
     def test_refuses_a_bad_configuration(self, kwargs: dict[str, Any], match: str) -> None:
         with pytest.raises(CoreException, match=match) as error:
@@ -244,6 +255,136 @@ class TestTick:
             await step.shutdown(ctx)
 
         assert rotated == ["invoices_delivered"]
+
+
+def _recording(
+    monkeypatch: pytest.MonkeyPatch, rotation: dict[str, Any] | None = None, *, calls: int = 1
+) -> tuple[list[str], asyncio.Event]:
+    """Replace the rotation with one that records each log and sets an event after *calls*."""
+
+    rotated: list[str] = []
+    done = asyncio.Event()
+
+    async def rotate(_client: Any, table: Any, **_: Any) -> DeliveryLogRotation:
+        rotated.append(table.name)
+
+        if len(rotated) >= calls:
+            done.set()
+
+        return DeliveryLogRotation(table=table.string(), **(rotation or {}))
+
+    monkeypatch.setattr(delivery_retention, "rotate_delivery_log", rotate)
+
+    return rotated, done
+
+
+async def _run_until(step: Any, ctx: ExecutionContext, done: asyncio.Event) -> None:
+    await step.startup(ctx)
+
+    try:
+        await asyncio.wait_for(done.wait(), timeout=5)
+
+    finally:
+        await step.shutdown(ctx)
+
+
+class TestLoop:
+    async def test_each_tenant_rotates_its_own_log(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        tenants = [uuid4(), uuid4()]
+        rotated, done = _recording(monkeypatch, calls=2)
+        ctx = _context(delivery_log=lambda tenant: ("app", f"delivered_{tenant.hex[:8]}"))
+
+        await _run_until(_step(tenants=lambda: tenants), ctx, done)
+
+        assert rotated == [f"delivered_{tenant.hex[:8]}" for tenant in tenants]
+
+    async def test_what_a_rotation_left_is_reported_and_the_loop_goes_on(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        left = {"created": ("p1",), "held": ("p2: its lock was not granted",), "default_rows": 3}
+        rotated, done = _recording(monkeypatch, left, calls=2)
+        step = _step(period="hour", ahead=1, interval=timedelta(milliseconds=10), jitter=0.0)
+
+        await _run_until(step, _context(), done)
+
+        assert rotated == ["outbox_delivered", "outbox_delivered"]
+
+    async def test_a_failed_tick_is_tried_again_after_the_interval(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        ticks: list[int] = []
+        done = asyncio.Event()
+
+        async def tick(*_: Any) -> None:
+            ticks.append(1)
+
+            if len(ticks) == 1:
+                raise RuntimeError("connection reset")
+
+            if len(ticks) == 2:
+                raise exc.infrastructure("database unavailable")
+
+            done.set()
+
+        monkeypatch.setattr(delivery_retention._DeliveryLogRetentionStartup, "_tick", tick)
+        step = _step(period="hour", ahead=1, interval=timedelta(milliseconds=10), jitter=0.0)
+
+        await _run_until(step, _context(), done)
+
+        assert len(ticks) == 3
+
+    async def test_a_configuration_error_stops_the_loop(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        async def rotate(*_: Any, **__: Any) -> DeliveryLogRotation:
+            raise exc.configuration("the log is not partitioned")
+
+        monkeypatch.setattr(delivery_retention, "rotate_delivery_log", rotate)
+        ctx = _context()
+        step = _step(period="hour", ahead=1, interval=timedelta(milliseconds=10), jitter=0.0)
+
+        await step.startup(ctx)
+        task = step.startup.task
+        assert task is not None
+        await asyncio.wait_for(task, timeout=5)
+        await step.shutdown(ctx)
+
+        assert step.startup.loop_name == "postgres_delivery_log_retention"
+
+    async def test_a_second_startup_starts_no_second_loop(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _recording(monkeypatch)
+        ctx = _context()
+        step = _step()
+
+        await step.startup(ctx)
+
+        try:
+            first = step.startup.task
+            await step.startup(ctx)
+
+            assert step.startup.task is first
+
+        finally:
+            await step.shutdown(ctx)
+
+    async def test_an_empty_tenant_shard_rotates_nothing(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        rotated, _ = _recording(monkeypatch)
+        ctx = _context(delivery_log=lambda tenant: ("app", f"delivered_{tenant}"))
+        step = _step(tenants=list, interval=timedelta(hours=1))
+
+        await step.startup(ctx)
+        await asyncio.sleep(0.05)
+        await step.shutdown(ctx)
+
+        assert rotated == []
+
+
+def test_a_refusal_without_a_known_state_names_its_kind() -> None:
+    assert delivery_retention._refusal(exc.infrastructure("x")).startswith("refused (")
 
 
 class TestNaming:
