@@ -16,7 +16,7 @@ from typing import Final, Literal, final
 import attrs
 
 from ..introspect import IndexShapeInfo, PostgresIntrospector, PostgresRelationKind, PostgresType
-from ..introspect.utils import normalize_pg_type
+from ..introspect.utils import normalize_pg_type, strip_type_modifier
 from .matching import (
     catalog_keys,
     catalog_type_family,
@@ -202,9 +202,9 @@ def _narrower_finding(declared: str, found: PostgresType) -> str:
 
     Packed HLCs and epoch milliseconds overflow a smaller integer on every write. A time type
     with fewer fractional digits, or a ``numeric`` with a smaller scale, rounds a value
-    without an error, and ``name`` cuts one past 63 bytes, so two keys sharing a prefix
-    become one. A length-limited text column, or a ``numeric`` with fewer integer digits,
-    refuses only a value that does not fit, and says so.
+    without an error, ``name`` cuts one past 63 bytes, so two keys sharing a prefix become
+    one, and ``char(n)`` pads one and ignores its trailing spaces. A ``varchar(n)``, or a
+    ``numeric`` with fewer integer digits, refuses only a value that does not fit, and says so.
     """
 
     if type_family(declared) == "integer":
@@ -213,7 +213,8 @@ def _narrower_finding(declared: str, found: PostgresType) -> str:
     if rounds(declared, found):
         return "rounding"
 
-    if normalize_pg_type(found.base) == "name":
+    # char(n) pads what it stores and ignores trailing spaces, so a value reads back changed.
+    if normalize_pg_type(strip_type_modifier(found.base)) in ("name", "char", "bpchar"):
         return "truncating"
 
     return "narrower"

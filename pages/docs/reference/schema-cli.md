@@ -102,8 +102,8 @@ integer, a text type with a length limit (`varchar(36)`, `char(8)`, and `name`, 
 bytes), a time type with fewer fractional digits (`timestamptz(0)` rounds every write to the
 second), or a `numeric` with a smaller scale or fewer integer digits than declared, or with a
 modifier where forze declares none. A wider one is the application's call. The startup check
-refuses the ones that change a value without an error (`name`, a time type with fewer digits,
-a smaller `numeric` scale) and warns about the ones that raise one.
+refuses the ones that change a value without an error (`name`, `char(n)`, a time type with
+fewer digits, a smaller `numeric` scale) and warns about the ones that raise one.
 
 An index **matches** a declared one when it is a b-tree over the same keys in the same order
 and direction, with the same uniqueness and predicate, and default operator classes and

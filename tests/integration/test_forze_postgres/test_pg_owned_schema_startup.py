@@ -190,6 +190,28 @@ async def test_a_name_column_reads_as_narrower_text_and_refuses_startup(
     assert "inbox_route" in str(caught.value) and "narrower" in str(caught.value)
 
 
+async def test_a_char_column_refuses_startup(pg_client: PostgresClient) -> None:
+    # char(n) pads what it stores and ignores trailing spaces, so a route reads back changed
+    # and two routes differing only by a trailing space are one.
+    row = await pg_client.fetch_one(
+        "SELECT 'key'::char(8) AS stored, 'key'::char(8) = 'key '::char(8) AS same"
+    )
+    assert row == {"stored": "key     ", "same": True}
+
+    schema = f"owned_start_{uuid4().hex[:8]}"
+    deps = await _create(pg_client, schema)
+    await pg_client.execute(
+        sql.SQL("ALTER TABLE {} ALTER COLUMN inbox_route TYPE char(64)").format(
+            sql.Identifier(schema, "inbox")
+        )
+    )
+
+    with pytest.raises(CoreException) as caught:
+        await _check(pg_client, deps)
+
+    assert "inbox_route" in str(caught.value) and "narrower" in str(caught.value)
+
+
 async def test_a_time_column_that_rounds_refuses_startup(pg_client: PostgresClient) -> None:
     # timestamptz(0) rounds every write to the second, without an error.
     schema = f"owned_start_{uuid4().hex[:8]}"

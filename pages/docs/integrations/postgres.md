@@ -161,6 +161,7 @@ cannot serve its adapter:
   an epoch in milliseconds overflows on every write;
 - a column that changes what the adapter writes without an error: a `name` column where forze
   declares text, which cuts a value past 63 bytes, so two keys sharing a prefix become one; a
+  `char(n)`, which pads a value and ignores its trailing spaces; a
   time column with fewer fractional digits than declared, such as `timestamptz(0)`, which
   rounds every write; or a `numeric` with a smaller scale than declared;
 - a column that is `NOT NULL` where forze writes `NULL`;
