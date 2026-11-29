@@ -594,3 +594,23 @@ async def test_a_day_another_worker_made_meanwhile_is_passed_over(
     )
 
     assert outcome == delivery_retention._GONE
+
+
+async def test_a_default_partition_that_cannot_be_counted_leaves_the_count_unknown(
+    dsn: str, client: PostgresClient, log: PostgresQualifiedName
+) -> None:
+    holder = await psycopg.AsyncConnection.connect(dsn)
+
+    try:
+        await holder.execute(
+            sql.SQL("LOCK TABLE {} IN ACCESS EXCLUSIVE MODE").format(
+                sql.Identifier(log.schema, f"{_LOG}_default")
+            )
+        )
+        rotation = await rotate_delivery_log(client, log, **_KEEP)
+
+    finally:
+        await holder.rollback()
+        await holder.close()
+
+    assert rotation.default_rows is None

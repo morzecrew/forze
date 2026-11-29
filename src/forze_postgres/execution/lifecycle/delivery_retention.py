@@ -70,13 +70,14 @@ SELECT EXISTS (
 """
 
 # Each partition where it lives, with its range parsed from the bound Postgres prints, and
-# whether a rotation made it. An unbounded side (MINVALUE, MAXVALUE) parses as NULL.
+# whether a rotation made it. An unbounded side (MINVALUE, MAXVALUE) parses as NULL. The bound
+# is printed with no relation (0), so reading it opens no partition: a locked one cannot stall it.
 _PARTITIONS: Final = """
 SELECT n.nspname, c.relname,
-       pg_get_expr(c.relpartbound, c.oid) = 'DEFAULT',
+       pg_get_expr(c.relpartbound, 0) = 'DEFAULT',
        coalesce(obj_description(c.oid, 'pg_class') = %(mark)s, false),
-       (regexp_match(pg_get_expr(c.relpartbound, c.oid), 'FROM \\(''([^'']+)''\\)'))[1]::timestamptz,
-       (regexp_match(pg_get_expr(c.relpartbound, c.oid), 'TO \\(''([^'']+)''\\)'))[1]::timestamptz
+       (regexp_match(pg_get_expr(c.relpartbound, 0), 'FROM \\(''([^'']+)''\\)'))[1]::timestamptz,
+       (regexp_match(pg_get_expr(c.relpartbound, 0), 'TO \\(''([^'']+)''\\)'))[1]::timestamptz
   FROM pg_inherits i
   JOIN pg_class c ON c.oid = i.inhrelid
   JOIN pg_namespace n ON n.oid = c.relnamespace
@@ -100,7 +101,7 @@ SELECT EXISTS (
      )
        AND n.nspname = %(child_schema)s AND c.relname = %(child)s
        AND obj_description(c.oid, 'pg_class') = %(mark)s
-       AND (regexp_match(pg_get_expr(c.relpartbound, c.oid), 'TO \\(''([^'']+)''\\)'))[1]::timestamptz
+       AND (regexp_match(pg_get_expr(c.relpartbound, 0), 'TO \\(''([^'']+)''\\)'))[1]::timestamptz
            <= now() - %(retention)s
 )
 """
@@ -133,7 +134,6 @@ class _State:
     now: datetime
     current: datetime
     partitions: tuple[_Partition, ...]
-    default_rows: int
 
 
 @final
@@ -154,9 +154,10 @@ class DeliveryLogRotation:
     """Partitions not made or not dropped this time, each with why; the next rotation tries
     again."""
 
-    default_rows: int = 0
+    default_rows: int | None = 0
     """Rows in the ``DEFAULT`` partition, deliveries no partition covered when they landed,
-    counted up to :data:`DEFAULT_ROWS_COUNTED`."""
+    counted up to :data:`DEFAULT_ROWS_COUNTED` after the rotation; ``None`` when the count
+    did not finish within the lock timeout."""
 
     skipped: bool = False
     """Another worker was rotating this log, so this one did nothing."""
@@ -303,7 +304,7 @@ async def rotate_delivery_log(
         created=tuple(created),
         dropped=tuple(dropped),
         held=tuple(held),
-        default_rows=state.default_rows,
+        default_rows=await _count_default(client, table, state, lock_timeout=lock_timeout),
     )
 
 
@@ -352,24 +353,43 @@ async def _read(
         )
         for schema, name, catch_all, made, lower, upper in rows
     )
-    default = next((p for p in partitions if p.catch_all), None)
-    default_rows = 0
-
-    if default is not None:
-        # Bounded: a DEFAULT that grew while nothing rotated must not time the rotation out.
-        count = sql.SQL("SELECT count(*) FROM (SELECT 1 FROM {} LIMIT %(cap)s) AS kept").format(
-            sql.Identifier(default.schema, default.name)
-        )
-        default_rows = int(await client.fetch_value(count, {"cap": DEFAULT_ROWS_COUNTED}) or 0)
-
     # The driver returns the instants in the session's zone; arithmetic on them there would
     # move with its clock changes.
-    return _State(
-        now=now.astimezone(UTC),
-        current=current.astimezone(UTC),
-        partitions=partitions,
-        default_rows=default_rows,
+    return _State(now=now.astimezone(UTC), current=current.astimezone(UTC), partitions=partitions)
+
+
+async def _count_default(
+    client: PostgresClientPort,
+    table: PostgresQualifiedName,
+    state: _State,
+    *,
+    lock_timeout: timedelta,
+) -> int | None:
+    """``DEFAULT``'s rows, up to :data:`DEFAULT_ROWS_COUNTED`, in a transaction of its own;
+    ``None`` when the count does not finish within *lock_timeout*.
+
+    Apart from the rest, so a ``DEFAULT`` that is locked, or large and mostly dead, costs only
+    its count, never the partitions made or dropped.
+    """
+
+    default = next((p for p in state.partitions if p.catch_all), None)
+
+    if default is None:
+        return 0
+
+    count = sql.SQL("SELECT count(*) FROM (SELECT 1 FROM {} LIMIT %(cap)s) AS kept").format(
+        sql.Identifier(default.schema, default.name)
     )
+
+    try:
+        async with client.transaction():
+            if not await _hold(client, table, lock_timeout):
+                return None
+
+            return int(await client.fetch_value(count, {"cap": DEFAULT_ROWS_COUNTED}) or 0)
+
+    except CoreException:
+        return None
 
 
 async def _make_ahead(
@@ -786,7 +806,10 @@ def _report(route: str, tenant: UUID | None, rotation: DeliveryLogRotation) -> N
 
     # Rows there were delivered with no partition for their time, and block a partition
     # over that time from attaching until they are moved.
-    if rotation.default_rows:
+    if rotation.default_rows is None:
+        logger.warning("Postgres delivery log's DEFAULT partition could not be counted", **where)
+
+    elif rotation.default_rows:
         logger.warning(
             "Postgres delivery log has rows in its DEFAULT partition",
             **where,

@@ -409,7 +409,7 @@ async def test_days_ahead_stay_utc_days_across_a_session_zones_clock_change(
 
     monkeypatch.setattr(delivery_retention, "_attach", attach)
     current = datetime(2026, 3, 8, tzinfo=UTC).astimezone(ZoneInfo("America/New_York"))
-    state = delivery_retention._State(now=current, current=current, partitions=(), default_rows=0)
+    state = delivery_retention._State(now=current, current=current, partitions=())
 
     await delivery_retention._make_ahead(
         object(),  # type: ignore[arg-type]
