@@ -426,7 +426,9 @@ async def _drop(
 
     Its own transaction, so the log's ``ACCESS EXCLUSIVE`` lock is held for this one drop.
     Postgres refuses ``DETACH PARTITION … CONCURRENTLY`` while a ``DEFAULT`` partition exists,
-    so the detach takes that lock as a drop would.
+    so the detach takes that lock as a drop would. The log and the partition are locked
+    before the partition is read again, in the order the detach takes them, so its mark
+    cannot be cleared, by a ``COMMENT`` the lock waits out, between the read and the drop.
     """
 
     child = sql.Identifier(partition.schema, partition.name)
@@ -444,7 +446,14 @@ async def _drop(
             if not await _hold(client, table, lock_timeout):
                 return _BUSY
 
-            # Another worker may have dropped it between this rotation's transactions.
+            await client.execute(
+                sql.SQL("LOCK TABLE ONLY {}, ONLY {} IN ACCESS EXCLUSIVE MODE").format(
+                    table.ident(), child
+                )
+            )
+
+            # Another worker may have dropped it, or the application taken its mark back,
+            # since this rotation read the partitions.
             if not await client.fetch_value(_EXPIRED, params):
                 return _GONE
 

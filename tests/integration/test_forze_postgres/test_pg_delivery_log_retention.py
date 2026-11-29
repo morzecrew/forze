@@ -464,3 +464,29 @@ async def test_a_partition_another_worker_dropped_meanwhile_is_passed_over(
     )
 
     assert outcome == delivery_retention._GONE
+
+
+async def test_a_mark_cleared_while_the_drop_waits_keeps_the_partition(
+    dsn: str, admin: psycopg.AsyncConnection, client: PostgresClient, log: PostgresQualifiedName
+) -> None:
+    today = await _today(admin)
+    (expired,) = _days(today, -10)
+    await _attach(admin, log, expired, today - timedelta(days=10), mark=True)
+    partition = sql.Identifier(log.schema, expired)
+    clearing = await psycopg.AsyncConnection.connect(dsn)
+
+    try:
+        # The application takes its mark back; COMMENT holds the partition until it commits.
+        await clearing.execute(sql.SQL("COMMENT ON TABLE {} IS NULL").format(partition))
+        rotation = asyncio.create_task(
+            rotate_delivery_log(client, log, **{**_KEEP, "lock_timeout": timedelta(seconds=3)})
+        )
+        await asyncio.sleep(0.5)
+        await clearing.commit()
+        result = await rotation
+
+    finally:
+        await clearing.close()
+
+    assert result.dropped == ()
+    assert expired in await _partitions(admin, log)
