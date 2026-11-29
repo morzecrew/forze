@@ -1136,11 +1136,17 @@ class PostgresDurableRunStore(
 
     def _announcing(self, update: sql.Composed) -> sql.Composed:
         """*update* in one statement with the announcement of each run it changed, so the
-        two commit or fail together; an announcement names the run's own function."""
+        two commit or fail together; an announcement names the run's own function.
+
+        A name Postgres cannot carry (a payload of 8000 bytes or more) is announced with
+        none, which wakes every worker. Refusing it would fail the retry or requeue, and
+        leave a retried run ``RUNNING`` until its lease ran out, to fail again.
+        """
 
         return sql.SQL(
             "WITH changed AS ({update} RETURNING name) "
-            "SELECT pg_notify({channel}, changed.name) AS announced FROM changed"
+            "SELECT pg_notify({channel}, CASE WHEN octet_length(changed.name) < 8000 "
+            "THEN changed.name ELSE '' END) AS announced FROM changed"
         ).format(update=update, channel=sql.Literal(self.config.wake_channel))
 
     # ....................... #

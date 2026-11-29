@@ -22,6 +22,7 @@ pytest.importorskip("psycopg")
 from forze.application.contracts.durable.function import DurableCoalesceDue
 from forze.application.execution import DepsRegistry, ExecutionContext, ExecutionRuntime
 from forze.base.exceptions import CoreException
+from forze.base.primitives import utcnow
 from forze_kits.integrations.durable import (
     DurableFunctionRegistry,
     DurableFunctionRunner,
@@ -176,6 +177,24 @@ class TestAnnouncements:
             "reindex", input_json=None, coalesce_key="c", coalesce_due=DurableCoalesceDue.SOONER
         )
         assert await asyncio.wait_for(heard.get(), timeout=5) == "reindex"
+
+    async def test_a_retry_of_a_name_too_long_to_announce_is_still_recorded(
+        self, store: PostgresDurableRunStore, heard: asyncio.Queue[str | None]
+    ) -> None:
+        # Postgres refuses a notification payload of 8000 bytes or more.
+        name = "x" * 9000
+        record = await store.enqueue(name, input_json=None, wake=False)
+        claimed = await store.begin(record.run_id, lease_for=timedelta(minutes=5))
+        assert claimed is not None
+
+        await store.mark_retry(
+            record.run_id, error="blip", available_at=utcnow(), fence=claimed.attempts
+        )
+        stored = await store.load(record.run_id)
+
+        # Announced without its name, which wakes every worker rather than none.
+        assert stored is not None and stored.status.value == "pending"
+        assert await asyncio.wait_for(heard.get(), timeout=5) is None
 
     async def test_a_joined_run_is_announced_under_its_own_function(
         self, store: PostgresDurableRunStore, heard: asyncio.Queue[str | None]
