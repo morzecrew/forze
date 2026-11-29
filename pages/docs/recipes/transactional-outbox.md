@@ -258,8 +258,9 @@ and the step waits for its next tick or wake before trying it.
 
 - **A row that reaches `max_attempts` is the one gap.** It is parked `failed`, counted in
   the pass's `failed` and the outbox depth's `failed`, and logged as an error that names
-  the route, the ordering key and the event id. The rows behind it go out without it, so a
-  consumer sees that key's later events without the parked one. Requeue it with
+  the route, the ordering key and the event id. That pass ends there, so the parking
+  commits before anything behind the row is published. The next pass goes on without it,
+  so a consumer sees that key's later events without the parked one. Requeue it with
   `requeue_failed`, or repair what it describes. `max_attempts` has no unlimited setting,
   and no backoff spaces the attempts: each refused pass costs the row one. Size it for the
   destination outage the route should wait out rather than skip.

@@ -36,8 +36,9 @@ waits for it rather than claiming past rows it holds. A transient publish
 error counts an attempt and ends the pass: the refused row stays claimable at
 once, with no backoff, the rest of the batch is left as the claim found it,
 and the next pass starts from the refused row. A row that reaches
-``max_attempts`` is parked ``failed`` and logged, and the pass goes on past it:
-the one gap in the route's order. Poison is parked at once, as before. It
+``max_attempts`` is parked ``failed`` and logged, the pass ends there so the
+parking commits, and the next pass goes on past it: the one gap in the route's
+order. Poison is parked at once, as before. It
 needs a store whose passes run in one transaction, so that a relay that dies
 leaves nothing claimed for a later pass to relay out of order.
 
@@ -451,22 +452,26 @@ async def _relay_pass(
             )
 
             if attempts >= max_attempts:
-                if in_order:
-                    # The one gap in-order relaying leaves: the rows behind it go on without it.
-                    logger.error(
-                        "In-order outbox relay for %r parked event %s (ordering key %r) after "
-                        "%d refused publishes (%s); later rows of the route go out without it "
-                        "until it is requeued",
-                        str(outbox_spec.name),
-                        claim.event_id,
-                        claim.ordering_key,
-                        attempts,
-                        error,
-                    )
-
                 await query.mark_failed([claim.id], error=error)
                 failed += 1
-                continue
+
+                if not in_order:
+                    continue
+
+                # The one gap in-order relaying leaves. The pass ends here, so the parking
+                # commits before any row behind it is published: a pass that published one
+                # and then rolled back would put the parked row back behind it.
+                logger.error(
+                    "In-order outbox relay for %r parked event %s (ordering key %r) after "
+                    "%d refused publishes (%s); later rows of the route go out without it "
+                    "until it is requeued",
+                    str(outbox_spec.name),
+                    claim.event_id,
+                    claim.ordering_key,
+                    attempts,
+                    error,
+                )
+                break
 
             if in_order:
                 # A backoff would let the next pass relay the rows after it first: the row is

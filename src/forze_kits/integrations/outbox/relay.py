@@ -330,8 +330,8 @@ class OutboxRelay:
     holds. A transient publish error counts an attempt and ends the pass: the refused row is
     claimable again at once, with no backoff, the rest of the batch is left unmarked, and
     the next pass starts from that row; it counts in ``retried``. At :attr:`max_attempts` the
-    row is parked ``failed`` and logged, and the route goes on without it, the one gap in its
-    order. Poison is parked at once, as always. Needs a store that runs a pass in one
+    row is parked ``failed`` and logged, that pass ends, and the next goes on without it, the
+    one gap in the route's order. Poison is parked at once, as always. Needs a store that runs a pass in one
     transaction (Postgres ``storage="consume"``); any other refuses with a ``configuration``
     error coded ``outbox_in_order_unsupported``."""
 

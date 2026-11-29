@@ -935,6 +935,41 @@ class TestConsumeInOrder:
         assert due.published == 3
         assert sent == ["a0", "a1", "a2"]
 
+    async def test_a_parked_row_is_committed_before_any_row_behind_it_is_published(
+        self, pg_client: PostgresClient, outbox_table: str
+    ) -> None:
+        runtime = _runtime(pg_client, outbox_table)
+        sent: list[str] = []
+
+        async def publish(claim: OutboxClaim, payload: Any) -> None:
+            if payload.label == "a1":
+                raise RuntimeError("message too large")
+
+            sent.append(payload.label)
+
+        async with runtime.scope():
+            ctx = runtime.get_context()
+            await _stage(ctx, ["a1", "a2"])
+
+            # A pass that published a row behind a parked one and then failed to commit would
+            # roll the parking back: a1 would be pending again behind an a2 already sent.
+            with (
+                patch(
+                    "forze_postgres.adapters.outbox.PostgresOutboxStore.mark_published",
+                    side_effect=RuntimeError("connection lost"),
+                ),
+                suppress(RuntimeError),
+            ):
+                await _relay(ctx, publish, in_order=True, max_attempts=1)
+
+            rows = await _rows(pg_client, outbox_table)
+
+        assert sent == []
+        assert {label: row["status"] for label, row in rows.items()} == {
+            "a1": "failed",
+            "a2": "pending",
+        }
+
     async def test_a_row_refused_to_the_cap_is_parked_and_the_rows_behind_it_go_in_order(
         self, pg_client: PostgresClient, outbox_table: str
     ) -> None:
@@ -950,13 +985,15 @@ class TestConsumeInOrder:
         async with runtime.scope():
             ctx = runtime.get_context()
             await _stage(ctx, ["a0", "a1", "a2", "a3"])
-            results = [await _relay(ctx, publish, in_order=True, max_attempts=3) for _ in range(3)]
+            results = [await _relay(ctx, publish, in_order=True, max_attempts=3) for _ in range(4)]
             rows = await _rows(pg_client, outbox_table)
 
+        # The pass that parks a1 ends there, so the parking commits before a2 goes out.
         assert [(one.published, one.retried, one.failed) for one in results] == [
             (1, 1, 0),
             (0, 1, 0),
-            (2, 0, 1),
+            (0, 0, 1),
+            (2, 0, 0),
         ]
         assert sent == ["a0", "a2", "a3"]
         assert {label: (row["status"], row["last_error"]) for label, row in rows.items()} == {

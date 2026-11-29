@@ -542,3 +542,22 @@ class TestRelayInOrder:
 
         assert seen == [in_order]
         assert result.published == 1
+
+
+class TestRelayInOrderEdges:
+    async def test_a_park_that_fails_is_not_logged_as_parked(self) -> None:
+        async def refuse(claim: OutboxClaim, payload: Any) -> None:
+            raise RuntimeError("too large")
+
+        async with _context() as (ctx, state):
+            _seed(state, 1)
+
+            with (
+                _scoped(_in_order_scope([])),
+                patch.object(MockOutboxStore, "mark_failed", side_effect=RuntimeError("db down")),
+                patch(_CORE_LOGGER) as log,
+                pytest.raises(RuntimeError, match="db down"),
+            ):
+                await _relay(ctx, refuse, in_order=True, max_attempts=1)
+
+        log.error.assert_not_called()
