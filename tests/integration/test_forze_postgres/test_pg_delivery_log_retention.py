@@ -642,3 +642,17 @@ async def test_a_default_partition_that_cannot_be_counted_leaves_the_count_unkno
         await holder.close()
 
     assert rotation.default_rows is None
+
+
+async def test_a_table_holding_a_days_name_outside_the_log_is_reported(
+    admin: psycopg.AsyncConnection, client: PostgresClient, log: PostgresQualifiedName
+) -> None:
+    (today,) = _days(await _today(admin), 0)
+    await admin.execute(
+        sql.SQL("CREATE TABLE {} (id uuid)").format(sql.Identifier(log.schema, today))
+    )
+
+    rotation = await rotate_delivery_log(client, log, **_KEEP)
+
+    assert today not in rotation.created
+    assert f"{today}: a table of that name exists outside the log" in rotation.held

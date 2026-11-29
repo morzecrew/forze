@@ -106,7 +106,18 @@ SELECT EXISTS (
 )
 """
 
+# Whether a partition's name is taken, and by a partition of the log.
+_EXISTING: Final = """
+SELECT to_regclass(format('%%I.%%I', %(schema)s::text, %(name)s::text)) IS NOT NULL,
+       EXISTS (
+           SELECT 1 FROM pg_inherits i
+            WHERE i.inhrelid = to_regclass(format('%%I.%%I', %(schema)s::text, %(name)s::text))
+              AND i.inhparent = to_regclass(format('%%I.%%I', %(schema)s::text, %(parent)s::text))
+       )
+"""
+
 _BUSY: Final = "another worker is rotating the log"
+_COLLISION: Final = "a table of that name exists outside the log"
 _GONE: Final = ""
 
 
@@ -461,11 +472,21 @@ async def _attach(
             if not await _hold(client, table, lock_timeout):
                 return _BUSY
 
-            if await client.fetch_value(
-                "SELECT to_regclass(format('%%I.%%I', %(schema)s::text, %(name)s::text)) IS NOT NULL",
-                {"schema": table.schema, "name": name},
-            ):
+            exists, attached = cast(
+                tuple[bool, bool],
+                await client.fetch_one(
+                    _EXISTING,
+                    {"schema": table.schema, "name": name, "parent": table.name},
+                    row_factory="tuple",
+                ),
+            )
+
+            # Made meanwhile by another worker, or a table of the application's in the way.
+            if attached:
                 return _GONE
+
+            if exists:
+                return _COLLISION
 
             await client.execute(
                 sql.SQL("CREATE TABLE {} (LIKE {})").format(partition, table.ident())
