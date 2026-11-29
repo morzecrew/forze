@@ -70,30 +70,37 @@ async def pg_clock(
     schema = f"clock_{uuid4().hex[:8]}"
     ident = sql.Identifier(schema)
     await admin.execute(sql.SQL("CREATE SCHEMA {}").format(ident))
-    await admin.execute(sql.SQL("CREATE TABLE {}.clock (at timestamptz NOT NULL)").format(ident))
-    await admin.execute(
-        sql.SQL("INSERT INTO {}.clock VALUES (%s::timestamptz)").format(ident), [start]
-    )
-    await admin.execute(
-        sql.SQL(
-            "CREATE FUNCTION {schema}.clock_timestamp() RETURNS timestamptz "
-            "LANGUAGE sql AS $$ SELECT at FROM {schema}.clock $$"
-        ).format(schema=ident)
-    )
+    client: PostgresClient | None = None
 
-    options = f"-c search_path={schema},public,pg_catalog"
-
-    if time_zone is not None:
-        options += f" -c TimeZone={time_zone}"
-
-    client = PostgresClient()
-    await client.initialize(
-        dsn=f"{dsn}?options={quote(options)}", config=PostgresConfig(min_size=1, max_size=2)
-    )
-
+    # From the schema on, so a setup that fails part-way leaves nothing behind.
     try:
+        await admin.execute(
+            sql.SQL("CREATE TABLE {}.clock (at timestamptz NOT NULL)").format(ident)
+        )
+        await admin.execute(
+            sql.SQL("INSERT INTO {}.clock VALUES (%s::timestamptz)").format(ident), [start]
+        )
+        await admin.execute(
+            sql.SQL(
+                "CREATE FUNCTION {schema}.clock_timestamp() RETURNS timestamptz "
+                "LANGUAGE sql AS $$ SELECT at FROM {schema}.clock $$"
+            ).format(schema=ident)
+        )
+
+        options = f"-c search_path={schema},public,pg_catalog"
+
+        if time_zone is not None:
+            options += f" -c TimeZone={time_zone}"
+
+        client = PostgresClient()
+        await client.initialize(
+            dsn=f"{dsn}?options={quote(options)}", config=PostgresConfig(min_size=1, max_size=2)
+        )
+
         yield PgClock(client=client, admin=admin, schema=schema)
 
     finally:
-        await client.close()
+        if client is not None:
+            await client.close()
+
         await admin.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(ident))
