@@ -293,8 +293,9 @@ retention = postgres_delivery_log_retention_lifecycle_step(
   as forze declares it. Each carries the table comment `forze delivery log partition`, and
   only a partition carrying it is dropped: never `DEFAULT`, and never one of yours, whatever
   its name. To hand the step a partition you made, comment it the same way. A delivery
-  stays in the log for at least `retention`, and at most one period and one tick's sleep
-  more.
+  stays in the log for at least `retention`, and at most one period, one tick's sleep and
+  the tick's own run more, while each drop gets its lock within `lock_timeout`; a drop that
+  does not waits for a later tick.
 - **One worker at a time.** A rotation makes its partitions in one transaction that first
   takes an advisory lock for the log, and does nothing when another replica holds it, so
   the step runs on every replica. Each drop is a transaction of its own that takes the lock

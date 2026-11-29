@@ -766,8 +766,10 @@ def postgres_delivery_log_retention_lifecycle_step(
     covers one *period* in UTC, is named ``<log>_YYYYMMDD`` for a day or ``<log>_YYYYMMDDHH``
     for an hour, and is marked :data:`PARTITION_MARK`; a partition without the mark is never
     dropped, whatever its name, and ``DEFAULT`` is only counted. So a delivery stays in the
-    log for at least *retention*, and at most one period and one sleep (*interval* with its
-    *jitter*) more.
+    log for at least *retention*. Past it, a partition goes at the first tick after its
+    period ends: one period, one sleep (*interval* with its *jitter*) and one tick's own run
+    more at most, while each drop is granted its lock within *lock_timeout*. A drop that is
+    not waits for a later tick.
 
     Each rotation takes an advisory lock for its log and skips when another worker holds
     it, so the step runs on every replica.
