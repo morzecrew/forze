@@ -199,6 +199,19 @@ whichever worker takes the scrape, unless every worker writes a snapshot through
 `worker_metrics_reader()` and `MetricsSnapshots`, which label each series
 `service_instance_id`. See [Several workers, one scrape](../running-in-prod/grafana-stack.md#several-workers-one-scrape).
 
+## Event loop
+
+`loop_lag_lifecycle_step()` — a background lifecycle step rather than an `instrument_*`
+call: add it to the lifecycle plan. See [Event-loop pauses](../running-in-prod/event-loop-pauses.md).
+
+| Metric | Instrument | Unit | Labels | Notes |
+|---|---|---|---|---|
+| `forze.event_loop.lag` | histogram | ms | — | how much later than asked the loop woke a timed wait, sampled every 50 ms by default; ms-ladder buckets installed by `bootstrap_telemetry` |
+
+A healthy loop stays under a millisecond. A p99 of tens of milliseconds means something
+holds the loop: a long callback, a full garbage collection, or a thread holding the
+interpreter.
+
 ## Durable execution
 
 `DurableTelemetry.create()`, wired into the durable runner.
