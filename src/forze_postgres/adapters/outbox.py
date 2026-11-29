@@ -96,7 +96,8 @@ class PostgresOutboxStore[M: BaseModel](
     ``pass_statement_timeout``, for the one before it to commit or roll back, and never
     claims past the rows it held. Its claim breaks ``created_at`` ties by ``id`` before the
     limit, and stops at the first row still waiting out a retry rather than relay past it.
-    Only consume storage has them; ``outbox_pass_scope`` refuses the rest.
+    It refuses to run inside a caller's transaction (``outbox_in_order_nested``). Only
+    consume storage has them; ``outbox_pass_scope`` refuses the rest.
     """
 
     client: PostgresClientPort
@@ -140,6 +141,16 @@ class PostgresOutboxStore[M: BaseModel](
             deadline=asyncio.get_running_loop().time() + config.pass_deadline.total_seconds()
         )
         owns_root = not self.client.is_in_transaction()
+
+        if in_order and not owns_root:
+            # Nested, a row the pass parks is not durable until the caller commits, and a
+            # second in-order pass in the same transaction holds the route already: it would
+            # relay past that row, and the caller's rollback would put the row back behind.
+            raise exc.precondition(
+                f"Outbox route {str(self.spec.name)!r}: an in-order pass runs in a "
+                "transaction of its own, not inside the caller's",
+                code="outbox_in_order_nested",
+            )
 
         async with self.client.transaction():
             if owns_root:

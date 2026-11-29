@@ -1008,6 +1008,31 @@ class TestConsumeInOrder:
             "a2": "pending",
         }
 
+    async def test_an_in_order_pass_refuses_to_run_inside_a_callers_transaction(
+        self, pg_client: PostgresClient, outbox_table: str
+    ) -> None:
+        # Nested, a pass's parking is not durable until the caller commits, and a second
+        # in-order pass in the same transaction already holds the route.
+        runtime = _runtime(pg_client, outbox_table)
+        sent: list[str] = []
+
+        async def publish(claim: OutboxClaim, payload: Any) -> None:
+            sent.append(payload.label)
+
+        async with runtime.scope():
+            ctx = runtime.get_context()
+            await _stage(ctx, ["a0"])
+
+            with pytest.raises(CoreException) as caught:
+                async with ctx.tx_ctx.scope("default"):
+                    await _relay(ctx, publish, in_order=True)
+
+            rows = await _rows(pg_client, outbox_table)
+
+        assert caught.value.code == "outbox_in_order_nested"
+        assert sent == []
+        assert rows["a0"]["status"] == "pending"
+
     async def test_a_row_refused_to_the_cap_is_parked_and_the_rows_behind_it_go_in_order(
         self, pg_client: PostgresClient, outbox_table: str
     ) -> None:
