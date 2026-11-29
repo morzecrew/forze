@@ -155,19 +155,22 @@ class RoutedPostgresDurableRunWakes:
         Its first start asks for no sweep: a routed call opened the pool that started it,
         the sweep's as a rule, and that call is on this database already. Asking anyway
         would have every sweep that opens a pool start another, without end when the
-        sweep's tenants outnumber the client's pools. A start after a failure does ask, for
-        what was announced while it was down.
+        sweep's tenants outnumber the client's pools. Any start after a failed attempt
+        does ask, for what was announced while it was not listening, a first attempt
+        that could not connect included.
         """
 
         source = PostgresDurableRunWakes(dsn=dsn, channel=self.channel)
         backoff = _ROUTE_RETRY_FIRST
-        started = False
+        # Only a first attempt that gets to listen starts quietly: one that failed first
+        # left a gap nobody listened through, whether or not it ever listened.
+        quiet = True
 
         def heard(name: str | None) -> None:
-            nonlocal started
+            nonlocal quiet
 
-            if name is None and not started:
-                started = True
+            if name is None and quiet:
+                quiet = False
                 return
 
             wake(name)
@@ -185,5 +188,6 @@ class RoutedPostgresDurableRunWakes:
                     channel=self.channel,
                 )
 
+            quiet = False
             await asyncio.sleep(backoff)
             backoff = min(backoff * 2, _ROUTE_RETRY_MAX)

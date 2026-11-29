@@ -110,3 +110,39 @@ async def test_a_routed_database_asks_for_a_sweep_only_when_it_listens_again(
     # The source's own start, then the database's start after its failure; not its first.
     assert starts == ["db", "db"]
     assert heard == [None, None]
+
+
+async def test_a_routed_database_that_could_not_connect_at_first_asks_once_it_listens(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(wakes_mod, "_ROUTE_RETRY_FIRST", 0.01)
+    routed = _routed()
+    starts: list[str] = []
+
+    async def unreachable_at_first(self: PostgresDurableRunWakes, wake: DurableRunWake) -> None:
+        starts.append(self.dsn)  # type: ignore[arg-type]
+
+        if len(starts) == 1:
+            raise ConnectionError("could not connect")  # before it ever listened
+
+        wake(None)
+        await asyncio.Event().wait()
+
+    heard: list[str | None] = []
+    monkeypatch.setattr(PostgresDurableRunWakes, "listen", unreachable_at_first)
+    routed._route_dsns[1] = "db"
+    listener = asyncio.create_task(
+        RoutedPostgresDurableRunWakes(client=routed).listen(heard.append)
+    )
+
+    for _ in range(100):
+        await asyncio.sleep(0.01)
+
+        if len(starts) == 2 and len(heard) == 2:
+            break
+
+    listener.cancel()
+    await asyncio.gather(listener, return_exceptions=True)
+
+    # Runs announced while it could not connect were heard by nobody: its first listen asks.
+    assert heard == [None, None]
