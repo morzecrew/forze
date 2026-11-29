@@ -2,18 +2,16 @@
 
 from __future__ import annotations
 
-from uuid import UUID, uuid4
+from uuid import uuid4
 
 import pytest
 
 from forze.application.contracts.authn import AuthnIdentity
 from forze.application.contracts.authz import (
     AuthzRequest,
-    AuthzScope,
     subject_from_authn,
 )
 from forze.application.contracts.document import DocumentCommandDepKey, DocumentQueryDepKey
-from forze.application.contracts.tenancy import TenantIdentity
 from forze.application.execution import Deps, ExecutionContext, InvocationMetadata
 from forze.base.exceptions import CoreException
 from forze_identity.authz.application.constants import AuthzResourceName
@@ -36,6 +34,10 @@ from tests.support.authz_grants import (
 )
 from tests.support.execution_context import (
     context_from_deps,
+)
+from tests.support.tenancy_detach_conformance import (
+    assigned_roles,
+    run_detach_drops_tenant_grants,
 )
 from tests.support.tenant_memberships import TENANCY_SPECS
 
@@ -305,9 +307,7 @@ async def test_a_principal_past_one_in_batch_resolves_in_full(pg_client: Postgre
         for name, table in tables.items()
     }
     ctx = context_from_deps(
-        _authz_pg_deps(pg_client, suffix=suffix).merge(
-            Deps.routed({DocumentCommandDepKey: writes})
-        )
+        _authz_pg_deps(pg_client, suffix=suffix).merge(Deps.routed({DocumentCommandDepKey: writes}))
     )
     principal_id, roles, permissions = await wide_catalog(ctx)
 
@@ -381,27 +381,9 @@ async def test_leaving_a_tenant_drops_the_roles_held_in_it(pg_client: PostgresCl
         binding_cmd=ctx.doc.command(principal_tenant_binding_spec),
         role_assignment=ra,
     )
-    t, u = uuid4(), uuid4()
+    grant, held = assigned_roles(ctx, ra)
 
-    async def held(tenant: UUID) -> set[str]:
-        with ctx.inv_ctx.bind_identity(tenant=TenantIdentity(tenant_id=tenant)):
-            return {r.role_key for r in await ra.list_roles(principal_id)}
-
-    await ra.assign_role(principal_id, "everywhere")
-    await ra.assign_role(principal_id, "analyst", scope=AuthzScope(tenant_id=t))
-    await ra.assign_role(principal_id, "analyst", scope=AuthzScope(tenant_id=u))
-    await management.attach_principal(principal_id, t)
-
-    await management.detach_principal(principal_id, t)
-
-    assert await held(t) == {"everywhere"}
-    assert await held(u) == {"everywhere", "analyst"}
-    assert not await management.list_principal_tenants(principal_id)
-
-    # Attached again, the principal starts with no tenant-held roles in T.
-    await management.attach_principal(principal_id, t)
-
-    assert await held(t) == {"everywhere"}
+    await run_detach_drops_tenant_grants(management, principal_id, grant=grant, held=held)
 
 
 async def test_the_binding_index_keeps_one_row_per_tenant(pg_client: PostgresClient) -> None:

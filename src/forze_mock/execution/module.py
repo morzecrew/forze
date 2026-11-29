@@ -252,6 +252,7 @@ from forze_mock.execution.factories import (
     ConfigurableMockStream,
     ConfigurableMockTokenLifecycle,
     ConstantMockPortFactory,
+    ConstantSimpleMockFactory,
     MockAuthzDecisionFactory,
     mock_blocking_journal_txmanager,
     mock_journal_txmanager,
@@ -277,6 +278,9 @@ class MockIdentityConfig:
     authn_routes: frozenset[StrKey] = frozenset({"main"})
     authz_routes: frozenset[StrKey] = frozenset({"main"})
     tenancy_routes: frozenset[StrKey] = frozenset({"main"})
+    detach_authz_route: StrKey | None = "main"
+    """Authz route whose grants a tenant's ``detach_principal`` drops, as
+    ``TenancyDepsModule(authz_route=...)``; ``None`` keeps them."""
 
 
 @final
@@ -693,9 +697,20 @@ class MockDepsModule(DepsModule):
             TenantResolverDepKey: route_simple_stubs(
                 MockTenantResolverPort, tenancy_keys, state=self.state
             ),
-            TenantManagementDepKey: route_simple_stubs(
-                MockTenantManagementPort, tenancy_keys, state=self.state
-            ),
+            TenantManagementDepKey: {
+                route: ConstantSimpleMockFactory(
+                    port=MockTenantManagementPort(
+                        state=self.state,
+                        route=str(route),
+                        authz_route=(
+                            None
+                            if id_cfg.detach_authz_route is None
+                            else str(id_cfg.detach_authz_route)
+                        ),
+                    )
+                )
+                for route in tenancy_keys
+            },
         }
 
         if self.authn_events:

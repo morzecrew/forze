@@ -34,6 +34,7 @@ REFUSED_FINDINGS: Final = frozenset(
         "type_family",
         "narrower_integer",
         "truncating",
+        "rounding",
         "refuses_null",
         "required_index_missing",
         "required_index_building",

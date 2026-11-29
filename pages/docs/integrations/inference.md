@@ -76,7 +76,8 @@ still go to the same endpoint.
     traffic must leave through an egress proxy, name it in the factory.
 
 The factory runs when the client opens, once. A client that cannot be built, as
-for a base URL with no valid port, closes the transport it was given.
+for a base URL with no valid port, closes the transport it was given. So does an
+`initialize` on a client already open, which keeps the transport it holds.
 
 `model_name` accepts a static name or a `(tenant_id) -> name` resolver for
 per-tenant models — the same namespace-tier pattern as a per-tenant bucket or
