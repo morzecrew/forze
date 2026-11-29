@@ -604,3 +604,26 @@ class TestRelayInOrderEdges:
                 await _relay(ctx, refuse, in_order=True, max_attempts=1)
 
         log.error.assert_not_called()
+
+    @pytest.mark.parametrize("raised", [exc.validation("unreadable"), RuntimeError("kms down")])
+    async def test_a_row_parked_as_poison_ends_the_pass(self, raised: Exception) -> None:
+        sent: list[int] = []
+
+        async def publish(claim: OutboxClaim, payload: Any) -> None:
+            sent.append(payload.n)
+
+        async def decrypt(_cipher: Any, payload: Any, **_: Any) -> Any:
+            if payload["n"] == 0:
+                raise raised
+
+            return payload
+
+        async with _context() as (ctx, state):
+            rows = _seed(state, 2)
+
+            with _scoped(_in_order_scope([])), patch(_DECRYPT, decrypt):
+                result = await _relay(ctx, publish, in_order=True)
+
+        assert (result.claimed, result.failed, result.published) == (2, 1, 0)
+        assert sent == []
+        assert rows[0].status == OutboxStatus.FAILED
