@@ -563,6 +563,18 @@ class TestRelayInOrderEdges:
 
         assert at_startup.value.code == at_pass.value.code == "outbox_in_order_unsupported"
 
+    async def test_a_scope_that_cannot_take_in_order_by_keyword_is_refused(self) -> None:
+        def positional(_self: Any, in_order: bool = False, /) -> Any:
+            return nullcontext(None)
+
+        async with _context() as (ctx, _state):
+            store = ctx.outbox.query(_SPEC)
+
+            with _scoped(positional), pytest.raises(CoreException) as caught:
+                require_in_order_passes(store)
+
+        assert caught.value.code == "outbox_in_order_unsupported"
+
     async def test_a_scope_whose_signature_cannot_be_read_is_left_to_the_call(self) -> None:
         class _Opaque:
             __signature__ = "unreadable"  # inspect.signature raises on it

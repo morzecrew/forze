@@ -202,7 +202,7 @@ class TransactionalOutboxPasses(Protocol):
 
 
 def _takes_in_order(scope: object) -> bool:
-    """Whether a ``pass_scope`` accepts ``in_order``: by name, or through ``**kwargs``."""
+    """Whether a ``pass_scope`` accepts ``in_order=``: by keyword, or through ``**kwargs``."""
 
     try:
         parameters = inspect.signature(scope).parameters.values()  # type: ignore[arg-type]
@@ -210,7 +210,11 @@ def _takes_in_order(scope: object) -> bool:
     except (TypeError, ValueError):  # no signature to read: let the call decide
         return True
 
-    return any(p.name == "in_order" or p.kind is p.VAR_KEYWORD for p in parameters)
+    keyword = (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)
+
+    return any(
+        p.kind is p.VAR_KEYWORD or (p.name == "in_order" and p.kind in keyword) for p in parameters
+    )
 
 
 # ....................... #
