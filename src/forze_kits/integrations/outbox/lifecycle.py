@@ -494,7 +494,17 @@ class _OutboxRelayBackgroundStartup(LifecycleHook):
                 stop = "retry"
                 break
 
-            if result.claimed == 0 or (self.limit is not None and result.claimed < self.limit):
+            # An in-order batch that parked a row stopped there, before the rest of its claim,
+            # so its short claim is not the end of the backlog.
+            parked_short = (
+                self.in_order
+                and result.failed > 0
+                and result.published + result.failed + result.retried < result.claimed
+            )
+
+            if result.claimed == 0 or (
+                self.limit is not None and result.claimed < self.limit and not parked_short
+            ):
                 stop = "drained"
                 break
 

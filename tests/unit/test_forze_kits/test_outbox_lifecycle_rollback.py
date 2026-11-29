@@ -540,3 +540,17 @@ class TestInOrderDrain:
 
         assert completed is False
         assert calls == [0, 1]
+
+    async def test_a_short_batch_it_stopped_partway_through_is_not_drained(self) -> None:
+        # A batch that parked its first row ended there; the rest of its claim is untouched.
+        startup = _startup(passes_roll_back=True, in_order=True, limit=10)
+        relay = AsyncMock(
+            side_effect=[OutboxRelayResult(claimed=2, failed=1), OutboxRelayResult(claimed=0)]
+        )
+        runtime = _runtime()
+
+        with patch.object(OutboxRelay, "to_queue", relay), patch(_LOGGER, MagicMock()):
+            async with runtime.scope():
+                passed = await startup._relay_once(runtime.get_context(), strict=True)
+
+        assert (relay.await_count, passed.stop) == (2, "drained")
