@@ -59,8 +59,12 @@ class EncryptingStreamCommand[M](StreamCommandPort[M]):
     # ....................... #
 
     async def append_many(self, items: Sequence[StreamAppend[M]]) -> list[str]:
-        """Seal every payload, then hand the batch to the wrapped command in one call, so it
-        keeps that command's round trips and failure semantics."""
+        """Seal every payload, then hand the batch to the wrapped command in one call.
+
+        The batch keeps the wrapped command's round trips, and how that command fails
+        once it has the batch. A payload that cannot be sealed fails the call before the
+        wrapped command is called, so nothing is appended, not even the items before it.
+        """
 
         sealed: list[StreamAppend[M]] = []
 

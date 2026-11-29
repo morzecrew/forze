@@ -55,6 +55,8 @@ so does any adapter that keeps the port's default. How a batch fails is the back
 - **Redis**: a batch Redis refuses while queuing, or loses to a dropped connection before
   `EXEC`, appends nothing. An item that fails while `EXEC` runs (a stream key holding
   another type) fails alone, and the call raises with the others appended.
+- **End-to-end encryption**: every payload is sealed before the batch reaches the backend,
+  so a payload that cannot be sealed fails the call with nothing appended.
 
 ## Pub/sub
 
