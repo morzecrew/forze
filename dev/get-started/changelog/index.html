@@ -11561,6 +11561,9 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 <li>
 <p><strong>Event-loop pauses can be measured and cut.</strong> <code>loop_lag_lifecycle_step()</code> records how late the loop wakes on <code>forze.event_loop.lag</code> and logs stalls. <code>interpreter_settle_lifecycle_step()</code> freezes the heap once startup has finished, so full collections skip it, and takes <code>switch_interval=</code>.</p>
 </li>
+<li>
+<p><strong>An outbox route can be relayed in order, across a handover too.</strong> <code>in_order=True</code> on <code>OutboxRelay</code>, <code>outbox_relay_background_lifecycle_step</code> or <code>RelayBinding</code> (Postgres <code>storage="consume"</code>) holds the route per pass and stops at a refused publish. A row refused <code>max_attempts</code> times is parked <code>failed</code>.</p>
+</li>
 </ul>
 <h3 id="changed">Changed<a class="headerlink" href="#changed" title="Permanent link">&para;</a></h3>
 <ul>

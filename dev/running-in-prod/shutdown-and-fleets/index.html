@@ -7507,7 +7507,9 @@ campaigns for a renewing lease, and the one that holds it runs your body until t
 lease is gone.</p>
 <p>Work that tolerates running everywhere needs neither. The framework's outbox relay,
 durable recovery and scheduler pollers and realtime sweeps are safe on every replica, so
-run them unwrapped.</p>
+run them unwrapped. An outbox route that must arrive in order needs no leader either:
+relay it <a href="../../recipes/transactional-outbox/#relaying-a-route-in-order">in order</a>, and
+its passes take turns on every replica and across a handover.</p>
 <div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">forze.application.contracts.dlock</span><span class="w"> </span><span class="kn">import</span> <span class="n">DistributedLockSpec</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">forze_kits.lifecycle</span><span class="w"> </span><span class="kn">import</span> <span class="n">LeadershipSpec</span><span class="p">,</span> <span class="n">leadership_lifecycle_step</span>
 

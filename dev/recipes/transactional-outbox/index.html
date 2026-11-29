@@ -5360,6 +5360,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#relaying-a-route-in-order" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Relaying a route in order
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#table-schema" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -6886,6 +6897,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#relaying-a-route-in-order" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Relaying a route in order
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#table-schema" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -7263,8 +7285,88 @@ partition keys), same-key events deliver in staged order on the happy path.</p>
 <p>Delivery is at-least-once and ordering is <strong>not</strong> guaranteed across retries — a
 rescheduled or <code>failed</code> row deliberately does not stall later rows of the same key,
 so one poison event never head-of-line blocks its aggregate. Consumers dedupe on
-<code>event_id</code> and tolerate reordering, via the <a href="../../data-events/events-sagas/">inbox</a>.</p>
+<code>event_id</code> and tolerate reordering, via the <a href="../../data-events/events-sagas/">inbox</a>.
+When a route must arrive in order, relay it <a href="#relaying-a-route-in-order">in order</a>.</p>
 </div>
+<h2 id="relaying-a-route-in-order">Relaying a route in order<a class="headerlink" href="#relaying-a-route-in-order" title="Permanent link">&para;</a></h2>
+<p>Some routes cannot be reordered at all: a stream of frames a client applies in sequence,
+a feed whose consumer drops anything older than what it has seen. Relay those with
+<code>in_order=True</code>. The store must run each pass in one transaction, which today means
+Postgres with <code>storage="consume"</code>:</p>
+<div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">forze_kits.integrations.outbox</span><span class="w"> </span><span class="kn">import</span> <span class="n">outbox_relay_background_lifecycle_step</span>
+
+<span class="n">relay_step</span> <span class="o">=</span> <span class="n">outbox_relay_background_lifecycle_step</span><span class="p">(</span>
+    <span class="n">outbox_spec</span><span class="o">=</span><span class="n">FRAMES</span><span class="p">,</span>
+    <span class="n">transport</span><span class="o">=</span><span class="s2">"stream"</span><span class="p">,</span>
+    <span class="n">stream_spec</span><span class="o">=</span><span class="n">FRAME_STREAM</span><span class="p">,</span>
+    <span class="n">reclaim_stale_after</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
+    <span class="n">in_order</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
+<span class="p">)</span>
+</code></pre></div>
+<p><code>RelayBinding</code>, <code>OutboxRelay</code> and the realtime relay steps take the same flag. A step whose
+store cannot relay in order fails startup with <code>outbox_in_order_unsupported</code>.</p>
+<p>An ordinary pass skips the rows another pass has locked. A second relay would then publish
+the route's newer rows before the batch the first one holds. So would a new leader whose
+predecessor's pass is still publishing because its process was paused, its batch was slow,
+or the lock backend lost the lease. An in-order pass holds its route until it commits
+instead. The next pass, on this replica or another, waits for it to commit or roll back,
+then claims from the oldest row still pending. In-order passes take turns, so the step is
+safe on every replica.</p>
+<p>The pass also stops at the first publish the destination refuses. The row counts an
+attempt and is claimable again at once, and the rest of the batch stays as it was. A
+backoff would let the rows after it go first. The next pass starts from the refused row,
+and the step waits for its next tick or wake before trying it.</p>
+<ul>
+<li><strong>A row that reaches <code>max_attempts</code> is the one gap.</strong> It is parked <code>failed</code>, counted in
+  the pass's <code>failed</code> and the outbox depth's <code>failed</code>, and logged as an error that names
+  the route, the ordering key and the event id. That pass ends there, so the parking
+  commits before anything behind the row is published. The next pass goes on without it,
+  so a consumer sees that key's later events without the parked one. Requeue it with
+  <code>requeue_failed</code>, or repair what it describes. <code>max_attempts</code> has no unlimited setting,
+  and no backoff spaces the attempts: each refused pass costs the row one. Size it for the
+  destination outage the route should wait out rather than skip.</li>
+<li><strong>Poison is parked at once.</strong> A row that cannot be decoded is parked <code>failed</code> without
+  using attempts, since no pass could publish it.</li>
+<li><strong>A row an ordinary relay rescheduled holds the route until it is due.</strong> Rows backed off
+  before the route was relayed in order are not passed: an in-order claim stops at the
+  first row still waiting out its retry.</li>
+<li><strong>The wait is bounded.</strong> A pass that waits longer than <code>pass_statement_timeout</code> for the
+  one before it fails and claims nothing. The step logs it and backs off, as it does for
+  any failed pass.</li>
+<li><strong>Duplicates stay possible.</strong> A pass that rolls back publishes its rows again in the next
+  one. A paused process may also publish rows of the batch it held after its successor has,
+  once it resumes. Consumers still dedupe on <code>event_id</code>. What they keep after deduplicating
+  is in staging order.</li>
+<li><strong>Every relay of the route must be in order.</strong> An ordinary relay running beside it still
+  skips locked rows.</li>
+</ul>
+<p>To relay from a <a href="../../running-in-prod/shutdown-and-fleets/#run-one-replicas-worth-of-work">leadership</a>
+body instead, for example beside other work only the leader does, loop over
+<code>OutboxRelay(in_order=True)</code> passes. Check the lease before each pass, and catch a failed
+pass, or the error ends the term:</p>
+<div class="highlight"><pre><span></span><code><span class="kn">import</span><span class="w"> </span><span class="nn">asyncio</span>
+
+<span class="kn">from</span><span class="w"> </span><span class="nn">forze.base.exceptions</span><span class="w"> </span><span class="kn">import</span> <span class="n">CoreException</span><span class="p">,</span> <span class="n">ExceptionKind</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">forze_kits.integrations.outbox</span><span class="w"> </span><span class="kn">import</span> <span class="n">OutboxRelay</span>
+
+
+<span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">relay_in_order</span><span class="p">(</span><span class="n">ctx</span><span class="p">,</span> <span class="n">term</span><span class="p">):</span>
+    <span class="n">relay</span> <span class="o">=</span> <span class="n">OutboxRelay</span><span class="p">(</span><span class="n">outbox_spec</span><span class="o">=</span><span class="n">FRAMES</span><span class="p">,</span> <span class="n">reclaim_stale_after</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">in_order</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+
+    <span class="k">while</span> <span class="k">await</span> <span class="n">term</span><span class="o">.</span><span class="n">held</span><span class="p">():</span>  <span class="c1"># one lease check before each pass</span>
+        <span class="k">try</span><span class="p">:</span>
+            <span class="n">result</span> <span class="o">=</span> <span class="k">await</span> <span class="n">relay</span><span class="o">.</span><span class="n">to_stream</span><span class="p">(</span><span class="n">ctx</span><span class="p">,</span> <span class="n">FRAME_STREAM</span><span class="p">,</span> <span class="n">limit</span><span class="o">=</span><span class="mi">100</span><span class="p">)</span>
+
+        <span class="k">except</span> <span class="n">CoreException</span> <span class="k">as</span> <span class="n">error</span><span class="p">:</span>
+            <span class="k">if</span> <span class="n">error</span><span class="o">.</span><span class="n">kind</span> <span class="ow">is</span> <span class="n">ExceptionKind</span><span class="o">.</span><span class="n">CONFIGURATION</span><span class="p">:</span>
+                <span class="k">raise</span>
+
+            <span class="k">await</span> <span class="n">asyncio</span><span class="o">.</span><span class="n">sleep</span><span class="p">(</span><span class="mi">1</span><span class="p">)</span>  <span class="c1"># a failed pass, such as one that waited too long</span>
+            <span class="k">continue</span>
+
+        <span class="k">if</span> <span class="n">result</span><span class="o">.</span><span class="n">retried</span> <span class="ow">or</span> <span class="n">result</span><span class="o">.</span><span class="n">claimed</span> <span class="o">&lt;</span> <span class="mi">100</span><span class="p">:</span>
+            <span class="k">await</span> <span class="n">asyncio</span><span class="o">.</span><span class="n">sleep</span><span class="p">(</span><span class="mf">0.05</span><span class="p">)</span>
+</code></pre></div>
 <h2 id="table-schema">Table schema<a class="headerlink" href="#table-schema" title="Permanent link">&para;</a></h2>
 <p>The outbox table is application-owned — you create and migrate it. The full DDL,
 indexes, migration steps, and the optional Hybrid Logical Clock ordering column
