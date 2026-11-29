@@ -121,6 +121,11 @@ class MockTenantManagementPort(_TenantRouteStore, TenantManagementPort):
     provisioner: TenantProvisionerPort | None = None
     """Optional per-tenant infrastructure provisioner run on :meth:`provision_tenant`."""
 
+    authz_route: str | None = "main"
+    """Mock authz route whose grants :meth:`detach_principal` drops for the tenant, as
+    ``TenancyDepsModule(authz_route=...)`` names the one whose roles it revokes. ``None``
+    keeps them, as ``detach_keeps_roles=True`` does."""
+
     async def provision_tenant(
         self,
         *,
@@ -165,9 +170,10 @@ class MockTenantManagementPort(_TenantRouteStore, TenantManagementPort):
         tenant_id: UUID,
     ) -> None:
         with self.state.lock:
-            # As TenancyDepsModule(authz_route=...) revokes the roles held in the tenant: the
-            # mock's authz plane always shares this state, so its tenant grants go too.
-            drop_tenant_grants(self.state, principal_id, tenant_id)
+            # As TenancyDepsModule(authz_route=...) revokes the roles held in the tenant.
+            if self.authz_route is not None:
+                drop_tenant_grants(self.state, self.authz_route, principal_id, tenant_id)
+
             entry = self._tenants().get(str(tenant_id))
 
             if entry is None:

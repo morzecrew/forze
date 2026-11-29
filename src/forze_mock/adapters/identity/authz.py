@@ -240,15 +240,13 @@ def _grant_store(state: MockState, route: str) -> set[tuple[str, str, str | None
     return _route_store(state, route).setdefault("grants", set())
 
 
-def drop_tenant_grants(state: MockState, principal_id: UUID, tenant_id: UUID) -> None:
-    """Drop the grants *principal_id* holds in *tenant_id* on every authz route; global ones
+def drop_tenant_grants(state: MockState, route: str, principal_id: UUID, tenant_id: UUID) -> None:
+    """Drop the grants *principal_id* holds in *tenant_id* on the authz *route*; global ones
     stay. What leaving a tenant does to the mock's seeded grants. The caller holds the lock."""
 
     pid, tid = str(principal_id), str(tenant_id)
-
-    for route in state.identity.get("authz", {}):
-        grants = _grant_store(state, route)
-        grants -= {g for g in grants if g[0] == pid and g[2] == tid}
+    grants = _grant_store(state, route)
+    grants -= {g for g in grants if g[0] == pid and g[2] == tid}
 
 
 @final
