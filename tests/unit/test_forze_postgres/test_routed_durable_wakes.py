@@ -13,7 +13,9 @@ import pytest
 
 pytest.importorskip("psycopg")
 
-from forze_postgres.adapters.durable import RoutedPostgresDurableRunWakes
+from forze.application.contracts.durable.function import DurableRunWake
+from forze_postgres.adapters.durable import PostgresDurableRunWakes, RoutedPostgresDurableRunWakes
+from forze_postgres.adapters.durable import wakes as wakes_mod
 from forze_postgres.kernel.client import RoutedPostgresClient
 from tests.support.secrets_fixtures import MemSecretsByPath, tenant_secret_ref
 
@@ -71,3 +73,40 @@ async def test_a_listen_whose_first_wake_fails_leaves_no_watch_behind() -> None:
         await RoutedPostgresDurableRunWakes(client=routed).listen(refuse)
 
     assert routed._route_watchers == {}
+
+
+async def test_a_routed_database_asks_for_a_sweep_only_when_it_listens_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(wakes_mod, "_ROUTE_RETRY_FIRST", 0.01)
+    routed = _routed()
+    starts: list[str] = []
+
+    async def flaky(self: PostgresDurableRunWakes, wake: DurableRunWake) -> None:
+        starts.append(self.dsn)  # type: ignore[arg-type]
+        wake(None)  # listening, as the real one says
+
+        if len(starts) == 1:
+            raise ConnectionError("listener connection lost")
+
+        await asyncio.Event().wait()
+
+    heard: list[str | None] = []
+    monkeypatch.setattr(PostgresDurableRunWakes, "listen", flaky)
+    routed._route_dsns[1] = "db"
+    listener = asyncio.create_task(
+        RoutedPostgresDurableRunWakes(client=routed).listen(heard.append)
+    )
+
+    for _ in range(100):
+        await asyncio.sleep(0.01)
+
+        if len(starts) == 2:
+            break
+
+    listener.cancel()
+    await asyncio.gather(listener, return_exceptions=True)
+
+    # The source's own start, then the database's start after its failure; not its first.
+    assert starts == ["db", "db"]
+    assert heard == [None, None]
