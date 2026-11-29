@@ -141,6 +141,6 @@ forward).
 | Workflows + schedules | Temporal | [Temporal](../../integrations/temporal.md) |
 | Event-driven functions | Inngest | [Inngest](../../integrations/inngest.md) |
 | Functions + steps + cron (self-hosted: run/step/schedule stores + `forze_kits` runner) | Postgres, MongoDB | [Postgres](../../integrations/postgres.md), [MongoDB](../../integrations/mongo.md) — see [Durable execution → Self-hosted](../../data-events/durable-execution.md#self-hosted-on-your-own-database) |
-| Run wakes (`DurableRunWakeSource`) | Postgres `LISTEN` | `PostgresDurableRunWakes` — see [Durable execution → Starting runs when they are recorded](../../data-events/durable-execution.md#starting-runs-when-they-are-recorded) |
+| Run wakes (`DurableRunWakeSource`) | Postgres `LISTEN`, MongoDB change streams | `PostgresDurableRunWakes`, `RoutedPostgresDurableRunWakes` (one listener per routed database), `MongoDurableRunWakes` — see [Durable execution → Starting runs when they are recorded](../../data-events/durable-execution.md#starting-runs-when-they-are-recorded) |
 
 A mock implements the surfaces so durable flows are testable without an engine, wakes included (`MockState.durable_wakes`).

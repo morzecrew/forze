@@ -17,6 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Durable runs start when recorded.** `durable_recovery_background_lifecycle_step(wake=...)` sweeps when a `DurableRunWakeSource` hears one: `PostgresDurableRunWakes` with `PostgresDurableRunConfig(wake_channel=...)`, or `MockState.durable_wakes`. Idle workers sleep until a delayed run is due (`DurableRunDueAware`).
 
+- **More durable wakes.** Retries and requeues wake recovery like a recorded run. `MongoDurableRunWakes` hears the run collection through a change stream (replica set or sharded), and `RoutedPostgresDurableRunWakes` listens on each database a `RoutedPostgresClient` routes to.
+
 - **Keyed timers for durable runs.** `enqueue(..., coalesce_due=DurableCoalesceDue.SOONER | REPLACE)` lets a submit that joins the waiting run move its due time, sooner only or re-armed as a debounce, and `run_in=` / `available_in=` delays a run on the store's clock.
 
 - **`forze_load` reads what the database did per call.** `LoadPlan(store=PostgresStore(dsn_env=...))` records each step's statements and database time per call (`pg_stat_statements`), WAL per thousand calls and the outbox backlog, and `forze load compare --fail-on statements:10%` gates on them.
@@ -25,7 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **A generated update can refuse a stale revision instead of merging it**: `AggregateKit(strict_revision=True)` or `build_document_registry(strict_revision=True)` raises `revision_mismatch` for any revision but the stored one, as `update(..., merge=False)` does.
 
-- **Access tokens can be signed with EdDSA**: `LocalAsymmetricSigner(private_key=<Ed25519 key>, algorithm="EdDSA")`, published by `jwks_document` as an `OKP` key.
+- **Access tokens can be signed with EdDSA**: `LocalAsymmetricSigner(private_key=<Ed25519 key>, algorithm="EdDSA")`, or `VaultTransitSigner(algorithm="EdDSA")` over an `ed25519` Transit key, published by `jwks_document` as an `OKP` key.
 
 - **An outbound HTTP client reads an upstream's own retry header on a 429**: `HttpConfig(retry_after_headers=(RetryAfterHeader("X-Lognex-Retry-After", "milliseconds"), ...))`, or `HttpSettings(retry_after_headers={name: unit})`, read in order before `Retry-After` into the error's `retry_after`.
 
@@ -35,15 +37,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Event-loop pauses can be measured and cut.** `loop_lag_lifecycle_step()` records how late the loop wakes on `forze.event_loop.lag` and logs stalls. `interpreter_settle_lifecycle_step()` freezes the heap once startup has finished, so full collections skip it, and takes `switch_interval=`.
 
+- **An outbox route can be relayed in order, across a handover too.** `in_order=True` on `OutboxRelay`, `outbox_relay_background_lifecycle_step` or `RelayBinding` (Postgres `storage="consume"`) holds the route per pass and stops at a refused publish. A row refused `max_attempts` times is parked `failed`.
+
 ### Changed
 
 - **Startup refuses a database-bookkept table whose revision trigger is `UPDATE OF` some columns** (**Breaking**): an update naming none of them left `rev` as it was. Make it fire on every update, or use `forze_bump_revision`.
 
 - **A forze model writes a `Decimal` without trailing zeros** (**Breaking**): `5.0000` comes out `"5"`, `5E+1` `"50"`, `-0E-8` `"0"`. A client that read the scale off the text must take it from the schema. A graph property filter still matches the old text; a vertex keyed by it keeps that key.
 
+- **Startup refuses a Postgres column that changes what forze writes** (**Breaking**): a `char(n)`, which pads it, a time column with fewer fractional digits, such as `timestamptz(0)`, or a `numeric` with a smaller scale. `forze schema diff` refuses them too. Alter the column to forze's declared type.
+
 ### Fixed
 
 - **A nested routed call no longer waits for its own scope.** After another tenant evicted a guarded routed client, a call inside an open `transaction()`, `bound_connection()`, `detached()` or `advisory_session_lock()` on it waited forever. It now reuses that client; outside callers wait for the replacement.
+
+- `MockTenantManagementPort.detach_principal` drops the grants seeded for the principal in that tenant on one authz route, `MockIdentityConfig.detach_authz_route` (`"main"`), as the real tenant management revokes the roles held there. Global grants stay.
+
+- `InferenceHttpClient.initialize` and `HttpClient.initialize` close a `transport` given to a client that is already open, which keeps the one it holds. `HttpClient` also closes it when the client cannot be built.
 
 ## [0.25.0] - 2026-11-27
 

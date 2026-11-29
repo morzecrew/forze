@@ -219,6 +219,95 @@ partition keys), same-key events deliver in staged order on the happy path.
     rescheduled or `failed` row deliberately does not stall later rows of the same key,
     so one poison event never head-of-line blocks its aggregate. Consumers dedupe on
     `event_id` and tolerate reordering, via the [inbox](../data-events/events-sagas.md).
+    When a route must arrive in order, relay it [in order](#relaying-a-route-in-order).
+
+## Relaying a route in order
+
+Some routes cannot be reordered at all: a stream of frames a client applies in sequence,
+a feed whose consumer drops anything older than what it has seen. Relay those with
+`in_order=True`. The store must run each pass in one transaction, which today means
+Postgres with `storage="consume"`:
+
+```python
+from forze_kits.integrations.outbox import outbox_relay_background_lifecycle_step
+
+relay_step = outbox_relay_background_lifecycle_step(
+    outbox_spec=FRAMES,
+    transport="stream",
+    stream_spec=FRAME_STREAM,
+    reclaim_stale_after=None,
+    in_order=True,
+)
+```
+
+`RelayBinding`, `OutboxRelay` and the realtime relay steps take the same flag. A step whose
+store cannot relay in order fails startup with `outbox_in_order_unsupported`.
+
+An ordinary pass skips the rows another pass has locked. A second relay would then publish
+the route's newer rows before the batch the first one holds. So would a new leader whose
+predecessor's pass is still publishing because its process was paused, its batch was slow,
+or the lock backend lost the lease. An in-order pass holds its route until it commits
+instead. The next pass, on this replica or another, waits for it to commit or roll back,
+then claims from the oldest row still pending. In-order passes take turns, so the step is
+safe on every replica.
+
+The pass also stops at the first publish the destination refuses. The row counts an
+attempt and is claimable again at once, and the rest of the batch stays as it was. A
+backoff would let the rows after it go first. The next pass starts from the refused row,
+and the step waits for its next tick or wake before trying it.
+
+- **A row that reaches `max_attempts` is the one gap.** It is parked `failed`, counted in
+  the pass's `failed` and the outbox depth's `failed`, and logged as an error that names
+  the route, the ordering key and the event id. That pass ends there, so the parking
+  commits before anything behind the row is published. The next pass goes on without it,
+  so a consumer sees that key's later events without the parked one. Requeue it with
+  `requeue_failed`, or repair what it describes. `max_attempts` has no unlimited setting,
+  and no backoff spaces the attempts: each refused pass costs the row one. Size it for the
+  destination outage the route should wait out rather than skip.
+- **Poison is parked at once.** A row that cannot be decoded is parked `failed` without
+  using attempts, since no pass could publish it.
+- **A row an ordinary relay rescheduled holds the route until it is due.** Rows backed off
+  before the route was relayed in order are not passed: an in-order claim stops at the
+  first row still waiting out its retry.
+- **The wait is bounded.** A pass that waits longer than `pass_statement_timeout` for the
+  one before it fails and claims nothing. The step logs it and backs off, as it does for
+  any failed pass.
+- **Duplicates stay possible.** A pass that rolls back publishes its rows again in the next
+  one. A paused process may also publish rows of the batch it held after its successor has,
+  once it resumes. Consumers still dedupe on `event_id`. What they keep after deduplicating
+  is in staging order.
+- **Every relay of the route must be in order.** An ordinary relay running beside it still
+  skips locked rows.
+
+To relay from a [leadership](../running-in-prod/shutdown-and-fleets.md#run-one-replicas-worth-of-work)
+body instead, for example beside other work only the leader does, loop over
+`OutboxRelay(in_order=True)` passes. Check the lease before each pass, and catch a failed
+pass, or the error ends the term:
+
+```python
+import asyncio
+
+from forze.base.exceptions import CoreException, ExceptionKind
+from forze_kits.integrations.outbox import OutboxRelay
+
+
+async def relay_in_order(ctx, term):
+    relay = OutboxRelay(outbox_spec=FRAMES, reclaim_stale_after=None, in_order=True)
+
+    while await term.held():  # one lease check before each pass
+        try:
+            result = await relay.to_stream(ctx, FRAME_STREAM, limit=100)
+
+        except CoreException as error:
+            if error.kind is ExceptionKind.CONFIGURATION:
+                raise
+
+            await asyncio.sleep(1)  # a failed pass, such as one that waited too long
+            continue
+
+        if result.retried or result.claimed < 100:
+            await asyncio.sleep(0.05)
+```
 
 ## Table schema
 

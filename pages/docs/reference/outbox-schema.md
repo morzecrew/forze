@@ -177,8 +177,19 @@ keeps `retain`.
   `pass_statement_timeout`, so keep `shutdown_drain_timeout` at least five times
   `pass_statement_timeout`; the defaults, 5 s and 1 s, just meet it. A closing statement
   that waits on a lock past the drain's end is cut with it, and that pass rolls back.
-- **A pass inside your transaction sets nothing.** Run a relay in a transaction of your own,
-  for example to check a lease before committing, and the pass becomes a savepoint in it:
+- **An in-order pass holds its route.** With `in_order=True` on the relay or its step, the
+  pass first takes a transaction-scoped advisory lock on the route, and on the tenant when
+  the outbox is tenant-aware, so a second in-order pass of the route waits for it to commit
+  or roll back instead of skipping its locked rows. Its claim breaks `created_at` ties by
+  `id`, since one flush stamps all its rows alike, and stops at the first row still waiting
+  out a retry. The wait is cut at `pass_statement_timeout`, and that pass fails and claims
+  nothing. An in-order pass refuses to run inside your own transaction
+  (`outbox_in_order_nested`): a row it parked would not be durable until you commit.
+  `retain` has no in-order passes: its claims commit, so a relay that dies leaves rows
+  `processing` that reclaim hands back after newer ones. See
+  [Relaying a route in order](../recipes/transactional-outbox.md#relaying-a-route-in-order).
+- **A pass inside your transaction sets nothing.** Run an ordinary relay in a transaction of
+  your own, for example to check a lease before committing, and the pass becomes a savepoint in it:
   your transaction's timeouts apply, and its rollback returns every row.
 - **Staging can wait for a pass.** Staging an event id whose row a pass has deleted but not
   yet committed waits for that pass to end.

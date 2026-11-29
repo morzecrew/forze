@@ -513,6 +513,25 @@ class TestTheTransportFactory:
         assert refused.value.kind is ExceptionKind.CONFIGURATION
 
     @pytest.mark.asyncio
+    async def test_a_transport_given_to_an_open_client_is_closed(self) -> None:
+        client = InferenceHttpClient()
+        first, second = _ClosingTransport(_ok), _ClosingTransport(_ok)
+        await client.initialize("https://api.deepseek.test", transport=first)
+
+        try:
+            await client.initialize("https://api.deepseek.test", transport=second)
+
+            assert second.closed
+            assert not first.closed
+
+            await client.initialize("https://api.deepseek.test", transport=first)
+
+            assert not first.closed
+
+        finally:
+            await client.close()
+
+    @pytest.mark.asyncio
     async def test_a_client_that_cannot_be_built_closes_its_transport(self) -> None:
         transport = _ClosingTransport(_ok)
 

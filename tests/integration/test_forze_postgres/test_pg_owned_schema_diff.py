@@ -702,6 +702,43 @@ async def test_a_column_narrower_than_declared_is_refused(
     assert "narrower than forze's" in render_diff(deltas, version="9.9.9")
 
 
+@pytest.mark.parametrize("modified", ["timestamptz(0)", "timestamptz(3)"])
+async def test_a_timestamp_with_fewer_fractional_digits_is_refused(
+    dsn: str, admin, schema: str, modified: str
+) -> None:
+    # timestamptz(0) rounds every write to the second, without an error.
+    await _create_schema(admin, schema)
+    relations = owned_relations(_deps(schema)).bound
+    await _run(admin, render_sql(relations, version="9.9.9"))
+    await admin.execute(
+        sql.SQL(
+            cast(LiteralString, f"ALTER TABLE {{}} ALTER COLUMN created_at TYPE {modified}")
+        ).format(sql.Identifier(schema, "durable_run"))
+    )
+
+    deltas = await _diff(dsn, relations)
+
+    assert diff_outcome(deltas) == "refusal", render_diff(deltas, version="9.9.9")
+    assert "narrower than forze's timestamptz" in render_diff(deltas, version="9.9.9")
+
+
+async def test_a_timestamp_at_full_precision_spelled_out_is_in_sync(
+    dsn: str, admin, schema: str
+) -> None:
+    await _create_schema(admin, schema)
+    relations = owned_relations(_deps(schema)).bound
+    await _run(admin, render_sql(relations, version="9.9.9"))
+    await admin.execute(
+        sql.SQL("ALTER TABLE {} ALTER COLUMN created_at TYPE timestamptz(6)").format(
+            sql.Identifier(schema, "durable_run")
+        )
+    )
+
+    deltas = await _diff(dsn, relations)
+
+    assert diff_outcome(deltas) == "in_sync", render_diff(deltas, version="9.9.9")
+
+
 async def test_a_varchar_status_column_still_matches_the_declared_predicate(
     dsn: str, admin, schema: str
 ) -> None:

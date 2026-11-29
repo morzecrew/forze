@@ -57,7 +57,7 @@ lifecycle = LifecyclePlan.from_steps(vault_lifecycle_step())
 | Raw client | `VaultClient` | `VaultClientDepKey` |
 | Key management (envelope encryption) | `VaultTransitKeyManagement` (Transit) | `KeyManagementDepKey` |
 | Per-tenant KEK provisioning | `VaultTransitTenantProvisioner` (Transit) | via `TenantProvisionerPort` |
-| Token signing (RS256 / ES256) | `VaultTransitSigner` (Transit) | via the identity authn signer |
+| Token signing (RS256 / ES256 / EdDSA) | `VaultTransitSigner` (Transit) | via the identity authn signer |
 
 ## Notes
 
@@ -71,8 +71,9 @@ lifecycle = LifecyclePlan.from_steps(vault_lifecycle_step())
 - **Transit** is a separate mount from KV. `VaultTransitKeyManagement` is the KMS
   backend for [envelope encryption](../identity-tenancy-enc/encryption.md) (the KEK never
   leaves Vault), `VaultTransitTenantProvisioner` creates a tenant's Transit key
-  on onboarding, and `VaultTransitSigner` signs JWTs (RS256/ES256) without the
-  private key leaving Vault.
+  on onboarding, and `VaultTransitSigner` signs JWTs without the private key leaving
+  Vault: `RS256` with an `rsa-2048` (or larger) key, `ES256` with `ecdsa-p256`, and
+  `EdDSA` with `ed25519`, whose public key the JWKS serves as an `OKP` key.
 - KV v2 assigns **native version tokens**, so the secrets lifecycle plane
   (watchers, hot reload, the rotator) works over Vault without content hashing —
   and `current_version` is served from KV metadata, never reading the payload.

@@ -48,6 +48,7 @@ from forze.application.contracts.durable.function import (
     DurableRunDueAware,
     DurableRunStatus,
     DurableRunStorePort,
+    DurableRunWakeSource,
     DurableScheduleRecord,
     DurableScheduleStorePort,
     bind_durable_run,
@@ -1779,6 +1780,121 @@ NEXT_DUE_OUTCOME: dict[str, Any] = {
     "unbound_sees_every_tenant": True,
 }
 """What :func:`run_next_due_scenario` answers on every engine, the mock included."""
+
+
+# ....................... #
+
+_NOTHING = "<nothing heard>"
+
+
+async def run_wake_scenario(
+    store: DurableRunStorePort,
+    wakes: DurableRunWakeSource,
+    *,
+    quiet: float = 0.4,
+) -> dict[str, Any]:
+    """Hear, through *wakes*, every write that leaves a run waiting to be claimed.
+
+    A recorded run, a delayed one, a join that moves a waiting run's due time, a retry
+    and a requeue are each heard under the run's own function; a join that keeps the due
+    time, a submit made with ``wake=False`` (recording a run or moving one's due time), a
+    claim and a landing are not. Each source says it is listening first. *quiet* is how long silence is awaited.
+    """
+
+    heard: asyncio.Queue[str | None] = asyncio.Queue()
+    listener = asyncio.create_task(wakes.listen(heard.put_nowait))
+    lease = timedelta(minutes=5)
+    out: dict[str, Any] = {}
+
+    async def next_heard() -> str | None:
+        try:
+            return await asyncio.wait_for(heard.get(), timeout=10)
+        except TimeoutError:
+            return _NOTHING
+
+    async def silence() -> list[str | None]:
+        await asyncio.sleep(quiet)
+        drained: list[str | None] = []
+
+        while not heard.empty():
+            drained.append(heard.get_nowait())
+
+        return drained
+
+    try:
+        out["listening"] = await next_heard()
+
+        await store.enqueue("recorded", input_json=None)
+        out["recorded"] = await next_heard()
+
+        await store.enqueue(
+            "timer", input_json=None, coalesce_key="t", available_in=timedelta(hours=1)
+        )
+        out["delayed"] = await next_heard()
+        await store.enqueue("timer", input_json=None, coalesce_key="t")
+        out["join_keeping_due"] = await silence()
+        await store.enqueue(
+            "other", input_json=None, coalesce_key="t", coalesce_due=DurableCoalesceDue.SOONER
+        )
+        out["join_moving_due"] = await next_heard()
+        await store.enqueue(
+            "quiet",
+            input_json=None,
+            coalesce_key="q",
+            available_in=timedelta(hours=1),
+            wake=False,
+        )
+        await store.enqueue(
+            "quiet",
+            input_json=None,
+            coalesce_key="q",
+            coalesce_due=DurableCoalesceDue.SOONER,
+            wake=False,
+        )
+        out["unannounced_join_moving_due"] = await silence()
+
+        own = await store.enqueue("retried", input_json=None, wake=False)
+        out["claimed_by_its_submitter"] = await silence()
+        claimed = await store.begin(own.run_id, lease_for=lease)
+        assert claimed is not None
+        out["claim"] = await silence()
+        await store.mark_retry(
+            own.run_id,
+            error="blip",
+            available_at=utcnow() + timedelta(hours=1),
+            fence=claimed.attempts,
+        )
+        out["retry"] = await next_heard()
+
+        failing = await store.enqueue("requeued", input_json=None, wake=False)
+        taken = await store.begin(failing.run_id, lease_for=lease)
+        assert taken is not None
+        await store.fail(failing.run_id, error="boom", fence=taken.attempts)
+        out["landing"] = await silence()
+        await cast(DurableRunAdminPort, store).requeue_failed(run_ids=[failing.run_id])
+        out["requeue"] = await next_heard()
+
+    finally:
+        listener.cancel()
+        await asyncio.gather(listener, return_exceptions=True)
+
+    return out
+
+
+WAKE_OUTCOME: dict[str, Any] = {
+    "listening": None,
+    "recorded": "recorded",
+    "delayed": "timer",
+    "join_keeping_due": [],
+    "join_moving_due": "timer",
+    "unannounced_join_moving_due": [],
+    "claimed_by_its_submitter": [],
+    "claim": [],
+    "retry": "retried",
+    "landing": [],
+    "requeue": "requeued",
+}
+"""What :func:`run_wake_scenario` answers on every engine that has a wake source."""
 
 
 # ....................... #

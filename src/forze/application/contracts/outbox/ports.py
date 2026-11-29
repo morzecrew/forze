@@ -1,5 +1,6 @@
 """Outbox command and query port protocols."""
 
+import inspect
 from collections.abc import Awaitable, Sequence
 from contextlib import AbstractAsyncContextManager, nullcontext
 from datetime import datetime
@@ -7,6 +8,8 @@ from typing import Any, Protocol, cast, runtime_checkable
 from uuid import UUID
 
 from pydantic import BaseModel
+
+from forze.base.exceptions import exc
 
 from ..deps.keys import implements
 from .specs import OutboxSpec
@@ -128,14 +131,14 @@ class OutboxQueryPort(Protocol):
         ids: Sequence[UUID],
         *,
         attempts: int,
-        available_at: datetime,
+        available_at: datetime | None,
         error: str | None = None,
     ) -> Awaitable[int]:
         """Reschedule claimed rows for a future retry; returns rows updated.
 
         Returns claimed rows to ``pending`` with the durable retry counter set
         to *attempts* and the row invisible to :meth:`claim_pending` until
-        *available_at*.
+        *available_at*. ``None`` leaves them claimable at once.
         """
         ...  # pragma: no cover
 
@@ -179,11 +182,18 @@ class TransactionalOutboxPasses(Protocol):
         """
         ...  # pragma: no cover
 
-    def pass_scope(self) -> AbstractAsyncContextManager[OutboxPassBudget | None]:
+    def pass_scope(
+        self, *, in_order: bool = False
+    ) -> AbstractAsyncContextManager[OutboxPassBudget | None]:
         """Scope one relay pass: its claim, publishes and marks.
 
         A store whose claim only locks its rows runs the pass in a transaction here and yields
         the :class:`~.OutboxPassBudget` that bounds it; otherwise the scope does nothing.
+
+        With *in_order*, the pass also holds its route until it ends: another in-order pass of
+        the route waits for it to commit or roll back before it claims, so it never claims
+        past rows this one still holds. A store with no in-order passes need not accept the
+        argument; :func:`outbox_pass_scope` passes it only when it is set.
         """
         ...  # pragma: no cover
 
@@ -191,14 +201,72 @@ class TransactionalOutboxPasses(Protocol):
 # ....................... #
 
 
-def outbox_pass_scope(port: object) -> AbstractAsyncContextManager[OutboxPassBudget | None]:
+def _takes_in_order(scope: object) -> bool:
+    """Whether a ``pass_scope`` accepts ``in_order=``: by keyword, or through ``**kwargs``."""
+
+    try:
+        parameters = inspect.signature(scope).parameters.values()  # type: ignore[arg-type]
+
+    except (TypeError, ValueError):  # no signature to read: let the call decide
+        return True
+
+    keyword = (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)
+
+    return any(
+        p.kind is p.VAR_KEYWORD or (p.name == "in_order" and p.kind in keyword) for p in parameters
+    )
+
+
+# ....................... #
+
+
+def require_in_order_passes(port: object) -> None:
+    """Refuse *port* for in-order relaying unless it runs each pass in one transaction.
+
+    :raises CoreException: ``configuration`` (``outbox_in_order_unsupported``) for a port
+        whose passes do not run in one transaction: its claims commit, so a relay that dies
+        leaves rows claimed that are relayed after newer ones. Also for one whose
+        ``pass_scope`` takes no ``in_order``, which therefore holds no route.
+    """
+
+    passes = cast(TransactionalOutboxPasses, port)
+
+    if (
+        not implements(port, TransactionalOutboxPasses)
+        or passes.transactional_passes is not True
+        or not _takes_in_order(passes.pass_scope)
+    ):
+        raise exc.configuration(
+            "An in-order outbox relay needs a store that runs each pass in one "
+            "transaction and holds its route for the pass, such as Postgres with "
+            "storage='consume'",
+            code="outbox_in_order_unsupported",
+        )
+
+
+# ....................... #
+
+
+def outbox_pass_scope(
+    port: object, *, in_order: bool = False
+) -> AbstractAsyncContextManager[OutboxPassBudget | None]:
     """*port*'s pass scope when its backend implements :class:`TransactionalOutboxPasses`.
 
     Any other port gets a scope that does nothing and yields ``None``. The scope is taken
     from *port* itself, so the wrappers resolution put around it still apply.
+
+    :raises CoreException: ``configuration`` (``outbox_in_order_unsupported``) for an
+        *in_order* pass on a port :func:`require_in_order_passes` refuses.
     """
 
+    passes = cast(TransactionalOutboxPasses, port)
+
+    if in_order:
+        require_in_order_passes(port)
+
+        return passes.pass_scope(in_order=True)
+
     if implements(port, TransactionalOutboxPasses):
-        return cast(TransactionalOutboxPasses, port).pass_scope()
+        return passes.pass_scope()
 
     return nullcontext(None)

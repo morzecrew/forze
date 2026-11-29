@@ -16,7 +16,7 @@ from typing import Final, Literal, final
 import attrs
 
 from ..introspect import IndexShapeInfo, PostgresIntrospector, PostgresRelationKind, PostgresType
-from ..introspect.utils import normalize_pg_type
+from ..introspect.utils import normalize_pg_type, strip_type_modifier
 from .bookkeeping import BookkeepingDelta
 from .matching import (
     catalog_keys,
@@ -28,6 +28,7 @@ from .matching import (
     key_columns,
     narrower,
     retired_mismatch,
+    rounds,
     same_keys,
     satisfies,
     text_columns,
@@ -202,18 +203,28 @@ def _add_column(relation: BoundOwnedRelation, column: OwnedColumn) -> Block:
     )
 
 
-def _narrower_finding(declared: str, found: PostgresType) -> str:
-    """The finding for a column narrower than declared, of the family *declared*.
+_CHANGES: Final = {"rounding": "rounds", "truncating": "cuts or pads"}
+"""What a column with a value-changing finding does to a value, for its refusal."""
 
-    Packed HLCs and epoch milliseconds overflow a smaller integer on every write, and
-    ``name`` cuts a value past 63 bytes without an error, so two keys sharing a prefix
-    become one. A length-limited text column refuses only a long value, and says so.
+
+def _narrower_finding(declared: str, found: PostgresType) -> str:
+    """The finding for a column narrower than the declared type *declared*.
+
+    Packed HLCs and epoch milliseconds overflow a smaller integer on every write. A time type
+    with fewer fractional digits, or a ``numeric`` with a smaller scale, rounds a value
+    without an error, ``name`` cuts one past 63 bytes, so two keys sharing a prefix become
+    one, and ``char(n)`` pads one and ignores its trailing spaces. A ``varchar(n)``, or a
+    ``numeric`` with fewer integer digits, refuses only a value that does not fit, and says so.
     """
 
-    if declared == "integer":
+    if type_family(declared) == "integer":
         return "narrower_integer"
 
-    if normalize_pg_type(found.base) == "name":
+    if rounds(declared, found):
+        return "rounding"
+
+    # char(n) pads what it stores and ignores trailing spaces, so a value reads back changed.
+    if normalize_pg_type(strip_type_modifier(found.base)) in ("name", "char", "bpchar"):
         return "truncating"
 
     return "narrower"
@@ -246,13 +257,22 @@ def _compare_column(
 
     if narrower(column.type, found):
         found_type = quote_ident(found.formatted or found.base)
-        refusals.append(
-            _refusal(
-                f"column {name} of {table} is {found_type}, narrower than forze's {column.type}.",
+        finding = _narrower_finding(column.type, found)
+        narrower_than = f"column {name} of {table} is {found_type}, narrower than forze's"
+        changes = _CHANGES.get(finding)
+        # A column that changes a value is refused at any width: only the declared type fits.
+        lines = (
+            (
+                f"{narrower_than} {column.type}.",
                 "A value the adapter writes may not fit; widen the column.",
-                finding=_narrower_finding(declared, found),
+            )
+            if changes is None
+            else (
+                f"{narrower_than} {column.type}: it {changes} what the adapter writes, without an error.",
+                f"Alter the column to {column.type}.",
             )
         )
+        refusals.append(_refusal(*lines, finding=finding))
 
     if not column.nullable and not found.not_null:
         refusals.append(
