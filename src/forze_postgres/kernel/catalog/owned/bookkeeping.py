@@ -469,6 +469,53 @@ def _differs(binding: BookkeepingBinding, trigger: TriggerInfo, created: str) ->
     )
 
 
+def _warning(finding: str, text: str) -> Block:
+    return Block(comments=(text,), finding=finding)
+
+
+def _table_warnings(
+    table: str, triggers: Sequence[TriggerInfo], unbumped: Sequence[str]
+) -> list[Block]:
+    """What is wrong with the table's revision bump as a whole: a leaf partition without one,
+    one of the table's own restricted to some columns, or forze's beside one of its own."""
+
+    warnings: list[Block] = []
+
+    if unbumped:
+        warnings.append(
+            _warning(
+                "bookkeeping_partition_unbumped",
+                f"partition(s) {', '.join(sorted(unbumped))} of {table} have no enabled "
+                "revision trigger, so updates there leave rev as it was; startup refuses the "
+                "table. Enable the trigger on each.",
+            )
+        )
+
+    if restricted := _own_bump(triggers, restricted=True):
+        warnings.append(
+            _warning(
+                "bookkeeping_bump_restricted",
+                f"{table} bumps rev with {', '.join(sorted(restricted))} only on an update of "
+                "its columns; startup refuses it. Drop it for forze's, or make it fire on every "
+                "update.",
+            )
+        )
+
+    own = _own_bump(triggers)
+
+    if own and any(t.name == BUMP_TRIGGER for t in triggers):
+        warnings.append(
+            _warning(
+                "bookkeeping_bumped_twice",
+                f"{table} has forze's {quote_ident(BUMP_TRIGGER)} and its own revision "
+                f"trigger(s) {', '.join(sorted(own))}: each update bumps rev more than once. "
+                "Keep one.",
+            )
+        )
+
+    return warnings
+
+
 def _diff_triggers(
     binding: BookkeepingBinding,
     triggers: Sequence[TriggerInfo],
@@ -478,71 +525,24 @@ def _diff_triggers(
     by_name = {t.name: t for t in triggers}
     created = dict(create_triggers(binding))
     statements: list[Block] = []
-    warnings: list[Block] = []
+    warnings = _table_warnings(table, triggers, unbumped)
     notes: list[Block] = []
-
-    if unbumped:
-        warnings.append(
-            Block(
-                comments=(
-                    (
-                        f"partition(s) {', '.join(sorted(unbumped))} of {table} have no enabled "
-                        "revision trigger, so updates there leave rev as it was; startup refuses "
-                        "the table. Enable the trigger on each."
-                    ),
-                ),
-                finding="bookkeeping_partition_unbumped",
-            )
-        )
-
-    if restricted := _own_bump(triggers, restricted=True):
-        warnings.append(
-            Block(
-                comments=(
-                    (
-                        f"{table} bumps rev with {', '.join(sorted(restricted))} only on an update "
-                        "of its columns; startup refuses it. Drop it for forze's, or make it fire "
-                        "on every update."
-                    ),
-                ),
-                finding="bookkeeping_bump_restricted",
-            )
-        )
+    # A bump of some columns blocks forze's too: both would fire on those columns.
     keeps_own = {
-        BUMP_TRIGGER: _own_bump(triggers),
+        BUMP_TRIGGER: _own_bump(triggers) + _own_bump(triggers, restricted=True),
         HISTORY_INSERT_TRIGGER: _own_history(triggers),
         HISTORY_UPDATE_TRIGGER: _own_history(triggers),
     }
 
-    if BUMP_TRIGGER in by_name and keeps_own[BUMP_TRIGGER]:
-        warnings.append(
-            Block(
-                comments=(
-                    (
-                        f"{table} has forze's {quote_ident(BUMP_TRIGGER)} and its own revision "
-                        f"trigger(s) {', '.join(sorted(keeps_own[BUMP_TRIGGER]))}: each update "
-                        "bumps rev more than once. Keep one."
-                    ),
-                ),
-                finding="bookkeeping_bumped_twice",
-            )
-        )
-
     for name, expected in _expected(binding).items():
         found = by_name.get(name)
+        own = keeps_own[name]
 
         if found is not None:
             if not _matches(binding, found, expected):
                 warnings.append(_differs(binding, found, created[name]))
 
-            continue
-
-        own = keeps_own[name]
-
-        if name == BUMP_TRIGGER and restricted:
-            continue  # a second bump would fire twice on those columns; the warning says what to do
-
-        if own:
+        elif own:
             notes.append(
                 Block(
                     comments=(
@@ -553,11 +553,11 @@ def _diff_triggers(
                     ),
                 )
             )
-            continue
 
-        statements.append(
-            Block(comments=(f"{quote_ident(name)} is missing",), statement=created[name])
-        )
+        else:
+            statements.append(
+                Block(comments=(f"{quote_ident(name)} is missing",), statement=created[name])
+            )
 
     return BookkeepingDelta(
         label=_header(binding),
