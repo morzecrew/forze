@@ -181,12 +181,14 @@ class TestWake:
         async with runtime.scope():
             ctx = runtime.get_context()
             await step.startup(ctx)
-            await asyncio.sleep(0.5)
+            await asyncio.sleep(1.0)
             await step.shutdown(ctx)
 
-        # Never backed off past the interval the loop sweeps on anyway.
+        # Never backed off past the 0.2 s interval the loop sweeps on anyway: about five
+        # attempts in the second. A backoff starting at its 1 s floor makes one or two, a
+        # second apart; the margins leave room for a loaded runner's pauses.
         assert len(listens) >= 3
-        assert max(b - a for a, b in pairwise(listens)) < 0.3
+        assert max(b - a for a, b in pairwise(listens)) < 0.8
 
     async def test_a_failing_sweep_waits_out_its_delay_whatever_it_hears(self) -> None:
         state = MockState()
