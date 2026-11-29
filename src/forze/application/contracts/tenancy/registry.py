@@ -253,7 +253,10 @@ class TenantClientRegistry[C, R]:
 
         On a guarded registry the scope holds a lease: a concurrent eviction
         (rotation signal, LRU overflow) drains the client only after the scope
-        exits. On a simple registry there is no lease — the client is handed out
+        exits. Inside that scope, a nested ``use`` for the same tenant gets the same
+        client, even while it drains, so a call nested in a transaction or a held lock
+        never waits for its own scope; a caller outside it waits for the replacement.
+        On a simple registry there is no lease — the client is handed out
         as-is, and a concurrent eviction disposes it mid-use, exactly the exposure
         :meth:`get` already has. Callers that need the lease opt in with
         ``guarded=True``; the access pattern stays the same either way.
