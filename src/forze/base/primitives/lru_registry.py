@@ -708,17 +708,14 @@ class GuardedLruRegistry(Generic[K, V, R]):
 
         # The key's own lease first: after a rotation its slot may be another key's, and a
         # call nested in the key's transaction must stay on the transaction's client.
-        for held_key, entry in leases:
-            if held_key == key:
-                return entry
+        own = next((entry for held_key, entry in leases if held_key == key), None)
+
+        if own is not None:
+            return own
 
         slot = self._current_slot(key)
 
-        for _, entry in leases:
-            if entry.key == slot:
-                return entry
-
-        return None
+        return next((entry for _, entry in leases if entry.key == slot), None)
 
     # ....................... #
 
