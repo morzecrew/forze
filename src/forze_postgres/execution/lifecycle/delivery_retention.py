@@ -634,8 +634,8 @@ class _DeliveryLogRetentionStartup(LifecycleHook):
         return self.control.loop_name
 
     async def stop(self, *, deadline: float) -> bool:
-        """Stop the loop between ticks. A rotation is one transaction, so a tick cut short
-        rolls back whole and the next one does its work."""
+        """Stop the loop between ticks. Each partition made or dropped commits on its own, so
+        a tick cut short keeps what it finished, and a later tick does what is still due."""
 
         return await self.control.stop(deadline=deadline)
 
@@ -682,13 +682,13 @@ class _DeliveryLogRetentionStartup(LifecycleHook):
         stores: Mapping[str, PostgresOutboxStore[Any]],
         tenant: UUID | None = None,
     ) -> None:
-        seen: set[tuple[int, str]] = set()
+        seen: set[tuple[int, str, str]] = set()
 
         for route, store in stores.items():
             try:
                 table = await resolve_postgres_qname(cast(Any, store.config.delivery_log), tenant)
                 # Routes sharing one log, through one client, rotate it once a tick.
-                log = (id(store.client), table.string())
+                log = (id(store.client), table.schema, table.name)
 
                 if log in seen:
                     continue

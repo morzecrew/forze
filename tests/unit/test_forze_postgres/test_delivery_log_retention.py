@@ -195,6 +195,22 @@ class TestRotate:
 
 
 class TestTick:
+    async def test_logs_whose_joined_names_match_are_still_two(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        rotated, done = _recording(monkeypatch, calls=2)
+        logs = {"orders": ("a.b", "log"), "invoices": ("a", "b.log")}
+        configs = {
+            name: PostgresOutboxConfig(relation=("app", name), storage="consume", delivery_log=log)
+            for name, log in logs.items()
+        }
+        ctx = context_from_deps(PostgresDepsModule(client=PostgresClient(), outboxes=configs)())
+        specs = [OutboxSpec(name=name, codec=PydanticModelCodec(_Payload)) for name in configs]
+
+        await _run_until(_step(specs=specs, interval=timedelta(hours=1)), ctx, done)
+
+        assert sorted(rotated) == ["b.log", "log"]
+
     async def test_routes_sharing_one_log_rotate_it_once(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
