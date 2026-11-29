@@ -136,6 +136,9 @@ class RelayBinding:
     shutdown_drain_timeout: timedelta = timedelta(seconds=5)
     """Budget for the shutdown drain; keep it under the runtime's ``shutdown_step_timeout``."""
 
+    in_order: bool = False
+    """Relay the route in order; see ``OutboxRelay.in_order``."""
+
     requires: tuple[StrKey, ...] = ()
     """Capabilities this step is ordered after (e.g. the one its database client provides)."""
 
@@ -196,6 +199,7 @@ class RelayBinding:
             tenants=self.tenants,
             drain_on_shutdown=self.drain_on_shutdown,
             shutdown_drain_timeout=self.shutdown_drain_timeout,
+            in_order=self.in_order,
             requires=self.requires,
             depends_on=self.depends_on,
             step_id=step_id,

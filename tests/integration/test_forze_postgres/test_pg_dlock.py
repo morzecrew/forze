@@ -3,6 +3,9 @@
 The battery runs with a long lease and one adapter. These are the properties of a lease row:
 it lapses on the database's clock, it is taken outside the caller's transaction, its fencing
 counter outlives the process that drew from it, and concurrent takers get one winner.
+
+The lifetime tests run on a database clock the test moves (:mod:`tests.support.pg_clock`),
+so a lease lapses when the test says and not when a loaded runner happens to be slow.
 """
 
 from __future__ import annotations
@@ -24,6 +27,7 @@ from forze_postgres.adapters.store_schema import dlock_shape
 from forze_postgres.execution.deps.configs import PostgresDistributedLockConfig
 from forze_postgres.kernel.client import PostgresClient, PostgresConfig
 from tests.support.owned_schema import UNUSED_RELATION, create_owned_table
+from tests.support.pg_clock import PgClock, pg_clock
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
@@ -58,11 +62,21 @@ def lock_for(pg_client: PostgresClient, table: str) -> LockFactory:
     return _build
 
 
+def _dsn(postgres_container) -> str:
+    return postgres_container.get_connection_url().replace("postgresql+psycopg://", "postgresql://")
+
+
+@pytest_asyncio.fixture
+async def clock(pg_client: PostgresClient, postgres_container) -> AsyncIterator[PgClock]:
+    async with pg_clock(pg_client, _dsn(postgres_container)) as moved:
+        yield moved
+
+
 @pytest_asyncio.fixture
 async def other_client(postgres_container) -> AsyncIterator[PostgresClient]:
     """A second process's client: its own pool on the same database."""
 
-    url = postgres_container.get_connection_url().replace("postgresql+psycopg://", "postgresql://")
+    url = _dsn(postgres_container)
     client = PostgresClient()
     await client.initialize(dsn=url, config=PostgresConfig(min_size=1, max_size=2))
 
@@ -74,12 +88,15 @@ async def other_client(postgres_container) -> AsyncIterator[PostgresClient]:
 # ....................... #
 
 
-async def test_a_lease_lapses_on_the_database_clock(lock_for: LockFactory) -> None:
-    lock = lock_for(ttl=timedelta(milliseconds=300))
+async def test_a_lease_lapses_on_the_database_clock(lock_for: LockFactory, clock: PgClock) -> None:
+    lock = lock_for(client=clock.client, ttl=timedelta(seconds=30))
     first = await lock.acquire("k", "alice")
     assert first is not None and first.token == 1
 
-    await asyncio.sleep(0.6)
+    await clock.advance(timedelta(seconds=29))
+    assert await lock.get_ttl("k") == timedelta(seconds=1)
+
+    await clock.advance(timedelta(seconds=1))  # the lifetime's last instant: lapsed
 
     assert await lock.is_locked("k") is False
     assert await lock.get_owner("k") is None
@@ -93,16 +110,17 @@ async def test_a_lease_lapses_on_the_database_clock(lock_for: LockFactory) -> No
     assert await lock.get_owner("k") == "bob"
 
 
-async def test_reset_gives_a_fresh_lifetime(lock_for: LockFactory) -> None:
-    lock = lock_for(ttl=timedelta(milliseconds=500))
+async def test_reset_gives_a_fresh_lifetime(lock_for: LockFactory, clock: PgClock) -> None:
+    lock = lock_for(client=clock.client, ttl=timedelta(seconds=30))
     assert await lock.acquire("k", "alice") is not None
 
-    await asyncio.sleep(0.3)
+    await clock.advance(timedelta(seconds=20))
     assert await lock.reset("k", "alice") is True
-    await asyncio.sleep(0.3)
+    await clock.advance(timedelta(seconds=20))
 
     # Past the first lifetime, inside the second.
     assert await lock.get_owner("k") == "alice"
+    assert await lock.get_ttl("k") == timedelta(seconds=10)
 
 
 async def test_a_lease_survives_the_callers_rollback(
@@ -174,36 +192,19 @@ _FROZEN_AT = "2027-03-13 12:00:00 America/Denver"
 
 
 @pytest_asyncio.fixture
-async def denver_client(
-    pg_client: PostgresClient, postgres_container
-) -> AsyncIterator[PostgresClient]:
-    """A client whose sessions run in Denver time, with ``clock_timestamp()`` frozen.
+async def denver_clock(pg_client: PostgresClient, postgres_container) -> AsyncIterator[PgClock]:
+    """The database clock at :data:`_FROZEN_AT`, read by sessions that run in Denver time."""
 
-    A ``clock_timestamp()`` in a schema searched before ``pg_catalog`` shadows the built-in, so
-    the adapter's own statements read the frozen instant.
-    """
-
-    schema = f"frozen_{uuid4().hex[:8]}"
-    await pg_client.execute(f"CREATE SCHEMA {schema}")  # type: ignore[arg-type]
-    await pg_client.execute(
-        f"CREATE FUNCTION {schema}.clock_timestamp() RETURNS timestamptz "  # type: ignore[arg-type]
-        f"LANGUAGE sql AS $$ SELECT '{_FROZEN_AT}'::timestamptz $$"
-    )
-    url = postgres_container.get_connection_url().replace("postgresql+psycopg://", "postgresql://")
-    options = f"-c search_path={schema},public,pg_catalog -c TimeZone=America/Denver"
-    client = PostgresClient()
-    await client.initialize(
-        dsn=f"{url}?options={quote(options)}", config=PostgresConfig(min_size=1, max_size=2)
-    )
-
-    yield client
-
-    await client.close()
+    async with pg_clock(
+        pg_client, _dsn(postgres_container), start=_FROZEN_AT, time_zone="America/Denver"
+    ) as frozen:
+        yield frozen
 
 
 async def test_a_lease_lasts_its_ttl_in_elapsed_time_whatever_the_session_time_zone(
-    lock_for: LockFactory, denver_client: PostgresClient, table: str
+    lock_for: LockFactory, denver_clock: PgClock, table: str
 ) -> None:
+    denver_client = denver_clock.client
     lock = lock_for(client=denver_client, ttl=timedelta(hours=24))
     assert await lock.acquire("k", "alice") is not None
 
@@ -232,7 +233,7 @@ async def stepping_client(
         f"LANGUAGE sql AS $$ SELECT '2027-01-01 00:00:00+00'::timestamptz "
         f"+ nextval('{schema}.ticks') * interval '1 hour' $$"
     )
-    url = postgres_container.get_connection_url().replace("postgresql+psycopg://", "postgresql://")
+    url = _dsn(postgres_container)
     options = f"-c search_path={schema},public,pg_catalog"
     client = PostgresClient()
     await client.initialize(

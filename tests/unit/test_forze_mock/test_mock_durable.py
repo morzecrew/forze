@@ -523,6 +523,20 @@ async def test_the_mock_moves_a_joined_runs_due_time_as_asked() -> None:
     )
 
 
+async def test_the_mock_announces_every_run_left_waiting() -> None:
+    """# covers: MockDurableRunWakes, DurableRunStorePort.mark_retry, DurableRunAdminPort.requeue_failed"""
+
+    from forze_mock.adapters.durable import MockDurableRunStore
+    from tests.support.durable_conformance import WAKE_OUTCOME, run_wake_scenario
+
+    state = MockState()
+
+    assert (
+        await run_wake_scenario(MockDurableRunStore(state=state), state.durable_wakes, quiet=0.05)
+        == WAKE_OUTCOME
+    )
+
+
 async def test_the_mock_reports_when_its_next_delayed_run_is_due() -> None:
     """# covers: DurableRunDueAware.next_due_in"""
 

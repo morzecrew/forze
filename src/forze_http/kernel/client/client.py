@@ -307,6 +307,7 @@ class HttpClient(HttpClientPort):
     """Thin wrapper around :class:`httpx.AsyncClient`."""
 
     __client: httpx.AsyncClient | None = attrs.field(default=None, init=False)
+    __transport: httpx.AsyncBaseTransport | None = attrs.field(default=None, init=False)
     __base_url: str | None = attrs.field(default=None, init=False)
     __max_response_bytes: int | None = attrs.field(default=None, init=False)
     __retry_after_headers: tuple[RetryAfterHeader, ...] = attrs.field(default=(), init=False)
@@ -351,7 +352,16 @@ class HttpClient(HttpClientPort):
         default_headers: Mapping[str, str] | None = None,
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
+        """Open the client, once; a call on an open client does nothing but close *transport*.
+
+        :param transport: The transport to use, which the client then owns: an open client, or
+            one that cannot be built, closes it unused.
+        """
+
+        owned = False
+
         async def setup() -> None:
+            nonlocal owned
             cfg = config or HttpConfig()
             self.__base_url = base_url
             self.__max_response_bytes = cfg.max_response_bytes
@@ -378,12 +388,20 @@ class HttpClient(HttpClientPort):
                 client_kwargs["transport"] = transport
 
             self.__client = httpx.AsyncClient(**client_kwargs)
+            self.__transport = transport
+            owned = True
             logger.trace("HTTP client connected", base_url=_redact_url(base_url))
 
-        await self.__lifecycle.initialize(
-            setup,
-            ready=lambda: self.__client is not None,
-        )
+        try:
+            await self.__lifecycle.initialize(
+                setup,
+                ready=lambda: self.__client is not None,
+            )
+
+        finally:
+            # Until a client holds it, the transport has no owner: close it.
+            if transport is not None and not owned and transport is not self.__transport:
+                await transport.aclose()
 
     # ....................... #
 
@@ -410,6 +428,7 @@ class HttpClient(HttpClientPort):
         if self.__client is not None:
             await self.__client.aclose()
             self.__client = None
+            self.__transport = None
             self.__base_url = None
             logger.trace("HTTP client closed")
 

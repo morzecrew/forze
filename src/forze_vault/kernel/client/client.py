@@ -543,17 +543,21 @@ class VaultClient(VaultClientPort):
         *,
         signature_algorithm: str | None,
         marshaling_algorithm: str | None,
+        hash_algorithm: str | None,
     ) -> bytes:
         client = self._require_client()
 
         # ECDSA keys take ``marshaling_algorithm`` (``jws`` → raw r||s for JWS) and
-        # ignore ``signature_algorithm`` (RSA-only). Pass only the relevant one.
+        # ignore ``signature_algorithm`` (RSA-only); an ed25519 key hashes as its own
+        # algorithm says, so it takes neither that nor a hash. Pass only the relevant ones.
         params: dict[str, Any] = {
             "name": key_name,
             "hash_input": base64.b64encode(data).decode("ascii"),
-            "hash_algorithm": "sha2-256",
             "mount_point": self.config.transit_mount,
         }
+
+        if hash_algorithm is not None:
+            params["hash_algorithm"] = hash_algorithm
 
         if marshaling_algorithm is not None:
             params["marshaling_algorithm"] = marshaling_algorithm
@@ -608,12 +612,14 @@ class VaultClient(VaultClientPort):
         *,
         signature_algorithm: str | None = "pkcs1v15",
         marshaling_algorithm: str | None = None,
+        hash_algorithm: str | None = "sha2-256",
     ) -> bytes:
         """Sign *data* with a Transit signing key, returning the raw JWS signature.
 
-        Defaults to RSA ``pkcs1v15`` (RS256). For an ECDSA (``ecdsa-p256``) key pass
-        ``signature_algorithm=None, marshaling_algorithm="jws"`` so Vault returns the
-        raw ``r||s`` an ES256 JWS expects. Hash is always SHA-256.
+        Defaults to RSA ``pkcs1v15`` (RS256) over SHA-256. For an ECDSA (``ecdsa-p256``)
+        key pass ``signature_algorithm=None, marshaling_algorithm="jws"`` so Vault returns
+        the raw ``r||s`` an ES256 JWS expects. For an ``ed25519`` key (EdDSA) pass
+        ``signature_algorithm=None, hash_algorithm=None``: Vault signs the input itself.
         """
 
         return await asyncio.to_thread(
@@ -622,6 +628,7 @@ class VaultClient(VaultClientPort):
             data,
             signature_algorithm=signature_algorithm,
             marshaling_algorithm=marshaling_algorithm,
+            hash_algorithm=hash_algorithm,
         )
 
     # ....................... #
@@ -678,7 +685,8 @@ class VaultClient(VaultClientPort):
     # ....................... #
 
     async def transit_public_key(self, key_name: str) -> str:
-        """Return the PEM public key of a Transit signing key's latest version."""
+        """Return the public key of a Transit signing key's latest version, as Vault holds
+        it: PEM for an RSA or ECDSA key, the base64 raw key for an ``ed25519`` one."""
 
         return await asyncio.to_thread(self._transit_public_key_sync, key_name)
 

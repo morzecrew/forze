@@ -123,7 +123,9 @@ read every mint as a rotation and tear down a healthy pool.
 
 Eviction affects work *in flight* on the old client too: unguarded (the default)
 it is disposed immediately, failing whatever is mid-call; `guarded=True` drains it
-only after in-flight operations finish. Long-lived streams re-acquire the pooled
+only after in-flight operations finish. While it drains, calls nested in an open scope on
+it, such as a transaction or a held lock, keep using it, and calls from outside wait for
+the replacement. Long-lived streams re-acquire the pooled
 client per poll (the routed SQS `consume` does), so a rotation moves the consumer
 onto fresh credentials at the next poll instead of tearing it down.
 

@@ -257,7 +257,10 @@ Leaving a tenant drops the roles held in it. With `TenancyDepsModule(authz_route
 `detach_principal(principal, tenant)` calls `revoke_tenant_roles` before it removes the
 membership, from whichever tenant the caller is bound to. A principal attached again starts with
 no roles in that tenant, and its global roles stay. A tenancy module with `tenant_management`
-must name `authz_route` or pass `detach_keeps_roles=True`.
+must name `authz_route` or pass `detach_keeps_roles=True`. `MockDepsModule` does what
+`authz_route` does: its `detach_principal` drops the grants seeded for the principal in that
+tenant on `MockIdentityConfig.detach_authz_route` (`"main"` by default), and keeps the global
+ones and every other route's. `detach_authz_route=None` keeps them all.
 
 A store kept per tenant, through a routed client or a relation per tenant, with ports that are
 not tenant-aware under `tenancy_mode="global"`, still reads a binding written before

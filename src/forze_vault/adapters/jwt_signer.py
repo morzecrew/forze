@@ -7,20 +7,24 @@ fetched once and cached), and the public key is exposed as a JWK so external ser
 can validate tokens via JWKS.
 
 Wire it via ``AuthnKernelConfig(access_token_signer=VaultTransitSigner(...))``.
-Supports two algorithms, matched to the Transit key type:
+Supports three algorithms, matched to the Transit key type:
 
 - ``RS256`` (default) — a ``rsa-2048`` (or larger) key; Vault signs ``pkcs1v15``.
 - ``ES256`` — an ``ecdsa-p256`` key; Vault signs with ``marshaling_algorithm="jws"``
   so it returns the raw ``r||s`` an ES256 JWS expects (no DER→raw conversion here).
+- ``EdDSA`` — an ``ed25519`` key; Vault signs the input itself and returns the 64-byte
+  signature, and publishes the public key as raw bytes, served here as an ``OKP`` JWK.
 """
 
 import asyncio
+import base64
 import json
 from typing import Any, final
 
 import attrs
 from cryptography.hazmat.primitives import serialization
-from jwt.algorithms import ECAlgorithm, RSAAlgorithm
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+from jwt.algorithms import ECAlgorithm, OKPAlgorithm, RSAAlgorithm
 
 from forze.base.exceptions import exc
 from forze.base.primitives import JsonDict, current_time_source
@@ -29,7 +33,7 @@ from ..kernel.client import VaultClientPort
 
 # ----------------------- #
 
-_SUPPORTED_ALGORITHMS = frozenset({"RS256", "ES256"})
+_SUPPORTED_ALGORITHMS = frozenset({"RS256", "ES256", "EdDSA"})
 
 # ....................... #
 
@@ -37,19 +41,20 @@ _SUPPORTED_ALGORITHMS = frozenset({"RS256", "ES256"})
 @final
 @attrs.define(slots=True)
 class VaultTransitSigner:
-    """Access-token signer whose private key stays in Vault Transit (RS256 or ES256)."""
+    """Access-token signer whose private key stays in Vault Transit (RS256, ES256, EdDSA)."""
 
     client: VaultClientPort
     """Vault client (Transit mount configured on its config)."""
 
     key_name: str
-    """Transit signing key name (``rsa-*`` for RS256, ``ecdsa-p256`` for ES256)."""
+    """Transit signing key name (``rsa-*`` for RS256, ``ecdsa-p256`` for ES256, ``ed25519``
+    for EdDSA)."""
 
     kid: str | None = None
     """Optional key id, surfaced in the public JWK for rotation."""
 
     algorithm: str = "RS256"  #! probably enforce Literal
-    """JWS algorithm written to the token header: ``RS256`` or ``ES256``."""
+    """JWS algorithm written to the token header: ``RS256``, ``ES256`` or ``EdDSA``."""
 
     public_key_ttl_seconds: float = 300.0
     """Lifetime of the cached public key. After it elapses the key is re-fetched from
@@ -80,12 +85,6 @@ class VaultTransitSigner:
 
     # ....................... #
 
-    @property
-    def _is_ecdsa(self) -> bool:
-        return self.algorithm == "ES256"
-
-    # ....................... #
-
     def _is_fresh(self) -> bool:
         if self._public_pem is None or self._fetched_at is None:
             return False
@@ -112,12 +111,20 @@ class VaultTransitSigner:
     # ....................... #
 
     async def sign(self, signing_input: bytes) -> bytes:
-        if self._is_ecdsa:
+        if self.algorithm == "ES256":
             return await self.client.transit_sign(
                 self.key_name,
                 signing_input,
                 signature_algorithm=None,
                 marshaling_algorithm="jws",
+            )
+
+        if self.algorithm == "EdDSA":
+            return await self.client.transit_sign(
+                self.key_name,
+                signing_input,
+                signature_algorithm=None,
+                hash_algorithm=None,
             )
 
         return await self.client.transit_sign(self.key_name, signing_input)
@@ -130,7 +137,12 @@ class VaultTransitSigner:
         pem = await self._public_key_pem()
 
         if self._public_key_obj is None:
-            self._public_key_obj = serialization.load_pem_public_key(pem.encode())
+            self._public_key_obj = (
+                # Vault holds an ed25519 public key as its base64 raw bytes, not PEM.
+                Ed25519PublicKey.from_public_bytes(base64.b64decode(pem))
+                if self.algorithm == "EdDSA"
+                else serialization.load_pem_public_key(pem.encode())
+            )
 
         return self._public_key_obj
 
@@ -143,9 +155,16 @@ class VaultTransitSigner:
 
     async def public_jwk(self) -> JsonDict:
         public_key = await self._public_key()
-        algo = (
-            ECAlgorithm(ECAlgorithm.SHA256) if self._is_ecdsa else RSAAlgorithm(RSAAlgorithm.SHA256)
-        )
+        algo: RSAAlgorithm | ECAlgorithm | OKPAlgorithm
+
+        if self.algorithm == "EdDSA":
+            algo = OKPAlgorithm()
+
+        elif self.algorithm == "ES256":
+            algo = ECAlgorithm(ECAlgorithm.SHA256)
+
+        else:
+            algo = RSAAlgorithm(RSAAlgorithm.SHA256)
         jwk: JsonDict = json.loads(algo.to_jwk(public_key))
         jwk["use"] = "sig"
         jwk["alg"] = self.algorithm

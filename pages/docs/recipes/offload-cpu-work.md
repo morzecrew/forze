@@ -52,8 +52,10 @@ synchronous call from monopolizing the loop, not to parse faster.
 
 A thread keeps the loop running, but the loop still shares the GIL with it. While a long
 pure-Python call runs, a concurrent request waits for the GIL each time its I/O completes,
-and a request that makes a few dozen such handoffs slows down noticeably. Pass
-`isolated=True` to run the call in a worker process that has its own GIL:
+and a request that makes a few dozen such handoffs slows down noticeably. A shorter
+[switch interval](../running-in-prod/event-loop-pauses.md#shorten-the-switch-interval)
+makes each wait shorter. Pass `isolated=True` to run the call in a worker process that has
+its own GIL:
 
 ```python
 from forze.base.primitives import run_cpu
