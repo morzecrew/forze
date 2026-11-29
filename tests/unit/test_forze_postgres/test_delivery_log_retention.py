@@ -12,6 +12,7 @@ import asyncio
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 import pytest
 from pydantic import BaseModel
@@ -50,6 +51,8 @@ class _Payload(BaseModel):
 
 SPEC: OutboxSpec[_Payload] = OutboxSpec(name="consume", codec=PydanticModelCodec(_Payload))
 _DAY = datetime(2026, 11, 29, tzinfo=UTC)
+# The lock bound every rotation step takes.
+_LOCK: dict[str, Any] = {"lock_timeout": timedelta(milliseconds=100)}
 
 
 def _context(**config: Any) -> ExecutionContext:
@@ -385,6 +388,42 @@ class TestLoop:
 
 def test_a_refusal_without_a_known_state_names_its_kind() -> None:
     assert delivery_retention._refusal(exc.infrastructure("x")).startswith("refused (")
+
+
+async def test_days_ahead_stay_utc_days_across_a_session_zones_clock_change(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The driver hands the UTC midnight back in the session's zone. In New York the clocks go
+    # forward on 8 March, so adding days to the local time would drift by an hour.
+    made: list[tuple[str, datetime, datetime]] = []
+
+    async def attach(
+        _client: Any, _table: Any, name: str, start: datetime, end: datetime, **_: Any
+    ) -> None:
+        made.append((name, start, end))
+
+    monkeypatch.setattr(delivery_retention, "_attach", attach)
+    current = datetime(2026, 3, 8, tzinfo=UTC).astimezone(ZoneInfo("America/New_York"))
+    state = delivery_retention._State(now=current, current=current, partitions=(), default_rows=0)
+
+    await delivery_retention._make_ahead(
+        object(),  # type: ignore[arg-type]
+        PostgresQualifiedName("app", "outbox_delivered"),
+        state,
+        period="day",
+        ahead=2,
+        **_LOCK,
+    )
+
+    assert [name for name, _, _ in made] == [
+        "outbox_delivered_20260308",
+        "outbox_delivered_20260309",
+        "outbox_delivered_20260310",
+    ]
+    assert [start for _, start, _ in made] == [
+        datetime(2026, 3, day, tzinfo=UTC) for day in (8, 9, 10)
+    ]
+    assert all(end - start == timedelta(days=1) for _, start, end in made)
 
 
 class TestNaming:

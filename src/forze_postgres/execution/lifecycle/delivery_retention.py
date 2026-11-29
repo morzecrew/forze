@@ -362,7 +362,14 @@ async def _read(
         )
         default_rows = int(await client.fetch_value(count, {"cap": DEFAULT_ROWS_COUNTED}) or 0)
 
-    return _State(now=now, current=current, partitions=partitions, default_rows=default_rows)
+    # The driver returns the instants in the session's zone; arithmetic on them there would
+    # move with its clock changes.
+    return _State(
+        now=now.astimezone(UTC),
+        current=current.astimezone(UTC),
+        partitions=partitions,
+        default_rows=default_rows,
+    )
 
 
 async def _make_ahead(
@@ -379,11 +386,13 @@ async def _make_ahead(
     names = {(p.schema, p.name) for p in state.partitions}
     ranges = [p for p in state.partitions if not p.catch_all]
     step = _PERIOD[period]
+    # In UTC, as the partitions are aligned: a zone with clock changes would shift them.
+    current = state.current.astimezone(UTC)
     created: list[str] = []
     held: list[str] = []
 
     for k in range(ahead + 1):
-        start = state.current + k * step
+        start = current + k * step
         end = start + step
         name = partition_name(table.name, start, period)
 
