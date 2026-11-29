@@ -6449,6 +6449,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Commands">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#bookkeeping-triggers" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Bookkeeping triggers
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -6705,6 +6722,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Commands">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#bookkeeping-triggers" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Bookkeeping triggers
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -6871,8 +6905,116 @@ or any other list is <code>jsonb</code>; a sealed field is <code>text</code>. A 
 <code>UniqueTogether</code> guarantee and a unique entry of a spec's <code>required_indexes</code> render as
 required indexes, led by <code>tenant_id</code> on a tenant-aware route, with <code>NULLS NOT DISTINCT</code>
 where a nullable key counts <code>NULL</code> as one value; a plain entry, which only speeds reads,
-renders as a recommended one. A route with <code>bookkeeping_strategy="database"</code> gets a note:
-the trigger is yours. No trigger, function or history table is printed.</p>
+renders as a recommended one. A route with <code>bookkeeping_strategy="database"</code> gets a note
+pointing at its triggers, below. No history table is printed.</p>
+<h3 id="bookkeeping-triggers">Bookkeeping triggers<a class="headerlink" href="#bookkeeping-triggers" title="Permanent link">&para;</a></h3>
+<p>Both commands also cover every <code>rw_documents</code> route with <code>bookkeeping_strategy="database"</code>,
+framework or not, <code>--specs</code> or not: the write gateway leaves <code>rev</code>, and on a set-based update
+<code>last_update_at</code>, to the database, and writes no history row. <code>sql</code> prints, after the tables:</p>
+<table>
+<thead>
+<tr>
+<th>Printed</th>
+<th>Once per</th>
+<th>What it does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>forze_bump_revision()</code></td>
+<td>schema of a write table</td>
+<td>Sets <code>rev</code> to the old one plus one, and <code>last_update_at</code> to <code>statement_timestamp()</code> when the update left it as it was</td>
+</tr>
+<tr>
+<td><code>forze_write_history()</code></td>
+<td>schema of a write table whose route names <code>history=</code></td>
+<td>Inserts <code>(source, id, rev, created_at, data)</code> into the history table for every row a statement wrote: its <code>last_update_at</code> as <code>created_at</code>, the whole row as <code>data</code>, and its <code>tenant_id</code> on a tenant-aware route</td>
+</tr>
+<tr>
+<td><code>forze_bump_revision</code> trigger</td>
+<td>write table</td>
+<td><code>BEFORE UPDATE … FOR EACH ROW</code>: only a row trigger can change the row written. <code>sql</code> reads no database, so it prints each in a <code>DO</code> block that runs on partitioned tables first and creates it only where no trigger of that name is yet, so a partition bound beside its partitioned table takes the clone</td>
+</tr>
+<tr>
+<td><code>forze_history_insert</code>, <code>forze_history_update</code> triggers</td>
+<td>write table with a history table</td>
+<td><code>AFTER INSERT</code> and <code>AFTER UPDATE … REFERENCING NEW TABLE … FOR EACH STATEMENT</code>: one <code>INSERT … SELECT</code> per statement. A transition table takes one event, so there are two</td>
+</tr>
+</tbody>
+</table>
+<p>The functions live in the write table's schema, shared by every table in it. The table and
+the history table are yours unless forze prints them: create them first. Routes that name
+one write table are one, and two of them naming different history tables are refused as a
+configuration error, and so are two that differ on <code>tenant_aware</code>. A tenant-scoped write or
+history relation is skipped as above; a tenant-scoped read relation is not. A route over a
+partition takes its parent's revision trigger, which Postgres clones onto each partition, so a
+partition bound beside its bound partitioned table gets no trigger of its own.</p>
+<table>
+<thead>
+<tr>
+<th>Found in the catalog</th>
+<th>Printed</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Write table missing</td>
+<td>A refusal: its triggers cannot be created before it</td>
+</tr>
+<tr>
+<td>A function missing, or with another body than this version's</td>
+<td><code>CREATE OR REPLACE FUNCTION</code></td>
+</tr>
+<tr>
+<td>A forze trigger missing</td>
+<td><code>CREATE TRIGGER</code></td>
+</tr>
+<tr>
+<td>The revision trigger missing, the table or a partition below it, at any level, bumping with a <code>BEFORE UPDATE … FOR EACH ROW</code> trigger of its own, <code>UPDATE OF</code> included</td>
+<td>A note, and no second trigger: a parent's would be cloned onto each partition, and two bumps bump twice</td>
+</tr>
+<tr>
+<td>A history trigger missing, the table writing that event's history with its own: an <code>AFTER INSERT</code> trigger for creations, an <code>AFTER UPDATE</code> one for updates, or a row trigger on <code>UPDATE</code> and <code>DELETE</code>, which writes each superseded row, for both</td>
+<td>A note for that event; forze adds the other event's</td>
+</tr>
+<tr>
+<td>The table's own history on <code>UPDATE</code> with none on <code>INSERT</code></td>
+<td>A warning, and no history trigger: it may write the superseded row, which a created row forze wrote would collide with</td>
+</tr>
+<tr>
+<td>The table's own history on <code>UPDATE OF</code> some columns only</td>
+<td>A warning, and no <code>UPDATE</code> history trigger: an update of another column writes none, and forze's beside it would write the others twice</td>
+</tr>
+<tr>
+<td>Forze's revision trigger beside one of the table's own</td>
+<td>A warning: each update bumps <code>rev</code> more than once</td>
+</tr>
+<tr>
+<td>A revision trigger of the table's own restricted by <code>UPDATE OF</code></td>
+<td>A warning, and no forze trigger beside it: startup refuses the table</td>
+</tr>
+<tr>
+<td>A forze trigger disabled, restricted by <code>UPDATE OF</code> or <code>WHEN</code>, or on another event, function or argument</td>
+<td>A warning with its <code>DROP TRIGGER</code> and <code>CREATE TRIGGER</code> commented; for a clone a partition inherits, a warning to change it on the parent</td>
+</tr>
+<tr>
+<td>A leaf partition with no enabled revision trigger</td>
+<td>A warning naming it</td>
+</tr>
+<tr>
+<td>Forze's revision trigger on a partitioned table whose partitions also bump on their own</td>
+<td>A warning: each update bumps <code>rev</code> more than once</td>
+</tr>
+<tr>
+<td>A function of a forze name that returns no <code>trigger</code></td>
+<td>A refusal with its <code>DROP FUNCTION</code> commented: <code>CREATE OR REPLACE</code> cannot change a return type</td>
+</tr>
+</tbody>
+</table>
+<p>Startup validation still refuses a write table with no enabled <code>BEFORE UPDATE … FOR EACH ROW</code>
+trigger free of an <code>UPDATE OF</code> column list, forze's or the table's own, and warns about
+history as
+<a href="../../integrations/postgres/">Postgres</a> describes.</p>
 <p><code>--tenant</code>, repeated, binds each such relation once per tenant id: the resolver is called
 for the tenant, and awaited when it returns an awaitable, as the adapters resolve it. The
 route of each table it names carries the tenant, <code>outboxes.orders[&lt;tenant&gt;]</code>, and tenants

@@ -7275,7 +7275,10 @@ index so it does not scan the live rows:</p>
 <p>See <a href="../../reference/contracts/stores/#lifetimes-ttl">Lifetimes</a>.
 - <strong>Bookkeeping.</strong> <code>bookkeeping_strategy="application"</code> bumps <code>rev</code> /
   <code>last_update_at</code> in the write gateway; <code>"database"</code> defers to a
-  <code>BEFORE UPDATE … FOR EACH ROW</code> trigger you supply. With <code>history_enabled</code>, your triggers also write
+  <code>BEFORE UPDATE … FOR EACH ROW</code> trigger. <code>forze schema sql</code> prints forze's, and the history
+  triggers of a route that names <code>history=</code>
+  (<a href="../../reference/schema-cli/#bookkeeping-triggers">Bookkeeping triggers</a>), or you supply
+  your own. With <code>history_enabled</code>, the triggers also write
   history, which forze reads only to merge an update made at an older revision. They write
   either each new row, the created one included, or each superseded row (<code>OLD</code>), in which
   case history does not hold the current revision. Startup validation warns when no trigger

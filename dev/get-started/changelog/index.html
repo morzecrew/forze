@@ -11526,6 +11526,9 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 <h3 id="added">Added<a class="headerlink" href="#added" title="Permanent link">&para;</a></h3>
 <ul>
 <li>
+<p><strong><code>forze schema sql</code> prints the triggers database bookkeeping needs.</strong> Each <code>rw_documents</code> route with <code>bookkeeping_strategy="database"</code> gets a <code>forze_bump_revision</code> trigger, and with <code>history=</code> two <code>forze_write_history</code> ones; <code>forze schema diff</code> reports one missing or changed.</p>
+</li>
+<li>
 <p><code>ErrorRendering</code> for <code>register_exception_handlers</code> renders errors as RFC 9457 problem documents and sets a status per error code. The security and logging middlewares answer in the same shape, and <code>apply_openapi_conventions</code> documents it.</p>
 </li>
 <li>
@@ -11570,6 +11573,9 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 </ul>
 <h3 id="changed">Changed<a class="headerlink" href="#changed" title="Permanent link">&para;</a></h3>
 <ul>
+<li>
+<p><strong>Startup refuses a database-bookkept table whose revision trigger is <code>UPDATE OF</code> some columns</strong> (<strong>Breaking</strong>): an update naming none of them left <code>rev</code> as it was. Make it fire on every update, or use <code>forze_bump_revision</code>.</p>
+</li>
 <li>
 <p><strong>A forze model writes a <code>Decimal</code> without trailing zeros</strong> (<strong>Breaking</strong>): <code>5.0000</code> comes out <code>"5"</code>, <code>5E+1</code> <code>"50"</code>, <code>-0E-8</code> <code>"0"</code>. A client that read the scale off the text must take it from the schema. A graph property filter still matches the old text; a vertex keyed by it keeps that key.</p>
 </li>
