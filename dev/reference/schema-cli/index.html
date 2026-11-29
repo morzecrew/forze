@@ -6991,9 +6991,13 @@ no warning for it. A retired column's note still prints.</p>
 </table>
 <p>Type families: <code>text</code>, <code>varchar</code>, <code>char</code> and <code>citext</code> are one; <code>smallint</code>, <code>integer</code> and
 <code>bigint</code> are one; every other type is its own. Within a family, a narrower column than
-declared is refused, since a value the adapter writes may not fit: a smaller integer, or a
-text type with a length limit (<code>varchar(36)</code>, <code>char(8)</code>, and <code>name</code>, which holds 63 bytes). A
-wider one is the application's call.</p>
+declared is refused, since a value the adapter writes may not fit or may change: a smaller
+integer, a text type with a length limit (<code>varchar(36)</code>, <code>char(8)</code>, and <code>name</code>, which holds 63
+bytes), a time type with fewer fractional digits (<code>timestamptz(0)</code> rounds every write to the
+second), or a <code>numeric</code> with a smaller scale or fewer integer digits than declared, or with a
+modifier where forze declares none. A wider one is the application's call. The startup check
+refuses the ones that change a value without an error (<code>name</code>, <code>char(n)</code>, a time type with
+fewer digits, a smaller <code>numeric</code> scale) and warns about the ones that raise one.</p>
 <p>An index <strong>matches</strong> a declared one when it is a b-tree over the same keys in the same order
 and direction, with the same uniqueness and predicate, and default operator classes and
 collations. <code>INCLUDE</code> columns do not count against a match. A unique constraint's index

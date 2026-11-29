@@ -7069,7 +7069,8 @@ factory whose transport sets no <code>proxy</code> sends straight to the endpoin
 traffic must leave through an egress proxy, name it in the factory.</p>
 </div>
 <p>The factory runs when the client opens, once. A client that cannot be built, as
-for a base URL with no valid port, closes the transport it was given.</p>
+for a base URL with no valid port, closes the transport it was given. So does an
+<code>initialize</code> on a client already open, which keeps the transport it holds.</p>
 <p><code>model_name</code> accepts a static name or a <code>(tenant_id) -&gt; name</code> resolver for
 per-tenant models — the same namespace-tier pattern as a per-tenant bucket or
 database. A <code>tenant_aware=True</code> route with no bound tenant fails closed

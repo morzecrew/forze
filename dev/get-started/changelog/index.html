@@ -11564,11 +11564,24 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 </ul>
 <h3 id="changed">Changed<a class="headerlink" href="#changed" title="Permanent link">&para;</a></h3>
 <ul>
-<li><strong>A forze model writes a <code>Decimal</code> without trailing zeros</strong> (<strong>Breaking</strong>): <code>5.0000</code> comes out <code>"5"</code>, <code>5E+1</code> <code>"50"</code>, <code>-0E-8</code> <code>"0"</code>. A client that read the scale off the text must take it from the schema. A graph property filter still matches the old text; a vertex keyed by it keeps that key.</li>
+<li>
+<p><strong>A forze model writes a <code>Decimal</code> without trailing zeros</strong> (<strong>Breaking</strong>): <code>5.0000</code> comes out <code>"5"</code>, <code>5E+1</code> <code>"50"</code>, <code>-0E-8</code> <code>"0"</code>. A client that read the scale off the text must take it from the schema. A graph property filter still matches the old text; a vertex keyed by it keeps that key.</p>
+</li>
+<li>
+<p><strong>Startup refuses a Postgres column that changes what forze writes</strong> (<strong>Breaking</strong>): a <code>char(n)</code>, which pads it, a time column with fewer fractional digits, such as <code>timestamptz(0)</code>, or a <code>numeric</code> with a smaller scale. <code>forze schema diff</code> refuses them too. Alter the column to forze's declared type.</p>
+</li>
 </ul>
 <h3 id="fixed">Fixed<a class="headerlink" href="#fixed" title="Permanent link">&para;</a></h3>
 <ul>
-<li><strong>A nested routed call no longer waits for its own scope.</strong> After another tenant evicted a guarded routed client, a call inside an open <code>transaction()</code>, <code>bound_connection()</code>, <code>detached()</code> or <code>advisory_session_lock()</code> on it waited forever. It now reuses that client; outside callers wait for the replacement.</li>
+<li>
+<p><strong>A nested routed call no longer waits for its own scope.</strong> After another tenant evicted a guarded routed client, a call inside an open <code>transaction()</code>, <code>bound_connection()</code>, <code>detached()</code> or <code>advisory_session_lock()</code> on it waited forever. It now reuses that client; outside callers wait for the replacement.</p>
+</li>
+<li>
+<p><code>MockTenantManagementPort.detach_principal</code> drops the grants seeded for the principal in that tenant on one authz route, <code>MockIdentityConfig.detach_authz_route</code> (<code>"main"</code>), as the real tenant management revokes the roles held there. Global grants stay.</p>
+</li>
+<li>
+<p><code>InferenceHttpClient.initialize</code> and <code>HttpClient.initialize</code> close a <code>transport</code> given to a client that is already open, which keeps the one it holds. <code>HttpClient</code> also closes it when the client cannot be built.</p>
+</li>
 </ul>
 <h2 id="0250-2026-11-27"><a href="https://github.com/morzecrew/forze/compare/v0.24.1...v0.25.0">0.25.0</a> - 2026-11-27<a class="headerlink" href="#0250-2026-11-27" title="Permanent link">&para;</a></h2>
 <h3 id="added_1">Added<a class="headerlink" href="#added_1" title="Permanent link">&para;</a></h3>

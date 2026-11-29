@@ -7392,7 +7392,10 @@ platform operator's operation behind a global permission.</p>
 <code>detach_principal(principal, tenant)</code> calls <code>revoke_tenant_roles</code> before it removes the
 membership, from whichever tenant the caller is bound to. A principal attached again starts with
 no roles in that tenant, and its global roles stay. A tenancy module with <code>tenant_management</code>
-must name <code>authz_route</code> or pass <code>detach_keeps_roles=True</code>.</p>
+must name <code>authz_route</code> or pass <code>detach_keeps_roles=True</code>. <code>MockDepsModule</code> does what
+<code>authz_route</code> does: its <code>detach_principal</code> drops the grants seeded for the principal in that
+tenant on <code>MockIdentityConfig.detach_authz_route</code> (<code>"main"</code> by default), and keeps the global
+ones and every other route's. <code>detach_authz_route=None</code> keeps them all.</p>
 <p>A store kept per tenant, through a routed client or a relation per tenant, with ports that are
 not tenant-aware under <code>tenancy_mode="global"</code>, still reads a binding written before
 <code>scope_tenant_id</code> existed as held in every tenant. Tenant-aware ports and

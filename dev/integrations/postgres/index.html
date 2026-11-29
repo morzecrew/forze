@@ -7079,8 +7079,11 @@ cannot serve its adapter:</p>
   use it yet;</li>
 <li>a column of another type family, or an integer smaller than declared, which a packed <abbr title="Hybrid Logical Clock">HLC</abbr> or
   an epoch in milliseconds overflows on every write;</li>
-<li>a <code>name</code> column where forze declares text, which cuts a value past 63 bytes without an
-  error, so two keys sharing a prefix become one;</li>
+<li>a column that changes what the adapter writes without an error: a <code>name</code> column where forze
+  declares text, which cuts a value past 63 bytes, so two keys sharing a prefix become one; a
+  <code>char(n)</code>, which pads a value and ignores its trailing spaces; a
+  time column with fewer fractional digits than declared, such as <code>timestamptz(0)</code>, which
+  rounds every write; or a <code>numeric</code> with a smaller scale than declared;</li>
 <li>a column that is <code>NOT NULL</code> where forze writes <code>NULL</code>;</li>
 <li>a primary key on other columns, or a deferrable one;</li>
 <li>a unique index that breaks a conflict target;</li>
@@ -7088,7 +7091,9 @@ cannot serve its adapter:</p>
 <li>a partitioned table with no partition.</li>
 </ul>
 <p>It warns about everything else: an optional column (and an index over it) or a recommended
-index missing, a length-limited text column, or an index forze has retired. A unique index
+index missing, a column that refuses a value with an error rather than changing it (a
+length-limited text column such as <code>varchar(36)</code>, or a <code>numeric</code> with fewer integer digits),
+or an index forze has retired. A unique index
 matches in any column order, since <code>ON CONFLICT</code> reads only its set of columns. A relation on a per-tenant resolver is
 skipped with a warning. <code>owned_relations(pg_deps, specs=registry)</code> also binds the tables of
 framework-owned document specs, for <code>forze schema</code>; the step leaves those to document schema
