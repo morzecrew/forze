@@ -2,7 +2,7 @@
 
 import asyncio
 from collections import OrderedDict
-from collections.abc import AsyncGenerator, Awaitable, Callable, Hashable
+from collections.abc import AsyncGenerator, Awaitable, Callable, Hashable, Sequence
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from typing import (
@@ -33,6 +33,36 @@ _creating_slot: ContextVar[Any | None] = ContextVar(
     "lru_registry_creating_slot",
     default=None,
 )
+
+
+@attrs.define(slots=True, eq=False)
+class _Lease:
+    """One ``use`` scope's hold on an entry, as its context records it."""
+
+    registry: Any
+    key: Any
+    entry: Any
+
+    open: bool = True
+    """Cleared when the scope exits, by whichever context closes it: a task that copied the
+    record before then must not take the entry on the strength of a scope that is gone."""
+
+
+_held_leases: ContextVar[Sequence[_Lease]] = ContextVar(
+    "lru_registry_held_leases",
+    default=(),
+)
+"""The leases open ``use`` scopes hold in this context.
+
+A nested :meth:`GuardedLruRegistry.use` for a key its own context already leases, or for
+another key on the same slot, takes that entry again rather than waiting for it to drain:
+the drain finishes only after the outer scope exits, which is waiting for the nested call.
+A task started inside the scope inherits the leases, so it reuses the entry too, but only
+while that scope is still open and the registry still holds the entry.
+
+Each scope sets a list of its own, never mutating the one it inherited, so it can take its
+lease back out of that list in place when it is closed from another context.
+"""
 
 # ....................... #
 
@@ -451,6 +481,10 @@ class GuardedLruRegistry(Generic[K, V, R]):
 
     Do not call :meth:`use` or nested registry access for the same slot from
     :meth:`create` (raises :exc:`~forze.base.errors.exc.internal` instead of deadlocking).
+
+    :meth:`use` is re-entrant: inside a ``use`` scope, another ``use`` of the same key gets
+    the scope's own entry, even while it drains. A caller outside the scope waits for the
+    drain and gets the replacement.
     """
 
     max_entries: int
@@ -525,7 +559,16 @@ class GuardedLruRegistry(Generic[K, V, R]):
     # ....................... #
 
     def peek(self, key: K) -> V | None:
-        """Best-effort value lookup from active or draining maps (no lock)."""
+        """Best-effort value lookup from active or draining maps (no lock).
+
+        Inside a scope that leases *key*, the scope's own entry, which is what :meth:`use`
+        would hand out there, even after eviction dropped the key's mapping to its slot.
+        """
+
+        held = self._held(key)
+
+        if held is not None:
+            return held.value
 
         if self.dedup_key is not None:
             slot = self._dedup.logical_to_resource.get(key)
@@ -622,9 +665,140 @@ class GuardedLruRegistry(Generic[K, V, R]):
 
     # ....................... #
 
+    def _current_slot(self, key: K) -> R | None:
+        """The slot *key* maps to, worked out without touching the index; ``None`` if unknown.
+
+        A ``dedup_key`` without an answer for *key* (a ``LookupError``) answers ``None``:
+        the ordinary path works the slot out again and raises there.
+        """
+
+        if self.dedup_key is None:
+            return key  # type: ignore[return-value]
+
+        slot = self._dedup.logical_to_resource.get(key)
+
+        if slot is not None:
+            return slot
+
+        try:
+            return self.dedup_key(key)
+
+        except LookupError:
+            return None
+
+    # ....................... #
+
+    def _held(self, key: K) -> _GuardedEntry[V, R] | None:
+        """The entry this context's open scopes lease for *key* or its slot, while live.
+
+        Live means a scope still holds it (``refcount > 0``), no disposal is under way, and
+        the registry still holds it, active or draining: ``close_all`` disposes entries that
+        scopes still hold. A task that outlived the scope it inherited a lease from finds
+        that lease closed and takes the ordinary path.
+        """
+
+        leases = [
+            (lease.key, lease.entry)
+            for lease in reversed(_held_leases.get())
+            if lease.open and lease.registry is self and self._live(lease.entry)
+        ]
+
+        if not leases:
+            return None
+
+        # The key's own lease first: after a rotation its slot may be another key's, and a
+        # call nested in the key's transaction must stay on the transaction's client.
+        own = next((entry for held_key, entry in leases if held_key == key), None)
+
+        if own is not None:
+            return own
+
+        slot = self._current_slot(key)
+
+        return next((entry for _, entry in leases if entry.key == slot), None)
+
+    # ....................... #
+
+    def _live(self, entry: _GuardedEntry[V, R]) -> bool:
+        """Whether a scope still holds *entry*, no disposal is under way, and the registry
+        still holds it, active or draining."""
+
+        owned = self._slots.get(entry.key) is entry or self._draining.get(entry.key) is entry
+
+        return owned and entry.refcount > 0 and not entry.disposing
+
+    # ....................... #
+
     @asynccontextmanager
     async def use(self, key: K) -> AsyncGenerator[V]:
-        """Resolve *key*, LRU-touch, create if needed, and yield with refcount guard."""
+        """Resolve *key*, LRU-touch, create if needed, and yield with refcount guard.
+
+        Re-entrant: within a scope that leases *key*, this takes the same entry again
+        without waiting, even after an eviction moved it to draining.
+        """
+
+        held = self._held(key)
+        scope = self._use(key) if held is None else self._reuse(held, key)
+
+        # Recorded on either path, so a key reached through another key's slot keeps the
+        # entry for its own nested calls, even after its own slot changes.
+        async with scope as entry:
+            lease = _Lease(registry=self, key=key, entry=entry)
+            leases = [*_held_leases.get(), lease]
+            token = _held_leases.set(leases)
+
+            try:
+                yield entry.value
+
+            finally:
+                lease.open = False
+
+                try:
+                    _held_leases.reset(token)
+
+                except ValueError:
+                    # Closed from another context, as the loop closes an abandoned async
+                    # generator. The opening context still holds ``leases``; take the lease
+                    # out of it (by identity: leases compare as objects), or a long-lived task
+                    # would keep every such entry alive.
+                    leases.remove(lease)
+
+    # ....................... #
+
+    @asynccontextmanager
+    async def _reuse(
+        self,
+        entry: _GuardedEntry[V, R],
+        key: K,
+    ) -> AsyncGenerator[_GuardedEntry[V, R]]:
+        """*entry* again, for *key* in a scope whose context already leases it."""
+
+        # Entering runs this up to the first await, so nothing suspends between the check
+        # in ``_held`` and this reservation: the outer scope cannot release the last lease.
+        entry.reserve()
+
+        async with entry.use_reserved():
+            async with self._registry_lock:
+                # An LRU touch, as the ordinary path gives; a draining entry stays out.
+                if self._slots.get(entry.key) is entry:
+                    self._slots.move_to_end(entry.key)
+
+                    # A key reached through another's slot is registered on it, as the
+                    # ordinary path would, so evicting the other key keeps the client. A
+                    # key whose own slot has since changed is not remapped onto this one.
+                    if (
+                        key not in self._dedup.logical_to_resource
+                        and self._current_slot(key) == entry.key
+                    ):
+                        self._dedup.slot_for(key)
+
+            yield entry
+
+    # ....................... #
+
+    @asynccontextmanager
+    async def _use(self, key: K) -> AsyncGenerator[_GuardedEntry[V, R]]:
+        """The entry for *key*, reserved for the scope: LRU-touched, created if needed."""
 
         async with self._registry_lock:
             slot = self._dedup.slot_for(key)
@@ -642,8 +816,8 @@ class GuardedLruRegistry(Generic[K, V, R]):
                 entry.reserve()
 
         if entry is not None:
-            async with entry.use_reserved() as value:
-                yield value
+            async with entry.use_reserved():
+                yield entry
 
             return
 
@@ -661,8 +835,8 @@ class GuardedLruRegistry(Generic[K, V, R]):
                     entry.reserve()
 
             if entry is not None:
-                async with entry.use_reserved() as value:
-                    yield value
+                async with entry.use_reserved():
+                    yield entry
 
                 return
 
@@ -682,9 +856,9 @@ class GuardedLruRegistry(Generic[K, V, R]):
                 # outside the registry lock: disposal may be slow I/O, and if it
                 # raises, ``use_reserved`` still releases the reservation taken
                 # above (otherwise the entry would be unevictable forever).
-                async with existing.use_reserved() as v:
+                async with existing.use_reserved():
                     await self.dispose(value)
-                    yield v
+                    yield existing
 
                 return
 
@@ -698,13 +872,13 @@ class GuardedLruRegistry(Generic[K, V, R]):
             # The reservation taken above is owned by this scope from here on:
             # overflow eviction (here or in a concurrent task) sees a non-zero
             # refcount and drains instead of disposing the value in use.
-            async with new_entry.use_reserved() as v:
+            async with new_entry.use_reserved():
                 immediate_close = await self._evict_overflow()
 
                 for old in immediate_close:
                     await self.dispose(old)
 
-                yield v
+                yield new_entry
 
     # ....................... #
 
