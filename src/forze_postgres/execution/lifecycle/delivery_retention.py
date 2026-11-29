@@ -534,6 +534,10 @@ def _refusal(error: CoreException) -> str:
     if state == "55P03":
         return "its lock was not granted within the lock timeout"
 
+    # The statement bound equals the lock bound, so a lock wait can end either way.
+    if state == "57014":
+        return "it did not finish within the lock timeout"
+
     return f"refused ({state or code or error.kind.value})"
 
 

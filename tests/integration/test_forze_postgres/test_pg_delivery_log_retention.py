@@ -375,6 +375,16 @@ async def test_a_backlog_of_drops_never_holds_the_log_for_their_sum(
 
     assert result.dropped == (expired[0],)
     assert len(result.held) == 4
+    # Lock and statement bounds are equal, so either may end a wait first.
+    assert all(
+        reason.endswith(
+            (
+                "its lock was not granted within the lock timeout",
+                "it did not finish within the lock timeout",
+            )
+        )
+        for reason in result.held
+    )
 
 
 async def test_a_log_that_is_not_partitioned_is_refused(
@@ -535,3 +545,52 @@ async def test_a_mark_cleared_while_the_drop_waits_keeps_the_partition(
 
     assert result.dropped == ()
     assert expired in await _partitions(admin, log)
+
+
+async def test_a_log_without_a_default_partition_still_gets_its_days(
+    admin: psycopg.AsyncConnection, client: PostgresClient, log: PostgresQualifiedName
+) -> None:
+    await admin.execute(
+        sql.SQL("DROP TABLE {}").format(sql.Identifier(log.schema, f"{_LOG}_default"))
+    )
+
+    rotation = await rotate_delivery_log(client, log, **_KEEP)
+
+    assert set(rotation.created) == _days(await _today(admin), 0, 1, 2)
+    assert rotation.default_rows == 0
+
+
+async def test_attaches_stop_when_another_worker_takes_the_log_between_them(
+    admin: psycopg.AsyncConnection,
+    client: PostgresClient,
+    log: PostgresQualifiedName,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    hold = delivery_retention._hold
+    calls: list[int] = []
+
+    async def first_only(*args: Any) -> bool:
+        calls.append(1)
+        return await hold(*args) if len(calls) == 1 else False
+
+    monkeypatch.setattr(delivery_retention, "_hold", first_only)
+
+    rotation = await rotate_delivery_log(client, log, **_KEEP)
+    (today,) = _days(await _today(admin), 0)
+
+    assert rotation.created == ()
+    assert rotation.held == (f"{today}: another worker is rotating the log",)
+
+
+async def test_a_day_another_worker_made_meanwhile_is_passed_over(
+    admin: psycopg.AsyncConnection, client: PostgresClient, log: PostgresQualifiedName
+) -> None:
+    today = await _today(admin)
+    (name,) = _days(today, 0)
+    await _attach(admin, log, name, today, mark=True)
+
+    outcome = await delivery_retention._attach(
+        client, log, name, today, today + timedelta(days=1), lock_timeout=timedelta(seconds=1)
+    )
+
+    assert outcome == delivery_retention._GONE

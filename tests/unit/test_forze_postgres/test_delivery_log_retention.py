@@ -223,15 +223,20 @@ class TestTick:
 
         assert rotated == ["app.outbox_delivered"]
 
+    @pytest.mark.parametrize(
+        "error",
+        [RuntimeError("connection reset"), exc.infrastructure("database unavailable")],
+        ids=["unexpected", "infrastructure"],
+    )
     async def test_one_failing_route_does_not_stop_the_next(
-        self, monkeypatch: pytest.MonkeyPatch
+        self, monkeypatch: pytest.MonkeyPatch, error: Exception
     ) -> None:
         rotated: list[str] = []
         ticked = asyncio.Event()
 
         async def rotate(_client: Any, table: Any, **_: Any) -> DeliveryLogRotation:
             if table.name == "orders_delivered":
-                raise RuntimeError("connection reset")
+                raise error
 
             rotated.append(table.name)
             ticked.set()
