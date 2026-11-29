@@ -65,18 +65,22 @@ the history table are yours unless forze prints them: create them first. Routes 
 one write table are one, and two of them naming different history tables are refused as a
 configuration error, and so are two that differ on `tenant_aware`. A tenant-scoped write or
 history relation is skipped as above; a tenant-scoped read relation is not. A route over a
-partition takes its parent's revision trigger, which Postgres clones onto each partition.
+partition takes its parent's revision trigger, which Postgres clones onto each partition, so a
+partition bound beside its bound partitioned table gets no trigger of its own.
 
 | Found in the catalog | Printed |
 |---|---|
 | Write table missing | A refusal: its triggers cannot be created before it |
 | A function missing, or with another body than this version's | `CREATE OR REPLACE FUNCTION` |
 | A forze trigger missing | `CREATE TRIGGER` |
-| A forze trigger missing, the table keeping that job with its own (a `BEFORE UPDATE … FOR EACH ROW` trigger, or for history one on every `INSERT` or a row trigger on `UPDATE` and `DELETE`) | A note, and no second trigger: two revision bumps would bump twice |
+| The revision trigger missing, the table or every partition bumping with its own `BEFORE UPDATE … FOR EACH ROW` trigger | A note, and no second trigger: a parent's would be cloned onto each partition, and two bumps bump twice |
+| A history trigger missing, the table writing that event's history with its own: an `AFTER INSERT` trigger for creations, an `AFTER UPDATE` one for updates, or a row trigger on `UPDATE` and `DELETE`, which writes each superseded row, for both | A note for that event; forze adds the other event's |
+| The table's own history on `UPDATE` with none on `INSERT` | A warning, and no history trigger: it may write the superseded row, which a created row forze wrote would collide with |
 | Forze's revision trigger beside one of the table's own | A warning: each update bumps `rev` more than once |
 | A revision trigger of the table's own restricted by `UPDATE OF` | A warning, and no forze trigger beside it: startup refuses the table |
 | A forze trigger disabled, restricted by `UPDATE OF` or `WHEN`, or on another event, function or argument | A warning with its `DROP TRIGGER` and `CREATE TRIGGER` commented; for a clone a partition inherits, a warning to change it on the parent |
 | A leaf partition with no enabled revision trigger | A warning naming it |
+| Forze's revision trigger on a partitioned table whose partitions also bump on their own | A warning: each update bumps `rev` more than once |
 | A function of a forze name that returns no `trigger` | A refusal with its `DROP FUNCTION` commented: `CREATE OR REPLACE` cannot change a return type |
 
 Startup validation still refuses a write table with no enabled `BEFORE UPDATE … FOR EACH ROW`

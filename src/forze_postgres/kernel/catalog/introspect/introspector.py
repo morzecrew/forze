@@ -23,6 +23,7 @@ from .types import (
     ExclusionConstraintInfo,
     ForeignKeyInfo,
     IndexShapeInfo,
+    PartitionCoverage,
     PostgresColumnTypes,
     PostgresIndexEngine,
     PostgresIndexInfo,
@@ -1413,14 +1414,16 @@ class PostgresIntrospector:
 
     # ....................... #
 
-    async def partitions_without_revision_trigger(
+    async def partition_revision_coverage(
         self,
         *,
         schema: str | None,
         relation: str,
-    ) -> tuple[str, ...]:
-        """The leaf partitions of *relation* with no enabled ``BEFORE UPDATE … FOR EACH ROW``
-        trigger free of a column list, ordered by name; empty for a table without partitions.
+    ) -> tuple[PartitionCoverage, ...]:
+        """Each leaf partition of *relation*, ordered by schema and name, with whether an
+        enabled ``BEFORE UPDATE … FOR EACH ROW`` trigger free of a column list fires on it, and
+        whether one is its own rather than a clone of its parent's; empty for a table without
+        partitions.
 
         Uncached, like :meth:`indexes`.
         """
@@ -1435,20 +1438,26 @@ class PostgresIntrospector:
                 WHERE n.nspname = {schema}
                   AND c.relname = {relation}
             )
-            SELECT leaf.relname AS name
+            SELECT
+              ln.nspname AS schema,
+              leaf.relname AS name,
+              bump.found AS bumped,
+              bump.own AS own
             FROM rel, pg_partition_tree(rel.oid) p
             JOIN pg_class leaf ON leaf.oid = p.relid
+            JOIN pg_namespace ln ON ln.oid = leaf.relnamespace
+            CROSS JOIN LATERAL (
+              SELECT count(*) > 0 AS found, coalesce(bool_or(t.tgparentid = 0), false) AS own
+              FROM pg_trigger t
+              WHERE t.tgrelid = p.relid
+                AND NOT t.tgisinternal
+                AND t.tgenabled IN ('O', 'A')
+                AND (t.tgtype & {tgtype}) = {tgtype}
+                AND cardinality(t.tgattr::int2[]) = 0
+            ) AS bump
             WHERE p.isleaf
               AND p.relid <> rel.oid
-              AND NOT EXISTS (
-                SELECT 1 FROM pg_trigger t
-                WHERE t.tgrelid = p.relid
-                  AND NOT t.tgisinternal
-                  AND t.tgenabled IN ('O', 'A')
-                  AND (t.tgtype & {tgtype}) = {tgtype}
-                  AND cardinality(t.tgattr::int2[]) = 0
-              )
-            ORDER BY leaf.relname
+            ORDER BY ln.nspname, leaf.relname
             """
         ).format(
             schema=sql.Placeholder(),
@@ -1461,7 +1470,15 @@ class PostgresIntrospector:
             stmt, [schema, relation], row_factory="dict", commit=False
         )
 
-        return tuple(str(row["name"]) for row in rows)
+        return tuple(
+            PartitionCoverage(
+                schema=str(row["schema"]),
+                name=str(row["name"]),
+                bumped=bool(row["bumped"]),
+                own=bool(row["own"]),
+            )
+            for row in rows
+        )
 
     # ....................... #
 

@@ -36,6 +36,7 @@ from forze_postgres.kernel.catalog.owned import (
     diff_relation,
     read_bookkeeping_catalog,
     read_catalog,
+    render_diff,
     render_sql,
 )
 from tests.support.document_merge_update import (
@@ -447,3 +448,58 @@ async def test_a_function_of_a_forze_name_returning_no_trigger_is_refused(
     assert [block.finding for delta in deltas for block in delta.refusals] == [
         "bookkeeping_function_not_trigger"
     ]
+
+
+async def _bare_partitioned(client: PostgresClient) -> str:
+    schema = await _schema(client)
+    await _apply(
+        client,
+        f"""
+        CREATE TABLE {schema}.p (
+            id uuid NOT NULL, rev integer NOT NULL, created_at timestamptz NOT NULL,
+            last_update_at timestamptz NOT NULL, PRIMARY KEY (id)
+        ) PARTITION BY HASH (id);
+        CREATE TABLE {schema}.p0 PARTITION OF {schema}.p FOR VALUES WITH (MODULUS 2, REMAINDER 0);
+        CREATE TABLE {schema}.p1 PARTITION OF {schema}.p FOR VALUES WITH (MODULUS 2, REMAINDER 1);
+        """,
+    )
+
+    return schema
+
+
+async def test_leaves_bumping_on_their_own_get_no_clone_from_the_parent(
+    pg_client: PostgresClient,
+) -> None:
+    schema = await _bare_partitioned(pg_client)
+    await _apply(
+        pg_client,
+        f"""
+        CREATE FUNCTION {schema}.own_bump() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN NEW.rev := OLD.rev + 1; RETURN NEW; END; $$;
+        CREATE TRIGGER z_bump BEFORE UPDATE ON {schema}.p0
+            FOR EACH ROW EXECUTE FUNCTION {schema}.own_bump();
+        CREATE TRIGGER z_bump BEFORE UPDATE ON {schema}.p1
+            FOR EACH ROW EXECUTE FUNCTION {schema}.own_bump();
+        """,
+    )
+    parent = BookkeepingBinding(route="p", schema=schema, table="p")
+
+    deltas = await _bookkeeping_diff(pg_client, parent)
+    statements = [block.statement or "" for delta in deltas for block in delta.statements]
+
+    assert not any("CREATE TRIGGER" in statement for statement in statements)
+
+
+async def test_a_bound_parent_and_leaf_get_one_bump_that_applies(
+    pg_client: PostgresClient,
+) -> None:
+    schema = await _bare_partitioned(pg_client)
+    bindings = (
+        BookkeepingBinding(route="leaf", schema=schema, table="p0"),
+        BookkeepingBinding(route="p", schema=schema, table="p"),
+    )
+
+    text = render_diff(await _bookkeeping_diff(pg_client, *bindings), version="9.9.9")
+    await _apply(pg_client, text)
+
+    assert await _bookkeeping_diff(pg_client, *bindings) == []

@@ -16,7 +16,7 @@ from forze_postgres import (
     resolve_owned_relations,
 )
 from forze_postgres.execution.deps.configs import PostgresDocumentConfig
-from forze_postgres.kernel.catalog.introspect import TriggerInfo
+from forze_postgres.kernel.catalog.introspect import PartitionCoverage, TriggerInfo
 from forze_postgres.kernel.catalog.owned import (
     BookkeepingBinding,
     BookkeepingCatalog,
@@ -228,6 +228,10 @@ def _trigger(
     )
 
 
+def _leaf(name: str, *, bumped: bool = True, own: bool = False) -> PartitionCoverage:
+    return PartitionCoverage(schema="app", name=name, bumped=bumped or own, own=own)
+
+
 _BUMP = _trigger("forze_bump_revision", 1 | 2 | 16, "forze_bump_revision")
 _HISTORY = (
     _trigger(
@@ -312,11 +316,52 @@ class TestTheDiff:
         assert _diff(ORDERS, (attrs.evolve(_BUMP, inherited=True),)) == []
 
     def test_a_partition_without_an_enabled_bump_is_named(self) -> None:
-        (delta,) = _diff(ORDERS, (_BUMP,), unbumped_partitions={("app", "orders"): ("orders_p1",)})
+        (delta,) = _diff(
+            ORDERS,
+            (_BUMP,),
+            partitions={("app", "orders"): (_leaf("orders_p0"), _leaf("orders_p1", bumped=False))},
+        )
 
         (warning,) = delta.warnings
         assert warning.finding == "bookkeeping_partition_unbumped"
         assert "orders_p1" in " ".join(warning.comments)
+
+    def test_partitions_bumping_on_their_own_get_no_bump_from_the_parent(self) -> None:
+        # Postgres would clone a parent trigger onto each leaf, beside the leaf's own bump.
+        leaves = (_leaf("orders_p0", own=True), _leaf("orders_p1", own=True))
+
+        (delta,) = _diff(ORDERS, (), partitions={("app", "orders"): leaves})
+
+        assert delta.statements == ()
+        assert "orders_p0, orders_p1" in " ".join(delta.notes[0].comments)
+
+    def test_partitions_bumping_on_their_own_beside_forzes_clone_are_warned_about(self) -> None:
+        leaves = (_leaf("orders_p0", own=True), _leaf("orders_p1"))
+
+        (delta,) = _diff(ORDERS, (_BUMP,), partitions={("app", "orders"): leaves})
+
+        assert [block.finding for block in delta.warnings] == ["bookkeeping_bumped_twice"]
+        assert "orders_p0" in " ".join(delta.warnings[0].comments)
+
+    def test_a_bound_leaf_of_a_bound_parent_gets_its_bump_from_the_parent(self) -> None:
+        parent = BookkeepingBinding(route="p", schema="app", table="p")
+        leaf = BookkeepingBinding(route="leaf", schema="app", table="p0")
+        catalog = BookkeepingCatalog(
+            functions=_FUNCTIONS,
+            triggers={("app", "p"): (), ("app", "p0"): ()},
+            partitions={("app", "p"): (_leaf("p0", bumped=False),)},
+        )
+
+        for bindings in ([parent, leaf], [leaf, parent]):
+            deltas = diff_bookkeeping(bindings, catalog)
+            created = [
+                block.statement
+                for delta in deltas
+                for block in delta.statements
+                if block.statement and "forze_bump_revision BEFORE" in block.statement
+            ]
+
+            assert len(created) == 1 and " ON app.p\n" in created[0]
 
     def test_a_function_of_the_name_that_is_no_trigger_function_is_refused(self) -> None:
         (delta,) = _diff(
@@ -370,6 +415,35 @@ class TestTheDiff:
         (delta,) = _diff(LINES, (_BUMP, own))
 
         assert delta.statements == ()
+        assert len(delta.notes) == 2
+
+    def test_an_insert_history_of_ones_own_leaves_updates_to_forze(self) -> None:
+        # An INSERT trigger can write only the new row, so forze's UPDATE one completes it.
+        own = _trigger("lines_log", 1 | 4, "log_history")
+
+        (delta,) = _diff(LINES, (_BUMP, own))
+
+        assert [block.statement.split()[2] for block in delta.statements] == [
+            "forze_history_update"
+        ]
+        assert len(delta.notes) == 1
+
+    def test_an_update_history_of_ones_own_alone_is_warned_about(self) -> None:
+        # It may write the superseded row, which a creation's row from forze would collide with.
+        own = _trigger("lines_log", 1 | 16, "log_history")
+
+        (delta,) = _diff(LINES, (_BUMP, own))
+
+        assert delta.statements == ()
+        assert [block.finding for block in delta.warnings] == ["bookkeeping_history_unclear"]
+
+    def test_history_of_ones_own_on_insert_and_update_keeps_both(self) -> None:
+        inserts = _trigger("lines_new", 1 | 4, "log_history")
+        updates = _trigger("lines_upd", 1 | 16, "log_history")
+
+        (delta,) = _diff(LINES, (_BUMP, inserts, updates))
+
+        assert (delta.statements, delta.warnings) == ((), ())
         assert len(delta.notes) == 2
 
     def test_a_forze_trigger_that_differs_is_a_warning(self) -> None:

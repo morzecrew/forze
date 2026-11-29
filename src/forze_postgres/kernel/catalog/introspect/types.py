@@ -167,6 +167,24 @@ class TriggerInfo:
 
 
 @attrs.define(slots=True, frozen=True, kw_only=True)
+class PartitionCoverage:
+    """One leaf partition, and what keeps its revision on update."""
+
+    schema: str
+    """The partition's schema."""
+
+    name: str
+    """The partition's name."""
+
+    bumped: bool
+    """Whether an enabled ``BEFORE UPDATE … FOR EACH ROW`` trigger with no column list fires
+    on it, its own or a clone of its parent's."""
+
+    own: bool
+    """Whether such a trigger is the partition's own, not a clone of its parent's."""
+
+
+@attrs.define(slots=True, frozen=True, kw_only=True)
 class IndexShapeInfo:
     """One index on a relation, valid or not, in the terms a declared index shape is matched
     against.
