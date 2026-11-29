@@ -120,6 +120,9 @@ _BUSY: Final = "another worker is rotating the log"
 _COLLISION: Final = "a table of that name exists outside the log"
 _GONE: Final = ""
 
+_DROP_STATEMENTS: Final = 4
+"""Statements a drop runs while it holds the log: its lock, the reread, the detach, the drop."""
+
 
 # ....................... #
 
@@ -326,8 +329,8 @@ async def _hold(
     its lock wait included, by *lock_timeout*; ``False`` when another worker holds the log.
 
     The statement bound is what keeps a pass short: an attach checks ``DEFAULT`` under a lock
-    that a delivery landing there waits on, and the step keeps *lock_timeout* under every
-    route's ``pass_statement_timeout``.
+    that a delivery landing there waits on, and the step keeps four times *lock_timeout*, a
+    drop's hold on the log, under every route's ``pass_statement_timeout``.
     """
 
     if not await client.fetch_value(_LOCK, {"key": _lock_key(table)}):
@@ -658,9 +661,12 @@ class _DeliveryLogRetentionStartup(LifecycleHook):
             )
 
         # A pass's insert waits behind a drop's lock: past its statement timeout, it fails.
-        if self.lock_timeout >= config.pass_statement_timeout:
+        # A drop holds the log from its LOCK through its DROP, each statement bounded by
+        # lock_timeout, so the whole hold, not one statement, must stay under the pass's.
+        if self.lock_timeout * _DROP_STATEMENTS >= config.pass_statement_timeout:
             raise exc.configuration(
-                f"Delivery log lock_timeout ({self.lock_timeout}) must be under outbox route "
+                f"Delivery log lock_timeout ({self.lock_timeout}) times {_DROP_STATEMENTS}, "
+                "the statements a drop holds the log across, must be under outbox route "
                 f"{route!r}'s pass_statement_timeout ({config.pass_statement_timeout}), or a "
                 "pass waiting behind a drop fails",
                 code="delivery_log_lock_timeout_too_long",
@@ -891,8 +897,9 @@ def postgres_delivery_log_retention_lifecycle_step(
     :param retention: How long a delivery is kept, at least.
     :param period: How much time one partition covers: ``"day"`` or ``"hour"``.
     :param ahead: Partitions made past the current period's.
-    :param lock_timeout: How long a partition's create or drop waits for its lock before it
-        is left for the next tick; under every route's ``pass_statement_timeout``.
+    :param lock_timeout: How long each statement of a partition's create or drop runs, its
+        lock wait included, before it is left for the next tick; four times it must be under
+        every route's ``pass_statement_timeout``.
     :param interval: Time between rotations.
     :param jitter: Fraction of *interval* each sleep varies by, in ``[0, 1)``.
     :param tenants: For logs kept per tenant (a per-tenant resolver, or a client routed per

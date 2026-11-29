@@ -122,8 +122,12 @@ class TestFactory:
 
 
 class TestStartup:
-    async def test_a_lock_timeout_not_under_the_pass_statement_timeout_is_refused(self) -> None:
-        ctx = _context(pass_statement_timeout=timedelta(milliseconds=100))
+    @pytest.mark.parametrize("pass_ms", [100, 150, 400], ids=["equal", "one-and-a-half", "four"])
+    async def test_a_lock_timeout_whose_drop_can_outlast_the_pass_is_refused(
+        self, pass_ms: int
+    ) -> None:
+        # A drop holds the log across its four statements, each bounded by lock_timeout.
+        ctx = _context(pass_statement_timeout=timedelta(milliseconds=pass_ms))
         step = _step(lock_timeout=timedelta(milliseconds=100))
 
         with pytest.raises(CoreException) as error:
