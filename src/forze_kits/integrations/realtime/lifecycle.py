@@ -175,13 +175,15 @@ def realtime_relay_lifecycle_step(
     outbox_spec: OutboxSpec[Any],
     stream_spec: StreamSpec[Any],
     interval: timedelta = timedelta(seconds=2),
+    in_order: bool = False,
     step_id: StrKey = "realtime_relay",
 ) -> LifecycleStep:
     """Relay durable realtime signals from the outbox to the realtime stream.
 
     Run alongside the gateway: ``stage`` → outbox → (this relay) → stream →
     gateway → emit. The signals carry the outbox event id, so the gateway dedupes
-    them for exactly-once delivery.
+    them for exactly-once delivery. *in_order* relays them in order
+    (``OutboxRelay.in_order``).
     """
 
     return outbox_relay_background_lifecycle_step(
@@ -189,6 +191,7 @@ def realtime_relay_lifecycle_step(
         transport="stream",
         stream_spec=stream_spec,
         interval=interval,
+        in_order=in_order,
         step_id=step_id,
     )
 
@@ -201,6 +204,7 @@ def realtime_tenant_relay_lifecycle_step(
     shard: RealtimeShard,
     outbox_spec: OutboxSpec[Any],
     interval: timedelta = timedelta(seconds=2),
+    in_order: bool = False,
     step_id: StrKey = "realtime_tenant_relay",
 ) -> LifecycleStep:
     """Relay durable realtime signals **per assigned tenant** — the tenant-aware on-ramp.
@@ -213,7 +217,7 @@ def realtime_tenant_relay_lifecycle_step(
     stream key. Pass the **same** :class:`RealtimeShard` this instance's gateway and
     group-ensure step use (one instance owns a tenant shard end to end). Keep the outbox
     tenant-global and use :func:`realtime_relay_lifecycle_step` instead when you don't need a
-    physically-partitioned outbox.
+    physically-partitioned outbox. *in_order* relays each tenant's signals in order.
     """
 
     return outbox_relay_background_lifecycle_step(
@@ -224,6 +228,7 @@ def realtime_tenant_relay_lifecycle_step(
         # snapshot, so it sees the same tenant set as the gateway and group-ensure step
         tenants=lambda: shard.tenants,
         interval=interval,
+        in_order=in_order,
         step_id=step_id,
     )
 

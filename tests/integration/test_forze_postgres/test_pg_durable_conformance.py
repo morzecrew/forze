@@ -46,6 +46,7 @@ from forze_mock import (
 from forze_postgres.adapters.durable import (
     PostgresDurableFunctionStepAdapter,
     PostgresDurableRunStore,
+    PostgresDurableRunWakes,
     PostgresDurableScheduleStore,
 )
 from forze_postgres.execution.deps.configs import (
@@ -70,6 +71,7 @@ from tests.support.durable_conformance import (
     REQUEUE_FAILED_OUTCOME,
     RETRY_OUTCOME,
     SCHEDULE_INPUT_RACE_OUTCOME,
+    WAKE_OUTCOME,
     FirstCallRuns,
     mock_quarantine,
     run_claim_scenario,
@@ -92,6 +94,7 @@ from tests.support.durable_conformance import (
     run_schedule_input_race_scenario,
     run_schedule_scenario,
     run_tenancy_scenario,
+    run_wake_scenario,
     tenant_provider_for,
 )
 from tests.support.durable_schema import create_durable_table
@@ -519,6 +522,29 @@ class TestDurableMockVsPostgres:
         )
 
         assert mock_out == pg_out == NEXT_DUE_OUTCOME
+
+    async def test_mock_matches_postgres_for_every_run_left_waiting(
+        self, pg_client: PostgresClient, run_table: str, postgres_container: Any
+    ) -> None:
+        mock_state = MockState()
+        mock_out = await run_wake_scenario(
+            MockDurableRunStore(state=mock_state), mock_state.durable_wakes, quiet=0.05
+        )
+        channel = f"wake_{uuid4().hex[:8]}"
+        dsn = postgres_container.get_connection_url().replace(
+            "postgresql+psycopg://", "postgresql://"
+        )
+        pg_out = await run_wake_scenario(
+            PostgresDurableRunStore(
+                client=pg_client,
+                config=PostgresDurableRunConfig(
+                    relation=("public", run_table), wake_channel=channel
+                ),
+            ),
+            PostgresDurableRunWakes(dsn=dsn, channel=channel),
+        )
+
+        assert mock_out == pg_out == WAKE_OUTCOME
 
     async def test_mock_matches_postgres_for_untagged_lookalike_keys(
         self,

@@ -20,6 +20,7 @@ from forze.application.contracts.outbox import (
     OutboxWake,
     OutboxWakeSignal,
     TransactionalOutboxPasses,
+    require_in_order_passes,
 )
 from forze.application.contracts.pubsub import PubSubQueryDepKey, PubSubQueryPort, PubSubSpec
 from forze.application.contracts.queue import QueueSpec
@@ -209,6 +210,10 @@ class _OutboxRelayBackgroundStartup(LifecycleHook):
     """Total budget for stopping the loop and draining; must stay under the runtime's
     ``shutdown_step_timeout``."""
 
+    in_order: bool = False
+    """Relay the route in order (``OutboxRelay.in_order``); checked against the store at
+    startup."""
+
     # ....................... #
 
     control: BackgroundLoopControl = attrs.field(
@@ -347,6 +352,7 @@ class _OutboxRelayBackgroundStartup(LifecycleHook):
             retry_max_backoff=self.retry_max_backoff,
             publish_timeout=self.publish_timeout,
             publish_until=publish_until,
+            in_order=self.in_order,
         )
 
         if self.transport == "queue":
@@ -391,6 +397,9 @@ class _OutboxRelayBackgroundStartup(LifecycleHook):
           ``max_batches_per_tick`` times with no backoff;
         - a batch that **rescheduled** any row ends the pass, capping the drain at *one*
           delivery attempt per row (see the loop body for why that bound holds).
+
+        An in-order relay ends the pass on a rescheduled row too, steady tick or not: its row
+        is claimable again at once, so the next batch would spend another attempt on it.
 
         A failing batch also ends the pass when the store's passes roll back
         (:attr:`passes_roll_back`): the failed batch's rows are all claimable again at once,
@@ -471,7 +480,7 @@ class _OutboxRelayBackgroundStartup(LifecycleHook):
             retried += result.retried
             failed += result.failed
 
-            if strict and result.retried:
+            if (strict or self.in_order) and result.retried:
                 # Rescheduling is the *only* way a row comes back: it returns to
                 # ``pending`` with a future ``available_at``, and ``claim_pending`` orders
                 # by ``created_at`` — so a row this pass rescheduled is the oldest pending
@@ -485,7 +494,17 @@ class _OutboxRelayBackgroundStartup(LifecycleHook):
                 stop = "retry"
                 break
 
-            if result.claimed == 0 or (self.limit is not None and result.claimed < self.limit):
+            # An in-order batch that parked a row stopped there, before the rest of its claim,
+            # so its short claim is not the end of the backlog.
+            parked_short = (
+                self.in_order
+                and result.failed > 0
+                and result.published + result.failed + result.retried < result.claimed
+            )
+
+            if result.claimed == 0 or (
+                self.limit is not None and result.claimed < self.limit and not parked_short
+            ):
                 stop = "drained"
                 break
 
@@ -874,6 +893,11 @@ class _OutboxRelayBackgroundStartup(LifecycleHook):
         is safe: it cannot re-claim what the cut pass rescheduled (those rows sit
         out their backoff), and a strict pass ends on the first reschedule it does
         hit.
+
+        An in-order relay keeps the guard either way. Its refused rows are claimable
+        again at once, so a retry would spend a second attempt on them, and the
+        remainder it leaves is pending for the next process: a pass of a store that
+        relays in order rolls back whole.
         """
 
         self.drained = True
@@ -893,13 +917,13 @@ class _OutboxRelayBackgroundStartup(LifecycleHook):
                 if self.passes_roll_back
                 else "claimed rows may sit in 'processing' until reclaim",
             )
-            self.drained = False
+            self.drained = self.in_order
             return False
 
         except BaseException:
             # cancellation or an unexpected raise: not a completed pass — re-arm
             # exactly like the timeout path, then let the interruption propagate
-            self.drained = False
+            self.drained = self.in_order
             raise
 
         return True
@@ -926,6 +950,11 @@ class _OutboxRelayBackgroundStartup(LifecycleHook):
             require_tenant_global(
                 outbox_query, what=f"Outbox relay for route {str(self.outbox_spec.name)!r}"
             )
+
+        if self.in_order:
+            # Refused here, not by the first pass: a loop that stopped on it would leave
+            # startup green and the route undelivered.
+            require_in_order_passes(outbox_query)
 
         # Fresh per startup: an event reused across scopes still carries the previous
         # shutdown's stop, and the new loop would exit before its first tick.
@@ -1028,6 +1057,7 @@ def outbox_relay_background_lifecycle_step(
     tenants: Callable[[], Sequence[UUID]] | None = None,
     drain_on_shutdown: bool = False,
     shutdown_drain_timeout: timedelta = timedelta(seconds=5),
+    in_order: bool = False,
     requires: tuple[StrKey, ...] = (),
     depends_on: tuple[StrKey, ...] = (),
     step_id: StrKey = "outbox_relay",
@@ -1067,6 +1097,11 @@ def outbox_relay_background_lifecycle_step(
     the per-row transient-failure retry policy — see
     :class:`~forze_kits.integrations.outbox.OutboxRelay`. Delivery is
     at-least-once and ordering is not preserved across failures/retries.
+
+    *in_order* relays the route in order instead (``OutboxRelay.in_order``): passes of the
+    route take turns on every replica, and a batch that a refused publish ended also ends
+    the tick, so the next attempt waits for the next tick or wake. A store that cannot relay
+    in order fails startup with ``outbox_in_order_unsupported``.
 
     When the route's store runs each pass in one transaction (Postgres ``storage="consume"``),
     a failed pass rolls back whole and every row of its batch is claimable again at once.
@@ -1154,6 +1189,7 @@ def outbox_relay_background_lifecycle_step(
         tenants=tenants,
         drain_on_shutdown=drain_on_shutdown,
         shutdown_drain_timeout=shutdown_drain_timeout,
+        in_order=in_order,
     )
     shutdown = _OutboxRelayBackgroundShutdown(startup=startup)
 

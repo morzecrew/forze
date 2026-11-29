@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncGenerator, AsyncIterator, Iterator
-from contextlib import asynccontextmanager, contextmanager, suppress
+from contextlib import asynccontextmanager, contextmanager, nullcontext, suppress
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import MagicMock, PropertyMock, patch
@@ -28,7 +28,9 @@ from forze.application.contracts.outbox import (
     OutboxStatus,
     TransactionalOutboxPasses,
     outbox_pass_scope,
+    require_in_order_passes,
 )
+from forze.application.contracts.queue import QueueSpec
 from forze.application.execution import DepsRegistry, ExecutionRuntime
 from forze.application.execution.context import ExecutionContext
 from forze.base.exceptions import CoreException, exc
@@ -48,6 +50,7 @@ class _Payload(BaseModel):
 
 _T0 = datetime(2026, 1, 1, 12, 0, 0, tzinfo=UTC)
 _DECRYPT = "forze_kits.integrations.outbox._relay_core.decrypt_outbox_payload"
+_CORE_LOGGER = "forze_kits.integrations.outbox._relay_core.logger"
 _SPEC: OutboxSpec[_Payload] = OutboxSpec(name="events", codec=PydanticModelCodec(_Payload))
 
 
@@ -418,3 +421,209 @@ class TestRelayPublishTimeout:
             await _relay(ctx, publish, publish_timeout=timedelta(seconds=5))
 
         assert row.last_error == "broker down"
+
+
+# ....................... #
+
+
+def _in_order_scope(seen: list[bool]) -> Any:
+    """A pass scope that records whether each pass asked for the route in order."""
+
+    @asynccontextmanager
+    async def scope(_self: Any, *, in_order: bool = False) -> AsyncGenerator[OutboxPassBudget]:
+        seen.append(in_order)
+        yield OutboxPassBudget(deadline=asyncio.get_running_loop().time() + 60)
+
+    return scope
+
+
+class TestRelayInOrder:
+    async def test_a_store_without_the_extension_refuses_an_in_order_pass(self) -> None:
+        async with _context() as (ctx, state):
+            [row] = _seed(state, 1)
+
+            with pytest.raises(CoreException) as caught:
+                await _relay(ctx, _publish_ok, in_order=True)
+
+        assert caught.value.code == "outbox_in_order_unsupported"
+        assert row.status == OutboxStatus.PENDING
+
+    async def test_a_store_whose_passes_commit_as_they_go_refuses_an_in_order_pass(
+        self,
+    ) -> None:
+        seen: list[bool] = []
+
+        async with _context() as (ctx, _state):
+            store = ctx.outbox.query(_SPEC)
+
+            with (
+                _scoped(_in_order_scope(seen)),
+                patch.object(
+                    MockOutboxStore,
+                    "transactional_passes",
+                    new_callable=PropertyMock,
+                    return_value=False,
+                ),
+                pytest.raises(CoreException) as caught,
+            ):
+                outbox_pass_scope(store, in_order=True)
+
+        assert caught.value.code == "outbox_in_order_unsupported"
+        assert seen == []
+
+    async def test_a_refused_publish_counts_an_attempt_and_ends_the_pass(self) -> None:
+        seen: list[bool] = []
+        sent: list[int] = []
+
+        async def publish(claim: OutboxClaim, payload: Any) -> None:
+            if payload.n == 1:
+                raise RuntimeError("broker down")
+
+            sent.append(payload.n)
+
+        async with _context() as (ctx, state):
+            rows = _seed(state, 3)
+
+            with _scoped(_in_order_scope(seen)):
+                result = await _relay(ctx, publish, in_order=True)
+
+        assert seen == [True]
+        assert sent == [0]
+        assert (result.claimed, result.published, result.retried) == (3, 1, 1)
+        assert rows[0].status == OutboxStatus.PUBLISHED
+        # The refused row is claimable again at once; the row behind it is untouched.
+        assert [(row.attempts, row.available_at, row.last_error) for row in rows[1:]] == [
+            (1, None, "broker down"),
+            (0, None, None),
+        ]
+        assert rows[1].status == OutboxStatus.PENDING
+
+    async def test_a_row_refused_to_the_cap_is_parked_and_the_route_goes_on(self) -> None:
+        sent: list[int] = []
+
+        async def publish(claim: OutboxClaim, payload: Any) -> None:
+            if payload.n == 0:
+                raise RuntimeError("too large")
+
+            sent.append(payload.n)
+
+        async with _context() as (ctx, state):
+            rows = _seed(state, 3)
+
+            with _scoped(_in_order_scope([])), patch(_CORE_LOGGER) as log:
+                results = [
+                    await _relay(ctx, publish, in_order=True, max_attempts=2, limit=1)
+                    for _ in range(4)
+                ]
+
+        assert [(one.retried, one.failed, one.published) for one in results] == [
+            (1, 0, 0),
+            (0, 1, 0),
+            (0, 0, 1),
+            (0, 0, 1),
+        ]
+        assert sent == [1, 2]
+        assert (rows[0].status, rows[0].last_error) == (OutboxStatus.FAILED, "too large")
+        [parked] = log.error.call_args_list
+        assert str(rows[0].event_id) in str(parked.args)
+
+    @pytest.mark.parametrize("in_order", [True, False])
+    async def test_the_relay_asks_its_scope_for_the_route_only_in_order(
+        self, in_order: bool
+    ) -> None:
+        seen: list[bool] = []
+
+        async with _context() as (ctx, state):
+            _seed(state, 1)
+
+            with _scoped(_in_order_scope(seen)):
+                result = await OutboxRelay(
+                    outbox_spec=_SPEC, reclaim_stale_after=None, in_order=in_order
+                ).to_queue(ctx, QueueSpec(name="jobs", codec=_SPEC.codec))
+
+        assert seen == [in_order]
+        assert result.published == 1
+
+
+class TestRelayInOrderEdges:
+    async def test_a_scope_that_takes_no_in_order_is_refused_as_unsupported(self) -> None:
+        @asynccontextmanager
+        async def legacy(_self: Any) -> AsyncGenerator[OutboxPassBudget]:
+            yield OutboxPassBudget(deadline=asyncio.get_running_loop().time() + 60)
+
+        async with _context() as (ctx, _state):
+            store = ctx.outbox.query(_SPEC)
+
+            with _scoped(legacy):
+                with pytest.raises(CoreException) as at_startup:
+                    require_in_order_passes(store)
+
+                with pytest.raises(CoreException) as at_pass:
+                    outbox_pass_scope(store, in_order=True)
+
+        assert at_startup.value.code == at_pass.value.code == "outbox_in_order_unsupported"
+
+    async def test_a_scope_that_cannot_take_in_order_by_keyword_is_refused(self) -> None:
+        def positional(_self: Any, in_order: bool = False, /) -> Any:
+            return nullcontext(None)
+
+        async with _context() as (ctx, _state):
+            store = ctx.outbox.query(_SPEC)
+
+            with _scoped(positional), pytest.raises(CoreException) as caught:
+                require_in_order_passes(store)
+
+        assert caught.value.code == "outbox_in_order_unsupported"
+
+    async def test_a_scope_whose_signature_cannot_be_read_is_left_to_the_call(self) -> None:
+        class _Opaque:
+            __signature__ = "unreadable"  # inspect.signature raises on it
+
+            def __call__(self, **_: Any) -> Any:
+                return nullcontext(None)
+
+        async with _context() as (ctx, _state):
+            store = ctx.outbox.query(_SPEC)
+
+            with _scoped(_Opaque()):
+                require_in_order_passes(store)
+
+    async def test_a_park_that_fails_is_not_logged_as_parked(self) -> None:
+        async def refuse(claim: OutboxClaim, payload: Any) -> None:
+            raise RuntimeError("too large")
+
+        async with _context() as (ctx, state):
+            _seed(state, 1)
+
+            with (
+                _scoped(_in_order_scope([])),
+                patch.object(MockOutboxStore, "mark_failed", side_effect=RuntimeError("db down")),
+                patch(_CORE_LOGGER) as log,
+                pytest.raises(RuntimeError, match="db down"),
+            ):
+                await _relay(ctx, refuse, in_order=True, max_attempts=1)
+
+        log.error.assert_not_called()
+
+    @pytest.mark.parametrize("raised", [exc.validation("unreadable"), RuntimeError("kms down")])
+    async def test_a_row_parked_as_poison_ends_the_pass(self, raised: Exception) -> None:
+        sent: list[int] = []
+
+        async def publish(claim: OutboxClaim, payload: Any) -> None:
+            sent.append(payload.n)
+
+        async def decrypt(_cipher: Any, payload: Any, **_: Any) -> Any:
+            if payload["n"] == 0:
+                raise raised
+
+            return payload
+
+        async with _context() as (ctx, state):
+            rows = _seed(state, 2)
+
+            with _scoped(_in_order_scope([])), patch(_DECRYPT, decrypt):
+                result = await _relay(ctx, publish, in_order=True)
+
+        assert (result.claimed, result.failed, result.published) == (2, 1, 0)
+        assert sent == []
+        assert rows[0].status == OutboxStatus.FAILED

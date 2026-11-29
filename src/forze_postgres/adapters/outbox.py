@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncGenerator, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, nullcontext
+from contextvars import ContextVar
 from datetime import datetime, timedelta
 from typing import Any, final
 from uuid import UUID
@@ -28,13 +29,16 @@ from forze.application.contracts.outbox import (
 from forze.application.contracts.querying import QueryValueCaster
 from forze.application.contracts.tenancy import TenancyMixin
 from forze.base.exceptions import exc
-from forze.base.primitives import HlcTimestamp, utcnow, uuid7
+from forze.base.primitives import HlcTimestamp, advisory_lock_key, utcnow, uuid7
 from forze_postgres.execution.deps.configs.outbox import PostgresOutboxConfig
 from forze_postgres.kernel.client import PostgresClientPort
 from forze_postgres.kernel.gateways.base import PostgresQualifiedName
 from forze_postgres.kernel.relation import resolve_postgres_qname
 
 # ----------------------- #
+
+_IN_ORDER_ROUTE: ContextVar[str | None] = ContextVar("forze_outbox_in_order_route", default=None)
+"""The route whose in-order pass is open in this context, for its claims to read."""
 
 
 def _whole_ms(duration: timedelta) -> int:
@@ -70,7 +74,9 @@ class PostgresOutboxStore[M: BaseModel](
     ``SKIP LOCKED`` hands disjoint row sets to different relays, so two messages sharing an
     ``ordering_key`` can publish out of order. Per-key order is preserved only with a single
     relay (or a deployment that pins each ``ordering_key`` to one relay, e.g. partition
-    affinity). Within one relay's claim, rows are emitted in ``hlc``/``created_at`` order.
+    affinity), and across a handover from one such relay to the next only with in-order
+    passes, below. Within one relay's claim, rows are emitted in ``hlc``/``created_at``
+    order.
 
     **Schema.** The table and its claim index are declared once, by
     :func:`forze_postgres.adapters.store_schema.outbox_shape` for the route's config, which
@@ -83,6 +89,15 @@ class PostgresOutboxStore[M: BaseModel](
     are never written, and a row is never ``processing``, so nothing is left to reclaim
     after a relay dies: its transaction rolls back and the rows are pending again. With a
     ``delivery_log``, the delete also appends each row to it, in the same statement.
+
+    **In-order passes.** ``pass_scope(in_order=True)`` also takes a transaction-scoped
+    advisory lock on the route (and the tenant, when the outbox is tenant-aware) before the
+    claim, so in-order passes of a route run one at a time: a pass waits, bounded by
+    ``pass_statement_timeout``, for the one before it to commit or roll back, and never
+    claims past the rows it held. Its claim breaks ``created_at`` ties by ``id`` before the
+    limit, and stops at the first row still waiting out a retry rather than relay past it.
+    It refuses to run inside a caller's transaction (``outbox_in_order_nested``). Only
+    consume storage has them; ``outbox_pass_scope`` refuses the rest.
     """
 
     client: PostgresClientPort
@@ -97,16 +112,18 @@ class PostgresOutboxStore[M: BaseModel](
 
     # ....................... #
 
-    def pass_scope(self) -> AbstractAsyncContextManager[OutboxPassBudget | None]:
+    def pass_scope(
+        self, *, in_order: bool = False
+    ) -> AbstractAsyncContextManager[OutboxPassBudget | None]:
         if not self.transactional_passes:
             return nullcontext(None)
 
-        return self._consume_pass()
+        return self._consume_pass(in_order=in_order)
 
     # ....................... #
 
     @asynccontextmanager
-    async def _consume_pass(self) -> AsyncGenerator[OutboxPassBudget]:
+    async def _consume_pass(self, *, in_order: bool) -> AsyncGenerator[OutboxPassBudget]:
         """Run a consume pass in a transaction on the client, bounded on both sides.
 
         Inside a caller's transaction this is a savepoint and sets nothing: ``SET LOCAL``
@@ -124,6 +141,16 @@ class PostgresOutboxStore[M: BaseModel](
             deadline=asyncio.get_running_loop().time() + config.pass_deadline.total_seconds()
         )
         owns_root = not self.client.is_in_transaction()
+
+        if in_order and not owns_root:
+            # Nested, a row the pass parks is not durable until the caller commits, and a
+            # second in-order pass in the same transaction holds the route already: it would
+            # relay past that row, and the caller's rollback would put the row back behind.
+            raise exc.precondition(
+                f"Outbox route {str(self.spec.name)!r}: an in-order pass runs in a "
+                "transaction of its own, not inside the caller's",
+                code="outbox_in_order_nested",
+            )
 
         async with self.client.transaction():
             if owns_root:
@@ -152,7 +179,30 @@ class PostgresOutboxStore[M: BaseModel](
                     {"statement": statement_ms, "idle": idle_ms},
                 )
 
-            yield budget
+            if in_order:
+                await self.client.advisory_xact_lock(await self._route_lock_key())
+
+            marked = _IN_ORDER_ROUTE.set(str(self.spec.name)) if in_order else None
+
+            try:
+                yield budget
+
+            finally:
+                if marked is not None:
+                    _IN_ORDER_ROUTE.reset(marked)
+
+    # ....................... #
+
+    async def _route_lock_key(self) -> int:
+        """The advisory-lock key in-order passes of this route take, equal in every process."""
+
+        table = await self._table()
+        tenant_id = self.require_tenant_if_aware()
+        tenant = () if tenant_id is None else (tenant_id,)
+
+        return advisory_lock_key(
+            "forze.outbox.in_order", table.schema, table.name, str(self.spec.name), *tenant
+        )
 
     # ....................... #
 
@@ -276,16 +326,33 @@ class PostgresOutboxStore[M: BaseModel](
         # ``created_at``. Off keeps the size-only created_at order, byte for byte.
         hlc_ordering = self.config.hlc_ordering
         propagate_trace = self.config.propagate_trace
-        order_by = sql.SQL("hlc NULLS LAST, created_at, id" if hlc_ordering else "created_at")
+        # An in-order claim breaks created_at ties by id, before the limit picks the batch
+        # (one flush stamps every row alike), and takes waiting rows too, to stop at them.
+        in_order = self.transactional_passes and _IN_ORDER_ROUTE.get() == route
+        order_by = sql.SQL(
+            "hlc NULLS LAST, created_at, id"
+            if hlc_ordering
+            else "created_at, id"
+            if in_order
+            else "created_at"
+        )
+        available = sql.SQL(
+            "" if in_order else "AND (available_at IS NULL OR available_at <= %(now)s)"
+        )
         hlc_returning = sql.SQL(", t.hlc") if hlc_ordering else sql.SQL("")
         trace_returning = sql.SQL(", t.traceparent") if propagate_trace else sql.SQL("")
+        waiting_returning = sql.SQL(", t.available_at") if in_order else sql.SQL("")
         columns = sql.SQL(
             """
                 t.id, t.outbox_route, t.event_id, t.event_type, t.payload,
                 t.tenant_id, t.execution_id, t.correlation_id, t.causation_id,
-                t.occurred_at, t.attempts, t.ordering_key, t.created_at{hlc_returning}{trace_returning}
+                t.occurred_at, t.attempts, t.ordering_key, t.created_at{hlc_returning}{trace_returning}{waiting_returning}
             """
-        ).format(hlc_returning=hlc_returning, trace_returning=trace_returning)
+        ).format(
+            hlc_returning=hlc_returning,
+            trace_returning=trace_returning,
+            waiting_returning=waiting_returning,
+        )
 
         if self.transactional_passes:
             # The row lock is the claim: no new row version, no index entries. It lasts as
@@ -310,7 +377,7 @@ class PostgresOutboxStore[M: BaseModel](
                 FROM {table} AS t
                 WHERE outbox_route = %(route)s
                   AND status = %(pending)s
-                  AND (available_at IS NULL OR available_at <= %(now)s)
+                  {available}
                   {tenant_filter}
                 ORDER BY {order_by}
                 LIMIT %(limit)s
@@ -319,6 +386,7 @@ class PostgresOutboxStore[M: BaseModel](
             ).format(
                 columns=columns,
                 table=table.ident(),
+                available=available,
                 tenant_filter=tenant_filter,
                 order_by=order_by,
             )
@@ -368,6 +436,19 @@ class PostgresOutboxStore[M: BaseModel](
 
         else:
             rows = sorted(rows, key=lambda r: (r["created_at"], r["id"]))
+
+        if in_order:
+            # A row still waiting out a backoff, which an ordinary relay of the route gave it,
+            # holds back every row behind it.
+            waiting = next(
+                (
+                    index
+                    for index, row in enumerate(rows)
+                    if row["available_at"] is not None and row["available_at"] > now
+                ),
+                len(rows),
+            )
+            rows = rows[:waiting]
 
         return [
             OutboxClaim(
@@ -511,7 +592,7 @@ class PostgresOutboxStore[M: BaseModel](
         ids: Sequence[UUID],
         *,
         attempts: int,
-        available_at: datetime,
+        available_at: datetime | None,
         error: str | None = None,
     ) -> int:
         if self.transactional_passes:

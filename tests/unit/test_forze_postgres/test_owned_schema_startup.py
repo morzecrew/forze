@@ -34,13 +34,59 @@ from forze_postgres.kernel.catalog.owned import (
     BoundOwnedRelation,
     CatalogRelation,
     diff_relation,
+    render_diff,
 )
+from forze_postgres.kernel.catalog.owned.matching import narrower, rounds
 from forze_postgres.kernel.client.value_objects import PostgresTransactionOptions
 from tests.support.execution_context import context_from_deps
 
 pytestmark = pytest.mark.unit
 
 # ----------------------- #
+
+
+@pytest.mark.parametrize(
+    ("declared", "base", "formatted", "narrow", "rounding"),
+    [
+        ("timestamptz", "timestamptz", "timestamp with time zone", False, False),
+        ("timestamptz", "timestamptz", "timestamp(6) with time zone", False, False),
+        ("timestamptz", "timestamptz", "timestamp(3) with time zone", True, True),
+        ("timestamptz", "timestamptz", "timestamp(0) with time zone", True, True),
+        ("timestamp", "timestamp", "timestamp(0) without time zone", True, True),
+        # A declaration may abbreviate the type and still carry a precision.
+        ("timestamptz(3)", "timestamptz", "timestamp(3) with time zone", False, False),
+        ("timestamptz(3)", "timestamptz", "timestamp(4) with time zone", False, False),
+        ("timestamptz(3)", "timestamptz", "timestamp(2) with time zone", True, True),
+        ("timetz(3)", "timetz", "time(3) with time zone", False, False),
+        ("numeric", "numeric", "numeric", False, False),
+        # A scale where forze declares none rounds to it.
+        ("numeric", "numeric", "numeric(5,2)", True, True),
+        ("numeric(5,2)", "numeric", "numeric(5,2)", False, False),
+        ("numeric(10,4)", "numeric", "numeric(10,2)", True, True),
+        # numeric(p) keeps no fraction at all.
+        ("numeric(10,2)", "numeric", "numeric(10)", True, True),
+        # Fewer integer digits at the same scale overflow with an error instead.
+        ("numeric(10,2)", "numeric", "numeric(8,2)", True, False),
+        ("numeric(10,2)", "numeric", "numeric(12,4)", False, False),
+        ("numeric(10,2)", "numeric", "numeric", False, False),
+    ],
+)
+def test_a_type_modifier_that_rounds_or_refuses_a_write_is_narrower(
+    declared: str, base: str, formatted: str, narrow: bool, rounding: bool
+) -> None:
+    found = PostgresType(base=base, is_array=False, not_null=True, formatted=formatted)
+
+    assert (narrower(declared, found), rounds(declared, found)) == (narrow, rounding)
+
+
+def test_an_array_column_is_never_read_as_rounding() -> None:
+    # An array of another precision is a type change, which the family check reports.
+    found = PostgresType(
+        base="timestamptz", is_array=True, not_null=True, formatted="timestamp(0) with time zone[]"
+    )
+
+    assert not rounds("timestamptz", found)
+    assert not narrower("timestamptz", found)
 
 
 def _counter() -> BoundOwnedRelation:
@@ -240,6 +286,40 @@ class TestGrade:
         refused = grade([relation], [diff_relation(relation, _catalog(relation, suffix=name))])
 
         assert len(refused.refusals) == 1 and "narrower" in refused.refusals[0]
+
+    @pytest.mark.parametrize(
+        ("base", "formatted"), [("name", "name"), ("bpchar", "character(8)")]
+    )
+    def test_a_column_that_changes_values_is_told_to_take_the_declared_type(
+        self, base: str, formatted: str
+    ) -> None:
+        # A wider char(n) pads too, and name has no wider form: widening fixes neither.
+        relation = _counter()
+        found = PostgresType(base=base, is_array=False, not_null=True, formatted=formatted)
+
+        rendered = render_diff(
+            [diff_relation(relation, _catalog(relation, suffix=found))], version="9.9.9"
+        )
+
+        assert "Alter the column to text." in rendered
+        assert "widen" not in rendered
+
+    def test_a_time_column_that_rounds_is_refused(self) -> None:
+        # timestamptz(0) rounds every write to the second, without an error.
+        relation = _counter()
+        rounding = PostgresType(
+            base="timestamptz",
+            is_array=False,
+            not_null=False,
+            formatted="timestamp(0) with time zone",
+        )
+
+        refused = grade(
+            [relation], [diff_relation(relation, _catalog(relation, expires_at=rounding))]
+        )
+
+        assert len(refused.refusals) == 1 and "rounds" in refused.refusals[0]
+        assert refused.warnings == ()
 
     def test_a_column_declared_name_is_not_narrower(self) -> None:
         # The cut past 63 bytes is what the declaration asked for.

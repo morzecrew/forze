@@ -197,9 +197,11 @@ durable_recovery_background_lifecycle_step(
 ```
 
 Each enqueue then sends a `pg_notify` with the function's name in its own transaction, so
-the worker hears of the run when it commits and never for one rolled back. Every worker on
-the channel hears it and sweeps, and the sweep's claim stays the only way to take the run.
-A duplicate or late wake costs an empty sweep, never a second execution. A worker ignores
+the worker hears of the run when it commits and never for one rolled back. So does each
+retry (`mark_retry`) and each requeue (`requeue_failed`, `requeue_quarantined`), due now or
+later: a worker asleep past the new due time wakes and reads it. Every worker on the
+channel hears it and sweeps, and the sweep's claim stays the only way to take the run. A
+duplicate or late wake costs an empty sweep, never a second execution. A worker ignores
 runs of functions outside its queues. `run_now` sends no wake, since it claims the run
 itself.
 
@@ -211,9 +213,36 @@ is listening again it sweeps, because nothing it missed was ever sent again.
 
 Postgres serializes the commits of transactions that notify, so each enqueue that wakes
 adds a short database-wide step to its commit. A submit that joins a waiting run under
-`coalesce_due="keep"` sends nothing, as nothing about the run changed. MongoDB has no wake
-source, and its workers keep sweeping on their interval. The mock's is
-`MockState.durable_wakes`.
+`coalesce_due="keep"` sends nothing, as nothing about the run changed.
+
+A `NOTIFY` reaches the listeners of one database only. When the store writes through a
+`RoutedPostgresClient`, each tenant's runs land in that tenant's database, so listen on all
+of them with `RoutedPostgresDurableRunWakes(client=routed)`. It keeps one listener per
+distinct database the client has a pool open for: it starts one when the client opens the
+first pool on a DSN and stops it when the client disposes the last, on eviction too. The
+recovery sweep opens the pools of the tenants it serves, so their databases are heard. A
+database whose pool is closed is not heard until a routed call opens it again, and its runs
+start on the interval meanwhile.
+
+On MongoDB the store announces nothing: a change stream on the run collection hears its
+writes instead. The stream sees the same runs the Postgres store announces: an insert of a
+pending run, and an update that makes a run pending or moves its due time. A claim, a lease
+renewal or a landing is not one of them. Pass it to the recovery step the same way:
+
+```python
+from forze_mongo.adapters.durable import MongoDurableRunWakes
+
+durable_recovery_background_lifecycle_step(
+    runner=runner,
+    wake=MongoDurableRunWakes(client=client, config=run_config),
+)
+```
+
+Change streams need a replica set or a sharded cluster. On a standalone server the source
+logs once and listens to nothing, and the worker sweeps on its interval. It watches the
+collection the store resolves with no tenant bound. A write made with `wake=False`, such as
+the insert `run_now` makes, stamps a fresh `unannounced` token, and the stream skips it.
+The mock's source is `MockState.durable_wakes`.
 
 Every self-hosted store also says when its earliest delayed run is due. A worker that has
 nothing due sleeps until that run is due rather than for a whole interval, wake or not, so

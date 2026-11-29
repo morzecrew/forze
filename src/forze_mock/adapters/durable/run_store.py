@@ -443,7 +443,7 @@ class MockDurableRunStore(
 
             # Due at once: ``begin`` takes a run before its ``available_at``, so one can
             # reach quarantine still delayed.
-            _requeue(quarantined)
+            _requeue(quarantined, self.state)
 
         return len(quarantined)
 
@@ -473,7 +473,7 @@ class MockDurableRunStore(
                 and (named is None or data["run_id"] in named)
                 and (name is None or data["name"] == name)
             ]
-            _requeue(failed)
+            _requeue(failed, self.state)
 
         return len(failed)
 
@@ -618,9 +618,11 @@ class MockDurableRunStore(
             data["updated_at"] = utcnow()
 
             # A retry goes back to PENDING due at *available_at*; a terminal write leaves
-            # ``available_at`` as it is.
+            # ``available_at`` as it is. A retry is announced, due now or not, like a run
+            # recorded.
             if status is DurableRunStatus.PENDING:
                 data["available_at"] = available_at
+                self.state.durable_wakes.notify(data["name"])
 
 
 # ....................... #
@@ -636,12 +638,13 @@ _REQUEUEABLE = (DurableRunStatus.FAILED.value, DurableRunStatus.TIMED_OUT.value)
 """The landed states :meth:`MockDurableRunStore.requeue_failed` returns to ``PENDING``."""
 
 
-def _requeue(runs: list[dict[str, Any]]) -> None:
-    # Due at once, keeping attempts (the fence), payloads and cancel stamps.
+def _requeue(runs: list[dict[str, Any]], state: MockState) -> None:
+    # Due at once, keeping attempts (the fence), payloads and cancel stamps, and announced.
     for data in runs:
         data["status"] = DurableRunStatus.PENDING.value
         data["available_at"] = None
         data["updated_at"] = utcnow()
+        state.durable_wakes.notify(data["name"])
 
 
 def _updated_at(data: dict[str, Any]) -> Any:

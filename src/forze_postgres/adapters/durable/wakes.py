@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import socket
 from typing import Final, final
 
@@ -14,11 +15,18 @@ from forze.application.contracts.durable.function import DurableRunWake
 from forze.base.primitives import current_entropy_source
 from forze_postgres.adapters._logger import logger
 from forze_postgres.execution.deps.configs.durable import DURABLE_RUN_WAKE_CHANNEL
+from forze_postgres.kernel.client import RoutedPostgresClient
 
 # ----------------------- #
 
 LISTENER_PREFIX: Final[str] = "forze-durable-wakes:"
 """How a listener's connection is named in ``pg_stat_activity``: one per recovery loop."""
+
+_ROUTE_RETRY_FIRST: Final[float] = 1.0
+"""Seconds before a routed database's listener listens again after failing."""
+
+_ROUTE_RETRY_MAX: Final[float] = 30.0
+"""The longest a routed database's listener waits between attempts."""
 
 
 @final
@@ -70,3 +78,116 @@ class PostgresDurableRunWakes:
 
             async for note in conn.notifies():
                 wake(note.payload or None)
+
+
+# ....................... #
+
+
+@final
+@attrs.define(slots=True, kw_only=True, frozen=True)
+class RoutedPostgresDurableRunWakes:
+    """Hear each announced run on every database a :class:`RoutedPostgresClient` routes to.
+
+    ``NOTIFY`` reaches the listeners of one database only, and a routed store writes each
+    tenant's runs to that tenant's database. This listens on each distinct database the
+    client has a pool open for, through one :class:`PostgresDurableRunWakes` per DSN: it
+    starts listening when the client opens the first pool on a DSN, and stops when it
+    disposes the last one, on eviction included. A database whose pool is closed is not
+    heard until a routed call opens it again, the recovery sweep's included; its runs
+    meanwhile start on the interval.
+
+    A database's listener that fails listens again after a backoff, on its own; the others
+    keep hearing theirs. One that listens again after failing wakes the loop to sweep.
+    """
+
+    client: RoutedPostgresClient
+    """The routed client the run store writes through."""
+
+    channel: str = DURABLE_RUN_WAKE_CHANNEL
+    """The channel the run store announces on, the same in every database."""
+
+    # ....................... #
+
+    async def listen(self, wake: DurableRunWake) -> None:
+        """Call *wake* with each run announced on any routed database until cancelled."""
+
+        listening: dict[str, tuple[int, asyncio.Task[None]]] = {}
+
+        def opened(dsn: str) -> None:
+            pools, task = listening.get(dsn, (0, None))
+
+            if task is None:
+                task = asyncio.create_task(self._listen_to(dsn, wake), name="durable-wakes")
+
+            listening[dsn] = (pools + 1, task)
+
+        def closed(dsn: str) -> None:
+            pools, task = listening.pop(dsn, (0, None))
+
+            if pools > 1 and task is not None:
+                listening[dsn] = (pools - 1, task)
+
+            elif task is not None:
+                task.cancel()
+
+        unwatch = self.client.watch_routes(opened, closed)
+
+        try:
+            # Listening to whatever is open now. Inside, so a callback that fails here still
+            # unwatches and stops the listeners the watch started.
+            wake(None)
+            await asyncio.Event().wait()
+
+        finally:
+            unwatch()
+            tasks = [task for _, task in listening.values()]
+
+            for task in tasks:
+                task.cancel()
+
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    # ....................... #
+
+    async def _listen_to(self, dsn: str, wake: DurableRunWake) -> None:
+        """Keep listening on one routed database, again after a backoff each time it fails.
+
+        Its first start asks for no sweep: a routed call opened the pool that started it,
+        the sweep's as a rule, and that call is on this database already. Asking anyway
+        would have every sweep that opens a pool start another, without end when the
+        sweep's tenants outnumber the client's pools. Any start after a failed attempt
+        does ask, for what was announced while it was not listening, a first attempt
+        that could not connect included.
+        """
+
+        source = PostgresDurableRunWakes(dsn=dsn, channel=self.channel)
+        backoff = _ROUTE_RETRY_FIRST
+        # Only a first attempt that gets to listen starts quietly: one that failed first
+        # left a gap nobody listened through, whether or not it ever listened.
+        quiet = True
+
+        def heard(name: str | None) -> None:
+            nonlocal quiet
+
+            if name is None and quiet:
+                quiet = False
+                return
+
+            wake(name)
+
+        while True:
+            try:
+                await source.listen(heard)
+
+            except asyncio.CancelledError:
+                raise
+
+            except Exception:
+                logger.exception(
+                    "Durable wake listener on a routed database failed; listening again",
+                    channel=self.channel,
+                )
+
+            quiet = False
+            await asyncio.sleep(backoff)
+            backoff = min(backoff * 2, _ROUTE_RETRY_MAX)
