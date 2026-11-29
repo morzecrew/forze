@@ -65,12 +65,19 @@ class TestTheRender:
         statements = _statements(ORDERS, other)
 
         functions = [s for s in statements if s.startswith("CREATE OR REPLACE FUNCTION")]
-        triggers = [s for s in statements if s.startswith("CREATE TRIGGER")]
+        bumps = [s for s in statements if s.startswith("DO $forze$")]
 
         assert functions == [s for s in functions if "app.forze_bump_revision()" in s]
         assert len(functions) == 1
-        assert [t.split(" ON ")[1].split("\n")[0] for t in triggers] == ["app.orders", "app.other"]
-        assert all("BEFORE UPDATE" in t and "FOR EACH ROW" in t for t in triggers)
+        # Partitioned tables first, then the rest, each only without the trigger yet.
+        assert [(" = 'p'" in b, b.split(" ON ")[1].split("\n")[0]) for b in bumps] == [
+            (True, "app.orders"),
+            (True, "app.other"),
+            (False, "app.orders"),
+            (False, "app.other"),
+        ]
+        assert all("BEFORE UPDATE" in b and "FOR EACH ROW" in b for b in bumps)
+        assert all("tgname = 'forze_bump_revision'" in b for b in bumps)
 
     def test_a_route_with_history_gets_two_statement_triggers(self) -> None:
         statements = _statements(LINES)
@@ -228,8 +235,10 @@ def _trigger(
     )
 
 
-def _leaf(name: str, *, bumped: bool = True, own: bool = False) -> PartitionCoverage:
-    return PartitionCoverage(schema="app", name=name, bumped=bumped or own, own=own)
+def _leaf(
+    name: str, *, bumped: bool = True, own: bool = False, leaf: bool = True
+) -> PartitionCoverage:
+    return PartitionCoverage(schema="app", name=name, leaf=leaf, bumped=bumped, own=own)
 
 
 _BUMP = _trigger("forze_bump_revision", 1 | 2 | 16, "forze_bump_revision")
@@ -312,6 +321,22 @@ class TestTheDiff:
         assert "-- forze 9.9.9 · app.orders (orders): " in text
         assert "CREATE TRIGGER forze_bump_revision BEFORE UPDATE ON app.orders" in text
 
+    def test_a_clone_runs_the_function_of_its_parents_schema(self) -> None:
+        # A partition in another schema than its partitioned table holds a clone calling the
+        # parent schema's function.
+        clone = attrs.evolve(_BUMP, inherited=True, function=("public", "forze_bump_revision"))
+
+        assert _diff(ORDERS, (clone,)) == []
+
+    def test_a_partitioned_partition_bumping_on_its_own_gets_no_bump_from_above(self) -> None:
+        middle = _leaf("orders_mid", own=True, bumped=False, leaf=False)
+        leaves = (middle, _leaf("orders_p0"))
+
+        (delta,) = _diff(ORDERS, (), partitions={("app", "orders"): leaves})
+
+        assert delta.statements == ()
+        assert "orders_mid" in " ".join(delta.notes[0].comments)
+
     def test_a_partition_inheriting_forzes_trigger_gets_no_second_one(self) -> None:
         assert _diff(ORDERS, (attrs.evolve(_BUMP, inherited=True),)) == []
 
@@ -328,7 +353,10 @@ class TestTheDiff:
 
     def test_partitions_bumping_on_their_own_get_no_bump_from_the_parent(self) -> None:
         # Postgres would clone a parent trigger onto each leaf, beside the leaf's own bump.
-        leaves = (_leaf("orders_p0", own=True), _leaf("orders_p1", own=True))
+        leaves = (
+            _leaf("orders_p0", own=True),
+            _leaf("orders_p1", own=True, bumped=False),  # an UPDATE OF one still runs beside
+        )
 
         (delta,) = _diff(ORDERS, (), partitions={("app", "orders"): leaves})
 
@@ -427,6 +455,17 @@ class TestTheDiff:
             "forze_history_update"
         ]
         assert len(delta.notes) == 1
+
+    def test_an_update_of_history_of_ones_own_is_partial(self) -> None:
+        # It writes nothing for an update of any other column; forze's beside it would write
+        # its updates twice.
+        inserts = _trigger("lines_new", 1 | 4, "log_history")
+        some = _trigger("lines_title", 1 | 16, "log_history", columns=True)
+
+        (delta,) = _diff(LINES, (_BUMP, inserts, some))
+
+        assert delta.statements == ()
+        assert [block.finding for block in delta.warnings] == ["bookkeeping_history_partial"]
 
     def test_an_update_history_of_ones_own_alone_is_warned_about(self) -> None:
         # It may write the superseded row, which a creation's row from forze would collide with.

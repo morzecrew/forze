@@ -205,9 +205,40 @@ def _schema_functions(bindings: Iterable[BookkeepingBinding]) -> dict[tuple[str,
     }
 
 
+def _guarded_bump(binding: BookkeepingBinding, statement: str, *, partitioned: bool) -> str:
+    """*statement* run only when the table is partitioned (or not, per *partitioned*) and holds
+    no ``forze_bump_revision`` yet, a clone of a partitioned table's included."""
+
+    table = _literal(qualified(binding.schema, binding.table))
+    kind = "=" if partitioned else "<>"
+    body = statement.replace("\n", "\n        ")
+
+    # Printed DDL: the table is quoted as an identifier, then as a literal; nothing else varies.
+    return (
+        "DO $forze$\n"  # nosec B608
+        "BEGIN\n"
+        f"    IF (SELECT relkind FROM pg_class WHERE oid = {table}::regclass) {kind} 'p'\n"
+        "        AND NOT EXISTS (\n"
+        f"            SELECT 1 FROM pg_trigger WHERE tgrelid = {table}::regclass\n"
+        f"              AND tgname = {_literal(BUMP_TRIGGER)}\n"
+        "        )\n"
+        "    THEN\n"
+        f"        {body}\n"
+        "    END IF;\n"
+        "END\n"
+        "$forze$;"
+    )
+
+
 def bookkeeping_blocks(bindings: Sequence[BookkeepingBinding], *, version: str) -> list[Block]:
     """The shared functions, once per schema, then each route's triggers, for a database
-    that has none of them."""
+    that has none of them.
+
+    The SQL reads no database, so it cannot know which bound table is a partition of another.
+    Each revision trigger is created in a guarded block instead: on partitioned tables first,
+    whose triggers Postgres clones onto their partitions, then on the rest, each only where no
+    trigger of that name is there yet.
+    """
 
     blocks = [
         Block(
@@ -220,20 +251,32 @@ def bookkeeping_blocks(bindings: Sequence[BookkeepingBinding], *, version: str) 
         for schema, function in _schema_functions(bindings)
     ]
 
-    for binding in bindings:
-        statements = [statement for _, statement in create_triggers(binding)]
-        blocks.append(
+    for partitioned in (True, False):
+        blocks.extend(
             Block(
                 comments=(
                     f"forze {version} · {_header(binding)}",
-                    (
-                        "required: create the table first; startup refuses it without a revision "
-                        "trigger"
-                    ),
+                    "required: create the table first; startup refuses it without a revision "
+                    + ("trigger (partitioned tables)" if partitioned else "trigger"),
                 ),
-                statement="\n".join(statements),
+                statement=_guarded_bump(
+                    binding, dict(create_triggers(binding))[BUMP_TRIGGER], partitioned=partitioned
+                ),
             )
+            for binding in bindings
         )
+
+    for binding in bindings:
+        if history := [s for name, s in create_triggers(binding) if name != BUMP_TRIGGER]:
+            blocks.append(
+                Block(
+                    comments=(
+                        f"forze {version} · {_header(binding)}",
+                        "required: the history triggers",
+                    ),
+                    statement="\n".join(history),
+                )
+            )
 
     return blocks
 
@@ -360,13 +403,15 @@ def _matches(
     expected: tuple[int, str, tuple[str, ...], str | None],
 ) -> bool:
     tgtype, function, arguments, new_table = expected
+    # A clone runs its parent's function, in the parent's schema, whatever the partition's.
+    schema = trigger.function[0] if trigger.inherited else binding.schema
 
     return (
         trigger.enabled
         and not trigger.columns
         and not trigger.conditional
         and trigger.tgtype == tgtype
-        and trigger.function == (binding.schema, function)
+        and trigger.function == (schema, function)
         and trigger.arguments == arguments
         and trigger.new_table == new_table
     )
@@ -403,6 +448,10 @@ class _OwnHistory:
     """``AFTER UPDATE`` triggers with none on ``INSERT``: each may write the superseded row,
     which a created row forze wrote would collide with, so forze adds neither beside them."""
 
+    partial: tuple[str, ...] = ()
+    """``AFTER UPDATE OF`` triggers, with none on every update: they miss an update of any other
+    column, and forze's beside them would write their updates twice."""
+
 
 def _typed(triggers: Sequence[TriggerInfo], mask: int, bits: int) -> tuple[str, ...]:
     """The names of *triggers* whose ``tgtype`` holds *bits* among the bits of *mask*."""
@@ -421,7 +470,11 @@ def _own_history(triggers: Sequence[TriggerInfo]) -> _OwnHistory:
 
     # AFTER only: a BEFORE trigger on the same event keeps the row, as a revision bump does.
     inserts = _typed(own, _BEFORE | _INSERT, _INSERT)
-    updates = _typed(own, _BEFORE | _UPDATE, _UPDATE)
+    every = [t for t in own if not t.columns]
+    updates = _typed(every, _BEFORE | _UPDATE, _UPDATE)
+
+    if not updates and (partial := _typed(own, _BEFORE | _UPDATE, _UPDATE)):
+        return _OwnHistory(inserts=inserts, updates=partial, partial=partial)
 
     if updates and not inserts:
         return _OwnHistory(inserts=updates, updates=updates, unclear=updates)
@@ -506,14 +559,17 @@ def _names(items: Iterable[str]) -> str:
     return ", ".join(sorted(items))
 
 
-def _leaves(
-    leaves: Sequence[PartitionCoverage], *, bumped: bool | None = None, own: bool | None = None
-) -> list[str]:
-    """The names of *leaves* that are *bumped* or not, or *own* or not, as given."""
+def _unbumped(partitions: Sequence[PartitionCoverage]) -> list[str]:
+    """The leaves among *partitions* that no revision trigger on every update fires on."""
 
-    return [
-        leaf.name for leaf in leaves if bumped in (None, leaf.bumped) and own in (None, leaf.own)
-    ]
+    return [p.name for p in partitions if p.leaf and not p.bumped]
+
+
+def _own_bumps(partitions: Sequence[PartitionCoverage]) -> list[str]:
+    """The *partitions*, leaves or partitioned ones, that define a revision trigger themselves,
+    beside which a clone of one on the table above would run too."""
+
+    return [p.name for p in partitions if p.own]
 
 
 def _table_warnings(
@@ -525,7 +581,7 @@ def _table_warnings(
 
     warnings: list[Block] = []
 
-    if unbumped := _leaves(leaves, bumped=False):
+    if unbumped := _unbumped(leaves):
         warnings.append(
             _warning(
                 "bookkeeping_partition_unbumped",
@@ -544,7 +600,7 @@ def _table_warnings(
             )
         )
 
-    own = [*_own_bump(triggers), *_leaves(leaves, own=True)]
+    own = [*_own_bump(triggers), *_own_bumps(leaves)]
 
     if own and BUMP_TRIGGER in {t.name for t in triggers}:
         warnings.append(
@@ -580,7 +636,7 @@ def _bump_kept(
     if own := [*_own_bump(triggers), *_own_bump(triggers, restricted=True)]:
         return _kept(table, BUMP_TRIGGER, own)
 
-    if own_leaves := _leaves(leaves, own=True):
+    if own_leaves := _own_bumps(leaves):
         return Block(
             comments=(
                 (
@@ -627,13 +683,26 @@ def _history_kept(
 
         return {HISTORY_INSERT_TRIGGER: withheld, HISTORY_UPDATE_TRIGGER: withheld}, [warning]
 
-    return {
+    kept: dict[str, Block | None] = {
         name: _kept(table, name, own) if own else None
         for name, own in (
             (HISTORY_INSERT_TRIGGER, history.inserts),
             (HISTORY_UPDATE_TRIGGER, history.updates),
         )
-    }, []
+    }
+
+    if not history.partial:
+        return kept, []
+
+    warning = _warning(
+        "bookkeeping_history_partial",
+        f"{table} writes history on UPDATE OF some columns only, with "
+        f"{_names(history.partial)}: an update of any other column writes none. Forze adds no "
+        "UPDATE history trigger beside it, which would write those updates twice: make it fire "
+        "on every update, or let forze's replace it.",
+    )
+
+    return kept | {HISTORY_UPDATE_TRIGGER: Block()}, [warning]
 
 
 def _diff_triggers(

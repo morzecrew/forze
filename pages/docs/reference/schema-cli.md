@@ -57,7 +57,7 @@ framework or not, `--specs` or not: the write gateway leaves `rev`, and on a set
 |---|---|---|
 | `forze_bump_revision()` | schema of a write table | Sets `rev` to the old one plus one, and `last_update_at` to `statement_timestamp()` when the update left it as it was |
 | `forze_write_history()` | schema of a write table whose route names `history=` | Inserts `(source, id, rev, created_at, data)` into the history table for every row a statement wrote: its `last_update_at` as `created_at`, the whole row as `data`, and its `tenant_id` on a tenant-aware route |
-| `forze_bump_revision` trigger | write table | `BEFORE UPDATE … FOR EACH ROW`: only a row trigger can change the row written |
+| `forze_bump_revision` trigger | write table | `BEFORE UPDATE … FOR EACH ROW`: only a row trigger can change the row written. `sql` reads no database, so it prints each in a `DO` block that runs on partitioned tables first and creates it only where no trigger of that name is yet, so a partition bound beside its partitioned table takes the clone |
 | `forze_history_insert`, `forze_history_update` triggers | write table with a history table | `AFTER INSERT` and `AFTER UPDATE … REFERENCING NEW TABLE … FOR EACH STATEMENT`: one `INSERT … SELECT` per statement. A transition table takes one event, so there are two |
 
 The functions live in the write table's schema, shared by every table in it. The table and
@@ -73,9 +73,10 @@ partition bound beside its bound partitioned table gets no trigger of its own.
 | Write table missing | A refusal: its triggers cannot be created before it |
 | A function missing, or with another body than this version's | `CREATE OR REPLACE FUNCTION` |
 | A forze trigger missing | `CREATE TRIGGER` |
-| The revision trigger missing, the table or every partition bumping with its own `BEFORE UPDATE … FOR EACH ROW` trigger | A note, and no second trigger: a parent's would be cloned onto each partition, and two bumps bump twice |
+| The revision trigger missing, the table or a partition below it, at any level, bumping with a `BEFORE UPDATE … FOR EACH ROW` trigger of its own, `UPDATE OF` included | A note, and no second trigger: a parent's would be cloned onto each partition, and two bumps bump twice |
 | A history trigger missing, the table writing that event's history with its own: an `AFTER INSERT` trigger for creations, an `AFTER UPDATE` one for updates, or a row trigger on `UPDATE` and `DELETE`, which writes each superseded row, for both | A note for that event; forze adds the other event's |
 | The table's own history on `UPDATE` with none on `INSERT` | A warning, and no history trigger: it may write the superseded row, which a created row forze wrote would collide with |
+| The table's own history on `UPDATE OF` some columns only | A warning, and no `UPDATE` history trigger: an update of another column writes none, and forze's beside it would write the others twice |
 | Forze's revision trigger beside one of the table's own | A warning: each update bumps `rev` more than once |
 | A revision trigger of the table's own restricted by `UPDATE OF` | A warning, and no forze trigger beside it: startup refuses the table |
 | A forze trigger disabled, restricted by `UPDATE OF` or `WHEN`, or on another event, function or argument | A warning with its `DROP TRIGGER` and `CREATE TRIGGER` commented; for a clone a partition inherits, a warning to change it on the parent |

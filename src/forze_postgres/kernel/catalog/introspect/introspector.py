@@ -1420,10 +1420,10 @@ class PostgresIntrospector:
         schema: str | None,
         relation: str,
     ) -> tuple[PartitionCoverage, ...]:
-        """Each leaf partition of *relation*, ordered by schema and name, with whether an
-        enabled ``BEFORE UPDATE … FOR EACH ROW`` trigger free of a column list fires on it, and
-        whether one is its own rather than a clone of its parent's; empty for a table without
-        partitions.
+        """Each partition below *relation*, leaves and partitioned ones alike, ordered by schema
+        and name: whether an enabled ``BEFORE UPDATE … FOR EACH ROW`` trigger free of a column
+        list fires on it, and whether it defines such a trigger itself, column list or not; empty
+        for a table without partitions.
 
         Uncached, like :meth:`indexes`.
         """
@@ -1441,22 +1441,23 @@ class PostgresIntrospector:
             SELECT
               ln.nspname AS schema,
               leaf.relname AS name,
+              p.isleaf AS leaf,
               bump.found AS bumped,
               bump.own AS own
             FROM rel, pg_partition_tree(rel.oid) p
             JOIN pg_class leaf ON leaf.oid = p.relid
             JOIN pg_namespace ln ON ln.oid = leaf.relnamespace
             CROSS JOIN LATERAL (
-              SELECT count(*) > 0 AS found, coalesce(bool_or(t.tgparentid = 0), false) AS own
+              SELECT
+                count(*) FILTER (WHERE cardinality(t.tgattr::int2[]) = 0) > 0 AS found,
+                coalesce(bool_or(t.tgparentid = 0), false) AS own
               FROM pg_trigger t
               WHERE t.tgrelid = p.relid
                 AND NOT t.tgisinternal
                 AND t.tgenabled IN ('O', 'A')
                 AND (t.tgtype & {tgtype}) = {tgtype}
-                AND cardinality(t.tgattr::int2[]) = 0
             ) AS bump
-            WHERE p.isleaf
-              AND p.relid <> rel.oid
+            WHERE p.relid <> rel.oid
             ORDER BY ln.nspname, leaf.relname
             """
         ).format(
@@ -1474,6 +1475,7 @@ class PostgresIntrospector:
             PartitionCoverage(
                 schema=str(row["schema"]),
                 name=str(row["name"]),
+                leaf=bool(row["leaf"]),
                 bumped=bool(row["bumped"]),
                 own=bool(row["own"]),
             )

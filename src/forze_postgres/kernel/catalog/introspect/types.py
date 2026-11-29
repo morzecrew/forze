@@ -168,7 +168,7 @@ class TriggerInfo:
 
 @attrs.define(slots=True, frozen=True, kw_only=True)
 class PartitionCoverage:
-    """One leaf partition, and what keeps its revision on update."""
+    """One partition below a partitioned table, and what keeps its revision on update."""
 
     schema: str
     """The partition's schema."""
@@ -176,12 +176,16 @@ class PartitionCoverage:
     name: str
     """The partition's name."""
 
+    leaf: bool
+    """Whether it holds rows itself, rather than being partitioned in turn."""
+
     bumped: bool
     """Whether an enabled ``BEFORE UPDATE … FOR EACH ROW`` trigger with no column list fires
     on it, its own or a clone of its parent's."""
 
     own: bool
-    """Whether such a trigger is the partition's own, not a clone of its parent's."""
+    """Whether it defines an enabled ``BEFORE UPDATE … FOR EACH ROW`` trigger itself, not as a
+    clone, with a column list or not: one that a trigger on the table above would run beside."""
 
 
 @attrs.define(slots=True, frozen=True, kw_only=True)

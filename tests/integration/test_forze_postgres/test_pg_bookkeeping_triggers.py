@@ -503,3 +503,108 @@ async def test_a_bound_parent_and_leaf_get_one_bump_that_applies(
     await _apply(pg_client, text)
 
     assert await _bookkeeping_diff(pg_client, *bindings) == []
+
+
+async def _creates_a_bump(client: PostgresClient, *bindings: BookkeepingBinding) -> bool:
+    deltas = await _bookkeeping_diff(client, *bindings)
+
+    return any(
+        "CREATE TRIGGER forze_bump_revision" in (block.statement or "")
+        for delta in deltas
+        for block in delta.statements
+    )
+
+
+async def test_a_leaf_bumping_on_some_columns_gets_no_clone_from_the_parent(
+    pg_client: PostgresClient,
+) -> None:
+    schema = await _bare_partitioned(pg_client)
+    await _apply(
+        pg_client,
+        f"""
+        CREATE FUNCTION {schema}.own_bump() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN NEW.rev := OLD.rev + 1; RETURN NEW; END; $$;
+        CREATE TRIGGER z_bump BEFORE UPDATE OF rev ON {schema}.p0
+            FOR EACH ROW EXECUTE FUNCTION {schema}.own_bump();
+        """,
+    )
+
+    assert not await _creates_a_bump(
+        pg_client, BookkeepingBinding(route="p", schema=schema, table="p")
+    )
+
+
+async def test_a_partitioned_partition_bumping_on_its_own_gets_no_bump_from_above(
+    pg_client: PostgresClient,
+) -> None:
+    schema = await _schema(pg_client)
+    await _apply(
+        pg_client,
+        f"""
+        CREATE TABLE {schema}.root (
+            id uuid NOT NULL, rev integer NOT NULL, created_at timestamptz NOT NULL,
+            last_update_at timestamptz NOT NULL, PRIMARY KEY (id)
+        ) PARTITION BY HASH (id);
+        CREATE TABLE {schema}.mid PARTITION OF {schema}.root
+            FOR VALUES WITH (MODULUS 1, REMAINDER 0) PARTITION BY HASH (id);
+        CREATE TABLE {schema}.leaf PARTITION OF {schema}.mid
+            FOR VALUES WITH (MODULUS 1, REMAINDER 0);
+        CREATE FUNCTION {schema}.own_bump() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN NEW.rev := OLD.rev + 1; RETURN NEW; END; $$;
+        CREATE TRIGGER z_bump BEFORE UPDATE ON {schema}.mid
+            FOR EACH ROW EXECUTE FUNCTION {schema}.own_bump();
+        """,
+    )
+
+    assert not await _creates_a_bump(
+        pg_client, BookkeepingBinding(route="root", schema=schema, table="root")
+    )
+
+
+async def test_the_printed_sql_bumps_a_bound_parent_and_leaf_once(
+    pg_client: PostgresClient,
+) -> None:
+    schema = await _bare_partitioned(pg_client)
+    # The leaf's route sorts first, so its trigger would be printed before the parent's.
+    bindings = (
+        BookkeepingBinding(route="a_leaf", schema=schema, table="p0"),
+        BookkeepingBinding(route="b_parent", schema=schema, table="p"),
+    )
+    await _install_bookkeeping(pg_client, *bindings)
+    pk = await pg_client.fetch_value(
+        sql.SQL("INSERT INTO {} VALUES (gen_random_uuid(), 1, now(), now()) RETURNING id").format(
+            sql.Identifier(schema, "p")
+        )
+    )
+
+    await pg_client.execute(
+        sql.SQL("UPDATE {} SET rev = rev WHERE id = %s").format(sql.Identifier(schema, "p")),
+        [pk],
+    )
+    rev = await pg_client.fetch_value(
+        sql.SQL("SELECT rev FROM {} WHERE id = %s").format(sql.Identifier(schema, "p")), [pk]
+    )
+
+    assert rev == 2
+    assert await _bookkeeping_diff(pg_client, *bindings) == []
+
+
+async def test_a_clone_in_another_schema_than_its_parent_is_in_sync(
+    pg_client: PostgresClient,
+) -> None:
+    schema = await _bare_partitioned(pg_client)
+    other = await _schema(pg_client)
+    await _apply(
+        pg_client,
+        f"ALTER TABLE {schema}.p DETACH PARTITION {schema}.p1;"
+        f"ALTER TABLE {schema}.p1 SET SCHEMA {other};"
+        f"ALTER TABLE {schema}.p ATTACH PARTITION {other}.p1 "
+        "FOR VALUES WITH (MODULUS 2, REMAINDER 1);",
+    )
+    bindings = (
+        BookkeepingBinding(route="leaf", schema=other, table="p1"),
+        BookkeepingBinding(route="p", schema=schema, table="p"),
+    )
+    await _install_bookkeeping(pg_client, *bindings)
+
+    assert await _bookkeeping_diff(pg_client, *bindings) == []
