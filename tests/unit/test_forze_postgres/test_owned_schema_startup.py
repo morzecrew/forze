@@ -52,6 +52,11 @@ pytestmark = pytest.mark.unit
         ("timestamptz", "timestamptz", "timestamp(3) with time zone", True, True),
         ("timestamptz", "timestamptz", "timestamp(0) with time zone", True, True),
         ("timestamp", "timestamp", "timestamp(0) without time zone", True, True),
+        # A declaration may abbreviate the type and still carry a precision.
+        ("timestamptz(3)", "timestamptz", "timestamp(3) with time zone", False, False),
+        ("timestamptz(3)", "timestamptz", "timestamp(4) with time zone", False, False),
+        ("timestamptz(3)", "timestamptz", "timestamp(2) with time zone", True, True),
+        ("timetz(3)", "timetz", "time(3) with time zone", False, False),
         ("numeric", "numeric", "numeric", False, False),
         # A scale where forze declares none rounds to it.
         ("numeric", "numeric", "numeric(5,2)", True, True),

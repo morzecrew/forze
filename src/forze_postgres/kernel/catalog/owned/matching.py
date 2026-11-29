@@ -609,9 +609,12 @@ _LENGTH_LIMITED: Final = re.compile(
 )
 
 
-_FRACTIONAL_DIGITS: Final = re.compile(r"(?:timestamp|time)\s*\(\s*(\d+)\s*\)", re.IGNORECASE)
-"""A time type's precision modifier, as ``format_type`` spells it: ``timestamp(3) with time
-zone``. Without one a time type keeps 6 fractional digits."""
+_FRACTIONAL_DIGITS: Final = re.compile(
+    r"(?:timestamptz|timestamp|timetz|time)\s*\(\s*(\d+)\s*\)", re.IGNORECASE
+)
+"""A time type's precision modifier, as ``format_type`` spells it (``timestamp(3) with time
+zone``) or a declaration abbreviates it (``timestamptz(3)``). Without one a time type keeps 6
+fractional digits."""
 
 _TIME_TYPES: Final = frozenset({"timestamptz", "timestamp", "timetz", "time"})
 
