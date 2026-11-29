@@ -37,7 +37,11 @@ def _patch_deltas(
     monkeypatch: pytest.MonkeyPatch, catalog: CatalogRelation | Exception | None
 ) -> None:
     async def read(
-        dsn: str, relations: Sequence[BoundOwnedRelation], *, keep_retired: bool = False
+        dsn: str,
+        relations: Sequence[BoundOwnedRelation],
+        *,
+        bookkeeping: Sequence[object] = (),
+        keep_retired: bool = False,
     ) -> list[RelationDelta]:
         assert dsn == "postgresql://reader@db/app"
 
@@ -60,6 +64,18 @@ class TestSql:
         # Thirteen tables, and the delivery log's DEFAULT partition.
         assert result.stdout.count("CREATE TABLE") == 14
         assert "CREATE INDEX ON public.durable_run (status, name, created_at);" in result.stdout
+
+    def test_it_prints_the_triggers_of_a_database_bookkept_route(self) -> None:
+        result = runner.invoke(
+            app, ["schema", "sql", "--deps", "tests.support.schema_cli:database_bookkept"]
+        )
+
+        assert result.exit_code == 0, result.output
+        assert "CREATE TABLE" not in result.stdout  # the application's tables stay its own
+        assert result.stdout.count("CREATE OR REPLACE FUNCTION") == 2
+        assert "CREATE TRIGGER forze_bump_revision BEFORE UPDATE ON app.orders" in result.stdout
+        assert "forze_write_history('app', 'orders_history', 'app.orders')" in result.stdout
+        assert "app.notes" not in result.stdout
 
     def test_a_sequence_holding_one_deps_module_is_accepted(self) -> None:
         result = runner.invoke(
@@ -101,8 +117,14 @@ class TestSql:
         result = runner.invoke(
             app,
             [
-                "schema", "sql", "--deps", "tests.support.schema_cli:tenant_scoped",
-                "--tenant", tenant, "--tenant", tenant,
+                "schema",
+                "sql",
+                "--deps",
+                "tests.support.schema_cli:tenant_scoped",
+                "--tenant",
+                tenant,
+                "--tenant",
+                tenant,
             ],
         )
 
@@ -155,7 +177,14 @@ class TestSql:
     def test_a_tenant_that_is_not_a_uuid_is_a_usage_error(self) -> None:
         result = runner.invoke(
             app,
-            ["schema", "sql", "--deps", "tests.support.schema_cli:tenant_scoped", "--tenant", "acme"],
+            [
+                "schema",
+                "sql",
+                "--deps",
+                "tests.support.schema_cli:tenant_scoped",
+                "--tenant",
+                "acme",
+            ],
         )
 
         assert result.exit_code == schema_cli.EXIT_USAGE
@@ -290,7 +319,11 @@ class TestDiff:
         _patch_deltas(monkeypatch, None)
 
         async def nothing(
-            dsn: str, relations: Sequence[BoundOwnedRelation], *, keep_retired: bool = False
+            dsn: str,
+            relations: Sequence[BoundOwnedRelation],
+            *,
+            bookkeeping: Sequence[object] = (),
+            keep_retired: bool = False,
         ) -> list[RelationDelta]:
             return []
 

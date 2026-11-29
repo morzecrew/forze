@@ -40,7 +40,7 @@ async def validate_postgres_document_bookkeeping(
 
     Only enabled triggers count, and on a partitioned write relation only those that fire on
     every partition. With ``'database'``, a write relation without a
-    ``BEFORE UPDATE … FOR EACH ROW`` trigger is refused. A history-enabled one is warned about
+    ``BEFORE UPDATE … FOR EACH ROW`` trigger free of a column list is refused. A history-enabled one is warned about
     when no trigger fires on INSERT, to write each new row, and no row trigger fires on both
     UPDATE and DELETE, to write each superseded one. With ``'application'``, such UPDATE
     triggers are warned about: they risk double revision bumps.
@@ -59,12 +59,15 @@ async def validate_postgres_document_bookkeeping(
         label = f"{spec.name} write ({schema}.{relation})"
 
         if spec.bookkeeping_strategy == "database":
-            if not triggers:
+            # An UPDATE OF trigger skips every update that names none of its columns.
+            if not await introspector.revision_triggers(schema=schema, relation=relation):
                 raise exc.internal(
                     f"Postgres bookkeeping validation failed for {label!r}: "
                     f"bookkeeping_strategy='database' requires an enabled user "
-                    "BEFORE UPDATE ... FOR EACH ROW trigger on the write relation, or on each "
-                    f"of its partitions, to bump rev (for example {relation!r}_bump_rev).",
+                    "BEFORE UPDATE ... FOR EACH ROW trigger with no column list on the write "
+                    "relation, or on each "
+                    "of its partitions, to bump rev: `forze schema sql` prints forze's "
+                    "(forze_bump_revision).",
                     code="postgres_bookkeeping_validation_failed",
                     details={
                         "document": spec.name,

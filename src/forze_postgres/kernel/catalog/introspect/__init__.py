@@ -3,6 +3,7 @@ from .types import (
     ExclusionConstraintInfo,
     ForeignKeyInfo,
     IndexShapeInfo,
+    PartitionCoverage,
     PostgresColumnCache,
     PostgresColumnTypes,
     PostgresIndexCache,
@@ -10,6 +11,7 @@ from .types import (
     PostgresRelationCache,
     PostgresRelationKind,
     PostgresType,
+    TriggerInfo,
     UniqueIndexInfo,
 )
 
@@ -19,6 +21,7 @@ __all__ = [
     "ExclusionConstraintInfo",
     "ForeignKeyInfo",
     "IndexShapeInfo",
+    "PartitionCoverage",
     "PostgresColumnCache",
     "PostgresColumnTypes",
     "PostgresType",
@@ -27,5 +30,6 @@ __all__ = [
     "PostgresIndexEngine",
     "PostgresRelationCache",
     "PostgresRelationKind",
+    "TriggerInfo",
     "UniqueIndexInfo",
 ]

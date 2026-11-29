@@ -44,8 +44,50 @@ or any other list is `jsonb`; a sealed field is `text`. A field that is not `T |
 `UniqueTogether` guarantee and a unique entry of a spec's `required_indexes` render as
 required indexes, led by `tenant_id` on a tenant-aware route, with `NULLS NOT DISTINCT`
 where a nullable key counts `NULL` as one value; a plain entry, which only speeds reads,
-renders as a recommended one. A route with `bookkeeping_strategy="database"` gets a note:
-the trigger is yours. No trigger, function or history table is printed.
+renders as a recommended one. A route with `bookkeeping_strategy="database"` gets a note
+pointing at its triggers, below. No history table is printed.
+
+### Bookkeeping triggers
+
+Both commands also cover every `rw_documents` route with `bookkeeping_strategy="database"`,
+framework or not, `--specs` or not: the write gateway leaves `rev`, and on a set-based update
+`last_update_at`, to the database, and writes no history row. `sql` prints, after the tables:
+
+| Printed | Once per | What it does |
+|---|---|---|
+| `forze_bump_revision()` | schema of a write table | Sets `rev` to the old one plus one, and `last_update_at` to `statement_timestamp()` when the update left it as it was |
+| `forze_write_history()` | schema of a write table whose route names `history=` | Inserts `(source, id, rev, created_at, data)` into the history table for every row a statement wrote: its `last_update_at` as `created_at`, the whole row as `data`, and its `tenant_id` on a tenant-aware route |
+| `forze_bump_revision` trigger | write table | `BEFORE UPDATE … FOR EACH ROW`: only a row trigger can change the row written. `sql` reads no database, so it prints each in a `DO` block that runs on partitioned tables first and creates it only where no trigger of that name is yet, so a partition bound beside its partitioned table takes the clone |
+| `forze_history_insert`, `forze_history_update` triggers | write table with a history table | `AFTER INSERT` and `AFTER UPDATE … REFERENCING NEW TABLE … FOR EACH STATEMENT`: one `INSERT … SELECT` per statement. A transition table takes one event, so there are two |
+
+The functions live in the write table's schema, shared by every table in it. The table and
+the history table are yours unless forze prints them: create them first. Routes that name
+one write table are one, and two of them naming different history tables are refused as a
+configuration error, and so are two that differ on `tenant_aware`. A tenant-scoped write or
+history relation is skipped as above; a tenant-scoped read relation is not. A route over a
+partition takes its parent's revision trigger, which Postgres clones onto each partition, so a
+partition bound beside its bound partitioned table gets no trigger of its own.
+
+| Found in the catalog | Printed |
+|---|---|
+| Write table missing | A refusal: its triggers cannot be created before it |
+| A function missing, or with another body than this version's | `CREATE OR REPLACE FUNCTION` |
+| A forze trigger missing | `CREATE TRIGGER` |
+| The revision trigger missing, the table or a partition below it, at any level, bumping with a `BEFORE UPDATE … FOR EACH ROW` trigger of its own, `UPDATE OF` included | A note, and no second trigger: a parent's would be cloned onto each partition, and two bumps bump twice |
+| A history trigger missing, the table writing that event's history with its own: an `AFTER INSERT` trigger for creations, an `AFTER UPDATE` one for updates, or a row trigger on `UPDATE` and `DELETE`, which writes each superseded row, for both | A note for that event; forze adds the other event's |
+| The table's own history on `UPDATE` with none on `INSERT` | A warning, and no history trigger: it may write the superseded row, which a created row forze wrote would collide with |
+| The table's own history on `UPDATE OF` some columns only | A warning, and no `UPDATE` history trigger: an update of another column writes none, and forze's beside it would write the others twice |
+| Forze's revision trigger beside one of the table's own | A warning: each update bumps `rev` more than once |
+| A revision trigger of the table's own restricted by `UPDATE OF` | A warning, and no forze trigger beside it: startup refuses the table |
+| A forze trigger disabled, restricted by `UPDATE OF` or `WHEN`, or on another event, function or argument | A warning with its `DROP TRIGGER` and `CREATE TRIGGER` commented; for a clone a partition inherits, a warning to change it on the parent |
+| A leaf partition with no enabled revision trigger | A warning naming it |
+| Forze's revision trigger on a partitioned table whose partitions also bump on their own | A warning: each update bumps `rev` more than once |
+| A function of a forze name that returns no `trigger` | A refusal with its `DROP FUNCTION` commented: `CREATE OR REPLACE` cannot change a return type |
+
+Startup validation still refuses a write table with no enabled `BEFORE UPDATE … FOR EACH ROW`
+trigger free of an `UPDATE OF` column list, forze's or the table's own, and warns about
+history as
+[Postgres](../integrations/postgres.md) describes.
 
 `--tenant`, repeated, binds each such relation once per tenant id: the resolver is called
 for the tenant, and awaited when it returns an awaitable, as the adapters resolve it. The
@@ -57,7 +99,7 @@ whose resolver names one table bind it once. An id that is not a UUID is a usage
 recommended ones, under a header naming the forze version, the table and its adapter. A
 tenant-aware table also gets the `tenant_id`-leading variant of each scan index. A
 partitioned table, the delivery log, also gets its `DEFAULT` partition; the other
-partitions are yours.
+partitions are yours, or the [retention step](outbox-schema.md#delivery-log)'s.
 
 `diff` reads its DSN from `FORZE_SCHEMA_DSN` and refuses `--dsn`. It reads every relation
 in one `READ ONLY`, `REPEATABLE READ` transaction, so its output describes one moment. The

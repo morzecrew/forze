@@ -20,6 +20,7 @@ from forze_postgres.kernel.catalog.validation.validate_bookkeeping import (
 async def test_bookkeeping_database_strategy_requires_update_trigger() -> None:
     intro = MagicMock(spec=PostgresIntrospector)
     intro.get_relation_update_triggers = AsyncMock(return_value=frozenset())
+    intro.revision_triggers = AsyncMock(return_value=frozenset())
 
     with pytest.raises(CoreException, match="postgres_bookkeeping_validation_failed"):
         await validate_postgres_document_bookkeeping(
@@ -40,6 +41,7 @@ async def test_bookkeeping_database_strategy_passes_with_trigger() -> None:
     intro.get_relation_update_triggers = AsyncMock(
         return_value=frozenset({"projects_bump_rev"}),
     )
+    intro.revision_triggers = AsyncMock(return_value=frozenset({"projects_bump_rev"}))
 
     await validate_postgres_document_bookkeeping(
         intro,
@@ -59,6 +61,7 @@ async def test_bookkeeping_application_strategy_warns_on_triggers() -> None:
     intro.get_relation_update_triggers = AsyncMock(
         return_value=frozenset({"projects_bump_rev"}),
     )
+    intro.revision_triggers = AsyncMock(return_value=frozenset({"projects_bump_rev"}))
 
     await validate_postgres_document_bookkeeping(
         intro,
@@ -95,6 +98,7 @@ def _intro(
     intro.get_relation_update_triggers = AsyncMock(
         return_value=frozenset({"projects_bump_rev"}),
     )
+    intro.revision_triggers = AsyncMock(return_value=frozenset({"projects_bump_rev"}))
     intro.insert_triggers = AsyncMock(return_value=insert_triggers)
     intro.update_and_delete_row_triggers = AsyncMock(
         return_value=update_and_delete_row_triggers,

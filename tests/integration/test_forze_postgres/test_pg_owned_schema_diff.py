@@ -199,9 +199,9 @@ async def test_a_partitioned_log_without_its_index_gets_a_warning_not_a_statemen
     relations = owned_relations(deps_for(schema)).bound
     await _run(admin, render_sql(relations, version="9.9.9"))
     await admin.execute(
-        sql.SQL(
-            "DROP INDEX {}"
-        ).format(sql.Identifier(schema, await _index_on(admin, schema, "outbox_delivered")))
+        sql.SQL("DROP INDEX {}").format(
+            sql.Identifier(schema, await _index_on(admin, schema, "outbox_delivered"))
+        )
     )
 
     deltas = await _diff(dsn, relations)
@@ -217,9 +217,7 @@ async def test_the_diff_reads_a_partitioned_logs_partitions(
     dsn: str, admin, schema: str, partition: str
 ) -> None:
     await _create_schema(admin, schema)
-    log = next(
-        r for r in owned_relations(deps_for(schema)).bound if r.name == "outbox_delivered"
-    )
+    log = next(r for r in owned_relations(deps_for(schema)).bound if r.name == "outbox_delivered")
     await _run(admin, render_sql([log], version="9.9.9"))
 
     if partition == "none":
@@ -613,6 +611,39 @@ async def test_the_cli_exits_by_what_the_diff_found(
     created = await invoke("sql")
     assert created.exit_code == 0
     await _run(admin, created.stdout)
+
+    in_sync = await invoke("diff")
+    assert in_sync.exit_code == 0, in_sync.output
+    assert in_sync.stdout == ""
+
+
+async def test_the_cli_diffs_the_triggers_of_a_database_bookkept_route(
+    dsn: str, admin, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tests.support.schema_cli import CLI_BOOKKEPT_SCHEMA
+
+    await admin.execute(
+        sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(sql.Identifier(CLI_BOOKKEPT_SCHEMA))
+    )
+    await _create_schema(admin, CLI_BOOKKEPT_SCHEMA)
+    await admin.execute(
+        sql.SQL(
+            "CREATE TABLE {} (id uuid PRIMARY KEY, rev integer NOT NULL, "
+            "created_at timestamptz NOT NULL, last_update_at timestamptz NOT NULL)"
+        ).format(sql.Identifier(CLI_BOOKKEPT_SCHEMA, "notes"))
+    )
+    monkeypatch.setenv("FORZE_SCHEMA_DSN", dsn)
+    runner = CliRunner()
+    deps = "tests.support.schema_cli:cli_bookkept"
+
+    def invoke(*args: str):
+        return asyncio.to_thread(runner.invoke, app, ["schema", *args, "--deps", deps])
+
+    missing = await invoke("diff")
+    assert missing.exit_code == 10, missing.output
+    assert "CREATE TRIGGER forze_bump_revision" in missing.stdout
+
+    await _run(admin, missing.stdout)
 
     in_sync = await invoke("diff")
     assert in_sync.exit_code == 0, in_sync.output

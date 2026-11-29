@@ -1,7 +1,8 @@
 """Split SQL text into statements the way a SQL lexer does.
 
-A ``;`` ends a statement only outside string literals, quoted identifiers and ``--``
-comments, so a quoted name holding ``;`` and a newline stays inside its statement. The schema
+A ``;`` ends a statement only outside string literals, quoted identifiers, dollar-quoted
+bodies and ``--`` comments, so a quoted name holding ``;`` and a newline stays inside its
+statement. The schema
 tests use this to check that printed SQL is exactly the statements meant.
 """
 
@@ -34,6 +35,15 @@ def split_sql(text: str) -> list[str]:
 
             current.append(text[position : end + 1])
             position = end + 1
+            continue
+
+        # A dollar-quoted body, ``$tag$ … $tag$``, holds ``;`` of its own.
+        if char == "$" and (
+            dollar := re.match(r"\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$", text[position:])
+        ):
+            end = text.index(dollar.group(), position + len(dollar.group())) + len(dollar.group())
+            current.append(text[position:end])
+            position = end
             continue
 
         if text.startswith("--", position):

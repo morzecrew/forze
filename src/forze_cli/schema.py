@@ -42,7 +42,12 @@ if TYPE_CHECKING:
     from forze.application.contracts.inventory import FrozenSpecRegistry, SpecRegistry
     from forze.base.exceptions import CoreException
     from forze_postgres import OwnedRelations, PostgresDepsModule
-    from forze_postgres.kernel.catalog.owned import BoundOwnedRelation, RelationDelta
+    from forze_postgres.kernel.catalog.owned import (
+        BookkeepingBinding,
+        BookkeepingDelta,
+        BoundOwnedRelation,
+        RelationDelta,
+    )
 
 # ----------------------- #
 
@@ -200,7 +205,7 @@ def _relations(
 
         _fail(f"Cannot bind --deps {ref!r}: {error.summary}", EXIT_CONFIG)
 
-    for route in relations.skipped:
+    for route in (*relations.skipped, *relations.bookkeeping_skipped):
         typer.echo(
             f"warning: skipped {route}: its relation is a tenant-scoped resolver, so no single "
             "table is known. Pass --tenant to bind it for a tenant.",
@@ -226,10 +231,11 @@ def sql_command(
 
     require_postgres()
 
-    from forze_postgres.kernel.catalog.owned import render_sql
+    from forze_postgres.kernel.catalog.owned import bookkeeping_blocks, render_sql
 
     relations = _relations(deps, tenant, specs)
-    typer.echo(render_sql(relations.tables, version=__version__), nl=False)
+    after = bookkeeping_blocks(relations.bookkeeping, version=__version__)
+    typer.echo(render_sql(relations.tables, version=__version__, after=after), nl=False)
 
 
 # ....................... #
@@ -239,11 +245,17 @@ async def _read_deltas(
     dsn: str,
     relations: Sequence[BoundOwnedRelation],
     *,
+    bookkeeping: Sequence[BookkeepingBinding] = (),
     keep_retired: bool = False,
-) -> list[RelationDelta]:
+) -> list[RelationDelta | BookkeepingDelta]:
     from forze_postgres import PostgresClient, PostgresConfig
     from forze_postgres.kernel.catalog import PostgresIntrospector
-    from forze_postgres.kernel.catalog.owned import diff_relation, read_catalog
+    from forze_postgres.kernel.catalog.owned import (
+        diff_bookkeeping,
+        diff_relation,
+        read_bookkeeping_catalog,
+        read_catalog,
+    )
     from forze_postgres.kernel.client.value_objects import PostgresTransactionOptions
 
     await _probe(dsn)
@@ -256,7 +268,7 @@ async def _read_deltas(
 
         # One snapshot for every relation, so the output describes one moment.
         async with client.transaction(options=options):
-            return [
+            deltas: list[RelationDelta | BookkeepingDelta] = [
                 diff_relation(
                     relation,
                     await read_catalog(introspector, relation),
@@ -264,6 +276,12 @@ async def _read_deltas(
                 )
                 for relation in relations
             ]
+
+            if bookkeeping:
+                catalog = await read_bookkeeping_catalog(introspector, bookkeeping)
+                deltas.extend(diff_bookkeeping(bookkeeping, catalog))
+
+            return deltas
 
     finally:
         await client.close()
@@ -387,7 +405,14 @@ def diff_command(
     relations = _relations(deps, tenant, specs)
 
     try:
-        deltas = _run(_read_deltas(url, relations.tables, keep_retired=keep_retired))
+        deltas = _run(
+            _read_deltas(
+                url,
+                relations.tables,
+                bookkeeping=relations.bookkeeping,
+                keep_retired=keep_retired,
+            )
+        )
 
     except CoreException as error:
         _fail(f"Cannot read the catalog: {error.summary}", _exit_for(error))
@@ -398,7 +423,7 @@ def diff_command(
     outcome = diff_outcome(deltas)
 
     # A skipped relation was never compared, so the diff cannot say it is in sync.
-    if outcome == "refusal" or relations.skipped:
+    if outcome == "refusal" or relations.skipped or relations.bookkeeping_skipped:
         raise typer.Exit(code=EXIT_REFUSAL)
 
     if outcome == "delta":
