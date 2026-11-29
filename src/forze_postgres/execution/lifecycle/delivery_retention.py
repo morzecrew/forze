@@ -591,15 +591,17 @@ class _DeliveryLogRetentionStartup(LifecycleHook):
             except asyncio.CancelledError:
                 raise
 
-            except Exception as error:
-                if isinstance(error, CoreException) and error.kind is ExceptionKind.CONFIGURATION:
+            except CoreException as error:
+                # A wiring error does not fix itself on the next route or tenant: stop loudly.
+                if error.kind is ExceptionKind.CONFIGURATION:
                     raise
 
-                logger.exception(
-                    "Postgres delivery log retention failed",
-                    route=route,
-                    tenant=str(tenant) if tenant is not None else None,
-                )
+                _failed(route, tenant)
+                continue
+
+            # One route's or tenant's failure must not stop the others' rotation.
+            except Exception:
+                _failed(route, tenant)
                 continue
 
             _report(route, tenant, rotation)
@@ -687,6 +689,14 @@ class _DeliveryLogRetentionStartup(LifecycleHook):
 
         self.control.task = asyncio.create_task(_loop(), name=self.control.loop_name)
         ctx.drainables.register(self)
+
+
+def _failed(route: str, tenant: UUID | None) -> None:
+    logger.exception(
+        "Postgres delivery log retention failed",
+        route=route,
+        tenant=str(tenant) if tenant is not None else None,
+    )
 
 
 def _report(route: str, tenant: UUID | None, rotation: DeliveryLogRotation) -> None:

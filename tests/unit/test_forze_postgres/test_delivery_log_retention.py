@@ -209,6 +209,42 @@ class TestTick:
 
         assert rotated == ["app.outbox_delivered"]
 
+    async def test_one_failing_route_does_not_stop_the_next(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        rotated: list[str] = []
+        ticked = asyncio.Event()
+
+        async def rotate(_client: Any, table: Any, **_: Any) -> DeliveryLogRotation:
+            if table.name == "orders_delivered":
+                raise RuntimeError("connection reset")
+
+            rotated.append(table.name)
+            ticked.set()
+
+            return DeliveryLogRotation(table=table.string())
+
+        monkeypatch.setattr(delivery_retention, "rotate_delivery_log", rotate)
+        configs = {
+            name: PostgresOutboxConfig(
+                relation=("app", name), storage="consume", delivery_log=("app", f"{name}_delivered")
+            )
+            for name in ("orders", "invoices")
+        }
+        ctx = context_from_deps(PostgresDepsModule(client=PostgresClient(), outboxes=configs)())
+        specs = [OutboxSpec(name=name, codec=PydanticModelCodec(_Payload)) for name in configs]
+        step = _step(specs=specs, interval=timedelta(hours=1))
+
+        await step.startup(ctx)
+
+        try:
+            await asyncio.wait_for(ticked.wait(), timeout=5)
+
+        finally:
+            await step.shutdown(ctx)
+
+        assert rotated == ["invoices_delivered"]
+
 
 class TestNaming:
     def test_a_day_and_an_hour_are_named_in_utc(self) -> None:
