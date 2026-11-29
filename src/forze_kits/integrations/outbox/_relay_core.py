@@ -38,7 +38,9 @@ once, with no backoff, the rest of the batch is left as the claim found it,
 and the next pass starts from the refused row. A row that reaches
 ``max_attempts`` is parked ``failed`` and logged, the pass ends there so the
 parking commits, and the next pass goes on past it: the one gap in the route's
-order. Poison is parked at once, as before. It
+order. Poison is parked at once, as before, and ends the pass the same way: a
+decode can fail for a reason that passes, and a parking rolled back with its
+pass would put the row back behind rows already sent. It
 needs a store whose passes run in one transaction, so that a relay that dies
 leaves nothing claimed for a later pass to relay out of order.
 
@@ -412,6 +414,10 @@ async def _relay_pass(
             # stays per-row: rare, and error fidelity matters.
             await query.mark_failed([claim.id], error=str(decode_error))
             failed += 1
+
+            if in_order:
+                break  # the parking commits before a row behind it is published
+
             continue
 
         except Exception as e:
@@ -421,6 +427,10 @@ async def _relay_pass(
             # Terminal path stays per-row: rare, and error fidelity matters.
             await query.mark_failed([claim.id], error=str(e))
             failed += 1
+
+            if in_order:
+                break  # the parking commits before a row behind it is published
+
             continue
 
         if stop_at is not None and loop.time() >= stop_at:

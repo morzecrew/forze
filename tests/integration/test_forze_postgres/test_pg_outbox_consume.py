@@ -970,6 +970,44 @@ class TestConsumeInOrder:
             "a2": "pending",
         }
 
+    async def test_a_row_parked_as_poison_is_committed_before_any_row_behind_it(
+        self, pg_client: PostgresClient, outbox_table: str
+    ) -> None:
+        # A decode can fail for a reason that passes, a key service that was down: rolled
+        # back, the parked row would be relayed after a row already sent behind it.
+        runtime = _runtime(pg_client, outbox_table)
+        sent: list[str] = []
+
+        async def publish(claim: OutboxClaim, payload: Any) -> None:
+            sent.append(payload.label)
+
+        async with runtime.scope():
+            ctx = runtime.get_context()
+            await _stage(ctx, ["a1", "a2"])
+            await pg_client.execute(
+                sql.SQL("UPDATE {t} SET payload = %s WHERE payload->>'label' = 'a1'").format(
+                    t=sql.Identifier("public", outbox_table)
+                ),
+                (Jsonb({"label": 7}),),
+            )
+
+            with (
+                patch(
+                    "forze_postgres.adapters.outbox.PostgresOutboxStore.mark_published",
+                    side_effect=RuntimeError("connection lost"),
+                ),
+                suppress(RuntimeError),
+            ):
+                await _relay(ctx, publish, in_order=True)
+
+            rows = await _rows(pg_client, outbox_table)
+
+        assert sent == []
+        assert {label: row["status"] for label, row in rows.items()} == {
+            "7": "failed",
+            "a2": "pending",
+        }
+
     async def test_a_row_refused_to_the_cap_is_parked_and_the_rows_behind_it_go_in_order(
         self, pg_client: PostgresClient, outbox_table: str
     ) -> None:
