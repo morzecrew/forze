@@ -9,7 +9,7 @@ import pytest
 pytest.importorskip("jwt")
 
 from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa
+from cryptography.hazmat.primitives.asymmetric import ec, ed25519, padding, rsa
 from jwt.utils import der_to_raw_signature
 
 from forze.base.exceptions import CoreException
@@ -178,6 +178,71 @@ async def test_es256_public_jwk_shape() -> None:
 
 async def test_es256_tampered_token_rejected() -> None:
     signer, _client = _es256_signer_with_real_key()
+    svc = AccessTokenService(signer=signer)
+    token = await svc.issue_token(principal_id=uuid4())
+
+    with pytest.raises(CoreException):
+        await svc.verify_token(_tamper_signature(token))
+
+
+# ....................... #
+# EdDSA (Ed25519)
+
+
+def _eddsa_signer_with_real_key(kid: str | None = "v1") -> tuple[VaultTransitSigner, MagicMock]:
+    """A VaultTransitSigner whose mocked client signs with a real in-test Ed25519 key.
+
+    The mock serves the public key as Vault does for an ``ed25519`` key: its base64 raw
+    32 bytes, not PEM.
+    """
+
+    private_key = ed25519.Ed25519PrivateKey.generate()
+    raw = private_key.public_key().public_bytes(
+        serialization.Encoding.Raw, serialization.PublicFormat.Raw
+    )
+
+    async def _sign(_name: str, data: bytes, **_kw: object) -> bytes:
+        return private_key.sign(data)
+
+    client = MagicMock(spec=VaultClientPort)
+    client.transit_sign = AsyncMock(side_effect=_sign)
+    client.transit_public_key = AsyncMock(return_value=base64.b64encode(raw).decode("ascii"))
+
+    signer = VaultTransitSigner(client=client, key_name="jwt-ed", kid=kid, algorithm="EdDSA")
+    return signer, client
+
+
+async def test_eddsa_issue_and_verify_round_trip() -> None:
+    signer, client = _eddsa_signer_with_real_key()
+    svc = AccessTokenService(signer=signer)
+    pid = uuid4()
+
+    claims = await svc.verify_token(await svc.issue_token(principal_id=pid))
+
+    assert claims["sub"] == str(pid)
+    # Vault signs the ed25519 input itself: no RSA padding and no prehash requested.
+    assert client.transit_sign.await_args.kwargs == {
+        "signature_algorithm": None,
+        "hash_algorithm": None,
+    }
+
+
+async def test_eddsa_public_jwk_is_an_okp_key() -> None:
+    signer, _client = _eddsa_signer_with_real_key(kid="ed-9")
+
+    (jwk,) = (await jwks_document(signer))["keys"]
+
+    assert (jwk["kty"], jwk["crv"], jwk["alg"], jwk["kid"], jwk["use"]) == (
+        "OKP",
+        "Ed25519",
+        "EdDSA",
+        "ed-9",
+        "sig",
+    )
+
+
+async def test_eddsa_tampered_token_rejected() -> None:
+    signer, _client = _eddsa_signer_with_real_key()
     svc = AccessTokenService(signer=signer)
     token = await svc.issue_token(principal_id=uuid4())
 

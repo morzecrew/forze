@@ -23,7 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **A generated update can refuse a stale revision instead of merging it**: `AggregateKit(strict_revision=True)` or `build_document_registry(strict_revision=True)` raises `revision_mismatch` for any revision but the stored one, as `update(..., merge=False)` does.
 
-- **Access tokens can be signed with EdDSA**: `LocalAsymmetricSigner(private_key=<Ed25519 key>, algorithm="EdDSA")`, published by `jwks_document` as an `OKP` key.
+- **Access tokens can be signed with EdDSA**: `LocalAsymmetricSigner(private_key=<Ed25519 key>, algorithm="EdDSA")`, or `VaultTransitSigner(algorithm="EdDSA")` over an `ed25519` Transit key, published by `jwks_document` as an `OKP` key.
 
 - **An outbound HTTP client reads an upstream's own retry header on a 429**: `HttpConfig(retry_after_headers=(RetryAfterHeader("X-Lognex-Retry-After", "milliseconds"), ...))`, or `HttpSettings(retry_after_headers={name: unit})`, read in order before `Retry-After` into the error's `retry_after`.
 
