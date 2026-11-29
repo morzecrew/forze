@@ -97,6 +97,13 @@ with the same `meter=` or none, and each channel exports its own series.
 series. See [resilience and deadlines](resilience.md) for the policies behind the resilience
 events.
 
+The event loop's own lag is a lifecycle step, not an `instrument_*` call: add
+`loop_lag_lifecycle_step()` (`forze.application.execution.background`) to the lifecycle
+plan for `forze.event_loop.lag` and a warning on stalls. When stalls line up with full
+garbage collections, add `interpreter_settle_lifecycle_step()`
+(`forze.application.execution.lifecycle.builtin`) beside it to freeze the startup heap.
+See [event-loop pauses](https://morzecrew.github.io/forze/latest/running-in-prod/event-loop-pauses/).
+
 ## One scrape for every worker
 
 Under `uvicorn --workers N` or gunicorn, a plain Prometheus route answers from whichever

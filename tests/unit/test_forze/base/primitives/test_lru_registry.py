@@ -1,12 +1,17 @@
 """Unit tests for :class:`~forze.base.primitives.lru_registry` registries."""
 
 import asyncio
+import contextvars
 from unittest.mock import AsyncMock, patch
 
 import pytest
 
 from forze.base.exceptions import CoreException
-from forze.base.primitives.lru_registry import GuardedLruRegistry, SimpleLruRegistry
+from forze.base.primitives.lru_registry import (
+    GuardedLruRegistry,
+    SimpleLruRegistry,
+    _held_leases,
+)
 
 # ----------------------- #
 
@@ -706,3 +711,287 @@ class TestGuardedDrainWait:
         with patch.object(type(entry), "wait_until_drained", AsyncMock()):
             with pytest.raises(CoreException, match="draining"):
                 await reg._await_not_draining(slot)
+
+
+class TestGuardedReentrantUse:
+    """A scope's nested ``use`` of its own key takes its own entry, draining or not."""
+
+    @pytest.mark.asyncio
+    async def test_a_nested_use_of_a_draining_entry_takes_it_without_waiting(self) -> None:
+        create = AsyncMock(side_effect=lambda k: f"v-{k}-{create.await_count}")
+        dispose = AsyncMock()
+        reg = GuardedLruRegistry(max_entries=1, create=create, dispose=dispose)
+
+        async with reg.use("a") as outer:
+            async with reg.use("b"):
+                pass  # overflow: "a" is in use, so it drains
+
+            async with asyncio.timeout(1):
+                async with reg.use("a") as nested:
+                    assert nested == outer
+
+            dispose.assert_not_awaited()
+
+        # The drain finishes once the outer scope exits, and disposes once.
+        dispose.assert_awaited_once_with(outer)
+
+        async with reg.use("a") as fresh:
+            assert fresh != outer
+
+    @pytest.mark.asyncio
+    async def test_a_caller_outside_the_scope_waits_for_the_replacement(self) -> None:
+        create = AsyncMock(side_effect=lambda k: f"v-{k}-{create.await_count}")
+        dispose = AsyncMock()
+        reg = GuardedLruRegistry(max_entries=1, create=create, dispose=dispose)
+        release = asyncio.Event()
+        held: list[str] = []
+
+        async def scope() -> None:
+            async with reg.use("a") as value:
+                held.append(value)
+                await release.wait()
+
+        async def outsider() -> str:
+            async with reg.use("a") as value:
+                return value
+
+        holding = asyncio.create_task(scope())
+        await asyncio.sleep(0)
+
+        async with reg.use("b"):
+            pass
+
+        # A separate task started outside the scope carries no lease.
+        waiting = asyncio.create_task(outsider())
+        await asyncio.sleep(0.05)
+        assert not waiting.done()
+
+        release.set()
+        await holding
+
+        assert await waiting != held[0]
+        dispose.assert_any_await(held[0])
+
+    @pytest.mark.asyncio
+    async def test_a_task_that_outlives_its_scope_does_not_take_the_disposed_entry(
+        self,
+    ) -> None:
+        create = AsyncMock(side_effect=lambda k: f"v-{k}-{create.await_count}")
+        dispose = AsyncMock()
+        reg = GuardedLruRegistry(max_entries=1, create=create, dispose=dispose)
+        go = asyncio.Event()
+
+        async def later() -> str:
+            await go.wait()
+
+            async with reg.use("a") as value:
+                return value
+
+        async with reg.use("a") as outer:
+            # Started inside the scope, so it inherits the lease marker.
+            straggler = asyncio.create_task(later())
+
+            async with reg.use("b"):
+                pass
+
+        dispose.assert_awaited_once_with(outer)
+        go.set()
+
+        assert await straggler != outer
+
+    @pytest.mark.asyncio
+    async def test_a_scope_closed_from_another_context_still_releases(self) -> None:
+        create = AsyncMock(return_value="v-a")
+        dispose = AsyncMock()
+        reg = GuardedLruRegistry(max_entries=4, create=create, dispose=dispose)
+
+        scope = reg.use("a")
+        await scope.__aenter__()
+        # As the loop finalizes an abandoned async generator: in a context of its own.
+        await asyncio.create_task(
+            scope.__aexit__(None, None, None), context=contextvars.Context()
+        )
+
+        await reg.evict("a")
+        dispose.assert_awaited_once_with("v-a")
+        # Nor does the lease stay recorded in the context that opened the scope.
+        assert [lease for lease in _held_leases.get() if lease.registry is reg] == []
+
+    @pytest.mark.asyncio
+    async def test_a_nested_use_after_close_all_does_not_take_the_closed_entry(self) -> None:
+        create = AsyncMock(side_effect=lambda k: f"v-{k}-{create.await_count}")
+        dispose = AsyncMock()
+        reg = GuardedLruRegistry(max_entries=4, create=create, dispose=dispose)
+
+        async with reg.use("a") as outer:
+            await reg.close_all()
+            dispose.assert_awaited_once_with(outer)
+
+            async with reg.use("a") as nested:
+                assert nested != outer
+
+    @pytest.mark.asyncio
+    async def test_a_nested_use_of_another_key_on_the_same_slot_takes_it_while_it_drains(
+        self,
+    ) -> None:
+        slots = {"a": "shared", "b": "shared", "c": "other"}
+        create = AsyncMock(side_effect=lambda k: f"v-{slots[k]}-{create.await_count}")
+        dispose = AsyncMock()
+        reg = GuardedLruRegistry(
+            max_entries=1, create=create, dispose=dispose, dedup_key=slots.__getitem__
+        )
+
+        async with reg.use("a") as outer:
+            async with reg.use("c"):
+                pass  # "shared" is in use, so it drains
+
+            async with asyncio.timeout(1):
+                async with reg.use("b") as nested:
+                    assert nested == outer
+
+    @pytest.mark.asyncio
+    async def test_a_nested_use_refreshes_the_entry_s_place_in_the_lru(self) -> None:
+        create = AsyncMock(side_effect=lambda k: f"v-{k}")
+        dispose = AsyncMock()
+        reg = GuardedLruRegistry(max_entries=2, create=create, dispose=dispose)
+
+        async with reg.use("a"):
+            async with reg.use("b"):
+                pass
+
+            async with reg.use("a"):
+                pass  # "a" is now the most recent, so "b" is the one to go
+
+            async with reg.use("c"):
+                pass
+
+            dispose.assert_awaited_once_with("v-b")
+
+    @pytest.mark.asyncio
+    async def test_peek_finds_the_entry_its_scope_holds_while_it_drains(self) -> None:
+        create = AsyncMock(side_effect=lambda k: f"v-{k}")
+        dispose = AsyncMock()
+        # Deduplicated, as tenant pools are: eviction drops the key's mapping to its slot.
+        reg = GuardedLruRegistry(
+            max_entries=1, create=create, dispose=dispose, dedup_key=lambda k: f"slot-{k}"
+        )
+
+        async with reg.use("a") as outer:
+            await reg.evict("a")
+
+            assert reg.peek("a") == outer
+
+        assert reg.peek("a") is None
+
+    @pytest.mark.asyncio
+    async def test_a_key_s_own_lease_wins_over_another_key_s_on_its_new_slot(self) -> None:
+        slots = {"a": "x", "b": "y"}
+        create = AsyncMock(side_effect=lambda k: f"v-{slots[k]}")
+        dispose = AsyncMock()
+        reg = GuardedLruRegistry(
+            max_entries=4, create=create, dispose=dispose, dedup_key=slots.__getitem__
+        )
+
+        async with reg.use("a") as outer:
+            await reg.evict("a")  # a rotation: "a" now maps to "b"'s slot
+            slots["a"] = "y"
+
+            async with reg.use("b"):
+                async with reg.use("a") as nested:
+                    assert nested == outer
+
+    @pytest.mark.asyncio
+    async def test_a_key_taken_through_a_shared_slot_keeps_it_after_its_own_rotation(
+        self,
+    ) -> None:
+        slots = {"a": "x", "b": "x"}
+        create = AsyncMock(side_effect=lambda k: f"v-{slots[k]}-{create.await_count}")
+        dispose = AsyncMock()
+        reg = GuardedLruRegistry(
+            max_entries=4, create=create, dispose=dispose, dedup_key=slots.__getitem__
+        )
+
+        async with reg.use("a") as outer:
+            async with reg.use("b") as shared:
+                assert shared == outer
+                slots["b"] = "y"  # "b" rotates while its scope is open
+
+                async with reg.use("b") as nested:
+                    assert nested == outer
+
+    @pytest.mark.asyncio
+    async def test_peek_inside_a_scope_answers_none_for_a_key_with_no_slot(self) -> None:
+        slots = {"a": "x"}
+        reg = GuardedLruRegistry(
+            max_entries=4,
+            create=AsyncMock(return_value="v-x"),
+            dispose=AsyncMock(),
+            dedup_key=slots.__getitem__,
+        )
+
+        async with reg.use("a"):
+            # "z" has no slot yet: a tenant whose credentials were never resolved.
+            assert reg.peek("z") is None
+
+    @pytest.mark.asyncio
+    async def test_a_task_that_outlives_its_scope_waits_while_another_scope_holds_it(
+        self,
+    ) -> None:
+        create = AsyncMock(side_effect=lambda k: f"v-{k}-{create.await_count}")
+        dispose = AsyncMock()
+        reg = GuardedLruRegistry(max_entries=4, create=create, dispose=dispose)
+        release_other = asyncio.Event()
+        other_holds = asyncio.Event()
+        go = asyncio.Event()
+
+        async def other() -> None:
+            async with reg.use("a"):
+                other_holds.set()
+                await release_other.wait()
+
+        async def straggler() -> str:
+            await go.wait()
+
+            async with reg.use("a") as value:
+                return value
+
+        async with reg.use("a") as outer:
+            # Started outside the scope: it holds a lease of its own, not this one.
+            holder = asyncio.create_task(other(), context=contextvars.Context())
+            await other_holds.wait()
+            # Started inside the scope: it inherits this scope's lease.
+            late = asyncio.create_task(straggler())
+            await reg.evict("a")
+
+        # This scope is gone; the other still keeps the drained client alive.
+        go.set()
+        await asyncio.sleep(0.05)
+        assert not late.done(), "an inherited lease must end with the scope that took it"
+
+        release_other.set()
+        await holder
+
+        assert await late != outer
+
+    @pytest.mark.asyncio
+    async def test_a_key_reached_through_a_shared_slot_keeps_its_alias(self) -> None:
+        create = AsyncMock(return_value="v-s")
+        dispose = AsyncMock()
+        reg = GuardedLruRegistry(
+            max_entries=4, create=create, dispose=dispose, dedup_key=lambda _key: "s"
+        )
+
+        async with reg.use("a"):
+            async with reg.use("b"):
+                pass
+
+        assert reg.peek("b") == "v-s"
+
+        await reg.evict("a")  # "b" still maps to the slot, so the client stays
+        dispose.assert_not_awaited()
+
+        # Already registered, "b" is matched by the slot it maps to.
+        async with reg.use("c"), reg.use("b") as nested:
+            assert nested == "v-s"
+
+        create.assert_awaited_once()
