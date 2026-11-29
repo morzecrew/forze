@@ -25,17 +25,18 @@ from forze_postgres import (
     POSTGRES_CLIENT_CAPABILITY,
     PostgresClient,
     postgres_delivery_log_retention_lifecycle_step,
+    rotate_delivery_log,
 )
 from forze_postgres.execution.deps import PostgresDepsModule
 from forze_postgres.execution.deps.configs import PostgresOutboxConfig
 from forze_postgres.execution.lifecycle import delivery_retention
 from forze_postgres.execution.lifecycle.delivery_retention import (
     DeliveryLogRotation,
-    _is_ours,
     _overlaps,
     _Partition,
     partition_name,
 )
+from forze_postgres.kernel.gateways.base import PostgresQualifiedName
 
 pytestmark = pytest.mark.unit
 
@@ -141,6 +142,40 @@ class TestStartup:
             await _step(tenants=list).startup(_context())
 
 
+class TestRotate:
+    @pytest.mark.parametrize(
+        ("kwargs", "match"),
+        [
+            ({"retention": timedelta(hours=-1)}, "retention must be positive"),
+            ({"retention": timedelta(0)}, "retention must be positive"),
+            ({"ahead": 0}, "at least one partition ahead"),
+            ({"period": "week"}, "'day' or 'hour'"),
+            ({"lock_timeout": timedelta(0)}, "lock_timeout must be positive"),
+        ],
+        ids=["negative-retention", "no-retention", "ahead", "period", "lock-timeout"],
+    )
+    async def test_refuses_settings_before_it_touches_the_database(
+        self, kwargs: dict[str, Any], match: str
+    ) -> None:
+        # A negative retention moves the cutoff past now, and would drop the current day.
+        settings: dict[str, Any] = {
+            "period": "day",
+            "ahead": 2,
+            "retention": timedelta(days=7),
+            "lock_timeout": timedelta(milliseconds=100),
+            **kwargs,
+        }
+
+        with pytest.raises(CoreException, match=match) as error:
+            await rotate_delivery_log(
+                object(),  # type: ignore[arg-type]  # any use of it would fail differently
+                PostgresQualifiedName("app", "outbox_delivered"),
+                **settings,
+            )
+
+        assert error.value.kind is ExceptionKind.CONFIGURATION
+
+
 class TestTick:
     async def test_routes_sharing_one_log_rotate_it_once(
         self, monkeypatch: pytest.MonkeyPatch
@@ -188,23 +223,11 @@ class TestNaming:
 
         assert error.value.code == "delivery_log_name_too_long"
 
-    @pytest.mark.parametrize(
-        ("name", "ours"),
-        [
-            ("outbox_delivered_20261129", True),
-            ("outbox_delivered_default", False),
-            ("outbox_delivered_archive", False),
-            ("outbox_delivered_2026112902", False),
-            ("other_20261129", False),
-        ],
-    )
-    def test_only_its_own_day_partitions_may_be_dropped(self, name: str, ours: bool) -> None:
-        assert _is_ours(name, "outbox_delivered", "day") is ours
-
     def test_an_unbounded_side_overlaps_everything_on_it(self) -> None:
         start, end = _DAY, _DAY + timedelta(days=1)
-        below = _Partition(name="p", is_default=False, lower=None, upper=_DAY)
-        above = _Partition(name="p", is_default=False, lower=_DAY, upper=None)
+        fields: dict[str, Any] = {"schema": "app", "name": "p", "catch_all": False, "made": False}
+        below = _Partition(**fields, lower=None, upper=_DAY)
+        above = _Partition(**fields, lower=_DAY, upper=None)
 
         assert not _overlaps(start, end, below)
         assert _overlaps(start, end, above)

@@ -2,10 +2,10 @@
 
 A consume-storage outbox with a ``delivery_log`` appends a row there for every delivery, and
 the log is range-partitioned on ``published_at`` so that dropping a partition is its whole
-retention. forze declares the table and its ``DEFAULT`` partition; this step keeps the rest,
-on the database's clock: the partitions from the current period to *ahead* periods on, and
-none wholly older than the retention. A row that lands in ``DEFAULT`` because nothing covered
-its time is reported, never moved or deleted.
+retention. forze declares the table and its ``DEFAULT`` partition; this step keeps its own
+partitions beside them, on the database's clock: from the current period to *ahead* periods
+on, and none wholly older than the retention. A row that lands in ``DEFAULT`` because nothing
+covered its time is reported, never moved or deleted.
 """
 
 import asyncio
@@ -45,32 +45,65 @@ type DeliveryLogPeriod = Literal["hour", "day"]
 
 _PERIOD: Final[dict[str, timedelta]] = {"hour": timedelta(hours=1), "day": timedelta(days=1)}
 _STAMP: Final[dict[str, str]] = {"hour": "%Y%m%d%H", "day": "%Y%m%d"}
-_DIGITS: Final[dict[str, int]] = {"hour": 10, "day": 8}
 _IDENTIFIER_BYTES: Final = 63
+
+PARTITION_MARK: Final = "forze delivery log partition"
+"""The comment on every partition a rotation makes; only a partition carrying it is dropped."""
+
+DEFAULT_ROWS_COUNTED: Final = 10_000
+"""Rows of the ``DEFAULT`` partition a rotation counts at most, so a large one stays cheap."""
 
 _NOW: Final = "SELECT now(), date_trunc(%(period)s, now(), 'UTC')"
 
-# Each partition with its range, parsed from the bound Postgres prints. An unbounded side
-# (MINVALUE, MAXVALUE) parses as NULL.
+_LOCK: Final = "SELECT pg_try_advisory_xact_lock(%(key)s)"
+
+_LOCK_TIMEOUT: Final = "SELECT set_config('lock_timeout', %(timeout)s, true)"
+
+_PARENT: Final = """
+SELECT EXISTS (
+    SELECT 1 FROM pg_class p JOIN pg_namespace pn ON pn.oid = p.relnamespace
+     WHERE pn.nspname = %(schema)s AND p.relname = %(name)s AND p.relkind = 'p'
+)
+"""
+
+# Each partition where it lives, with its range parsed from the bound Postgres prints, and
+# whether a rotation made it. An unbounded side (MINVALUE, MAXVALUE) parses as NULL.
 _PARTITIONS: Final = """
-SELECT c.relname,
+SELECT n.nspname, c.relname,
        pg_get_expr(c.relpartbound, c.oid) = 'DEFAULT',
+       coalesce(obj_description(c.oid, 'pg_class') = %(mark)s, false),
        (regexp_match(pg_get_expr(c.relpartbound, c.oid), 'FROM \\(''([^'']+)''\\)'))[1]::timestamptz,
        (regexp_match(pg_get_expr(c.relpartbound, c.oid), 'TO \\(''([^'']+)''\\)'))[1]::timestamptz
   FROM pg_inherits i
   JOIN pg_class c ON c.oid = i.inhrelid
+  JOIN pg_namespace n ON n.oid = c.relnamespace
  WHERE i.inhparent = (
-       SELECT p.oid FROM pg_class p JOIN pg_namespace n ON n.oid = p.relnamespace
-        WHERE n.nspname = %(schema)s AND p.relname = %(name)s AND p.relkind = 'p'
+       SELECT p.oid FROM pg_class p JOIN pg_namespace pn ON pn.oid = p.relnamespace
+        WHERE pn.nspname = %(schema)s AND p.relname = %(name)s AND p.relkind = 'p'
  )
 """
 
-_PARENT: Final = """
+# The same partition read again under the lock, still attached, still a rotation's, still
+# past the retention by the database's clock now.
+_EXPIRED: Final = """
 SELECT EXISTS (
-    SELECT 1 FROM pg_class p JOIN pg_namespace n ON n.oid = p.relnamespace
-     WHERE n.nspname = %(schema)s AND p.relname = %(name)s AND p.relkind = 'p'
+    SELECT 1
+      FROM pg_inherits i
+      JOIN pg_class c ON c.oid = i.inhrelid
+      JOIN pg_namespace n ON n.oid = c.relnamespace
+     WHERE i.inhparent = (
+           SELECT p.oid FROM pg_class p JOIN pg_namespace pn ON pn.oid = p.relnamespace
+            WHERE pn.nspname = %(schema)s AND p.relname = %(name)s AND p.relkind = 'p'
+     )
+       AND n.nspname = %(child_schema)s AND c.relname = %(child)s
+       AND obj_description(c.oid, 'pg_class') = %(mark)s
+       AND (regexp_match(pg_get_expr(c.relpartbound, c.oid), 'TO \\(''([^'']+)''\\)'))[1]::timestamptz
+           <= now() - %(retention)s
 )
 """
+
+_BUSY: Final = "another worker is rotating the log"
+_GONE: Final = ""
 
 
 # ....................... #
@@ -79,10 +112,25 @@ SELECT EXISTS (
 @final
 @attrs.frozen(kw_only=True)
 class _Partition:
+    schema: str
     name: str
-    is_default: bool
+    catch_all: bool
+    """The ``DEFAULT`` partition."""
+
+    made: bool
+    """A rotation made it, so a rotation may drop it."""
+
     lower: datetime | None
     upper: datetime | None
+
+
+@final
+@attrs.frozen(kw_only=True)
+class _State:
+    now: datetime
+    current: datetime
+    partitions: tuple[_Partition, ...]
+    default_rows: int
 
 
 @final
@@ -104,7 +152,8 @@ class DeliveryLogRotation:
     again."""
 
     default_rows: int = 0
-    """Rows in the ``DEFAULT`` partition: deliveries no partition covered when they landed."""
+    """Rows in the ``DEFAULT`` partition, deliveries no partition covered when they landed,
+    counted up to :data:`DEFAULT_ROWS_COUNTED`."""
 
     skipped: bool = False
     """Another worker was rotating this log, so this one did nothing."""
@@ -131,12 +180,28 @@ def partition_name(table: str, start: datetime, period: DeliveryLogPeriod) -> st
     return name
 
 
-def _is_ours(name: str, table: str, period: DeliveryLogPeriod) -> bool:
-    """Whether *name* is one of this step's partitions of *table*, and so may be dropped."""
+def check_rotation(
+    *, period: str, ahead: int, retention: timedelta, lock_timeout: timedelta
+) -> None:
+    """Refuse rotation settings that would drop live partitions or make none ahead.
 
-    stamp = name.removeprefix(f"{table}_")
+    A retention of zero or less moves the cutoff to now or past it, so the current period's
+    partition would be dropped with the deliveries landing in it.
 
-    return stamp != name and len(stamp) == _DIGITS[period] and stamp.isdigit()
+    :raises CoreException: ``configuration``.
+    """
+
+    if period not in _PERIOD:
+        raise exc.configuration(f"Delivery log period must be 'day' or 'hour', got {period!r}")
+
+    if retention.total_seconds() <= 0:
+        raise exc.configuration("Delivery log retention must be positive")
+
+    if ahead < 1:
+        raise exc.configuration("Delivery log retention must make at least one partition ahead")
+
+    if lock_timeout.total_seconds() <= 0:
+        raise exc.configuration("Delivery log lock_timeout must be positive")
 
 
 def _overlaps(start: datetime, end: datetime, partition: _Partition) -> bool:
@@ -168,112 +233,151 @@ async def rotate_delivery_log(
     lock_timeout: timedelta,
 ) -> DeliveryLogRotation:
     """Make *table*'s partitions from the current period to *ahead* periods on, and drop
-    those whose range ends at least *retention* ago, in one transaction.
+    those whose range ends at least *retention* ago.
 
-    The transaction first takes an advisory lock for the log, and does nothing when another
-    worker holds it. Each partition is built apart and then attached, and each drop is a
-    detach then a drop, under *lock_timeout*: a partition whose lock is not granted in time,
-    whose range the ``DEFAULT`` partition already holds rows in, or that overlaps one the
-    application made, is left for the next rotation. Only partitions named as this step names
-    them are dropped, and never ``DEFAULT``.
+    One transaction takes an advisory lock for the log, doing nothing when another worker
+    holds it, and makes the partitions ahead: each is built apart, attached, and marked
+    :data:`PARTITION_MARK`. Then each expired partition carrying that mark is detached and
+    dropped in a transaction of its own, which takes the lock again and reads the partition
+    again, so the log is held for one drop at a time however many have expired. Every lock is
+    waited for at most *lock_timeout*: a partition whose lock is not granted in time, whose
+    range the ``DEFAULT`` partition already holds rows in, or that overlaps one the
+    application made, is left for the next rotation. An unmarked partition, ``DEFAULT``
+    included, is never dropped.
 
-    :raises CoreException: ``configuration`` when *table* is not a partitioned table.
+    :raises CoreException: ``configuration`` for settings :func:`check_rotation` refuses, or
+        when *table* is not a partitioned table.
     """
 
+    check_rotation(period=period, ahead=ahead, retention=retention, lock_timeout=lock_timeout)
     label = table.string()
-    params = {"schema": table.schema, "name": table.name}
 
     async with client.transaction():
-        if not await client.fetch_value(
-            "SELECT pg_try_advisory_xact_lock(%(key)s)", {"key": _lock_key(table)}
-        ):
+        if not await _hold(client, table, lock_timeout):
             return DeliveryLogRotation(table=label, skipped=True)
 
-        if not await client.fetch_value(_PARENT, params):
-            raise exc.configuration(
-                f"Delivery log {label} is not a partitioned table, so it has no partitions "
-                "to keep. Create it as forze schema sql prints it.",
-                code="delivery_log_not_partitioned",
-            )
+        state = await _read(client, table, period)
+        created, held = await _make_ahead(client, table, state, period=period, ahead=ahead)
 
-        await client.execute(
-            sql.SQL("SET LOCAL lock_timeout = {}").format(
-                sql.Literal(f"{max(int(lock_timeout.total_seconds() * 1000), 1)}ms")
-            )
+    dropped: list[str] = []
+    horizon = state.now - retention
+
+    for partition in state.partitions:
+        if not partition.made or partition.upper is None or partition.upper > horizon:
+            continue
+
+        outcome = await _drop(
+            client, table, partition, retention=retention, lock_timeout=lock_timeout
         )
-        now, current = cast(
-            tuple[datetime, datetime],
-            await client.fetch_one(_NOW, {"period": period}, row_factory="tuple"),
-        )
-        partitions = [
-            _Partition(name=name, is_default=is_default, lower=lower, upper=upper)
-            for name, is_default, lower, upper in await client.fetch_all(
-                _PARTITIONS, params, row_factory="tuple"
-            )
-        ]
-        default = next((p for p in partitions if p.is_default), None)
-        ranges = [p for p in partitions if not p.is_default]
-        names = {p.name for p in partitions}
-        step = _PERIOD[period]
-        created: list[str] = []
-        dropped: list[str] = []
-        held: list[str] = []
-        default_rows = 0
 
-        if default is not None:
-            default_rows = int(
-                await client.fetch_value(
-                    sql.SQL("SELECT count(*) FROM {}").format(
-                        sql.Identifier(table.schema, default.name)
-                    )
-                )
-                or 0
-            )
+        if outcome is None:
+            dropped.append(partition.name)
 
-        for k in range(ahead + 1):
-            start = current + k * step
-            end = start + step
-            name = partition_name(table.name, start, period)
+        elif outcome != _GONE:
+            held.append(f"{partition.name}: {outcome}")
 
-            if name in names:
-                continue
-
-            if any(_overlaps(start, end, p) for p in ranges):
-                held.append(f"{name}: another partition covers part of its range")
-                continue
-
-            reason = await _attach(client, table, name, start, end)
-
-            if reason is None:
-                created.append(name)
-
-            else:
-                held.append(f"{name}: {reason}")
-
-        horizon = now - retention
-
-        for partition in ranges:
-            if not _is_ours(partition.name, table.name, period):
-                continue
-
-            if partition.upper is None or partition.upper > horizon:
-                continue
-
-            reason = await _drop(client, table, partition.name)
-
-            if reason is None:
-                dropped.append(partition.name)
-
-            else:
-                held.append(f"{partition.name}: {reason}")
+            if outcome == _BUSY:
+                break
 
     return DeliveryLogRotation(
         table=label,
         created=tuple(created),
         dropped=tuple(dropped),
         held=tuple(held),
-        default_rows=default_rows,
+        default_rows=state.default_rows,
     )
+
+
+async def _hold(
+    client: PostgresClientPort, table: PostgresQualifiedName, lock_timeout: timedelta
+) -> bool:
+    """Take the log's advisory lock for this transaction, and bound its lock waits; ``False``
+    when another worker holds the log."""
+
+    if not await client.fetch_value(_LOCK, {"key": _lock_key(table)}):
+        return False
+
+    timeout = f"{max(int(lock_timeout.total_seconds() * 1000), 1)}ms"
+    await client.execute(_LOCK_TIMEOUT, {"timeout": timeout})
+
+    return True
+
+
+async def _read(
+    client: PostgresClientPort, table: PostgresQualifiedName, period: DeliveryLogPeriod
+) -> _State:
+    params = {"schema": table.schema, "name": table.name}
+
+    if not await client.fetch_value(_PARENT, params):
+        raise exc.configuration(
+            f"Delivery log {table.string()} is not a partitioned table, so it has no "
+            "partitions to keep. Create it as forze schema sql prints it.",
+            code="delivery_log_not_partitioned",
+        )
+
+    now, current = cast(
+        tuple[datetime, datetime],
+        await client.fetch_one(_NOW, {"period": period}, row_factory="tuple"),
+    )
+    rows = await client.fetch_all(
+        _PARTITIONS, {**params, "mark": PARTITION_MARK}, row_factory="tuple"
+    )
+    partitions = tuple(
+        _Partition(
+            schema=schema, name=name, catch_all=catch_all, made=made, lower=lower, upper=upper
+        )
+        for schema, name, catch_all, made, lower, upper in rows
+    )
+    default = next((p for p in partitions if p.catch_all), None)
+    default_rows = 0
+
+    if default is not None:
+        # Bounded: a DEFAULT that grew while nothing rotated must not time the rotation out.
+        count = sql.SQL("SELECT count(*) FROM (SELECT 1 FROM {} LIMIT %(cap)s) AS kept").format(
+            sql.Identifier(default.schema, default.name)
+        )
+        default_rows = int(await client.fetch_value(count, {"cap": DEFAULT_ROWS_COUNTED}) or 0)
+
+    return _State(now=now, current=current, partitions=partitions, default_rows=default_rows)
+
+
+async def _make_ahead(
+    client: PostgresClientPort,
+    table: PostgresQualifiedName,
+    state: _State,
+    *,
+    period: DeliveryLogPeriod,
+    ahead: int,
+) -> tuple[list[str], list[str]]:
+    """The partitions made, and those left with why."""
+
+    names = {(p.schema, p.name) for p in state.partitions}
+    ranges = [p for p in state.partitions if not p.catch_all]
+    step = _PERIOD[period]
+    created: list[str] = []
+    held: list[str] = []
+
+    for k in range(ahead + 1):
+        start = state.current + k * step
+        end = start + step
+        name = partition_name(table.name, start, period)
+
+        if (table.schema, name) in names:
+            continue
+
+        if any(_overlaps(start, end, p) for p in ranges):
+            held.append(f"{name}: another partition covers part of its range")
+            continue
+
+        reason = await _attach(client, table, name, start, end)
+
+        if reason is None:
+            created.append(name)
+
+        else:
+            held.append(f"{name}: {reason}")
+
+    return created, held
 
 
 async def _attach(
@@ -283,7 +387,7 @@ async def _attach(
     start: datetime,
     end: datetime,
 ) -> str | None:
-    """Build *name* apart and attach it for ``[start, end)``; why not, or ``None``."""
+    """Build *name* apart, attach it for ``[start, end)`` and mark it; why not, or ``None``."""
 
     partition = sql.Identifier(table.schema, name)
 
@@ -299,6 +403,9 @@ async def _attach(
                     table.ident(), partition, sql.Literal(start), sql.Literal(end)
                 )
             )
+            await client.execute(
+                sql.SQL("COMMENT ON TABLE {} IS {}").format(partition, sql.Literal(PARTITION_MARK))
+            )
 
     except CoreException as error:
         return _refusal(error)
@@ -306,22 +413,45 @@ async def _attach(
     return None
 
 
-async def _drop(client: PostgresClientPort, table: PostgresQualifiedName, name: str) -> str | None:
-    """Detach *name* and drop it; why not, or ``None``.
+async def _drop(
+    client: PostgresClientPort,
+    table: PostgresQualifiedName,
+    partition: _Partition,
+    *,
+    retention: timedelta,
+    lock_timeout: timedelta,
+) -> str | None:
+    """Detach *partition* and drop it, in a transaction of its own; ``None`` when dropped,
+    :data:`_GONE` when it no longer needs dropping, or why it was left.
 
+    Its own transaction, so the log's ``ACCESS EXCLUSIVE`` lock is held for this one drop.
     Postgres refuses ``DETACH PARTITION … CONCURRENTLY`` while a ``DEFAULT`` partition exists,
-    so the detach takes the log's ``ACCESS EXCLUSIVE`` lock as a drop would, under the short
-    lock timeout.
+    so the detach takes that lock as a drop would.
     """
 
-    partition = sql.Identifier(table.schema, name)
+    child = sql.Identifier(partition.schema, partition.name)
+    params = {
+        "schema": table.schema,
+        "name": table.name,
+        "child_schema": partition.schema,
+        "child": partition.name,
+        "mark": PARTITION_MARK,
+        "retention": retention,
+    }
 
     try:
         async with client.transaction():
+            if not await _hold(client, table, lock_timeout):
+                return _BUSY
+
+            # Another worker may have dropped it between this rotation's transactions.
+            if not await client.fetch_value(_EXPIRED, params):
+                return _GONE
+
             await client.execute(
-                sql.SQL("ALTER TABLE {} DETACH PARTITION {}").format(table.ident(), partition)
+                sql.SQL("ALTER TABLE {} DETACH PARTITION {}").format(table.ident(), child)
             )
-            await client.execute(sql.SQL("DROP TABLE {}").format(partition))
+            await client.execute(sql.SQL("DROP TABLE {}").format(child))
 
     except CoreException as error:
         return _refusal(error)
@@ -623,10 +753,11 @@ def postgres_delivery_log_retention_lifecycle_step(
     Each tick, for each route in *specs*, makes the log's partitions from the current period
     to *ahead* periods on, and detaches and drops those whose range ended at least
     *retention* ago, by the database's clock (:func:`rotate_delivery_log`). A partition
-    covers one *period* in UTC and is named ``<log>_YYYYMMDD`` for a day or
-    ``<log>_YYYYMMDDHH`` for an hour; other partitions are never dropped, and ``DEFAULT`` is
-    only counted. So a delivery stays in the log for at least *retention*, and one period
-    more at most.
+    covers one *period* in UTC, is named ``<log>_YYYYMMDD`` for a day or ``<log>_YYYYMMDDHH``
+    for an hour, and is marked :data:`PARTITION_MARK`; a partition without the mark is never
+    dropped, whatever its name, and ``DEFAULT`` is only counted. So a delivery stays in the
+    log for at least *retention*, and at most one period and one sleep (*interval* with its
+    *jitter*) more.
 
     Each rotation takes an advisory lock for its log and skips when another worker holds
     it, so the step runs on every replica.
@@ -653,17 +784,10 @@ def postgres_delivery_log_retention_lifecycle_step(
     if not specs:
         raise exc.configuration("Postgres delivery log retention needs at least one outbox spec")
 
-    if period not in _PERIOD:
-        raise exc.configuration(f"Delivery log period must be 'day' or 'hour', got {period!r}")
+    check_rotation(period=period, ahead=ahead, retention=retention, lock_timeout=lock_timeout)
 
-    if retention.total_seconds() <= 0:
-        raise exc.configuration("Delivery log retention must be positive")
-
-    if ahead < 1:
-        raise exc.configuration("Delivery log retention must make at least one partition ahead")
-
-    if lock_timeout.total_seconds() <= 0 or interval.total_seconds() <= 0:
-        raise exc.configuration("Delivery log lock_timeout and interval must be positive")
+    if interval.total_seconds() <= 0:
+        raise exc.configuration("Delivery log interval must be positive")
 
     if not 0.0 <= jitter < 1.0:
         raise exc.configuration("Jitter must be in [0, 1)")

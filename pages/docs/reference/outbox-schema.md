@@ -290,18 +290,23 @@ retention = postgres_delivery_log_retention_lifecycle_step(
 
 - **Its partitions are the ones above**, `<log>_YYYYMMDD` for a day and `<log>_YYYYMMDDHH`
   for an hour, in UTC, built apart and then attached, so `forze schema diff` reads the log
-  as forze declares it. It drops only partitions named that way, never `DEFAULT` or one of
-  yours, and a delivery stays in the log for at least `retention` and one period more at
-  most.
-- **One worker at a time.** Each rotation is one transaction that first takes an advisory
-  lock for the log, and does nothing when another replica holds it, so the step runs on
-  every replica.
+  as forze declares it. Each carries the table comment `forze delivery log partition`, and
+  only a partition carrying it is dropped: never `DEFAULT`, and never one of yours, whatever
+  its name. To hand the step a partition you made, comment it the same way. A delivery
+  stays in the log for at least `retention`, and at most one period and one tick's sleep
+  more.
+- **One worker at a time.** A rotation makes its partitions in one transaction that first
+  takes an advisory lock for the log, and does nothing when another replica holds it, so
+  the step runs on every replica. Each drop is a transaction of its own that takes the lock
+  again and reads the partition again, so the log is locked for one drop at a time,
+  however many have expired.
 - **It waits `lock_timeout` for each lock**, 100 ms by default, and leaves a partition it
   cannot lock for the next tick; startup refuses a `lock_timeout` that is not under the
   route's `pass_statement_timeout`. Postgres refuses `DETACH PARTITION … CONCURRENTLY` while
   a `DEFAULT` partition exists, so a drop's detach takes the same lock a drop would.
-- **The `DEFAULT` partition is only counted.** A period whose range it already holds rows in
-  is left unmade, and each tick logs the count as a warning until you move those rows out.
+- **The `DEFAULT` partition is only counted**, up to 10,000 rows, wherever its schema. A
+  period whose range it already holds rows in is left unmade, and each tick logs the count
+  as a warning until you move those rows out.
 - **Ticks keep ahead.** Startup refuses an `interval` (with its `jitter`) that could sleep
   past the partitions made ahead. A log kept per tenant, by a resolver or a client routed
   per tenant, takes `tenants=` as the counter purge step does.
@@ -310,7 +315,7 @@ retention = postgres_delivery_log_retention_lifecycle_step(
   the inbox. So the shortest retention your lookups can live with is the one to set.
 - To run a rotation from your own scheduler instead, call `rotate_delivery_log(client,
   table, period=..., ahead=..., retention=..., lock_timeout=...)`, which returns what it
-  made, dropped and left.
+  made, dropped and left, and refuses the settings the step refuses.
 
 - **A row proves a committed delivery:** the event was published and its row's deletion
   committed. An event can have several rows, one per delivery, when it was staged again

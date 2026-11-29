@@ -32,7 +32,12 @@ from forze_postgres import (
 )
 from forze_postgres.execution.deps import PostgresDepsModule
 from forze_postgres.execution.deps.configs import PostgresOutboxConfig
-from forze_postgres.execution.lifecycle.delivery_retention import _lock_key, partition_name
+from forze_postgres.execution.lifecycle.delivery_retention import (
+    DEFAULT_ROWS_COUNTED,
+    PARTITION_MARK,
+    _lock_key,
+    partition_name,
+)
 from forze_postgres.kernel.catalog import PostgresIntrospector
 from forze_postgres.kernel.catalog.owned import diff_relation, read_catalog, render_diff, render_sql
 from forze_postgres.kernel.client.value_objects import PostgresTransactionOptions
@@ -117,18 +122,37 @@ def _days(today: datetime, *offsets: int) -> set[str]:
 
 
 async def _attach(
-    admin: psycopg.AsyncConnection, log: PostgresQualifiedName, name: str, start: datetime
+    admin: psycopg.AsyncConnection,
+    log: PostgresQualifiedName,
+    name: str,
+    start: datetime,
+    *,
+    mark: bool = False,
 ) -> None:
-    await admin.execute(
-        sql.SQL("CREATE TABLE {} (LIKE {})").format(sql.Identifier(log.schema, name), log.ident())
-    )
+    """Attach a day partition by hand; *mark* labels it as the rotation labels its own."""
+
+    partition = sql.Identifier(log.schema, name)
+    await admin.execute(sql.SQL("CREATE TABLE {} (LIKE {})").format(partition, log.ident()))
     await admin.execute(
         sql.SQL("ALTER TABLE {} ATTACH PARTITION {} FOR VALUES FROM ({}) TO ({})").format(
-            log.ident(),
-            sql.Identifier(log.schema, name),
-            sql.Literal(start),
-            sql.Literal(start + timedelta(days=1)),
+            log.ident(), partition, sql.Literal(start), sql.Literal(start + timedelta(days=1))
         )
+    )
+
+    if mark:
+        await admin.execute(
+            sql.SQL("COMMENT ON TABLE {} IS {}").format(partition, sql.Literal(PARTITION_MARK))
+        )
+
+
+async def _insert(
+    connection: psycopg.AsyncConnection, log: PostgresQualifiedName, published_at: str
+) -> None:
+    await connection.execute(
+        sql.SQL(
+            "INSERT INTO {} (id, outbox_route, event_id, published_at) "
+            "VALUES (gen_random_uuid(), 'r', gen_random_uuid(), {})"
+        ).format(log.ident(), sql.SQL(published_at))  # type: ignore[arg-type]
     )
 
 
@@ -164,8 +188,8 @@ async def test_only_its_own_partitions_wholly_past_the_retention_are_dropped(
 ) -> None:
     today = await _today(admin)
     old, recent = _days(today, -10), _days(today, -2)
-    await _attach(admin, log, *old, today - timedelta(days=10))
-    await _attach(admin, log, *recent, today - timedelta(days=2))
+    await _attach(admin, log, *old, today - timedelta(days=10), mark=True)
+    await _attach(admin, log, *recent, today - timedelta(days=2), mark=True)
     await _attach(admin, log, f"{_LOG}_archive", today - timedelta(days=20))
 
     rotation = await rotate_delivery_log(client, log, **_KEEP)
@@ -258,3 +282,94 @@ async def test_the_step_keeps_an_outbox_routes_log_from_startup(
 
     finally:
         await step.shutdown(ctx)
+
+
+async def test_a_partition_the_application_made_under_the_name_is_never_dropped(
+    admin: psycopg.AsyncConnection, client: PostgresClient, log: PostgresQualifiedName
+) -> None:
+    today = await _today(admin)
+    (theirs,) = _days(today, -10)
+    await _attach(admin, log, theirs, today - timedelta(days=10))
+
+    rotation = await rotate_delivery_log(client, log, **_KEEP)
+
+    assert rotation.dropped == ()
+    assert theirs in await _partitions(admin, log)
+
+
+async def test_a_default_partition_in_another_schema_is_counted_where_it_is(
+    admin: psycopg.AsyncConnection, client: PostgresClient, log: PostgresQualifiedName
+) -> None:
+    elsewhere = f"{log.schema}_x"
+    await admin.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(elsewhere)))
+    await admin.execute(
+        sql.SQL("DROP TABLE {}").format(sql.Identifier(log.schema, f"{_LOG}_default"))
+    )
+    await admin.execute(
+        sql.SQL("CREATE TABLE {} PARTITION OF {} DEFAULT").format(
+            sql.Identifier(elsewhere, f"{_LOG}_default"), log.ident()
+        )
+    )
+    await _insert(admin, log, "now() + interval '30 days'")
+
+    rotation = await rotate_delivery_log(client, log, **_KEEP)
+
+    assert rotation.default_rows == 1
+    assert len(rotation.created) == 3
+
+
+async def test_the_default_partition_is_counted_up_to_a_bound(
+    admin: psycopg.AsyncConnection, client: PostgresClient, log: PostgresQualifiedName
+) -> None:
+    await admin.execute(
+        sql.SQL(
+            "INSERT INTO {} (id, outbox_route, event_id, published_at) "
+            "SELECT gen_random_uuid(), 'r', gen_random_uuid(), now() + interval '30 days' "
+            "FROM generate_series(1, %s)"
+        ).format(log.ident()),
+        (DEFAULT_ROWS_COUNTED + 5,),
+    )
+
+    rotation = await rotate_delivery_log(client, log, **_KEEP)
+
+    assert rotation.default_rows == DEFAULT_ROWS_COUNTED
+
+
+async def test_a_backlog_of_drops_never_holds_the_log_for_their_sum(
+    dsn: str, admin: psycopg.AsyncConnection, client: PostgresClient, log: PostgresQualifiedName
+) -> None:
+    # Five expired partitions, four of them held by a reader, so each of their detaches
+    # waits out the lock timeout. A pass's insert must wait out one such wait at most.
+    today = await _today(admin)
+    expired = [partition_name(_LOG, today - timedelta(days=10 + k), "day") for k in range(5)]
+
+    for k, name in enumerate(expired):
+        await _attach(admin, log, name, today - timedelta(days=10 + k), mark=True)
+
+    await rotate_delivery_log(client, log, **{**_KEEP, "retention": timedelta(days=30)})
+    reader = await psycopg.AsyncConnection.connect(dsn)
+    inserter = await psycopg.AsyncConnection.connect(dsn, autocommit=True)
+
+    try:
+        await reader.execute(
+            sql.SQL("LOCK TABLE {} IN ACCESS SHARE MODE").format(
+                sql.SQL(", ").join(sql.Identifier(log.schema, name) for name in expired[1:])
+            )
+        )
+        await inserter.execute("SET statement_timeout = '700ms'")
+        rotation = asyncio.create_task(
+            rotate_delivery_log(
+                client, log, **{**_KEEP, "lock_timeout": timedelta(milliseconds=300)}
+            )
+        )
+        await asyncio.sleep(0.1)
+        await _insert(inserter, log, "now()")
+        result = await rotation
+
+    finally:
+        await reader.rollback()
+        await reader.close()
+        await inserter.close()
+
+    assert result.dropped == (expired[0],)
+    assert len(result.held) == 4
