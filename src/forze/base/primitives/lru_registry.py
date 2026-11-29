@@ -741,7 +741,7 @@ class GuardedLruRegistry(Generic[K, V, R]):
         """
 
         held = self._held(key)
-        scope = self._use(key) if held is None else self._reuse(held)
+        scope = self._use(key) if held is None else self._reuse(held, key)
 
         # Recorded on either path, so a key reached through another key's slot keeps the
         # entry for its own nested calls, even after its own slot changes.
@@ -769,8 +769,12 @@ class GuardedLruRegistry(Generic[K, V, R]):
     # ....................... #
 
     @asynccontextmanager
-    async def _reuse(self, entry: _GuardedEntry[V, R]) -> AsyncGenerator[_GuardedEntry[V, R]]:
-        """*entry* again, for a scope its context already leases."""
+    async def _reuse(
+        self,
+        entry: _GuardedEntry[V, R],
+        key: K,
+    ) -> AsyncGenerator[_GuardedEntry[V, R]]:
+        """*entry* again, for *key* in a scope whose context already leases it."""
 
         # Entering runs this up to the first await, so nothing suspends between the check
         # in ``_held`` and this reservation: the outer scope cannot release the last lease.
@@ -781,6 +785,15 @@ class GuardedLruRegistry(Generic[K, V, R]):
                 # An LRU touch, as the ordinary path gives; a draining entry stays out.
                 if self._slots.get(entry.key) is entry:
                     self._slots.move_to_end(entry.key)
+
+                    # A key reached through another's slot is registered on it, as the
+                    # ordinary path would, so evicting the other key keeps the client. A
+                    # key whose own slot has since changed is not remapped onto this one.
+                    if (
+                        key not in self._dedup.logical_to_resource
+                        and self._current_slot(key) == entry.key
+                    ):
+                        self._dedup.slot_for(key)
 
             yield entry
 

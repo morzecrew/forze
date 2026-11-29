@@ -972,3 +972,26 @@ class TestGuardedReentrantUse:
         await holder
 
         assert await late != outer
+
+    @pytest.mark.asyncio
+    async def test_a_key_reached_through_a_shared_slot_keeps_its_alias(self) -> None:
+        create = AsyncMock(return_value="v-s")
+        dispose = AsyncMock()
+        reg = GuardedLruRegistry(
+            max_entries=4, create=create, dispose=dispose, dedup_key=lambda _key: "s"
+        )
+
+        async with reg.use("a"):
+            async with reg.use("b"):
+                pass
+
+        assert reg.peek("b") == "v-s"
+
+        await reg.evict("a")  # "b" still maps to the slot, so the client stays
+        dispose.assert_not_awaited()
+
+        # Already registered, "b" is matched by the slot it maps to.
+        async with reg.use("c"), reg.use("b") as nested:
+            assert nested == "v-s"
+
+        create.assert_awaited_once()
