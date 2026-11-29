@@ -1,5 +1,6 @@
 """Outbox command and query port protocols."""
 
+import inspect
 from collections.abc import Awaitable, Sequence
 from contextlib import AbstractAsyncContextManager, nullcontext
 from datetime import datetime
@@ -200,21 +201,41 @@ class TransactionalOutboxPasses(Protocol):
 # ....................... #
 
 
+def _takes_in_order(scope: object) -> bool:
+    """Whether a ``pass_scope`` accepts ``in_order``: by name, or through ``**kwargs``."""
+
+    try:
+        parameters = inspect.signature(scope).parameters.values()  # type: ignore[arg-type]
+
+    except (TypeError, ValueError):  # no signature to read: let the call decide
+        return True
+
+    return any(p.name == "in_order" or p.kind is p.VAR_KEYWORD for p in parameters)
+
+
+# ....................... #
+
+
 def require_in_order_passes(port: object) -> None:
     """Refuse *port* for in-order relaying unless it runs each pass in one transaction.
 
     :raises CoreException: ``configuration`` (``outbox_in_order_unsupported``) for a port
         whose passes do not run in one transaction: its claims commit, so a relay that dies
-        leaves rows claimed that are relayed after newer ones.
+        leaves rows claimed that are relayed after newer ones. Also for one whose
+        ``pass_scope`` takes no ``in_order``, which therefore holds no route.
     """
+
+    passes = cast(TransactionalOutboxPasses, port)
 
     if (
         not implements(port, TransactionalOutboxPasses)
-        or cast(TransactionalOutboxPasses, port).transactional_passes is not True
+        or passes.transactional_passes is not True
+        or not _takes_in_order(passes.pass_scope)
     ):
         raise exc.configuration(
             "An in-order outbox relay needs a store that runs each pass in one "
-            "transaction, such as Postgres with storage='consume'",
+            "transaction and holds its route for the pass, such as Postgres with "
+            "storage='consume'",
             code="outbox_in_order_unsupported",
         )
 

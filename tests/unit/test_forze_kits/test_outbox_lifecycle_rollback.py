@@ -364,7 +364,10 @@ def _extension(transactional: Any) -> Iterator[None]:
     try:
         with (
             patch.object(
-                MockOutboxStore, "pass_scope", lambda _self: nullcontext(None), create=True
+                MockOutboxStore,
+                "pass_scope",
+                lambda _self, *, in_order=False: nullcontext(None),
+                create=True,
             ),
             patch.object(
                 MockOutboxStore,

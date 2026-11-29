@@ -28,6 +28,7 @@ from forze.application.contracts.outbox import (
     OutboxStatus,
     TransactionalOutboxPasses,
     outbox_pass_scope,
+    require_in_order_passes,
 )
 from forze.application.contracts.queue import QueueSpec
 from forze.application.execution import DepsRegistry, ExecutionRuntime
@@ -545,6 +546,23 @@ class TestRelayInOrder:
 
 
 class TestRelayInOrderEdges:
+    async def test_a_scope_that_takes_no_in_order_is_refused_as_unsupported(self) -> None:
+        @asynccontextmanager
+        async def legacy(_self: Any) -> AsyncGenerator[OutboxPassBudget]:
+            yield OutboxPassBudget(deadline=asyncio.get_running_loop().time() + 60)
+
+        async with _context() as (ctx, _state):
+            store = ctx.outbox.query(_SPEC)
+
+            with _scoped(legacy):
+                with pytest.raises(CoreException) as at_startup:
+                    require_in_order_passes(store)
+
+                with pytest.raises(CoreException) as at_pass:
+                    outbox_pass_scope(store, in_order=True)
+
+        assert at_startup.value.code == at_pass.value.code == "outbox_in_order_unsupported"
+
     async def test_a_park_that_fails_is_not_logged_as_parked(self) -> None:
         async def refuse(claim: OutboxClaim, payload: Any) -> None:
             raise RuntimeError("too large")
