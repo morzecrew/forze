@@ -37,6 +37,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Startup refuses a database-bookkept table whose revision trigger is `UPDATE OF` some columns** (**Breaking**): an update naming none of them left `rev` as it was. Make it fire on every update, or use `forze_bump_revision`.
+
 - **A forze model writes a `Decimal` without trailing zeros** (**Breaking**): `5.0000` comes out `"5"`, `5E+1` `"50"`, `-0E-8` `"0"`. A client that read the scale off the text must take it from the schema. A graph property filter still matches the old text; a vertex keyed by it keeps that key.
 
 ### Fixed

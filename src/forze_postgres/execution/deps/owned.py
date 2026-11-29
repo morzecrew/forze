@@ -316,7 +316,20 @@ def _bookkeeping_binding(
     schema, table = cast(tuple[str, str], config.write)
     history = None if config.history is None else cast(tuple[str, str], config.history)
 
-    return BookkeepingBinding(route=label or route, schema=schema, table=table, history=history)
+    return BookkeepingBinding(
+        route=label or route,
+        schema=schema,
+        table=table,
+        history=history,
+        tenant_aware=config.tenant_aware,
+    )
+
+
+def _bookkeeping_dynamic(config: PostgresDocumentConfig) -> bool:
+    """Whether the tables the triggers go on are known only per tenant: the read relation
+    carries none."""
+
+    return any(callable(relation) for relation in (config.write, config.history))
 
 
 def _joined(bindings: Iterable[BookkeepingBinding]) -> tuple[BookkeepingBinding, ...]:
@@ -336,10 +349,11 @@ def _joined(bindings: Iterable[BookkeepingBinding]) -> tuple[BookkeepingBinding,
             tables[key] = binding
             continue
 
-        if found.history != binding.history:
+        if (found.history, found.tenant_aware) != (binding.history, binding.tenant_aware):
             raise exc.configuration(
                 f"Routes {found.route} and {binding.route} keep {binding.schema}.{binding.table} "
-                "with database bookkeeping but name different history tables.",
+                "with database bookkeeping but name different history tables, or differ on "
+                "tenant_aware.",
                 code="postgres_owned_relation_shared",
             )
 
@@ -381,9 +395,11 @@ def owned_relations(
         bookkeeping=_joined(
             _bookkeeping_binding(route, config)
             for route, config in bookkept
-            if not _is_dynamic(config)
+            if not _bookkeeping_dynamic(config)
         ),
-        bookkeeping_skipped=tuple(route for route, config in bookkept if _is_dynamic(config)),
+        bookkeeping_skipped=tuple(
+            route for route, config in bookkept if _bookkeeping_dynamic(config)
+        ),
     )
 
 
@@ -437,7 +453,7 @@ async def resolve_owned_relations(
     bookkeeping_skipped: list[str] = []
 
     for route, config in _database_bookkept(deps):
-        if not _is_dynamic(config):
+        if not _bookkeeping_dynamic(config):
             bookkeeping.append(_bookkeeping_binding(route, config))
             continue
 

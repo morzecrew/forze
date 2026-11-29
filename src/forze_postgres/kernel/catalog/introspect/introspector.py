@@ -1133,6 +1133,7 @@ class PostgresIntrospector:
         relation: str,
         *,
         tgtype: int,
+        every_column: bool = False,
     ) -> frozenset[str]:
         """Return the enabled triggers matching *tgtype* that fire for every row written through
         *relation*.
@@ -1144,7 +1145,8 @@ class PostgresIntrospector:
         A partitioned relation runs its row triggers as clones on each leaf partition, where each
         clone can be disabled on its own. So with partitions, the relation's own statement-level
         triggers count, and the leaves' row-level ones only when every leaf has one. Without
-        partitions, the relation's own triggers count.
+        partitions, the relation's own triggers count. With *every_column*, an ``UPDATE OF``
+        trigger, which fires only when one of its columns is named, does not count.
         """
 
         await self.require_relation(schema=schema, relation=relation)
@@ -1172,11 +1174,13 @@ class PostgresIntrospector:
              AND NOT t.tgisinternal
              AND t.tgenabled IN ('O', 'A')
              AND (t.tgtype & {tgtype}) = {tgtype}
+             AND ({every} OR cardinality(t.tgattr::int2[]) = 0)
             """
         ).format(
             schema=sql.Placeholder(),
             relation=sql.Placeholder(),
             tgtype=sql.Literal(tgtype),
+            every=sql.Literal(not every_column),
         )
 
         rows = await self.client.fetch_all(
@@ -1253,6 +1257,28 @@ class PostgresIntrospector:
 
     # ....................... #
 
+    async def revision_triggers(
+        self,
+        *,
+        schema: str | None,
+        relation: str,
+    ) -> frozenset[str]:
+        """:meth:`get_relation_update_triggers` without an ``UPDATE OF`` trigger: those that run
+        on every update, as a revision bump must. A ``WHEN`` condition still counts, since a
+        trigger that skips an update changing nothing is a sound bump.
+
+        Uncached, for the same reason as :meth:`unique_indexes` — once per relation at startup.
+        """
+
+        schema = self.__normalize_schema(schema)
+
+        # tgtype bits 1, 2 and 16 are TRIGGER_TYPE_ROW, _BEFORE and _UPDATE (pg_trigger.h).
+        return await self._fetch_covering_triggers(
+            schema, relation, tgtype=1 | 2 | 16, every_column=True
+        )
+
+    # ....................... #
+
     async def insert_triggers(
         self,
         *,
@@ -1303,10 +1329,11 @@ class PostgresIntrospector:
         schema: str | None,
         relation: str,
     ) -> tuple[TriggerInfo, ...]:
-        """Every user trigger defined on *relation* itself, enabled or not, ordered by name.
+        """Every user trigger on *relation*, enabled or not, ordered by name.
 
-        A partition's clone of its parent's trigger is listed on the partition, not here.
-        Uncached, like :meth:`indexes`: a schema diff reads it once per relation.
+        On a partition, a clone of its parent's row trigger is listed too, marked inherited: it
+        fires on the partition, and its name is taken there. Uncached, like :meth:`indexes`: a
+        schema diff reads it once per relation.
         """
 
         schema = self.__normalize_schema(schema)
@@ -1320,7 +1347,10 @@ class PostgresIntrospector:
               p.proname AS function_name,
               t.tgnargs AS nargs,
               t.tgargs AS arguments,
-              t.tgnewtable AS new_table
+              t.tgnewtable AS new_table,
+              cardinality(t.tgattr::int2[]) > 0 AS columns,
+              t.tgqual IS NOT NULL AS conditional,
+              t.tgparentid <> 0 AS inherited
             FROM pg_trigger t
             JOIN pg_class c ON c.oid = t.tgrelid
             JOIN pg_namespace n ON n.oid = c.relnamespace
@@ -1329,7 +1359,6 @@ class PostgresIntrospector:
             WHERE n.nspname = {schema}
               AND c.relname = {relation}
               AND NOT t.tgisinternal
-              AND t.tgparentid = 0
             ORDER BY t.tgname
             """
         ).format(schema=sql.Placeholder(), relation=sql.Placeholder())
@@ -1353,32 +1382,86 @@ class PostgresIntrospector:
                     for arg in bytes(row["arguments"] or b"").split(b"\0")[: int(row["nargs"])]
                 ),
                 new_table=None if row["new_table"] is None else str(row["new_table"]),
+                columns=bool(row["columns"]),
+                conditional=bool(row["conditional"]),
+                inherited=bool(row["inherited"]),
             )
             for row in rows
         )
 
     # ....................... #
 
-    async def trigger_function_source(self, *, schema: str | None, name: str) -> str | None:
-        """The body of the argument-less trigger function ``schema.name``, as
-        ``pg_proc.prosrc`` holds it, or ``None`` when there is none."""
+    async def function_source(self, *, schema: str | None, name: str) -> tuple[str, bool] | None:
+        """The body of the argument-less function ``schema.name``, as ``pg_proc.prosrc`` holds
+        it, and whether it returns ``trigger``; ``None`` when there is none."""
 
         schema = self.__normalize_schema(schema)
         stmt = sql.SQL(
             """
-            SELECT p.prosrc
+            SELECT p.prosrc, p.prorettype = 'trigger'::regtype AS is_trigger
             FROM pg_proc p
             JOIN pg_namespace n ON n.oid = p.pronamespace
             WHERE n.nspname = {schema}
               AND p.proname = {name}
               AND p.pronargs = 0
-              AND p.prorettype = 'trigger'::regtype
             """
         ).format(schema=sql.Placeholder(), name=sql.Placeholder())
 
-        source = await self.client.fetch_value(stmt, [schema, name])
+        row = await self.client.fetch_one(stmt, [schema, name], row_factory="dict", commit=False)
 
-        return None if source is None else str(source)
+        return None if row is None else (str(row["prosrc"]), bool(row["is_trigger"]))
+
+    # ....................... #
+
+    async def partitions_without_revision_trigger(
+        self,
+        *,
+        schema: str | None,
+        relation: str,
+    ) -> tuple[str, ...]:
+        """The leaf partitions of *relation* with no enabled ``BEFORE UPDATE … FOR EACH ROW``
+        trigger free of a column list, ordered by name; empty for a table without partitions.
+
+        Uncached, like :meth:`indexes`.
+        """
+
+        schema = self.__normalize_schema(schema)
+        stmt = sql.SQL(
+            """
+            WITH rel AS (
+                SELECT c.oid
+                FROM pg_class c
+                JOIN pg_namespace n ON n.oid = c.relnamespace
+                WHERE n.nspname = {schema}
+                  AND c.relname = {relation}
+            )
+            SELECT leaf.relname AS name
+            FROM rel, pg_partition_tree(rel.oid) p
+            JOIN pg_class leaf ON leaf.oid = p.relid
+            WHERE p.isleaf
+              AND p.relid <> rel.oid
+              AND NOT EXISTS (
+                SELECT 1 FROM pg_trigger t
+                WHERE t.tgrelid = p.relid
+                  AND NOT t.tgisinternal
+                  AND t.tgenabled IN ('O', 'A')
+                  AND (t.tgtype & {tgtype}) = {tgtype}
+                  AND cardinality(t.tgattr::int2[]) = 0
+              )
+            ORDER BY leaf.relname
+            """
+        ).format(
+            schema=sql.Placeholder(),
+            relation=sql.Placeholder(),
+            # tgtype bits 1, 2 and 16 are TRIGGER_TYPE_ROW, _BEFORE and _UPDATE (pg_trigger.h).
+            tgtype=sql.Literal(1 | 2 | 16),
+        )
+
+        rows = await self.client.fetch_all(
+            stmt, [schema, relation], row_factory="dict", commit=False
+        )
+
+        return tuple(str(row["name"]) for row in rows)
 
     # ....................... #
 

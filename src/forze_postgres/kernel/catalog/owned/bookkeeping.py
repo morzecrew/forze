@@ -8,7 +8,8 @@ keeps them, as it declares an owned table's columns:
   ``BEFORE UPDATE … FOR EACH ROW`` trigger. It bumps ``rev`` by one, and moves
   ``last_update_at`` to the statement's time when the update left it as it was. Only a row
   trigger can change the row being written, so it is row-level.
-* ``forze_write_history(schema, table, source)``, for a route that names a history table,
+* ``forze_write_history(schema, table, source[, tenant column])``, for a route that names a
+  history table,
   run by two ``AFTER … FOR EACH STATEMENT`` triggers, on ``INSERT`` and on ``UPDATE``. Each
   writes every row the statement wrote, one ``INSERT … SELECT`` over its transition table,
   where a row trigger would run one insert per row. A trigger with a transition table fires on
@@ -21,6 +22,8 @@ from collections.abc import Iterable, Mapping, Sequence
 from typing import Final, final
 
 import attrs
+
+from forze.application.contracts.tenancy import TENANT_ID_FIELD
 
 from ..introspect import PostgresIntrospector, TriggerInfo
 from .quoting import qualified, quote_ident
@@ -56,12 +59,23 @@ END;
 
 HISTORY_SOURCE: Final = """
 BEGIN
-    EXECUTE format(
-        'INSERT INTO %I.%I (source, id, rev, created_at, data) '
-        || 'SELECT $1, w.id, w.rev, w.last_update_at, to_jsonb(w) FROM forze_written AS w',
-        TG_ARGV[0],
-        TG_ARGV[1]
-    ) USING TG_ARGV[2];
+    IF TG_NARGS > 3 THEN
+        EXECUTE format(
+            'INSERT INTO %I.%I (source, id, rev, created_at, data, %I) '
+            || 'SELECT $1, w.id, w.rev, w.last_update_at, to_jsonb(w), w.%I FROM forze_written AS w',
+            TG_ARGV[0],
+            TG_ARGV[1],
+            TG_ARGV[3],
+            TG_ARGV[3]
+        ) USING TG_ARGV[2];
+    ELSE
+        EXECUTE format(
+            'INSERT INTO %I.%I (source, id, rev, created_at, data) '
+            || 'SELECT $1, w.id, w.rev, w.last_update_at, to_jsonb(w) FROM forze_written AS w',
+            TG_ARGV[0],
+            TG_ARGV[1]
+        ) USING TG_ARGV[2];
+    END IF;
 
     RETURN NULL;
 END;
@@ -91,6 +105,10 @@ class BookkeepingBinding:
 
     history: tuple[str, str] | None = None
     """The history table ``(schema, name)`` the route names, ``None`` without one."""
+
+    tenant_aware: bool = False
+    """Whether the route is tenant-aware, so a history row carries the row's ``tenant_id``, as
+    the history gateway reads it."""
 
     # ....................... #
 
@@ -134,42 +152,41 @@ def create_triggers(binding: BookkeepingBinding) -> list[tuple[str, str]]:
 
     table = qualified(binding.schema, binding.table)
     bump = qualified(binding.schema, BUMP_FUNCTION)
-    out = [
-        (
-            BUMP_TRIGGER,
-            (
-                f"CREATE TRIGGER {quote_ident(BUMP_TRIGGER)} BEFORE UPDATE ON {table}\n"
-                f"    FOR EACH ROW EXECUTE FUNCTION {bump}();"
-            ),
-        )
-    ]
+    bump_statement = (
+        f"CREATE TRIGGER {quote_ident(BUMP_TRIGGER)} BEFORE UPDATE ON {table}\n"
+        f"    FOR EACH ROW EXECUTE FUNCTION {bump}();"
+    )
+    out = [(BUMP_TRIGGER, bump_statement)]
+    arguments = _history_arguments(binding)
 
-    if binding.history is not None:
+    if arguments:
         history = qualified(binding.schema, HISTORY_FUNCTION)
-        arguments = ", ".join(_literal(arg) for arg in _history_arguments(binding))
+        quoted = ", ".join(_literal(arg) for arg in arguments)
 
         for name, event in (
             (HISTORY_INSERT_TRIGGER, "INSERT"),
             (HISTORY_UPDATE_TRIGGER, "UPDATE"),
         ):
-            out.append(
-                (
-                    name,
-                    (
-                        f"CREATE TRIGGER {quote_ident(name)} AFTER {event} ON {table}\n"
-                        f"    REFERENCING NEW TABLE AS {WRITTEN_ROWS}\n"
-                        f"    FOR EACH STATEMENT EXECUTE FUNCTION {history}({arguments});"
-                    ),
-                )
+            statement = (
+                f"CREATE TRIGGER {quote_ident(name)} AFTER {event} ON {table}\n"
+                f"    REFERENCING NEW TABLE AS {WRITTEN_ROWS}\n"
+                f"    FOR EACH STATEMENT EXECUTE FUNCTION {history}({quoted});"
             )
+            out.append((name, statement))
 
     return out
 
 
 def _history_arguments(binding: BookkeepingBinding) -> tuple[str, ...]:
-    assert binding.history is not None  # nosec B101
+    """The history function's arguments for *binding*, empty for a route without history:
+    the history table, the ``source``, and the tenant column on a tenant-aware route."""
 
-    return (*binding.history, binding.source)
+    if binding.history is None:
+        return ()
+
+    tenant = (TENANT_ID_FIELD,) if binding.tenant_aware else ()
+
+    return (*binding.history, binding.source, *tenant)
 
 
 def _header(binding: BookkeepingBinding) -> str:
@@ -234,6 +251,12 @@ class BookkeepingCatalog:
     triggers: Mapping[tuple[str, str], tuple[TriggerInfo, ...] | None]
     """Each write table's triggers by ``(schema, name)``, ``None`` when the table is missing."""
 
+    not_trigger_functions: frozenset[tuple[str, str]] = frozenset()
+    """Shared function names taken by an argument-less function that returns no ``trigger``."""
+
+    unbumped_partitions: Mapping[tuple[str, str], tuple[str, ...]] = attrs.field(factory=dict)
+    """By write table, its leaf partitions with no enabled revision trigger of their own."""
+
 
 async def read_bookkeeping_catalog(
     introspector: PostgresIntrospector,
@@ -241,11 +264,18 @@ async def read_bookkeeping_catalog(
 ) -> BookkeepingCatalog:
     """Read the functions and triggers *bindings* need."""
 
-    functions = {
-        key: await introspector.trigger_function_source(schema=key[0], name=key[1])
-        for key in _schema_functions(bindings)
-    }
+    functions: dict[tuple[str, str], str | None] = {}
+    not_triggers: set[tuple[str, str]] = set()
+
+    for key in _schema_functions(bindings):
+        found = await introspector.function_source(schema=key[0], name=key[1])
+        functions[key] = None if found is None else found[0]
+
+        if found is not None and not found[1]:
+            not_triggers.add(key)
+
     triggers: dict[tuple[str, str], tuple[TriggerInfo, ...] | None] = {}
+    unbumped: dict[tuple[str, str], tuple[str, ...]] = {}
 
     for binding in bindings:
         key = (binding.schema, binding.table)
@@ -253,14 +283,24 @@ async def read_bookkeeping_catalog(
         if key in triggers:
             continue
 
-        found = await introspector.find_relation(schema=binding.schema, relation=binding.table)
+        kind = await introspector.find_relation(schema=binding.schema, relation=binding.table)
         triggers[key] = (
             None
-            if found is None
+            if kind is None
             else await introspector.triggers(schema=binding.schema, relation=binding.table)
         )
 
-    return BookkeepingCatalog(functions=functions, triggers=triggers)
+        if kind == "partitioned_table":
+            unbumped[key] = await introspector.partitions_without_revision_trigger(
+                schema=binding.schema, relation=binding.table
+            )
+
+    return BookkeepingCatalog(
+        functions=functions,
+        triggers=triggers,
+        not_trigger_functions=frozenset(not_triggers),
+        unbumped_partitions=unbumped,
+    )
 
 
 # ....................... #
@@ -310,8 +350,7 @@ def _expected(
         BUMP_TRIGGER: (_BUMP_TYPE, BUMP_FUNCTION, (), None)
     }
 
-    if binding.history is not None:
-        arguments = _history_arguments(binding)
+    if arguments := _history_arguments(binding):
         out[HISTORY_INSERT_TRIGGER] = (_INSERT, HISTORY_FUNCTION, arguments, WRITTEN_ROWS)
         out[HISTORY_UPDATE_TRIGGER] = (_UPDATE, HISTORY_FUNCTION, arguments, WRITTEN_ROWS)
 
@@ -327,6 +366,8 @@ def _matches(
 
     return (
         trigger.enabled
+        and not trigger.columns
+        and not trigger.conditional
         and trigger.tgtype == tgtype
         and trigger.function == (binding.schema, function)
         and trigger.arguments == arguments
@@ -334,14 +375,18 @@ def _matches(
     )
 
 
-def _own_bump(triggers: Sequence[TriggerInfo]) -> list[str]:
+def _own_bump(triggers: Sequence[TriggerInfo], *, restricted: bool = False) -> list[str]:
     """Enabled ``BEFORE UPDATE … FOR EACH ROW`` triggers other than forze's: a revision bump the
-    application keeps itself, beside which a second would bump twice."""
+    application keeps itself, beside which a second would bump twice. With *restricted*, those
+    with an ``UPDATE OF`` column list instead, which bump on some updates only."""
 
     return [
         t.name
         for t in triggers
-        if t.enabled and t.name != BUMP_TRIGGER and t.tgtype & _BUMP_TYPE == _BUMP_TYPE
+        if t.enabled
+        and t.name != BUMP_TRIGGER
+        and t.tgtype & _BUMP_TYPE == _BUMP_TYPE
+        and t.columns == restricted
     ]
 
 
@@ -369,6 +414,25 @@ def _diff_functions(
         found = catalog.functions.get((schema, function))
         name = qualified(schema, function)
 
+        if (schema, function) in catalog.not_trigger_functions:
+            why = (
+                f"{name}() exists and returns no trigger, so it cannot be replaced; drop it "
+                "once nothing depends on it:"
+            )
+            deltas.append(
+                BookkeepingDelta(
+                    label=f"{name}()",
+                    refusals=(
+                        Block(
+                            comments=(why,),
+                            commented=(f"DROP FUNCTION {name}();",),
+                            finding="bookkeeping_function_not_trigger",
+                        ),
+                    ),
+                )
+            )
+            continue
+
         if found is not None and found.strip() == _SOURCES[function].strip():
             continue
 
@@ -388,8 +452,31 @@ def _diff_functions(
     return deltas
 
 
+def _differs(binding: BookkeepingBinding, trigger: TriggerInfo, created: str) -> Block:
+    table = qualified(binding.schema, binding.table)
+    name = quote_ident(trigger.name)
+    why = (
+        f"trigger {name} on {table} is not the one forze declares (disabled, restricted by "
+        "UPDATE OF or WHEN, or another event, function or argument)."
+    )
+
+    if trigger.inherited:
+        return Block(
+            comments=(why, "It is inherited from the partitioned table: change it there."),
+            finding="bookkeeping_trigger_differs",
+        )
+
+    return Block(
+        comments=(why, "Replace it once nothing depends on it:"),
+        commented=(f"DROP TRIGGER {name} ON {table};", created),
+        finding="bookkeeping_trigger_differs",
+    )
+
+
 def _diff_triggers(
-    binding: BookkeepingBinding, triggers: Sequence[TriggerInfo]
+    binding: BookkeepingBinding,
+    triggers: Sequence[TriggerInfo],
+    unbumped: Sequence[str] = (),
 ) -> BookkeepingDelta:
     table = qualified(binding.schema, binding.table)
     by_name = {t.name: t for t in triggers}
@@ -397,6 +484,34 @@ def _diff_triggers(
     statements: list[Block] = []
     warnings: list[Block] = []
     notes: list[Block] = []
+
+    if unbumped:
+        warnings.append(
+            Block(
+                comments=(
+                    (
+                        f"partition(s) {', '.join(sorted(unbumped))} of {table} have no enabled "
+                        "revision trigger, so updates there leave rev as it was; startup refuses "
+                        "the table. Enable the trigger on each."
+                    ),
+                ),
+                finding="bookkeeping_partition_unbumped",
+            )
+        )
+
+    if restricted := _own_bump(triggers, restricted=True):
+        warnings.append(
+            Block(
+                comments=(
+                    (
+                        f"{table} bumps rev with {', '.join(sorted(restricted))} only on an update "
+                        "of its columns; startup refuses it. Drop it for forze's, or make it fire "
+                        "on every update."
+                    ),
+                ),
+                finding="bookkeeping_bump_restricted",
+            )
+        )
     keeps_own = {
         BUMP_TRIGGER: _own_bump(triggers),
         HISTORY_INSERT_TRIGGER: _own_history(triggers),
@@ -422,26 +537,14 @@ def _diff_triggers(
 
         if found is not None:
             if not _matches(binding, found, expected):
-                warnings.append(
-                    Block(
-                        comments=(
-                            (
-                                f"trigger {quote_ident(name)} on {table} is not the one forze "
-                                "declares (disabled, or another event, function or argument)."
-                            ),
-                            "Replace it once nothing depends on it:",
-                        ),
-                        commented=(
-                            f"DROP TRIGGER {quote_ident(name)} ON {table};",
-                            created[name],
-                        ),
-                        finding="bookkeeping_trigger_differs",
-                    )
-                )
+                warnings.append(_differs(binding, found, created[name]))
 
             continue
 
         own = keeps_own[name]
+
+        if name == BUMP_TRIGGER and restricted:
+            continue  # a second bump would fire twice on those columns; the warning says what to do
 
         if own:
             notes.append(
@@ -475,9 +578,12 @@ def diff_bookkeeping(
     """Compare what *bindings* need with what the catalog holds: the shared functions first,
     then each route's triggers.
 
-    A missing function, or one whose body is not forze's, is created or replaced. A missing
-    trigger is created, unless the table keeps that job with a trigger of its own, which is
-    noted. A forze-named trigger that differs is a warning, its replacement commented. A
+    A missing function, or one whose body is not forze's, is created or replaced; a function
+    of its name that returns no trigger is a refusal. A missing trigger is created, unless the
+    table keeps that job with a trigger of its own, which is noted, or bumps with one restricted
+    to some columns, which is a warning. A forze-named trigger that differs, a partition's
+    included, is a warning, its replacement commented, as is a leaf partition left without an
+    enabled revision trigger. A
     missing table is a refusal: its triggers cannot be created before it.
     """
 
@@ -503,7 +609,11 @@ def diff_bookkeeping(
             )
             continue
 
-        delta = _diff_triggers(binding, triggers)
+        delta = _diff_triggers(
+            binding,
+            triggers,
+            catalog.unbumped_partitions.get((binding.schema, binding.table), ()),
+        )
 
         if delta.blocks:
             deltas.append(delta)

@@ -310,3 +310,121 @@ async def test_the_render_validates_and_the_diff_finds_a_dropped_trigger(
     await _apply(pg_client, block.statement)
 
     assert await _diff(pg_client, relations) == []
+
+
+# ....................... #
+
+
+async def _bookkeeping_diff(client: PostgresClient, *bindings: BookkeepingBinding) -> list[Any]:
+    introspector = PostgresIntrospector(client=client)
+
+    async with client.transaction():
+        catalog = await read_bookkeeping_catalog(introspector, bindings)
+
+    return diff_bookkeeping(bindings, catalog)
+
+
+async def test_a_tenant_aware_history_row_carries_the_tenant(pg_client: PostgresClient) -> None:
+    schema = await _schema(pg_client)
+    await _apply(
+        pg_client,
+        f"""
+        CREATE TABLE {schema}.t (
+            id uuid PRIMARY KEY, tenant_id uuid NOT NULL, rev integer NOT NULL,
+            created_at timestamptz NOT NULL, last_update_at timestamptz NOT NULL, name text
+        );
+        CREATE TABLE {schema}.t_history (
+            source text NOT NULL, tenant_id uuid NOT NULL, id uuid NOT NULL,
+            rev integer NOT NULL, created_at timestamptz NOT NULL, data jsonb NOT NULL
+        );
+        """,
+    )
+    binding = BookkeepingBinding(
+        route="t", schema=schema, table="t", history=(schema, "t_history"), tenant_aware=True
+    )
+    await _install_bookkeeping(pg_client, binding)
+    tenant, pk = uuid4(), uuid4()
+
+    await _apply(
+        pg_client,
+        f"INSERT INTO {schema}.t VALUES ('{pk}', '{tenant}', 1, now(), now(), 'a');"
+        f"UPDATE {schema}.t SET name = 'b' WHERE id = '{pk}';",
+    )
+    rows = await pg_client.fetch_all(
+        sql.SQL("SELECT tenant_id, rev FROM {} ORDER BY rev").format(
+            sql.Identifier(schema, "t_history")
+        ),
+        row_factory="dict",
+    )
+
+    assert [(row["tenant_id"], row["rev"]) for row in rows] == [(tenant, 1), (tenant, 2)]
+
+
+async def _partitioned(client: PostgresClient) -> str:
+    schema = await _schema(client)
+    await _apply(
+        client,
+        f"""
+        CREATE TABLE {schema}.p (
+            id uuid NOT NULL, rev integer NOT NULL, created_at timestamptz NOT NULL,
+            last_update_at timestamptz NOT NULL, PRIMARY KEY (id)
+        ) PARTITION BY HASH (id);
+        CREATE TABLE {schema}.p0 PARTITION OF {schema}.p FOR VALUES WITH (MODULUS 2, REMAINDER 0);
+        CREATE TABLE {schema}.p1 PARTITION OF {schema}.p FOR VALUES WITH (MODULUS 2, REMAINDER 1);
+        """,
+    )
+    await _install_bookkeeping(client, BookkeepingBinding(route="p", schema=schema, table="p"))
+
+    return schema
+
+
+async def test_a_leaf_inheriting_the_bump_gets_no_second_one(pg_client: PostgresClient) -> None:
+    schema = await _partitioned(pg_client)
+    leaf = BookkeepingBinding(route="leaf", schema=schema, table="p0")
+
+    assert await _bookkeeping_diff(pg_client, leaf) == []
+
+
+async def test_a_leaf_with_its_bump_disabled_is_named(pg_client: PostgresClient) -> None:
+    schema = await _partitioned(pg_client)
+    parent = BookkeepingBinding(route="p", schema=schema, table="p")
+
+    assert await _bookkeeping_diff(pg_client, parent) == []
+
+    await pg_client.execute(
+        sql.SQL("ALTER TABLE {} DISABLE TRIGGER forze_bump_revision").format(
+            sql.Identifier(schema, "p1")
+        )
+    )
+    (delta,) = await _bookkeeping_diff(pg_client, parent)
+    (warning,) = delta.warnings
+
+    assert warning.finding == "bookkeeping_partition_unbumped"
+    assert "p1" in " ".join(warning.comments)
+
+
+async def test_startup_refuses_a_bump_restricted_to_some_columns(pg_client: PostgresClient) -> None:
+    from forze_postgres.kernel.catalog.validation.validate_bookkeeping import (
+        PostgresDocumentBookkeepingSpec,
+        validate_postgres_document_bookkeeping,
+    )
+
+    schema = await _schema(pg_client)
+    await _apply(
+        pg_client,
+        f"""
+        CREATE TABLE {schema}.r (id uuid PRIMARY KEY, rev integer NOT NULL, name text, note text);
+        CREATE FUNCTION {schema}.bump() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN NEW.rev := OLD.rev + 1; RETURN NEW; END; $$;
+        CREATE TRIGGER r_bump BEFORE UPDATE OF name ON {schema}.r
+            FOR EACH ROW EXECUTE FUNCTION {schema}.bump();
+        """,
+    )
+    spec = PostgresDocumentBookkeepingSpec(
+        name="r", bookkeeping_strategy="database", write_relation=(schema, "r")
+    )
+
+    with pytest.raises(CoreException) as refused:
+        await validate_postgres_document_bookkeeping(PostgresIntrospector(client=pg_client), [spec])
+
+    assert refused.value.code == "postgres_bookkeeping_validation_failed"

@@ -56,14 +56,16 @@ framework or not, `--specs` or not: the write gateway leaves `rev`, and on a set
 | Printed | Once per | What it does |
 |---|---|---|
 | `forze_bump_revision()` | schema of a write table | Sets `rev` to the old one plus one, and `last_update_at` to `statement_timestamp()` when the update left it as it was |
-| `forze_write_history()` | schema of a write table whose route names `history=` | Inserts `(source, id, rev, created_at, data)` into the history table for every row a statement wrote: its `last_update_at` as `created_at`, the whole row as `data` |
+| `forze_write_history()` | schema of a write table whose route names `history=` | Inserts `(source, id, rev, created_at, data)` into the history table for every row a statement wrote: its `last_update_at` as `created_at`, the whole row as `data`, and its `tenant_id` on a tenant-aware route |
 | `forze_bump_revision` trigger | write table | `BEFORE UPDATE … FOR EACH ROW`: only a row trigger can change the row written |
 | `forze_history_insert`, `forze_history_update` triggers | write table with a history table | `AFTER INSERT` and `AFTER UPDATE … REFERENCING NEW TABLE … FOR EACH STATEMENT`: one `INSERT … SELECT` per statement. A transition table takes one event, so there are two |
 
 The functions live in the write table's schema, shared by every table in it. The table and
 the history table are yours unless forze prints them: create them first. Routes that name
 one write table are one, and two of them naming different history tables are refused as a
-configuration error. A tenant-scoped write or history relation is skipped as above.
+configuration error, and so are two that differ on `tenant_aware`. A tenant-scoped write or
+history relation is skipped as above; a tenant-scoped read relation is not. A route over a
+partition takes its parent's revision trigger, which Postgres clones onto each partition.
 
 | Found in the catalog | Printed |
 |---|---|
@@ -72,10 +74,14 @@ configuration error. A tenant-scoped write or history relation is skipped as abo
 | A forze trigger missing | `CREATE TRIGGER` |
 | A forze trigger missing, the table keeping that job with its own (a `BEFORE UPDATE … FOR EACH ROW` trigger, or for history one on every `INSERT` or a row trigger on `UPDATE` and `DELETE`) | A note, and no second trigger: two revision bumps would bump twice |
 | Forze's revision trigger beside one of the table's own | A warning: each update bumps `rev` more than once |
-| A forze trigger disabled, or on another event, function or argument | A warning with its `DROP TRIGGER` and `CREATE TRIGGER` commented |
+| A revision trigger of the table's own restricted by `UPDATE OF` | A warning, and no forze trigger beside it: startup refuses the table |
+| A forze trigger disabled, restricted by `UPDATE OF` or `WHEN`, or on another event, function or argument | A warning with its `DROP TRIGGER` and `CREATE TRIGGER` commented; for a clone a partition inherits, a warning to change it on the parent |
+| A leaf partition with no enabled revision trigger | A warning naming it |
+| A function of a forze name that returns no `trigger` | A refusal with its `DROP FUNCTION` commented: `CREATE OR REPLACE` cannot change a return type |
 
 Startup validation still refuses a write table with no enabled `BEFORE UPDATE … FOR EACH ROW`
-trigger, forze's or the table's own, and warns about history as
+trigger free of an `UPDATE OF` column list, forze's or the table's own, and warns about
+history as
 [Postgres](../integrations/postgres.md) describes.
 
 `--tenant`, repeated, binds each such relation once per tenant id: the resolver is called

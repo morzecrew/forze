@@ -3,6 +3,7 @@ and what ``forze schema diff`` makes of a catalog against them."""
 
 from __future__ import annotations
 
+import attrs
 import pytest
 
 from forze.base.exceptions import CoreException
@@ -34,13 +35,19 @@ def _statements(*bindings: BookkeepingBinding) -> list[str]:
 
 
 def _config(
-    write: object, *, strategy: str = "database", history: object = None
+    write: object,
+    *,
+    strategy: str = "database",
+    history: object = None,
+    read: object = None,
+    tenant_aware: bool = False,
 ) -> PostgresDocumentConfig:
     return PostgresDocumentConfig(
-        read=write,  # type: ignore[arg-type]
+        read=write if read is None else read,  # type: ignore[arg-type]
         write=write,  # type: ignore[arg-type]
         history=history,  # type: ignore[arg-type]
         bookkeeping_strategy=strategy,  # type: ignore[arg-type]
+        tenant_aware=tenant_aware,
     )
 
 
@@ -69,6 +76,14 @@ class TestTheRender:
             assert "REFERENCING NEW TABLE AS forze_written" in statement
             assert "FOR EACH STATEMENT" in statement
             assert "forze_write_history('audit', 'lines_history', 'app.lines')" in statement
+
+    def test_a_tenant_aware_route_writes_the_tenant_into_history(self) -> None:
+        tenanted = attrs.evolve(LINES, tenant_aware=True)
+
+        (insert,) = [s for s in _statements(tenanted) if "forze_history_insert" in s]
+
+        assert "forze_write_history('audit', 'lines_history', 'app.lines', 'tenant_id')" in insert
+        assert "w.%I FROM forze_written" in HISTORY_SOURCE
 
     def test_a_route_without_history_gets_no_history_function(self) -> None:
         assert not any("forze_write_history" in s for s in _statements(ORDERS))
@@ -118,6 +133,23 @@ class TestTheBinding:
 
         assert (relations.bookkeeping, relations.bookkeeping_skipped) == ((), ("per_tenant",))
 
+    def test_a_tenant_scoped_read_does_not_skip_a_static_write(self) -> None:
+        config = _config(("app", "t"), read=lambda tenant: ("app", f"r_{tenant}"))
+        deps = PostgresDepsModule(client=PostgresClient(), rw_documents={"r": config})
+
+        relations = owned_relations(deps)
+
+        assert [b.table for b in relations.bookkeeping] == ["t"]
+        assert relations.bookkeeping_skipped == ()
+
+    def test_a_tenant_aware_route_is_bound_tenant_aware(self) -> None:
+        config = _config(("app", "t"), history=("app", "h"), tenant_aware=True)
+        deps = PostgresDepsModule(client=PostgresClient(), rw_documents={"r": config})
+
+        (binding,) = owned_relations(deps).bookkeeping
+
+        assert binding.tenant_aware
+
     def test_routes_over_one_table_are_joined(self) -> None:
         deps = PostgresDepsModule(
             client=PostgresClient(),
@@ -153,6 +185,7 @@ def _trigger(
     *args: str,
     new_table: str | None = None,
     enabled: bool = True,
+    **restrictions: bool,
 ) -> TriggerInfo:
     return TriggerInfo(
         name=name,
@@ -161,6 +194,7 @@ def _trigger(
         function=("app", function),
         arguments=args,
         new_table=new_table,
+        **restrictions,
     )
 
 
@@ -195,10 +229,12 @@ def _diff(
     binding: BookkeepingBinding,
     triggers: tuple[TriggerInfo, ...] | None,
     functions: dict | None = None,
+    **catalog_fields: object,
 ):
     catalog = BookkeepingCatalog(
         functions=_FUNCTIONS if functions is None else functions,
         triggers={(binding.schema, binding.table): triggers},
+        **catalog_fields,  # type: ignore[arg-type]
     )
 
     return diff_bookkeeping([binding], catalog)
@@ -207,6 +243,36 @@ def _diff(
 class TestTheDiff:
     def test_a_catalog_holding_everything_is_in_sync(self) -> None:
         assert _diff(LINES, (_BUMP, *_HISTORY)) == []
+
+    @pytest.mark.parametrize("restriction", ["columns", "conditional"])
+    def test_a_forze_trigger_that_fires_on_some_updates_only_differs(
+        self, restriction: str
+    ) -> None:
+        restricted = attrs.evolve(_BUMP, **{restriction: True})
+
+        (delta,) = _diff(ORDERS, (restricted,))
+
+        assert [block.finding for block in delta.warnings] == ["bookkeeping_trigger_differs"]
+
+    def test_a_partition_inheriting_forzes_trigger_gets_no_second_one(self) -> None:
+        assert _diff(ORDERS, (attrs.evolve(_BUMP, inherited=True),)) == []
+
+    def test_a_partition_without_an_enabled_bump_is_named(self) -> None:
+        (delta,) = _diff(ORDERS, (_BUMP,), unbumped_partitions={("app", "orders"): ("orders_p1",)})
+
+        (warning,) = delta.warnings
+        assert warning.finding == "bookkeeping_partition_unbumped"
+        assert "orders_p1" in " ".join(warning.comments)
+
+    def test_a_function_of_the_name_that_is_no_trigger_function_is_refused(self) -> None:
+        (delta,) = _diff(
+            ORDERS,
+            (_BUMP,),
+            not_trigger_functions=frozenset({("app", "forze_bump_revision")}),
+        )
+
+        assert [block.finding for block in delta.refusals] == ["bookkeeping_function_not_trigger"]
+        assert delta.statements == ()
 
     def test_a_missing_or_changed_function_is_created_or_replaced(self) -> None:
         (missing,) = _diff(ORDERS, (_BUMP,), functions={})
@@ -264,3 +330,13 @@ class TestTheDiff:
         (delta,) = _diff(ORDERS, None)
 
         assert [block.finding for block in delta.refusals] == ["bookkeeping_table_missing"]
+
+
+def test_a_dollar_quoted_body_keeps_its_semicolons_whatever_its_tag() -> None:
+    text = "SELECT 1; CREATE FUNCTION f() RETURNS int AS $body1$ SELECT 1; $body1$; SELECT $$;$$;"
+
+    assert split_sql(text) == [
+        "SELECT 1",
+        "CREATE FUNCTION f() RETURNS int AS $body1$ SELECT 1; $body1$",
+        "SELECT $$;$$",
+    ]

@@ -156,6 +156,15 @@ class TriggerInfo:
     new_table: str | None
     """The name its ``REFERENCING NEW TABLE`` clause gives, ``None`` without one."""
 
+    columns: bool = False
+    """Whether it fires only on an ``UPDATE OF`` its columns."""
+
+    conditional: bool = False
+    """Whether a ``WHEN`` condition decides if it fires."""
+
+    inherited: bool = False
+    """Whether it is a partition's clone of its parent's trigger, changed only on the parent."""
+
 
 @attrs.define(slots=True, frozen=True, kw_only=True)
 class IndexShapeInfo:
