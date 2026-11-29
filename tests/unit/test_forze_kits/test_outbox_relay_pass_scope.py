@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncGenerator, AsyncIterator, Iterator
-from contextlib import asynccontextmanager, contextmanager, suppress
+from contextlib import asynccontextmanager, contextmanager, nullcontext, suppress
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import MagicMock, PropertyMock, patch
@@ -562,6 +562,19 @@ class TestRelayInOrderEdges:
                     outbox_pass_scope(store, in_order=True)
 
         assert at_startup.value.code == at_pass.value.code == "outbox_in_order_unsupported"
+
+    async def test_a_scope_whose_signature_cannot_be_read_is_left_to_the_call(self) -> None:
+        class _Opaque:
+            __signature__ = "unreadable"  # inspect.signature raises on it
+
+            def __call__(self, **_: Any) -> Any:
+                return nullcontext(None)
+
+        async with _context() as (ctx, _state):
+            store = ctx.outbox.query(_SPEC)
+
+            with _scoped(_Opaque()):
+                require_in_order_passes(store)
 
     async def test_a_park_that_fails_is_not_logged_as_parked(self) -> None:
         async def refuse(claim: OutboxClaim, payload: Any) -> None:
