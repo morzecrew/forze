@@ -27,6 +27,23 @@ at-least-once and ordering is **not** preserved across failures/retries —
 consumers must key on ``event_id`` and tolerate reordering as well as
 redelivery.
 
+In order
+========
+
+An ``in_order`` pass keeps a route in claim order instead, at the cost of
+head-of-line blocking. Its scope holds the route, so a second in-order pass
+waits for it rather than claiming past rows it holds. A transient publish
+error counts an attempt and ends the pass: the refused row stays claimable at
+once, with no backoff, the rest of the batch is left as the claim found it,
+and the next pass starts from the refused row. A row that reaches
+``max_attempts`` is parked ``failed`` and logged, the pass ends there so the
+parking commits, and the next pass goes on past it: the one gap in the route's
+order. Poison is parked at once, as before, and ends the pass the same way: a
+decode can fail for a reason that passes, and a parking rolled back with its
+pass would put the row back behind rows already sent. It
+needs a store whose passes run in one transaction, so that a relay that dies
+leaves nothing claimed for a later pass to relay out of order.
+
 Pass scope
 ==========
 
@@ -227,6 +244,7 @@ async def relay_outbox_claims(
     retry_max_backoff: timedelta = timedelta(minutes=5),
     publish_timeout: timedelta | None = None,
     publish_until: float | None = None,
+    in_order: bool = False,
 ) -> OutboxRelayResult:
     """Claim pending rows, decode payloads, invoke *publish_one*, and mark outcomes.
 
@@ -249,6 +267,8 @@ async def relay_outbox_claims(
     The whole pass, reclaim included, runs inside the query port's pass scope
     (see "Pass scope" in the module docstring). *publish_until* (a ``loop.time()``
     value) ends publishing like the scope's budget does, whichever comes first.
+    *in_order* holds the route for the pass and ends it at the first transient publish
+    error (see "In order" in the module docstring).
     """
 
     if reclaim_stale_after is not None and reclaim_stale_after.total_seconds() <= 0:
@@ -263,7 +283,7 @@ async def relay_outbox_claims(
 
     query = ctx.outbox.query(outbox_spec)
 
-    async with outbox_pass_scope(query) as scoped:
+    async with outbox_pass_scope(query, in_order=in_order) as scoped:
         # Only a real budget bounds the pass; a test double's stand-in bounds nothing.
         deadline = scoped.deadline if isinstance(scoped, OutboxPassBudget) else None
         stops = [at for at in (deadline, publish_until) if at is not None]
@@ -280,6 +300,7 @@ async def relay_outbox_claims(
             retry_base_delay=retry_base_delay,
             retry_max_backoff=retry_max_backoff,
             publish_timeout=publish_timeout,
+            in_order=in_order,
         )
 
 
@@ -299,6 +320,7 @@ async def _relay_pass(
     retry_base_delay: timedelta,
     retry_max_backoff: timedelta,
     publish_timeout: timedelta | None,
+    in_order: bool,
 ) -> OutboxRelayResult:
     """One pass of :func:`relay_outbox_claims`; it starts no publish after *stop_at*."""
 
@@ -392,6 +414,10 @@ async def _relay_pass(
             # stays per-row: rare, and error fidelity matters.
             await query.mark_failed([claim.id], error=str(decode_error))
             failed += 1
+
+            if in_order:
+                break  # the parking commits before a row behind it is published
+
             continue
 
         except Exception as e:
@@ -401,6 +427,10 @@ async def _relay_pass(
             # Terminal path stays per-row: rare, and error fidelity matters.
             await query.mark_failed([claim.id], error=str(e))
             failed += 1
+
+            if in_order:
+                break  # the parking commits before a row behind it is published
+
             continue
 
         if stop_at is not None and loop.time() >= stop_at:
@@ -434,7 +464,39 @@ async def _relay_pass(
             if attempts >= max_attempts:
                 await query.mark_failed([claim.id], error=error)
                 failed += 1
-                continue
+
+                if not in_order:
+                    continue
+
+                # The one gap in-order relaying leaves. The pass ends here, so the parking
+                # commits before any row behind it is published: a pass that published one
+                # and then rolled back would put the parked row back behind it.
+                logger.error(
+                    "In-order outbox relay for %r parked event %s (ordering key %r) after "
+                    "%d refused publishes (%s); later rows of the route go out without it "
+                    "until it is requeued",
+                    str(outbox_spec.name),
+                    claim.event_id,
+                    claim.ordering_key,
+                    attempts,
+                    error,
+                )
+                break
+
+            if in_order:
+                # A backoff would let the next pass relay the rows after it first: the row is
+                # claimable again at once, and it and the rest of the batch wait for that pass.
+                await query.mark_retry(
+                    [claim.id], attempts=attempts, available_at=None, error=error
+                )
+                logger.warning(
+                    "In-order outbox relay for %r stopped at a refused publish (%s); the row "
+                    "and the rest of its batch wait for the next pass",
+                    str(outbox_spec.name),
+                    error,
+                )
+                retried += 1
+                break
 
             ids, errors = retry_groups.setdefault(attempts, ([], []))
             ids.append(claim.id)

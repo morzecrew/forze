@@ -37,6 +37,7 @@ class _TxClient:
     depth: int = 0
     transactions: int = 0
     executes: list[tuple[Any, Any]] = attrs.field(factory=list)
+    locks: list[int] = attrs.field(factory=list)
 
     def is_in_transaction(self) -> bool:
         return self.depth > 0
@@ -55,6 +56,10 @@ class _TxClient:
     async def execute(self, stmt: Any, params: Any = None, **_: Any) -> int:
         self.executes.append((stmt, params))
         return 0
+
+    async def advisory_xact_lock(self, key: int, *, shared: bool = False) -> None:
+        assert self.is_in_transaction() and not shared
+        self.locks.append(key)
 
 
 def _store(client: _TxClient, **config: Any) -> PostgresOutboxStore[_Payload]:
@@ -170,6 +175,48 @@ class TestPostgresOutboxPassScope:
         [(_, params)] = client.executes
         # A microsecond rounds up to one millisecond, never down to 0 (no limit).
         assert params == {"statement": 1, "idle": 2001}
+
+    async def test_only_an_in_order_pass_holds_its_route(self) -> None:
+        client = _TxClient()
+        store = _store(client, storage="consume")
+
+        async with store.pass_scope():
+            pass
+
+        async with store.pass_scope(in_order=True):
+            assert len(client.locks) == 1
+
+        async with store.pass_scope(in_order=True):
+            pass
+
+        assert client.transactions == 3
+        assert client.locks == [client.locks[0]] * 2
+
+    async def test_a_tenant_aware_route_is_held_per_tenant(self) -> None:
+        client = _TxClient()
+        tenant = uuid4()
+
+        def store(name: str) -> PostgresOutboxStore[_Payload]:
+            return PostgresOutboxStore(
+                client=client,  # type: ignore[arg-type]
+                spec=OutboxSpec(name=name, codec=PydanticModelCodec(_Payload)),
+                config=PostgresOutboxConfig(relation=("public", "outbox"), storage="consume"),
+                tenant_aware=True,
+                tenant_provider=lambda: TenantIdentity(tenant_id=tenant),
+            )
+
+        for each in (store("events"), store("events"), store("other")):
+            async with each.pass_scope(in_order=True):
+                pass
+
+        tenant = uuid4()
+
+        async with store("events").pass_scope(in_order=True):
+            pass
+
+        first, again, other_route, other_tenant = client.locks
+        assert first == again
+        assert len({first, other_route, other_tenant}) == 3
 
     async def test_a_nested_pass_sets_nothing(self) -> None:
         # SET LOCAL in a savepoint outlives it and overrides the caller's own limits.

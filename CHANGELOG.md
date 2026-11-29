@@ -33,6 +33,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Event-loop pauses can be measured and cut.** `loop_lag_lifecycle_step()` records how late the loop wakes on `forze.event_loop.lag` and logs stalls. `interpreter_settle_lifecycle_step()` freezes the heap once startup has finished, so full collections skip it, and takes `switch_interval=`.
 
+- **An outbox route can be relayed in order, across a handover too.** `in_order=True` on `OutboxRelay`, `outbox_relay_background_lifecycle_step` or `RelayBinding` (Postgres `storage="consume"`) holds the route per pass and stops at a refused publish. A row refused `max_attempts` times is parked `failed`.
+
 ### Changed
 
 - **A forze model writes a `Decimal` without trailing zeros** (**Breaking**): `5.0000` comes out `"5"`, `5E+1` `"50"`, `-0E-8` `"0"`. A client that read the scale off the text must take it from the schema. A graph property filter still matches the old text; a vertex keyed by it keeps that key.
