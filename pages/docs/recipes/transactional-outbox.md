@@ -265,6 +265,9 @@ and the step waits for its next tick or wake before trying it.
   destination outage the route should wait out rather than skip.
 - **Poison is parked at once.** A row that cannot be decoded is parked `failed` without
   using attempts, since no pass could publish it.
+- **A row an ordinary relay rescheduled holds the route until it is due.** Rows backed off
+  before the route was relayed in order are not passed: an in-order claim stops at the
+  first row still waiting out its retry.
 - **The wait is bounded.** A pass that waits longer than `pass_statement_timeout` for the
   one before it fails and claims nothing. The step logs it and backs off, as it does for
   any failed pass.

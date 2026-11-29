@@ -180,8 +180,10 @@ keeps `retain`.
 - **An in-order pass holds its route.** With `in_order=True` on the relay or its step, the
   pass first takes a transaction-scoped advisory lock on the route, and on the tenant when
   the outbox is tenant-aware, so a second in-order pass of the route waits for it to commit
-  or roll back instead of skipping its locked rows. The wait is cut at `pass_statement_timeout`,
-  and that pass fails and claims nothing. Inside your own transaction the lock lasts until
+  or roll back instead of skipping its locked rows. Its claim breaks `created_at` ties by
+  `id`, since one flush stamps all its rows alike, and stops at the first row still waiting
+  out a retry. The wait is cut at `pass_statement_timeout`, and that pass fails and claims
+  nothing. Inside your own transaction the lock lasts until
   that transaction ends, and only its own timeouts bound the wait. `retain` has no in-order
   passes: its claims commit, so a relay that dies leaves rows `processing` that reclaim
   hands back after newer ones. See

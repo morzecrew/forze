@@ -867,6 +867,74 @@ class TestConsumeInOrder:
         assert second.published == 2
         assert sent == ["a0", "a1", "a2"]
 
+    async def test_rows_of_one_flush_go_in_staging_order_whatever_their_place_on_disk(
+        self, pg_client: PostgresClient, outbox_table: str
+    ) -> None:
+        # One flush stamps every row with one created_at. Rows placed out of staging order on
+        # disk, as an update that cannot stay on its page or reused space leaves them, must
+        # still be claimed in staging order.
+        runtime = _runtime(pg_client, outbox_table)
+        sent: list[str] = []
+        ident = sql.Identifier("public", outbox_table)
+
+        async def publish(claim: OutboxClaim, payload: Any) -> None:
+            sent.append(payload.label)
+
+        async with runtime.scope():
+            ctx = runtime.get_context()
+            entries = [
+                StagedOutboxEntry(
+                    outbox_route=_ROUTE,
+                    event=IntegrationEvent(
+                        event_type="demo.created", payload=_Payload(label=label), event_id=uuid4()
+                    ),
+                    payload_json={"label": label},
+                )
+                for label in ("a0", "a1", "a2")
+            ]
+            assert await ctx.outbox.query(_SPEC).persist_rows(entries) == 3
+            await pg_client.execute(
+                sql.SQL(
+                    "WITH moved AS (DELETE FROM {t} WHERE payload->>'label' = 'a0' RETURNING *) "
+                    "INSERT INTO {t} SELECT * FROM moved"
+                ).format(t=ident)
+            )
+
+            for _ in range(3):
+                await _relay(ctx, publish, in_order=True, limit=1)
+
+        assert sent == ["a0", "a1", "a2"]
+
+    async def test_a_row_waiting_out_a_backoff_holds_back_the_rows_behind_it(
+        self, pg_client: PostgresClient, outbox_table: str
+    ) -> None:
+        # An ordinary relay rescheduled a0 before the route was relayed in order.
+        runtime = _runtime(pg_client, outbox_table)
+        sent: list[str] = []
+        ident = sql.Identifier("public", outbox_table)
+
+        async def publish(claim: OutboxClaim, payload: Any) -> None:
+            sent.append(payload.label)
+
+        async with runtime.scope():
+            ctx = runtime.get_context()
+            await _stage(ctx, ["a0", "a1", "a2"])
+            await pg_client.execute(
+                sql.SQL(
+                    "UPDATE {t} SET attempts = 1, available_at = now() + interval '1 hour' "
+                    "WHERE payload->>'label' = 'a0'"
+                ).format(t=ident)
+            )
+            waiting = await _relay(ctx, publish, in_order=True)
+            await pg_client.execute(
+                sql.SQL("UPDATE {t} SET available_at = now() - interval '1 second'").format(t=ident)
+            )
+            due = await _relay(ctx, publish, in_order=True)
+
+        assert (waiting.claimed, waiting.published) == (0, 0)
+        assert due.published == 3
+        assert sent == ["a0", "a1", "a2"]
+
     async def test_a_row_refused_to_the_cap_is_parked_and_the_rows_behind_it_go_in_order(
         self, pg_client: PostgresClient, outbox_table: str
     ) -> None:
