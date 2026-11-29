@@ -315,13 +315,16 @@ retention = postgres_delivery_log_retention_lifecycle_step(
   dropped. A drop locks the partition before reading its comment again, so a comment you
   clear meanwhile keeps it.
 - **Each statement runs at most `lock_timeout`**, 100 ms by default, its lock wait included,
-  and a partition that does not finish in time is left for the next tick; startup refuses a
-  `lock_timeout` that is not under the route's `pass_statement_timeout`. Postgres refuses
-  `DETACH PARTITION … CONCURRENTLY` while a `DEFAULT` partition exists, so a drop's detach
-  takes the same lock a drop would.
-- **The `DEFAULT` partition is only counted**, up to 10,000 rows, wherever its schema. A
-  period whose range it already holds rows in is left unmade, and each tick logs the count
-  as a warning until you move those rows out.
+  and a partition that does not finish in time is left for the next tick. A drop holds the
+  log across four statements, so startup refuses a `lock_timeout` whose four times is not
+  under the route's `pass_statement_timeout`. Postgres refuses `DETACH PARTITION …
+  CONCURRENTLY` while a `DEFAULT` partition exists, so a drop's detach takes the same lock a
+  drop would.
+- **The `DEFAULT` partition is only counted**, up to 10,000 rows, wherever its schema, in
+  a transaction of its own: a count that does not finish in time reads as unknown and
+  costs no partition. A period whose range it already holds rows in is left unmade, and
+  each tick logs the count as a warning until you move those rows out. A table of yours
+  that holds a period's name outside the log is reported, and that period left unmade.
 - **Ticks keep ahead.** Startup refuses an `interval` (with its `jitter`) that could sleep
   past the partitions made ahead. A log kept per tenant, by a resolver or a client routed
   per tenant, takes `tenants=` as the counter purge step does.
