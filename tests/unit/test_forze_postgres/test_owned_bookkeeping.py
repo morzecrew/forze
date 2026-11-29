@@ -161,15 +161,21 @@ class TestTheBinding:
     async def test_a_tenant_scoped_route_is_bound_once_per_tenant(self) -> None:
         deps = PostgresDepsModule(
             client=PostgresClient(),
-            rw_documents={"t": _config(lambda tenant: ("app", f"t_{tenant.hex[:4]}"))},
+            rw_documents={
+                "s": _config(("app", "s")),
+                "t": _config(lambda tenant: ("app", f"t_{tenant.hex[:4]}")),
+            },
         )
         one, two = uuid4(), uuid4()
 
         unbound = await resolve_owned_relations(deps, tenants=())
         bound = await resolve_owned_relations(deps, tenants=[one, two])
 
-        assert (unbound.bookkeeping, unbound.bookkeeping_skipped) == ((), ("t",))
+        assert [b.table for b in unbound.bookkeeping] == ["s"]
+        assert unbound.bookkeeping_skipped == ("t",)
+        # A static route is bound once, whatever the tenants.
         assert [(b.route, b.table) for b in bound.bookkeeping] == [
+            ("s", "s"),
             (f"t[{one}]", f"t_{one.hex[:4]}"),
             (f"t[{two}]", f"t_{two.hex[:4]}"),
         ]
