@@ -596,6 +596,34 @@ async def test_a_day_another_worker_made_meanwhile_is_passed_over(
     assert outcome == delivery_retention._GONE
 
 
+async def test_a_session_zone_with_a_clock_change_drops_on_elapsed_time(
+    dsn: str, admin: psycopg.AsyncConnection, log: PostgresQualifiedName
+) -> None:
+    # 30 days back from late November crosses New York's 1 November clock change, so 30
+    # local days are 721 hours. The partition ends 720.5 hours ago: past the retention.
+    cursor = await admin.execute("SELECT now() - interval '720 hours' - interval '30 minutes'")
+    row = await cursor.fetchone()
+    assert row is not None
+    upper: datetime = row[0]
+    name = f"{_LOG}_backlog"
+    await _attach(admin, log, name, upper - timedelta(days=1), mark=True)
+    zoned = PostgresClient()
+    await zoned.initialize(
+        f"{dsn}?options=-c%20TimeZone%3DAmerica%2FNew_York",
+        config=PostgresConfig(min_size=0, max_size=2),
+    )
+
+    try:
+        rotation = await rotate_delivery_log(
+            zoned, log, **{**_KEEP, "retention": timedelta(days=30)}
+        )
+
+    finally:
+        await zoned.close()
+
+    assert rotation.dropped == (name,)
+
+
 async def test_a_default_partition_that_cannot_be_counted_leaves_the_count_unknown(
     dsn: str, client: PostgresClient, log: PostgresQualifiedName
 ) -> None:

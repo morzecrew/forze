@@ -102,7 +102,7 @@ SELECT EXISTS (
        AND n.nspname = %(child_schema)s AND c.relname = %(child)s
        AND obj_description(c.oid, 'pg_class') = %(mark)s
        AND (regexp_match(pg_get_expr(c.relpartbound, 0), 'TO \\(''([^'']+)''\\)'))[1]::timestamptz
-           <= now() - %(retention)s
+           <= now() - make_interval(secs => %(retention_s)s)
 )
 """
 
@@ -511,7 +511,9 @@ async def _drop(
         "child_schema": partition.schema,
         "child": partition.name,
         "mark": PARTITION_MARK,
-        "retention": retention,
+        # Seconds, not days: an interval with days subtracts in the session's zone, which
+        # moves with its clock changes, while the read compares elapsed time.
+        "retention_s": retention.total_seconds(),
     }
 
     try:
