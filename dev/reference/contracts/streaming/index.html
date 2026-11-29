@@ -6868,7 +6868,7 @@ consumption comes in two disciplines, named for how they acknowledge — per-mes
 <tr>
 <td><code>StreamCommandDepKey</code></td>
 <td>producer</td>
-<td><code>append</code></td>
+<td><code>append</code>, <code>append_many</code></td>
 </tr>
 <tr>
 <td><code>StreamQueryDepKey</code></td>
@@ -6907,6 +6907,18 @@ for exactly-once <em>effect</em>. A plain reader replays from any offset. The co
 <code>ctx.stream.commit_query(spec)</code> / <code>ctx.stream.commit_admin(spec)</code>; the other ports resolve
 by dep key. For picking a model, see
 <a href="../../../data-events/messaging-delivery-models/">Messaging delivery models</a>.</p>
+<p><code>append_many(items)</code> appends a batch of <code>StreamAppend</code> values, each naming its own stream, and
+returns their ids in input order; each stream receives its items in input order. Redis sends
+the batch in one <code>MULTI</code>/<code>EXEC</code> round trip. The mock and Kafka append one item at a time, and
+so does any adapter that keeps the port's default. How a batch fails is the backend's:</p>
+<ul>
+<li><strong>One at a time</strong>: the items before a failure stay appended, and none after it is tried.</li>
+<li><strong>Redis</strong>: a batch Redis refuses while queuing, or loses to a dropped connection before
+  <code>EXEC</code>, appends nothing. An item that fails while <code>EXEC</code> runs (a stream key holding
+  another type) fails alone, and the call raises with the others appended.</li>
+<li><strong>End-to-end encryption</strong>: every payload is sealed before the batch reaches the backend,
+  so a payload that cannot be sealed fails the call with nothing appended.</li>
+</ul>
 <h2 id="pubsub">Pub/sub<a class="headerlink" href="#pubsub" title="Permanent link">&para;</a></h2>
 <p><code>PubSubSpec[M]</code> — fire-and-forget fan-out. Two ports:</p>
 <table>

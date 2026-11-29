@@ -7139,6 +7139,9 @@ name is supplied per call, and <code>tenant_aware=True</code> isolates it with a
 <code>PubSubSpec</code> to seal payloads through the broker (the consumer decrypts); a wired
 <code>CryptoDepsModule</code> is required, and a deployment <code>required_reach</code> floor is
 enforced here. Pub-sub is at-most-once past the broker.</p>
+<p><code>append_many</code> sends a batch of stream appends, to any mix of streams, in one <code>MULTI</code>/<code>EXEC</code>
+round trip, so a burst of appends pays one network round trip instead of one each. See
+<a href="../../reference/contracts/streaming/#streams">Streams</a> for how a batch fails.</p>
 <p><strong>Retention.</strong> A stream without a cap grows in Redis memory until <code>maxmemory</code>
 eviction takes the keyspace. <code>RedisStreamConfig(retention_max_entries=...)</code> applies an
 approximate cap at every append (<code>XADD MAXLEN ~</code>, O(1) amortized). Cap any stream with
