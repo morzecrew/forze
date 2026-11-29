@@ -6,7 +6,7 @@ from .function_step import (
 )
 from .run_store import PostgresDurableRunStore
 from .schedule_store import PostgresDurableScheduleStore
-from .wakes import PostgresDurableRunWakes
+from .wakes import PostgresDurableRunWakes, RoutedPostgresDurableRunWakes
 
 # ----------------------- #
 
@@ -15,5 +15,6 @@ __all__ = [
     "PostgresDurableFunctionStepAdapter",
     "PostgresDurableRunStore",
     "PostgresDurableRunWakes",
+    "RoutedPostgresDurableRunWakes",
     "PostgresDurableScheduleStore",
 ]

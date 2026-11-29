@@ -15,6 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Durable runs start when recorded.** `durable_recovery_background_lifecycle_step(wake=...)` sweeps when a `DurableRunWakeSource` hears one: `PostgresDurableRunWakes` with `PostgresDurableRunConfig(wake_channel=...)`, or `MockState.durable_wakes`. Idle workers sleep until a delayed run is due (`DurableRunDueAware`).
 
+- **More durable wakes.** Retries and requeues wake recovery like a recorded run. `MongoDurableRunWakes` hears the run collection through a change stream (replica set or sharded), and `RoutedPostgresDurableRunWakes` listens on each database a `RoutedPostgresClient` routes to.
+
 - **Keyed timers for durable runs.** `enqueue(..., coalesce_due=DurableCoalesceDue.SOONER | REPLACE)` lets a submit that joins the waiting run move its due time, sooner only or re-armed as a debounce, and `run_in=` / `available_in=` delays a run on the store's clock.
 
 - **`forze_load` reads what the database did per call.** `LoadPlan(store=PostgresStore(dsn_env=...))` records each step's statements and database time per call (`pg_stat_statements`), WAL per thousand calls and the outbox backlog, and `forze load compare --fail-on statements:10%` gates on them.
