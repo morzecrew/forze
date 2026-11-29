@@ -80,8 +80,8 @@ _SCALARS: Final[tuple[tuple[type[Any], str], ...]] = (
 _REFUSED: Final = "postgres_document_render_refused"
 
 _DATABASE_BOOKKEEPING: Final = (
-    'bookkeeping_strategy="database": the trigger that keeps rev and last_update_at is yours; '
-    "startup refuses the table without it"
+    'bookkeeping_strategy="database": the trigger that keeps rev and last_update_at follows the '
+    "tables; startup refuses the table without one"
 )
 """The note above a table whose route leaves bookkeeping to a trigger (RFC 0080 row 35)."""
 

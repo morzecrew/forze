@@ -133,6 +133,62 @@ class UniqueIndexInfo:
 
 
 @attrs.define(slots=True, frozen=True, kw_only=True)
+class TriggerInfo:
+    """One user trigger defined on a relation, in the terms a declared trigger is matched
+    against."""
+
+    name: str
+    """The trigger's name, unquoted, as the catalog holds it."""
+
+    enabled: bool
+    """Whether it fires in the default session replication role (``tgenabled`` ``O`` or
+    ``A``)."""
+
+    tgtype: int
+    """``pg_trigger.tgtype``: the row, timing and event bits."""
+
+    function: tuple[str, str]
+    """The trigger function's ``(schema, name)``."""
+
+    arguments: tuple[str, ...]
+    """The arguments it passes the function, as text."""
+
+    new_table: str | None
+    """The name its ``REFERENCING NEW TABLE`` clause gives, ``None`` without one."""
+
+    columns: bool = False
+    """Whether it fires only on an ``UPDATE OF`` its columns."""
+
+    conditional: bool = False
+    """Whether a ``WHEN`` condition decides if it fires."""
+
+    inherited: bool = False
+    """Whether it is a partition's clone of its parent's trigger, changed only on the parent."""
+
+
+@attrs.define(slots=True, frozen=True, kw_only=True)
+class PartitionCoverage:
+    """One partition below a partitioned table, and what keeps its revision on update."""
+
+    schema: str
+    """The partition's schema."""
+
+    name: str
+    """The partition's name."""
+
+    leaf: bool
+    """Whether it holds rows itself, rather than being partitioned in turn."""
+
+    bumped: bool
+    """Whether an enabled ``BEFORE UPDATE … FOR EACH ROW`` trigger with no column list fires
+    on it, its own or a clone of its parent's."""
+
+    own: bool
+    """Whether it defines an enabled ``BEFORE UPDATE … FOR EACH ROW`` trigger itself, not as a
+    clone, with a column list or not: one that a trigger on the table above would run beside."""
+
+
+@attrs.define(slots=True, frozen=True, kw_only=True)
 class IndexShapeInfo:
     """One index on a relation, valid or not, in the terms a declared index shape is matched
     against.

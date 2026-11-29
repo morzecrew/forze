@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`forze schema sql` prints the triggers database bookkeeping needs.** Each `rw_documents` route with `bookkeeping_strategy="database"` gets a `forze_bump_revision` trigger, and with `history=` two `forze_write_history` ones; `forze schema diff` reports one missing or changed.
+
 - `ErrorRendering` for `register_exception_handlers` renders errors as RFC 9457 problem documents and sets a status per error code. The security and logging middlewares answer in the same shape, and `apply_openapi_conventions` documents it.
 
 - **Distributed locks without Redis.** `PostgresDepsModule(dlocks=...)` with `PostgresDistributedLockConfig` takes leases on a table `forze schema sql` prints; fencing tokens survive restarts. `PostgresClient.advisory_session_lock()` and `advisory_xact_lock()` take advisory locks, exclusive or `shared=True`.
@@ -38,6 +40,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **An outbox route can be relayed in order, across a handover too.** `in_order=True` on `OutboxRelay`, `outbox_relay_background_lifecycle_step` or `RelayBinding` (Postgres `storage="consume"`) holds the route per pass and stops at a refused publish. A row refused `max_attempts` times is parked `failed`.
 
 ### Changed
+
+- **Startup refuses a database-bookkept table whose revision trigger is `UPDATE OF` some columns** (**Breaking**): an update naming none of them left `rev` as it was. Make it fire on every update, or use `forze_bump_revision`.
 
 - **A forze model writes a `Decimal` without trailing zeros** (**Breaking**): `5.0000` comes out `"5"`, `5E+1` `"50"`, `-0E-8` `"0"`. A client that read the scale off the text must take it from the schema. A graph property filter still matches the old text; a vertex keyed by it keeps that key.
 

@@ -4,6 +4,7 @@ from typing import Final
 
 from forze_postgres import PostgresClient, PostgresDepsModule
 from forze_postgres.execution.deps.configs import (
+    PostgresDocumentConfig,
     PostgresDurableRunConfig,
     PostgresDurableScheduleConfig,
     PostgresDurableStepConfig,
@@ -68,3 +69,34 @@ specs = framework_contributions()
 
 frozen_specs = framework_registry()
 """The same registry, frozen, which ``--specs`` takes too."""
+
+database_bookkept = PostgresDepsModule(
+    client=PostgresClient(),
+    rw_documents={
+        "orders": PostgresDocumentConfig(
+            read=("app", "orders"),
+            write=("app", "orders"),
+            history=("app", "orders_history"),
+            bookkeeping_strategy="database",
+        ),
+        "notes": PostgresDocumentConfig(
+            read=("app", "notes"), write=("app", "notes"), bookkeeping_strategy="application"
+        ),
+    },
+)
+"""An application route kept by database bookkeeping, with history, beside one that is not."""
+
+CLI_BOOKKEPT_SCHEMA: Final = "forze_schema_cli_bk"
+"""The schema the CLI's bookkeeping integration test keeps its application table in."""
+
+cli_bookkept = PostgresDepsModule(
+    client=PostgresClient(),
+    rw_documents={
+        "notes": PostgresDocumentConfig(
+            read=(CLI_BOOKKEPT_SCHEMA, "notes"),
+            write=(CLI_BOOKKEPT_SCHEMA, "notes"),
+            bookkeeping_strategy="database",
+        ),
+    },
+)
+"""An application table kept by database bookkeeping, for ``forze schema`` run end to end."""

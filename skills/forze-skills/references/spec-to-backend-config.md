@@ -39,6 +39,8 @@ pg_module = PostgresDepsModule(
 )
 ```
 
+With `bookkeeping_strategy="database"` the database bumps `rev` and writes history: `forze schema sql --deps …` prints the `forze_bump_revision` and `forze_write_history` functions and each table's triggers, after the tables, and `forze schema diff` reports a missing one. A table that keeps its revision with its own trigger gets no second one.
+
 The same spec routes to Mongo or Firestore by swapping the deps module — the spec above does not change, which is the whole point of it naming nothing physical. Relations are `(database, collection)` pairs rather than `(schema, table)`:
 
 ```python
