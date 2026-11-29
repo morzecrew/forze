@@ -11,6 +11,7 @@ import asyncio
 from collections.abc import AsyncIterator
 from datetime import timedelta
 from typing import Any
+from unittest.mock import patch
 from uuid import uuid4
 
 import pytest
@@ -91,6 +92,30 @@ async def heard(postgres_container: Any, channel: str) -> AsyncIterator[asyncio.
         # Also when the listener never came up, so its connection does not outlive the test.
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
+
+
+async def _until_heard(
+    client: PostgresClient, channel: str, queue: asyncio.Queue[str | None]
+) -> None:
+    """Notify on *client*'s database until a listener there hears it, then drain."""
+
+    for _ in range(100):
+        await client.execute(f"SELECT pg_notify('{channel}', 'probe')")
+
+        try:
+            if await asyncio.wait_for(queue.get(), timeout=0.1) == "probe":
+                break
+
+        except TimeoutError:
+            continue
+
+    else:  # pragma: no cover - the listener never came up
+        raise AssertionError("no listener heard the probe")
+
+    await asyncio.sleep(0.1)
+
+    while not queue.empty():
+        queue.get_nowait()
 
 
 async def _nothing(queue: asyncio.Queue[str | None]) -> bool:
@@ -287,12 +312,12 @@ class TestRoutedDatabases:
         try:
             assert await next_heard() is None  # listening, with no database open yet
 
-            for tid, name in ((here, "here"), (there, "there")):
+            for tid, name, direct in ((here, "here", pg_client), (there, "there", other)):
                 bind(tid)
                 # The first routed call opens the tenant's pool, and so its database's
-                # listener, which asks for a sweep once it listens.
+                # listener; it says nothing when it starts, so probe until it answers.
                 await routed.fetch_value("SELECT 1")
-                assert await next_heard() is None
+                await _until_heard(direct, channel, heard)
                 await store.enqueue(name, input_json=None)
                 assert await next_heard() == name
 
@@ -312,3 +337,80 @@ class TestRoutedDatabases:
             await routed.close()
             await other.close()
             await pg_client.execute(f"DROP DATABASE {other_db} WITH (FORCE)")
+
+    async def test_listeners_a_sweep_opens_do_not_start_another_sweep(
+        self, pg_client: PostgresClient, postgres_container: Any, channel: str
+    ) -> None:
+        base = _dsn(postgres_container)
+        other_db = f"wake_{uuid4().hex[:8]}"
+        await pg_client.execute(f"CREATE DATABASE {other_db}")
+        other_dsn = f"{base.rsplit('/', 1)[0]}/{other_db}"
+        runs, steps = f"durable_run_{uuid4().hex[:8]}", f"durable_step_{uuid4().hex[:8]}"
+        other = PostgresClient()
+        await other.initialize(dsn=other_dsn, config=PostgresConfig(min_size=1, max_size=2))
+
+        for client in (pg_client, other):
+            await create_durable_table(client, "run", "public", runs)
+            await create_durable_table(client, "step", "public", steps)
+
+        here, there = uuid4(), uuid4()
+        bound: dict[str, ExecutionContext] = {}
+
+        def tenant() -> Any:
+            return bound["ctx"].inv_ctx.get_tenant() if bound else None
+
+        # One pool for two databases: each sweep of one tenant evicts the other's.
+        routed = RoutedPostgresClient(
+            secrets=MemSecretsTenantByPath(
+                resource_suffix="dsn", values_by_tenant={here: base, there: other_dsn}
+            ),
+            secret_ref_for_tenant=lambda tid: tenant_secret_ref(tid, "dsn"),
+            tenant_provider=tenant,
+            pool_config=PostgresConfig(min_size=1, max_size=2),
+            max_cached_tenants=1,
+        )
+        runtime = ExecutionRuntime(
+            deps=DepsRegistry.from_modules(
+                PostgresDepsModule(
+                    client=routed,
+                    introspector_cache_partition_key=lambda: str(tenant()),
+                    durable_run=PostgresDurableRunConfig(
+                        relation=("public", runs), wake_channel=channel
+                    ),
+                    durable_step=PostgresDurableStepConfig(relation=("public", steps)),
+                )
+            ).freeze()
+        )
+        sweeps = 0
+        recover = DurableFunctionRunner.recover
+
+        async def counting(self: DurableFunctionRunner, *args: Any, **kwargs: Any) -> int:
+            nonlocal sweeps
+            sweeps += 1
+            return await recover(self, *args, **kwargs)
+
+        step = durable_recovery_background_lifecycle_step(
+            runner=DurableFunctionRunner(registry=DurableFunctionRegistry()),
+            interval=timedelta(hours=1),
+            tenants=lambda: [here, there],
+            wake=RoutedPostgresDurableRunWakes(client=routed, channel=channel),
+        )
+        await routed.startup()
+
+        try:
+            with patch.object(DurableFunctionRunner, "recover", counting):
+                async with runtime.scope():
+                    ctx = runtime.get_context()
+                    bound["ctx"] = ctx
+                    await step.startup(ctx)
+                    await asyncio.sleep(1.5)
+                    await step.shutdown(ctx)
+
+        finally:
+            await routed.close()
+            await other.close()
+            await pg_client.execute(f"DROP DATABASE {other_db} WITH (FORCE)")
+
+        # The startup sweep of both tenants, and one more for the source's own start: an
+        # idle worker then sleeps, however many pools its sweeps open and evict.
+        assert sweeps <= 6

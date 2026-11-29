@@ -152,12 +152,14 @@ class RoutedPostgresClient(DsnRoutedTenantClientBase[PostgresClient], PostgresCl
     # ....................... #
 
     async def _dispose_client(self, client: PostgresClient) -> None:
-        dsn = self._route_dsns.pop(id(client), None)
-
         try:
             await super()._dispose_client(client)
 
         finally:
+            # Only now, so a watch begun while the pool closes still hears it open, and its
+            # close balances that.
+            dsn = self._route_dsns.pop(id(client), None)
+
             if dsn is not None:
                 for _opened, closed in list(self._route_watchers.values()):
                     closed(dsn)

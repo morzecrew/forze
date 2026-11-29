@@ -97,7 +97,7 @@ class RoutedPostgresDurableRunWakes:
     meanwhile start on the interval.
 
     A database's listener that fails listens again after a backoff, on its own; the others
-    keep hearing theirs. Each one wakes the loop to sweep once it is listening.
+    keep hearing theirs. One that listens again after failing wakes the loop to sweep.
     """
 
     client: RoutedPostgresClient
@@ -131,10 +131,11 @@ class RoutedPostgresDurableRunWakes:
                 task.cancel()
 
         unwatch = self.client.watch_routes(opened, closed)
-        # Listening to whatever is open now: each database's listener sweeps on its own too.
-        wake(None)
 
         try:
+            # Listening to whatever is open now. Inside, so a callback that fails here still
+            # unwatches and stops the listeners the watch started.
+            wake(None)
             await asyncio.Event().wait()
 
         finally:
@@ -149,14 +150,31 @@ class RoutedPostgresDurableRunWakes:
     # ....................... #
 
     async def _listen_to(self, dsn: str, wake: DurableRunWake) -> None:
-        """Keep listening on one routed database, again after a backoff each time it fails."""
+        """Keep listening on one routed database, again after a backoff each time it fails.
+
+        Its first start asks for no sweep: a routed call opened the pool that started it,
+        the sweep's as a rule, and that call is on this database already. Asking anyway
+        would have every sweep that opens a pool start another, without end when the
+        sweep's tenants outnumber the client's pools. A start after a failure does ask, for
+        what was announced while it was down.
+        """
 
         source = PostgresDurableRunWakes(dsn=dsn, channel=self.channel)
         backoff = _ROUTE_RETRY_FIRST
+        started = False
+
+        def heard(name: str | None) -> None:
+            nonlocal started
+
+            if name is None and not started:
+                started = True
+                return
+
+            wake(name)
 
         while True:
             try:
-                await source.listen(wake)
+                await source.listen(heard)
 
             except asyncio.CancelledError:
                 raise
