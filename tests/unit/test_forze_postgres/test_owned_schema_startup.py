@@ -34,6 +34,7 @@ from forze_postgres.kernel.catalog.owned import (
     BoundOwnedRelation,
     CatalogRelation,
     diff_relation,
+    render_diff,
 )
 from forze_postgres.kernel.catalog.owned.matching import narrower, rounds
 from forze_postgres.kernel.client.value_objects import PostgresTransactionOptions
@@ -285,6 +286,23 @@ class TestGrade:
         refused = grade([relation], [diff_relation(relation, _catalog(relation, suffix=name))])
 
         assert len(refused.refusals) == 1 and "narrower" in refused.refusals[0]
+
+    @pytest.mark.parametrize(
+        ("base", "formatted"), [("name", "name"), ("bpchar", "character(8)")]
+    )
+    def test_a_column_that_changes_values_is_told_to_take_the_declared_type(
+        self, base: str, formatted: str
+    ) -> None:
+        # A wider char(n) pads too, and name has no wider form: widening fixes neither.
+        relation = _counter()
+        found = PostgresType(base=base, is_array=False, not_null=True, formatted=formatted)
+
+        rendered = render_diff(
+            [diff_relation(relation, _catalog(relation, suffix=found))], version="9.9.9"
+        )
+
+        assert "Alter the column to text." in rendered
+        assert "widen" not in rendered
 
     def test_a_time_column_that_rounds_is_refused(self) -> None:
         # timestamptz(0) rounds every write to the second, without an error.

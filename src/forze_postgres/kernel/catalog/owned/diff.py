@@ -197,6 +197,10 @@ def _add_column(relation: BoundOwnedRelation, column: OwnedColumn) -> Block:
     )
 
 
+_CHANGES: Final = {"rounding": "rounds", "truncating": "cuts or pads"}
+"""What a column with a value-changing finding does to a value, for its refusal."""
+
+
 def _narrower_finding(declared: str, found: PostgresType) -> str:
     """The finding for a column narrower than the declared type *declared*.
 
@@ -249,15 +253,17 @@ def _compare_column(
         found_type = quote_ident(found.formatted or found.base)
         finding = _narrower_finding(column.type, found)
         narrower_than = f"column {name} of {table} is {found_type}, narrower than forze's"
+        changes = _CHANGES.get(finding)
+        # A column that changes a value is refused at any width: only the declared type fits.
         lines = (
             (
-                f"{narrower_than} {column.type}: it rounds what the adapter writes, without an error.",
-                f"Alter the column to {column.type}.",
-            )
-            if finding == "rounding"
-            else (
                 f"{narrower_than} {column.type}.",
                 "A value the adapter writes may not fit; widen the column.",
+            )
+            if changes is None
+            else (
+                f"{narrower_than} {column.type}: it {changes} what the adapter writes, without an error.",
+                f"Alter the column to {column.type}.",
             )
         )
         refusals.append(_refusal(*lines, finding=finding))
