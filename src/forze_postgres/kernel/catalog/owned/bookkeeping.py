@@ -279,10 +279,6 @@ async def read_bookkeeping_catalog(
 
     for binding in bindings:
         key = (binding.schema, binding.table)
-
-        if key in triggers:
-            continue
-
         kind = await introspector.find_relation(schema=binding.schema, relation=binding.table)
         triggers[key] = (
             None

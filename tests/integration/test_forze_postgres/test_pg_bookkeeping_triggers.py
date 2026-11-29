@@ -428,3 +428,22 @@ async def test_startup_refuses_a_bump_restricted_to_some_columns(pg_client: Post
         await validate_postgres_document_bookkeeping(PostgresIntrospector(client=pg_client), [spec])
 
     assert refused.value.code == "postgres_bookkeeping_validation_failed"
+
+
+async def test_a_function_of_a_forze_name_returning_no_trigger_is_refused(
+    pg_client: PostgresClient,
+) -> None:
+    schema = await _schema(pg_client)
+    await _apply(
+        pg_client,
+        f"CREATE TABLE {schema}.t (id uuid PRIMARY KEY, rev integer NOT NULL);"
+        f"CREATE FUNCTION {schema}.forze_bump_revision() RETURNS void LANGUAGE sql AS 'SELECT';",
+    )
+
+    deltas = await _bookkeeping_diff(
+        pg_client, BookkeepingBinding(route="t", schema=schema, table="t")
+    )
+
+    assert [block.finding for delta in deltas for block in delta.refusals] == [
+        "bookkeeping_function_not_trigger"
+    ]

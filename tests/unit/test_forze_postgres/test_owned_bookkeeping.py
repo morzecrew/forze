@@ -3,11 +3,18 @@ and what ``forze schema diff`` makes of a catalog against them."""
 
 from __future__ import annotations
 
+from uuid import uuid4
+
 import attrs
 import pytest
 
 from forze.base.exceptions import CoreException
-from forze_postgres import PostgresClient, PostgresDepsModule, owned_relations
+from forze_postgres import (
+    PostgresClient,
+    PostgresDepsModule,
+    owned_relations,
+    resolve_owned_relations,
+)
 from forze_postgres.execution.deps.configs import PostgresDocumentConfig
 from forze_postgres.kernel.catalog.introspect import TriggerInfo
 from forze_postgres.kernel.catalog.owned import (
@@ -15,6 +22,7 @@ from forze_postgres.kernel.catalog.owned import (
     BookkeepingCatalog,
     bookkeeping_blocks,
     diff_bookkeeping,
+    render_diff,
     render_sql,
 )
 from forze_postgres.kernel.catalog.owned.bookkeeping import BUMP_SOURCE, HISTORY_SOURCE
@@ -150,6 +158,22 @@ class TestTheBinding:
 
         assert binding.tenant_aware
 
+    async def test_a_tenant_scoped_route_is_bound_once_per_tenant(self) -> None:
+        deps = PostgresDepsModule(
+            client=PostgresClient(),
+            rw_documents={"t": _config(lambda tenant: ("app", f"t_{tenant.hex[:4]}"))},
+        )
+        one, two = uuid4(), uuid4()
+
+        unbound = await resolve_owned_relations(deps, tenants=())
+        bound = await resolve_owned_relations(deps, tenants=[one, two])
+
+        assert (unbound.bookkeeping, unbound.bookkeeping_skipped) == ((), ("t",))
+        assert [(b.route, b.table) for b in bound.bookkeeping] == [
+            (f"t[{one}]", f"t_{one.hex[:4]}"),
+            (f"t[{two}]", f"t_{two.hex[:4]}"),
+        ]
+
     def test_routes_over_one_table_are_joined(self) -> None:
         deps = PostgresDepsModule(
             client=PostgresClient(),
@@ -253,6 +277,30 @@ class TestTheDiff:
         (delta,) = _diff(ORDERS, (restricted,))
 
         assert [block.finding for block in delta.warnings] == ["bookkeeping_trigger_differs"]
+
+    def test_an_inherited_clone_that_differs_is_changed_on_the_parent(self) -> None:
+        clone = attrs.evolve(_BUMP, inherited=True, enabled=False)
+
+        (delta,) = _diff(ORDERS, (clone,))
+        (warning,) = delta.warnings
+
+        assert warning.finding == "bookkeeping_trigger_differs"
+        assert warning.commented == ()
+        assert "change it there" in " ".join(warning.comments)
+
+    def test_a_bump_of_some_columns_gets_no_second_one_beside_it(self) -> None:
+        own = _trigger("orders_rev", 1 | 2 | 16, "rev_bump", columns=True)
+
+        (delta,) = _diff(ORDERS, (own,))
+
+        assert [block.finding for block in delta.warnings] == ["bookkeeping_bump_restricted"]
+        assert delta.statements == ()
+
+    def test_the_diff_text_heads_each_route_with_the_version(self) -> None:
+        text = render_diff(_diff(ORDERS, ()), version="9.9.9")
+
+        assert "-- forze 9.9.9 · app.orders (orders): " in text
+        assert "CREATE TRIGGER forze_bump_revision BEFORE UPDATE ON app.orders" in text
 
     def test_a_partition_inheriting_forzes_trigger_gets_no_second_one(self) -> None:
         assert _diff(ORDERS, (attrs.evolve(_BUMP, inherited=True),)) == []

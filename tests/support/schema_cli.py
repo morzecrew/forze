@@ -85,3 +85,18 @@ database_bookkept = PostgresDepsModule(
     },
 )
 """An application route kept by database bookkeeping, with history, beside one that is not."""
+
+CLI_BOOKKEPT_SCHEMA: Final = "forze_schema_cli_bk"
+"""The schema the CLI's bookkeeping integration test keeps its application table in."""
+
+cli_bookkept = PostgresDepsModule(
+    client=PostgresClient(),
+    rw_documents={
+        "notes": PostgresDocumentConfig(
+            read=(CLI_BOOKKEPT_SCHEMA, "notes"),
+            write=(CLI_BOOKKEPT_SCHEMA, "notes"),
+            bookkeeping_strategy="database",
+        ),
+    },
+)
+"""An application table kept by database bookkeeping, for ``forze schema`` run end to end."""
