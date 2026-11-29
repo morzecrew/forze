@@ -34,12 +34,13 @@ The SDK's default boundaries top out at 10 000 and start at 0/5/10 — a ladder 
 *seconds*. Forze records **milliseconds**, so under the default every sub-5 ms operation
 collapses into one bucket and every request over 10 s into the overflow: the p50 of a fast
 handler and the p99 of a slow one become equally unreadable. This ladder is roughly
-logarithmic from 1 ms to a minute, which is the range these two instruments actually span.
+logarithmic from 1 ms to a minute, which is the range these instruments actually span.
 """
 
 MILLISECOND_HISTOGRAM_INSTRUMENTS: Final[tuple[str, ...]] = (
     "forze.operation.duration",
     "forze.durable.run.duration",
+    "forze.event_loop.lag",
 )
 """Instruments the ms ladder is installed on.
 
