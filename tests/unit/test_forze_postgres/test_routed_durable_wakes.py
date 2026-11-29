@@ -146,3 +146,47 @@ async def test_a_routed_database_that_could_not_connect_at_first_asks_once_it_li
 
     # Runs announced while it could not connect were heard by nobody: its first listen asks.
     assert heard == [None, None]
+
+
+async def test_tenants_sharing_a_database_share_its_listener_until_the_last_pool_closes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    routed = _routed()
+    listening: list[str] = []
+    stopped: list[str] = []
+
+    async def held(self: PostgresDurableRunWakes, wake: DurableRunWake) -> None:
+        listening.append(self.dsn)  # type: ignore[arg-type]
+
+        try:
+            await asyncio.Event().wait()
+
+        finally:
+            stopped.append(self.dsn)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(PostgresDurableRunWakes, "listen", held)
+    first, second = _Pool(), _Pool()
+    first.release.set()
+    second.release.set()
+    # Two tenants' pools on one database.
+    routed._route_dsns[id(first)] = "db"
+    routed._route_dsns[id(second)] = "db"
+    listener = asyncio.create_task(
+        RoutedPostgresDurableRunWakes(client=routed).listen(lambda _: None)
+    )
+    await asyncio.sleep(0.01)
+
+    try:
+        assert listening == ["db"]  # one listener for the database, not one per pool
+
+        await routed._dispose_client(first)  # type: ignore[arg-type]
+        await asyncio.sleep(0.01)
+        assert stopped == []  # the other tenant's pool still needs it
+
+        await routed._dispose_client(second)  # type: ignore[arg-type]
+        await asyncio.sleep(0.01)
+        assert stopped == ["db"]
+
+    finally:
+        listener.cancel()
+        await asyncio.gather(listener, return_exceptions=True)
