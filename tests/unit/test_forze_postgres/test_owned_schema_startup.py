@@ -62,6 +62,8 @@ pytestmark = pytest.mark.unit
         ("numeric", "numeric", "numeric(5,2)", True, True),
         ("numeric(5,2)", "numeric", "numeric(5,2)", False, False),
         ("numeric(10,4)", "numeric", "numeric(10,2)", True, True),
+        # numeric(p) keeps no fraction at all.
+        ("numeric(10,2)", "numeric", "numeric(10)", True, True),
         # Fewer integer digits at the same scale overflow with an error instead.
         ("numeric(10,2)", "numeric", "numeric(8,2)", True, False),
         ("numeric(10,2)", "numeric", "numeric(12,4)", False, False),
@@ -74,6 +76,16 @@ def test_a_type_modifier_that_rounds_or_refuses_a_write_is_narrower(
     found = PostgresType(base=base, is_array=False, not_null=True, formatted=formatted)
 
     assert (narrower(declared, found), rounds(declared, found)) == (narrow, rounding)
+
+
+def test_an_array_column_is_never_read_as_rounding() -> None:
+    # An array of another precision is a type change, which the family check reports.
+    found = PostgresType(
+        base="timestamptz", is_array=True, not_null=True, formatted="timestamp(0) with time zone[]"
+    )
+
+    assert not rounds("timestamptz", found)
+    assert not narrower("timestamptz", found)
 
 
 def _counter() -> BoundOwnedRelation:

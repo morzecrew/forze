@@ -49,6 +49,32 @@ async def test_the_mock_leaves_another_authz_routes_grants_alone() -> None:
     assert await held(principal, tenant) == {"analyst"}
 
 
+async def test_the_mock_keeps_the_grants_with_no_authz_route() -> None:
+    # As detach_keeps_roles=True keeps the real plane's roles.
+    state = MockState()
+    management = MockTenantManagementPort(state=state, authz_route=None)
+    principal, tenant = uuid4(), (await management.provision_tenant()).tenant_id
+    grant, held = seeded_permissions(MockAuthzDecisionPort(state=state))
+    await grant(principal, "analyst", tenant)
+    await management.attach_principal(principal, tenant)
+
+    await management.detach_principal(principal, tenant)
+
+    assert await held(principal, tenant) == {"analyst"}
+
+
+async def test_leaving_a_tenant_the_mock_never_made_still_drops_its_grants() -> None:
+    # The real plane revokes the roles before it looks for a membership.
+    state = MockState()
+    principal, tenant = uuid4(), uuid4()
+    grant, held = seeded_permissions(MockAuthzDecisionPort(state=state))
+    await grant(principal, "analyst", tenant)
+
+    await MockTenantManagementPort(state=state).detach_principal(principal, tenant)
+
+    assert await held(principal, tenant) == set()
+
+
 async def test_the_mock_module_drops_grants_on_the_route_it_names() -> None:
     module = MockDepsModule(
         identity=MockIdentityConfig(
