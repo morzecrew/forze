@@ -6956,7 +6956,7 @@ honouring <code>HTTP_PROXY</code>, since <code>requests</code> would otherwise r
 <td>via <code>TenantProvisionerPort</code></td>
 </tr>
 <tr>
-<td>Token signing (RS256 / ES256)</td>
+<td>Token signing (RS256 / ES256 / EdDSA)</td>
 <td><code>VaultTransitSigner</code> (Transit)</td>
 <td>via the identity authn signer</td>
 </tr>
@@ -6974,8 +6974,9 @@ honouring <code>HTTP_PROXY</code>, since <code>requests</code> would otherwise r
 <li><strong>Transit</strong> is a separate mount from KV. <code>VaultTransitKeyManagement</code> is the <abbr title="Key Management Service">KMS</abbr>
   backend for <a href="../../identity-tenancy-enc/encryption/">envelope encryption</a> (the KEK never
   leaves Vault), <code>VaultTransitTenantProvisioner</code> creates a tenant's Transit key
-  on onboarding, and <code>VaultTransitSigner</code> signs JWTs (RS256/ES256) without the
-  private key leaving Vault.</li>
+  on onboarding, and <code>VaultTransitSigner</code> signs JWTs without the private key leaving
+  Vault: <code>RS256</code> with an <code>rsa-2048</code> (or larger) key, <code>ES256</code> with <code>ecdsa-p256</code>, and
+  <code>EdDSA</code> with <code>ed25519</code>, whose public key the <abbr title="JSON Web Key Set">JWKS</abbr> serves as an <code>OKP</code> key.</li>
 <li>KV v2 assigns <strong>native version tokens</strong>, so the secrets lifecycle plane
   (watchers, hot reload, the rotator) works over Vault without content hashing —
   and <code>current_version</code> is served from KV metadata, never reading the payload.

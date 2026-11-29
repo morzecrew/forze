@@ -7146,8 +7146,8 @@ forward).</p>
 </tr>
 <tr>
 <td>Run wakes (<code>DurableRunWakeSource</code>)</td>
-<td>Postgres <code>LISTEN</code></td>
-<td><code>PostgresDurableRunWakes</code> — see <a href="../../../data-events/durable-execution/#starting-runs-when-they-are-recorded">Durable execution → Starting runs when they are recorded</a></td>
+<td>Postgres <code>LISTEN</code>, MongoDB change streams</td>
+<td><code>PostgresDurableRunWakes</code>, <code>RoutedPostgresDurableRunWakes</code> (one listener per routed database), <code>MongoDurableRunWakes</code> — see <a href="../../../data-events/durable-execution/#starting-runs-when-they-are-recorded">Durable execution → Starting runs when they are recorded</a></td>
 </tr>
 </tbody>
 </table>

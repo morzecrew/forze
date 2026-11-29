@@ -11535,6 +11535,9 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 <p><strong>Durable runs start when recorded.</strong> <code>durable_recovery_background_lifecycle_step(wake=...)</code> sweeps when a <code>DurableRunWakeSource</code> hears one: <code>PostgresDurableRunWakes</code> with <code>PostgresDurableRunConfig(wake_channel=...)</code>, or <code>MockState.durable_wakes</code>. Idle workers sleep until a delayed run is due (<code>DurableRunDueAware</code>).</p>
 </li>
 <li>
+<p><strong>More durable wakes.</strong> Retries and requeues wake recovery like a recorded run. <code>MongoDurableRunWakes</code> hears the run collection through a change stream (replica set or sharded), and <code>RoutedPostgresDurableRunWakes</code> listens on each database a <code>RoutedPostgresClient</code> routes to.</p>
+</li>
+<li>
 <p><strong>Keyed timers for durable runs.</strong> <code>enqueue(..., coalesce_due=DurableCoalesceDue.SOONER | REPLACE)</code> lets a submit that joins the waiting run move its due time, sooner only or re-armed as a debounce, and <code>run_in=</code> / <code>available_in=</code> delays a run on the store's clock.</p>
 </li>
 <li>
@@ -11547,7 +11550,7 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 <p><strong>A generated update can refuse a stale revision instead of merging it</strong>: <code>AggregateKit(strict_revision=True)</code> or <code>build_document_registry(strict_revision=True)</code> raises <code>revision_mismatch</code> for any revision but the stored one, as <code>update(..., merge=False)</code> does.</p>
 </li>
 <li>
-<p><strong>Access tokens can be signed with EdDSA</strong>: <code>LocalAsymmetricSigner(private_key=&lt;Ed25519 key&gt;, algorithm="EdDSA")</code>, published by <code>jwks_document</code> as an <code>OKP</code> key.</p>
+<p><strong>Access tokens can be signed with EdDSA</strong>: <code>LocalAsymmetricSigner(private_key=&lt;Ed25519 key&gt;, algorithm="EdDSA")</code>, or <code>VaultTransitSigner(algorithm="EdDSA")</code> over an <code>ed25519</code> Transit key, published by <code>jwks_document</code> as an <code>OKP</code> key.</p>
 </li>
 <li>
 <p><strong>An outbound HTTP client reads an upstream's own retry header on a 429</strong>: <code>HttpConfig(retry_after_headers=(RetryAfterHeader("X-Lognex-Retry-After", "milliseconds"), ...))</code>, or <code>HttpSettings(retry_after_headers={name: unit})</code>, read in order before <code>Retry-After</code> into the error's <code>retry_after</code>.</p>
