@@ -38,7 +38,9 @@ def split_sql(text: str) -> list[str]:
             continue
 
         # A dollar-quoted body, ``$tag$ … $tag$``, holds ``;`` of its own.
-        if char == "$" and (dollar := re.match(r"\$[A-Za-z_]*\$", text[position:])):
+        if char == "$" and (
+            dollar := re.match(r"\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$", text[position:])
+        ):
             end = text.index(dollar.group(), position + len(dollar.group())) + len(dollar.group())
             current.append(text[position:end])
             position = end
