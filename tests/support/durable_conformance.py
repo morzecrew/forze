@@ -1797,8 +1797,8 @@ async def run_wake_scenario(
 
     A recorded run, a delayed one, a join that moves a waiting run's due time, a retry
     and a requeue are each heard under the run's own function; a join that keeps the due
-    time, a submit that claims its own run (``wake=False``), a claim and a landing are
-    not. Each source says it is listening first. *quiet* is how long silence is awaited.
+    time, a submit made with ``wake=False`` (recording a run or moving one's due time), a
+    claim and a landing are not. Each source says it is listening first. *quiet* is how long silence is awaited.
     """
 
     heard: asyncio.Queue[str | None] = asyncio.Queue()
@@ -1837,6 +1837,21 @@ async def run_wake_scenario(
             "other", input_json=None, coalesce_key="t", coalesce_due=DurableCoalesceDue.SOONER
         )
         out["join_moving_due"] = await next_heard()
+        await store.enqueue(
+            "quiet",
+            input_json=None,
+            coalesce_key="q",
+            available_in=timedelta(hours=1),
+            wake=False,
+        )
+        await store.enqueue(
+            "quiet",
+            input_json=None,
+            coalesce_key="q",
+            coalesce_due=DurableCoalesceDue.SOONER,
+            wake=False,
+        )
+        out["unannounced_join_moving_due"] = await silence()
 
         own = await store.enqueue("retried", input_json=None, wake=False)
         out["claimed_by_its_submitter"] = await silence()
@@ -1872,6 +1887,7 @@ WAKE_OUTCOME: dict[str, Any] = {
     "delayed": "timer",
     "join_keeping_due": [],
     "join_moving_due": "timer",
+    "unannounced_join_moving_due": [],
     "claimed_by_its_submitter": [],
     "claim": [],
     "retry": "retried",

@@ -240,8 +240,9 @@ durable_recovery_background_lifecycle_step(
 
 Change streams need a replica set or a sharded cluster. On a standalone server the source
 logs once and listens to nothing, and the worker sweeps on its interval. It watches the
-collection the store resolves with no tenant bound. A run `run_now` records carries
-`wake: false`, so the stream skips its insert. The mock's source is `MockState.durable_wakes`.
+collection the store resolves with no tenant bound. A write made with `wake=False`, such as
+the insert `run_now` makes, stamps `unannounced_at`, and the stream skips it. The mock's
+source is `MockState.durable_wakes`.
 
 Every self-hosted store also says when its earliest delayed run is due. A worker that has
 nothing due sleeps until that run is due rather than for a whole interval, wake or not, so

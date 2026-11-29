@@ -28,16 +28,18 @@ _WAITING: Final[list[dict[str, Any]]] = [
     {
         "$match": {
             "$or": [
-                # A run recorded, unless its submitter claims it itself (``wake=False``).
+                # A run recorded, unless its submitter asked for no wake (``wake=False``).
                 {
                     "operationType": "insert",
                     "fullDocument.status": _PENDING,
-                    f"fullDocument.{UNANNOUNCED_FIELD}": {"$ne": False},
+                    f"fullDocument.{UNANNOUNCED_FIELD}": {"$exists": False},
                 },
                 # A run back to pending (a retry, a requeue), or a waiting run's due time
-                # moved by a joining submit. A claim, a renewal or a landing sets neither.
+                # moved by a joining submit, unless that submit asked for no wake. A
+                # claim, a renewal or a landing sets neither field.
                 {
                     "operationType": "update",
+                    f"updateDescription.updatedFields.{UNANNOUNCED_FIELD}": {"$exists": False},
                     "$or": [
                         {"updateDescription.updatedFields.status": _PENDING},
                         {"updateDescription.updatedFields.available_at": {"$exists": True}},
