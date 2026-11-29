@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **A burst of stream appends can go in one call.** `StreamCommandPort.append_many([StreamAppend(...)])` appends to any mix of streams and returns ids in input order; Redis sends one `MULTI`/`EXEC`, other adapters loop `append`. An adapter implementing the port without subclassing it must add the method.
+
 - **`forze schema sql` prints the triggers database bookkeeping needs.** Each `rw_documents` route with `bookkeeping_strategy="database"` gets a `forze_bump_revision` trigger, and with `history=` two `forze_write_history` ones; `forze schema diff` reports one missing or changed.
 
 - `ErrorRendering` for `register_exception_handlers` renders errors as RFC 9457 problem documents and sets a status per error code. The security and logging middlewares answer in the same shape, and `apply_openapi_conventions` documents it.

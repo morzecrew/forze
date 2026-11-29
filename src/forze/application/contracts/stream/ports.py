@@ -10,6 +10,7 @@ from .value_objects import (
     ConsumerLag,
     OffsetReset,
     PendingEntry,
+    StreamAppend,
     StreamMessage,
     StreamPosition,
 )
@@ -421,3 +422,31 @@ class StreamCommandPort[M](Protocol):
             payload contract.
         """
         ...  # pragma: no cover
+
+    # ....................... #
+
+    async def append_many(self, items: Sequence[StreamAppend[M]]) -> list[str]:
+        """Append every item, each to its own stream, and return their ids in input order.
+
+        Each item is appended as :meth:`append` would append it with the same arguments,
+        and the items for one stream are appended in input order. An empty *items*
+        appends nothing.
+
+        This default calls :meth:`append` once per item, so it fails as those calls
+        would: the items before a failure stay appended, the failing one raises, and
+        none after it is attempted. A backend that batches the items in fewer round
+        trips overrides it and documents how its batch fails. An adapter that implements
+        this port without subclassing it does not inherit the default and must define it.
+        """
+
+        return [
+            await self.append(
+                item.stream,
+                item.payload,
+                type=item.type,
+                key=item.key,
+                timestamp=item.timestamp,
+                headers=item.headers,
+            )
+            for item in items
+        ]

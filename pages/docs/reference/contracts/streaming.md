@@ -28,7 +28,7 @@ consumption comes in two disciplines, named for how they acknowledge — per-mes
 
 | Dep key | Port | Methods |
 |---------|------|---------|
-| `StreamCommandDepKey` | producer | `append` |
+| `StreamCommandDepKey` | producer | `append`, `append_many` |
 | `StreamQueryDepKey` | reader | `read` (by offset), `tail` (follow) |
 | `AckStreamGroupQueryDepKey` | ack consumer group | `read`, `tail`, `ack`, `claim`, `pending` |
 | `AckStreamGroupAdminDepKey` | ack group admin | `ensure_group` |
@@ -45,6 +45,18 @@ for exactly-once *effect*. A plain reader replays from any offset. The commit su
 `ctx.stream.commit_query(spec)` / `ctx.stream.commit_admin(spec)`; the other ports resolve
 by dep key. For picking a model, see
 [Messaging delivery models](../../data-events/messaging-delivery-models.md).
+
+`append_many(items)` appends a batch of `StreamAppend` values, each naming its own stream, and
+returns their ids in input order; each stream receives its items in input order. Redis sends
+the batch in one `MULTI`/`EXEC` round trip. The mock and Kafka append one item at a time, and
+so does any adapter that keeps the port's default. How a batch fails is the backend's:
+
+- **One at a time**: the items before a failure stay appended, and none after it is tried.
+- **Redis**: a batch Redis refuses while queuing, or loses to a dropped connection before
+  `EXEC`, appends nothing. An item that fails while `EXEC` runs (a stream key holding
+  another type) fails alone, and the call raises with the others appended.
+- **End-to-end encryption**: every payload is sealed before the batch reaches the backend,
+  so a payload that cannot be sealed fails the call with nothing appended.
 
 ## Pub/sub
 

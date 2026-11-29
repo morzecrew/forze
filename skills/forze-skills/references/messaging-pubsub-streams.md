@@ -38,6 +38,16 @@ stream = ctx.deps.resolve_configurable(
 entry_id = await stream.append("orders", payload, type="order.created")
 ```
 
+To append a burst, to one stream or many, pass `StreamAppend` values to `append_many`: the ids come back in input order, and Redis sends the whole batch in one round trip.
+
+```python
+from forze.application.contracts.stream import StreamAppend
+
+ids = await stream.append_many(
+    [StreamAppend(stream=f"table:{c.table_id}", payload=c, type=c.kind) for c in commands]
+)
+```
+
 Use `StreamQueryDepKey` for `read` / `tail`. Consumer groups come in two disciplines: `AckStreamGroupQueryDepKey` for per-message ack + `claim` recovery (Redis-class), and `CommitStreamGroupQueryDepKey` for per-partition offset `commit` on a Kafka-class log (with a `CommitStreamGroupAdminDepKey` for `ensure_topic` / `ensure_group` / `reset_offsets` / `lag`). `MockDepsModule` registers all of them. In production, `RedisDepsModule` wires the ack discipline via `streams={route: RedisStreamConfig()}` (stream query/command + `AckStreamGroup*` keys), and `KafkaDepsModule` wires the commit discipline via `streams=` / `commit_groups=` (`CommitStreamGroupQueryDepKey` / `CommitStreamGroupAdminDepKey`):
 
 ```python

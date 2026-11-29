@@ -217,6 +217,16 @@ class RoutedRedisClient(DsnRoutedTenantClientBase[RedisClient], RedisClientPort)
             limit=limit,
         )
 
+    async def xadd_many(
+        self,
+        entries: Sequence[tuple[str, JsonDict]],
+        *,
+        maxlen: int | None = None,
+        approx: bool = True,
+    ) -> list[str]:
+        inner = await self._get_client()
+        return await inner.xadd_many(entries, maxlen=maxlen, approx=approx)
+
     async def xread(
         self,
         streams: dict[str, str],

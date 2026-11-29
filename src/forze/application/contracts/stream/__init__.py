@@ -23,6 +23,7 @@ from .value_objects import (
     OffsetReset,
     OffsetResetKind,
     PendingEntry,
+    StreamAppend,
     StreamMessage,
     StreamPosition,
     UndecodableStreamPayload,
@@ -33,6 +34,7 @@ from .value_objects import (
 __all__ = [
     "AckGroupDepth",
     "PendingEntry",
+    "StreamAppend",
     "StreamMessage",
     "StreamPosition",
     "UndecodableStreamPayload",

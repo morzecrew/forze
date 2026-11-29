@@ -71,6 +71,37 @@ class StreamMessage[M]:
 
 @final
 @attrs.define(slots=True, kw_only=True, frozen=True)
+class StreamAppend[M]:
+    """One message for :meth:`~forze.application.contracts.stream.StreamCommandPort.append_many`.
+
+    The arguments of one :meth:`~forze.application.contracts.stream.StreamCommandPort.append`
+    call, held as a value so a batch can name a stream per message.
+    """
+
+    stream: str
+    """Logical stream name or topic the message is appended to."""
+
+    payload: M
+    """Structured payload carried by the message."""
+
+    type: str | None = None
+    """Optional message type or category."""
+
+    key: str | None = None
+    """Optional partitioning key for the message."""
+
+    timestamp: datetime | None = None
+    """Optional timestamp associated with the message."""
+
+    headers: Mapping[str, str] | None = None
+    """String-to-string transport metadata, as ``append`` takes it."""
+
+
+# ....................... #
+
+
+@final
+@attrs.define(slots=True, kw_only=True, frozen=True)
 class PendingEntry:
     """Delivered-but-unacknowledged entry of a stream consumer group.
 

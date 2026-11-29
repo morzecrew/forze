@@ -21,6 +21,7 @@ from forze.application.contracts.stream import (
     AckStreamGroupAdminPort,
     AckStreamGroupQueryPort,
     PendingEntry,
+    StreamAppend,
     StreamCommandPort,
     StreamMessage,
     StreamQueryPort,
@@ -183,6 +184,35 @@ class RedisStreamAdapter[M: BaseModel](
         )
 
         return await self.client.xadd(_stream_physical(self, stream), data, maxlen=self.max_entries)
+
+    # ....................... #
+
+    async def append_many(self, items: Sequence[StreamAppend[M]]) -> list[str]:
+        """Append every item in one ``MULTI``/``EXEC`` round trip; ids come back in input order.
+
+        Entries reach Redis in input order, so each stream keeps it, and no other client's
+        command lands between them. Redis refuses the whole batch when it refuses an entry
+        while queuing it (out of memory, for example), and nothing is appended when the
+        connection drops before ``EXEC``. An entry that fails while ``EXEC`` runs, such as
+        a stream key that holds another type, fails alone: the other entries are appended,
+        and the call raises.
+        """
+
+        entries = [
+            (
+                _stream_physical(self, item.stream),
+                self.codec.encode(
+                    item.payload,
+                    type=item.type,
+                    key=item.key,
+                    timestamp=item.timestamp,
+                    headers=item.headers,
+                ),
+            )
+            for item in items
+        ]
+
+        return await self.client.xadd_many(entries, maxlen=self.max_entries)
 
 
 # ....................... #

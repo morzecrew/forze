@@ -12,6 +12,7 @@ from forze.application.contracts.stream import (
     AckStreamGroupAdminPort,
     AckStreamGroupQueryPort,
     PendingEntry,
+    StreamAppend,
     StreamCommandPort,
     StreamMessage,
     StreamQueryPort,
@@ -135,6 +136,10 @@ class _StubStreamCommand:
         timestamp: datetime | None = None,
     ) -> str:
         return "mid"
+
+    # A structural implementation has to spell this out; a subclass of the port inherits it.
+    async def append_many(self, items: Sequence[StreamAppend[_Msg]]) -> list[str]:
+        return ["mid" for _ in items]
 
 
 class TestStreamQueryPort:
