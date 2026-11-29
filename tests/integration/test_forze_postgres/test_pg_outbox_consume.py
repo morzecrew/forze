@@ -18,7 +18,6 @@ import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager, suppress
 from datetime import timedelta
-from itertools import pairwise
 from typing import Any, Literal
 from unittest.mock import MagicMock, patch
 from urllib.parse import quote
@@ -977,12 +976,27 @@ class TestConsumeBackgroundStep:
         state = MockState()
         runtime = _runtime(pg_client, outbox_table, state)
         batch = ["e0", "e1", "e2"]
+        loop = asyncio.get_running_loop()
+        # When each pass started, and for each failed one the window its backoff was
+        # noted in plus the instant it asked to retry at, all on the loop's clock.
         passes: list[float] = []
+        noted: list[tuple[float, float, int, float]] = []
+        noted_four = asyncio.Event()
         relay_to_queue = OutboxRelay.to_queue
+        note_pass = _OutboxRelayBackgroundStartup._note_pass
 
         async def counting(self: OutboxRelay, *args: Any, **kwargs: Any) -> Any:
-            passes.append(time.monotonic())
+            passes.append(loop.time())
             return await relay_to_queue(self, *args, **kwargs)
+
+        def noting(self: _OutboxRelayBackgroundStartup, key: Any, *, failed: bool) -> None:
+            before = loop.time()
+            note_pass(self, key, failed=failed)
+            failures, retry_at = self.backoffs.get(key, (0, 0.0))
+            noted.append((before, loop.time(), failures, retry_at))
+
+            if len(noted) == 4:
+                noted_four.set()
 
         step = outbox_relay_background_lifecycle_step(
             outbox_spec=_SPEC,
@@ -1003,6 +1017,7 @@ class TestConsumeBackgroundStep:
                 # Quiet loggers: rendering each failed pass's traceback takes longer than a tick.
                 with (
                     patch.object(OutboxRelay, "to_queue", counting),
+                    patch.object(_OutboxRelayBackgroundStartup, "_note_pass", noting),
                     patch("forze_kits.integrations.outbox.lifecycle.logger", MagicMock()),
                     patch("forze_postgres.kernel.client.client.logger", MagicMock()),
                 ):
@@ -1010,7 +1025,7 @@ class TestConsumeBackgroundStep:
                     await step.startup(ctx)
 
                     try:
-                        await asyncio.sleep(1.6)
+                        await asyncio.wait_for(noted_four.wait(), timeout=10)
 
                     finally:
                         await step.shutdown(ctx)
@@ -1020,10 +1035,19 @@ class TestConsumeBackgroundStep:
         finally:
             await pg_client.execute(sql.SQL("DROP FUNCTION {f} CASCADE").format(f=function))
 
-        gaps = [later - earlier for earlier, later in pairwise(passes)]
-        # One pass per tick, waiting 0.2 s, 0.4 s, 0.8 s: four passes in 1.6 s, not forty.
-        assert 3 <= len(passes) <= 5
-        assert gaps[1] > gaps[0] * 1.5
+        # Measured against what the step asked for rather than wall-clock ratios: a pass's
+        # own length is part of the gap to the next one, and a loaded runner stretches it.
+        # One noted failure per pass, so a failed pass ended its tick.
+        assert len(passes) == len(noted) == 4
+        assert [failures for _, _, failures, _ in noted] == [1, 2, 3, 4]
+        # The wait doubles from the interval and stops at retry_max_backoff.
+        for (before, after, _, retry_at), wait in zip(noted, (0.2, 0.4, 0.8, 0.8), strict=True):
+            assert retry_at - after <= wait + 1e-9 and wait <= retry_at - before + 1e-9
+        # No pass ran before the previous one's backoff was waited out.
+        assert all(
+            started >= retry_at
+            for started, (_, _, _, retry_at) in zip(passes[1:], noted, strict=False)
+        )
         # Each pass published the batch once, then rolled back: nothing advanced.
         assert len(_queued(state)) == len(batch) * len(passes)
         assert all(row["status"] == "pending" and row["attempts"] == 0 for row in rows.values())
