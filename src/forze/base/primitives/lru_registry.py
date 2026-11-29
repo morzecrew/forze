@@ -34,17 +34,31 @@ _creating_slot: ContextVar[Any | None] = ContextVar(
     default=None,
 )
 
-_held_leases: ContextVar[Sequence[tuple[Any, Any, Any]]] = ContextVar(
+
+@attrs.define(slots=True, eq=False)
+class _Lease:
+    """One ``use`` scope's hold on an entry, as its context records it."""
+
+    registry: Any
+    key: Any
+    entry: Any
+
+    open: bool = True
+    """Cleared when the scope exits, by whichever context closes it: a task that copied the
+    record before then must not take the entry on the strength of a scope that is gone."""
+
+
+_held_leases: ContextVar[Sequence[_Lease]] = ContextVar(
     "lru_registry_held_leases",
     default=(),
 )
-"""The ``(registry, logical key, entry)`` leases open ``use`` scopes hold in this context.
+"""The leases open ``use`` scopes hold in this context.
 
 A nested :meth:`GuardedLruRegistry.use` for a key its own context already leases, or for
 another key on the same slot, takes that entry again rather than waiting for it to drain:
 the drain finishes only after the outer scope exits, which is waiting for the nested call.
 A task started inside the scope inherits the leases, so it reuses the entry too, but only
-while a lease on it is still open and the registry still holds it.
+while that scope is still open and the registry still holds the entry.
 
 Each scope sets a list of its own, never mutating the one it inherited, so it can take its
 lease back out of that list in place when it is closed from another context.
@@ -679,11 +693,15 @@ class GuardedLruRegistry(Generic[K, V, R]):
 
         Live means a scope still holds it (``refcount > 0``), no disposal is under way, and
         the registry still holds it, active or draining: ``close_all`` disposes entries that
-        scopes still hold. A task that outlived the scope it inherited a lease from finds no
-        live entry and takes the ordinary path.
+        scopes still hold. A task that outlived the scope it inherited a lease from finds
+        that lease closed and takes the ordinary path.
         """
 
-        leases = [(k, e) for r, k, e in reversed(_held_leases.get()) if r is self and self._live(e)]
+        leases = [
+            (lease.key, lease.entry)
+            for lease in reversed(_held_leases.get())
+            if lease.open and lease.registry is self and self._live(lease.entry)
+        ]
 
         if not leases:
             return None
@@ -728,7 +746,7 @@ class GuardedLruRegistry(Generic[K, V, R]):
         # Recorded on either path, so a key reached through another key's slot keeps the
         # entry for its own nested calls, even after its own slot changes.
         async with scope as entry:
-            lease = (self, key, entry)
+            lease = _Lease(registry=self, key=key, entry=entry)
             leases = [*_held_leases.get(), lease]
             token = _held_leases.set(leases)
 
@@ -736,17 +754,17 @@ class GuardedLruRegistry(Generic[K, V, R]):
                 yield entry.value
 
             finally:
+                lease.open = False
+
                 try:
                     _held_leases.reset(token)
 
                 except ValueError:
                     # Closed from another context, as the loop closes an abandoned async
                     # generator. The opening context still holds ``leases``; take the lease
-                    # out of it, or a long-lived task would keep every such entry alive.
-                    for index, item in enumerate(leases):
-                        if item is lease:
-                            del leases[index]
-                            break
+                    # out of it (by identity: leases compare as objects), or a long-lived task
+                    # would keep every such entry alive.
+                    leases.remove(lease)
 
     # ....................... #
 

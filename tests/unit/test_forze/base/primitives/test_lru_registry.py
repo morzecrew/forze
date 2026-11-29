@@ -815,7 +815,7 @@ class TestGuardedReentrantUse:
         await reg.evict("a")
         dispose.assert_awaited_once_with("v-a")
         # Nor does the lease stay recorded in the context that opened the scope.
-        assert [lease for lease in _held_leases.get() if lease[0] is reg] == []
+        assert [lease for lease in _held_leases.get() if lease.registry is reg] == []
 
     @pytest.mark.asyncio
     async def test_a_nested_use_after_close_all_does_not_take_the_closed_entry(self) -> None:
@@ -932,3 +932,43 @@ class TestGuardedReentrantUse:
         async with reg.use("a"):
             # "z" has no slot yet: a tenant whose credentials were never resolved.
             assert reg.peek("z") is None
+
+    @pytest.mark.asyncio
+    async def test_a_task_that_outlives_its_scope_waits_while_another_scope_holds_it(
+        self,
+    ) -> None:
+        create = AsyncMock(side_effect=lambda k: f"v-{k}-{create.await_count}")
+        dispose = AsyncMock()
+        reg = GuardedLruRegistry(max_entries=4, create=create, dispose=dispose)
+        release_other = asyncio.Event()
+        other_holds = asyncio.Event()
+        go = asyncio.Event()
+
+        async def other() -> None:
+            async with reg.use("a"):
+                other_holds.set()
+                await release_other.wait()
+
+        async def straggler() -> str:
+            await go.wait()
+
+            async with reg.use("a") as value:
+                return value
+
+        async with reg.use("a") as outer:
+            # Started outside the scope: it holds a lease of its own, not this one.
+            holder = asyncio.create_task(other(), context=contextvars.Context())
+            await other_holds.wait()
+            # Started inside the scope: it inherits this scope's lease.
+            late = asyncio.create_task(straggler())
+            await reg.evict("a")
+
+        # This scope is gone; the other still keeps the drained client alive.
+        go.set()
+        await asyncio.sleep(0.05)
+        assert not late.done(), "an inherited lease must end with the scope that took it"
+
+        release_other.set()
+        await holder
+
+        assert await late != outer
