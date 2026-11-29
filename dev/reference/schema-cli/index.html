@@ -7024,7 +7024,7 @@ whose resolver names one table bind it once. An id that is not a UUID is a usage
 recommended ones, under a header naming the forze version, the table and its adapter. A
 tenant-aware table also gets the <code>tenant_id</code>-leading variant of each scan index. A
 partitioned table, the delivery log, also gets its <code>DEFAULT</code> partition; the other
-partitions are yours.</p>
+partitions are yours, or the <a href="../outbox-schema/#delivery-log">retention step</a>'s.</p>
 <p><code>diff</code> reads its DSN from <code>FORZE_SCHEMA_DSN</code> and refuses <code>--dsn</code>. It reads every relation
 in one <code>READ ONLY</code>, <code>REPEATABLE READ</code> transaction, so its output describes one moment. The
 role the DSN names must have <code>USAGE</code> on the schemas and no write privilege: that role, not

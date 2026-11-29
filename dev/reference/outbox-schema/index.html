@@ -7248,9 +7248,10 @@ pass publishes anything. A single log table holds every tenant's records, so a p
 outbox beside one is only as isolated as the log's <code>tenant_id</code> filtering: a module that
 declares <code>required_tenant_isolation="namespace"</code> refuses it, and needs a per-tenant
 resolver for the log too. <code>storage="retain"</code> refuses the log.</p>
-<p>The table is yours: forze only inserts into it. It declares the table and its <code>DEFAULT</code>
-partition, and never creates, drops or prunes the partitions beside it. Dropping a day's
-partition is its whole retention. Nothing updates or deletes a committed row; the only dead
+<p>The table is yours: the store only inserts into it. forze declares the table and its
+<code>DEFAULT</code> partition; the partitions beside it are yours to keep, or the retention step's
+(below). Dropping a day's partition is its whole retention. Nothing updates or deletes a
+committed row; the only dead
 rows are the inserts of passes that rolled back after a mark, which vacuum clears as usual.
 It is partitioned on <code>published_at</code>:</p>
 <div class="highlight"><pre><span></span><code><span class="k">CREATE</span><span class="w"> </span><span class="k">TABLE</span><span class="w"> </span><span class="n">app</span><span class="p">.</span><span class="n">outbox_delivered</span><span class="w"> </span><span class="p">(</span>
@@ -7279,7 +7280,59 @@ it by day:</p>
 <span class="c1">-- retention: drop the oldest day</span>
 <span class="k">DROP</span><span class="w"> </span><span class="k">TABLE</span><span class="w"> </span><span class="n">app</span><span class="p">.</span><span class="n">outbox_delivered_20261011</span><span class="p">;</span>
 </code></pre></div>
+<p>To have forze keep them, add the retention step to the process that runs the relay. Each
+tick it makes the partitions from the current period to <code>ahead</code> periods on, and detaches and
+drops its partitions whose range ended at least <code>retention</code> ago, by the database's clock:</p>
+<div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">datetime</span><span class="w"> </span><span class="kn">import</span> <span class="n">timedelta</span>
+
+<span class="kn">from</span><span class="w"> </span><span class="nn">forze_postgres</span><span class="w"> </span><span class="kn">import</span> <span class="n">postgres_delivery_log_retention_lifecycle_step</span>
+
+<span class="n">retention</span> <span class="o">=</span> <span class="n">postgres_delivery_log_retention_lifecycle_step</span><span class="p">(</span>
+    <span class="n">specs</span><span class="o">=</span><span class="p">[</span><span class="n">orders_outbox</span><span class="p">],</span>          <span class="c1"># consume-storage routes with a delivery_log</span>
+    <span class="n">retention</span><span class="o">=</span><span class="n">timedelta</span><span class="p">(</span><span class="n">days</span><span class="o">=</span><span class="mi">7</span><span class="p">),</span>
+    <span class="n">period</span><span class="o">=</span><span class="s2">"day"</span><span class="p">,</span>                   <span class="c1"># or "hour"</span>
+    <span class="n">ahead</span><span class="o">=</span><span class="mi">2</span><span class="p">,</span>
+<span class="p">)</span>
+</code></pre></div>
 <ul>
+<li><strong>Its partitions are the ones above</strong>, <code>&lt;log&gt;_YYYYMMDD</code> for a day and <code>&lt;log&gt;_YYYYMMDDHH</code>
+  for an hour, in UTC, built apart and then attached, so <code>forze schema diff</code> reads the log
+  as forze declares it. Each carries the table comment <code>forze delivery log partition</code>, and
+  only a partition carrying it is dropped: never <code>DEFAULT</code>, and never one of yours, whatever
+  its name. To hand the step a partition you made, comment it the same way. A delivery
+  stays in the log for at least <code>retention</code>, and at most one period, one tick's sleep and
+  the tick's own run more, while each drop gets its lock within <code>lock_timeout</code>; a drop that
+  does not waits for a later tick.</li>
+<li><strong>One worker at a time, one partition at a time.</strong> Every step of a rotation, the read of
+  the partitions, each partition made and each dropped, is a transaction of its own that
+  first takes an advisory lock for the log; a rotation that finds another replica holding
+  it does nothing, so the step runs on every replica. So the log, and <code>DEFAULT</code> while an
+  attach checks it, are locked for one partition at a time, however many are made or
+  dropped. A drop locks the partition before reading its comment again, so a comment you
+  clear meanwhile keeps it.</li>
+<li><strong>Each statement runs at most <code>lock_timeout</code></strong>, 100 ms by default, its lock wait included,
+  and a partition that does not finish in time is left for the next tick. A drop holds the
+  log across four statements, so startup refuses a <code>lock_timeout</code> whose four times is not
+  under the route's <code>pass_statement_timeout</code>. Postgres refuses <code>DETACH PARTITION …
+  CONCURRENTLY</code> while a <code>DEFAULT</code> partition exists, so a drop's detach takes the same lock a
+  drop would.</li>
+<li><strong>The <code>DEFAULT</code> partition is only counted</strong>, up to 10,000 rows, wherever its schema, in
+  a transaction of its own: a count that does not finish in time reads as unknown and
+  costs no partition. A period whose range it already holds rows in is left unmade, and
+  each tick logs the count as a warning until you move those rows out. A table of yours
+  that holds a period's name outside the log is reported, and that period left unmade.</li>
+<li><strong>Ticks keep ahead.</strong> Startup refuses an <code>interval</code> (with its <code>jitter</code>) that could sleep
+  past the partitions made ahead. A log kept per tenant, by a resolver or a client routed
+  per tenant, takes <code>tenants=</code> as the counter purge step does.</li>
+<li><strong>Retention bounds the lookup, nothing else.</strong> No forze store reads the log: a row
+  staged again after its row was consumed is delivered again, and consumers dedupe through
+  the inbox. So the shortest retention your lookups can live with is the one to set.</li>
+<li>
+<p>To run a rotation from your own scheduler instead, call <code>rotate_delivery_log(client,
+  table, period=..., ahead=..., retention=..., lock_timeout=...)</code> outside any transaction,
+  since each of its steps commits on its own. It returns what it made, dropped and left, and
+  refuses the settings the step refuses.</p>
+</li>
 <li>
 <p><strong>A row proves a committed delivery:</strong> the event was published and its row's deletion
   committed. An event can have several rows, one per delivery, when it was staged again
