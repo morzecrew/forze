@@ -41,7 +41,8 @@ class ReauthenticationAdapter(ReauthenticationPort):
     at the latest end, before the password is read. A wrong password, or a principal with no
     active password account (checked against the timing dummy hash, as an unknown login is, and
     counted on the principal key alone), records a failure on every key, emits ``LOGIN_FAILED``
-    and raises the uniform ``invalid_credentials``. A right one resets every key, emits
+    and raises the uniform ``invalid_credentials``. A right one resets the login keys (the
+    principal key, shared with the other factors, only expires with its window), emits
     ``REAUTHENTICATED`` and returns ``amr={"pwd"}`` stamped now: the methods are replaced, not
     merged, since one ``auth_time`` cannot say which of several methods was recent.
     """

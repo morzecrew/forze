@@ -225,7 +225,9 @@ Every wrong password counts on a lockout key for the principal and on the keys o
 the account accepts, its username and its email, which failed logins count on too. Once any of
 them is locked, a re-check answers 429 `login_locked`, even with the right password, until the
 latest window ends. So failed logins and wrong re-checks reach the threshold together, and
-guessing here locks the password login as well. A right password resets them all. A principal
+guessing here locks the password login as well. A right password resets the login keys; the
+principal key is shared with the other factors and only expires with its window, so a right
+password never clears another factor's guessing run. A principal
 without a password account counts on its principal key alone. `AuthnDepsModule` refuses
 `reauthentication` routes without `lockout` (`reauthentication_lockout_missing`) unless you pass
 `acknowledge_no_lockout=True`.
