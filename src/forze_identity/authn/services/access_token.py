@@ -17,6 +17,7 @@ from forze.application.contracts.authn import AuthnContext
 from forze.base.exceptions import exc
 from forze.base.primitives import monotonic, utcnow
 
+from ._authn_context import written_context
 from .signing import SignerPort
 
 # ----------------------- #
@@ -52,6 +53,18 @@ def _cacheable(value: object) -> bool:
         return all(isinstance(v, str) for v in value)  # pyright: ignore[reportUnknownVariableType]
 
     return isinstance(value, _FLAT_CLAIM)
+
+
+def _frozen(claims: dict[str, Any]) -> dict[str, Any]:
+    """*claims* with each list held as a tuple, for the cache."""
+
+    return {k: tuple(v) if isinstance(v, list) else v for k, v in claims.items()}  # pyright: ignore[reportUnknownArgumentType]
+
+
+def _thawed(claims: dict[str, Any]) -> dict[str, Any]:
+    """Cached *claims* with each tuple as a fresh list, so a caller changes only its own."""
+
+    return {k: list(v) if isinstance(v, tuple) else v for k, v in claims.items()}  # pyright: ignore[reportUnknownArgumentType]
 
 
 # ....................... #
@@ -126,7 +139,8 @@ class AccessTokenClaims(TypedDict):
     amr: NotRequired[list[str]]
     """How the holder last authenticated, sorted; issued when the identity has a context."""
     auth_time: NotRequired[int]
-    """When that check passed, in Unix seconds; issued when the context has a time."""
+    """When the oldest factor of that check passed, in Unix seconds; issued when the context
+    has a time."""
 
 
 # ....................... #
@@ -264,7 +278,9 @@ class AccessTokenService:
         if epoch is not None:
             payload["pep"] = epoch
 
-        if context is not None and (context.amr or context.auth_time is not None):
+        context = written_context(context)
+
+        if context is not None:
             payload["amr"] = sorted(context.amr)
 
             if context.auth_time is not None:
@@ -327,8 +343,7 @@ class AccessTokenService:
 
         # The deadline again: ``verification_key()`` may have awaited past it.
         if hit is not None and hit[2] == inputs and monotonic() < hit[0]:
-            # Lists are held as tuples: a fresh list each time, so a caller changes only its own.
-            res = {k: list(v) if isinstance(v, tuple) else v for k, v in hit[3].items()}  # pyright: ignore[reportUnknownArgumentType]
+            res = _thawed(hit[3])
 
         else:
             hit = None
@@ -358,8 +373,7 @@ class AccessTokenService:
             and isinstance(key, _IMMUTABLE_KEY)
             and all(_cacheable(v) for v in res.values())
         ):
-            frozen = {k: tuple(v) if isinstance(v, list) else v for k, v in res.items()}  # pyright: ignore[reportUnknownArgumentType]
-            self._remember(digest, (began + ttl, kid, inputs, frozen))
+            self._remember(digest, (began + ttl, kid, inputs, _frozen(res)))
 
         return res
 

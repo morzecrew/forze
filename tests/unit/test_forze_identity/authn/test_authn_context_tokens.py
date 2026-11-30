@@ -38,6 +38,7 @@ from forze_identity.authn.services import (
     Hs256Signer,
     RefreshTokenConfig,
     RefreshTokenService,
+    refresh_token,
 )
 from forze_mock import MockState
 from forze_mock.adapters.document import MockDocumentAdapter
@@ -278,11 +279,13 @@ def test_both_digest_formats_are_pinned() -> None:
     legacy = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"
     segment = "eyJhbXIiOlsicHdkIl0sImF0IjoxNzgwMzE1MjAwfQ"
 
+    # HMAC(pepper, random), unchanged since before the segment existed.
     assert svc.calculate_token_digest(legacy) == (
         "0b99bdb360aa3ea0eb75af809ba843ee74dca47ab6521499912f3fc60683b131"
     )
+    # HMAC(HMAC(pepper, "forze:refresh-token:context"), random || "." || JSON).
     assert svc.calculate_token_digest(f"{legacy}.{segment}") == (
-        "5198fec95a2883795ad4f41ef238c3b647ac731dc5882ab505d6865befcc488f"
+        "2dbb7188a42899d7a9459ba161b65a6d5fa5810bc25f6ee01eabafd93fc27d67"
     )
 
 
@@ -299,3 +302,110 @@ async def test_a_malformed_refresh_token_is_an_invalid_refresh_token(token: str)
         await _Stack().rotate(token)
 
     assert caught.value.summary == "Invalid refresh token"
+
+
+async def test_a_context_at_the_limits_issues_tokens_that_verify_and_refresh() -> None:
+    stack = _Stack()
+    widest = AuthnContext(amr=frozenset(f"{i}" * 32 for i in range(8)), auth_time=_T0)
+    issued = await stack.issue(widest)
+
+    rotated = await stack.rotate(_refresh(issued))
+    context = (await stack.verify(rotated)).context
+
+    assert context is not None
+    assert context.amr == widest.amr
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    [
+        pytest.param(b"", id="same-bytes"),
+        # A label prefixed to the digest input alone would not help: a dotless token decodes to
+        # any bytes, the label's included.
+        pytest.param(refresh_token._CONTEXT_DIGEST_LABEL, id="label-prefixed"),  # pyright: ignore[reportPrivateUsage]
+    ],
+)
+async def test_a_segmented_token_re_encoded_without_its_dot_finds_no_session(
+    prefix: bytes,
+) -> None:
+    # The same bytes, spelled as one dotless token, must not reach the session while dropping
+    # the context that rode it.
+    stack = _Stack()
+    issued = await stack.issue(_LOGIN)
+    random, segment = _refresh(issued).split(".")
+    pad = lambda part: part + "=" * (-len(part) % 4)  # noqa: E731
+    joined = base64.urlsafe_b64decode(pad(random)) + b"." + base64.urlsafe_b64decode(pad(segment))
+
+    with pytest.raises(CoreException) as caught:
+        await stack.rotate(_b64(prefix + joined))
+
+    assert caught.value.summary == "Invalid refresh token"
+
+
+async def test_a_context_without_a_time_round_trips_without_one() -> None:
+    stack = _Stack()
+    issued = await stack.issue(AuthnContext(amr=frozenset({"pwd"})))
+    segment = _refresh(issued).split(".")[1]
+
+    assert _claims(issued)["amr"] == ["pwd"]
+    assert "auth_time" not in _claims(issued)
+    assert base64.urlsafe_b64decode(segment + "=" * (-len(segment) % 4)) == b'{"amr":["pwd"]}'
+
+    rotated = await stack.rotate(_refresh(issued))
+    context = (await stack.verify(rotated)).context
+
+    assert "auth_time" not in _claims(rotated)
+    assert context is not None
+    assert context.amr == frozenset({"pwd"})
+    assert context.auth_time is None
+
+
+async def test_the_context_is_read_without_session_binding() -> None:
+    access = AccessTokenService(signer=Hs256Signer(secret=_SECRET))
+
+    with bind_time_source(FrozenTimeSource(_T0)):
+        token = await access.issue_token(principal_id=uuid4(), context=_LOGIN)
+        assertion = await ForzeJwtTokenVerifier(access_svc=access).verify_token(
+            AccessTokenCredentials(token=token)
+        )
+
+    assert assertion.context == AuthnContext(amr=frozenset({"pwd"}), auth_time=_T0)
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        pytest.param(b"not json", id="not-json"),
+        pytest.param(b"[1]", id="not-an-object"),
+        pytest.param(b'{"at":1780315200}', id="no-amr"),
+        pytest.param(b'{"amr":"pwd"}', id="amr-not-a-list"),
+        pytest.param(b'{"amr":["pwd"],"at":1.5}', id="at-not-an-integer"),
+        pytest.param(b'{"amr":["' + b"x" * 33 + b'"]}', id="method-too-long"),
+    ],
+)
+async def test_a_segment_that_does_not_parse_is_an_invalid_refresh_token(payload: bytes) -> None:
+    # Only a holder of the pepper could mint one whose digest finds a session; it still answers
+    # the uniform refusal, never a server error, and the session it named stays unrotated.
+    stack = _Stack()
+    token = f"{_b64(bytes(range(32)))}.{_b64(payload)}"
+
+    with bind_time_source(stack.clock):
+        session = await stack.sessions.create(
+            CreateSessionCmd(
+                principal_id=uuid4(),
+                refresh_digest=stack.refresh.calculate_token_digest(token),
+                expires_at=_T0 + timedelta(days=1),
+            ),
+            return_new=True,
+        )
+
+    with pytest.raises(CoreException) as caught:
+        await stack.rotate(token)
+
+    assert caught.value.summary == "Invalid refresh token"
+
+    with bind_time_source(stack.clock):
+        page = await stack.sessions.find_many()
+
+    assert [s.id for s in page.hits] == [session.id]
+    assert page.hits[0].rotated_at is None

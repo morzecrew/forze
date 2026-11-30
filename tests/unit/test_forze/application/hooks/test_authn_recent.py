@@ -130,6 +130,9 @@ async def test_an_empty_method_set_accepts_any_method() -> None:
         {"max_age": 300},
         {"max_age": timedelta(minutes=5), "amr": {"pwd"}},
         {"max_age": timedelta(minutes=5), "amr": "pwd"},
+        # A method no context can hold would make the guard refuse everyone.
+        {"max_age": timedelta(minutes=5), "amr": frozenset({""})},
+        {"max_age": timedelta(minutes=5), "amr": frozenset({"x" * 33})},
     ],
 )
 def test_settings_are_validated(kwargs: dict[str, Any]) -> None:
@@ -164,3 +167,22 @@ def test_equality_ignores_the_context() -> None:
 def test_a_naive_auth_time_is_refused() -> None:
     with pytest.raises(CoreException):
         AuthnContext(auth_time=datetime(2026, 1, 1))
+
+
+@pytest.mark.parametrize(
+    "amr",
+    [
+        pytest.param(frozenset(f"m{i}" for i in range(9)), id="too-many-methods"),
+        pytest.param(frozenset({"x" * 33}), id="method-too-long"),
+        pytest.param(frozenset({""}), id="empty-method"),
+    ],
+)
+def test_a_context_no_token_could_carry_is_refused(amr: frozenset[str]) -> None:
+    # The access-token verifier refuses these, so a token minted from one would never verify.
+    with pytest.raises(CoreException):
+        AuthnContext(amr=amr)
+
+
+def test_a_context_at_the_limits_is_accepted() -> None:
+    AuthnContext(amr=frozenset(f"{i}" * 32 for i in range(8)))
+    RecentAuthRequired(max_age=timedelta(minutes=5), amr=frozenset({"x" * 32}))

@@ -205,6 +205,8 @@ class AuthnOrchestrator(AuthnPort):
 
         try:
             assertion = await self.password_verifier.verify_password(credentials)
+            # Taken now, so the lookups below cannot make the password look newer than it is.
+            context = _password_context(assertion)
             identity = await self.resolver.resolve(assertion)
             await self.eligibility.require_authentication_allowed(identity.principal_id)
 
@@ -227,13 +229,7 @@ class AuthnOrchestrator(AuthnPort):
 
             raise
 
-        # A password is a factor check: the login records it, unless the verifier knew better.
-        identity = attrs.evolve(
-            identity,
-            context=assertion.context
-            if assertion.context is not None
-            else AuthnContext(amr=frozenset({"pwd"}), auth_time=utcnow()),
-        )
+        identity = attrs.evolve(identity, context=context)
 
         if self.lockout is not None and digest is not None:
             await self.lockout.record_success(digest)
@@ -369,3 +365,15 @@ class AuthnOrchestrator(AuthnPort):
             issuer_tenant_hint=assertion.issuer_tenant_hint,
             expires_at=assertion.expires_at,
         )
+
+
+# ....................... #
+
+
+def _password_context(assertion: VerifiedAssertion) -> AuthnContext:
+    """The check a passed password records: the verifier's, or ``pwd`` at this moment."""
+
+    if assertion.context is not None:
+        return assertion.context
+
+    return AuthnContext(amr=frozenset({"pwd"}), auth_time=utcnow())

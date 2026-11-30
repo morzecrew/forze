@@ -15,7 +15,13 @@ from .credentials import (
     PasswordFactor,
     RefreshTokenCredentials,
 )
-from .identity import AuthnContext, AuthnIdentity
+from .identity import (
+    AMR_MAX_LENGTH,
+    AMR_MAX_METHODS,
+    AuthnContext,
+    AuthnIdentity,
+    is_amr_method,
+)
 from .lifetime import CredentialLifetime
 from .result import AuthnResult
 from .tokens import (
@@ -33,6 +39,8 @@ from .tokens import (
 __all__ = [
     "AccessTokenCredentials",
     "ApiKeyCredentials",
+    "AMR_MAX_LENGTH",
+    "AMR_MAX_METHODS",
     "AuthnContext",
     "AuthnIdentity",
     "AuthnResult",
@@ -51,4 +59,5 @@ __all__ = [
     "RefreshTokenCredentials",
     "ACT_CLAIM",
     "VerifiedAssertion",
+    "is_amr_method",
 ]
