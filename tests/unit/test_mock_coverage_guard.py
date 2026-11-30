@@ -80,6 +80,22 @@ _EXEMPTIONS: dict[str, tuple[str, str]] = {
         "forze_identity.authn registers it per route, over document ports the mock already "
         "serves, as for authn_totp_lifecycle.",
     ),
+    "authn_webauthn_verifier": (
+        _OTHER_MODULE,
+        "forze_identity.authn registers it per route over document ports the mock serves; the "
+        "mock's orchestrator refuses a route enabling webauthn, since forze_mock cannot import "
+        "the identity plane's verifier, and its software authenticator lives there too.",
+    ),
+    "authn_webauthn_ceremony": (
+        _OTHER_MODULE,
+        "forze_identity.authn registers it per route, over document ports the mock already "
+        "serves, as for authn_webauthn_verifier.",
+    ),
+    "authn_webauthn_credential_lifecycle": (
+        _OTHER_MODULE,
+        "forze_identity.authn registers it per route, over document ports the mock already "
+        "serves, as for authn_webauthn_verifier.",
+    ),
     "document_command_hook": (
         _OTHER_MODULE,
         "A hook around a document's command port, registered by the plane that owns the "

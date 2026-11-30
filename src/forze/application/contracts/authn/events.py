@@ -77,6 +77,20 @@ class AuthnEventKind(StrEnum):
     RECOVERY_CODE_USED = "recovery_code_used"
     """A principal spent one of its recovery codes; ``details`` carry ``remaining``."""
 
+    FACTOR_ENROLLED = "factor_enrolled"
+    """A principal enrolled a factor. ``details`` carry ``factor`` (``webauthn``) and, for a
+    passkey, its :func:`credential_digest` as ``credential``."""
+
+    FACTOR_REMOVED = "factor_removed"
+    """A factor was revoked by its owner or an administrator. ``details`` carry ``factor``,
+    ``revoked_by`` (``owner`` or ``admin``) and, for a passkey, ``credential``. Not emitted for a
+    factor already revoked, nor by the principal-deactivation cascade."""
+
+    WEBAUTHN_SIGN_COUNT_REGRESSION = "webauthn_sign_count_regression"
+    """An authentic passkey assertion carried a signature counter not above the stored one, as a
+    cloned authenticator would; it was refused. ``details`` carry ``credential``, ``stored`` and
+    ``received``."""
+
 
 # ....................... #
 
@@ -98,6 +112,19 @@ def login_digest(login: str) -> str:
     """
 
     return hashlib.sha256(f"lockout:{login.lower()}".encode()).hexdigest()
+
+
+# ....................... #
+
+
+def credential_digest(value: str) -> str:
+    """Short pseudonymous digest of a passkey credential id or user handle, for events and logs.
+
+    The first 16 hex characters of SHA-256 over the value as presented (base64url). Neither is a
+    secret, but logs carry this digest, never the raw value.
+    """
+
+    return hashlib.sha256(value.encode("utf-8", "surrogatepass")).hexdigest()[:16]
 
 
 # ....................... #

@@ -9,6 +9,7 @@ command). Keeping it in core lets every adapter plane (``forze_identity`` and
 user-facing facade and re-exports it permanently.
 """
 
+import hashlib
 from collections.abc import Mapping
 from typing import Any, Final, cast, final
 
@@ -32,6 +33,9 @@ from forze.application.contracts.authn import (
     PrincipalResolverPort,
     TokenVerifierPort,
     VerifiedAssertion,
+    WebAuthnAssertionCredentials,
+    WebAuthnVerifierPort,
+    credential_digest,
     login_digest,
 )
 from forze.base.exceptions import CoreException, ExceptionKind, exc
@@ -48,6 +52,20 @@ _MAX_ACTOR_CHAIN_DEPTH: Final = 10
 # ----------------------- #
 
 
+def webauthn_lockout_key(raw_id: str) -> str:
+    """The lockout key of passkey logins presenting the credential id *raw_id*.
+
+    Outside the :func:`login_digest` namespace, whose logins are not validated and are folded to
+    lowercase: a login spelled ``"webauthn:" + raw_id`` would otherwise share the key, so failed
+    password logins could lock a passkey out, and two ids differing in case would share one.
+    """
+
+    return hashlib.sha256(f"lockout-webauthn:{raw_id}".encode("utf-8", "surrogatepass")).hexdigest()
+
+
+# ....................... #
+
+
 @final
 @attrs.define(slots=True, kw_only=True, frozen=True)
 class AuthnOrchestrator(AuthnPort):
@@ -61,9 +79,9 @@ class AuthnOrchestrator(AuthnPort):
     producing a half-defined identity.
 
     The resolved identity's :attr:`~AuthnIdentity.context` records the factor check: the
-    password path sets the verifier's context, or ``pwd`` at the time it passed; the token path
-    copies the verifier's (``None`` for a token that records none); the API-key path sets none,
-    since a key is not an interactive check.
+    password path sets the verifier's context, or ``pwd`` at the time it passed; the token and
+    passkey paths copy the verifier's (``None`` for one that records none); the API-key path sets
+    none, since a key is not an interactive check.
     """
 
     resolver: PrincipalResolverPort
@@ -80,6 +98,9 @@ class AuthnOrchestrator(AuthnPort):
 
     api_key_verifier: ApiKeyVerifierPort | None = attrs.field(default=None)
     """Optional API key verifier; required when ``"api_key"`` is enabled."""
+
+    webauthn_verifier: WebAuthnVerifierPort | None = attrs.field(default=None)
+    """Optional passkey verifier; required when ``"webauthn"`` is enabled."""
 
     eligibility: PrincipalEligibilityPort
     """Principal eligibility gate applied after credential verification."""
@@ -113,7 +134,8 @@ class AuthnOrchestrator(AuthnPort):
     logins lock exactly like real ones (no account enumeration). A locked
     attempt raises ``exc.throttled`` (HTTP 429) with code ``login_locked`` and the
     unlock instant as ``details["retry_at"]``, which the FastAPI edge sends as
-    ``Retry-After``."""
+    ``Retry-After``. The passkey path is checked the same way, on
+    :func:`webauthn_lockout_key` of the presented credential id."""
 
     # ....................... #
 
@@ -133,6 +155,11 @@ class AuthnOrchestrator(AuthnPort):
                 "AuthnOrchestrator: 'api_key' is enabled but no ApiKeyVerifierPort was wired",
             )
 
+        if "webauthn" in self.enabled_methods and self.webauthn_verifier is None:
+            raise exc.internal(
+                "AuthnOrchestrator: 'webauthn' is enabled but no WebAuthnVerifierPort was wired",
+            )
+
     # ....................... #
 
     @classmethod
@@ -145,6 +172,7 @@ class AuthnOrchestrator(AuthnPort):
         password_verifier: PasswordVerifierPort | None = None,
         token_verifier: TokenVerifierPort | None = None,
         api_key_verifier: ApiKeyVerifierPort | None = None,
+        webauthn_verifier: WebAuthnVerifierPort | None = None,
         actor_claim: str | None = None,
     ) -> "AuthnOrchestrator":
         """Convenience factory mirroring :class:`AuthnSpec` semantics."""
@@ -156,8 +184,90 @@ class AuthnOrchestrator(AuthnPort):
             password_verifier=password_verifier,
             token_verifier=token_verifier,
             api_key_verifier=api_key_verifier,
+            webauthn_verifier=webauthn_verifier,
             actor_claim=actor_claim,
         )
+
+    # ....................... #
+
+    async def _refuse_locked(
+        self,
+        key: str,
+        *,
+        login: str | None,
+        details: Mapping[str, str] | None,
+    ) -> None:
+        """Raise ``login_locked`` while *key* is locked out, emitting ``LOGIN_LOCKED``."""
+
+        locked_until = await self.lockout.locked_until(key) if self.lockout is not None else None
+
+        if locked_until is None:
+            return
+
+        # Throttle-once semantics are not required: every attempt in a
+        # locked window re-emits LOGIN_LOCKED.
+        if self.events is not None:
+            await self.events.emit(
+                AuthnEventKind.LOGIN_LOCKED,
+                login_digest=login,
+                details=details,
+            )
+
+        # Throttle details stay out of the body; only ``Retry-After`` leaves the process.
+        raise exc.throttled(
+            LOCKED_LOGIN_MSG,
+            code=LOCKED_LOGIN_CODE,
+            details={"retry_at": locked_until},
+        )
+
+    async def _record_failure(
+        self,
+        error: CoreException,
+        key: str,
+        *,
+        login: str | None,
+        details: Mapping[str, str] | None,
+    ) -> None:
+        """Count a credential-shaped failure on *key* and emit ``LOGIN_FAILED``.
+
+        Infrastructure errors count for nothing: an outage must not lock users out. The
+        accounting runs after the verifier built the uniform error, so every failure shape takes
+        this one branch with the same extra work, and the verifier's timing parity holds.
+        """
+
+        if error.kind is not ExceptionKind.AUTHENTICATION:
+            return
+
+        if self.lockout is not None:
+            await self.lockout.record_failure(key)
+
+        if self.events is not None:
+            await self.events.emit(
+                AuthnEventKind.LOGIN_FAILED,
+                login_digest=login,
+                details=details,
+            )
+
+    async def _record_success(
+        self,
+        key: str,
+        identity: AuthnIdentity,
+        *,
+        login: str | None,
+        details: Mapping[str, str] | None,
+    ) -> None:
+        """Reset *key*'s window and emit ``LOGIN_SUCCEEDED``."""
+
+        if self.lockout is not None:
+            await self.lockout.record_success(key)
+
+        if self.events is not None:
+            await self.events.emit(
+                AuthnEventKind.LOGIN_SUCCEEDED,
+                principal_id=identity.principal_id,
+                login_digest=login,
+                details=details,
+            )
 
     # ....................... #
 
@@ -173,35 +283,11 @@ class AuthnOrchestrator(AuthnPort):
 
         # One digest serves both collaborators: lockout counter keys and event
         # records carry the pseudonym, never the raw login.
-        digest = (
-            login_digest(credentials.login)
-            if self.lockout is not None or self.events is not None
-            else None
-        )
+        digest = login_digest(credentials.login)
 
         # Lockout gates BEFORE verification on the login *string* — nonexistent
         # logins lock identically to real ones (no account enumeration).
-        locked_until = (
-            await self.lockout.locked_until(digest)
-            if self.lockout is not None and digest is not None
-            else None
-        )
-
-        if locked_until is not None:
-            # Throttle-once semantics are not required: every attempt in a
-            # locked window re-emits LOGIN_LOCKED.
-            if self.events is not None:
-                await self.events.emit(
-                    AuthnEventKind.LOGIN_LOCKED,
-                    login_digest=digest,
-                )
-
-            # Throttle details stay out of the body; only ``Retry-After`` leaves the process.
-            raise exc.throttled(
-                LOCKED_LOGIN_MSG,
-                code=LOCKED_LOGIN_CODE,
-                details={"retry_at": locked_until},
-            )
+        await self._refuse_locked(digest, login=digest, details=None)
 
         try:
             assertion = await self.password_verifier.verify_password(credentials)
@@ -209,22 +295,10 @@ class AuthnOrchestrator(AuthnPort):
             await self.eligibility.require_authentication_allowed(identity.principal_id)
 
         except CoreException as e:
-            # Only credential-shaped failures count toward lockout / LOGIN_FAILED;
-            # infrastructure errors propagate untouched (an outage must not lock
-            # users out). Accounting and emission happen AFTER the verifier built
-            # the uniform error: unknown-login and wrong-password failures take
-            # the identical branch with identical extra work, so the verifier's
-            # Argon2 timing parity (the no-enumeration posture) is preserved.
-            if e.kind is ExceptionKind.AUTHENTICATION:
-                if self.lockout is not None and digest is not None:
-                    await self.lockout.record_failure(digest)
-
-                if self.events is not None:
-                    await self.events.emit(
-                        AuthnEventKind.LOGIN_FAILED,
-                        login_digest=digest,
-                    )
-
+            # Unknown-login and wrong-password failures take the identical branch with
+            # identical extra work, so the verifier's Argon2 timing parity (the
+            # no-enumeration posture) is preserved.
+            await self._record_failure(e, digest, login=digest, details=None)
             raise
 
         # A password is a factor check: the login records it, unless the verifier knew better.
@@ -235,15 +309,47 @@ class AuthnOrchestrator(AuthnPort):
             else AuthnContext(amr=frozenset({"pwd"}), auth_time=utcnow()),
         )
 
-        if self.lockout is not None and digest is not None:
-            await self.lockout.record_success(digest)
+        await self._record_success(digest, identity, login=digest, details=None)
 
-        if self.events is not None:
-            await self.events.emit(
-                AuthnEventKind.LOGIN_SUCCEEDED,
-                principal_id=identity.principal_id,
-                login_digest=digest,
+        return AuthnResult(
+            identity=identity,
+            issuer_tenant_hint=assertion.issuer_tenant_hint,
+            expires_at=assertion.expires_at,
+        )
+
+    # ....................... #
+
+    async def authenticate_with_webauthn(
+        self,
+        credentials: WebAuthnAssertionCredentials,
+    ) -> AuthnResult:
+        if "webauthn" not in self.enabled_methods or self.webauthn_verifier is None:
+            raise exc.authentication(
+                "WebAuthn authentication is not enabled for this route",
+                code="method_disabled",
             )
+
+        # Read before verification, from the response as presented: the orchestrator never
+        # reads a ceremony, and an unknown id locks exactly like a registered one.
+        raw = credentials.credential.get("rawId")
+        raw_id = raw if isinstance(raw, str) else ""
+        key = webauthn_lockout_key(raw_id)
+        details = {"method": "webauthn", "credential": credential_digest(raw_id)}
+
+        await self._refuse_locked(key, login=None, details=details)
+
+        try:
+            assertion = await self.webauthn_verifier.verify_webauthn(credentials)
+            identity = await self.resolver.resolve(assertion)
+            await self.eligibility.require_authentication_allowed(identity.principal_id)
+
+        except CoreException as e:
+            await self._record_failure(e, key, login=None, details=details)
+            raise
+
+        # The verifier knows the check it made: the key's kind, and whether it verified the user.
+        identity = attrs.evolve(identity, context=assertion.context)
+        await self._record_success(key, identity, login=None, details=details)
 
         return AuthnResult(
             identity=identity,

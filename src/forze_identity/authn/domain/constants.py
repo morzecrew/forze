@@ -19,3 +19,6 @@ ISSUER_FORZE_LOCAL_API_KEY: Final[str] = "forze:local_api_key"
 
 ISSUER_FORZE_TOTP: Final[str] = "forze:totp"
 """Stable issuer label for assertions produced by the TOTP verifier."""
+
+ISSUER_FORZE_WEBAUTHN: Final[str] = "forze:webauthn"
+"""Stable issuer label for assertions produced by the passkey verifier."""

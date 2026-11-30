@@ -57,7 +57,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **TOTP secrets are sealed by the keyring** and bound to their principal. Startup refuses TOTP without a keyring or `lockout` unless `TotpConfig` acknowledges it. Three new tables (`spec_contributions(second_factors=True)`); `authn_challenge_purge_lifecycle_step()` deletes expired challenges.
 
+- **Passkeys (WebAuthn).** Install `forze[webauthn]`, enable `"webauthn"` on a route and pass `AuthnDepsModule(webauthn=..., webauthn_config=WebAuthnConfig(...))`: passkeys register, log in through `authenticate_with_webauthn` with the lockout and events, and are listed and revoked. Routes come later.
+
+- **Passkey checks.** Each ceremony is a single-use challenge, and an assertion is checked in a fixed order behind one uniform error; a counter regression emits `WEBAUTHN_SIGN_COUNT_REGRESSION`. Startup refuses a relying-party config a browser would refuse. New table (`spec_contributions(webauthn=True)`).
+
+- `forze_identity.authn.testing.SoftwareAuthenticator` answers passkey ceremonies with the JSON a browser sends, with knobs for its flags, counter, origin and signature, so an application tests passkeys without a browser.
+
 ### Changed
+
+- **`AuthnPort` gains `authenticate_with_webauthn`** (**Breaking** for implementers): add it, raising `authentication` with code `method_disabled` where passkeys are not served. `AuthnMethod` gains `"webauthn"`; an exhaustive match on it needs a case.
 
 - **Startup refuses a database-bookkept table whose revision trigger is `UPDATE OF` some columns** (**Breaking**): an update naming none of them left `rev` as it was. Make it fire on every update, or use `forze_bump_revision`.
 

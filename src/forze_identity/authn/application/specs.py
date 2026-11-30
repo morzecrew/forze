@@ -61,6 +61,12 @@ from ..domain.models.session import (
     Session,
     UpdateSessionCmd,
 )
+from ..domain.models.webauthn import (
+    CreateWebAuthnCredentialCmd,
+    ReadWebAuthnCredential,
+    UpdateWebAuthnCredentialCmd,
+    WebAuthnCredential,
+)
 from .constants import AuthnResourceName
 
 # ----------------------- #
@@ -201,4 +207,24 @@ recovery_code_set_spec = DocumentSpec(
     },
     sensitive=True,
     required_indexes=(DocumentIndex(fields=("principal_id",), unique=True),),
+)
+
+# ....................... #
+# Passkeys
+
+webauthn_credential_spec = DocumentSpec(
+    name=AuthnResourceName.WEBAUTHN_CREDENTIALS,
+    read=ReadWebAuthnCredential,
+    write={
+        "domain": WebAuthnCredential,
+        "create_cmd": CreateWebAuthnCredentialCmd,
+        "update_cmd": UpdateWebAuthnCredentialCmd,
+    },
+    sensitive=True,
+    # Registration checks for the credential id and then inserts: only the unique index refuses
+    # the second of two concurrent registrations of one id. Every login finds its passkey by it.
+    required_indexes=(
+        DocumentIndex(fields=("credential_id",), unique=True),
+        DocumentIndex(fields=("principal_id",)),
+    ),
 )

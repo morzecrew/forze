@@ -1,0 +1,220 @@
+"""Passkey scenarios shared by every document store: the mock, Postgres and Mongo.
+
+Each scenario takes a context whose document plane serves :data:`WEBAUTHN_SPECS` and builds the
+passkey adapters over it, so the same assertions run against each backend's revision checks.
+The software authenticator plays the browser.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from typing import Any
+from uuid import UUID, uuid4
+
+from forze.application.contracts.authn import (
+    AuthnIdentity,
+    VerifiedAssertion,
+    WebAuthnAssertionCredentials,
+    WebAuthnCredentialInfo,
+    WebAuthnRegistrationCredentials,
+)
+from forze.application.execution import ExecutionContext
+from forze.base.exceptions import CoreException
+from forze_identity.authn.adapters.credential_deactivation import (
+    AuthnCredentialDeactivationHelper,
+)
+from forze_identity.authn.adapters.webauthn import WebAuthnAdapter
+from forze_identity.authn.adapters.webauthn_credentials import (
+    WebAuthnCredentialLifecycleAdapter,
+)
+from forze_identity.authn.application.specs import challenge_spec, webauthn_credential_spec
+from forze_identity.authn.services import WebAuthnConfig
+from forze_identity.authn.testing import SoftwareAuthenticator
+from tests.support.second_factor_conformance import GatedReads, challenge_store
+
+# ----------------------- #
+
+WEBAUTHN_SPECS = (challenge_spec, webauthn_credential_spec)
+"""The specs every scenario's context must serve."""
+
+ORIGIN = "https://app.example.com"
+"""The origin the test relying party allows."""
+
+CONFIG = WebAuthnConfig(rp_id="example.com", rp_name="Example", origins={ORIGIN})
+"""The test relying party: UV required, attestation ``none``."""
+
+
+def webauthn_adapter(ctx: ExecutionContext, **kwargs: Any) -> WebAuthnAdapter:
+    kwargs.setdefault("config", CONFIG)
+    kwargs.setdefault("qry", ctx.doc.query(webauthn_credential_spec))
+
+    return WebAuthnAdapter(
+        challenges=challenge_store(ctx),
+        cmd=ctx.doc.command(webauthn_credential_spec),
+        **kwargs,
+    )
+
+
+def lifecycle_adapter(ctx: ExecutionContext, **kwargs: Any) -> WebAuthnCredentialLifecycleAdapter:
+    kwargs.setdefault("cmd", ctx.doc.command(webauthn_credential_spec))
+
+    return WebAuthnCredentialLifecycleAdapter(
+        qry=ctx.doc.query(webauthn_credential_spec),
+        **kwargs,
+    )
+
+
+def authenticator(**kwargs: Any) -> SoftwareAuthenticator:
+    kwargs.setdefault("origin", ORIGIN)
+
+    return SoftwareAuthenticator(**kwargs)
+
+
+async def register(
+    adapter: WebAuthnAdapter,
+    device: SoftwareAuthenticator,
+    principal: UUID,
+    *,
+    label: str | None = None,
+) -> WebAuthnCredentialInfo:
+    """Register a passkey on *device* for *principal*."""
+
+    identity = AuthnIdentity(principal_id=principal)
+    ceremony = await adapter.begin_registration(identity, label=label)
+
+    return await adapter.finish_registration(
+        identity,
+        WebAuthnRegistrationCredentials(
+            ceremony_id=ceremony.ceremony_id,
+            credential=device.create(ceremony.options),
+        ),
+    )
+
+
+async def assertion(
+    adapter: WebAuthnAdapter,
+    device: SoftwareAuthenticator,
+    hint: str | None = None,
+) -> WebAuthnAssertionCredentials:
+    """Begin a login and answer it on *device*, without verifying the answer."""
+
+    ceremony = await adapter.begin_login(hint)
+
+    return WebAuthnAssertionCredentials(
+        ceremony_id=ceremony.ceremony_id,
+        credential=device.get(ceremony.options),
+    )
+
+
+async def login(
+    adapter: WebAuthnAdapter,
+    device: SoftwareAuthenticator,
+    hint: str | None = None,
+) -> VerifiedAssertion:
+    return await adapter.verify_webauthn(await assertion(adapter, device, hint))
+
+
+async def outcome(call: Any) -> str:
+    """``"passed"``, or the code the call was refused with."""
+
+    try:
+        await call
+
+    except CoreException as error:
+        return str(error.code)
+
+    return "passed"
+
+
+# ....................... #
+
+
+async def run_passkey_scenario(ctx: ExecutionContext) -> None:
+    """Two passkeys, a login with each, a duplicate refused, the counter stored, a revocation, and
+    the deactivation cascade."""
+
+    adapter, lifecycle = webauthn_adapter(ctx), lifecycle_adapter(ctx)
+    principal, other = uuid4(), uuid4()
+    phone, key = authenticator(), authenticator(credential_id_length=32)
+
+    first = await register(adapter, phone, principal, label="phone")
+    second = await register(adapter, key, principal)
+
+    for device in (phone, key):
+        verified = await login(adapter, device)
+        assert verified.subject == str(principal)
+
+    # A credential id is registered once, for anyone.
+    copy = authenticator(credential_id=next(iter(phone.credentials)))
+    assert await outcome(register(adapter, copy, other)) == "webauthn_registration_failed"
+    copy.credential_id = next(iter(phone.credentials))
+    assert await outcome(register(adapter, copy, principal)) == "webauthn_registration_failed"
+
+    listed = {info.credential_id: info for info in await lifecycle.list_principal(principal)}
+    assert set(listed) == {first.credential_id, second.credential_id}
+    assert listed[first.credential_id].label == "phone"
+    assert listed[first.credential_id].last_used_at is not None
+
+    stored = await ctx.doc.query(webauthn_credential_spec).find(
+        filters={"$values": {"credential_id": first.credential_id}}
+    )
+    assert stored is not None and stored.sign_count == 2
+
+    await lifecycle.revoke(AuthnIdentity(principal_id=principal), first.credential_id)
+    assert await outcome(login(adapter, phone)) == "invalid_credentials"
+    assert await outcome(login(adapter, key)) == "passed"
+
+    await AuthnCredentialDeactivationHelper(
+        wa_qry=ctx.doc.query(webauthn_credential_spec),
+        wa_cmd=ctx.doc.command(webauthn_credential_spec),
+    ).deactivate_all(principal)
+    assert await outcome(login(adapter, key)) == "invalid_credentials"
+    assert not any(info.is_active for info in await lifecycle.list_principal(principal))
+
+
+async def run_concurrent_login_scenario(ctx: ExecutionContext) -> None:
+    """Two logins of one passkey at once never leave a lower counter behind; zero counters, as
+    synced passkeys keep, both pass."""
+
+    adapter = webauthn_adapter(ctx)
+    principal = uuid4()
+    device = authenticator()
+    await register(adapter, device, principal)
+
+    # Both orders, since which login writes first is the scheduler's choice.
+    for late_first in (True, False):
+        early, late = await assertion(adapter, device), await assertion(adapter, device)
+        pair = (late, early) if late_first else (early, late)
+        gated = webauthn_adapter(ctx, qry=GatedReads(ctx.doc.query(webauthn_credential_spec)))
+        outcomes = await asyncio.gather(*(outcome(gated.verify_webauthn(p)) for p in pair))
+
+        assert "passed" in outcomes
+        stored = await ctx.doc.query(webauthn_credential_spec).find(
+            filters={"$values": {"principal_id": principal}}
+        )
+        assert stored is not None
+        assert stored.sign_count == next(iter(device.credentials.values())).sign_count
+
+    synced = authenticator(counter="zero", backup_eligible=True, backup_state=True)
+    principal = uuid4()
+    await register(adapter, synced, principal)
+    first, second = await assertion(adapter, synced), await assertion(adapter, synced)
+    gated = webauthn_adapter(ctx, qry=GatedReads(ctx.doc.query(webauthn_credential_spec)))
+
+    assert await asyncio.gather(
+        outcome(gated.verify_webauthn(first)), outcome(gated.verify_webauthn(second))
+    ) == ["passed", "passed"]
+
+
+async def run_concurrent_duplicate_scenario(ctx: ExecutionContext) -> None:
+    """Two registrations of one credential id at once, for two principals: the unique index lets
+    one through. Only a store that keeps the index can pass it."""
+
+    adapter = webauthn_adapter(ctx, qry=GatedReads(ctx.doc.query(webauthn_credential_spec)))
+    shared_id = b"\x07" * 16
+    calls = [register(adapter, authenticator(credential_id=shared_id), uuid4()) for _ in range(2)]
+
+    assert sorted(await asyncio.gather(*(outcome(call) for call in calls))) == [
+        "passed",
+        "webauthn_registration_failed",
+    ]

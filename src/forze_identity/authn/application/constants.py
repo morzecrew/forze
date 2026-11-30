@@ -15,6 +15,7 @@ class AuthnResourceName(StrEnum):
     CHALLENGES = "authn_challenges"
     TOTP_CREDENTIALS = "authn_totp_credentials"
     RECOVERY_CODES = "authn_recovery_codes"
+    WEBAUTHN_CREDENTIALS = "authn_webauthn_credentials"
 
 
 # Document spec names used during authentication bootstrap. These reads must not rely on
@@ -31,5 +32,6 @@ AUTHN_TENANT_UNAWARE_DOCUMENT_SPEC_NAMES = frozenset(
         AuthnResourceName.CHALLENGES,
         AuthnResourceName.TOTP_CREDENTIALS,
         AuthnResourceName.RECOVERY_CODES,
+        AuthnResourceName.WEBAUTHN_CREDENTIALS,
     }
 )

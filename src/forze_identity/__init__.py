@@ -26,6 +26,7 @@ _EXPORTS: dict[str, str] = {
     "DELEGATION_SPECS": "forze_identity.inventory",
     "PASSWORD_LIFECYCLE_SPECS": "forze_identity.inventory",
     "SECOND_FACTOR_SPECS": "forze_identity.inventory",
+    "WEBAUTHN_SPECS": "forze_identity.inventory",
     "TENANT_RESOLUTION_SPECS": "forze_identity.inventory",
     "identity_document_names": "forze_identity.inventory",
 }
@@ -40,6 +41,7 @@ __all__ = [
     "MIN_SECRET_BYTES",
     "PASSWORD_LIFECYCLE_SPECS",
     "SECOND_FACTOR_SPECS",
+    "WEBAUTHN_SPECS",
     "TENANCY_SPECS",
     "TENANT_RESOLUTION_SPECS",
     "identity_document_names",
@@ -60,6 +62,7 @@ if TYPE_CHECKING:
         SECOND_FACTOR_SPECS,
         TENANCY_SPECS,
         TENANT_RESOLUTION_SPECS,
+        WEBAUTHN_SPECS,
         IdentityPlane,
         identity_document_names,
         spec_contributions,

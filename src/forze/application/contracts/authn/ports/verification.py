@@ -6,6 +6,7 @@ from ..value_objects import (
     ApiKeyCredentials,
     PasswordCredentials,
     VerifiedAssertion,
+    WebAuthnAssertionCredentials,
 )
 
 # ----------------------- #
@@ -60,4 +61,27 @@ class ApiKeyVerifierPort(Protocol):
         credentials: ApiKeyCredentials,
     ) -> Awaitable[VerifiedAssertion]:
         """Verify API key credentials and return a :class:`VerifiedAssertion`."""
+        ...
+
+
+# ....................... #
+
+
+class WebAuthnVerifierPort(Protocol):
+    """Verify a passkey assertion and emit a :class:`VerifiedAssertion`.
+
+    The assertion's subject is the credential's principal, so the route's resolver maps it as it
+    maps a password's. Its context carries ``hwk`` or ``swk`` by the credential's backup-eligible
+    flag, plus ``mfa`` when the authenticator verified the user.
+    """
+
+    def verify_webauthn(
+        self,
+        credentials: WebAuthnAssertionCredentials,
+    ) -> Awaitable[VerifiedAssertion]:
+        """Consume the assertion's ceremony, verify the assertion, and return the assertion.
+
+        :raises CoreException: ``authentication`` (``invalid_credentials``) for every failure,
+            alike.
+        """
         ...

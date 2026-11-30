@@ -29,7 +29,8 @@ why several verifiers (first-party JWT, OIDC, API keys) can sit behind one
 orchestrator and feed the same resolver.
 
 The assertion can also say *how* the holder authenticated: an `AuthnContext` holding
-[RFC 8176](https://www.rfc-editor.org/rfc/rfc8176) `amr` values (`pwd` for a password) and an
+[RFC 8176](https://www.rfc-editor.org/rfc/rfc8176) `amr` values (`pwd` for a password, `hwk` or
+`swk` for a [passkey](../integrations/authn.md#passkeys), with `mfa` when it verified the user) and an
 `auth_time`, the moment the last factor passed. The orchestrator copies it onto
 `AuthnIdentity.context`. Only a login sets it. A refresh or a tenant switch carries it
 unchanged, an API key or an external IdP's token carries none, and a boundary that rebuilds the

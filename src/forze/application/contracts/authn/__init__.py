@@ -47,6 +47,12 @@ from .deps import (
     TokenVerifierDepPort,
     TotpLifecycleDepKey,
     TotpLifecycleDepPort,
+    WebAuthnCeremonyDepKey,
+    WebAuthnCeremonyDepPort,
+    WebAuthnCredentialLifecycleDepKey,
+    WebAuthnCredentialLifecycleDepPort,
+    WebAuthnVerifierDepKey,
+    WebAuthnVerifierDepPort,
     resolve_authn_event_emitter,
 )
 from .events import (
@@ -54,6 +60,7 @@ from .events import (
     AuthnEventEmitter,
     AuthnEventKind,
     AuthnEventSink,
+    credential_digest,
     emit_safe,
     login_digest,
 )
@@ -81,6 +88,9 @@ from .ports import (
     TokenVerifierPort,
     TotpLifecyclePort,
     TotpVerifierPort,
+    WebAuthnCeremonyPort,
+    WebAuthnCredentialLifecyclePort,
+    WebAuthnVerifierPort,
 )
 from .specs import (
     AuthnMethod,
@@ -110,6 +120,10 @@ from .value_objects import (
     RefreshTokenCredentials,
     TotpEnrolment,
     VerifiedAssertion,
+    WebAuthnAssertionCredentials,
+    WebAuthnCeremony,
+    WebAuthnCredentialInfo,
+    WebAuthnRegistrationCredentials,
 )
 
 # ----------------------- #
@@ -144,6 +158,7 @@ __all__ = [
     "CredentialLifetime",
     "bind_authn_admission",
     "current_authn_admission",
+    "credential_digest",
     "emit_safe",
     "login_digest",
     "resolve_authn_event_emitter",
@@ -208,4 +223,17 @@ __all__ = [
     "TotpVerifierPort",
     "ACT_CLAIM",
     "VerifiedAssertion",
+    "WebAuthnAssertionCredentials",
+    "WebAuthnCeremony",
+    "WebAuthnCeremonyDepKey",
+    "WebAuthnCeremonyDepPort",
+    "WebAuthnCeremonyPort",
+    "WebAuthnCredentialInfo",
+    "WebAuthnCredentialLifecycleDepKey",
+    "WebAuthnCredentialLifecycleDepPort",
+    "WebAuthnCredentialLifecyclePort",
+    "WebAuthnRegistrationCredentials",
+    "WebAuthnVerifierDepKey",
+    "WebAuthnVerifierDepPort",
+    "WebAuthnVerifierPort",
 ]

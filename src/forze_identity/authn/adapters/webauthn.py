@@ -1,0 +1,674 @@
+"""Passkey ceremonies and assertions over fido2's parsers, in an order forze owns.
+
+fido2 is imported here alone, behind the ``webauthn`` extra. Only its parsers are used, never
+its ``Fido2Server``: each check is written out below, in the order W3C WebAuthn §7.1 and §7.2
+give, so the tests pin forze's order rather than a library's.
+"""
+
+import hashlib
+import hmac
+import struct
+from collections.abc import Mapping
+from typing import Any, Final, final
+from uuid import UUID
+
+import attrs
+from cryptography.exceptions import InvalidSignature
+
+from forze.application.contracts.authn import (
+    AuthnContext,
+    AuthnEventEmitter,
+    AuthnEventKind,
+    AuthnIdentity,
+    VerifiedAssertion,
+    WebAuthnAssertionCredentials,
+    WebAuthnCeremony,
+    WebAuthnCeremonyPort,
+    WebAuthnCredentialInfo,
+    WebAuthnRegistrationCredentials,
+    WebAuthnVerifierPort,
+    credential_digest,
+)
+from forze.application.contracts.document import DocumentQueryPort
+from forze.base.exceptions import CoreException, ExceptionKind, exc
+from forze.base.primitives import secure_random_bytes, utcnow, uuid4
+from forze_identity._secure_spec import forbid_cache_and_history
+
+from .._logger import logger
+from ..domain.constants import ISSUER_FORZE_WEBAUTHN
+from ..domain.models.account import ReadPasswordAccount
+from ..domain.models.factors import ChallengeKind, ReadAuthnChallenge
+from ..domain.models.webauthn import (
+    CreateWebAuthnCredentialCmd,
+    ReadWebAuthnCredential,
+    UpdateWebAuthnCredentialCmd,
+)
+from ..services.webauthn import (
+    MAX_CREDENTIAL_ID_BYTES,
+    WebAuthnConfig,
+    b64url,
+    b64url_decode,
+    hinted_credential_ids,
+)
+from ._utils import (
+    find_password_account_by_login,
+    find_password_account_by_principal_id,
+    lost_write_race,
+)
+from .challenge_store import AuthnChallengeStore
+from .webauthn_credentials import (
+    WebAuthnCommands,
+    check_label,
+    credential_info,
+    find_credential,
+    principal_credentials,
+)
+
+try:
+    from fido2 import cbor
+    from fido2.cose import CoseKey
+    from fido2.webauthn import AttestationObject, AuthenticatorData, CollectedClientData
+
+except ImportError as error:  # pragma: no cover - exercised only where the extra is absent
+    raise exc.configuration(
+        "Passkeys need fido2: install the webauthn extra, forze[webauthn].",
+        code="webauthn_extra_missing",
+    ) from error
+
+# ----------------------- #
+
+_PARSE_ERRORS: Final = (
+    ValueError,
+    TypeError,
+    KeyError,
+    IndexError,
+    AttributeError,
+    RecursionError,
+    struct.error,
+)
+"""What a parser of untrusted bytes may raise; each is the uniform refusal."""
+
+_TRANSPORTS: Final = frozenset({"usb", "nfc", "ble", "smart-card", "hybrid", "internal"})
+_RANDOM_BYTES: Final = 32
+"""Length of a challenge and of a user handle."""
+
+
+def check_algorithms(algorithms: tuple[int, ...]) -> None:
+    """Refuse a COSE algorithm the verifier cannot check a signature with.
+
+    :raises CoreException: ``configuration`` (``webauthn_config_invalid``).
+    """
+
+    unknown = [alg for alg in algorithms if alg not in CoseKey.supported_algorithms()]
+
+    if unknown:
+        raise exc.configuration(
+            f"WebAuthnConfig.algorithms names {unknown}, which the verifier cannot check",
+            code="webauthn_config_invalid",
+        )
+
+
+# ....................... #
+
+
+class _Refused(Exception):
+    """A failed check, named for the log; it leaves the adapter as one uniform error."""
+
+    def __init__(self, step: str) -> None:
+        super().__init__(step)
+        self.step = step
+
+
+def _invalid() -> CoreException:
+    return exc.authentication("Invalid credentials", code="invalid_credentials")
+
+
+def _registration_failed() -> CoreException:
+    return exc.validation("Passkey registration failed", code="webauthn_registration_failed")
+
+
+def _presented_digest(credential: Mapping[str, Any]) -> str:
+    raw = credential.get("rawId")
+
+    return credential_digest(raw if isinstance(raw, str) else "")
+
+
+def _same(presented: object, stored: str) -> bool:
+    """Whether two base64url values hold the same bytes, compared in constant time."""
+
+    try:
+        return hmac.compare_digest(b64url_decode(presented), b64url_decode(stored))  # type: ignore[arg-type]
+
+    except ValueError:
+        return False
+
+
+@attrs.define(slots=True, kw_only=True, frozen=True)
+class _Response:
+    """The browser's response, its binary parts decoded."""
+
+    raw_id: str
+    parts: dict[str, bytes]
+    fields: Mapping[str, Any]
+
+
+def _response(credential: Mapping[str, Any], *names: str) -> _Response:
+    """Refuse a response of any other shape: a type other than ``public-key``, an ``id`` that is
+    not its ``rawId``, a value that is not canonical base64url, an id over 1023 bytes."""
+
+    raw_id = credential.get("rawId")
+    fields = credential.get("response")
+
+    if (
+        credential.get("type") != "public-key"
+        or not isinstance(raw_id, str)
+        or credential.get("id") != raw_id
+        or not isinstance(fields, Mapping)
+    ):
+        raise _Refused("response")
+
+    try:
+        if len(b64url_decode(raw_id)) > MAX_CREDENTIAL_ID_BYTES:
+            raise _Refused("response")
+
+        parts = {name: b64url_decode(fields[name]) for name in names}
+
+    except (KeyError, ValueError):
+        raise _Refused("response") from None
+
+    return _Response(raw_id=raw_id, parts=parts, fields=fields)  # type: ignore[arg-type]
+
+
+# ....................... #
+
+
+@final
+@attrs.define(slots=True, kw_only=True, frozen=True)
+class WebAuthnAdapter(WebAuthnVerifierPort, WebAuthnCeremonyPort):
+    """Passkey ceremonies and the assertion verifier.
+
+    Every ceremony is a challenge row, consumed before its response is checked, so it gets one
+    try. An assertion is then checked in this order, every failure the same
+    ``invalid_credentials``: client data type, challenge (constant time), exact origin,
+    ``rpIdHash``, the UP and UV flags, the credential, the signature, and last the counter, so a
+    regression is reported only for an authentic assertion. A registration takes the same first
+    steps with ``webauthn.create``, then the attestation, which must be ``none``, the key's
+    algorithm, the principal's passkey count and the id's uniqueness, every failure the same
+    ``webauthn_registration_failed``. Logs name the failed step and a digest of the credential
+    id, never the raw value.
+    """
+
+    config: WebAuthnConfig
+    """The relying party's configuration."""
+
+    challenges: AuthnChallengeStore
+    """Where the ceremonies live."""
+
+    qry: DocumentQueryPort[ReadWebAuthnCredential]
+    """Passkey query port."""
+
+    cmd: WebAuthnCommands
+    """Passkey command port."""
+
+    pa_qry: DocumentQueryPort[ReadPasswordAccount] | None = None
+    """Password accounts: the only map from a login to a principal, for hinted logins; also
+    the user name shown at registration. Required with ``login_hints``."""
+
+    events: AuthnEventEmitter | None = None
+    """Emits ``FACTOR_ENROLLED`` and ``WEBAUTHN_SIGN_COUNT_REGRESSION``; ``None`` disables
+    emission."""
+
+    # ....................... #
+
+    def __attrs_post_init__(self) -> None:
+        forbid_cache_and_history(self.qry.spec, self.cmd.spec, label="Passkey")
+        check_algorithms(self.config.algorithms)
+
+        if self.config.login_hints and self.pa_qry is None:
+            raise exc.configuration(
+                "Passkey login hints resolve a login through the password accounts: wire the "
+                "password account document, or turn WebAuthnConfig.login_hints off.",
+                code="webauthn_login_hints_unresolvable",
+            )
+
+    # ....................... #
+    # Ceremonies
+
+    async def begin_registration(
+        self,
+        identity: AuthnIdentity,
+        *,
+        label: str | None = None,
+    ) -> WebAuthnCeremony:
+        check_label(label)
+        principal_id = identity.principal_id
+        active = await principal_credentials(self.qry, principal_id, active=True)
+
+        if len(active) >= self.config.max_credentials:
+            logger.info("webauthn.registration_refused", step="max_credentials")
+            raise _registration_failed()
+
+        # One handle per principal, reused from a live passkey; random, so it says nothing.
+        handle = active[0].user_handle if active else b64url(secure_random_bytes(_RANDOM_BYTES))
+        challenge = b64url(secure_random_bytes(_RANDOM_BYTES))
+        account = (
+            await find_password_account_by_principal_id(self.pa_qry, principal_id)
+            if self.pa_qry is not None
+            else None
+        )
+        name = account.username if account is not None else str(principal_id)
+        token, _ = await self.challenges.issue(
+            "webauthn_registration",
+            principal_id=principal_id,
+            ttl=self.config.challenge_ttl,
+            payload={"challenge": challenge, "user_handle": handle, "label": label},
+        )
+
+        return WebAuthnCeremony(
+            ceremony_id=token,
+            options={
+                "rp": {"id": self.config.rp_id, "name": self.config.rp_name},
+                "user": {"id": handle, "name": name, "displayName": name},
+                "challenge": challenge,
+                "pubKeyCredParams": [
+                    {"type": "public-key", "alg": alg} for alg in self.config.algorithms
+                ],
+                "timeout": self._timeout_ms,
+                "excludeCredentials": [
+                    {"type": "public-key", "id": row.credential_id, "transports": row.transports}
+                    for row in active
+                ],
+                "authenticatorSelection": {
+                    "residentKey": self.config.resident_key,
+                    "requireResidentKey": self.config.resident_key == "required",
+                    "userVerification": self.config.user_verification,
+                },
+                "attestation": "none",
+            },
+        )
+
+    # ....................... #
+
+    async def begin_login(self, login_hint: str | None) -> WebAuthnCeremony:
+        if login_hint is not None and not self.config.login_hints:
+            raise exc.validation(
+                "Passkey login hints are disabled", code="webauthn_login_hint_disabled"
+            )
+
+        principal_id, allowed = (
+            await self._hinted(login_hint) if login_hint is not None else (None, [])
+        )
+        challenge = b64url(secure_random_bytes(_RANDOM_BYTES))
+        token, _ = await self.challenges.issue(
+            "webauthn_login",
+            principal_id=principal_id,
+            ttl=self.config.challenge_ttl,
+            payload={"challenge": challenge},
+        )
+
+        return WebAuthnCeremony(
+            ceremony_id=token,
+            options={
+                "challenge": challenge,
+                "timeout": self._timeout_ms,
+                "rpId": self.config.rp_id,
+                "userVerification": self.config.user_verification,
+                # No transports: a real id would carry some, and a decoy none.
+                "allowCredentials": [{"type": "public-key", "id": cid} for cid in allowed],
+            },
+        )
+
+    async def _hinted(self, login: str) -> tuple[UUID | None, list[str]]:
+        """The principal *login* names, if any, and its ids padded with decoys."""
+
+        account = (
+            await find_password_account_by_login(self.pa_qry, login)
+            if self.pa_qry is not None
+            else None
+        )
+        principal_id = account.principal_id if account is not None else None
+        # An unknown login reads too, so its answer costs the same work.
+        rows = await principal_credentials(self.qry, principal_id or uuid4(), active=True)
+        allowed = hinted_credential_ids(
+            self.challenges.token_svc.pepper,
+            login,
+            [row.credential_id for row in rows],
+            count=self.config.max_credentials,
+            lengths=self.config.decoy_id_lengths,
+        )
+
+        return principal_id, allowed
+
+    @property
+    def _timeout_ms(self) -> int:
+        return int(self.config.timeout.total_seconds() * 1000)
+
+    # ....................... #
+
+    async def _consume(
+        self,
+        kind: ChallengeKind,
+        ceremony_id: str,
+        principal_id: UUID | None = None,
+    ) -> ReadAuthnChallenge:
+        """Step 1: consume the live ceremony *ceremony_id* names, before anything is checked."""
+
+        row = await self.challenges.find_live(kind, ceremony_id)
+
+        if row is None or (principal_id is not None and row.principal_id != principal_id):
+            raise _Refused("ceremony")
+
+        consumed = await self.challenges.consume(row)
+
+        if consumed is None:
+            raise _Refused("ceremony")
+
+        return consumed
+
+    def _check_client_data(self, data_json: bytes, *, kind: str, row: ReadAuthnChallenge) -> None:
+        """Steps 2 to 4: the client data's type, its challenge, and its origin."""
+
+        try:
+            data = CollectedClientData(data_json)
+
+        except _PARSE_ERRORS:
+            raise _Refused("client_data") from None
+
+        if data.type != kind:
+            raise _Refused("type")
+
+        if not hmac.compare_digest(data.challenge, b64url_decode(row.payload["challenge"])):
+            raise _Refused("challenge")
+
+        # Exact equality: no prefix, suffix or case folding. A cross-origin iframe is refused.
+        if (
+            not isinstance(data.origin, str)  # pyright: ignore[reportUnnecessaryIsInstance]
+            or data.origin not in self.config.origins
+            or data.cross_origin is not False
+        ):
+            raise _Refused("origin")
+
+    def _check_authenticator_data(self, auth: AuthenticatorData) -> None:
+        """Steps 5 and 6: the RP id hash, and the UP and UV flags."""
+
+        rp_id_hash = hashlib.sha256(self.config.rp_id.encode("ascii")).digest()
+
+        if not hmac.compare_digest(auth.rp_id_hash, rp_id_hash):
+            raise _Refused("rp_id_hash")
+
+        if not auth.is_user_present():
+            raise _Refused("user_present")
+
+        if self.config.user_verification == "required" and not auth.is_user_verified():
+            raise _Refused("user_verified")
+
+        # A key cannot be backed up without being eligible for it (W3C WebAuthn §7.2).
+        if auth.is_backed_up() and not auth.is_backup_eligible():
+            raise _Refused("backup_state")
+
+    # ....................... #
+    # Registration
+
+    async def finish_registration(
+        self,
+        identity: AuthnIdentity,
+        credentials: WebAuthnRegistrationCredentials,
+    ) -> WebAuthnCredentialInfo:
+        try:
+            row = await self._consume(
+                "webauthn_registration", credentials.ceremony_id, identity.principal_id
+            )
+            create = self._attest(row, credentials, identity.principal_id)
+            created = await self._store(create)
+
+        except _Refused as refused:
+            logger.info(
+                "webauthn.registration_refused",
+                step=refused.step,
+                credential=_presented_digest(credentials.credential),
+            )
+            raise _registration_failed() from None
+
+        if self.events is not None:
+            await self.events.emit(
+                AuthnEventKind.FACTOR_ENROLLED,
+                principal_id=identity.principal_id,
+                details={
+                    "factor": "webauthn",
+                    "credential": credential_digest(created.credential_id),
+                },
+            )
+
+        return credential_info(created)
+
+    def _attest(
+        self,
+        row: ReadAuthnChallenge,
+        credentials: WebAuthnRegistrationCredentials,
+        principal_id: UUID,
+    ) -> CreateWebAuthnCredentialCmd:
+        """The checks a registration makes before the store is read."""
+
+        response = _response(credentials.credential, "clientDataJSON", "attestationObject")
+        self._check_client_data(response.parts["clientDataJSON"], kind="webauthn.create", row=row)
+
+        try:
+            attestation = AttestationObject(response.parts["attestationObject"])
+
+        except _PARSE_ERRORS:
+            raise _Refused("attestation_object") from None
+
+        auth = attestation.auth_data
+        self._check_authenticator_data(auth)
+
+        if attestation.fmt != "none" or attestation.att_stmt != {}:
+            raise _Refused("attestation")
+
+        data = auth.credential_data
+
+        if data is None or b64url(data.credential_id) != response.raw_id:
+            raise _Refused("credential_data")
+
+        alg = data.public_key.get(3)
+
+        if type(alg) is not int or alg not in self.config.algorithms:
+            raise _Refused("algorithm")
+
+        transports = response.fields.get("transports")
+
+        return CreateWebAuthnCredentialCmd(
+            principal_id=principal_id,
+            credential_id=response.raw_id,
+            public_key=b64url(cbor.encode(data.public_key)),
+            alg=alg,
+            transports=sorted(
+                {t for t in transports if isinstance(t, str) and t in _TRANSPORTS}
+                if isinstance(transports, list)
+                else ()
+            ),
+            aaguid=str(data.aaguid),
+            backup_eligible=auth.is_backup_eligible(),
+            backup_state=auth.is_backed_up(),
+            uv_at_registration=auth.is_user_verified(),
+            user_handle=row.payload["user_handle"],
+            sign_count=auth.counter,
+            label=row.payload.get("label"),
+        )
+
+    async def _store(self, create: CreateWebAuthnCredentialCmd) -> ReadWebAuthnCredential:
+        """The principal's passkey count, the id's uniqueness across every principal, and the
+        insert, whose unique index decides a race the read could not see."""
+
+        active = await principal_credentials(self.qry, create.principal_id, active=True)
+
+        if len(active) >= self.config.max_credentials:
+            raise _Refused("max_credentials")
+
+        if await find_credential(self.qry, create.credential_id) is not None:
+            raise _Refused("duplicate")
+
+        try:
+            return await self.cmd.create(create)
+
+        except CoreException as error:
+            if error.kind is ExceptionKind.CONFLICT:
+                raise _Refused("duplicate") from None
+
+            raise
+
+    # ....................... #
+    # Assertion
+
+    async def verify_webauthn(self, credentials: WebAuthnAssertionCredentials) -> VerifiedAssertion:
+        try:
+            row = await self._consume("webauthn_login", credentials.ceremony_id)
+
+            return await self._verify_assertion(row, credentials)
+
+        except _Refused as refused:
+            logger.info(
+                "webauthn.assertion_refused",
+                step=refused.step,
+                credential=_presented_digest(credentials.credential),
+            )
+            raise _invalid() from None
+
+    async def _verify_assertion(
+        self,
+        row: ReadAuthnChallenge,
+        credentials: WebAuthnAssertionCredentials,
+    ) -> VerifiedAssertion:
+        response = _response(
+            credentials.credential, "clientDataJSON", "authenticatorData", "signature"
+        )
+        self._check_client_data(response.parts["clientDataJSON"], kind="webauthn.get", row=row)
+
+        try:
+            auth = AuthenticatorData(response.parts["authenticatorData"])
+
+        except _PARSE_ERRORS:
+            raise _Refused("authenticator_data") from None
+
+        self._check_authenticator_data(auth)
+        stored = await self._credential(row, response, auth)
+        self._check_signature(stored, response)
+        await self._check_counter(stored, auth.counter)
+        await self._record_use(stored, auth)
+
+        amr = {"swk" if stored.backup_eligible else "hwk"}
+
+        if auth.is_user_verified():
+            amr.add("mfa")
+
+        return VerifiedAssertion(
+            issuer=ISSUER_FORZE_WEBAUTHN,
+            subject=str(stored.principal_id),
+            context=AuthnContext(amr=frozenset(amr), auth_time=utcnow()),
+        )
+
+    async def _credential(
+        self,
+        row: ReadAuthnChallenge,
+        response: _Response,
+        auth: AuthenticatorData,
+    ) -> ReadWebAuthnCredential:
+        """Step 7: an active passkey, of the ceremony's principal when it has one, whose user
+        handle matches: required for a usernameless login, checked when present otherwise."""
+
+        stored = await find_credential(self.qry, response.raw_id)
+
+        if (
+            stored is None
+            or not stored.is_active
+            or (row.principal_id is not None and stored.principal_id != row.principal_id)
+        ):
+            raise _Refused("credential")
+
+        handle = response.fields.get("userHandle")
+
+        if handle in (None, ""):
+            if row.principal_id is None:
+                raise _Refused("user_handle")
+
+        elif not _same(handle, stored.user_handle):
+            raise _Refused("user_handle")
+
+        # Backup eligibility is fixed for a key's life (W3C WebAuthn §7.2).
+        if auth.is_backup_eligible() != stored.backup_eligible:
+            raise _Refused("backup_eligible")
+
+        return stored
+
+    @staticmethod
+    def _check_signature(stored: ReadWebAuthnCredential, response: _Response) -> None:
+        """Step 8: the signature over ``authenticatorData || SHA-256(clientDataJSON)``, with the
+        stored key and algorithm."""
+
+        signed = (
+            response.parts["authenticatorData"]
+            + hashlib.sha256(response.parts["clientDataJSON"]).digest()
+        )
+
+        try:
+            key = CoseKey.parse(cbor.decode(b64url_decode(stored.public_key)))  # type: ignore[arg-type]
+
+            if stored.alg != key.ALGORITHM:
+                raise _Refused("signature")
+
+            key.verify(signed, response.parts["signature"])
+
+        except (InvalidSignature, NotImplementedError, *_PARSE_ERRORS):
+            raise _Refused("signature") from None
+
+    async def _check_counter(self, stored: ReadWebAuthnCredential, received: int) -> None:
+        """Step 9: when either count is non-zero, the received one must be greater (W3C WebAuthn
+        §7.2). Run after the signature, so the event names only an authentic assertion."""
+
+        if (stored.sign_count or received) and received <= stored.sign_count:
+            if self.events is not None:
+                await self.events.emit(
+                    AuthnEventKind.WEBAUTHN_SIGN_COUNT_REGRESSION,
+                    principal_id=stored.principal_id,
+                    details={
+                        "credential": credential_digest(stored.credential_id),
+                        "stored": str(stored.sign_count),
+                        "received": str(received),
+                    },
+                )
+
+            raise _Refused("sign_count")
+
+    async def _record_use(self, stored: ReadWebAuthnCredential, auth: AuthenticatorData) -> None:
+        """Step 10: write the counter, the backup state and the time by a revision-checked
+        update, re-reading once when a concurrent login of the same passkey moved the row."""
+
+        dto = UpdateWebAuthnCredentialCmd(
+            sign_count=auth.counter,
+            backup_state=auth.is_backed_up(),
+            last_used_at=utcnow(),
+        )
+
+        try:
+            await self.cmd.update(stored.id, stored.rev, dto, return_new=False, merge=False)
+            return
+
+        except CoreException as error:
+            if not lost_write_race(error):
+                raise
+
+        fresh = await find_credential(self.qry, stored.credential_id)
+
+        if fresh is None or not fresh.is_active:
+            raise _Refused("credential")
+
+        # Never write a count below the one the other login wrote.
+        await self._check_counter(fresh, auth.counter)
+
+        try:
+            await self.cmd.update(fresh.id, fresh.rev, dto, return_new=False, merge=False)
+
+        except CoreException as error:
+            if lost_write_race(error):
+                raise _Refused("concurrent_use") from None
+
+            raise

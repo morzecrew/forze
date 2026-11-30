@@ -1,5 +1,5 @@
 version = 1
-revision = 5
+revision = 3
 requires-python = ">=3.13, <3.16"
 resolution-markers = [
     "python_full_version >= '3.15'",
@@ -1315,6 +1315,18 @@ server = [
 ]
 
 [[package]]
+name = "fido2"
+version = "2.2.1"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "cryptography" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/ba/ea/6f08c354b7aeb8019249d46a86c2153f8218499cced4d21bf16b6d49fc16/fido2-2.2.1.tar.gz", hash = "sha256:85787428a94c3f8eaf72f0ff30afba983b559a1b1b795c93318c81b4ad4062c4", size = 327147, upload-time = "2026-06-29T17:41:11.927Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/71/84/198d99c3312557ef6121cf78c38281efe9b3bc88cba0e2c05446f38a024d/fido2-2.2.1-py3-none-any.whl", hash = "sha256:ed397da981b9ab133da6ead7309e41f924b566b749956129efe286fae097749f", size = 238354, upload-time = "2026-06-29T17:41:09.921Z" },
+]
+
+[[package]]
 name = "filelock"
 version = "4.2.1"
 source = { registry = "https://pypi.org/simple" }
@@ -1484,6 +1496,9 @@ vault = [
     { name = "types-hvac" },
     { name = "urllib3" },
 ]
+webauthn = [
+    { name = "fido2" },
+]
 zstd = [
     { name = "zstandard" },
 ]
@@ -1555,6 +1570,7 @@ requires-dist = [
     { name = "email-validator", marker = "extra == 'authn'", specifier = ">=2.3.0" },
     { name = "fastapi", marker = "extra == 'fastapi'", specifier = ">=0.138.0" },
     { name = "fastmcp", marker = "extra == 'mcp'", specifier = ">=4.0.0b3" },
+    { name = "fido2", marker = "extra == 'webauthn'", specifier = ">=2.2,<3" },
     { name = "gcloud-aio-bigquery", marker = "extra == 'bigquery'", specifier = ">=7.1.0" },
     { name = "gcloud-aio-storage", marker = "extra == 'gcs'", specifier = ">=9.6.0" },
     { name = "google-cloud-firestore", marker = "extra == 'firestore'", specifier = ">=2.21.0" },
@@ -1617,7 +1633,7 @@ requires-dist = [
     { name = "yarl", marker = "extra == 'rabbitmq'", specifier = ">=1.24.5" },
     { name = "zstandard", marker = "extra == 'zstd'", specifier = ">=0.23.0" },
 ]
-provides-extras = ["authn", "bigquery", "cli", "clickhouse", "dst", "duckdb", "fastapi", "firestore", "gcs", "http", "inference-http", "inference-sagemaker", "inngest", "kafka", "kms-aws", "kms-gcp", "kms-yc", "load", "mcp", "meilisearch", "mock-server", "mongo", "neo4j", "observability", "oidc", "postgres", "rabbitmq", "redis", "s3", "sandbox-container", "socketio", "sqs", "temporal", "vault", "zstd"]
+provides-extras = ["authn", "bigquery", "cli", "clickhouse", "dst", "duckdb", "fastapi", "firestore", "gcs", "http", "inference-http", "inference-sagemaker", "inngest", "kafka", "kms-aws", "kms-gcp", "kms-yc", "load", "mcp", "meilisearch", "mock-server", "mongo", "neo4j", "observability", "oidc", "postgres", "rabbitmq", "redis", "s3", "sandbox-container", "socketio", "sqs", "temporal", "vault", "webauthn", "zstd"]
 
 [package.metadata.requires-dev]
 dev = [

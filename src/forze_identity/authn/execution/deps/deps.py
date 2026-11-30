@@ -1,6 +1,6 @@
 """Configurable authn dependency factories resolving document ports from execution context."""
 
-from typing import cast, final
+from typing import TYPE_CHECKING, cast, final
 
 import attrs
 from pydantic import BaseModel
@@ -34,6 +34,9 @@ from forze.application.contracts.authn import (
     TokenVerifierDepKey,
     TokenVerifierPort,
     TotpLifecyclePort,
+    WebAuthnCredentialLifecyclePort,
+    WebAuthnVerifierDepKey,
+    WebAuthnVerifierPort,
     resolve_authn_event_emitter,
 )
 from forze.application.contracts.authz import AuthzSpec, PrincipalRegistryDepKey
@@ -78,6 +81,7 @@ from ...adapters.principal_eligibility import (
 )
 from ...adapters.recovery_codes import RecoveryCodesAdapter
 from ...adapters.totp import TotpAdapter
+from ...adapters.webauthn_credentials import WebAuthnCredentialLifecycleAdapter
 from ...application.specs import (
     api_key_account_spec,
     challenge_spec,
@@ -88,6 +92,7 @@ from ...application.specs import (
     recovery_code_set_spec,
     session_spec,
     totp_credential_spec,
+    webauthn_credential_spec,
 )
 from ...orchestrator import AuthnOrchestrator
 from ...resolvers import (
@@ -103,12 +108,16 @@ from ...services import (
     SessionRevocation,
     TotpConfig,
 )
+from ...services.webauthn import WebAuthnConfig
 from ...verifiers import (
     Argon2PasswordVerifier,
     ForzeJwtTokenVerifier,
     HmacApiKeyVerifier,
 )
 from .configs import AuthnSharedServices
+
+if TYPE_CHECKING:
+    from ...adapters.webauthn import WebAuthnAdapter
 
 # ----------------------- #
 
@@ -479,7 +488,8 @@ class ConfigurableAuthn:
     """Token claim carrying the RFC 8693 delegation actor; ``None`` ignores delegation."""
 
     lockout: LockoutConfig | None = attrs.field(default=None)
-    """Optional fixed-window login lockout policy for the password path; ``None`` disables it."""
+    """Optional fixed-window login lockout policy for the password and passkey paths; ``None``
+    disables it."""
 
     lockout_counter_route: StrKey = attrs.field(default=LOCKOUT_COUNTER_ROUTE)
     """Counter route the lockout guard resolves its ``CounterPort`` from (plain
@@ -499,6 +509,7 @@ class ConfigurableAuthn:
         password_v: PasswordVerifierPort | None = None
         token_v: TokenVerifierPort | None = None
         api_key_v: ApiKeyVerifierPort | None = None
+        webauthn_v: WebAuthnVerifierPort | None = None
 
         if "password" in self.enabled_methods:
             password_v = ctx.deps.provide(PasswordVerifierDepKey, route=spec.name)(ctx, spec)
@@ -508,6 +519,9 @@ class ConfigurableAuthn:
 
         if "api_key" in self.enabled_methods:
             api_key_v = ctx.deps.provide(ApiKeyVerifierDepKey, route=spec.name)(ctx, spec)
+
+        if "webauthn" in self.enabled_methods:
+            webauthn_v = ctx.deps.provide(WebAuthnVerifierDepKey, route=spec.name)(ctx, spec)
 
         resolver = ctx.deps.provide(PrincipalResolverDepKey, route=spec.name)(ctx, spec)
         eligibility = _resolve_eligibility(ctx, spec)
@@ -527,6 +541,7 @@ class ConfigurableAuthn:
             password_verifier=password_v,
             token_verifier=token_v,
             api_key_verifier=api_key_v,
+            webauthn_verifier=webauthn_v,
             actor_claim=self.actor_claim,
             events=_resolve_events(ctx, spec),
             lockout=guard,
@@ -786,6 +801,7 @@ class ConfigurablePrincipalDeactivation:
         pa_qry, pa_cmd = _credential_store(ctx, password_account_spec)
         ak_qry, ak_cmd = _credential_store(ctx, api_key_account_spec)
         totp_qry, totp_cmd = _credential_store(ctx, totp_credential_spec)
+        wa_qry, wa_cmd = _credential_store(ctx, webauthn_credential_spec)
         credentials = AuthnCredentialDeactivationHelper(
             pa_qry=pa_qry,
             pa_cmd=pa_cmd,
@@ -793,6 +809,8 @@ class ConfigurablePrincipalDeactivation:
             ak_cmd=ak_cmd,
             totp_qry=totp_qry,
             totp_cmd=totp_cmd,
+            wa_qry=wa_qry,
+            wa_cmd=wa_cmd,
             key_revocation=_api_key_revocation(ctx, self.shared) if ak_qry is not None else None,
         )
         revocation = _session_revocation(ctx, spec, self.shared, raises=False)
@@ -801,6 +819,7 @@ class ConfigurablePrincipalDeactivation:
                 pa_cmd,
                 ak_cmd,
                 totp_cmd,
+                wa_cmd,
                 ctx.doc.command(policy_principal_spec),
                 ctx.doc.command(session_spec),
             )
@@ -1020,7 +1039,7 @@ class ConfigurablePasswordAccountProvisioning:
 
 def _challenge_store(ctx: ExecutionContext, shared: AuthnSharedServices) -> AuthnChallengeStore:
     if shared.challenge_svc is None:
-        raise exc.internal("TOTP requires kernel.challenge_token_pepper")
+        raise exc.internal("TOTP and passkeys require kernel.challenge_token_pepper")
 
     return AuthnChallengeStore(
         token_svc=shared.challenge_svc,
@@ -1118,6 +1137,81 @@ class ConfigurableRecoveryCodes:
             codes_svc=self.shared.recovery_code_svc,
             qry=ctx.doc.query(recovery_code_set_spec),
             cmd=ctx.doc.command(recovery_code_set_spec),
+            events=_resolve_events(ctx, spec),
+        )
+
+
+# ....................... #
+
+_HINTS_REMEDY = (
+    "Passkey login hints resolve a login through the password accounts: wire the password "
+    "account document, or turn WebAuthnConfig.login_hints off."
+)
+
+
+@final
+@attrs.define(slots=True, frozen=True, kw_only=True)
+class ConfigurableWebAuthn:
+    """Build :class:`~forze_identity.authn.adapters.webauthn.WebAuthnAdapter`, registered both as
+    the route's passkey verifier and as its ceremonies.
+
+    fido2 is imported when the adapter is first built, so an application without passkeys
+    never needs the ``webauthn`` extra.
+    """
+
+    shared: AuthnSharedServices
+
+    config: WebAuthnConfig
+    """The relying party's configuration."""
+
+    # ....................... #
+
+    def requirements(self) -> tuple[Requirement, ...]:
+        """The password accounts a hinted login resolves through, when hints are on, so wiring
+        without them refuses the boot."""
+
+        if not self.config.login_hints:
+            return ()
+
+        return (
+            Requirement(
+                key=DocumentQueryDepKey,
+                route=password_account_spec.name,
+                remedy=_HINTS_REMEDY,
+            ),
+        )
+
+    def __call__(self, ctx: ExecutionContext, spec: AuthnSpec) -> "WebAuthnAdapter":
+        from ...adapters.webauthn import WebAuthnAdapter  # fido2, behind the webauthn extra
+
+        pa_qry = (
+            ctx.doc.query(password_account_spec)
+            if ctx.deps.resolvable(DocumentQueryDepKey, route=password_account_spec.name)
+            else None
+        )
+
+        return WebAuthnAdapter(
+            config=self.config,
+            challenges=_challenge_store(ctx, self.shared),
+            qry=ctx.doc.query(webauthn_credential_spec),
+            cmd=ctx.doc.command(webauthn_credential_spec),
+            pa_qry=pa_qry,
+            events=_resolve_events(ctx, spec),
+        )
+
+
+# ....................... #
+
+
+@final
+@attrs.define(slots=True, frozen=True, kw_only=True)
+class ConfigurableWebAuthnCredentialLifecycle:
+    """Build :class:`WebAuthnCredentialLifecycleAdapter`."""
+
+    def __call__(self, ctx: ExecutionContext, spec: AuthnSpec) -> WebAuthnCredentialLifecyclePort:
+        return WebAuthnCredentialLifecycleAdapter(
+            qry=ctx.doc.query(webauthn_credential_spec),
+            cmd=ctx.doc.command(webauthn_credential_spec),
             events=_resolve_events(ctx, spec),
         )
 

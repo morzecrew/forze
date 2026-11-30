@@ -9,7 +9,7 @@ from ..base import BaseSpec
 
 # ----------------------- #
 
-AuthnMethod = Literal["password", "token", "api_key"]
+AuthnMethod = Literal["password", "token", "api_key", "webauthn"]
 """Supported credential families for an authn route."""
 
 # ....................... #

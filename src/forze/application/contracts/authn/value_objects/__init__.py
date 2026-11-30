@@ -26,6 +26,12 @@ from .tokens import (
     IssuedTokens,
     TotpEnrolment,
 )
+from .webauthn import (
+    WebAuthnAssertionCredentials,
+    WebAuthnCeremony,
+    WebAuthnCredentialInfo,
+    WebAuthnRegistrationCredentials,
+)
 
 # ----------------------- #
 
@@ -47,6 +53,10 @@ __all__ = [
     "PasswordCredentials",
     "RefreshTokenCredentials",
     "TotpEnrolment",
+    "WebAuthnAssertionCredentials",
+    "WebAuthnCeremony",
+    "WebAuthnCredentialInfo",
+    "WebAuthnRegistrationCredentials",
     "ACT_CLAIM",
     "VerifiedAssertion",
 ]

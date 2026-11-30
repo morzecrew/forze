@@ -83,9 +83,10 @@ names = [
   "vault",
 ]
 
-# Ships no package: these pull third-party dependencies into an existing plane.
+# Ships no package: these pull third-party dependencies into an existing plane. `webauthn`
+# brings fido2's parsers to the passkey adapter of `forze_identity.authn`, already a unit.
 [extras.dependency-only]
-names = ["observability", "zstd"]
+names = ["observability", "webauthn", "zstd"]
 
 # --------------------------------------------------------------------------------------
 # Units beyond the derived set.

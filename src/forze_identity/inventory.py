@@ -27,6 +27,7 @@ from .authn.application.specs import (
     recovery_code_set_spec,
     session_spec,
     totp_credential_spec,
+    webauthn_credential_spec,
 )
 from .authz.application.specs import (
     delegation_grant_spec,
@@ -59,6 +60,11 @@ SECOND_FACTOR_SPECS = (challenge_spec, totp_credential_spec, recovery_code_set_s
 """The three second-factor specs, all ``sensitive``: challenges, TOTP credentials and recovery
 codes. Not in :data:`AUTHN_SPECS`: only an application that offers TOTP or recovery codes binds
 them, and :func:`spec_contributions` catalogues them on request."""
+
+WEBAUTHN_SPECS = (challenge_spec, webauthn_credential_spec)
+"""The two passkey specs, both ``sensitive``: challenges, which hold the ceremonies, and the
+credentials. Not in :data:`AUTHN_SPECS`: only an application that enables passkeys binds them, and
+:func:`spec_contributions` catalogues them on request."""
 
 AUTHZ_SPECS = (
     policy_principal_spec,
@@ -132,8 +138,8 @@ def identity_document_names(
     """The validated spec names for a selection of identity documents.
 
     ``specs`` takes spec objects (the plane tuples or feature groups above) or bare
-    names, defaulting to every identity spec but :data:`SECOND_FACTOR_SPECS`, which a
-    selection names when it wants them; overlapping groups deduplicate, an empty
+    names, defaulting to every identity spec but :data:`SECOND_FACTOR_SPECS` and
+    :data:`WEBAUTHN_SPECS`, which a selection names when it wants them; overlapping groups deduplicate, an empty
     selection is refused, and an unknown or foreign entry fails naming the spec — so a
     renamed or misspelled spec fails a test naming the spec rather than a deploy naming
     a missing binding. Where the rows live — schema, table or collection names, the
@@ -141,7 +147,7 @@ def identity_document_names(
     """
 
     default = (*AUTHN_SPECS, *AUTHZ_SPECS, *TENANCY_SPECS)
-    known = {str(spec.name): spec for spec in (*default, *SECOND_FACTOR_SPECS)}
+    known = {str(spec.name): spec for spec in (*default, *SECOND_FACTOR_SPECS, *WEBAUTHN_SPECS)}
 
     if isinstance(specs, str):
         # A bare string is one name, not an iterable of characters.
@@ -199,6 +205,7 @@ def spec_contributions(
     *,
     planes: Sequence[IdentityPlane] | None = None,
     second_factors: bool = False,
+    webauthn: bool = False,
 ) -> SpecRegistry:
     """Every document spec the named identity planes bind — all three by default.
 
@@ -240,6 +247,8 @@ def spec_contributions(
     :param second_factors: Also catalogue :data:`SECOND_FACTOR_SPECS`, for an application
         whose ``AuthnDepsModule`` wires ``totp`` or ``recovery_codes`` routes. Off by default,
         since a catalogued spec nothing binds fails assembly.
+    :param webauthn: Also catalogue :data:`WEBAUTHN_SPECS`, for an application that enables
+        passkeys. Off by default, for the same reason.
     :raises exc.configuration: on an empty selection, or an unknown plane name.
     """
 
@@ -266,6 +275,7 @@ def spec_contributions(
     return SpecRegistry().register(
         *(spec for plane in selected for spec in _PLANE_SPECS[plane]),
         *(SECOND_FACTOR_SPECS if second_factors else ()),
+        *(WEBAUTHN_SPECS if webauthn else ()),
         source=SpecSource.FRAMEWORK,
         identity=True,
     )

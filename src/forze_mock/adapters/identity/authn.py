@@ -57,6 +57,9 @@ from forze.application.contracts.authn.value_objects.tokens import (
     IssuedRefreshToken,
     IssuedTokens,
 )
+from forze.application.contracts.authn.value_objects.webauthn import (
+    WebAuthnAssertionCredentials,
+)
 from forze.base.exceptions import CoreException, exc
 from forze.base.primitives import StrKey, utcnow, uuid4
 from forze_mock.adapters.tx import ensure_mock_tx_writable
@@ -1117,3 +1120,10 @@ class MockAuthnPort(AuthnPort):
     ) -> Any:
         _ = credentials
         raise exc.internal("Mock authn API key flow not configured")
+
+    async def authenticate_with_webauthn(
+        self,
+        credentials: WebAuthnAssertionCredentials,
+    ) -> Any:
+        _ = credentials
+        raise exc.internal("Mock authn WebAuthn flow not configured")

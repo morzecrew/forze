@@ -23,6 +23,8 @@ from .deps import (
     ConfigurableRecoveryCodes,
     ConfigurableTokenLifecycle,
     ConfigurableTotpLifecycle,
+    ConfigurableWebAuthn,
+    ConfigurableWebAuthnCredentialLifecycle,
 )
 from .module import AuthnDepsModule, EligibilityChoice
 
@@ -51,4 +53,6 @@ __all__ = [
     "ConfigurableTokenLifecycle",
     "ConfigurableRecoveryCodes",
     "ConfigurableTotpLifecycle",
+    "ConfigurableWebAuthn",
+    "ConfigurableWebAuthnCredentialLifecycle",
 ]

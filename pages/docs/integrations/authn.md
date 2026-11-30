@@ -1,13 +1,13 @@
 ---
 title: Authentication
 icon: lucide/key-round
-summary: First-party authentication — passwords, tokens, and API keys
+summary: First-party authentication — passwords, tokens, API keys and passkeys
 ---
 
 `forze[authn]` is the built-in authentication stack — the `forze_identity.authn`
 plane. It implements the verify-then-resolve seam from [Identity &
 access](../identity-tenancy-enc/identity.md): password (Argon2), bearer-token (Forze JWT),
-and API-key verifiers, paired with resolvers that map a `VerifiedAssertion` to a
+API-key and passkey verifiers, paired with resolvers that map a `VerifiedAssertion` to a
 `UUID` principal.
 
 ## Install
@@ -127,6 +127,8 @@ what is wired.
 | Principal resolver | `JwtNativeUuidResolver` | `PrincipalResolverDepKey` |
 | TOTP enrolment | `TotpAdapter` | `TotpLifecycleDepKey` |
 | Recovery codes | `RecoveryCodesAdapter` | `RecoveryCodesDepKey` |
+| Passkey verifier and ceremonies | `WebAuthnAdapter` | `WebAuthnVerifierDepKey`, `WebAuthnCeremonyDepKey` |
+| Passkey management | `WebAuthnCredentialLifecycleAdapter` | `WebAuthnCredentialLifecycleDepKey` |
 
 ## Step-up
 
@@ -284,6 +286,122 @@ from [the recipe](../recipes/provision-identity-postgres.md#second-factors). Cat
 `spec_contributions(second_factors=True)`. Expired challenges are refused at once and deleted
 by `authn_challenge_purge_lifecycle_step()` on an interval. Disabling or resetting TOTP
 deletes the row, and deactivating a principal marks its credential inactive.
+
+## Passkeys
+
+A passkey is a key pair held by the user's device or security key: the browser signs a
+server-chosen challenge with it, so there is no shared secret to phish or leak. In this release
+the identity plane verifies passkeys and runs their ceremonies; the kit operations and routes
+that expose them come in a later release.
+
+Install the extra beside `authn`. It brings Yubico's `fido2`, whose parsers forze uses:
+
+```bash
+uv add 'forze[authn,webauthn]'
+```
+
+Enable the method on the route's spec, and wire the passkey routes and their configuration:
+
+```python
+from forze.application.contracts.authn import AuthnSpec
+from forze_identity.authn import (
+    AuthnDepsModule,
+    AuthnKernelConfig,
+    LockoutConfig,
+    WebAuthnConfig,
+)
+
+spec = AuthnSpec(name="api", enabled_methods=frozenset({"password", "token", "webauthn"}))
+
+module = AuthnDepsModule(
+    kernel=AuthnKernelConfig(challenge_token_pepper=secrets["challenge_pepper"]),
+    authn={"api": spec.enabled_methods},
+    webauthn={"api"},
+    webauthn_config=WebAuthnConfig(
+        rp_id="example.com",
+        rp_name="Acme",
+        origins={"https://app.example.com"},
+    ),
+    lockout=LockoutConfig(),
+)
+```
+
+The challenge pepper is the one TOTP uses, at least 32 bytes. A route enabling `webauthn` gets
+the verifier (`WebAuthnVerifierDepKey`), which the orchestrator calls from
+`AuthnPort.authenticate_with_webauthn`. A route in `webauthn` gets the ceremonies
+(`WebAuthnCeremonyDepKey`: `begin_registration`, `finish_registration`, `begin_login`) and
+management (`WebAuthnCredentialLifecycleDepKey`: list, rename and revoke, your own or any as an
+administrator). A ceremony answers the options JSON the browser passes to
+`navigator.credentials.create()` or `.get()`, and a single-use `ceremony_id` to send back with
+the browser's response.
+
+**Configuration.** `WebAuthnConfig` refuses at startup what a browser could never accept:
+
+| Setting | Default | Refused |
+|---|---|---|
+| `rp_id`, `rp_name` | required | an IP address; a dotless id other than `localhost`; non-ASCII (give punycode); anything but a lowercase host name |
+| `origins` | required | anything but an exact `scheme://host[:port]`; a scheme other than `https`, except `http://localhost`; a host that is neither `rp_id` nor under it; a default port, which the browser never sends |
+| `user_verification` | `required` | values outside `required`, `preferred`, `discouraged` |
+| `attestation` | `none` | anything else: attestation is not verified |
+| `resident_key` | `preferred` | values outside the three; set `required` for usernameless-only logins |
+| `algorithms` | ES256, EdDSA, RS256 | an empty set; an algorithm the verifier cannot check |
+| `timeout`, `challenge_ttl` | 5 minutes each | non-positive, or over 15 minutes |
+| `max_credentials` | 10 | below 1 |
+| `login_hints` | off | — |
+| `decoy_id_lengths` | 16, 32, 48 and 64 bytes | empty; a length outside 16 to 1023 |
+
+A public suffix as `rp_id` (`co.uk`) is not detected; a browser refuses it anyway.
+
+**What a login checks.** The ceremony is consumed first, so it gets one try and a replay finds
+it spent. Then, in this order: the client data's `type`, its challenge (in constant time), its
+origin, by exact equality with one in `origins` and never from a cross-origin frame; the RP id
+hash; the user-present flag, and the user-verified flag when `user_verification` is `required`;
+the passkey, active and, for a usernameless login, with a matching user handle; the signature,
+with the stored key; and last the signature counter. Every failure is the same
+`invalid_credentials` (401), and the log names the failed step with a digest of the credential
+id, never the id itself.
+
+**The counter.** When the stored or the received count is non-zero, the received one must be
+greater, or the login is refused and `WEBAUTHN_SIGN_COUNT_REGRESSION` is emitted: the sign of a
+cloned authenticator. Synced passkeys always report 0, and 0 after 0 passes. The check runs
+after the signature, so the event names only an authentic assertion.
+
+**What a login records.** The identity's `amr` is `hwk` for a key the authenticator reports as
+device-bound, or `swk` for one it reports as syncable, plus `mfa` when it verified the user.
+The authenticator reports these flags itself and nothing attests them, so `hwk` means a
+device-bound key as reported, not proven hardware. A login counts on the module's `lockout`,
+keyed by the credential id in a space of its own, and emits `LOGIN_SUCCEEDED`, `LOGIN_FAILED`
+and `LOGIN_LOCKED` with `method` and `credential` in their details, as passwords do. A
+deactivated principal is refused by eligibility.
+
+**Registration.** `begin_registration` answers creation options whose `excludeCredentials`
+lists the principal's passkeys. `finish_registration` checks the same first steps with
+`webauthn.create`, then requires attestation `none`, a key algorithm from `algorithms`, a
+credential id of at most 1023 bytes, fewer than `max_credentials` passkeys, and an id no one
+has registered. Every failure is `webauthn_registration_failed`. The user handle stored on the
+authenticator is 32 random bytes shared by the principal's passkeys, never its id. A
+registration emits `FACTOR_ENROLLED`; a revocation emits `FACTOR_REMOVED`.
+
+**Hinted login is off by default.** `begin_login(None)` starts a usernameless login with a
+discoverable passkey. With `login_hints=True`, `begin_login(login)` resolves the login through
+the password accounts (the boot is refused without them) and lists the principal's credential
+ids, padded with decoys to exactly `max_credentials`, so an unknown login, one without
+passkeys and one with several answer alike, the same way on every call. A real id whose length
+is not in `decoy_id_lengths` still shows that the login has a passkey, so set the lengths your
+authenticators produce before turning hints on. With hints off, a hint is refused
+(`webauthn_login_hint_disabled`) whatever the login.
+
+**Storage.** Passkeys live in the tenant-unaware, sensitive `authn_webauthn_credentials`
+document and their ceremonies in `authn_challenges`; on Postgres, create them from
+[the recipe](../recipes/provision-identity-postgres.md#passkeys), and catalogue them with
+`spec_contributions(webauthn=True)`. A revoked passkey stays as an inactive row, so its id
+cannot be registered again, and deactivating a principal marks its passkeys inactive.
+`authn_challenge_purge_lifecycle_step()` deletes expired ceremonies.
+
+**Testing.** `forze_identity.authn.testing.SoftwareAuthenticator` answers creation and request
+options with the browser's JSON, with knobs for the flags, the counter, the origin, the RP id
+and a corrupted signature. It encodes CBOR on its own rather than through `fido2`, so the
+verifier is checked against an independent encoder.
 
 ## Check sessions and API keys from Redis
 

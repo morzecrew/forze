@@ -57,6 +57,7 @@ _ROUTES = {
     "authn_challenges": AuthnResourceName.CHALLENGES,
     "authn_totp_credentials": AuthnResourceName.TOTP_CREDENTIALS,
     "authn_recovery_codes": AuthnResourceName.RECOVERY_CODES,
+    "authn_webauthn_credentials": AuthnResourceName.WEBAUTHN_CREDENTIALS,
     "authz_policy_principals": AuthzResourceName.POLICY_PRINCIPALS,
     "authz_principal_role_bindings": AuthzResourceName.PRINCIPAL_ROLE_BINDINGS,
 }
@@ -93,7 +94,9 @@ async def test_the_documented_identity_ddl_validates_without_warnings(
         client=pg_client,
         rw_documents={route: _config(schema, table) for table, route in _ROUTES.items()},
     )
-    specs = postgres_document_schema_specs(spec_contributions(second_factors=True).freeze(), deps)
+    specs = postgres_document_schema_specs(
+        spec_contributions(second_factors=True, webauthn=True).freeze(), deps
+    )
     ctx = context_from_deps(
         Deps.plain({PostgresIntrospectorDepKey: PostgresIntrospector(client=pg_client)})
     )

@@ -28,6 +28,9 @@ from forze.application.contracts.authn import (
     TokenVerifierDepKey,
     TokenVerifierDepPort,
     TotpLifecycleDepKey,
+    WebAuthnCeremonyDepKey,
+    WebAuthnCredentialLifecycleDepKey,
+    WebAuthnVerifierDepKey,
 )
 from forze.application.contracts.deps import Deps, DepsModule
 from forze.application.execution import WiringFinding
@@ -39,6 +42,7 @@ from forze_identity._routes import refuse_undeclared_overrides
 from forze_identity.authn._logger import logger
 
 from ...services import TotpConfig
+from ...services.webauthn import WebAuthnConfig
 from .configs import (
     AuthnKernelConfig,
     build_authn_shared_services,
@@ -61,6 +65,8 @@ from .deps import (
     ConfigurableRecoveryCodes,
     ConfigurableTokenLifecycle,
     ConfigurableTotpLifecycle,
+    ConfigurableWebAuthn,
+    ConfigurableWebAuthnCredentialLifecycle,
 )
 
 # ----------------------- #
@@ -85,6 +91,9 @@ class AuthnDepsModule(DepsModule):
     1. the matching first-party verifier under :class:`PasswordVerifierDepKey` / :class:`TokenVerifierDepKey` / :class:`ApiKeyVerifierDepKey`,
     2. a default :class:`JwtNativeUuidResolver` under :class:`PrincipalResolverDepKey`,
     3. the orchestrator under :class:`AuthnDepKey`.
+
+    A route enabling ``webauthn`` gets the passkey verifier; a route in :attr:`webauthn` gets the
+    passkey ceremonies and management.
 
     External integrations override individual verifiers/resolvers by merging additional
     :class:`Deps` after the module's output, or through the per-route override mappings,
@@ -179,6 +188,17 @@ class AuthnDepsModule(DepsModule):
         converter=_normalize_route_set,
     )
     """Authn routes that expose recovery codes (requires ``kernel.recovery_code_pepper``)."""
+
+    webauthn: Collection[StrKey] | None = attrs.field(
+        default=None,
+        converter=_normalize_route_set,
+    )
+    """Authn routes that expose passkey registration, login ceremonies and management (requires
+    ``kernel.challenge_token_pepper``, ``webauthn_config`` and the ``webauthn`` extra)."""
+
+    webauthn_config: WebAuthnConfig | None = attrs.field(default=None)
+    """The relying party's passkey configuration; required with ``webauthn`` routes or a route
+    enabling the ``webauthn`` method."""
 
     authz_route: StrKey | None = attrs.field(default=None)
     """Authz route name for :class:`PrincipalRegistryPort`: required when deactivation is
@@ -284,6 +304,19 @@ class AuthnDepsModule(DepsModule):
                     code="totp_lockout_missing",
                 )
 
+        if self._passkey_routes():
+            if self.webauthn_config is None:
+                raise exc.configuration(
+                    "webauthn routes, and routes enabling the 'webauthn' method, require "
+                    "webauthn_config",
+                    code="webauthn_config_missing",
+                )
+
+            # Imports fido2, so a missing extra refuses the boot here, as an unknown algorithm does.
+            from ...adapters.webauthn import check_algorithms
+
+            check_algorithms(self.webauthn_config.algorithms)
+
         # Every method resolves its principal through the route's one resolver, so a
         # resolver override needs only the route; a verifier override needs its method too.
         refuse_undeclared_overrides(
@@ -307,6 +340,15 @@ class AuthnDepsModule(DepsModule):
 
     # ....................... #
 
+    def _passkey_routes(self) -> frozenset[StrKey]:
+        """Every route that verifies passkeys or runs their ceremonies."""
+
+        enabling = {route for route, methods in (self.authn or {}).items() if "webauthn" in methods}
+
+        return frozenset(enabling | _normalize_route_set(self.webauthn))
+
+    # ....................... #
+
     def _eligibility_routes(self) -> frozenset[StrKey]:
         """Every route the module registers a principal-eligibility gate for."""
 
@@ -320,6 +362,7 @@ class AuthnDepsModule(DepsModule):
             | _normalize_route_set(self.principal_deactivation)
             | _normalize_route_set(self.totp)
             | _normalize_route_set(self.recovery_codes)
+            | _normalize_route_set(self.webauthn)
         )
 
     # ....................... #
@@ -369,8 +412,11 @@ class AuthnDepsModule(DepsModule):
         pd = _normalize_route_set(self.principal_deactivation)
         totp = _normalize_route_set(self.totp)
         rc = _normalize_route_set(self.recovery_codes)
+        wa = _normalize_route_set(self.webauthn)
 
-        has_registrations = bool(authn_map or tl or pl or akl or pap or pr or pd or totp or rc)
+        has_registrations = bool(
+            authn_map or tl or pl or akl or pap or pr or pd or totp or rc or wa
+        )
 
         if not has_registrations:
             return Deps()
@@ -410,6 +456,7 @@ class AuthnDepsModule(DepsModule):
             password_reset=pr,
             totp=totp,
             recovery_codes=rc,
+            webauthn=wa,
             api_key_verifier_overrides=api_key_overrides_keys,
             token_verifier_overrides=token_overrides_keys,
         )
@@ -478,6 +525,7 @@ class AuthnDepsModule(DepsModule):
             password_verifier_routes: dict[StrKey, object] = {}
             token_verifier_routes: dict[StrKey, object] = {}
             api_key_verifier_routes: dict[StrKey, object] = {}
+            webauthn_verifier_routes: dict[StrKey, object] = {}
             resolver_routes: dict[StrKey, object] = {}
             authn_routes: dict[StrKey, object] = {}
 
@@ -510,6 +558,11 @@ class AuthnDepsModule(DepsModule):
                         ConfigurableHmacApiKeyVerifier(shared=shared),
                     )
 
+                if "webauthn" in methods_fs and self.webauthn_config is not None:
+                    webauthn_verifier_routes[name] = ConfigurableWebAuthn(
+                        shared=shared, config=self.webauthn_config
+                    )
+
                 resolver_routes[name] = resolver_overrides.get(
                     name,
                     ConfigurableJwtNativeUuidResolver(),
@@ -518,7 +571,7 @@ class AuthnDepsModule(DepsModule):
                 authn_routes[name] = ConfigurableAuthn(
                     enabled_methods=methods_fs,
                     actor_claim=self.actor_claim,
-                    lockout=self.lockout if "password" in methods_fs else None,
+                    lockout=self.lockout if {"password", "webauthn"} & methods_fs else None,
                     lockout_counter_route=self.lockout_counter_route,
                 )
 
@@ -532,6 +585,9 @@ class AuthnDepsModule(DepsModule):
 
             if api_key_verifier_routes:
                 routed_map[ApiKeyVerifierDepKey] = api_key_verifier_routes
+
+            if webauthn_verifier_routes:
+                routed_map[WebAuthnVerifierDepKey] = webauthn_verifier_routes
 
             if resolver_routes:
                 routed_map[PrincipalResolverDepKey] = resolver_routes
@@ -632,6 +688,19 @@ class AuthnDepsModule(DepsModule):
                         RecoveryCodesDepKey: {
                             name: ConfigurableRecoveryCodes(shared=shared) for name in rc
                         },
+                    },
+                ),
+            )
+
+        if wa and self.webauthn_config is not None:
+            ceremonies = ConfigurableWebAuthn(shared=shared, config=self.webauthn_config)
+            merged = merged.merge(
+                Deps.routed(
+                    {
+                        WebAuthnCeremonyDepKey: dict.fromkeys(wa, ceremonies),
+                        WebAuthnCredentialLifecycleDepKey: dict.fromkeys(
+                            wa, ConfigurableWebAuthnCredentialLifecycle()
+                        ),
                     },
                 ),
             )

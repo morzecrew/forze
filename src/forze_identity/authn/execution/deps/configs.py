@@ -118,8 +118,9 @@ class AuthnKernelConfig:
         repr=False,
         validator=attrs.validators.optional(attrs.validators.min_len(MIN_SECRET_BYTES)),
     )
-    """Minimum :data:`MIN_SECRET_BYTES` when set; required for TOTP routes. Keys the digests of
-    single-use challenge tokens, such as pending TOTP enrolments."""
+    """Minimum :data:`MIN_SECRET_BYTES` when set; required for TOTP and passkey routes. Keys the
+    digests of single-use challenge tokens, such as pending TOTP enrolments and passkey
+    ceremonies, and a hinted passkey login's decoy ids."""
 
     recovery_code_pepper: bytes | None = attrs.field(
         default=None,
@@ -288,6 +289,9 @@ def validate_route_methods(
         msg = "'token' method requires kernel.access_token_secret or access_token_signer"
         raise exc.internal(msg)
 
+    if "webauthn" in methods and shared.challenge_svc is None:
+        raise exc.internal("'webauthn' method requires kernel.challenge_token_pepper")
+
 
 # ....................... #
 
@@ -303,6 +307,7 @@ def validate_shared_matches_route_sets(
     password_reset: Collection[StrKey] = (),
     totp: Collection[StrKey] = (),
     recovery_codes: Collection[StrKey] = (),
+    webauthn: Collection[StrKey] = (),
     api_key_verifier_overrides: Collection[StrKey] | None = None,
     token_verifier_overrides: Collection[StrKey] | None = None,
 ) -> None:
@@ -356,3 +361,6 @@ def validate_shared_matches_route_sets(
 
     if recovery_codes and shared.recovery_code_svc is None:
         raise exc.internal("recovery_codes routes require kernel.recovery_code_pepper")
+
+    if webauthn and shared.challenge_svc is None:
+        raise exc.internal("webauthn routes require kernel.challenge_token_pepper")

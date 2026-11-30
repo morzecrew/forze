@@ -38,6 +38,8 @@ from .execution import (
     ConfigurableRecoveryCodes,
     ConfigurableTokenLifecycle,
     ConfigurableTotpLifecycle,
+    ConfigurableWebAuthn,
+    ConfigurableWebAuthnCredentialLifecycle,
     EligibilityChoice,
     authn_challenge_purge_lifecycle_step,
     build_authn_shared_services,
@@ -55,6 +57,7 @@ from .services import (
     SigningStats,
     StateMacKeys,
     TotpConfig,
+    WebAuthnConfig,
 )
 from .verifiers import (
     Argon2PasswordVerifier,
@@ -88,7 +91,10 @@ __all__ = [
     "ConfigurableTokenLifecycle",
     "ConfigurableRecoveryCodes",
     "ConfigurableTotpLifecycle",
+    "ConfigurableWebAuthn",
+    "ConfigurableWebAuthnCredentialLifecycle",
     "TotpConfig",
+    "WebAuthnConfig",
     "authn_challenge_purge_lifecycle_step",
     "DeterministicUuidResolver",
     "ForzeJwtTokenVerifier",

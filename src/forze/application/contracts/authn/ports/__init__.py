@@ -26,7 +26,9 @@ from .verification import (
     ApiKeyVerifierPort,
     PasswordVerifierPort,
     TokenVerifierPort,
+    WebAuthnVerifierPort,
 )
+from .webauthn import WebAuthnCeremonyPort, WebAuthnCredentialLifecyclePort
 
 # ----------------------- #
 
@@ -38,6 +40,9 @@ __all__ = [
     "PasswordVerifierPort",
     "PrincipalResolverPort",
     "TokenVerifierPort",
+    "WebAuthnCeremonyPort",
+    "WebAuthnCredentialLifecyclePort",
+    "WebAuthnVerifierPort",
     "PasswordAccountProvisioningPort",
     "PasswordLifecyclePort",
     "PasswordResetPort",

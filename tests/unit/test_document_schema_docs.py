@@ -22,6 +22,7 @@ from forze_identity.authn.application.specs import (
     recovery_code_set_spec,
     session_spec,
     totp_credential_spec,
+    webauthn_credential_spec,
 )
 from forze_identity.authz.application.specs import (
     policy_principal_spec,
@@ -90,6 +91,7 @@ def test_the_identity_recipe_prints_the_render_of_its_tables() -> None:
         challenge_spec,
         totp_credential_spec,
         recovery_code_set_spec,
+        webauthn_credential_spec,
         policy_principal_spec,
         principal_role_binding_spec,
         tenant_aware=False,
