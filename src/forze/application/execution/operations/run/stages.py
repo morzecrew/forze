@@ -1,8 +1,10 @@
 """Low-level executors for resolved scope stages."""
 
+import asyncio
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+from forze.application._logger import logger
 from forze.application.contracts.execution import (
     Before,
     ExecutionGraph,
@@ -68,11 +70,40 @@ async def run_pipeline_finally[Args, R](
     pipeline: ExecutionPipeline[Finally[Args, R]],
     args: Args,
     outcome: Outcome[R],
+    *,
+    cancelled: bool = False,
 ) -> None:
-    """Run finally hooks in pipeline order."""
+    """Run finally hooks in pipeline order, every one of them even across a cancellation.
+
+    A cancellation that interrupts a hook is held until the hooks after it have run, then
+    re-raised, so an audit hook later in the pipeline still observes the outcome. While the
+    scope is cancelled (*cancelled*, or a cancellation held here), a hook that raises is
+    logged and the next one runs: raised, it would replace the cancellation. Otherwise a
+    raising hook propagates at once, as before.
+
+    :param pipeline: The scope's finally hooks.
+    :param args: The operation's arguments.
+    :param outcome: What the hooks observe.
+    :param cancelled: Whether the scope is unwinding a cancellation.
+    """
+
+    held: asyncio.CancelledError | None = None
 
     for hook in pipeline.steps:
-        await hook(args, outcome)
+        try:
+            await hook(args, outcome)
+
+        except asyncio.CancelledError as e:
+            held = held or e
+
+        except Exception:
+            if not cancelled and held is None:
+                raise
+
+            logger.exception("A finally hook failed while the operation was cancelled")
+
+    if held is not None:
+        raise held
 
 
 # ....................... #

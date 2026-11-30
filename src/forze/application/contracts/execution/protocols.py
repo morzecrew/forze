@@ -54,7 +54,7 @@ class OnFailure[Args](Protocol):  # pragma: no cover
     dispatch hook raises after the handler already succeeded (the operation
     still fails as a whole, so failure observers fire even though the
     handler's own work completed). Never runs when a ``before`` guard
-    (authn/authz/tenancy) denies the operation.
+    (authn/authz/tenancy) denies the operation, nor for a cancellation.
     """
 
     def __call__(self, args: Args, exc: Exception) -> Awaitable[None]: ...
@@ -67,7 +67,8 @@ class Finally[Args, R](Protocol):  # pragma: no cover
     """Protocol for a hook that runs after the operation handler finishes (success or failure).
 
     Always runs once the scope is entered — including when a ``before`` hook raises,
-    in which case the outcome is a ``Failure`` carrying the guard error.
+    in which case the outcome is a ``Failure`` carrying the guard error, and when the
+    operation is cancelled (see :class:`Failure`).
     """
 
     def __call__(
