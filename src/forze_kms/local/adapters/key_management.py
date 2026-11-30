@@ -414,13 +414,28 @@ class LockableKeyManagement:
         self._held = []
 
         live: list[Callable[[], Callable[[], None] | None]] = []
+        failures: list[Exception] = []
 
         for ref in self._on_lock:
-            if (purge := ref()) is not None:
+            if (purge := ref()) is None:
+                continue
+
+            live.append(ref)
+
+            # One failing purge must not leave the keyrings after it holding data keys.
+            try:
                 purge()
-                live.append(ref)
+
+            except Exception as e:
+                failures.append(e)
 
         self._on_lock = live
+
+        for extra in failures[1:]:
+            logger.error("Another lock callback failed as well: %r", extra)
+
+        if failures:
+            raise failures[0]
 
         return was_unlocked
 

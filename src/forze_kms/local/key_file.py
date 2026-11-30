@@ -80,6 +80,14 @@ def _invalid_input(summary: str) -> CoreException:
     return exc.validation(summary, code="core.crypto.key_file_input_invalid")
 
 
+def _exists(path: Path) -> CoreException:
+    return exc.conflict(
+        f"A key file already exists at {path}; refusing to overwrite the only copy of its "
+        "master keys",
+        code="core.crypto.key_file_exists",
+    )
+
+
 def _check_params(params: tuple[int, int, int]) -> None:
     if any(value < low for value, low in zip(params, _FLOOR, strict=True)) or any(
         value > high for value, high in zip(params, _CEILING, strict=True)
@@ -208,16 +216,12 @@ class PassphraseKeyFile:
             that is empty or longer than 255 UTF-8 bytes.
         """
 
+        # Refused early, before the KDF runs; the publication below refuses again atomically,
+        # so a creator that lands meanwhile keeps its file.
         if self.path.exists():
-            raise exc.conflict(
-                f"A key file already exists at {self.path}; refusing to overwrite the "
-                "only copy of its master keys",
-                code="core.crypto.key_file_exists",
-            )
+            raise _exists(self.path)
 
-        # ponytail: checked before the KDF, not at the rename; two creates racing on one
-        # path within that half second could clobber. Link instead of rename if it matters.
-        self._write({key_id: bytearray(secure_random_bytes(_KEY_SIZE))}, passphrase)
+        self._write({key_id: bytearray(secure_random_bytes(_KEY_SIZE))}, passphrase, replace=False)
 
     # ....................... #
 
@@ -375,7 +379,13 @@ class PassphraseKeyFile:
 
     # ....................... #
 
-    def _write(self, keys: Mapping[str, bytearray], passphrase: str) -> None:
+    def _write(
+        self,
+        keys: Mapping[str, bytearray],
+        passphrase: str,
+        *,
+        replace: bool = True,
+    ) -> None:
         if not passphrase:
             raise _invalid_input("A key file passphrase must not be empty")
 
@@ -399,12 +409,24 @@ class PassphraseKeyFile:
         finally:
             _zero(plaintext)
 
-        self._land(sealed)
+        # Unlock refuses a larger file, so writing one would lock the keys away for good.
+        if len(sealed) > _MAX_FILE_BYTES:
+            raise _invalid_input(
+                f"The key file would be {len(sealed)} bytes, over the {_MAX_FILE_BYTES} an "
+                "unlock reads; remove a key id or use shorter ones"
+            )
+
+        self._land(sealed, replace=replace)
 
     # ....................... #
 
-    def _land(self, blob: bytes) -> None:
-        """Put *blob* at :attr:`path` whole or not at all, and make the rename durable."""
+    def _land(self, blob: bytes, *, replace: bool) -> None:
+        """Put *blob* at :attr:`path` whole or not at all, and make the rename durable.
+
+        :param blob: The sealed file.
+        :param replace: Replace a file already at :attr:`path`; otherwise publish only when
+            none is there, atomically, and refuse with ``core.crypto.key_file_exists``.
+        """
 
         directory = self.path.parent
         descriptor, staged = tempfile.mkstemp(dir=directory, prefix=f".{self.path.name}.")
@@ -415,7 +437,17 @@ class PassphraseKeyFile:
                 handle.flush()
                 os.fsync(handle.fileno())
 
-            os.replace(staged, self.path)
+            if replace:
+                os.replace(staged, self.path)
+
+            else:
+                try:
+                    os.link(staged, self.path)  # fails, atomically, on an existing file
+
+                except FileExistsError as e:
+                    raise _exists(self.path) from e
+
+                Path(staged).unlink()
 
         except BaseException:
             Path(staged).unlink(missing_ok=True)

@@ -157,6 +157,25 @@ async def test_every_keyring_over_the_backend_is_purged() -> None:
         assert sync_write.value.code == LOCKED
 
 
+async def test_a_failing_lock_callback_does_not_skip_the_other_purges() -> None:
+    kms = LockableKeyManagement()
+    kms.unlock(_master())
+
+    def _failing() -> None:
+        raise RuntimeError("purge failed")
+
+    kms.on_lock(_failing)
+    ring = Keyring(kms=kms, aead=AesGcmAead(), directory=StaticKeyDirectory(KEY_REF))
+    await ring.encrypt(b"value", tenant=None)
+    assert _cached_data_keys(ring)
+
+    with pytest.raises(RuntimeError, match="purge failed"):
+        kms.lock()
+
+    assert kms.locked
+    assert _cached_data_keys(ring) == 0
+
+
 def test_a_dropped_keyring_is_not_kept_alive_by_the_backend() -> None:
     kms = LockableKeyManagement()
     kms.unlock(_master())

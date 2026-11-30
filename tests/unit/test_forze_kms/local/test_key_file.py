@@ -103,6 +103,49 @@ def test_create_never_overwrites_a_key_file(tmp_path: Path) -> None:
     assert path.read_bytes() == before
 
 
+def test_a_creator_that_loses_the_race_leaves_the_winners_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A file that lands while the key is being derived is never replaced."""
+
+    path = tmp_path / "master.key"
+    derive = PassphraseKeyFile._kek
+    landed: list[bool] = []
+
+    def _winner_lands_meanwhile(*args: object) -> bytes:
+        if not landed:
+            landed.append(True)
+            _file(tmp_path / "winner.key").create(PASSPHRASE)
+            os.replace(tmp_path / "winner.key", path)
+
+        return derive(*args)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(PassphraseKeyFile, "_kek", staticmethod(_winner_lands_meanwhile))
+    with pytest.raises(CoreException) as refused:
+        _file(path).create(PASSPHRASE)
+
+    monkeypatch.setattr(PassphraseKeyFile, "_kek", staticmethod(derive))
+    assert refused.value.code == "core.crypto.key_file_exists"
+    assert set(_file(path).unlock(PASSPHRASE)) == {"k1"}
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["master.key"]
+
+
+def test_a_rewrite_past_the_readable_size_is_refused_and_keeps_the_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "master.key"
+    _file(path).create(PASSPHRASE)
+    before = path.read_bytes()
+    monkeypatch.setattr(key_file_module, "_MAX_FILE_BYTES", len(before) + 10)
+
+    with pytest.raises(CoreException) as refused:
+        _file(path).add_key(PASSPHRASE, "k2")
+
+    assert refused.value.code == "core.crypto.key_file_input_invalid"
+    assert path.read_bytes() == before
+    assert set(_file(path).unlock(PASSPHRASE)) == {"k1"}
+
+
 def test_the_file_is_private_to_its_owner(tmp_path: Path) -> None:
     path = tmp_path / "master.key"
     _file(path).create(PASSPHRASE)
