@@ -27,6 +27,9 @@ PASSPHRASE = "correct horse battery staple"
 _TINY = {"iterations": 1, "lanes": 1, "memory_kib": 8}
 """The smallest Argon2id accepts — tests only."""
 
+_DERIVE = PassphraseKeyFile._kek.__name__
+"""The key-derivation method a test swaps out."""
+
 
 @pytest.fixture(autouse=True)
 def _tiny_floor(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -120,11 +123,11 @@ def test_a_creator_that_loses_the_race_leaves_the_winners_file(
 
         return derive(*args)  # type: ignore[arg-type]
 
-    monkeypatch.setattr(PassphraseKeyFile, "_kek", staticmethod(_winner_lands_meanwhile))
+    monkeypatch.setattr(PassphraseKeyFile, _DERIVE, staticmethod(_winner_lands_meanwhile))
     with pytest.raises(CoreException) as refused:
         _file(path).create(PASSPHRASE)
 
-    monkeypatch.setattr(PassphraseKeyFile, "_kek", staticmethod(derive))
+    monkeypatch.setattr(PassphraseKeyFile, _DERIVE, staticmethod(derive))
     assert refused.value.code == "core.crypto.key_file_exists"
     assert set(_file(path).unlock(PASSPHRASE)) == {"k1"}
     assert sorted(p.name for p in tmp_path.iterdir()) == ["master.key"]
