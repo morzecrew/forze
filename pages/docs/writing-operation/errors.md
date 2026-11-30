@@ -53,7 +53,10 @@ clean up — but they don't swallow it; the kind reaches the caller intact.
 
 Handlers return their result or raise. When code needs the *outcome* rather than
 a raise — a `finally_` hook, say — it receives an `Outcome`: `Success(value)` or
-`Failure(exc)`.
+`Failure(exc)`. A cancelled operation (a disconnect, shutdown, the time budget) is a
+`Failure` whose `exc` is a `timeout` error, code `operation_cancelled` or
+`deadline_exceeded`; `on_failure` does not run for it, and the cancellation still
+propagates.
 
 ## Two flags every kind carries
 

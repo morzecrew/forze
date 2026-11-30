@@ -23,6 +23,20 @@ kms = LocalKeyManagement(keys={"app-kek-2": active_key, "app-kek-1": previous_ke
 
 Keep the previous key in the map for the rotation overlap described below: which key *seals* is decided by the directory-resolved `KeyRef`, which key *opens* by the envelope's own id, so a key id rotated out of the map fails closed on read. `kms.fingerprint()` is one-way and safe to log — compare it across replicas to spot a fleet whose key maps have drifted.
 
+On a single machine, keep the master key off the disk: seal it in a `PassphraseKeyFile` and wire `LockableKeyManagement()`, which boots locked. Encrypted reads and writes then fail with `core.crypto.locked` (503) until your own route unlocks it; `lock()` drops the keys and every cached data key again.
+
+```python
+from forze.base.primitives import run_cpu
+from forze_kms.local import LockableKeyManagement, PassphraseKeyFile
+
+key_file = PassphraseKeyFile("/var/lib/app/master.key")  # key_file.create(passphrase) once
+kms = LockableKeyManagement()  # pass to CryptoDepsModule(kms=kms, ...)
+
+async def unlock(passphrase: str) -> None:
+    # Argon2id: deliberately slow, so run it off the loop and rate-limit the route.
+    kms.unlock(await run_cpu(key_file.unlock, passphrase))
+```
+
 All implement the same `KeyManagementPort`, so swapping backends is a one-line change in `CryptoDepsModule`. Each cloud backend ships a client + deps module + lifecycle step; credentials default to the platform's ambient chain (botocore chain / application-default credentials / instance metadata):
 
 ```python
