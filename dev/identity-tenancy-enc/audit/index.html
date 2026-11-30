@@ -6952,6 +6952,11 @@ decides whether it can be trusted:</p>
 <td><code>failed</code></td>
 <td>after its transaction rolled back, in a write of its own</td>
 </tr>
+<tr>
+<td>is cancelled — a disconnect, shutdown, or its deadline — even before a guard answered</td>
+<td><code>failed</code></td>
+<td>as it unwinds, in a write of its own</td>
+</tr>
 </tbody>
 </table>
 <p>A denial is the event a trail most needs, and it happens before the handler and before the

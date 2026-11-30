@@ -6967,7 +6967,10 @@ clean up — but they don't swallow it; the kind reaches the caller intact.</p>
 <h2 id="outcomes-when-you-need-them">Outcomes, when you need them<a class="headerlink" href="#outcomes-when-you-need-them" title="Permanent link">&para;</a></h2>
 <p>Handlers return their result or raise. When code needs the <em>outcome</em> rather than
 a raise — a <code>finally_</code> hook, say — it receives an <code>Outcome</code>: <code>Success(value)</code> or
-<code>Failure(exc)</code>.</p>
+<code>Failure(exc)</code>. A cancelled operation (a disconnect, shutdown, the time budget) is a
+<code>Failure</code> whose <code>exc</code> is a <code>timeout</code> error, code <code>operation_cancelled</code> or
+<code>deadline_exceeded</code>; <code>on_failure</code> does not run for it, and the cancellation still
+propagates.</p>
 <h2 id="two-flags-every-kind-carries">Two flags every kind carries<a class="headerlink" href="#two-flags-every-kind-carries" title="Permanent link">&para;</a></h2>
 <p>Beyond its meaning, each kind has an <strong>egress policy</strong> with two booleans:</p>
 <ul>
