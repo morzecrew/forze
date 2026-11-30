@@ -9,6 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- ...
+
+### Changed
+
+- ...
+
+### Fixed
+
+- ...
+
+## [0.26.0] - 2026-11-30
+
+### Added
+
 - **A burst of stream appends can go in one call.** `StreamCommandPort.append_many([StreamAppend(...)])` appends to any mix of streams and returns ids in input order; Redis sends one `MULTI`/`EXEC`, other adapters loop `append`. An adapter implementing the port without subclassing it must add the method.
 
 - **`forze schema sql` prints the triggers database bookkeeping needs.** Each `rw_documents` route with `bookkeeping_strategy="database"` gets a `forze_bump_revision` trigger, and with `history=` two `forze_write_history` ones; `forze schema diff` reports one missing or changed.
@@ -3186,7 +3200,8 @@ Execution and mapping refactor, middleware-first usecases, split search/cache/do
 
 - Packaging metadata for PyOCI classifiers.
 
-[unreleased]: https://github.com/morzecrew/forze/compare/v0.25.0...HEAD
+[unreleased]: https://github.com/morzecrew/forze/compare/v0.26.0...HEAD
+[0.26.0]: https://github.com/morzecrew/forze/compare/v0.25.0...v0.26.0
 [0.25.0]: https://github.com/morzecrew/forze/compare/v0.24.1...v0.25.0
 [0.24.1]: https://github.com/morzecrew/forze/compare/v0.24.0...v0.24.1
 [0.24.0]: https://github.com/morzecrew/forze/compare/v0.23.0...v0.24.0
