@@ -544,6 +544,7 @@ class VaultClient(VaultClientPort):
         signature_algorithm: str | None,
         marshaling_algorithm: str | None,
         hash_algorithm: str | None,
+        key_version: int | None,
     ) -> bytes:
         client = self._require_client()
 
@@ -564,6 +565,9 @@ class VaultClient(VaultClientPort):
 
         if signature_algorithm is not None:
             params["signature_algorithm"] = signature_algorithm
+
+        if key_version is not None:
+            params["key_version"] = key_version
 
         try:
             response = client.secrets.transit.sign_data(**params)
@@ -613,6 +617,7 @@ class VaultClient(VaultClientPort):
         signature_algorithm: str | None = "pkcs1v15",
         marshaling_algorithm: str | None = None,
         hash_algorithm: str | None = "sha2-256",
+        key_version: int | None = None,
     ) -> bytes:
         """Sign *data* with a Transit signing key, returning the raw JWS signature.
 
@@ -620,6 +625,7 @@ class VaultClient(VaultClientPort):
         key pass ``signature_algorithm=None, marshaling_algorithm="jws"`` so Vault returns
         the raw ``r||s`` an ES256 JWS expects. For an ``ed25519`` key (EdDSA) pass
         ``signature_algorithm=None, hash_algorithm=None``: Vault signs the input itself.
+        *key_version* signs with that version of the key instead of the latest.
         """
 
         return await asyncio.to_thread(
@@ -629,11 +635,12 @@ class VaultClient(VaultClientPort):
             signature_algorithm=signature_algorithm,
             marshaling_algorithm=marshaling_algorithm,
             hash_algorithm=hash_algorithm,
+            key_version=key_version,
         )
 
     # ....................... #
 
-    def _transit_public_key_sync(self, key_name: str) -> str:
+    def _transit_public_key_sync(self, key_name: str, key_version: int | None) -> tuple[str, int]:
         client = self._require_client()
 
         try:
@@ -660,27 +667,7 @@ class VaultClient(VaultClientPort):
                 details={"error": str(e)},
             ) from e
 
-        data = response.get("data", {})
-        keys = data.get("keys", {})
-        latest = data.get("latest_version")
-
-        entry = (  # pyright: ignore[reportUnknownVariableType]
-            keys.get(str(latest))  # pyright: ignore[reportUnknownMemberType]
-            if isinstance(keys, dict)
-            else None
-        )
-        public_key = (  # pyright: ignore[reportUnknownVariableType]
-            entry.get("public_key")  # pyright: ignore[reportUnknownMemberType]
-            if isinstance(entry, dict)
-            else None
-        )
-
-        if not isinstance(public_key, str):
-            raise exc.infrastructure(
-                f"Vault transit key {key_name!r} has no readable public key",
-            )
-
-        return public_key
+        return _transit_public_key_entry(response.get("data", {}), key_name, key_version)
 
     # ....................... #
 
@@ -688,7 +675,27 @@ class VaultClient(VaultClientPort):
         """Return the public key of a Transit signing key's latest version, as Vault holds
         it: PEM for an RSA or ECDSA key, the base64 raw key for an ``ed25519`` one."""
 
-        return await asyncio.to_thread(self._transit_public_key_sync, key_name)
+        return (await self.transit_public_key_versioned(key_name))[0]
+
+    # ....................... #
+
+    async def transit_public_key_versioned(
+        self,
+        key_name: str,
+        *,
+        key_version: int | None = None,
+    ) -> tuple[str, int]:
+        """Return a Transit signing key's public key and the version it belongs to.
+
+        :param key_name: Transit key name.
+        :param key_version: Version to read; the latest when omitted.
+        :returns: ``(public_key, version)``, the key as Vault holds it (PEM for an RSA or
+            ECDSA key, the base64 raw key for an ``ed25519`` one).
+        :raises CoreException: ``not_found`` when the key, or the requested version of
+            it, does not exist.
+        """
+
+        return await asyncio.to_thread(self._transit_public_key_sync, key_name, key_version)
 
     # ....................... #
 
@@ -971,3 +978,50 @@ class VaultClient(VaultClientPort):
 
         except Exception as e:
             return str(e), False
+
+
+# ....................... #
+
+
+def _transit_public_key_entry(
+    data: Any,
+    key_name: str,
+    key_version: int | None,
+) -> tuple[str, int]:
+    """Pick a version's public key out of a Transit ``read_key`` response's ``data``.
+
+    :param data: The response's ``data`` mapping.
+    :param key_name: Transit key name, for errors.
+    :param key_version: Version to pick; the latest when ``None``.
+    :returns: ``(public_key, version)``.
+    :raises CoreException: ``not_found`` for a requested version the key does not have,
+        ``infrastructure`` when the response carries no readable public key.
+    """
+
+    keys = data.get("keys", {})
+    version = data.get("latest_version") if key_version is None else key_version
+
+    entry = (  # pyright: ignore[reportUnknownVariableType]
+        keys.get(str(version))  # pyright: ignore[reportUnknownMemberType]
+        if isinstance(keys, dict)
+        else None
+    )
+
+    if key_version is not None and entry is None:
+        raise exc.not_found(
+            f"No version {key_version} of Transit key {key_name!r}",
+            details={"key": key_name, "version": key_version},
+        )
+
+    public_key = (  # pyright: ignore[reportUnknownVariableType]
+        entry.get("public_key")  # pyright: ignore[reportUnknownMemberType]
+        if isinstance(entry, dict)
+        else None
+    )
+
+    if not isinstance(public_key, str) or not isinstance(version, int):
+        raise exc.infrastructure(
+            f"Vault transit key {key_name!r} has no readable public key",
+        )
+
+    return public_key, version
