@@ -2,22 +2,29 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 from uuid import UUID, uuid4
 
+import attrs
 import pytest
 
 from forze.application.contracts.authn import (
     AccessTokenCredentials,
     AuthnIdentity,
     RefreshTokenCredentials,
+    login_digest,
 )
 from forze.application.contracts.base import CountlessPage
 from forze.application.contracts.document import DocumentSpec, KeyedUpdate
-from forze.base.exceptions import CoreException
-from forze.base.primitives import utcnow
+from forze.application.integrations.authn import (
+    LOCKED_LOGIN_CODE,
+    LockoutConfig,
+    LoginLockoutGuard,
+)
+from forze.base.exceptions import CoreException, ExceptionKind
+from forze.base.primitives import FrozenTimeSource, bind_time_source, utcnow
 from forze_identity.authn.adapters.password_lifecycle import PasswordLifecycleAdapter
 from forze_identity.authn.adapters.token_lifecycle import TokenLifecycleAdapter
 from forze_identity.authn.domain.models.account import ReadPasswordAccount
@@ -28,6 +35,8 @@ from forze_identity.authn.execution import (
 )
 from forze_identity.authn.services import PasswordConfig, PasswordService
 from forze_identity.authn.verifiers import ForzeJwtTokenVerifier
+from forze_mock.adapters.counter import MockCounterAdapter
+from forze_mock.state import MockState
 
 # ----------------------- #
 
@@ -311,3 +320,96 @@ def test_revocation_default_requires_session_ports() -> None:
 
     with pytest.raises(CoreException, match="revoke_sessions_on_password_change"):
         _adapter(svc, account, store=None)
+
+
+# ....................... #
+# Login lockout on the current-password check
+
+
+_T0 = datetime(2026, 6, 12, 12, 0, tzinfo=UTC)
+_WINDOW = timedelta(minutes=15)
+
+
+def _locked_adapter(
+    svc: PasswordService,
+    account: ReadPasswordAccount,
+    guard: LoginLockoutGuard,
+) -> tuple[PasswordLifecycleAdapter, MagicMock]:
+    adapter, pa_cmd = _adapter(svc, account, revoke_sessions_on_password_change=False)
+
+    return attrs.evolve(adapter, lockout=guard), pa_cmd
+
+
+def _guard(threshold: int = 3) -> LoginLockoutGuard:
+    return LoginLockoutGuard(
+        counter=MockCounterAdapter(state=MockState(), namespace="lockout"),
+        config=LockoutConfig(threshold=threshold, window=_WINDOW),
+    )
+
+
+@pytest.mark.asyncio
+async def test_wrong_current_passwords_lock_the_change_until_the_window_ends() -> None:
+    svc = PasswordService(config=_slow_password_config())
+    account = _account(svc.hash_password_sync("old-secret"))
+    identity = AuthnIdentity(principal_id=account.principal_id)
+    adapter, pa_cmd = _locked_adapter(svc, account, _guard(threshold=3))
+
+    with bind_time_source(FrozenTimeSource(_T0)):
+        for _ in range(3):
+            with pytest.raises(CoreException) as ei:
+                await adapter.change_password(identity, "wrong-secret", "new-secret")
+
+            assert ei.value.kind is ExceptionKind.AUTHENTICATION
+
+        # Locked: even the correct current password is refused, before it is checked.
+        with pytest.raises(CoreException) as ei:
+            await adapter.change_password(identity, "old-secret", "new-secret")
+
+        assert ei.value.kind is ExceptionKind.THROTTLED
+        assert ei.value.code == LOCKED_LOGIN_CODE
+        assert ei.value.details == {"retry_at": _T0 + _WINDOW}
+
+    pa_cmd.update.assert_not_awaited()
+
+    with bind_time_source(FrozenTimeSource(_T0 + _WINDOW)):
+        await adapter.change_password(identity, "old-secret", "new-secret")
+
+    pa_cmd.update.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_current_password_check_shares_the_login_lockout_of_the_username() -> None:
+    svc = PasswordService(config=_slow_password_config())
+    account = _account(svc.hash_password_sync("old-secret"))
+    identity = AuthnIdentity(principal_id=account.principal_id)
+    guard = _guard(threshold=3)
+    adapter, _ = _locked_adapter(svc, account, guard)
+    digest = login_digest(account.username)
+
+    with bind_time_source(FrozenTimeSource(_T0)):
+        # Two failed logins plus one wrong current password reach the threshold together.
+        await guard.record_failure(digest)
+        await guard.record_failure(digest)
+
+        with pytest.raises(CoreException) as ei:
+            await adapter.change_password(identity, "wrong-secret", "new-secret")
+
+        assert ei.value.kind is ExceptionKind.AUTHENTICATION
+        assert await guard.is_locked(digest)
+
+
+@pytest.mark.asyncio
+async def test_correct_current_password_resets_the_window() -> None:
+    svc = PasswordService(config=_slow_password_config())
+    account = _account(svc.hash_password_sync("old-secret"))
+    identity = AuthnIdentity(principal_id=account.principal_id)
+    guard = _guard(threshold=2)
+    adapter, _ = _locked_adapter(svc, account, guard)
+    digest = login_digest(account.username)
+
+    with bind_time_source(FrozenTimeSource(_T0)):
+        await guard.record_failure(digest)
+        await adapter.change_password(identity, "old-secret", "new-secret")
+        await guard.record_failure(digest)
+
+        assert not await guard.is_locked(digest)

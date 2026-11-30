@@ -8,8 +8,14 @@ from forze.application.contracts.authn import (
     AuthnIdentity,
     PasswordLifecyclePort,
     PrincipalEligibilityPort,
+    login_digest,
 )
 from forze.application.contracts.document import DocumentCommandPort, DocumentQueryPort
+from forze.application.integrations.authn import (
+    LOCKED_LOGIN_CODE,
+    LOCKED_LOGIN_MSG,
+    LoginLockoutGuard,
+)
 from forze.base.exceptions import exc
 from forze_identity._secure_spec import forbid_cache_and_history
 
@@ -83,6 +89,14 @@ class PasswordLifecycleAdapter(PasswordLifecyclePort):
     revocation: SessionRevocation | None = None
     """When set, the session revocation raises the principal's epoch."""
 
+    lockout: LoginLockoutGuard | None = None
+    """Optional login lockout guard, the one the password login uses; ``None`` disables it.
+
+    The current-password check counts toward the lockout of the account's username, so
+    failed logins and wrong current passwords share one budget: a valid session buys no
+    more guesses than the login allows. A locked check raises the login's ``throttled``
+    error before the password is verified."""
+
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
@@ -126,6 +140,19 @@ class PasswordLifecycleAdapter(PasswordLifecyclePort):
         if pa is None or not pa.is_active:
             raise exc.authentication("Password account not found")
 
+        # The username keys the login lockout: one budget for both paths (see ``lockout``).
+        digest = login_digest(pa.username)
+
+        if self.lockout is not None:
+            locked_until = await self.lockout.locked_until(digest)
+
+            if locked_until is not None:
+                raise exc.throttled(
+                    LOCKED_LOGIN_MSG,
+                    code=LOCKED_LOGIN_CODE,
+                    details={"retry_at": locked_until},
+                )
+
         # Re-authenticate with the current password before allowing the change, so a
         # hijacked session (a valid bearer identity) cannot escalate to a full account
         # takeover by silently resetting the password.
@@ -133,10 +160,16 @@ class PasswordLifecycleAdapter(PasswordLifecyclePort):
             password_hash=pa.password_hash,
             password=current_password,
         ):
+            if self.lockout is not None:
+                await self.lockout.record_failure(digest)
+
             raise exc.authentication(
                 "Current password is incorrect",
                 code="invalid_credentials",
             )
+
+        if self.lockout is not None:
+            await self.lockout.record_success(digest)
 
         new_pwd_hash = await self.password_svc.hash_password(new_password)
         upd_cmd = UpdatePasswordAccountCmd(password_hash=new_pwd_hash)

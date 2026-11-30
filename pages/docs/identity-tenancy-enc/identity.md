@@ -403,7 +403,9 @@ that unlock instant as `details["retry_at"]`, which the [FastAPI edge](../integr
 sends as `Retry-After`; the body still withholds the details. It counts
 **login strings, not accounts**, so a nonexistent login locks exactly like a real one —
 preserving the no-enumeration posture. The unlock instant is the same for every login
-string, so the header discloses nothing either.
+string, so the header discloses nothing either. The current-password check of a password
+change counts toward the lockout of the account's username, so a valid session gets no more
+guesses than the login does.
 
 Set `lock_for` to keep a locked login locked past its window, for example
 `LockoutConfig(threshold=5, window=timedelta(minutes=15), lock_for=timedelta(hours=1))`. The

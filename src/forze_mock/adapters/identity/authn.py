@@ -54,6 +54,11 @@ from forze.application.contracts.authn.value_objects.tokens import (
     IssuedRefreshToken,
     IssuedTokens,
 )
+from forze.application.integrations.authn import (
+    LOCKED_LOGIN_CODE,
+    LOCKED_LOGIN_MSG,
+    LoginLockoutGuard,
+)
 from forze.base.exceptions import CoreException, exc
 from forze.base.primitives import StrKey, utcnow, uuid4
 from forze_mock.adapters.tx import ensure_mock_tx_writable
@@ -784,6 +789,10 @@ class MockPasswordLifecyclePort(PasswordLifecyclePort):
     """Optional authn event emitter (mirrors the real adapter):
     ``PASSWORD_CHANGED`` after a successful change."""
 
+    lockout: LoginLockoutGuard | None = None
+    """Optional login lockout guard (mirrors the real adapter): the current-password check
+    counts toward the lockout of the account's seeded login."""
+
     # ....................... #
 
     async def change_password(
@@ -804,33 +813,55 @@ class MockPasswordLifecyclePort(PasswordLifecyclePort):
             mapping = store.get("principal_map", {})
             passwords = store.get("passwords", {})
 
-            entry = next(
+            login, entry = next(
                 (
-                    entry
-                    for entry in passwords.values()
+                    (login, entry)
+                    for login, entry in passwords.items()
                     if str(mapping.get(str(entry.get("subject")))) == principal_id
                 ),
-                None,
+                (None, None),
             )
 
-            if entry is None or entry.get("password") is None:
-                raise exc.authentication("Password account not found")
+        if login is None or entry is None or entry.get("password") is None:
+            raise exc.authentication("Password account not found")
 
-            if entry.get("password") != current_password:
-                raise exc.authentication(
-                    "Current password is incorrect",
-                    code="invalid_credentials",
+        digest = login_digest(login)
+
+        if self.lockout is not None:
+            locked_until = await self.lockout.locked_until(digest)
+
+            if locked_until is not None:
+                raise exc.throttled(
+                    LOCKED_LOGIN_MSG,
+                    code=LOCKED_LOGIN_CODE,
+                    details={"retry_at": locked_until},
                 )
 
-            entry["password"] = new_password
+        with self.state.lock:
+            verified = entry.get("password") == current_password
 
-            # "Log out everywhere": a password change revokes every session of the
-            # principal (round-5 semantics of the real adapter).
-            _revoke_sessions_matching(
-                store,
-                principal_id=principal_id,
-                now=utcnow(),
+            if verified:
+                entry["password"] = new_password
+
+                # "Log out everywhere": a password change revokes every session of the
+                # principal (round-5 semantics of the real adapter).
+                _revoke_sessions_matching(
+                    store,
+                    principal_id=principal_id,
+                    now=utcnow(),
+                )
+
+        if not verified:
+            if self.lockout is not None:
+                await self.lockout.record_failure(digest)
+
+            raise exc.authentication(
+                "Current password is incorrect",
+                code="invalid_credentials",
             )
+
+        if self.lockout is not None:
+            await self.lockout.record_success(digest)
 
         if self.events is not None:
             await self.events.emit(
