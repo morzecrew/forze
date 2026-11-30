@@ -141,6 +141,62 @@ async def test_decrypt_caches_unwrapped_key() -> None:
 # ....................... #
 
 
+async def test_purge_drops_every_cached_data_key() -> None:
+    """After a purge both paths go back to the backend: nothing is served from memory."""
+
+    kms = _CountingKms(MockKeyManagement())
+    ring = Keyring(
+        kms=kms,
+        aead=AesGcmAead(),
+        directory=StaticKeyDirectory(KeyRef(key_id="cmk")),
+    )
+    blob = await ring.encrypt(b"secret", tenant=None)
+    await ring.decrypt(blob)
+    assert (kms.generated, kms.unwrapped) == (1, 0)  # encrypt seeded the decrypt cache
+
+    ring.purge()
+
+    with pytest.raises(CoreException) as cold:
+        ring.decrypt_sync(blob)
+
+    assert cold.value.code == "core.crypto.cipher_not_warm"
+    assert await ring.decrypt(blob) == b"secret"
+    await ring.encrypt(b"again", tenant=None)
+    assert (kms.generated, kms.unwrapped) == (2, 1)
+
+
+@attrs.define(slots=True)
+class _LockableKms(_CountingKms):
+    """A backend that reports its locks, as a lockable key manager does."""
+
+    listeners: list[object] = attrs.field(factory=list)
+
+    def on_lock(self, callback: object) -> None:
+        self.listeners.append(callback)
+
+
+async def test_a_keyring_over_a_lockable_backend_purges_when_it_locks() -> None:
+    kms = _LockableKms(MockKeyManagement())
+    ring = Keyring(
+        kms=kms,
+        aead=AesGcmAead(),
+        directory=StaticKeyDirectory(KeyRef(key_id="cmk")),
+    )
+    blob = await ring.encrypt(b"secret", tenant=None)
+
+    assert len(kms.listeners) == 1
+
+    kms.listeners[0]()  # type: ignore[operator]  # the backend locked
+
+    with pytest.raises(CoreException) as cold:
+        ring.decrypt_sync(blob)
+
+    assert cold.value.code == "core.crypto.cipher_not_warm"
+
+
+# ....................... #
+
+
 async def test_decrypt_is_rotation_safe() -> None:
     """A blob written under one key version decrypts after the directory rotates."""
 

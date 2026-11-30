@@ -33,7 +33,13 @@ class Success[R]:
 @final
 @attrs.define(slots=True, kw_only=True, frozen=True)
 class Failure:
-    """Base value object for result of failed execution."""
+    """Base value object for result of failed execution.
+
+    A cancelled operation (a client disconnect, shutdown, the invocation deadline) is a
+    failure too: :attr:`exc` is then a ``timeout`` error with code ``operation_cancelled``,
+    or ``deadline_exceeded`` once the deadline has passed, caused by the
+    :class:`asyncio.CancelledError`.
+    """
 
     exc: Exception
     """Exception that caused the failure."""

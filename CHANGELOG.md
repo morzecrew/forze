@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **The local KMS can keep its master key off the disk.** `PassphraseKeyFile` seals master keys under a passphrase (Argon2id with a parameter floor, AES-256-GCM) and `LockableKeyManagement` boots locked: encrypted calls fail with `core.crypto.locked` (503) until `unlock()`, and `lock()` drops the keys again.
+
+- **`Keyring.purge()` drops every cached data key**, and a keyring purges itself whenever a backend implementing `LockableKeyManagementPort` locks, so no unwrapped data key outlives the master keys.
+
 - **A burst of stream appends can go in one call.** `StreamCommandPort.append_many([StreamAppend(...)])` appends to any mix of streams and returns ids in input order; Redis sends one `MULTI`/`EXEC`, other adapters loop `append`. An adapter implementing the port without subclassing it must add the method.
 
 - **`forze schema sql` prints the triggers database bookkeeping needs.** Each `rw_documents` route with `bookkeeping_strategy="database"` gets a `forze_bump_revision` trigger, and with `history=` two `forze_write_history` ones; `forze schema diff` reports one missing or changed.
@@ -60,6 +64,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `MockTenantManagementPort.detach_principal` drops the grants seeded for the principal in that tenant on one authz route, `MockIdentityConfig.detach_authz_route` (`"main"`), as the real tenant management revokes the roles held there. Global grants stay.
 
 - `InferenceHttpClient.initialize` and `HttpClient.initialize` close a `transport` given to a client that is already open, which keeps the one it holds. `HttpClient` also closes it when the client cannot be built.
+
+### Security
+
+- **A cancelled operation is no longer audited as allowed.** Its `finally_` hooks get a `Failure` carrying a `timeout` error, code `operation_cancelled` (or `deadline_exceeded` past the deadline), instead of a success. `on_failure` does not run, and the cancellation still propagates.
 
 - **`VaultTransitSigner` verifies the tokens it issues right after a Transit key rotation.** It signed with the new key version while verifying, and publishing its JWKS, with the cached old one, so it refused its own tokens for up to `public_key_ttl_seconds`. It now signs with the version it holds.
 
