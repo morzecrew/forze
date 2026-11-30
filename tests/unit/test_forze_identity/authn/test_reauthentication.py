@@ -83,7 +83,7 @@ class _Sink(AuthnEventSink):
 class _Recheck:
     """A password account store, a lockout guard over the mock counter, and the adapter."""
 
-    def __init__(self, *, threshold: int = 5) -> None:
+    def __init__(self, *, threshold: int = 5, lock_for: timedelta | None = None) -> None:
         self.clock = FrozenTimeSource(_T0)
         state = MockState()
         self.accounts: MockDocumentAdapter[Any, Any, Any, Any] = MockDocumentAdapter(
@@ -95,7 +95,9 @@ class _Recheck:
         )
         self.guard = LoginLockoutGuard(
             counter=MockCounterAdapter(state=state, namespace="lockout"),
-            config=LockoutConfig(threshold=threshold, window=timedelta(minutes=15)),
+            config=LockoutConfig(
+                threshold=threshold, window=timedelta(minutes=15), lock_for=lock_for
+            ),
         )
         self.sink = _Sink()
         self.hasher = _HASHER
@@ -106,12 +108,15 @@ class _Recheck:
             events=AuthnEventEmitter(sink=self.sink, route="main"),
         )
 
-    async def account(self, principal_id: UUID, *, active: bool = True) -> None:
+    async def account(
+        self, principal_id: UUID, *, active: bool = True, email: str | None = None
+    ) -> None:
         with bind_time_source(self.clock):
             created = await self.accounts.create(
                 CreatePasswordAccountCmd(
                     principal_id=principal_id,
-                    username=f"user-{principal_id.hex[:8]}",
+                    username=_username(principal_id),
+                    email=email,
                     password_hash=self.hasher.hash_password_sync(_RIGHT),
                 )
             )
@@ -124,6 +129,10 @@ class _Recheck:
     async def check(self, identity: AuthnIdentity, secret: str) -> AuthnContext:
         with bind_time_source(self.clock):
             return await self.adapter.reauthenticate(identity, PasswordFactor(password=secret))
+
+
+def _username(principal_id: UUID) -> str:
+    return f"user-{principal_id.hex[:8]}"
 
 
 def _identity(principal_id: UUID, *, session_id: str | None = "sid-1") -> AuthnIdentity:
@@ -258,6 +267,109 @@ async def test_no_login_string_shares_the_principal_key() -> None:
             await recheck.guard.record_failure(login_digest(login))
 
     assert await recheck.check(_identity(principal), _RIGHT) is not None
+
+
+# ....................... #
+# The password factor also counts on every login the account accepts
+
+
+async def test_failed_logins_and_wrong_rechecks_share_the_login_budget() -> None:
+    recheck = _Recheck(threshold=5)
+    principal = uuid4()
+    await recheck.account(principal, email="alice@example.com")
+
+    # Three failed logins by email, then two wrong re-checks: five on the email's key.
+    with bind_time_source(recheck.clock):
+        for _ in range(3):
+            await recheck.guard.record_failure(login_digest("alice@example.com"))
+
+    for _ in range(2):
+        with pytest.raises(CoreException):
+            await recheck.check(_identity(principal), _WRONG)
+
+    with pytest.raises(CoreException) as locked:
+        await recheck.check(_identity(principal), _RIGHT)
+
+    assert locked.value.code == "login_locked"
+
+    # And the re-checks counted on the username's key too.
+    with bind_time_source(recheck.clock):
+        for _ in range(2):
+            await recheck.guard.record_failure(login_digest(_username(principal)))
+
+        assert await recheck.guard.locked_until(login_digest(_username(principal))) is None
+
+        await recheck.guard.record_failure(login_digest(_username(principal)))
+
+        assert await recheck.guard.locked_until(login_digest(_username(principal))) is not None
+
+
+@pytest.mark.parametrize("login", ["username", "email"])
+async def test_a_locked_login_refuses_the_recheck(login: str) -> None:
+    recheck = _Recheck(threshold=3)
+    principal = uuid4()
+    await recheck.account(principal, email="alice@example.com")
+    key = login_digest(_username(principal) if login == "username" else "alice@example.com")
+
+    with bind_time_source(recheck.clock):
+        for _ in range(3):
+            await recheck.guard.record_failure(key)
+
+        until = await recheck.guard.locked_until(key)
+
+    with pytest.raises(CoreException) as locked:
+        await recheck.check(_identity(principal), _RIGHT)
+
+    assert locked.value.code == "login_locked"
+    assert locked.value.details == {"retry_at": until}
+
+
+async def test_a_refused_recheck_retries_at_the_latest_lock_end() -> None:
+    recheck = _Recheck(threshold=3, lock_for=timedelta(hours=1))
+    principal = uuid4()
+    await recheck.account(principal)
+    username = login_digest(_username(principal))
+
+    for _ in range(3):
+        with pytest.raises(CoreException):
+            await recheck.check(_identity(principal), _WRONG)
+
+    # Later, the username's key locks again on its own, so its lock ends after the principal's.
+    recheck.clock.instant += timedelta(minutes=20)
+
+    with bind_time_source(recheck.clock):
+        for _ in range(3):
+            await recheck.guard.record_failure(username)
+
+        latest = await recheck.guard.locked_until(username)
+        earlier = await recheck.guard.locked_until(principal_digest(principal))
+
+    with pytest.raises(CoreException) as locked:
+        await recheck.check(_identity(principal), _RIGHT)
+
+    assert earlier is not None and latest is not None and earlier < latest
+    assert locked.value.details == {"retry_at": latest}
+
+
+async def test_a_right_recheck_resets_the_login_keys_too() -> None:
+    recheck = _Recheck(threshold=5)
+    principal = uuid4()
+    await recheck.account(principal, email="alice@example.com")
+    keys = (login_digest(_username(principal)), login_digest("alice@example.com"))
+
+    with bind_time_source(recheck.clock):
+        for key in keys:
+            for _ in range(4):
+                await recheck.guard.record_failure(key)
+
+    await recheck.check(_identity(principal), _RIGHT)
+
+    with bind_time_source(recheck.clock):
+        for key in keys:
+            for _ in range(4):
+                await recheck.guard.record_failure(key)
+
+            assert await recheck.guard.locked_until(key) is None
 
 
 def test_the_adapter_refuses_to_run_without_a_lockout_unless_acknowledged() -> None:

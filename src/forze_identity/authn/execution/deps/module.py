@@ -165,8 +165,9 @@ class AuthnDepsModule(DepsModule):
         converter=_normalize_route_set,
     )
     """Authn routes that check a factor again for step-up (``reauthenticate``; requires
-    ``kernel.password``). Re-checks count on :attr:`lockout` per principal; without one the
-    module refuses construction unless :attr:`acknowledge_no_lockout`."""
+    ``kernel.password``). Re-checks count on :attr:`lockout` per principal and on the account's
+    login keys, as failed logins do; without one the module refuses construction unless
+    :attr:`acknowledge_no_lockout`."""
 
     authz_route: StrKey | None = attrs.field(default=None)
     """Authz route name for :class:`PrincipalRegistryPort`: required when deactivation is

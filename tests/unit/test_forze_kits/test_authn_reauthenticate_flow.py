@@ -221,17 +221,65 @@ async def test_wrong_passwords_lock_the_principal(on_mock: bool) -> None:
         with pytest.raises(CoreException) as locked:
             await _reauthenticate(ctx, bound, _RIGHT)
 
-        # The principal key is not the login's: the password login is not locked.
-        await _login_again(ctx)
+        # The guesses came out of the login's budget too: the password login is locked.
+        with pytest.raises(CoreException) as login_locked:
+            await _login_again(ctx, _RIGHT)
+
+    assert locked.value.code == "login_locked"
+    assert login_locked.value.code == "login_locked"
+
+
+@STACKS
+async def test_failed_logins_and_wrong_rechecks_reach_the_threshold_together(
+    on_mock: bool,
+) -> None:
+    ctx = _context(on_mock=on_mock)
+
+    with bind_time_source(FrozenTimeSource(_T0)):
+        bound = await _bound(ctx, await _login(ctx, on_mock=on_mock))
+
+        for _ in range(3):
+            with pytest.raises(CoreException):
+                await _login_again(ctx, _WRONG)
+
+        for _ in range(2):
+            with pytest.raises(CoreException) as wrong:
+                await _reauthenticate(ctx, bound, _WRONG)
+
+            assert wrong.value.code == "invalid_credentials"
+
+        with pytest.raises(CoreException) as locked:
+            await _reauthenticate(ctx, bound, _RIGHT)
 
     assert locked.value.code == "login_locked"
 
 
-async def _login_again(ctx: ExecutionContext) -> None:
+@STACKS
+async def test_a_right_recheck_resets_the_login_budget(on_mock: bool) -> None:
+    ctx = _context(on_mock=on_mock)
+
+    with bind_time_source(FrozenTimeSource(_T0)):
+        bound = await _bound(ctx, await _login(ctx, on_mock=on_mock))
+
+        for _ in range(4):
+            with pytest.raises(CoreException):
+                await _login_again(ctx, _WRONG)
+
+        await _reauthenticate(ctx, bound, _RIGHT)
+
+        for _ in range(4):
+            with pytest.raises(CoreException):
+                await _login_again(ctx, _WRONG)
+
+        # Eight failed logins in one window, but the re-check's success reset the count.
+        await _login_again(ctx, _RIGHT)
+
+
+async def _login_again(ctx: ExecutionContext, secret: str) -> None:
     await run_operation(
         build_authn_registry(SPEC).freeze(),
         NS.key(AuthnKernelOp.PASSWORD_LOGIN),
-        AuthnLoginRequestDTO(login="alice", password=_RIGHT),
+        AuthnLoginRequestDTO(login="alice", password=secret),
         ctx,
     )
 

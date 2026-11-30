@@ -9,6 +9,7 @@ from forze.application.contracts.authn import (
     AuthnIdentity,
     FactorCredentials,
     ReauthenticationPort,
+    login_digest,
     principal_digest,
 )
 from forze.application.contracts.document import DocumentQueryPort
@@ -34,12 +35,15 @@ class ReauthenticationAdapter(ReauthenticationPort):
     """Check an authenticated principal's password again, for step-up.
 
     Every check counts on one lockout key per principal (:func:`principal_digest`), which no
-    login string shares. A locked key raises the login's ``throttled`` error before the
-    password is read. A wrong password, or a principal with no active password account (checked
-    against the timing dummy hash, as an unknown login is), records a failure, emits
-    ``LOGIN_FAILED`` and raises the uniform ``invalid_credentials``. A right one resets the key,
-    emits ``REAUTHENTICATED`` and returns ``amr={"pwd"}`` stamped now: the methods are replaced,
-    not merged, since one ``auth_time`` cannot say which of several methods was recent.
+    login string shares, and on the login keys of every login the active password account
+    accepts (its username and email), so a valid session gets no password guesses beyond what
+    logging in already allows. Any locked key raises the login's ``throttled`` error, retrying
+    at the latest end, before the password is read. A wrong password, or a principal with no
+    active password account (checked against the timing dummy hash, as an unknown login is, and
+    counted on the principal key alone), records a failure on every key, emits ``LOGIN_FAILED``
+    and raises the uniform ``invalid_credentials``. A right one resets every key, emits
+    ``REAUTHENTICATED`` and returns ``amr={"pwd"}`` stamped now: the methods are replaced, not
+    merged, since one ``auth_time`` cannot say which of several methods was recent.
     """
 
     password_svc: PasswordService
@@ -80,11 +84,22 @@ class ReauthenticationAdapter(ReauthenticationPort):
     ) -> AuthnContext:
         principal_id = identity.principal_id
         digest = principal_digest(principal_id)
+        account = await find_password_account_by_principal_id(self.pa_qry, principal_id)
+        active = account is not None and account.is_active
+
+        # The principal's key, and the login keys of every login the account accepts: an
+        # inactive account accepts none.
+        digests = [digest]
+
+        if account is not None and active:
+            digests += [login_digest(login) for login in (account.username, account.email) if login]
 
         if self.lockout is not None:
-            locked_until = await self.lockout.locked_until(digest)
+            ends = [
+                until for d in digests if (until := await self.lockout.locked_until(d)) is not None
+            ]
 
-            if locked_until is not None:
+            if ends:
                 if self.events is not None:
                     await self.events.emit(
                         AuthnEventKind.LOGIN_LOCKED,
@@ -96,11 +111,9 @@ class ReauthenticationAdapter(ReauthenticationPort):
                 raise exc.throttled(
                     LOCKED_LOGIN_MSG,
                     code=LOCKED_LOGIN_CODE,
-                    details={"retry_at": locked_until},
+                    details={"retry_at": max(ends)},
                 )
 
-        account = await find_password_account_by_principal_id(self.pa_qry, principal_id)
-        active = account is not None and account.is_active
         password_hash = (
             account.password_hash
             if account is not None and active
@@ -113,7 +126,8 @@ class ReauthenticationAdapter(ReauthenticationPort):
 
         if not verified or not active:
             if self.lockout is not None:
-                await self.lockout.record_failure(digest)
+                for d in digests:
+                    await self.lockout.record_failure(d)
 
             if self.events is not None:
                 await self.events.emit(
@@ -126,7 +140,8 @@ class ReauthenticationAdapter(ReauthenticationPort):
             raise exc.authentication("Invalid credentials", code="invalid_credentials")
 
         if self.lockout is not None:
-            await self.lockout.record_success(digest)
+            for d in digests:
+                await self.lockout.record_success(d)
 
         if self.events is not None:
             await self.events.emit(

@@ -220,12 +220,15 @@ recent, so a password re-check after a two-factor login does not satisfy a guard
 verifying at once, and its refresh token answers `refresh_superseded` within the reuse grace
 and counts as reuse after it. The new session stays in the same family and tenant.
 
-**Lockout.** Every wrong password counts on a lockout key for the principal, not for the
-login. Once it is locked, a re-check answers 429 `login_locked`, even with the right password,
-until the window ends. A right password resets the key. The password login keeps its own key,
-so a stolen session that guesses here does not lock its owner's login. It gets one budget here
-and one there. `AuthnDepsModule` refuses `reauthentication` routes without `lockout`
-(`reauthentication_lockout_missing`) unless you pass `acknowledge_no_lockout=True`.
+**Lockout.** A valid session gets no password guesses beyond what logging in already allows.
+Every wrong password counts on a lockout key for the principal and on the keys of every login
+the account accepts, its username and its email, which failed logins count on too. Once any of
+them is locked, a re-check answers 429 `login_locked`, even with the right password, until the
+latest window ends. So failed logins and wrong re-checks reach the threshold together, and
+guessing here locks the password login as well. A right password resets them all. A principal
+without a password account counts on its principal key alone. `AuthnDepsModule` refuses
+`reauthentication` routes without `lockout` (`reauthentication_lockout_missing`) unless you pass
+`acknowledge_no_lockout=True`.
 
 **What it refuses.**
 

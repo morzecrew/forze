@@ -942,9 +942,10 @@ class MockReauthenticationPort(ReauthenticationPort):
 
     Checks the seeded password of the account whose ``principal_map`` entry resolves to the
     identity's principal. With a lockout guard, every check counts on the principal's key
-    (:func:`principal_digest`), a locked key raises ``login_locked`` first, and a right
-    password resets it. A wrong password or a principal without a seeded password raises the
-    uniform ``invalid_credentials``. A right one returns ``amr={"pwd"}`` stamped now, on the
+    (:func:`principal_digest`) and on the login key of every login seeded for the principal,
+    as the real adapter counts its username and email; any locked key raises ``login_locked``
+    first, and a right password resets them all. A wrong password or a principal without a
+    seeded password raises the uniform ``invalid_credentials``. A right one returns ``amr={"pwd"}`` stamped now, on the
     identity's session. Unlike the real adapter it runs without a lockout guard when the
     module configures none, as ``MockDepsModule``'s lockout is off by default.
     """
@@ -969,10 +970,24 @@ class MockReauthenticationPort(ReauthenticationPort):
         principal_id = identity.principal_id
         digest = principal_digest(principal_id)
 
-        if self.lockout is not None:
-            locked_until = await self.lockout.locked_until(digest)
+        with self.state.lock:
+            store = _route_store(self.state, self.route)
+            mapping = store.get("principal_map", {})
+            mine = [
+                (login, entry.get("password"))
+                for login, entry in store.get("passwords", {}).items()
+                if str(mapping.get(str(entry.get("subject")))) == str(principal_id)
+            ]
 
-            if locked_until is not None:
+        seeded = mine[0][1] if mine else None
+        digests = [digest, *(login_digest(login) for login, _ in mine)]
+
+        if self.lockout is not None:
+            ends = [
+                until for d in digests if (until := await self.lockout.locked_until(d)) is not None
+            ]
+
+            if ends:
                 if self.events is not None:
                     await self.events.emit(
                         AuthnEventKind.LOGIN_LOCKED,
@@ -984,24 +999,13 @@ class MockReauthenticationPort(ReauthenticationPort):
                 raise exc.throttled(
                     LOCKED_LOGIN_MSG,
                     code=LOCKED_LOGIN_CODE,
-                    details={"retry_at": locked_until},
+                    details={"retry_at": max(ends)},
                 )
-
-        with self.state.lock:
-            store = _route_store(self.state, self.route)
-            mapping = store.get("principal_map", {})
-            seeded = next(
-                (
-                    entry.get("password")
-                    for entry in store.get("passwords", {}).values()
-                    if str(mapping.get(str(entry.get("subject")))) == str(principal_id)
-                ),
-                None,
-            )
 
         if seeded is None or seeded != credentials.password:
             if self.lockout is not None:
-                await self.lockout.record_failure(digest)
+                for d in digests:
+                    await self.lockout.record_failure(d)
 
             if self.events is not None:
                 await self.events.emit(
@@ -1014,7 +1018,8 @@ class MockReauthenticationPort(ReauthenticationPort):
             raise exc.authentication("Invalid credentials", code="invalid_credentials")
 
         if self.lockout is not None:
-            await self.lockout.record_success(digest)
+            for d in digests:
+                await self.lockout.record_success(d)
 
         if self.events is not None:
             await self.events.emit(
