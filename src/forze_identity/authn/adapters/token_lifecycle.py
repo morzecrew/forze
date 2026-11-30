@@ -140,7 +140,7 @@ class TokenLifecycleAdapter(TokenLifecyclePort):
         refresh_expires_at = now + self.refresh_expires_in
 
         refresh_token = self.refresh_svc.generate_token()
-        refresh_digest = self.refresh_svc.calculate_token_digest(refresh_token)
+        refresh_digest = self._bound_digest(refresh_token)
 
         session_cmd = CreateSessionCmd(
             principal_id=identity.principal_id,
@@ -225,21 +225,43 @@ class TokenLifecycleAdapter(TokenLifecyclePort):
 
     # ....................... #
 
+    def _bound_digest(self, refresh_token: str) -> str:
+        """The digest of *refresh_token* bound to the audience this lifecycle issues under."""
+
+        return self.refresh_svc.calculate_bound_token_digest(
+            refresh_token,
+            self.access_svc.config.audience,
+        )
+
+    # ....................... #
+
     async def _find_session(self, refresh_token: RefreshTokenCredentials) -> ReadSession | None:
-        """The session row *refresh_token* was issued for, by its digest."""
+        """The session row *refresh_token* was issued for under this lifecycle's audience.
+
+        A token issued under another audience finds none. A row stored before digests bound
+        the audience is found by the unbound digest, under any audience, until it rotates into
+        a bound successor or expires.
+        """
 
         if not refresh_token.token:
             return None
 
-        refresh_digest = self.refresh_svc.calculate_token_digest(refresh_token.token)
-
-        return await self.session_qry.find(
-            filters={
-                "$values": {
-                    "refresh_digest": refresh_digest,
+        for refresh_digest in (
+            self._bound_digest(refresh_token.token),
+            self.refresh_svc.calculate_token_digest(refresh_token.token),
+        ):
+            session = await self.session_qry.find(
+                filters={
+                    "$values": {
+                        "refresh_digest": refresh_digest,
+                    }
                 }
-            }
-        )
+            )
+
+            if session is not None:
+                return session
+
+        return None
 
     # ....................... #
 
@@ -360,7 +382,7 @@ class TokenLifecycleAdapter(TokenLifecyclePort):
         refresh_expires_at = now + self.refresh_expires_in
 
         new_refresh_token = self.refresh_svc.generate_token()
-        new_refresh_digest = self.refresh_svc.calculate_token_digest(new_refresh_token)
+        new_refresh_digest = self._bound_digest(new_refresh_token)
 
         new_session_cmd = CreateSessionCmd(
             principal_id=old_session.principal_id,

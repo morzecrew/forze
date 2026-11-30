@@ -1,4 +1,7 @@
+import hashlib
+import hmac
 from datetime import timedelta
+from typing import ClassVar
 
 import attrs
 
@@ -42,4 +45,33 @@ class RefreshTokenConfig(TokenConfigLike):
 class RefreshTokenService(HmacTokenService):
     """Refresh token service."""
 
+    AUDIENCE_BOUND_LABEL: ClassVar[bytes] = b"forze/refresh-token/audience-bound/v1"
+    """Derives the key of :meth:`calculate_bound_token_digest` from the pepper."""
+
     config: RefreshTokenConfig = attrs.field(factory=RefreshTokenConfig)  # type: ignore[assignment]
+
+    # ....................... #
+
+    def calculate_bound_token_digest(self, token: str, audience: str | None) -> str:
+        """Digest *token* bound to the access-token *audience* it refreshes under.
+
+        Keyed by a key derived from the pepper, so it never equals the unbound
+        :meth:`calculate_token_digest` of any token, and over the length-framed audience
+        (``None`` framed apart from every string), so no two audience and token pairs share one.
+        Persisted like the unbound digest: it must stay byte-identical across releases.
+
+        :param token: The opaque refresh token.
+        :param audience: The access-token audience, or ``None`` for none.
+        :returns: The hex digest.
+        """
+
+        key = hmac.new(self.pepper, self.AUDIENCE_BOUND_LABEL, hashlib.sha256).digest()
+
+        if audience is None:
+            framed = b"\x00"
+
+        else:
+            encoded = audience.encode("utf-8")
+            framed = b"\x01" + len(encoded).to_bytes(4, "big") + encoded
+
+        return hmac.new(key, framed + self._b64url_decode(token), hashlib.sha256).hexdigest()

@@ -75,6 +75,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **The current-password check in `change_password` counts toward the login lockout.** With `lockout` configured, a wrong current password counts against every login the account accepts, its username and email, and a locked account refuses the change until it unlocks.
 
+- **A refresh token refreshes only under the audience it was issued for.** Under another `AccessTokenConfig.audience` it is an invalid refresh token, and nothing is revoked. Tokens issued before this release refresh once and rotate into bound ones.
+
 ## [0.25.0] - 2026-11-27
 
 ### Added

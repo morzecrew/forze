@@ -13,10 +13,14 @@ pytest.importorskip("jwt")
 from forze.application.contracts.authn import (
     AccessTokenCredentials,
     AuthnIdentity,
+    RefreshTokenCredentials,
 )
 from forze.base.exceptions import CoreException, ExceptionKind
+from forze.base.primitives import utcnow
 from forze_identity.authn.adapters import TokenLifecycleAdapter
+from forze_identity.authn.domain.models.session import CreateSessionCmd
 from forze_identity.authn.services import (
+    AccessTokenConfig,
     AccessTokenService,
     Hs256Signer,
     RefreshTokenConfig,
@@ -40,8 +44,12 @@ def _token_services(
     *,
     pepper: bytes,
     reuse_grace: timedelta = timedelta(0),
+    audience: str = "forze",
 ) -> tuple[TokenLifecycleAdapter, AccessTokenService]:
-    access_svc = AccessTokenService(signer=Hs256Signer(secret=secrets.token_bytes(32)))
+    access_svc = AccessTokenService(
+        signer=Hs256Signer(secret=secrets.token_bytes(32)),
+        config=AccessTokenConfig(audience=audience),
+    )
     refresh_svc = RefreshTokenService(
         pepper=pepper,
         config=RefreshTokenConfig(expires_in=timedelta(days=30), reuse_grace=reuse_grace),
@@ -265,3 +273,65 @@ async def test_refresh_within_the_reuse_grace_is_superseded(pg_client: PostgresC
 
     with ctx.inv_ctx.bind(metadata=_invocation_metadata()):
         assert (await adapter.refresh_tokens(rotated.refresh.token)).refresh is not None
+
+
+async def test_two_audiences_on_one_session_table_refresh_only_their_own(
+    pg_client: PostgresClient,
+) -> None:
+    suffix = uuid4().hex[:12]
+    pepper = secrets.token_bytes(32)
+    ctx = await _authn_pg_setup(pg_client, suffix=suffix)
+    pid = uuid4()
+    await insert_policy_principal_row(
+        pg_client,
+        table=f"authz_pri_{suffix}",
+        principal_id=pid,
+    )
+
+    api, api_access = _token_services(ctx, pepper=pepper, audience="api")
+    admin, _admin_access = _token_services(ctx, pepper=pepper, audience="admin")
+    session_qry = ctx.document.query(session_spec)
+
+    async def refused(token: RefreshTokenCredentials) -> None:
+        with pytest.raises(CoreException) as exc_info:
+            await admin.refresh_tokens(token)
+
+        assert type(exc_info.value) is CoreException
+        assert exc_info.value.summary == "Invalid refresh token"
+
+    with ctx.inv_ctx.bind(metadata=_invocation_metadata()):
+        issued = await api.issue_tokens(AuthnIdentity(principal_id=pid))
+        assert issued.refresh is not None
+        old = issued.refresh.token
+
+        await refused(old)
+        await admin.revoke_tokens_by_refresh_token(old)
+
+        rotated = await api.refresh_tokens(old)
+        assert rotated.refresh is not None
+
+        # A rotated token at the other audience is refused, not taken for reuse.
+        await refused(old)
+
+        sessions = await session_qry.find_many(filters={"$values": {"principal_id": pid}})
+        assert all(s.revoked_at is None for s in sessions.hits)
+        assert (await api_access.verify_token(rotated.access.token.token))["aud"] == "api"
+        assert (await api.refresh_tokens(rotated.refresh.token)).refresh is not None
+
+        # A row stored under the unbound digest refreshes once, into a bound successor.
+        legacy = api.refresh_svc.generate_token()
+        await ctx.document.command(session_spec).create(
+            CreateSessionCmd(
+                principal_id=pid,
+                refresh_digest=api.refresh_svc.calculate_token_digest(legacy),
+                expires_at=utcnow() + timedelta(days=1),
+            )
+        )
+        successor = await admin.refresh_tokens(RefreshTokenCredentials(token=legacy))
+        assert successor.refresh is not None
+
+        with pytest.raises(CoreException) as exc_info:
+            await api.refresh_tokens(successor.refresh.token)
+
+        assert type(exc_info.value) is CoreException
+        assert (await admin.refresh_tokens(successor.refresh.token)).refresh is not None
