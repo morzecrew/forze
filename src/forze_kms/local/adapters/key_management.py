@@ -74,6 +74,8 @@ memory, between an unlock and the next lock.
 """
 
 import hashlib
+import inspect
+import weakref
 from collections.abc import Callable, Mapping
 from types import MappingProxyType
 from typing import final
@@ -342,7 +344,10 @@ class LockableKeyManagement:
 
     _local: LocalKeyManagement | None = attrs.field(default=None, init=False, repr=False)
     _held: list[bytearray] = attrs.field(factory=list, init=False, repr=False)
-    _on_lock: list[Callable[[], None]] = attrs.field(factory=list, init=False, repr=False)
+    _on_lock: list[Callable[[], Callable[[], None] | None]] = attrs.field(
+        factory=list, init=False, repr=False
+    )
+    """Lock callbacks, each behind a getter that answers ``None`` once its keyring is gone."""
 
     # ....................... #
 
@@ -408,8 +413,14 @@ class LockableKeyManagement:
 
         self._held = []
 
-        for purge in self._on_lock:
-            purge()
+        live: list[Callable[[], Callable[[], None] | None]] = []
+
+        for ref in self._on_lock:
+            if (purge := ref()) is not None:
+                purge()
+                live.append(ref)
+
+        self._on_lock = live
 
         return was_unlocked
 
@@ -418,10 +429,16 @@ class LockableKeyManagement:
     def on_lock(self, callback: Callable[[], None]) -> None:
         """Run *callback* on every :meth:`lock`, after the keys are dropped.
 
+        A bound method, such as a keyring's ``purge``, is held weakly, so a keyring dropped
+        elsewhere (a rebuilt deps registry, an evicted tenant client) is not kept alive by
+        this adapter; its callback is skipped and forgotten.
+
         :param callback: Takes no arguments; a keyring passes its ``purge``.
         """
 
-        self._on_lock.append(callback)
+        self._on_lock.append(
+            weakref.WeakMethod(callback) if inspect.ismethod(callback) else lambda: callback
+        )
 
     # ....................... #
 

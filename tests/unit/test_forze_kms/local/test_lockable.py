@@ -8,6 +8,8 @@ through a real read that would otherwise have been served from them.
 
 from __future__ import annotations
 
+import gc
+import weakref
 from typing import Any
 
 import pytest
@@ -153,6 +155,19 @@ async def test_every_keyring_over_the_backend_is_purged() -> None:
             ring.encrypt_sync(b"value", tenant=None)
 
         assert sync_write.value.code == LOCKED
+
+
+def test_a_dropped_keyring_is_not_kept_alive_by_the_backend() -> None:
+    kms = LockableKeyManagement()
+    kms.unlock(_master())
+    ring = Keyring(kms=kms, aead=AesGcmAead(), directory=StaticKeyDirectory(KEY_REF))
+    gone = weakref.ref(ring)
+
+    del ring
+    gc.collect()
+
+    assert gone() is None
+    kms.lock()  # its purge is skipped, not called on a dead keyring
 
 
 # ....................... #
