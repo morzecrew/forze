@@ -1017,9 +1017,13 @@ class MockReauthenticationPort(ReauthenticationPort):
 
             raise exc.authentication("Invalid credentials", code="invalid_credentials")
 
+        # A success resets the password's own login keys. The principal key is shared with
+        # the other factors and only expires with its window, so a right password never clears
+        # another factor's guessing run.
         if self.lockout is not None:
             for d in digests:
-                await self.lockout.record_success(d)
+                if d != digest:
+                    await self.lockout.record_success(d)
 
         if self.events is not None:
             await self.events.emit(

@@ -30,7 +30,7 @@ from forze.application.contracts.tenancy import TenantIdentity
 from forze.application.execution import ExecutionContext, InvocationMetadata
 from forze.application.execution.operations import run_operation
 from forze.application.hooks.authn import RecentAuthRequired
-from forze.application.integrations.authn import LockoutConfig
+from forze.application.integrations.authn import LOCKED_LOGIN_CODE, LockoutConfig
 from forze.base.exceptions import CoreException
 from forze.base.primitives import FrozenTimeSource, bind_time_source
 from forze_kits.aggregates.authn import (
@@ -273,6 +273,30 @@ async def test_a_right_recheck_resets_the_login_budget(on_mock: bool) -> None:
 
         # Eight failed logins in one window, but the re-check's success reset the count.
         await _login_again(ctx, _RIGHT)
+
+
+@STACKS
+async def test_a_right_recheck_keeps_the_principal_count(on_mock: bool) -> None:
+    ctx = _context(on_mock=on_mock)
+
+    with bind_time_source(FrozenTimeSource(_T0)):
+        bound = await _bound(ctx, await _login(ctx, on_mock=on_mock))
+
+        for _ in range(4):
+            with pytest.raises(CoreException):
+                await _reauthenticate(ctx, bound, _WRONG)
+
+        await _reauthenticate(ctx, bound, _RIGHT)
+
+        # The check runs before the session is rotated, so the old identity still counts.
+        with pytest.raises(CoreException):
+            await _reauthenticate(ctx, bound, _WRONG)
+
+        # The principal key, shared across factors, kept its count: the window is spent.
+        with pytest.raises(CoreException) as locked:
+            await _reauthenticate(ctx, bound, _RIGHT)
+
+        assert locked.value.code == LOCKED_LOGIN_CODE
 
 
 async def _login_again(ctx: ExecutionContext, secret: str) -> None:

@@ -188,22 +188,25 @@ async def test_wrong_passwords_lock_the_principal_and_then_a_right_one_is_refuse
     assert not [e for e in recheck.sink.events if e.kind is AuthnEventKind.REAUTHENTICATED]
 
 
-async def test_a_success_resets_the_principal_key() -> None:
+async def test_a_password_success_leaves_the_shared_principal_key() -> None:
+    """A right password must not clear another factor's guessing run on the principal key."""
+
     recheck = _Recheck(threshold=5)
     principal = uuid4()
     await recheck.account(principal)
+    shared = principal_digest(principal)
 
-    for _ in range(4):
-        with pytest.raises(CoreException):
-            await recheck.check(_identity(principal), _WRONG)
-
-    await recheck.check(_identity(principal), _RIGHT)
-
-    for _ in range(4):
-        with pytest.raises(CoreException):
-            await recheck.check(_identity(principal), _WRONG)
+    with bind_time_source(recheck.clock):
+        # Four wrong codes of another factor, counted on the principal key.
+        for _ in range(4):
+            await recheck.guard.record_failure(shared)
 
     await recheck.check(_identity(principal), _RIGHT)
+
+    with bind_time_source(recheck.clock):
+        await recheck.guard.record_failure(shared)
+
+        assert await recheck.guard.locked_until(shared) is not None
 
 
 @pytest.mark.parametrize("account", ["none", "inactive"])
