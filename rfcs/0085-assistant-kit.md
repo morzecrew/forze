@@ -178,13 +178,10 @@ until the next turn marks it stale.
 - **Audit is written before the body runs.** A non-transactional or read operation's row comes
   from the outer `finally` (`hooks/audit/plans.py:233-266`), which runs when the operation
   returns its stream handle.
-- **A cancelled operation looks like a success to its `finally` hooks.** This is read from the
-  code and not yet reproduced. `_run_scope_body` sets `failure` only in `except Exception`, and
-  `CancelledError` is not an `Exception`. A cancellation — a deadline firing, a client going away
-  — therefore reaches the `finally` hooks as `Success(value=None)` (`plan.py:97-122`). For a read
-  or non-transactional audited operation, `_AuditFinally` then records it as admitted. A
-  streamed body inside the operation must not route a client stop through that path (§5.3).
-  The general fix is separate (row 29).
+- **A cancelled operation reaches its `finally` hooks as a `Failure`**, carrying a `timeout`
+  error (`operation_cancelled`, or `deadline_exceeded` past the deadline). That is fixed in core
+  separately from this RFC (row 29). A client stop inside a streamed operation must still not
+  cancel through the hooks (§5.3): it is not a failure of the operation.
 
 ### 3.2 Budget-like pieces
 
@@ -420,8 +417,8 @@ rows. A `CoreException` raised there is an ordinary failure.
 5. **The client stops.** A disconnect, or a caller leaving the context early, makes the runner
    cancel the body *inside the pump's own scope*. The body sees the cancellation at its current
    await and runs its cleanup, which is where a turn is saved as `stopped`. The pump then closes
-   the body and returns normally. No cancellation crosses the operation's hooks, so §3.1's
-   success-on-cancel path is never taken for a client stop. The audit records an admitted
+   the body and returns normally. No cancellation crosses the operation's hooks, so a client
+   stop is never recorded as a failed operation. The audit records an admitted
    operation, because access was granted; the answer's own row says `stopped`.
 6. **The body fails after the head.** The pump raises, so the operation fails: `on_failure` runs,
    `finally` sees a `Failure`, and the audit records `failed`. The caller's `chunks` iteration
@@ -768,8 +765,6 @@ identity re-binding, the reservation leak and the outside-the-operation body are
 - **Deadlines now cut download bodies** where an app bound one (§5.4).
 - **The head waits for the first chunk.** The cost is negligible for a turn, whose first part is
   immediate. For a download, it is the first storage read.
-- **Audit of a deadline mid-stream.** Until row 29 is settled, a deadline firing mid-stream may
-  audit as admitted.
 - **Crash between reserve and settle.** A process that dies mid-turn leaves its hold charged until
   midnight. Both services accept this, and the cost is bounded by the hold.
 - **The budget is soft.** Concurrent turns can each overspend by their spend beyond the hold. Each
@@ -777,9 +772,6 @@ identity re-binding, the reservation leak and the outside-the-operation body are
 
 ## 10. Unresolved questions
 
-- **Whether a cancelled operation's `finally` hooks see `Success(None)`** (row 29). P1b's test
-  settles whether §3.1's reading is right. If it is, the general fix in `_run_scope_body` is its
-  own small PR, not part of this RFC.
 - **Whether PydanticAI 2.61's stream hooks are stable enough to subclass.** Settled at P4. The
   fallback is to wrap `transform_stream` output instead of subclassing it.
 
@@ -815,7 +807,7 @@ identity re-binding, the reservation leak and the outside-the-operation body are
 | 26 | `ASSUMED` | **A `streaming` answer older than `stale_after` (5 minutes) reads as `stopped`**, and the next `open_turn` saves it as `stopped`. |
 | 27 | `ASSUMED` | **Compaction:** past `compact_above` (100,000) input tokens on the previous turn's last request that reported any, it folds everything but the last `keep_messages` (4) and the old summary into a new summary, through the app's `Summarizer`, saved against `rev`. A failure fails the turn. The transcript labels are configurable. |
 | 28 | `ASSUMED` | **The AI SDK stream stays PydanticAI's `VercelAIEventStream`.** The adapter adds only code-only error parts and tool parts named by operation key. |
-| 29 | `OPEN` | **What `finally` hooks see when an operation is cancelled.** From the code, `_run_scope_body` builds `Success(None)`. P1b pins the behavior; if it is confirmed, the fix is a separate core PR. |
+| 29 | `ASSUMED` | **A cancelled operation reaches its `finally` hooks as a `Failure`** carrying a `timeout` error, fixed in core separately. A deadline mid-body is therefore a failed operation, which P1b's test pins; a client stop never cancels through the hooks (§5.3). |
 | 30 | `ASSUMED` | **No `OperationToolset` adapter for PydanticAI and no other SDK adapters in this RFC**; both are demand-gated. |
 | 31 | `ASSUMED` | **Phasing as in §12, one PR per phase.** P1a and P1b are independent of each other. |
 
