@@ -74,7 +74,7 @@ relay. See [Transactional outbox](../../recipes/transactional-outbox.md).
 | `mark_published` | `mark_published(ids)` | mark relayed |
 | `mark_failed` | `mark_failed(ids, *, error=None)` | mark terminally failed (operator re-drives) |
 | `mark_retry` | `mark_retry(ids, *, attempts, available_at, error=None)` | reschedule for a future retry with the durable attempt counter |
-| `reclaim_stale_processing` | `reclaim_stale_processing(*, older_than)` | reset stuck rows to pending |
+| `reclaim_stale_processing` | `reclaim_stale_processing(*, older_than=None, stale_after=None)` | reset stuck rows to pending: claimed more than `stale_after` ago by the store's clock, or before `older_than`; pass one |
 | `requeue_failed` | `requeue_failed(ids)` | re-drive failed rows; resets `attempts` to 0 |
 
 Every backend reads `ids` as `UUID`s: a `str` in any spelling names its row, even in a list

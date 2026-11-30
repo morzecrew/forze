@@ -328,8 +328,9 @@ async def _relay_pass(
 
     try:
         if reclaim_stale_after is not None:
-            older_than = utcnow() - reclaim_stale_after
-            reclaimed = await query.reclaim_stale_processing(older_than=older_than)
+            # The window, not an instant: the store measures it on its own clock, which every
+            # relay shares, where this process's could run ahead and take a live claim.
+            reclaimed = await query.reclaim_stale_processing(stale_after=reclaim_stale_after)
 
         claims = await query.claim_pending(limit=limit)
 

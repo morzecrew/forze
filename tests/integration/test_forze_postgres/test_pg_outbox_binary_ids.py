@@ -109,4 +109,4 @@ async def test_outbox_marks_and_requeues_by_an_id_or_its_text(
     assert refused.value.kind == "precondition"
     assert len(statements) == 2, statements
     assert all("WHERE id = ANY(%(ids)b::uuid[])" in s for s in statements), statements
-    assert "published_at = COALESCE" in statements[0], statements
+    assert "published_at = statement_timestamp()" in statements[0], statements

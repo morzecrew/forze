@@ -16,6 +16,7 @@ from forze.application.contracts.outbox import (
 )
 from forze.application.contracts.queue import QueueSpec
 from forze.application.execution import DepsRegistry, ExecutionRuntime
+from forze.base.exceptions import CoreException
 from forze.base.primitives import utcnow
 from forze.base.serialization import PydanticModelCodec
 from forze_kits.integrations.outbox import OutboxRelay
@@ -160,6 +161,23 @@ async def test_mock_outbox_reclaim_stale_processing() -> None:
         assert reclaimed == 1
         assert state.outbox_rows["events"][0].status == OutboxStatus.PENDING
         assert state.outbox_rows["events"][0].processing_at is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "bound", [{}, {"older_than": utcnow(), "stale_after": timedelta(minutes=5)}]
+)
+async def test_mock_outbox_reclaim_takes_exactly_one_bound(bound: dict[str, object]) -> None:
+    outbox_spec = OutboxSpec(name="events", codec=PydanticModelCodec(_EventPayload))
+    runtime = ExecutionRuntime(deps=DepsRegistry.from_modules(MockDepsModule()).freeze())
+
+    async with runtime.scope():
+        query = runtime.get_context().outbox.query(outbox_spec)
+
+        with pytest.raises(CoreException) as refused:
+            await query.reclaim_stale_processing(**bound)  # type: ignore[arg-type]
+
+    assert refused.value.code == "outbox_reclaim_bound"
 
 
 @pytest.mark.asyncio

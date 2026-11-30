@@ -18,6 +18,7 @@ from .ports import (
     OutboxRowPersistPort,
     TransactionalOutboxPasses,
     outbox_pass_scope,
+    reclaim_bound,
     require_in_order_passes,
 )
 from .specs import (
@@ -70,5 +71,6 @@ __all__ = [
     "StagedOutboxEntry",
     "TransactionalOutboxPasses",
     "outbox_pass_scope",
+    "reclaim_bound",
     "require_in_order_passes",
 ]

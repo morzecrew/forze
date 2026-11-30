@@ -19,6 +19,7 @@ from forze.application.contracts.outbox import (
     OutboxSpec,
     OutboxStatus,
     StagedOutboxEntry,
+    reclaim_bound,
 )
 from forze.base.primitives import utcnow, uuid7
 from forze_mock.adapters._document_command import as_uuid_pks
@@ -256,8 +257,12 @@ class MockOutboxStore[M: BaseModel](MockTenancyMixin, OutboxQueryPort, OutboxAdm
     async def reclaim_stale_processing(
         self,
         *,
-        older_than: datetime,
+        older_than: datetime | None = None,
+        stale_after: timedelta | None = None,
     ) -> int:
+        # One process, one clock: its own is the store's.
+        bound = reclaim_bound(older_than=older_than, stale_after=stale_after)
+        older_than = bound if isinstance(bound, datetime) else utcnow() - bound
         route = self._route()
         reclaimed = 0
 

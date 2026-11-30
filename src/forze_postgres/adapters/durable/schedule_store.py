@@ -134,7 +134,7 @@ class PostgresDurableScheduleStore(TenancyMixin, DurableScheduleStorePort):
     async def claim_due(
         self,
         *,
-        now: datetime,
+        now: datetime | None = None,
         limit: int,
     ) -> Sequence[DurableScheduleRecord]:
         table = await self._table()
@@ -151,7 +151,8 @@ class PostgresDurableScheduleStore(TenancyMixin, DurableScheduleStorePort):
             sql.SQL(
                 """
                 SELECT {columns} FROM {table}
-                WHERE enabled AND next_fire_at <= {now} {tenant_filter}
+                WHERE enabled AND next_fire_at <= COALESCE({now}::timestamptz, now())
+                  {tenant_filter}
                 ORDER BY next_fire_at
                 LIMIT {limit}
                 FOR UPDATE SKIP LOCKED

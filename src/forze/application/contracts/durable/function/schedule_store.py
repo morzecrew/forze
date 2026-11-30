@@ -87,10 +87,13 @@ class DurableScheduleStorePort(Protocol):
     def claim_due(
         self,
         *,
-        now: datetime,
+        now: datetime | None = None,
         limit: int,
     ) -> Awaitable[Sequence[DurableScheduleRecord]]:
         """Return up to *limit* enabled schedules due at *now* (``next_fire_at <= now``).
+
+        Without *now*, it is the store's own clock where it has one, so schedulers on hosts
+        whose clocks disagree agree on what is due. Pass *now* to pin the instant.
 
         Uses ``FOR UPDATE SKIP LOCKED`` to reduce cross-scanner contention; correctness does
         not depend on it (the run idempotency key + :meth:`advance` CAS make firing
