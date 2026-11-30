@@ -17,7 +17,7 @@ import attrs
 
 from ..introspect import IndexShapeInfo, PostgresIntrospector, PostgresRelationKind, PostgresType
 from ..introspect.utils import normalize_pg_type, strip_type_modifier
-from .bookkeeping import BookkeepingDelta
+from .bookkeeping_diff import BookkeepingDelta
 from .matching import (
     catalog_keys,
     catalog_type_family,
