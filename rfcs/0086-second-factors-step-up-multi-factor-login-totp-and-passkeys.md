@@ -480,8 +480,8 @@ class AuthnChallenge(Document):          # immutable unless marked
   A stale write means a concurrent attempt took the slot, and is refused too.
 - **`consume(row)`** is a revision-checked write of `used_at`. Of two concurrent consumers,
   exactly one wins.
-- **`purge_expired(limit)`** deletes up to `limit` rows past `expires_at` (indexed). Who calls
-  it is row 37 (OPEN).
+- **`purge_expired(limit)`** deletes up to `limit` rows past `expires_at` (indexed). A lifecycle
+  background step that P3 ships calls it (row 37).
 - The spec is `sensitive=True`, with the cache and history forbidden through
   `forbid_cache_and_history`, and it joins `AUTHN_TENANT_UNAWARE_DOCUMENT_SPEC_NAMES`.
 
@@ -1209,12 +1209,7 @@ with the same scenarios.
 
 ## 10. Unresolved questions
 
-- **How `purge_expired` is scheduled** (row 37): a lifecycle background step on
-  `BackgroundLoopControl`, or a kit operation the app schedules. P3 decides, before the anonymous
-  begin routes of P6 exist.
-- **The `fido2` floor and surface** (row 38): whether the adapter uses `Fido2Server` with an
-  exact-origin verifier or only the parsers. P5 decides; the order in §5.7 binds either way.
-- Nothing else blocks the design. The issues' acceptance criteria map to the tests in §6, and
+- Nothing blocks the design. The issues' acceptance criteria map to the tests in §6, and
   each departure is recorded in §5.10.
 
 ## 11. Decisions
@@ -1257,8 +1252,8 @@ with the same scenarios.
 | 34 | `ASSUMED` | **The software authenticator is `forze_identity.authn.testing.SoftwareAuthenticator`**, with its own CBOR encoder over `cryptography` and not `fido2`, so the verifier is checked by an independent encoder. `forze_mock` gains only the context and `reissue_tokens`, and refuses `webauthn` through the orchestrator's existing wiring error. |
 | 35 | `ASSUMED` | **Events reuse `LOGIN_FAILED` and `LOGIN_SUCCEEDED` with `details`**, and add `SECOND_FACTOR_REQUIRED`, `FACTOR_ENROLLED`, `FACTOR_REMOVED`, `RECOVERY_CODES_GENERATED`, `RECOVERY_CODE_USED`, `REAUTHENTICATED` and `WEBAUTHN_SIGN_COUNT_REGRESSION`. |
 | 36 | `ASSUMED` | **Two new secrets, `challenge_token_pepper` and `recovery_code_pepper`**, join `AuthnKernelConfig` and its reused-secret refusal. |
-| 37 | `OPEN` | **Who calls `authn_challenges.purge_expired`**: a lifecycle background step or an app-scheduled kit operation. P3 decides, before P6 adds anonymous begin routes. |
-| 38 | `OPEN` | **The exact `fido2` floor, and whether the adapter uses `Fido2Server` or the parsers alone.** P5 decides; row 28's order binds either way. |
+| 37 | `ASSUMED` | **`authn_challenges.purge_expired` runs as a lifecycle background step on `BackgroundLoopControl`**, which P3 ships beside the table, as the mailbox and stored-file kits purge theirs. An app-scheduled operation lost: an app that forgot to schedule it would let the anonymous begin routes of P6 grow the table without bound. |
+| 38 | `ASSUMED` | **The adapter uses `fido2`'s parsers alone (`>=2.2,<3`, row 27), not `Fido2Server`.** forze then owns the check order (row 28) and the exact-origin allowlist outright, where `Fido2Server` brings its own origin check and ordering that the adapter would have to override and re-test on every `fido2` release. |
 | 39 | `ASSUMED` | **TOTP as the sole factor, attestation opt-in, two-factor step-up and an external IdP's `amr` are out of this RFC** and demand-gated (§8). |
 | 40 | `ASSUMED` | **Phasing as in §12, one PR per phase.** P4 and P5 run in parallel; P3 may be built alongside P2 but merges after it. Whichever of P4 and P5 merges second wires the passkey path to `completes_login`. |
 | 41 | `ASSUMED` | **The reauthentication and TOTP adapters refuse wiring without a `LoginLockoutGuard`** unless `acknowledge_no_lockout=True`: #987 makes the lockout mandatory for a 20-bit code, and a password re-check without one would repeat `change_password`'s gap. |
