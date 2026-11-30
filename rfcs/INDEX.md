@@ -12,7 +12,7 @@ retires.
 
 ## Allocating a number
 
-The next free number is **0085**. Before creating an RFC, glance at the table below
+The next free number is **0086**. Before creating an RFC, glance at the table below
 (or `ls rfcs/`) and take the next unused integer — numbers collide when minted in
 parallel. Update this table in the same change.
 
@@ -95,6 +95,7 @@ only in the code, which is the failure this log exists to prevent.
 | [0082](0082-tenant-scoped-roles-in-the-authorization-plane.md) | Tenant-scoped roles in the authorization plane | ✅ Complete | Tenant-held role bindings: a principal-role binding may name the one tenant it holds in, under one shared role catalog; leaving a tenant drops them unless `detach_keeps_roles` is set. P2 demand-gated |
 | [0083](0083-one-scrape-for-every-worker-of-a-pre-fork-server.md) | One scrape for every worker of a pre-fork server | 🚧 In progress | One Prometheus scrape for every worker of a pre-fork server without a collector: each worker writes a labelled snapshot to a shared directory and the metrics route serves their union |
 | [0084](0084-load-and-soak-kit.md) | Load and soak kit for apps built on forze | ✅ Complete | A load and soak kit that drives a live forze app over HTTP: several principals, a step ramp and its knee, realtime storms, gauge drift, and JSONL compared against a baseline |
+| [0085](0085-assistant-kit.md) | Assistant kit: a usage budget, streamed operations and a conversation store | 📝 Draft | A per-day usage budget and operations whose streamed body stays inside the operation, then an opt-in kit that stores assistant conversations and rebuilds their history without running the loop. |
 
 ## Status legend
 

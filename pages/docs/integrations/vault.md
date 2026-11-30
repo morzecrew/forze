@@ -74,6 +74,16 @@ lifecycle = LifecyclePlan.from_steps(vault_lifecycle_step())
   on onboarding, and `VaultTransitSigner` signs JWTs without the private key leaving
   Vault: `RS256` with an `rsa-2048` (or larger) key, `ES256` with `ecdsa-p256`, and
   `EdDSA` with `ed25519`, whose public key the JWKS serves as an `OKP` key.
+- **Rotating a signing key in place** (`transit/keys/<k>/rotate`):
+  `VaultTransitSigner` signs with the key version whose public key it holds, so
+  what it issues always verifies against its own JWKS. By default it follows the
+  latest version, re-read every `public_key_ttl_seconds`; once it moves on, tokens
+  signed by the previous version stop verifying. To overlap, pin versions with
+  distinct `kid`s: issue with `key_version=2, kid="k-2"` and keep a
+  `key_version=1, kid="k-1"` signer in the access-token service's
+  `additional_verifiers` until the old tokens expire. Signing reads the key's
+  version first, so the signer's policy needs `read` on `transit/keys/<k>` as well
+  as `update` on `transit/sign/<k>`.
 - KV v2 assigns **native version tokens**, so the secrets lifecycle plane
   (watchers, hot reload, the rotator) works over Vault without content hashing —
   and `current_version` is served from KV metadata, never reading the payload.

@@ -220,3 +220,102 @@ async def test_vault_eddsa_token_verifiable_via_published_okp_jwk(
         audience="forze",
     )
     assert claims["sub"] is not None
+
+
+# ....................... #
+# In-place Transit key rotation (``transit/keys/<k>/rotate``)
+
+_ROTATING = pytest.mark.parametrize(
+    ("key_type", "algorithm"),
+    [("rsa-2048", "RS256"), ("ecdsa-p256", "ES256"), ("ed25519", "EdDSA")],
+    ids=["RS256", "ES256", "EdDSA"],
+)
+
+
+@pytest.fixture
+async def vault_client(vault_container):
+    container, _hvac_client = vault_container
+    client = VaultClient(
+        config=VaultConfig(
+            url=container.get_connection_url(),
+            token=container.root_token,
+            transit_mount="transit",
+            verify=False,
+        )
+    )
+    await client.initialize()
+
+    try:
+        yield client
+    finally:
+        await client.close()
+
+
+def _fresh_key(vault_container, key_type: str) -> str:
+    """A Transit key of its own per test, since rotating it outlives the test."""
+
+    _container, hvac_client = vault_container
+    name = f"rotating-{key_type}-{uuid4().hex[:8]}"
+    hvac_client.secrets.transit.create_key(name=name, key_type=key_type, mount_point="transit")
+
+    return name
+
+
+def _rotate(vault_container, name: str) -> None:
+    _container, hvac_client = vault_container
+    hvac_client.secrets.transit.rotate_key(name=name, mount_point="transit")
+
+
+@pytest.mark.integration
+@_ROTATING
+async def test_vault_token_issued_right_after_a_rotation_verifies(
+    vault_container, vault_client: VaultClient, key_type: str, algorithm: str
+) -> None:
+    name = _fresh_key(vault_container, key_type)
+    signer = VaultTransitSigner(client=vault_client, key_name=name, kid=name, algorithm=algorithm)
+    svc = AccessTokenService(signer=signer)
+    await svc.verify_token(await svc.issue_token(principal_id=uuid4()))  # holds v1
+
+    _rotate(vault_container, name)
+    token = await svc.issue_token(principal_id=uuid4())
+
+    assert (await svc.verify_token(token))["sub"]
+    (jwk,) = (await jwks_document(signer))["keys"]
+    assert jwt.decode(
+        token, key=PyJWK(jwk).key, algorithms=[algorithm], issuer="forze", audience="forze"
+    )
+
+
+@pytest.mark.integration
+@_ROTATING
+async def test_vault_pinned_versions_overlap_an_in_place_rotation(
+    vault_container, vault_client: VaultClient, key_type: str, algorithm: str
+) -> None:
+    name = _fresh_key(vault_container, key_type)
+
+    def pinned(version: int) -> VaultTransitSigner:
+        return VaultTransitSigner(
+            client=vault_client,
+            key_name=name,
+            kid=f"{name}-{version}",
+            algorithm=algorithm,
+            key_version=version,
+        )
+
+    v1_token = await AccessTokenService(signer=pinned(1)).issue_token(principal_id=uuid4())
+
+    _rotate(vault_container, name)
+    svc = AccessTokenService(signer=pinned(2), additional_verifiers=(pinned(1),))
+    v2_token = await svc.issue_token(principal_id=uuid4())
+
+    assert (await svc.verify_token(v1_token))["sub"]
+    assert (await svc.verify_token(v2_token))["sub"]
+    assert jwt.get_unverified_header(v2_token)["kid"] == f"{name}-2"
+    # The two versions are distinct keys: v1's key does not verify a v2 token.
+    with pytest.raises(jwt.InvalidSignatureError):
+        jwt.decode(
+            v2_token,
+            key=await pinned(1).verification_key(),
+            algorithms=[algorithm],
+            audience="forze",
+        )

@@ -33,6 +33,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Access tokens can be signed with EdDSA**: `LocalAsymmetricSigner(private_key=<Ed25519 key>, algorithm="EdDSA")`, or `VaultTransitSigner(algorithm="EdDSA")` over an `ed25519` Transit key, published by `jwks_document` as an `OKP` key.
 
+- **A Transit signing key can rotate in place without cutting live tokens**: sign with `VaultTransitSigner(key_version=2, kid="k-2")` and keep a `key_version=1` signer with its own `kid` in `additional_verifiers`. A `VaultClientPort` implementation not subclassing `VaultClient` must add `transit_public_key_versioned`.
+
 - **An outbound HTTP client reads an upstream's own retry header on a 429**: `HttpConfig(retry_after_headers=(RetryAfterHeader("X-Lognex-Retry-After", "milliseconds"), ...))`, or `HttpSettings(retry_after_headers={name: unit})`, read in order before `Retry-After` into the error's `retry_after`.
 
 - **Per-tenant work that one failing tenant does not stop**: `for_each_tenant(ctx, tenants, work, concurrency=1)` in `forze_kits.integrations.tenants` binds each tenant and collects failures (`TenantFanOut`). `each_tenant(manager)` walks tenants by id via `list_tenants(after=...)`.
@@ -62,6 +64,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Security
 
 - **A cancelled operation is no longer audited as allowed.** Its `finally_` hooks get a `Failure` carrying a `timeout` error, code `operation_cancelled` (or `deadline_exceeded` past the deadline), instead of a success. `on_failure` does not run, and the cancellation still propagates.
+
+- **`VaultTransitSigner` verifies the tokens it issues right after a Transit key rotation.** It signed with the new key version while verifying, and publishing its JWKS, with the cached old one, so it refused its own tokens for up to `public_key_ttl_seconds`. It now signs with the version it holds.
 
 ## [0.25.0] - 2026-11-27
 
