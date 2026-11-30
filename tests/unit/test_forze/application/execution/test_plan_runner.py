@@ -106,18 +106,14 @@ class FailHandler(Handler[str, str]):
 
 class TestBeforeAndOnSuccess:
     @pytest.mark.asyncio
-    async def test_before_runs_before_handler_on_success_after(
-        self, ctx: ExecutionContext
-    ) -> None:
+    async def test_before_runs_before_handler_on_success_after(self, ctx: ExecutionContext) -> None:
         order: list[str] = []
         reg = (
             OperationRegistry(handlers={"op": lambda _ctx: EchoHandler()})
             .bind("op")
             .bind_outer()
             .before(BeforeStep(id="b", factory=_before_factory(order, "before")))
-            .on_success(
-                OnSuccessStep(id="s", factory=_on_success_factory(order, "on_success"))
-            )
+            .on_success(OnSuccessStep(id="s", factory=_on_success_factory(order, "on_success")))
             .finish(deep=True)
             .freeze()
         )
@@ -130,20 +126,14 @@ class TestBeforeAndOnSuccess:
 
 class TestOnFailureAndFinally:
     @pytest.mark.asyncio
-    async def test_on_failure_on_error_skips_on_success(
-        self, ctx: ExecutionContext
-    ) -> None:
+    async def test_on_failure_on_error_skips_on_success(self, ctx: ExecutionContext) -> None:
         order: list[str] = []
         reg = (
             OperationRegistry(handlers={"op": lambda _ctx: FailHandler()})
             .bind("op")
             .bind_outer()
-            .on_success(
-                OnSuccessStep(id="s", factory=_on_success_factory(order, "on_success"))
-            )
-            .on_failure(
-                OnFailureStep(id="f", factory=_on_failure_factory(order, "on_failure"))
-            )
+            .on_success(OnSuccessStep(id="s", factory=_on_success_factory(order, "on_success")))
+            .on_failure(OnFailureStep(id="f", factory=_on_failure_factory(order, "on_failure")))
             .finish(deep=True)
             .freeze()
         )
@@ -155,9 +145,7 @@ class TestOnFailureAndFinally:
         assert order == ["on_failure"]
 
     @pytest.mark.asyncio
-    async def test_finally_runs_on_success_and_failure(
-        self, ctx: ExecutionContext
-    ) -> None:
+    async def test_finally_runs_on_success_and_failure(self, ctx: ExecutionContext) -> None:
         order: list[str] = []
         reg = (
             OperationRegistry(
@@ -205,9 +193,7 @@ class TestBeforeFailureHookPhases:
             .bind("op")
             .bind_outer()
             .before(before)
-            .on_failure(
-                OnFailureStep(id="f", factory=_on_failure_factory(order, "on_failure"))
-            )
+            .on_failure(OnFailureStep(id="f", factory=_on_failure_factory(order, "on_failure")))
             .finally_(FinallyStep(id="fin", factory=_finally_factory(order, "finally")))
             .finish(deep=True)
             .freeze()
@@ -281,20 +267,14 @@ class TestCancellationHookPhases:
         block_in_before: bool = False,
         raising_finally: bool = False,
     ):
-        before = (
-            _blocking_before(entered)
-            if block_in_before
-            else _before_factory(order, "before")
-        )
+        before = _blocking_before(entered) if block_in_before else _before_factory(order, "before")
         handler = EchoHandler() if block_in_before else BlockingHandler(entered=entered)
         binder = (
             OperationRegistry(handlers={"op": lambda _ctx: handler})
             .bind("op")
             .bind_outer()
             .before(BeforeStep(id="b", factory=before))
-            .on_failure(
-                OnFailureStep(id="f", factory=_on_failure_factory(order, "on_failure"))
-            )
+            .on_failure(OnFailureStep(id="f", factory=_on_failure_factory(order, "on_failure")))
             .finally_(FinallyStep(id="fin", factory=_outcome_recorder(seen)))
         )
 
@@ -352,10 +332,14 @@ class TestCancellationHookPhases:
         [outcome] = seen
         assert isinstance(outcome, Failure), outcome
         assert isinstance(outcome.exc, CoreException)
-        assert (outcome.exc.kind, outcome.exc.code) == (
-            caught.value.kind,
-            caught.value.code,
-        ) == (ExceptionKind.TIMEOUT, "deadline_exceeded")
+        assert (
+            (outcome.exc.kind, outcome.exc.code)
+            == (
+                caught.value.kind,
+                caught.value.code,
+            )
+            == (ExceptionKind.TIMEOUT, "deadline_exceeded")
+        )
 
     async def test_a_raising_finally_hook_cannot_swallow_the_cancel(
         self, ctx: ExecutionContext
@@ -369,11 +353,71 @@ class TestCancellationHookPhases:
         assert [type(outcome) for outcome in seen] == [Failure]
 
 
-class TestWrapOrdering:
-    @pytest.mark.asyncio
-    async def test_wrap_higher_priority_closer_to_handler(
+class TestFinallyHooksAcrossACancel:
+    """Every finally hook runs across a cancel, so an audit hook later in the pipeline is not skipped."""
+
+    @staticmethod
+    def _registry(seen: list[object], first_hook, *, handler: Handler[str, str]):
+        def _first(_ctx):
+            return first_hook
+
+        return (
+            OperationRegistry(handlers={"op": lambda _ctx: handler})
+            .bind("op")
+            .bind_outer()
+            .finally_(FinallyStep(id="first", priority=0, factory=_first))
+            .finally_(FinallyStep(id="later", priority=10, factory=_outcome_recorder(seen)))
+            .finish(deep=True)
+            .freeze()
+        )
+
+    async def test_a_raising_hook_does_not_skip_the_later_ones_on_cancel(
         self, ctx: ExecutionContext
     ) -> None:
+        seen: list[object] = []
+        ran: list[str] = []
+        entered = asyncio.Event()
+
+        async def _raising(_args, _outcome) -> None:
+            ran.append("first")
+            raise RuntimeError("finally hook failed")
+
+        reg = self._registry(seen, _raising, handler=BlockingHandler(entered=entered))
+        task = asyncio.create_task(reg.resolve("op", ctx)("x"))
+        await entered.wait()
+        task.cancel()
+
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        assert ran == ["first"]
+        assert [type(outcome) for outcome in seen] == [Failure]
+
+    async def test_a_cancel_inside_a_hook_still_runs_the_later_ones(
+        self, ctx: ExecutionContext
+    ) -> None:
+        seen: list[object] = []
+        in_hook = asyncio.Event()
+
+        async def _blocking(_args, _outcome) -> None:
+            in_hook.set()
+            await asyncio.Event().wait()
+
+        reg = self._registry(seen, _blocking, handler=EchoHandler())
+        task = asyncio.create_task(reg.resolve("op", ctx)("x"))
+        await in_hook.wait()
+        task.cancel()
+
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        # The handler finished before the cancel, so the outcome is its success.
+        assert [type(outcome) for outcome in seen] == [Success]
+
+
+class TestWrapOrdering:
+    @pytest.mark.asyncio
+    async def test_wrap_higher_priority_closer_to_handler(self, ctx: ExecutionContext) -> None:
         order: list[str] = []
         reg = (
             OperationRegistry(handlers={"op": lambda _ctx: EchoHandler()})
@@ -479,9 +523,7 @@ class TestAfterCommit:
             )
             .finish(deep=False)
             .bind_outer()
-            .on_success(
-                OnSuccessStep(id="os", factory=_on_success_factory(order, "outer_os"))
-            )
+            .on_success(OnSuccessStep(id="os", factory=_on_success_factory(order, "outer_os")))
             .finish(deep=True)
             .freeze()
         )
@@ -619,9 +661,7 @@ class TestResolveTimeTxValidation:
 
 class TestDispatch:
     @pytest.mark.asyncio
-    async def test_dispatch_invokes_target_operation(
-        self, ctx: ExecutionContext
-    ) -> None:
+    async def test_dispatch_invokes_target_operation(self, ctx: ExecutionContext) -> None:
         calls: list[str] = []
 
         @attrs.define(slots=True, kw_only=True, frozen=True)
@@ -657,9 +697,7 @@ class TestDispatch:
 
 class TestFullOrdering:
     @pytest.mark.asyncio
-    async def test_outer_tx_after_commit_stage_order(
-        self, ctx: ExecutionContext
-    ) -> None:
+    async def test_outer_tx_after_commit_stage_order(self, ctx: ExecutionContext) -> None:
         order: list[str] = []
         reg = (
             OperationRegistry(handlers={"op": lambda _ctx: EchoHandler()})

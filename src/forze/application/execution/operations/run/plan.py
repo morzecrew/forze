@@ -8,7 +8,6 @@ from typing import TYPE_CHECKING, Any, Protocol, cast
 
 import attrs
 
-from forze.application._logger import logger
 from forze.application.contracts.execution import (
     Failure,
     Handler,
@@ -98,7 +97,9 @@ async def _run_scope_body[Args, R](
       reaches ``finally`` hooks as a :class:`Failure` (see
       :func:`_cancellation_failure`) and skips ``on_failure``. The
       :class:`asyncio.CancelledError` itself propagates unchanged: a ``finally``
-      hook that raises while the scope is cancelled is logged, not raised.
+      hook that raises while the scope is cancelled is logged, not raised, and
+      every ``finally`` hook runs even when a cancellation interrupts one of
+      them (see :func:`run_pipeline_finally`).
     """
 
     result: R | None = None
@@ -133,16 +134,7 @@ async def _run_scope_body[Args, R](
         if not scope.finally_empty:
             outcome = Success(value=result) if failure is None else Failure(exc=failure)
 
-            if not cancelled:
-                await run_pipeline_finally(scope.finally_, args, outcome)
-
-            else:
-                try:
-                    await run_pipeline_finally(scope.finally_, args, outcome)
-
-                except Exception:
-                    # Raised here it would replace the cancellation and swallow it.
-                    logger.exception("A finally hook failed while the operation was cancelled")
+            await run_pipeline_finally(scope.finally_, args, outcome, cancelled=cancelled)
 
     return cast(R, result)  # type: ignore[redundant-cast]
 
