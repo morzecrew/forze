@@ -791,7 +791,7 @@ class MockPasswordLifecyclePort(PasswordLifecyclePort):
 
     lockout: LoginLockoutGuard | None = None
     """Optional login lockout guard (mirrors the real adapter): the current-password check
-    counts toward the lockout of the account's seeded login."""
+    counts toward the lockout of every login seeded for the principal."""
 
     # ....................... #
 
@@ -813,28 +813,30 @@ class MockPasswordLifecyclePort(PasswordLifecyclePort):
             mapping = store.get("principal_map", {})
             passwords = store.get("passwords", {})
 
-            login, entry = next(
-                (
-                    (login, entry)
-                    for login, entry in passwords.items()
-                    if str(mapping.get(str(entry.get("subject")))) == principal_id
-                ),
-                (None, None),
-            )
+            mine = [
+                (login, entry)
+                for login, entry in passwords.items()
+                if str(mapping.get(str(entry.get("subject")))) == principal_id
+            ]
+
+        login, entry = mine[0] if mine else (None, None)
 
         if login is None or entry is None or entry.get("password") is None:
             raise exc.authentication("Password account not found")
 
-        digest = login_digest(login)
+        # Every login seeded for the principal, as the real adapter counts its username and email.
+        digests = [login_digest(seeded) for seeded, _ in mine]
 
         if self.lockout is not None:
-            locked_until = await self.lockout.locked_until(digest)
+            ends = [
+                until for d in digests if (until := await self.lockout.locked_until(d)) is not None
+            ]
 
-            if locked_until is not None:
+            if ends:
                 raise exc.throttled(
                     LOCKED_LOGIN_MSG,
                     code=LOCKED_LOGIN_CODE,
-                    details={"retry_at": locked_until},
+                    details={"retry_at": max(ends)},
                 )
 
         with self.state.lock:
@@ -853,7 +855,8 @@ class MockPasswordLifecyclePort(PasswordLifecyclePort):
 
         if not verified:
             if self.lockout is not None:
-                await self.lockout.record_failure(digest)
+                for d in digests:
+                    await self.lockout.record_failure(d)
 
             raise exc.authentication(
                 "Current password is incorrect",
@@ -861,7 +864,8 @@ class MockPasswordLifecyclePort(PasswordLifecyclePort):
             )
 
         if self.lockout is not None:
-            await self.lockout.record_success(digest)
+            for d in digests:
+                await self.lockout.record_success(d)
 
         if self.events is not None:
             await self.events.emit(

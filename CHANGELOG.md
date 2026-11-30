@@ -73,7 +73,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
-- **The current-password check in `change_password` counts toward the login lockout.** With `lockout` configured, a wrong current password counts against the account's username, and a locked account refuses the change until it unlocks.
+- **The current-password check in `change_password` counts toward the login lockout.** With `lockout` configured, a wrong current password counts against every login the account accepts, its username and email, and a locked account refuses the change until it unlocks.
 
 ## [0.25.0] - 2026-11-27
 

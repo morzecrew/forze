@@ -92,9 +92,10 @@ class PasswordLifecycleAdapter(PasswordLifecyclePort):
     lockout: LoginLockoutGuard | None = None
     """Optional login lockout guard, the one the password login uses; ``None`` disables it.
 
-    The current-password check counts toward the lockout of the account's username, so
-    failed logins and wrong current passwords share one budget: a valid session buys no
-    more guesses than the login allows. A locked check raises the login's ``throttled``
+    The current-password check counts toward the lockout of every login the account
+    accepts, its username and its email, so failed logins and wrong current passwords
+    share a budget whichever form the login used: a valid session buys no more guesses
+    than logging in allows. A check locked through either raises the login's ``throttled``
     error before the password is verified."""
 
     # ....................... #
@@ -140,17 +141,21 @@ class PasswordLifecycleAdapter(PasswordLifecyclePort):
         if pa is None or not pa.is_active:
             raise exc.authentication("Password account not found")
 
-        # The username keys the login lockout: one budget for both paths (see ``lockout``).
-        digest = login_digest(pa.username)
+        # The login lockout counts the login string as typed, and a login accepts the
+        # username or the email. Counting on every one the account accepts means this check
+        # adds no guesses beyond what logging in already allows (see ``lockout``).
+        digests = [login_digest(login) for login in (pa.username, pa.email) if login]
 
         if self.lockout is not None:
-            locked_until = await self.lockout.locked_until(digest)
+            ends = [
+                until for d in digests if (until := await self.lockout.locked_until(d)) is not None
+            ]
 
-            if locked_until is not None:
+            if ends:
                 raise exc.throttled(
                     LOCKED_LOGIN_MSG,
                     code=LOCKED_LOGIN_CODE,
-                    details={"retry_at": locked_until},
+                    details={"retry_at": max(ends)},
                 )
 
         # Re-authenticate with the current password before allowing the change, so a
@@ -161,7 +166,8 @@ class PasswordLifecycleAdapter(PasswordLifecyclePort):
             password=current_password,
         ):
             if self.lockout is not None:
-                await self.lockout.record_failure(digest)
+                for d in digests:
+                    await self.lockout.record_failure(d)
 
             raise exc.authentication(
                 "Current password is incorrect",
@@ -169,7 +175,8 @@ class PasswordLifecycleAdapter(PasswordLifecyclePort):
             )
 
         if self.lockout is not None:
-            await self.lockout.record_success(digest)
+            for d in digests:
+                await self.lockout.record_success(d)
 
         new_pwd_hash = await self.password_svc.hash_password(new_password)
         upd_cmd = UpdatePasswordAccountCmd(password_hash=new_pwd_hash)

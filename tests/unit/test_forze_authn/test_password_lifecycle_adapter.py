@@ -399,6 +399,38 @@ async def test_current_password_check_shares_the_login_lockout_of_the_username()
 
 
 @pytest.mark.asyncio
+async def test_current_password_check_shares_the_login_lockout_of_the_email() -> None:
+    """An account that logs in by email gets no second budget through ``change_password``."""
+
+    svc = PasswordService(config=_slow_password_config())
+    account = _account(svc.hash_password_sync("old-secret")).model_copy(
+        update={"email": "bob@example.com"}
+    )
+    identity = AuthnIdentity(principal_id=account.principal_id)
+    guard = _guard(threshold=3)
+    adapter, pa_cmd = _locked_adapter(svc, account, guard)
+    email_digest = login_digest("bob@example.com")
+
+    with bind_time_source(FrozenTimeSource(_T0)):
+        # Two failed email logins plus one wrong current password reach the threshold.
+        await guard.record_failure(email_digest)
+        await guard.record_failure(email_digest)
+
+        with pytest.raises(CoreException):
+            await adapter.change_password(identity, "wrong-secret", "new-secret")
+
+        assert await guard.is_locked(email_digest)
+
+        # Locked through the email: the change refuses even the correct password.
+        with pytest.raises(CoreException) as ei:
+            await adapter.change_password(identity, "old-secret", "new-secret")
+
+        assert ei.value.code == LOCKED_LOGIN_CODE
+
+    pa_cmd.update.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_correct_current_password_resets_the_window() -> None:
     svc = PasswordService(config=_slow_password_config())
     account = _account(svc.hash_password_sync("old-secret"))
