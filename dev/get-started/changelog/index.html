@@ -11552,6 +11552,12 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 <h3 id="added">Added<a class="headerlink" href="#added" title="Permanent link">&para;</a></h3>
 <ul>
 <li>
+<p><strong>The local <abbr title="Key Management Service">KMS</abbr> can keep its master key off the disk.</strong> <code>PassphraseKeyFile</code> seals master keys under a passphrase (Argon2id with a parameter floor, AES-256-GCM) and <code>LockableKeyManagement</code> boots locked: encrypted calls fail with <code>core.crypto.locked</code> (503) until <code>unlock()</code>, and <code>lock()</code> drops the keys again.</p>
+</li>
+<li>
+<p><strong><code>Keyring.purge()</code> drops every cached data key</strong>, and a keyring purges itself whenever a backend implementing <code>LockableKeyManagementPort</code> locks, so no unwrapped data key outlives the master keys.</p>
+</li>
+<li>
 <p><strong>A burst of stream appends can go in one call.</strong> <code>StreamCommandPort.append_many([StreamAppend(...)])</code> appends to any mix of streams and returns ids in input order; Redis sends one <code>MULTI</code>/<code>EXEC</code>, other adapters loop <code>append</code>. An adapter implementing the port without subclassing it must add the method.</p>
 </li>
 <li>

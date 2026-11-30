@@ -4259,6 +4259,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Self-hosted keys (no cloud)">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#keys-sealed-under-a-passphrase" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Keys sealed under a passphrase
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -6795,6 +6812,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Self-hosted keys (no cloud)">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#keys-sealed-under-a-passphrase" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Keys sealed under a passphrase
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -7137,6 +7171,90 @@ a cloud backend above.</p>
 are identical across backends — but envelopes wrapped under a local master key
 still have to be re-encrypted under the new backend's key: an overlap window
 plus a sweep, the same procedure as replacing any key.</p>
+<h3 id="keys-sealed-under-a-passphrase">Keys sealed under a passphrase<a class="headerlink" href="#keys-sealed-under-a-passphrase" title="Permanent link">&para;</a></h3>
+<p>On one machine — a laptop, a small VM — an env var or a mounted file leaves the
+master key on the same disk as the data it protects, so a copied disk, a VM
+snapshot or a backup holds both. <code>PassphraseKeyFile</code> seals the master keys under
+an operator passphrase instead, and <code>LockableKeyManagement</code> lets the app boot
+without them and take the passphrase through its own UI or API:</p>
+<div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">forze.application.contracts.crypto</span><span class="w"> </span><span class="kn">import</span> <span class="n">KeyRef</span><span class="p">,</span> <span class="n">StaticKeyDirectory</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">forze.application.execution</span><span class="w"> </span><span class="kn">import</span> <span class="n">CryptoDepsModule</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">forze_kms.local</span><span class="w"> </span><span class="kn">import</span> <span class="n">LockableKeyManagement</span><span class="p">,</span> <span class="n">PassphraseKeyFile</span>
+
+<span class="n">key_file</span> <span class="o">=</span> <span class="n">PassphraseKeyFile</span><span class="p">(</span><span class="s2">"/var/lib/app/master.key"</span><span class="p">)</span>
+<span class="n">key_file</span><span class="o">.</span><span class="n">create</span><span class="p">(</span><span class="n">passphrase</span><span class="p">)</span>  <span class="c1"># once, at setup: a random key under id "k1"</span>
+
+<span class="n">kms</span> <span class="o">=</span> <span class="n">LockableKeyManagement</span><span class="p">()</span>  <span class="c1"># boots locked</span>
+<span class="n">CryptoDepsModule</span><span class="p">(</span><span class="n">kms</span><span class="o">=</span><span class="n">kms</span><span class="p">,</span> <span class="n">directory</span><span class="o">=</span><span class="n">StaticKeyDirectory</span><span class="p">(</span><span class="n">KeyRef</span><span class="p">(</span><span class="n">key_id</span><span class="o">=</span><span class="s2">"k1"</span><span class="p">)))</span>
+</code></pre></div>
+<p>While it is locked, every encrypted read and write fails with
+<code>core.crypto.locked</code> (kind <code>unavailable</code>), which <code>forze_fastapi</code> renders as 503
+with that code — the cue for a frontend to show its unlock screen. Unlock and
+lock it from routes of your own:</p>
+<div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">forze.base.primitives</span><span class="w"> </span><span class="kn">import</span> <span class="n">run_cpu</span>
+
+<span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">unlock</span><span class="p">(</span><span class="n">passphrase</span><span class="p">:</span> <span class="nb">str</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+    <span class="n">kms</span><span class="o">.</span><span class="n">unlock</span><span class="p">(</span><span class="k">await</span> <span class="n">run_cpu</span><span class="p">(</span><span class="n">key_file</span><span class="o">.</span><span class="n">unlock</span><span class="p">,</span> <span class="n">passphrase</span><span class="p">))</span>
+
+<span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">lock</span><span class="p">()</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+    <span class="n">kms</span><span class="o">.</span><span class="n">lock</span><span class="p">()</span>
+</code></pre></div>
+<p><strong>Unlocking is slow on purpose, so rate-limit it.</strong> The key is derived with
+Argon2id, which costs about 0.4 s and 256 MiB per attempt at the default
+parameters (<code>iterations=3, lanes=4, memory_kib=262144</code>; measured on an Intel
+i7-11700KF desktop — expect somewhat more on a laptop). That is why the call goes
+through <code>run_cpu</code>: on the event loop it would stall every request. The cost makes
+each guess expensive, but forze does not count failed attempts — throttle the
+unlock route yourself. A wrong passphrase and a damaged or edited file give the
+same answer, <code>core.crypto.unlock_failed</code> (<code>authentication</code>, 401) — except an edit
+that lowers the KDF parameters, which is refused before any key is derived
+(below).</p>
+<p><strong>Report locked as not ready.</strong> <code>LockableKeyManagement</code> answers <code>health()</code> like
+any client, so naming its key in the
+<a href="../../running-in-prod/shutdown-and-fleets/#readiness">readiness probe</a> keeps
+traffic away until someone unlocks it:</p>
+<div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">forze.application.contracts.crypto</span><span class="w"> </span><span class="kn">import</span> <span class="n">KeyManagementDepKey</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">forze_fastapi.routes</span><span class="w"> </span><span class="kn">import</span> <span class="n">attach_readiness_route</span>
+
+<span class="n">attach_readiness_route</span><span class="p">(</span><span class="n">router</span><span class="p">,</span> <span class="n">runtime</span><span class="p">,</span> <span class="n">probes</span><span class="o">=</span><span class="p">{</span><span class="s2">"kms"</span><span class="p">:</span> <span class="n">KeyManagementDepKey</span><span class="p">})</span>
+<span class="c1"># locked → 503 {"status": "degraded",</span>
+<span class="c1">#               "checks": {"kms": {"ok": false, "detail": "locked"}}}</span>
+</code></pre></div>
+<p>There is no idle auto-lock; call <code>kms.lock()</code> from a timer of your own if you
+want one.</p>
+<p><strong>Locking again</strong> drops the master keys, overwrites the buffers that held them,
+and purges every keyring built over the adapter of its cached data keys
+(<code>Keyring.purge</code>, wired through <code>LockableKeyManagementPort</code>), so the next read
+or write that needs a key fails at once instead of using a cached one. An
+operation already in flight — a stream being sealed or opened — finishes with the
+key it holds. A document cache with an in-process L1 holds decoded documents,
+not keys, and serves them until they expire.</p>
+<p><strong>Rotating and re-sealing</strong> never touch the envelopes. <code>change_passphrase(old,
+new)</code> re-wraps only the master keys. <code>add_key(passphrase, "k2")</code> and
+<code>remove_key(passphrase, "k1")</code> run the
+<a href="#self-hosted-keys-no-cloud">replacement overlap above</a>: add the new key, unlock,
+point the directory at <code>k2</code> with <code>k1</code> as the previous key, sweep, then remove
+<code>k1</code>. Each rewrite draws a fresh salt and uses the instance's parameters, so it
+also upgrades an older file to them.</p>
+<p><strong>The file</strong> is a small versioned header — format, KDF and its parameters, salt,
+nonce — and the AES-256-GCM ciphertext of the key map, with the header as
+associated data, so an edited byte fails to unlock. Unlock refuses parameters
+below Argon2id's second recommended set (<code>t=3</code>, <code>p=4</code>, 64 MiB) with
+<code>core.crypto.key_file_kdf_out_of_bounds</code>, so a file edited to make guessing
+cheaper never derives a key. Writes are atomic and leave the
+file <code>0600</code>; a file that another user owns, or that is group- or world-writable,
+is refused (<code>core.crypto.key_file_unsafe</code>), as is overwriting an existing one.</p>
+<p><strong>Know what it protects.</strong> The disk, snapshots at rest and backups — given a
+strong passphrase. A stolen file is an offline guessing target that the KDF
+only slows down: a weak passphrase still falls. It does not protect the memory
+of the running process: once unlocked, the master keys and data keys sit in
+memory, where a memory dump, a debugger, a core dump, swap or a hibernation
+image can reach them. Python cannot reliably erase secrets either — <code>bytes</code> are
+immutable and copies linger until the allocator reuses them, so <code>lock()</code>
+overwriting what it holds is best effort. Where that matters, lock by restarting
+the process. And it seals only the master keys: a <code>deterministic_root</code> for
+searchable fields is a separate secret that you still load at boot, and that
+keeps working while the <abbr title="Key Management Service">KMS</abbr> is locked.</p>
 <h2 id="what-it-provides">What it provides<a class="headerlink" href="#what-it-provides" title="Permanent link">&para;</a></h2>
 <table>
 <thead>
@@ -7149,8 +7267,13 @@ plus a sweep, the same procedure as replacing any key.</p>
 <tbody>
 <tr>
 <td>Key management (envelope encryption)</td>
-<td><code>AwsKmsKeyManagement</code> · <code>GcpKmsKeyManagement</code> · <code>YcKmsKeyManagement</code> · <code>LocalKeyManagement</code></td>
+<td><code>AwsKmsKeyManagement</code> · <code>GcpKmsKeyManagement</code> · <code>YcKmsKeyManagement</code> · <code>LocalKeyManagement</code> · <code>LockableKeyManagement</code></td>
 <td><code>KeyManagementDepKey</code> (registered by <code>CryptoDepsModule</code>)</td>
+</tr>
+<tr>
+<td>Passphrase-sealed master keys (self-hosted)</td>
+<td><code>PassphraseKeyFile</code></td>
+<td>— (returns the key map for <code>LockableKeyManagement.unlock</code>)</td>
 </tr>
 <tr>
 <td>Per-tenant KEK provisioning</td>
