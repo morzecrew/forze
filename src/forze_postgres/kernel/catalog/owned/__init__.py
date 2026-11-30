@@ -1,10 +1,9 @@
 """Declared shapes of the tables forze owns, their render and their diff (RFC 0080)."""
 
-from .bookkeeping import (
-    BookkeepingBinding,
+from .bookkeeping import BookkeepingBinding, bookkeeping_blocks
+from .bookkeeping_diff import (
     BookkeepingCatalog,
     BookkeepingDelta,
-    bookkeeping_blocks,
     diff_bookkeeping,
     read_bookkeeping_catalog,
 )
