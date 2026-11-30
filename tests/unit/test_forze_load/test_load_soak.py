@@ -8,7 +8,7 @@ import json
 import math
 import sys
 import time
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -25,12 +25,15 @@ from prometheus_client.registry import Collector
 
 from forze.application.execution.observability import instrument_process
 from forze.base.exceptions import CoreException
+from forze.base.primitives import current_time_source
+from forze_dst.runtime import run_simulation
 from forze_fastapi.routes._snapshots import worker_metrics_reader
 from forze_load import (
     Call,
     LoadPlan,
     Principal,
     RunFile,
+    RunResult,
     Scenario,
     Soak,
     compare_runs,
@@ -641,6 +644,20 @@ async def _loop_lag(done: asyncio.Event) -> float:
 _SOAK = Soak(duration_s=0.3, window_s=0.05, workers=1)
 
 
+@pytest.fixture
+def simulated(monkeypatch: pytest.MonkeyPatch) -> Callable[..., RunResult]:
+    """:func:`run` on the simulation's virtual clock, for a verdict that turns on window edges.
+
+    The soak's timers read the loop's clock and its window edges ``perf_counter``: with both
+    on one virtual clock, a call lands in the window the schedule puts it in, and a stalled
+    runner moves nothing.
+    """
+
+    monkeypatch.setattr(time, "perf_counter", lambda: current_time_source().monotonic())
+
+    return lambda *args, **kwargs: run_simulation(lambda: run(*args, **kwargs))
+
+
 class TestSoakRun:
     async def test_a_window_row_per_window_and_drift_at_the_end(self, tmp_path: Path) -> None:
         out = tmp_path / "soak.jsonl"
@@ -750,24 +767,43 @@ class TestSoakRun:
         assert result.summary["drift"]["server"]["forze_leak"]["points"] == 4
         assert "secret-token-123" not in json.dumps(result.rows)
 
-    async def test_server_errors_stop_a_soak_after_its_warm_up(self) -> None:
+    @pytest.mark.parametrize(
+        ("hold_s", "windows"), [(0.0, 4), (0.12, 6)], ids=["row-read-at-once", "row-held-open"]
+    )
+    def test_server_errors_stop_a_soak_after_its_warm_up(
+        self, simulated: Callable[..., RunResult], hold_s: float, windows: int
+    ) -> None:
+        start: list[float] = []
+        held: list[bool] = []
+
         async def failing(request: httpx.Request) -> httpx.Response:
+            now = time.perf_counter()
+            start[:] = start or [now]
+
+            # Once, the call sent 10 ms before window 3 closes stays out past the closes of
+            # windows 4 and 5, and holds window 3's row open until window 6 runs.
+            if hold_s and not held and now - start[0] >= 0.14:
+                held.append(True)
+                await asyncio.sleep(hold_s)
+
             await asyncio.sleep(0.001)
 
             return httpx.Response(503)
 
-        result = await run(_plan(metrics=None), _SOAK, transport=httpx.MockTransport(failing))
-        stopped = result.summary["stopped"]
+        result = simulated(_plan(metrics=None), _SOAK, transport=httpx.MockTransport(failing))
 
-        # The warm-up never stops a soak; the first later window that got a call does. Its
-        # row is read while the next window runs, which then ends cut short.
-        assert stopped["reason"] == "errors"
-        assert stopped["window"] > _SOAK.warm_windows
-        assert stopped["workers"] == 1
-        assert len(result.rows) in (stopped["window"], stopped["window"] + 1)
-        assert all(row.get("cut_short") for row in result.rows[stopped["window"] :])
+        # The warm-up's 503s stop nothing; window 3, the first after it, does.
+        assert all(row["warm"] and row["outcomes"]["server_error"] > 0 for row in result.rows[:2])
+        assert result.summary["stopped"] == {"window": 3, "workers": 1, "reason": "errors"}
+        # Window 3's row is read as its calls drain. The stop ends the window running then,
+        # which is the last row and the only one cut short: a window that closed while the
+        # row was held open ran out its length.
+        cut_short = [bool(row.get("cut_short")) for row in result.rows]
+        assert cut_short == [False] * (windows - 1) + [True]
 
-    async def test_a_cold_start_burst_in_the_warm_up_does_not_stop_a_soak(self) -> None:
+    def test_a_cold_start_burst_in_the_warm_up_does_not_stop_a_soak(
+        self, simulated: Callable[..., RunResult]
+    ) -> None:
         first: list[float] = []
 
         async def handler(request: httpx.Request) -> httpx.Response:
@@ -780,7 +816,7 @@ class TestSoakRun:
 
         soak = Soak(duration_s=1.2, window_s=0.2, workers=1)
 
-        result = await run(_plan(metrics=None), soak, transport=httpx.MockTransport(handler))
+        result = simulated(_plan(metrics=None), soak, transport=httpx.MockTransport(handler))
 
         assert len(result.rows) == 6
         assert result.summary["stopped"] is None
