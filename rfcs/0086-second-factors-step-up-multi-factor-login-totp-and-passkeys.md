@@ -288,7 +288,7 @@ class AuthnContext:
     and the private ``recovery``)."""
 
     auth_time: datetime | None = None
-    """When the last factor of that check passed; timezone-aware."""
+    """When the oldest factor of that check passed; timezone-aware, whole seconds."""
 
     session_id: str | None = None
     """The issuer's session, when it has one (forze: the access token's ``sid``)."""
@@ -308,18 +308,23 @@ class VerifiedAssertion:  # existing
   verified. The orchestrator copies it onto the resolved identity, as it attaches `actor`:
   - the **password** path defaults it to `amr={"pwd"}`, `auth_time=utcnow()` when the
     verifier left it unset, so a custom password verifier needs no change;
-  - the **token** path copies `assertion.context`. `ForzeJwtTokenVerifier` builds it from the
-    `amr`, `auth_time` and `sid` claims, and an external verifier leaves it `None`;
+  - the **token** path copies `assertion.context`. `ForzeJwtTokenVerifier` builds one only
+    when the token carries `amr` or `auth_time`, from those and `sid`. A token carrying `sid`
+    alone reads as no context in P1; P2 changes that one case (§5.3). An external verifier
+    leaves it `None`;
   - the **API-key** path sets none. A key is not an interactive check, so it never passes
     step-up.
 - **Equality ignores it** (`eq=False`). Two identities of one principal and actor stay equal
   however they authenticated, and hashing is unchanged.
-- **The access token** gains `amr` (an array of strings, sorted) and `auth_time` (Unix
-  seconds) whenever the identity has a context; `AccessTokenClaims` gains both as
-  `NotRequired`. The verify cache learns one more value shape: a list of strings, stored as a
-  tuple and returned as a fresh list, so caching stays on for tokens that carry `amr`. The JWT
-  verifier refuses a malformed `amr` (not a list of at most 8 strings of at most 32 characters)
-  or `auth_time` (not a finite integer) as `invalid_access_token`.
+- **The access token** gains `amr` (an array of strings, sorted) whenever the identity has a
+  context, and `auth_time` (whole Unix seconds) only when that context has one.
+  `AccessTokenClaims` gains both as `NotRequired`. From P2, a context holding only a session
+  id (§5.3) is written as none.
+- **The verify cache** learns one more value shape: any claim that is a list of strings (`amr`,
+  and a list `aud` too), stored as a tuple and returned as a fresh list on every hit, so
+  caching stays on for tokens that carry one.
+- **The JWT verifier** refuses as `invalid_access_token` a malformed `amr` (not a list of at
+  most 8 strings of at most 32 characters) or `auth_time` (not a finite integer).
 - **The refresh token carries the context, and its digest covers it.**
 
   ```text
@@ -330,10 +335,18 @@ class VerifiedAssertion:  # existing
           HMAC-SHA-256(pepper, random || b"." || ctx json)  a token minted from P1 on
   ```
 
-  A refresh finds the session by the presented token's digest. A changed or stripped context
-  segment therefore misses the row and answers `Invalid refresh token`. A token minted before
-  P1 has no segment and refreshes into tokens with no context. The new session is created from
-  the old row's fields, as today, and the new refresh token carries the same context bytes.
+  - **Integrity.** A refresh finds the session by the presented token's digest, so a changed or
+    stripped context segment misses the row and answers `Invalid refresh token`.
+  - **Shape.** The `at` member is left out when the context has no `auth_time`. Both parts of
+    the new format must be canonical unpadded base64url, so `seg.`, `seg=`, `random=.seg` and
+    extra dots never refresh like the real token. The pre-P1 format keeps its lenient decode,
+    so its digests do not change.
+  - **Malformed input.** A refresh token that decodes in neither format answers
+    `Invalid refresh token`, never a 500.
+  - **Old tokens.** A token minted before P1 has no segment and refreshes into tokens with no
+    context.
+  - **Rotation.** The new session is created from the old row's fields, as today, and the new
+    refresh token carries the same context bytes.
 - **Nothing but a factor check sets the context.** Login (P1), `reauthenticate` (P2) and
   `mfa_verify` (P4) write a new one. Refresh copies it from the presented token, and the tenant
   switch copies it from the caller's own bound identity, so neither raises `amr` nor moves
@@ -349,7 +362,7 @@ class VerifiedAssertion:  # existing
   | passkey, backup-eligible flag clear | `hwk` |
   | passkey, backup-eligible flag set | `swk` |
   | passkey with user verification | adds `mfa` |
-  | a login completed with two factors | the union of both, plus `mfa` |
+  | a login completed with two factors | the union of both, plus `mfa`; `auth_time` is the first factor's |
 
   The backup-eligible flag is self-reported without attestation, so `hwk` means "a
   device-bound key", not "proven hardware" (§9).
@@ -371,7 +384,8 @@ class RecentAuthRequired(BeforeFactory):
 ```
 
 - It lives in `forze.application.hooks.authn` beside `AuthnRequired`. Its step requires the
-  `authn.principal` capability, so it runs after the authentication step.
+  `authn.principal` capability and runs at priority 20, after `AuthnRequired` (10) and before
+  authorization (`AuthzBeforeAuthorize`, 50).
 - It refuses, in this order:
   1. no bound identity: `auth_required`, as `AuthnRequired` does;
   2. a delegated identity: the human at the keyboard did not re-check, an agent did;
@@ -420,6 +434,15 @@ class TokenLifecyclePort(Protocol):  # existing, gains:
 
   In cookie mode the route uses `_cookie_token_endpoint`, so the CSRF gate runs and both
   cookies rotate.
+- **Sessions minted before P1.** Their access tokens carry `sid` but no `amr`, and their
+  refresh tokens have no context segment. As P1 reads such a token, the identity has no
+  context and no session id, and a refresh never adds one. Such a session could therefore
+  never reauthenticate, however long its family keeps rotating.
+  - So P2 makes `ForzeJwtTokenVerifier` build `AuthnContext(session_id=sid)` for a token
+    that carries `sid` alone: no `amr`, no `auth_time`.
+  - The guard still refuses it (no `auth_time`), but `reauthenticate` can rotate it into a
+    session with a full context.
+  - Issuing writes such a context as none, so a tenant switch does not mint `"amr": []`.
 - **The identity adapter** (`ReauthenticationAdapter`). Wiring refuses it without a
   `LoginLockoutGuard` unless the app passes `acknowledge_no_lockout=True`, so it never repeats
   `change_password`'s unthrottled re-check (§3.1).
@@ -476,10 +499,12 @@ class AuthnChallenge(Document):          # immutable unless marked
   compared with the row's by `hmac.compare_digest`, as reset tokens are.
 - **`find_live(kind, token)`** returns the row only if the kind matches, `used_at` is unset and
   `expires_at` is in the future. Anything else is "no row", so callers raise one uniform error.
-- **`claim_attempt(row, budget)`** is a revision-checked `attempts + 1`, refused at the budget.
-  A stale write means a concurrent attempt took the slot, and is refused too.
-- **`consume(row)`** is a revision-checked write of `used_at`. Of two concurrent consumers,
-  exactly one wins.
+- **`claim_attempt(row, budget)`** is a revision-checked `attempts + 1`, refused at the budget,
+  and returns the row as written. A stale write means a concurrent attempt took the slot, and
+  is refused too.
+- **`consume(row)`** is a revision-checked write of `used_at`, given the latest row the caller
+  holds: after a claim, the row `claim_attempt` returned, never the one first read, whose
+  revision the claim has moved. Of two concurrent consumers, exactly one wins.
 - **`purge_expired(limit)`** deletes up to `limit` rows past `expires_at` (indexed). A lifecycle
   background step that P3 ships calls it (row 37).
 - The spec is `sensitive=True`, with the cache and history forbidden through
@@ -627,10 +652,20 @@ class MfaPolicy:
     ticket_attempts: int = 3                                 # P4: 1..10
 ```
 
-- A mode other than `off` requires a non-empty `factors`. `recovery_code` is never a first
-  factor.
-- There is no list of first factors. `AuthnSpec.enabled_methods` already says which families
-  can start a login.
+The policy refuses at construction, with `configuration` and code `mfa_policy_unsatisfiable`:
+
+- a mode other than `off` whose `factors` hold nothing that can be asked of a principal
+  (`totp`, `webauthn` or `password`). Recovery codes alone never trigger a second factor, so
+  `{"recovery_code"}` would turn the mode into a no-op;
+- `required` whose `factors` hold nothing a principal can **enrol** at login (`totp`, or
+  `webauthn` from P6). An unenrolled principal could otherwise reach neither a usable factor
+  nor an enrolment, and never log in to generate codes;
+- `required` with `webauthn` among `enabled_methods`, `passkey_uv_satisfies_mfa=False`, and no
+  `totp` offered: a passkey first factor would have nothing left to enrol but another passkey.
+
+Until P6 merges, `webauthn` in `factors` is refused too. `recovery_code` is never a first
+factor, and there is no list of first factors: `AuthnSpec.enabled_methods` already says which
+families can start a login.
 
 **Contracts:**
 
@@ -661,56 +696,86 @@ class MfaPort(Protocol):
    `completes_login=False` from the spec, neither resets the lockout window nor emits
    `LOGIN_SUCCEEDED`. It still checks the lockout first and counts failures.
 2. `mfa.begin(result, lockout_key=login_digest(login))`.
-3. It returns `None` when the login is complete: the first factor's `amr` holds `mfa` and
-   `passkey_uv_satisfies_mfa` is set, or the mode is `optional` and the principal has neither
-   a confirmed TOTP nor an active passkey. Recovery codes alone never trigger a second factor.
+3. `begin` works out the principal's **usable factors**: each factor in `MfaPolicy.factors`
+   that the principal holds and that is not the first factor's family. A principal holds
+   `totp` with a confirmed TOTP credential, `webauthn` with an active passkey, `password` with
+   an active password account, and `recovery_code` with codes left. A factor the principal holds
+   but the policy does not offer is not usable, and never asks for anything.
+4. It returns `None`, so the login is complete, when either holds:
+   - the first factor's `amr` holds `mfa` and `passkey_uv_satisfies_mfa` is set;
+   - the mode is `optional` and no usable factor other than `recovery_code` exists.
+
    `begin` then resets the lockout key and emits `LOGIN_SUCCEEDED`, and the handler issues
    tokens in `tx_scope`, as today.
-4. Otherwise it creates an `mfa_ticket` row and emits `SECOND_FACTOR_REQUIRED`. The row holds
-   the principal, `expires_at = now + ticket_ttl`, and a payload of the first factor's `amr`,
-   the lockout key and an enrolment flag. The handler answers with no tokens:
+5. Otherwise it creates an `mfa_ticket` row and emits `SECOND_FACTOR_REQUIRED`. The row holds
+   the principal, `expires_at = now + ticket_ttl`, and a payload with:
+   - the first factor's `amr` and `auth_time`;
+   - the lockout key;
+   - the factors it lists;
+   - whether it is an enrolment ticket.
+
+   It answers with no tokens:
 
    ```json
    {"mfa_required": true, "ticket": "…", "factors": ["totp", "recovery_code"],
     "enrolment_required": false}
    ```
 
-   - `factors` lists the principal's enrolled factors from `MfaPolicy.factors`, plus
-     `recovery_code` when codes remain and the policy offers it.
-   - Under `required` with nothing enrolled, `enrolment_required` is true and `factors` lists
-     the enrollable ones (`totp`; `webauthn` from P6).
+   - With a usable factor other than `recovery_code`, `factors` lists every usable factor,
+     `recovery_code` included when codes remain.
+   - Under `required` with none, it is an enrolment ticket: `enrolment_required` is true, and
+     `factors` lists the offered factors that can be enrolled and are not the first factor's
+     family (`totp`; `webauthn` from P6).
+   - The validation above leaves one way for that list to be empty: a passkey first factor
+     without user verification, under a WebAuthn config whose `user_verification` is not
+     `required`, with only `webauthn` enrollable. `begin` then refuses the login with
+     `mfa_factor_unavailable`, which names no factor, rather than hand out a ticket that cannot
+     complete.
 
-The response stays `AuthnTokenResponseDTO`, which gains `mfa_required`, `ticket`, `factors` and
-`enrolment_required`, all optional and `None` by default. The routes drop `None` fields
-(`exclude_none=True`), so a policy-off login answers byte for byte as before. The cookie carrier
-sets no cookie for a response without tokens, so "no cookie before every factor passed" holds
-by construction. The ticket stays in the body, where the client needs it.
+**The response type.** `AuthnLoginResponseDTO` subclasses `AuthnTokenResponseDTO` and adds
+`mfa_required`, `ticket`, `factors` and `enrolment_required`, all optional and `None` by
+default.
+
+- It is the declared output of `mfa_verify`, and of `password_login` (and P6's passkey login)
+  only when the mode is not `off`.
+- With the mode `off`, login still declares `AuthnTokenResponseDTO`, so both the body and the
+  generated OpenAPI schema are unchanged. `refresh_tokens` and the tenant switch keep the base
+  DTO under every mode.
+- The routes drop `None` fields (`exclude_none=True`), so a completed MFA login's body is the
+  token body.
+- The cookie carrier sets no cookie for a response without tokens, so "no cookie before every
+  factor passed" holds by construction. Its `model_copy` keeps the subclass. The ticket stays
+  in the body, where the client needs it.
 
 **`mfa_verify(ticket, factor, …)`** — the order, with no shortcuts:
 
 1. `find_live("mfa_ticket", ticket)`. No live row (unknown, expired, used, wrong kind) raises
    `mfa_ticket_invalid`.
-2. `attempts >= ticket_attempts` raises `mfa_ticket_invalid`.
-3. The lockout is checked on the ticket's key. A locked key raises `login_locked` (429).
-4. `claim_attempt` runs before the factor is checked, so concurrent guesses cannot exceed the
-   budget. A stale claim raises `mfa_ticket_invalid`.
-5. The factor is checked for the ticket's principal, and never for the first factor's family:
-   a passkey after a passkey is refused. The checks are TOTP (§5.5), a recovery code, a
-   password, or a passkey assertion against a ceremony bound to this ticket (P6). On an
+2. The factor must be one the ticket lists and the policy still offers. Anything else raises
+   `factor_unavailable` before an attempt is claimed or a credential checked, so a recovery
+   code is never tried when the ticket offered only TOTP.
+3. `attempts >= ticket_attempts` raises `mfa_ticket_invalid`.
+4. The lockout is checked on the ticket's key. A locked key raises `login_locked` (429).
+5. `claim_attempt` runs before the factor is checked, so concurrent guesses cannot exceed the
+   budget. It returns the row as written, and a stale claim raises `mfa_ticket_invalid`.
+6. The factor is checked for the ticket's principal. The checks are TOTP (§5.5), a recovery
+   code, a password, or a passkey assertion against a ceremony bound to this ticket (P6). On an
    enrolment ticket, the step instead confirms the pending TOTP enrolment (or, in P6, the
    passkey registration) that `mfa_challenge` started. A credential of another principal (its
    recovery code, its passkey) fails like a wrong one.
-6. A failure records a lockout failure and emits `LOGIN_FAILED` with
+7. A failure records a lockout failure and emits `LOGIN_FAILED` with
    `details={"stage": "second_factor", "factor": ...}`, then raises `invalid_credentials`.
-7. `consume(ticket row)`. A stale write raises `mfa_ticket_invalid`.
-8. The context is built: `amr` is the first factor's, the second factor's and `mfa`, plus
-   `recovery` for a recovery code; `auth_time` is now. Then the lockout key is reset,
-   `LOGIN_SUCCEEDED` is emitted with the `amr` in `details`, and `RECOVERY_CODE_USED` too for
-   a recovery code.
-9. The handler issues tokens in the login's own `tx_scope`, through the same
-   `issue_tokens(identity)` as login. A failed issue after step 7 costs the user a new login.
+8. `consume` runs on the row step 5 returned, not the one step 1 read, whose revision the
+   claim has already moved. A stale write raises `mfa_ticket_invalid`.
+9. The context is built. `amr` is the first factor's, the second factor's and `mfa`, plus
+   `recovery` for a recovery code. `auth_time` is the **first factor's**, read from the ticket:
+   the older of the two times, so the context never says a factor is fresher than it is (row
+   3). Then the lockout key is reset, `LOGIN_SUCCEEDED` is emitted with the `amr` in
+   `details`, and `RECOVERY_CODE_USED` too for a recovery code.
+10. The handler issues tokens in the login's own `tx_scope`, through the same
+    `issue_tokens(identity)` as login. A failed issue after step 8 costs the user a new login.
 
-`mfa_challenge(ticket, factor)` runs steps 1 to 3 and then:
+`mfa_challenge(ticket, factor)` runs steps 1 to 4 and then:
 
 - on an enrolment ticket, it starts the enrolment (a TOTP secret and URI; passkey creation
   options in P6) and records its id on the ticket row;
@@ -734,11 +799,15 @@ principal key.
 
 The two ops register only when the mode is not `off`.
 
-**Ticket refusals are one code, and wrong factors are another.** `mfa_ticket_invalid` tells
-the client to start the login again. `invalid_credentials` tells it to ask for the code again.
-Neither says anything about the account, since the caller already passed the first factor.
-Before that, nothing changes: a wrong password answers as it does today, and no response
-names an enrolled factor.
+**Ticket refusals are one code, and wrong factors are another.**
+
+- `mfa_ticket_invalid` tells the client to start the login again.
+- `invalid_credentials` tells it to ask for the code again.
+- `factor_unavailable` tells it the factor was not offered.
+
+None of them says anything about the account, since the caller already passed the first factor.
+Before that, nothing changes: a wrong password answers as it does today, and no response names
+an enrolled factor.
 
 ### 5.7 WebAuthn: contracts and identity (P5)
 
@@ -795,6 +864,8 @@ verification; the orchestrator never reads a ceremony row.
 | `algorithms` | ES256 (-7), EdDSA (-8), RS256 (-257) | an empty set; ids `fido2` cannot verify |
 | `timeout`, `challenge_ttl` | 5 min each | non-positive, or over 15 min |
 | `max_credentials` | 10 | below 1 |
+| `login_hints` | `False` | — |
+| `decoy_id_lengths` | 16, 32, 48 and 64 bytes | empty; a length outside 16–1023 |
 
 A public suffix as `rp_id` (`co.uk`) is not detected without the Public Suffix List. A browser
 refuses such a config, so it can never authenticate anyone (§8).
@@ -853,16 +924,34 @@ the identity's principal. Then:
 
 Every registration failure is one `webauthn_registration_failed`.
 
-**Hinted login.** `begin_login(login_hint)` resolves the hint through the password-account
-login, the only login-to-principal map identity has. Its `allowCredentials` lists the
-principal's active credential ids, **padded with decoys to exactly `max_credentials`
-entries** and shuffled by a keyed order. Decoy `i` is
-`HMAC(challenge_token_pepper, f"decoy:{i}:" + login)` truncated to 16 bytes, so it is stable
-across calls and looks like a real id. Every hinted answer therefore has the same length and
-the same stability, whether the login is unknown, has no passkey, or has several: the
-no-enumeration rule of #988 holds before the first factor. The authenticator signs with the
-one id it holds and ignores the rest. With no password-account store wired, a hinted login is
-refused with `configuration`.
+**Hinted login is opt-in** (`login_hints`, off by default).
+
+- **Why it is opt-in.** A hinted login must list the principal's real credential ids before
+  any factor has passed. Their lengths are the authenticator's choice, anywhere from 16 to
+  1,023 bytes. So #986's criterion (a hint logs in with a non-discoverable credential) and
+  #988's rule (nothing before the first factor reveals an enrolled factor) cannot both hold
+  exactly.
+- **Decoys cannot be fully disguised.** A decoy must be stable per login, or comparing two
+  answers singles out the real ids. A stable decoy cannot follow the lengths real credentials
+  have, because that set changes as authenticators register.
+- **The default satisfies #988.** With hints off, `begin_login` refuses a hint with
+  `validation` (`webauthn_login_hint_disabled`), whatever the login. Usernameless login works
+  as before, and a non-discoverable passkey still serves as a second factor and for
+  reauthentication, where `allowCredentials` is built after the first factor.
+- **With hints on**, `begin_login(login_hint)` resolves the hint through the password-account
+  login, the only login-to-principal map identity has.
+  - `allowCredentials` lists the principal's active credential ids, padded with decoys to
+    exactly `max_credentials` entries, in an order keyed by the login.
+  - Decoy `i` is `HMAC(challenge_token_pepper, f"decoy:{i}:" + login)`, stretched with HKDF
+    to a length chosen, keyed by login and slot, from `decoy_id_lengths`. So it is stable
+    across calls and processes.
+  - Every hinted answer has the same count and the same stability, whether the login is
+    unknown, has no passkey or has several. The authenticator signs with the id it holds and
+    ignores the rest.
+  - **The residual:** a real id whose length is not in `decoy_id_lengths` shows that a passkey
+    exists. An app that turns hints on sets the lengths its authenticators produce, and the
+    docs name the residual (§9).
+  - With no password-account store wired, turning hints on refuses startup.
 
 **Deactivation.** `AuthnCredentialDeactivationHelper` gains a WebAuthn leg and a TOTP leg,
 paged and revision-checked as the API-key leg is. A deactivated principal's credentials are
@@ -945,6 +1034,15 @@ one adapter module behind an import guard. §5.9 gives the comparison.
   integrity follows from the lookup by digest. The cost is a format branch in the digest
   function, pinned by tests (§6).
 
+**The `auth_time` of a two-factor login.**
+
+- *The second factor's time.* That was the first draft, and it was wrong: it stamped the
+  password check with the TOTP check's time, so a short guard accepted an old password.
+- *A time per method in `AuthnContext`.* This is exact, but it changes the shape P1 ships, the
+  token claims and the guard.
+- *The older of the two.* It needs no change to the shape. It errs toward refusing, and is
+  bounded by the ticket lifetime (at most 15 minutes). Chosen.
+
 **Where tickets and challenges live.**
 
 - *The cache.* It has no atomic consume (§3.3), so two concurrent readers both win.
@@ -986,9 +1084,14 @@ old. Either sits behind the adapter, so a switch touches one module.
 
 **The login response.**
 
-- *A union `AuthnTokenResponseDTO | AuthnMfaPendingDTO`.* It changes the login schema, and
-  generated clients, for apps that never enable MFA.
-- *Optional fields on the existing DTO.* With `None` dropped, the JSON is the same as before.
+- *A union `AuthnTokenResponseDTO | AuthnMfaPendingDTO`.* It breaks generated clients for
+  every app, MFA or not.
+- *Optional fields on the existing DTO.* With `None` dropped the body is the same, but the
+  OpenAPI schema of login, refresh and the tenant switch would gain four properties in every
+  app, MFA off included.
+- *A subclass, `AuthnLoginResponseDTO`, declared only where a pending login is possible.* The
+  policy-off body and schema stay unchanged, and an MFA app's clients see the fields only on
+  the operations that can return them. Chosen.
 
 ### 5.10 Departures from the issues, and what an app changes
 
@@ -1013,6 +1116,12 @@ old. Either sits behind the adapter, so a switch touches one module.
 - **#986, the counter rule "both non-zero".** It becomes WebAuthn §7.2 step 21's "either
   non-zero". A stored count of 5 followed by a received 0 is refused; the issue would accept it.
   A received 0 after a stored 0 is still accepted, so synced passkeys work.
+- **#986, login with a hint.** It is opt-in (`login_hints=False` by default), because
+  #986's hint criterion and #988's no-enumeration rule cannot both hold exactly: a real
+  credential id's length is the authenticator's, and a stable decoy cannot match every length
+  (§5.7). With hints on, #986's criterion holds with a documented residual. With them off,
+  #988's rule holds, and non-discoverable passkeys still work as second factors and for
+  reauthentication.
 - **#986, attestation opt-in.** Only `none` is accepted, and any other value refuses startup.
   The issue's rule, that opting in is explicit config never implied, holds trivially. The
   opt-in itself is demand-gated (§8).
@@ -1022,9 +1131,10 @@ old. Either sits behind the adapter, so a switch touches one module.
 | Phase | Change | Who acts |
 |---|---|---|
 | P1 | Access tokens gain `amr` and `auth_time`; refresh tokens gain a segment. | Nobody, unless something parses forze's tokens (they are documented as opaque). |
+| P2 | The JWT verifier builds a session-id-only context for a token carrying `sid` alone. | Nobody: the guard still refuses such an identity. |
 | P2 | `TokenLifecyclePort` gains `reissue_tokens`. **Breaking** for third-party implementers. | Implement it, or raise `reauthentication_unavailable`. |
 | P3 | New tables `authn_challenges`, `authn_totp_credentials` and `authn_recovery_codes`; new secrets `challenge_token_pepper` and `recovery_code_pepper`; a keyring and a lockout guard, each unless acknowledged. | Apps that put `totp` or `recovery_code` in `MfaPolicy.factors`; DDL in the recipe. |
-| P4 | `password_login` may answer without tokens. | Apps that set a mode other than `off`; their client handles `mfa_required`. |
+| P4 | `password_login` may answer without tokens, and then declares `AuthnLoginResponseDTO`. A policy that cannot be satisfied refuses startup. | Apps that set a mode other than `off`; their client handles `mfa_required`. |
 | P5 | `AuthnPort` gains `authenticate_with_webauthn`. **Breaking** for third-party implementers. `AuthnMethod` gains `webauthn`. New table `authn_webauthn_credentials`; new extra `webauthn`. | Implementers add the method (raise `method_disabled`); exhaustive matches on `AuthnMethod` add a case. |
 | P6 | New routes when `webauthn` is enabled. | Apps that enable it; anonymous begin routes go into `anonymous_paths` and edge rate limits. |
 
@@ -1041,9 +1151,13 @@ with the same scenarios.
   - a tenant switch copies them;
   - a refresh token whose context segment is altered, stripped or appended to answers
     `Invalid refresh token`;
-  - a refresh token minted in the pre-P1 format refreshes into tokens with no context;
-  - the verify cache hits for a token with `amr` (pinned by the hit counter), and a mutation of
-    the returned list does not reach the cache;
+  - a refresh token minted in the pre-P1 format refreshes into tokens with no context, and its
+    digest equals a fixed vector;
+  - the new format refuses non-canonical parts (`seg.`, `seg=`, `random=.seg`, an extra dot),
+    and a token that decodes in neither format answers `Invalid refresh token`, not a 500;
+  - a context without `auth_time` writes no `auth_time` claim and no `at` member;
+  - the verify cache hits for a token with `amr`, and for one with a list `aud` (pinned by the
+    hit counter), and a mutation of a returned list does not reach the cache;
   - the JWT verifier refuses a malformed `amr` or `auth_time`.
 - **P1, the guard:** each of the six refusals of §5.2 on a frozen clock, including a delegated
   identity and an identity rebuilt from ids, as the Temporal codec rebuilds one. The guard passes inside `max_age` and
@@ -1055,6 +1169,8 @@ with the same scenarios.
   - the old refresh token answers `refresh_superseded` within the grace and reuse detection
     after it;
   - `reauthenticate` with an API-key identity answers `reauthentication_unavailable`;
+  - an access token minted before P1 (`sid`, no `amr`) is refused by the guard, reauthenticates,
+    and the new tokens carry a full context; a tenant switch from it writes no `amr` claim;
   - five wrong passwords lock the principal key, and a sixth correct one answers 429;
   - an unknown account and a wrong password take the same branch (the timing dummy is called);
   - `amr` is replaced, not merged: after a login with `pwd` and `otp` and a password re-check,
@@ -1094,7 +1210,22 @@ with the same scenarios.
   - **`required`**: a principal with nothing enrolled gets an enrolment ticket, enrols TOTP
     through `mfa_challenge` and `mfa_verify`, and gets tokens with `amr` holding `pwd`, `otp`
     and `mfa`;
-  - **`optional`**: a principal with only recovery codes logs in without a ticket.
+  - **`optional`**: a principal with only recovery codes logs in without a ticket, and so does
+    a principal whose only factor is one the policy does not offer (a passkey under a TOTP-only
+    policy);
+  - **offered factors**: a recovery code on a ticket that listed only TOTP answers
+    `factor_unavailable` and claims no attempt (the attempt counter is unchanged);
+  - **one success, no stale write**: a correct code completes the login on the first try (pins
+    consuming the row `claim_attempt` returned);
+  - **`auth_time`**: password at T and TOTP at T+4 min give `auth_time` T, so
+    `RecentAuthRequired(max_age=10 s, amr={"pwd"})` refuses right after the login;
+  - **policy validation**: `required` offering only `recovery_code` (or only `password`),
+    `optional` offering only `recovery_code`, and `required` with a passkey first factor,
+    `passkey_uv_satisfies_mfa=False` and no `totp` each refuse construction;
+  - the `mfa_factor_unavailable` backstop: a passkey without UV, under a config not requiring
+    UV, with only `webauthn` enrollable, is refused instead of handed a dead ticket;
+  - **schema**: with the mode `off`, login declares `AuthnTokenResponseDTO`, and refresh's
+    schema never gains the MFA fields;
 - **P5, verifier refusals** with the software authenticator, each the uniform error:
   - a replayed ceremony and an expired one;
   - a wrong origin, and an origin that is a prefix or a suffix of an allowed one;
@@ -1112,14 +1243,16 @@ with the same scenarios.
 - **P6:**
   - a principal registers two passkeys, logs in with either, lists both, revokes one, and the
     revoked one is refused;
-  - usernameless login works with a discoverable credential, and hinted login with a
-    non-discoverable one;
+  - usernameless login works with a discoverable credential, and with `login_hints=True`
+    hinted login works with a non-discoverable one;
+  - with hints off, a hinted begin is refused alike for an unknown login and a known one;
   - password with a passkey completes a `required` login;
   - a UV passkey alone satisfies `required` with the default policy, and with
     `passkey_uv_satisfies_mfa=False` it gets a ticket;
   - a passkey re-check satisfies `RecentAuthRequired(amr={"hwk", "swk"})`;
-  - hinted logins for an unknown login, a login without passkeys and a login with two
-    passkeys each answer `max_credentials` ids, stable across calls, and the two-passkey one
+  - with hints on, hinted logins for an unknown login, a login without passkeys and a login
+    with two passkeys (ids of lengths in `decoy_id_lengths`) each answer `max_credentials`
+    ids, with lengths from the set, stable across calls and processes, and the two-passkey one
     still logs in.
 - **Every phase:** the recipe DDL test (`test_pg_identity_docs_ddl.py`) covers its new tables,
   `just conformance-check` claims its new dep keys, and `just quality -s` passes.
@@ -1137,7 +1270,7 @@ with the same scenarios.
   - **Multi-factor login** (P4): the policy table, the login response, the ticket flow, and
     enrolment under `required` with its first-factor-only window stated plainly;
   - **Passkeys** (P6): config, the ceremonies, the routes, rate-limiting the anonymous begin
-    routes, and why a hinted login lists decoy ids.
+    routes, and why hinted login is off by default and what it discloses when on.
 - `pages/docs/recipes/provision-identity-postgres.md` gains each new table's DDL in the phase
   that adds it.
 - Each phase's changelog entry follows the `keep-a-changelog` skill. P2 and P5 carry their
@@ -1180,11 +1313,12 @@ with the same scenarios.
 - **Enrolment at first login under `required`.** Someone holding only the password of a
   principal that has not enrolled can enrol their own TOTP and get in. This is inherent to
   enrolling at login. The docs say so and point to enrolling before switching the mode on.
-- **Decoy ids in hinted logins.** Padding to `max_credentials` hides whether and how many
-  passkeys a login has, at the price of a longer `allowCredentials`. A platform that offers
-  every listed id to the user (some security-key UIs ask for a touch per id) shows the
-  padding; an app that dislikes it uses discoverable credentials (`resident_key="required"`)
-  and drops the hint field.
+- **Hinted login, when an app turns it on.**
+  - Decoys hide the count of passkeys, and lengths from `decoy_id_lengths` hide most real ids.
+    A real id of any other length still shows that the login has a passkey.
+  - A platform that offers every listed id to the user shows the padding.
+  - Both are why hints are off by default, and why an app that turns them on sets the lengths
+    its authenticators produce.
 - **Anonymous begin routes write rows.** A flood grows `authn_challenges` until the purge runs.
   The mitigations are edge rate limits (documented as for password-reset requests) and
   `purge_expired` (row 37).
@@ -1204,6 +1338,10 @@ with the same scenarios.
   `fido2` lags a `cryptography` major, the extra blocks the upgrade until it catches up.
 - **Realtime connections hold connect-time context.** A socket opened before a re-check still
   fails step-up until it reconnects.
+- **A conservative `auth_time` after two factors.** It is the first factor's time, so a
+  guard whose `max_age` is shorter than the gap between the factors refuses right after the
+  login, and the user re-checks once. That is the safe direction; per-method times would be
+  exact but change `AuthnContext` (§5.9).
 - **Misreading `optional`.** "Optional" is per principal (whoever enrolled is asked), not per
   login. The policy table in the docs says it in those words.
 
@@ -1218,23 +1356,23 @@ with the same scenarios.
 | --- | --- | --- |
 | 1 | `LOCKED` | **The authentication context is `AuthnContext(amr, auth_time, session_id)` on `AuthnIdentity.context`** (default `None`, outside equality), set by verifiers on `VerifiedAssertion.context` and copied by the orchestrator. It beat a sibling `ContextVar` (a second binding in every transport) and a field on `AuthnResult` alone (handlers never see it). Every later phase reads or writes it. Boundaries that rebuild an identity drop it, and the guard reads that as no check. |
 | 2 | `LOCKED` | **Only a factor check sets the context**: login, `mfa_verify` or `reauthenticate`. Refresh copies it from the presented token and the tenant switch from the caller's identity, so neither raises `amr` nor moves `auth_time` (#988). |
-| 3 | `ASSUMED` | **`amr` values**: `pwd`, `otp`, `hwk` or `swk` by the backup-eligible flag, `mfa` for a two-factor login or a UV passkey, and the private `recovery`. API keys carry no context. `auth_time` is when the last factor passed. |
-| 4 | `ASSUMED` | **A refresh finds the context inside the refresh token**, a second segment that its digest covers, so an altered segment misses the session row. It beat two nullable session columns, a migration for every Postgres app including policy-off ones. A pre-P1 token refreshes into tokens with no context. |
-| 5 | `ASSUMED` | **The access token carries `amr` and `auth_time` whenever the identity has a context**, and the verify cache learns to hold a string-list claim, since an array would otherwise turn caching off for every token. |
-| 6 | `ASSUMED` | **The step-up guard is `RecentAuthRequired(max_age, amr=…)`** in `forze.application.hooks.authn`. It refuses a missing, delegated, context-less, future-dated, stale or method-mismatched identity with `insufficient_user_authentication` (401; remappable through `status_by_code`). |
+| 3 | `ASSUMED` | **`amr` values**: `pwd`, `otp`, `hwk` or `swk` by the backup-eligible flag, `mfa` for a two-factor login or a UV passkey, and the private `recovery`. API keys carry no context. `auth_time` is when the **oldest** factor of the check passed, in whole seconds: a two-factor login takes the first factor's time from its ticket, so no method looks fresher than it is. It beat the second factor's time (stamped an old password fresh) and a time per method (changes P1's `AuthnContext`). |
+| 4 | `ASSUMED` | **A refresh finds the context inside the refresh token**, a second segment that its digest covers, so an altered segment misses the session row. It beat two nullable session columns, a migration for every Postgres app including policy-off ones. A pre-P1 token refreshes into tokens with no context. Both parts of the new format must be canonical unpadded base64url, the pre-P1 format keeps its lenient decode so its digests do not change, the segment drops `at` when there is no `auth_time`, and a malformed token answers `Invalid refresh token`, never a 500. |
+| 5 | `ASSUMED` | **The access token carries `amr` whenever the identity has a context, and `auth_time` only when the context has one.** From P2, a session-id-only context is written as none. The verify cache holds any list-of-strings claim (`amr`, a list `aud`), returned as a fresh list per hit, since an array would otherwise turn caching off. |
+| 6 | `ASSUMED` | **The step-up guard is `RecentAuthRequired(max_age, amr=…)`** in `forze.application.hooks.authn`. It refuses a missing, delegated, context-less, future-dated, stale or method-mismatched identity with `insufficient_user_authentication` (401; remappable through `status_by_code`). Its step runs at priority 20, between `AuthnRequired` (10) and authorization (50). |
 | 7 | `ASSUMED` | **`reauthenticate` replaces `amr` with the factor it checked and sets `auth_time` to now**, rather than merging: one `auth_time` cannot say which member of a merged set was recent. |
-| 8 | `ASSUMED` | **Reauthentication rotates the current session through `TokenLifecyclePort.reissue_tokens(identity)`**, keyed by the context's session id, with refresh's reuse detection and grace. **Breaking** for third-party implementers. Without a session id it answers `reauthentication_unavailable`. |
+| 8 | `ASSUMED` | **Reauthentication rotates the current session through `TokenLifecyclePort.reissue_tokens(identity)`**, keyed by the context's session id, with refresh's reuse detection and grace. **Breaking** for third-party implementers. Without a session id it answers `reauthentication_unavailable`. P2 makes the JWT verifier build a session-id-only context for a token carrying `sid` alone, so a session minted before P1 can reauthenticate instead of being stuck until its next login (refreshes never add a context). |
 | 9 | `ASSUMED` | **Reauthentication factors are password, TOTP and passkeys, not recovery codes.** Failures count on a principal lockout key. |
-| 10 | `ASSUMED` | **Nothing new registers under the default `MfaPolicy()`**: `reauthenticate` needs `reauthentication=True`, the TOTP and recovery ops need their factor in `factors`, the MFA ops need a mode other than `off`, and the passkey ops need `webauthn` enabled or offered. Existing apps' routes and OpenAPI do not change. |
+| 10 | `ASSUMED` | **Nothing new registers under the default `MfaPolicy()`**: `reauthenticate` needs `reauthentication=True`, the TOTP and recovery ops need their factor in `factors`, the MFA ops need a mode other than `off`, and the passkey ops need `webauthn` enabled or offered. Existing apps' routes, response bodies and OpenAPI schemas do not change (row 17). |
 | 11 | `ASSUMED` | **`MfaPolicy` on `AuthnSpec`**: `mode`, `factors`, `reauthentication`, `passkey_uv_satisfies_mfa` (True), `ticket_ttl` (5 min) and `ticket_attempts` (3). There is no first-factor list, since `enabled_methods` is one (a departure from #988). |
 | 12 | `LOCKED` | **With mode `off`, the login never enters the MFA path**: no `MfaPort` is resolved and the handler runs today's code. |
 | 13 | `ASSUMED` | **Tickets, ceremonies and pending TOTP enrolments share one tenant-unaware table, `authn_challenges`**, keyed by the peppered HMAC of a 256-bit token, with single use by a revision-checked `used_at`. It beat the cache (no atomic consume), an AEAD ticket with a counter marker (client-held content contrary to #986, a key and a counter route, no revocation) and a table per kind. |
-| 14 | `ASSUMED` | **A ticket attempt is claimed before the factor is checked, and the ticket is consumed after it passes.** A dead ticket answers `mfa_ticket_invalid` and a wrong factor `invalid_credentials`. |
+| 14 | `ASSUMED` | **A ticket attempt is claimed before the factor is checked, and the ticket is consumed after it passes**, through the row `claim_attempt` returned, whose revision is current. A dead ticket answers `mfa_ticket_invalid` and a wrong factor `invalid_credentials`. |
 | 15 | `ASSUMED` | **`mfa_verify` checks outside the transaction and issues in the login's own `tx_scope`**, as `password_login` does. A failed issue after the consume costs a new login. |
 | 16 | `LOCKED` | **With a mode other than `off`, a first factor's success neither resets the lockout window nor emits `LOGIN_SUCCEEDED`; the step that completes the login does both.** Second-factor failures count on the ticket's key: the first factor's login digest, or the principal key after a usernameless passkey. Without this, a password holder resets the count between TOTP guesses. |
-| 17 | `ASSUMED` | **The login response stays `AuthnTokenResponseDTO`** with optional `mfa_required`, `ticket`, `factors` and `enrolment_required`. It beat a union type, which would change the login schema for apps with MFA off. |
+| 17 | `ASSUMED` | **A pending login answers `AuthnLoginResponseDTO`, a subclass of `AuthnTokenResponseDTO`** with optional `mfa_required`, `ticket`, `factors` and `enrolment_required`, declared only by `mfa_verify` and by login when the mode is not `off`. It beat a union (breaks generated clients) and optional fields on the base DTO (the body stays the same, but the login, refresh and tenant-switch schemas would change for every app). |
 | 18 | `ASSUMED` | **Enrolment under `required` rides an enrolment ticket**: `mfa_challenge` starts it, and `mfa_verify` confirms it and completes the login. There is no restricted session. |
-| 19 | `ASSUMED` | **Under `optional`, a second factor is asked of a principal with a confirmed TOTP or an active passkey.** Recovery codes alone never trigger it. A factor never repeats the first factor's family. |
+| 19 | `ASSUMED` | **A second factor is asked only when the principal has a usable one**: offered by `MfaPolicy.factors`, held by the principal, and not the first factor's family. Under `optional`, no usable factor but recovery codes completes the login. Under `required`, it yields an enrolment ticket. A ticket always lists something the principal can complete. |
 | 20 | `ASSUMED` | **A UV passkey carries `mfa`, and with `passkey_uv_satisfies_mfa` it completes the login alone.** |
 | 21 | `ASSUMED` | **TOTP uses the standard library**: SHA-1, SHA-256 or SHA-512; 6 to 8 digits; a 30 s period; a window of ±1, configurable from 0 to 2; a secret as long as the hash output; the RFC 6238 Appendix B vectors. |
 | 22 | `ASSUMED` | **The TOTP last step is checked and updated by a revision-checked write on the credential row**, and a stale write is a refusal. It beat a counter, which cannot express "greater than". |
@@ -1247,7 +1385,7 @@ with the same scenarios.
 | 29 | `ASSUMED` | **The counter rule is WebAuthn §7.2's "either non-zero"**, stricter than #986's "both non-zero", which would accept a stored 5 followed by a received 0. |
 | 30 | `ASSUMED` | **Relying-party config is validated when the adapter is built**, refusing the misconfigurations in §5.7. A public suffix as `rp_id` is not detected. |
 | 31 | `ASSUMED` | **Attestation is `none` only in this RFC**; any other value refuses startup. |
-| 32 | `ASSUMED` | **A hinted login resolves through the password-account login**, and its `allowCredentials` is padded with stable keyed decoys to exactly `max_credentials` entries, so no hinted answer reveals whether or how many passkeys a login has. It beat one decoy for unknown logins only, which left a count of two or more visible. |
+| 32 | `ASSUMED` | **Hinted passkey login is opt-in (`login_hints=False`).** With it on, the hint resolves through the password-account login, and `allowCredentials` is padded with stable keyed decoys to `max_credentials` entries, of lengths from `decoy_id_lengths`. A real id of another length still shows a passkey exists, which is why it is off by default (a departure from #986, §5.10). It beat 16-byte decoys always on (any longer real id gave a passkey away) and decoy lengths drawn from the store (they change as authenticators register, which would single out the stable real ids). |
 | 33 | `ASSUMED` | **The user handle is 32 random bytes per principal**, kept on each credential row and reused from an active one. |
 | 34 | `ASSUMED` | **The software authenticator is `forze_identity.authn.testing.SoftwareAuthenticator`**, with its own CBOR encoder over `cryptography` and not `fido2`, so the verifier is checked by an independent encoder. `forze_mock` gains only the context and `reissue_tokens`, and refuses `webauthn` through the orchestrator's existing wiring error. |
 | 35 | `ASSUMED` | **Events reuse `LOGIN_FAILED` and `LOGIN_SUCCEEDED` with `details`**, and add `SECOND_FACTOR_REQUIRED`, `FACTOR_ENROLLED`, `FACTOR_REMOVED`, `RECOVERY_CODES_GENERATED`, `RECOVERY_CODE_USED`, `REAUTHENTICATED` and `WEBAUTHN_SIGN_COUNT_REGRESSION`. |
@@ -1257,15 +1395,17 @@ with the same scenarios.
 | 39 | `ASSUMED` | **TOTP as the sole factor, attestation opt-in, two-factor step-up and an external IdP's `amr` are out of this RFC** and demand-gated (§8). |
 | 40 | `ASSUMED` | **Phasing as in §12, one PR per phase.** P4 and P5 run in parallel; P3 may be built alongside P2 but merges after it. Whichever of P4 and P5 merges second wires the passkey path to `completes_login`. |
 | 41 | `ASSUMED` | **The reauthentication and TOTP adapters refuse wiring without a `LoginLockoutGuard`** unless `acknowledge_no_lockout=True`: #987 makes the lockout mandatory for a 20-bit code, and a password re-check without one would repeat `change_password`'s gap. |
+| 42 | `ASSUMED` | **`mfa_verify` refuses a factor its ticket did not list, or the policy no longer offers, with `factor_unavailable`, before it claims an attempt or checks a credential.** A recovery code is never tried on a ticket that offered only TOTP. |
+| 43 | `ASSUMED` | **An unsatisfiable policy refuses construction** (`mfa_policy_unsatisfiable`): a mode other than `off` with nothing that can be asked (`totp`, `webauthn`, `password`); `required` with nothing that can be enrolled (`totp`, `webauthn` from P6); and `required` with a passkey first factor, `passkey_uv_satisfies_mfa=False` and no `totp`. The one case a spec cannot see (a WebAuthn config not requiring UV) is refused per login with `mfa_factor_unavailable`, not given a dead ticket. |
 
 ## 12. Phasing
 
 | Phase | Ships | Gated on |
 |---|---|---|
 | **P1** | `AuthnContext`; the context fields on `AuthnIdentity` and `VerifiedAssertion`; orchestrator stamping; `amr` and `auth_time` claims and the cache change; the refresh-token context segment; the JWT verifier's parsing; the mock lifecycle's context; `RecentAuthRequired`; docs (step-up, part 1); changelog `Added` | nothing |
-| **P2** | `ReauthenticationPort`, `PasswordFactor`, `ReauthenticationAdapter`; `reissue_tokens` in the identity and mock lifecycles; `MfaPolicy(reauthentication=)`; the `reauthenticate` op and route; docs (step-up, part 2); changelog `Added` and **Breaking** | P1 |
+| **P2** | `ReauthenticationPort`, `PasswordFactor`, `ReauthenticationAdapter`; `reissue_tokens` in the identity and mock lifecycles; the session-id-only context for `sid`-only tokens; `MfaPolicy(reauthentication=)`; the `reauthenticate` op and route; docs (step-up, part 2); changelog `Added` and **Breaking** | P1 |
 | **P3** | `authn_challenges` and its store; the TOTP service, documents, ports and adapters; recovery codes; `MfaPolicy.factors`; the TOTP and recovery ops and routes; TOTP as a reauthentication factor; the deactivation leg; peppers; recipe DDL; docs (TOTP section) | P1; merges after P2 |
-| **P4** | `MfaPolicy.mode` and the ticket fields; `MfaPort`, `MfaPending` and `MfaAdapter`; `completes_login` on the orchestrator; the login response fields; `mfa_challenge` and `mfa_verify` with routes; enrolment under `required` for TOTP; the new events; docs (multi-factor section) | P3 |
+| **P4** | `MfaPolicy.mode`, the ticket fields and the policy validation; `MfaPort`, `MfaPending` and `MfaAdapter`; `AuthnLoginResponseDTO`; `completes_login` on the orchestrator; `mfa_challenge` and `mfa_verify` with routes; enrolment under `required` for TOTP; the new events; docs (multi-factor section) | P3 |
 | **P5** | `AuthnMethod` `webauthn`; `authenticate_with_webauthn`; the WebAuthn ports and value objects; `WebAuthnConfig` validation; the credential document; the `fido2` adapter; the ceremony and lifecycle adapters; the deactivation leg; `SoftwareAuthenticator`; the `webauthn` extra; recipe DDL; changelog `Added` and **Breaking** | P3 (challenge store); parallel with P4 |
 | **P6** | The passkey ops and routes; passkeys in `mfa_challenge` and `mfa_verify` (second factor, enrolment, UV as both); `begin_reauthentication` and passkey re-checks; docs (passkeys section) | P4 and P5 |
 
