@@ -64,10 +64,12 @@ def identity_authn_context(
     *extra: Deps,
     tx: bool = True,
     second_factors: bool = False,
+    routed_keyring: bool = False,
 ) -> ExecutionContext:
     """The identity plane's adapters over mock documents and the journal transaction manager,
     plus *extra*. With *second_factors*, TOTP and recovery codes too, sealed by a keyring and
-    throttled by a lockout over the mock counter."""
+    throttled by a lockout over the mock counter; the keyring is registered for the route alone
+    with *routed_keyring*, plainly otherwise."""
 
     mock = MockDepsModule()
     document = ConfigurableMockDocument(module=mock)
@@ -119,13 +121,11 @@ def identity_authn_context(
     )
 
     if second_factors:
+        deps = deps.merge(Deps.plain({CounterDepKey: ConfigurableMockCounter(module=mock)}))
         deps = deps.merge(
-            Deps.plain(
-                {
-                    KeyringDepKey: keyring(),
-                    CounterDepKey: ConfigurableMockCounter(module=mock),
-                }
-            )
+            Deps.routed({KeyringDepKey: {AUTHN_ROUTE: keyring()}})
+            if routed_keyring
+            else Deps.plain({KeyringDepKey: keyring()})
         )
 
     if tx:

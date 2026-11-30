@@ -2,7 +2,7 @@
 
 Each scenario takes a context whose document plane serves the three second-factor specs and
 builds the identity adapters over it, so the same assertions run against each backend's
-revision checks and unique indexes.
+revision checks.
 """
 
 from __future__ import annotations
@@ -143,8 +143,9 @@ class GatedReads:
         return row
 
 
-async def _outcomes(*calls: Any) -> list[bool]:
-    """Whether each call passed: a ``CoreException`` is a refusal, anything else raises."""
+async def _outcomes(*calls: Any) -> list[str]:
+    """Each call's outcome: ``"passed"``, or the code it was refused with. Anything but a
+    ``CoreException`` raises."""
 
     results = await asyncio.gather(*calls, return_exceptions=True)
 
@@ -152,7 +153,7 @@ async def _outcomes(*calls: Any) -> list[bool]:
         if isinstance(result, BaseException) and not isinstance(result, CoreException):
             raise result
 
-    return [not isinstance(result, BaseException) for result in results]
+    return [result.code if isinstance(result, CoreException) else "passed" for result in results]
 
 
 # ....................... #
@@ -246,7 +247,7 @@ async def run_totp_concurrency_scenario(ctx: ExecutionContext) -> None:
             gated.verify_totp(principal, code), gated.verify_totp(principal, code)
         )
 
-    assert sorted(outcomes) == [False, True]
+    assert sorted(outcomes) == ["invalid_credentials", "passed"]
 
 
 async def run_recovery_concurrency_scenario(ctx: ExecutionContext) -> None:
@@ -259,11 +260,11 @@ async def run_recovery_concurrency_scenario(ctx: ExecutionContext) -> None:
 
     assert await _outcomes(
         gated.consume(principal, codes[0]), gated.consume(principal, codes[1])
-    ) == [True, True]
+    ) == ["passed", "passed"]
 
     gated = recovery_adapter(ctx, qry=GatedReads(ctx.doc.query(recovery_code_set_spec)))
 
     assert sorted(
         await _outcomes(gated.consume(principal, codes[2]), gated.consume(principal, codes[2]))
-    ) == [False, True]
+    ) == ["invalid_credentials", "passed"]
     assert await adapter.remaining(AuthnIdentity(principal_id=principal)) == 7

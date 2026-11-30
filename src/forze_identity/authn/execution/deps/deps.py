@@ -1085,7 +1085,9 @@ class ConfigurableTotpLifecycle:
             cmd=ctx.doc.command(totp_credential_spec),
             # A keyring seals whenever one is wired; without one the adapter refuses unless
             # plaintext is acknowledged.
-            cipher=ctx.deps.provide(KeyringDepKey) if ctx.deps.exists(KeyringDepKey) else None,
+            cipher=ctx.deps.provide(KeyringDepKey, route=self.route)
+            if ctx.deps.exists(KeyringDepKey, route=self.route) or ctx.deps.exists(KeyringDepKey)
+            else None,
             lockout=LoginLockoutGuard(
                 counter=ctx.counter(CounterSpec(name=self.lockout_counter_route)),
                 config=self.lockout,

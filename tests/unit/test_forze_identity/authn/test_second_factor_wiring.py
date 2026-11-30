@@ -67,6 +67,14 @@ class TestTheBuiltAdapters:
         assert adapter.lockout.config.threshold == 3
         assert adapter.pa_qry is not None
 
+    def test_a_keyring_registered_for_the_route_alone_seals(self) -> None:
+        # The boot check accepts a keyring on the route, so the build must find it there too.
+        ctx = identity_authn_context(second_factors=True, routed_keyring=True)
+        adapter = ctx.deps.resolve_configurable(ctx, TotpLifecycleDepKey, _SPEC, route=AUTHN_ROUTE)
+
+        assert isinstance(adapter, TotpAdapter)
+        assert adapter.cipher is not None
+
     def test_recovery_codes_are_built(self) -> None:
         ctx = identity_authn_context(second_factors=True)
         adapter = ctx.deps.resolve_configurable(ctx, RecoveryCodesDepKey, _SPEC, route=AUTHN_ROUTE)

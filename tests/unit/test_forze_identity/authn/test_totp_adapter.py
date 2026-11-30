@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import timedelta
 from uuid import UUID, uuid4
 
 import pytest
 
-from forze.application.contracts.authn import AuthnIdentity
+from forze.application.contracts.authn import AuthnIdentity, login_digest
 from forze.application.contracts.counter import CounterSpec
 from forze.application.execution import ExecutionContext
 from forze.application.integrations.authn import LockoutConfig, LoginLockoutGuard
@@ -23,6 +24,7 @@ from forze_identity.authn.domain.models.factors import (
 from forze_identity.authn.services import TotpConfig
 from forze_mock import MockDepsModule
 from tests.support.second_factor_conformance import (
+    GatedReads,
     challenge_store,
     code_for,
     enrol,
@@ -345,6 +347,18 @@ class TestEnrolment:
             await adapter.reset(principal)
             assert await ctx.doc.query(totp_credential_spec).count() == 0
 
+    async def test_two_disables_at_once_both_succeed(self) -> None:
+        # The loser's delete finds the row gone, which is what it wanted.
+        ctx, principal = _context(), uuid4()
+
+        with frozen_clock() as clock:
+            await enrol(totp_adapter(ctx), principal, clock.instant)
+
+        gated = totp_adapter(ctx, qry=GatedReads(ctx.doc.query(totp_credential_spec)))
+        await asyncio.gather(gated.disable(_me(principal)), gated.disable(_me(principal)))
+
+        assert await ctx.doc.query(totp_credential_spec).count() == 0
+
     async def test_a_deactivated_leftover_is_replaced_on_enrolment(self) -> None:
         ctx, principal = _context(), uuid4()
         adapter = totp_adapter(ctx)
@@ -433,3 +447,16 @@ class TestLockout:
                 )
 
             await enrol(adapter, other, clock.instant)
+
+    async def test_password_logins_named_after_a_principal_do_not_lock_it(self) -> None:
+        # A login string is not validated, so the principal key must be one no login digests to.
+        ctx, principal = _context(), uuid4()
+        adapter = self._adapter(ctx)
+        assert adapter.lockout is not None
+
+        with frozen_clock() as clock:
+            for _ in range(3):
+                await adapter.lockout.record_failure(login_digest(f"principal:{principal}"))
+                await adapter.lockout.record_failure(login_digest(f"lockout-principal:{principal}"))
+
+            await enrol(adapter, principal, clock.instant)

@@ -1,4 +1,5 @@
 import base64
+import hashlib
 from typing import Final, final
 from uuid import UUID
 
@@ -11,7 +12,6 @@ from forze.application.contracts.authn import (
     TotpLifecyclePort,
     TotpVerifierPort,
     VerifiedAssertion,
-    login_digest,
 )
 from forze.application.contracts.crypto import BytesCipherPort
 from forze.application.contracts.document import DocumentCommandPort, DocumentQueryPort
@@ -61,9 +61,14 @@ TotpCommands = DocumentCommandPort[
 
 
 def principal_lockout_key(principal_id: UUID) -> str:
-    """The lockout key of checks a principal makes for itself, past its first factor."""
+    """The lockout key of checks a principal makes for itself, past its first factor.
 
-    return login_digest(f"principal:{principal_id}")
+    Outside the :func:`login_digest` namespace (``"lockout:" + login``): a login string is not
+    validated, so a key it could produce would let anyone lock a principal out by failing
+    password logins named after it.
+    """
+
+    return hashlib.sha256(f"lockout-principal:{principal_id}".encode()).hexdigest()
 
 
 def _invalid_code() -> CoreException:
@@ -303,7 +308,7 @@ class TotpAdapter(TotpLifecyclePort, TotpVerifierPort):
 
         # A deactivated principal's leftover holds the unique principal index.
         if existing is not None:
-            await self.cmd.kill(existing.id)
+            await self._kill(existing.id)
 
         try:
             await self.cmd.create(
@@ -334,7 +339,17 @@ class TotpAdapter(TotpLifecyclePort, TotpVerifierPort):
         existing = await self._credential(principal_id)
 
         if existing is not None:
-            await self.cmd.kill(existing.id)
+            await self._kill(existing.id)
+
+    async def _kill(self, pk: UUID) -> None:
+        """Delete a credential row; one a concurrent call deleted first is already gone."""
+
+        try:
+            await self.cmd.kill(pk)
+
+        except CoreException as error:
+            if error.kind is not ExceptionKind.NOT_FOUND:
+                raise
 
     # ....................... #
 
