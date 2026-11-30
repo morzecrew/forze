@@ -1494,11 +1494,21 @@ class ConfigurableMockPasswordLifecycle(_MockFactoryBase):
         context: ExecutionContext,
         spec: AuthnSpec,
     ) -> MockPasswordLifecyclePort:
+        lockout = self.module.lockout
+
         return MockPasswordLifecyclePort(
             state=self._state(context),
             route=str(spec.name),
             eligibility=_route_eligibility(context, spec),
             events=resolve_authn_event_emitter(context, spec),
+            lockout=(
+                LoginLockoutGuard(
+                    counter=context.counter(CounterSpec(name=LOCKOUT_COUNTER_ROUTE)),
+                    config=lockout,
+                )
+                if lockout is not None
+                else None
+            ),
         )
 
 

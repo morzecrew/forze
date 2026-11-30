@@ -848,6 +848,14 @@ class ConfigurablePasswordLifecycle:
     """Whether a successful password change revokes all of the principal's sessions
     ("log out everywhere"); wires the session document ports when enabled."""
 
+    lockout: LockoutConfig | None = attrs.field(default=None)
+    """Optional login lockout policy the current-password check counts toward; ``None``
+    disables it."""
+
+    lockout_counter_route: StrKey = attrs.field(default=LOCKOUT_COUNTER_ROUTE)
+    """Counter route the lockout guard resolves its ``CounterPort`` from; the login's route,
+    so both paths count on the same keys."""
+
     # ....................... #
 
     def __call__(
@@ -872,6 +880,14 @@ class ConfigurablePasswordLifecycle:
             revoke_sessions_on_password_change=revoke,
             events=_resolve_events(ctx, spec),
             revocation=_session_revocation(ctx, spec, self.shared) if revoke else None,
+            lockout=(
+                LoginLockoutGuard(
+                    counter=ctx.counter(CounterSpec(name=self.lockout_counter_route)),
+                    config=self.lockout,
+                )
+                if self.lockout is not None
+                else None
+            ),
         )
 
 

@@ -24,6 +24,7 @@ from forze.application.contracts.authn import (
     AuthnEventSinkDepKey,
     AuthnIdentity,
     AuthnSpec,
+    PasswordLifecycleDepKey,
     PrincipalEligibilityDepKey,
     TokenLifecycleDepKey,
 )
@@ -278,3 +279,33 @@ class TestLockoutWiring:
         orchestrator = ctx.deps.provide(AuthnDepKey, route="main")(ctx, spec)
 
         assert orchestrator.lockout is None
+
+
+class TestPasswordLifecycleLockoutWiring:
+    def _lifecycle(self, **module_kwargs: object) -> object:
+        merged = (
+            AuthnDepsModule(
+                kernel=_kernel_full(),
+                authn={"main": frozenset({"password"})},
+                password_lifecycle={"main"},
+                revoke_sessions_on_password_change=False,
+                **module_kwargs,  # type: ignore[arg-type]
+            )()
+            .merge(_document_deps())
+            .merge(_counter_deps())
+        )
+        ctx = context_from_deps(merged)
+        spec = AuthnSpec(name="main", enabled_methods=frozenset({"password"}))
+
+        return ctx.deps.provide(PasswordLifecycleDepKey, route="main")(ctx, spec)
+
+    def test_lifecycle_carries_the_lockout_guard(self) -> None:
+        config = LockoutConfig(threshold=3, window=timedelta(minutes=5))
+        lifecycle = self._lifecycle(lockout=config)
+
+        assert lifecycle.lockout is not None  # type: ignore[attr-defined]
+        assert lifecycle.lockout.config is config  # type: ignore[attr-defined]
+        assert isinstance(lifecycle.lockout.counter, _MemoryCounter)  # type: ignore[attr-defined]
+
+    def test_no_lockout_by_default(self) -> None:
+        assert self._lifecycle().lockout is None  # type: ignore[attr-defined]

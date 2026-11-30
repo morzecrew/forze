@@ -79,6 +79,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **`VaultTransitSigner` verifies the tokens it issues right after a Transit key rotation.** It signed with the new key version while verifying, and publishing its JWKS, with the cached old one, so it refused its own tokens for up to `public_key_ttl_seconds`. It now signs with the version it holds.
 
+- **The current-password check in `change_password` counts toward the login lockout.** With `lockout` configured, a wrong current password counts against every login the account accepts, its username and email, and a locked account refuses the change until it unlocks.
+
 ## [0.25.0] - 2026-11-27
 
 ### Added

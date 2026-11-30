@@ -436,8 +436,9 @@ class MockDepsModule(DepsModule):
     still be merged under ``AuthnEventSinkDepKey`` after the module's output."""
 
     lockout: LockoutConfig | None = attrs.field(default=None)
-    """Optional fixed-window login lockout for password authn routes, backed by
-    the in-memory mock counter (route ``authn_lockout``). ``None`` disables it,
+    """Optional fixed-window login lockout for password authn routes and the
+    current-password check of a password change, backed by the in-memory mock
+    counter (route ``authn_lockout``). ``None`` disables it,
     mirroring the real :class:`~forze_identity.authn.AuthnDepsModule`."""
 
     def __attrs_post_init__(self) -> None:

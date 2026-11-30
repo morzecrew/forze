@@ -225,9 +225,9 @@ class AuthnDepsModule(DepsModule):
     the deps merge; a fallback one is shadowed by the module's sink."""
 
     lockout: LockoutConfig | None = attrs.field(default=None)
-    """Optional fixed-window login lockout for password routes. ``None``
-    (default) disables it. Requires a registered counter backend resolvable on
-    :attr:`lockout_counter_route`."""
+    """Optional fixed-window login lockout for password routes and the current-password
+    check of :attr:`password_lifecycle` routes. ``None`` (default) disables it. Requires a
+    registered counter backend resolvable on :attr:`lockout_counter_route`."""
 
     lockout_counter_route: StrKey = attrs.field(default=LOCKOUT_COUNTER_ROUTE)
     """Counter route the lockout guard resolves its ``CounterPort`` from."""
@@ -546,6 +546,8 @@ class AuthnDepsModule(DepsModule):
                                 revoke_sessions_on_password_change=(
                                     self.revoke_sessions_on_password_change
                                 ),
+                                lockout=self.lockout,
+                                lockout_counter_route=self.lockout_counter_route,
                             )
                             for name in pl
                         },
