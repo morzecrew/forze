@@ -37,12 +37,16 @@ from .deps import (
     PrincipalEpochDepPort,
     PrincipalResolverDepKey,
     PrincipalResolverDepPort,
+    RecoveryCodesDepKey,
+    RecoveryCodesDepPort,
     RevocationStatesDepKey,
     RevocationStatesDepPort,
     TokenLifecycleDepKey,
     TokenLifecycleDepPort,
     TokenVerifierDepKey,
     TokenVerifierDepPort,
+    TotpLifecycleDepKey,
+    TotpLifecycleDepPort,
     resolve_authn_event_emitter,
 )
 from .events import (
@@ -69,16 +73,21 @@ from .ports import (
     PrincipalEligibilityPort,
     PrincipalEpochPort,
     PrincipalResolverPort,
+    RecoveryCodesPort,
     RefreshTokenReuseError,
     RevocationStatesPort,
     RevocationStatesRead,
     TokenLifecyclePort,
     TokenVerifierPort,
+    TotpLifecyclePort,
+    TotpVerifierPort,
 )
 from .specs import (
     AuthnMethod,
     AuthnSpec,
+    MfaPolicy,
     RevocationStatesSpec,
+    SecondFactor,
     refuse_tenant_scoped_revocation_states,
 )
 from .value_objects import (
@@ -99,6 +108,7 @@ from .value_objects import (
     IssuedTokens,
     PasswordCredentials,
     RefreshTokenCredentials,
+    TotpEnrolment,
     VerifiedAssertion,
 )
 
@@ -129,6 +139,8 @@ __all__ = [
     "AuthnMethod",
     "AuthnPort",
     "AuthnSpec",
+    "MfaPolicy",
+    "SecondFactor",
     "CredentialLifetime",
     "bind_authn_admission",
     "current_authn_admission",
@@ -167,6 +179,9 @@ __all__ = [
     "PrincipalResolverDepKey",
     "PrincipalResolverDepPort",
     "PrincipalResolverPort",
+    "RecoveryCodesDepKey",
+    "RecoveryCodesDepPort",
+    "RecoveryCodesPort",
     "EPOCH_STATE_KEY",
     "REVOKED_STATE",
     "RevocationStatesDepKey",
@@ -186,6 +201,11 @@ __all__ = [
     "TokenVerifierDepKey",
     "TokenVerifierDepPort",
     "TokenVerifierPort",
+    "TotpEnrolment",
+    "TotpLifecycleDepKey",
+    "TotpLifecycleDepPort",
+    "TotpLifecyclePort",
+    "TotpVerifierPort",
     "ACT_CLAIM",
     "VerifiedAssertion",
 ]

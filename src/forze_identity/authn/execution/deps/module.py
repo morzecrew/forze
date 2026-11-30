@@ -23,9 +23,11 @@ from forze.application.contracts.authn import (
     PrincipalEligibilityDepPort,
     PrincipalResolverDepKey,
     PrincipalResolverDepPort,
+    RecoveryCodesDepKey,
     TokenLifecycleDepKey,
     TokenVerifierDepKey,
     TokenVerifierDepPort,
+    TotpLifecycleDepKey,
 )
 from forze.application.contracts.deps import Deps, DepsModule
 from forze.application.execution import WiringFinding
@@ -36,6 +38,7 @@ from forze_identity._routes import normalize_route_set as _normalize_route_set
 from forze_identity._routes import refuse_undeclared_overrides
 from forze_identity.authn._logger import logger
 
+from ...services import TotpConfig
 from .configs import (
     AuthnKernelConfig,
     build_authn_shared_services,
@@ -55,7 +58,9 @@ from .deps import (
     ConfigurablePasswordReset,
     ConfigurablePolicyPrincipalEligibility,
     ConfigurablePrincipalDeactivation,
+    ConfigurableRecoveryCodes,
     ConfigurableTokenLifecycle,
+    ConfigurableTotpLifecycle,
 )
 
 # ----------------------- #
@@ -158,6 +163,23 @@ class AuthnDepsModule(DepsModule):
     )
     """Authn routes that expose cascaded principal deactivation."""
 
+    totp: Collection[StrKey] | None = attrs.field(
+        default=None,
+        converter=_normalize_route_set,
+    )
+    """Authn routes that expose TOTP enrolment (requires ``kernel.challenge_token_pepper`` and
+    ``totp_config``; a keyring unless ``acknowledge_plaintext``; ``lockout`` unless
+    ``acknowledge_no_lockout``)."""
+
+    totp_config: TotpConfig | None = attrs.field(default=None)
+    """TOTP parameters; required with ``totp`` routes."""
+
+    recovery_codes: Collection[StrKey] | None = attrs.field(
+        default=None,
+        converter=_normalize_route_set,
+    )
+    """Authn routes that expose recovery codes (requires ``kernel.recovery_code_pepper``)."""
+
     authz_route: StrKey | None = attrs.field(default=None)
     """Authz route name for :class:`PrincipalRegistryPort`: required when deactivation is
     registered, and used by API-key lifecycle routes to require that a delegation key's agent
@@ -251,6 +273,17 @@ class AuthnDepsModule(DepsModule):
                 ),
             )
 
+        if self.totp:
+            if self.totp_config is None:
+                raise exc.configuration("totp routes require totp_config")
+
+            if self.lockout is None and not self.totp_config.acknowledge_no_lockout:
+                raise exc.configuration(
+                    "totp routes need a lockout, since a TOTP code holds about 20 bits: pass "
+                    "lockout=LockoutConfig(...), or TotpConfig(acknowledge_no_lockout=True).",
+                    code="totp_lockout_missing",
+                )
+
         # Every method resolves its principal through the route's one resolver, so a
         # resolver override needs only the route; a verifier override needs its method too.
         refuse_undeclared_overrides(
@@ -285,6 +318,8 @@ class AuthnDepsModule(DepsModule):
             | _normalize_route_set(self.password_account_provisioning)
             | _normalize_route_set(self.password_reset)
             | _normalize_route_set(self.principal_deactivation)
+            | _normalize_route_set(self.totp)
+            | _normalize_route_set(self.recovery_codes)
         )
 
     # ....................... #
@@ -332,8 +367,10 @@ class AuthnDepsModule(DepsModule):
         pap = _normalize_route_set(self.password_account_provisioning)
         pr = _normalize_route_set(self.password_reset)
         pd = _normalize_route_set(self.principal_deactivation)
+        totp = _normalize_route_set(self.totp)
+        rc = _normalize_route_set(self.recovery_codes)
 
-        has_registrations = bool(authn_map or tl or pl or akl or pap or pr or pd)
+        has_registrations = bool(authn_map or tl or pl or akl or pap or pr or pd or totp or rc)
 
         if not has_registrations:
             return Deps()
@@ -371,6 +408,8 @@ class AuthnDepsModule(DepsModule):
             api_key_lifecycle=akl,
             password_account_provisioning=pap,
             password_reset=pr,
+            totp=totp,
+            recovery_codes=rc,
             api_key_verifier_overrides=api_key_overrides_keys,
             token_verifier_overrides=token_overrides_keys,
         )
@@ -563,6 +602,35 @@ class AuthnDepsModule(DepsModule):
                                 revoke_sessions_on_reset=(self.revoke_sessions_on_reset),
                             )
                             for name in pr
+                        },
+                    },
+                ),
+            )
+
+        if totp and self.totp_config is not None:
+            merged = merged.merge(
+                Deps.routed(
+                    {
+                        TotpLifecycleDepKey: {
+                            name: ConfigurableTotpLifecycle(
+                                route=name,
+                                shared=shared,
+                                config=self.totp_config,
+                                lockout=self.lockout,
+                                lockout_counter_route=self.lockout_counter_route,
+                            )
+                            for name in totp
+                        },
+                    },
+                ),
+            )
+
+        if rc:
+            merged = merged.merge(
+                Deps.routed(
+                    {
+                        RecoveryCodesDepKey: {
+                            name: ConfigurableRecoveryCodes(shared=shared) for name in rc
                         },
                     },
                 ),

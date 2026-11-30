@@ -74,6 +74,9 @@ class AuthnEventKind(StrEnum):
     operation refuses an unbound one; an adapter constructed without ``caller`` omits the field.
     Not emitted for a key already revoked, nor by the principal-deactivation cascade."""
 
+    RECOVERY_CODE_USED = "recovery_code_used"
+    """A principal spent one of its recovery codes; ``details`` carry ``remaining``."""
+
 
 # ....................... #
 

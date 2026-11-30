@@ -18,10 +18,13 @@ from .deps import (
     ConfigurablePasswordReset,
     ConfigurablePolicyPrincipalEligibility,
     ConfigurablePrincipalDeactivation,
+    ConfigurableRecoveryCodes,
     ConfigurableTokenLifecycle,
+    ConfigurableTotpLifecycle,
     EligibilityChoice,
     build_authn_shared_services,
 )
+from .lifecycle import authn_challenge_purge_lifecycle_step
 
 # ----------------------- #
 
@@ -46,4 +49,7 @@ __all__ = [
     "ConfigurablePolicyPrincipalEligibility",
     "ConfigurablePrincipalDeactivation",
     "ConfigurableTokenLifecycle",
+    "ConfigurableRecoveryCodes",
+    "ConfigurableTotpLifecycle",
+    "authn_challenge_purge_lifecycle_step",
 ]

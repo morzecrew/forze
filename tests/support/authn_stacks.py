@@ -10,23 +10,34 @@ from __future__ import annotations
 from uuid import UUID, uuid4
 
 from forze.application.contracts.authz import PrincipalRegistryDepKey
+from forze.application.contracts.counter import CounterDepKey
+from forze.application.contracts.crypto import KeyringDepKey
 from forze.application.contracts.document import DocumentCommandDepKey, DocumentQueryDepKey
 from forze.application.contracts.transaction import TransactionManagerDepKey
 from forze.application.execution import Deps, ExecutionContext
+from forze.application.integrations.authn import LockoutConfig
 from forze.testing import context_from_deps
 from forze_identity.authn import AuthnDepsModule, AuthnKernelConfig
 from forze_identity.authn.application.specs import (
     api_key_account_spec,
+    challenge_spec,
     password_account_spec,
     password_reset_spec,
+    recovery_code_set_spec,
     session_spec,
+    totp_credential_spec,
 )
-from forze_identity.authn.services import PasswordConfig
+from forze_identity.authn.services import PasswordConfig, TotpConfig
 from forze_identity.authz.application.specs import policy_principal_spec
 from forze_identity.authz.domain.models.policy_principal import CreatePolicyPrincipalCmd
 from forze_identity.authz.execution.deps.deps import ConfigurablePrincipalRegistry
 from forze_mock import MockDepsModule, MockStateDepKey
-from forze_mock.execution.factories import ConfigurableMockDocument, mock_journal_txmanager
+from forze_mock.execution.factories import (
+    ConfigurableMockCounter,
+    ConfigurableMockDocument,
+    mock_journal_txmanager,
+)
+from tests.support.second_factor_conformance import keyring
 
 # ----------------------- #
 
@@ -38,14 +49,25 @@ AUTHN_KERNEL = AuthnKernelConfig(
     refresh_token_pepper=b"p" * 32,
     api_key_pepper=b"a" * 32,
     reset_token_pepper=b"r" * 32,
+    challenge_token_pepper=b"c" * 32,
+    recovery_code_pepper=b"q" * 32,
     password=PasswordConfig(time_cost=1, memory_cost=8, parallelism=1),
 )
 """The identity stack's kernel: HS256 access tokens signed with ``b"k" * 32``."""
 
 
-def identity_authn_context(*extra: Deps, tx: bool = True) -> ExecutionContext:
+TOTP_CONFIG = TotpConfig(issuer="Forze")
+"""The identity stack's TOTP: sealed by the stack's keyring, throttled by its lockout."""
+
+
+def identity_authn_context(
+    *extra: Deps,
+    tx: bool = True,
+    second_factors: bool = False,
+) -> ExecutionContext:
     """The identity plane's adapters over mock documents and the journal transaction manager,
-    plus *extra*."""
+    plus *extra*. With *second_factors*, TOTP and recovery codes too, sealed by a keyring and
+    throttled by a lockout over the mock counter."""
 
     mock = MockDepsModule()
     document = ConfigurableMockDocument(module=mock)
@@ -57,8 +79,21 @@ def identity_authn_context(*extra: Deps, tx: bool = True) -> ExecutionContext:
             api_key_account_spec,
             password_account_spec,
             password_reset_spec,
+            challenge_spec,
+            totp_credential_spec,
+            recovery_code_set_spec,
         )
     }
+    factors: dict[str, object] = (
+        {
+            "totp": {AUTHN_ROUTE},
+            "recovery_codes": {AUTHN_ROUTE},
+            "totp_config": TOTP_CONFIG,
+            "lockout": LockoutConfig(threshold=3),
+        }
+        if second_factors
+        else {}
+    )
     deps = (
         AuthnDepsModule(
             kernel=AUTHN_KERNEL,
@@ -69,6 +104,7 @@ def identity_authn_context(*extra: Deps, tx: bool = True) -> ExecutionContext:
             password_lifecycle={AUTHN_ROUTE},
             password_account_provisioning={AUTHN_ROUTE},
             password_reset={AUTHN_ROUTE},
+            **factors,  # type: ignore[arg-type]
         )()
         .merge(
             Deps.routed(
@@ -81,6 +117,16 @@ def identity_authn_context(*extra: Deps, tx: bool = True) -> ExecutionContext:
         )
         .merge(Deps.plain({MockStateDepKey: mock.state}))
     )
+
+    if second_factors:
+        deps = deps.merge(
+            Deps.plain(
+                {
+                    KeyringDepKey: keyring(),
+                    CounterDepKey: ConfigurableMockCounter(module=mock),
+                }
+            )
+        )
 
     if tx:
         deps = deps.merge(Deps.plain({TransactionManagerDepKey: mock_journal_txmanager}))

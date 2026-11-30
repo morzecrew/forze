@@ -1,0 +1,435 @@
+"""The TOTP adapter over mock documents: replay, sealing, enrolment and lockout."""
+
+from __future__ import annotations
+
+from datetime import timedelta
+from uuid import UUID, uuid4
+
+import pytest
+
+from forze.application.contracts.authn import AuthnIdentity
+from forze.application.contracts.counter import CounterSpec
+from forze.application.execution import ExecutionContext
+from forze.application.integrations.authn import LockoutConfig, LoginLockoutGuard
+from forze.base.exceptions import CoreException
+from forze.testing import context_from_deps
+from forze_identity.authn.adapters.totp import TotpAdapter
+from forze_identity.authn.application.specs import password_account_spec, totp_credential_spec
+from forze_identity.authn.domain.models.account import CreatePasswordAccountCmd
+from forze_identity.authn.domain.models.factors import (
+    CreateTotpCredentialCmd,
+    UpdateTotpCredentialCmd,
+)
+from forze_identity.authn.services import TotpConfig
+from forze_mock import MockDepsModule
+from tests.support.second_factor_conformance import (
+    challenge_store,
+    code_for,
+    enrol,
+    frozen_clock,
+    keyring,
+    totp_adapter,
+)
+
+pytestmark = pytest.mark.unit
+
+# ----------------------- #
+
+_STEP = timedelta(seconds=30)
+
+
+def _context() -> ExecutionContext:
+    return context_from_deps(MockDepsModule()())
+
+
+def _me(principal: UUID) -> AuthnIdentity:
+    return AuthnIdentity(principal_id=principal)
+
+
+async def _refused(call: object, code: str) -> CoreException:
+    with pytest.raises(CoreException) as caught:
+        await call  # type: ignore[misc]
+
+    assert caught.value.code == code
+
+    return caught.value
+
+
+# ....................... #
+
+
+class TestVerification:
+    async def test_a_code_passes_once_and_carries_otp(self) -> None:
+        ctx, principal = _context(), uuid4()
+        adapter = totp_adapter(ctx)
+
+        with frozen_clock() as clock:
+            enrolment = await enrol(adapter, principal, clock.instant)
+            clock.instant += _STEP
+            code = code_for(enrolment, clock.instant)
+            assertion = await adapter.verify_totp(principal, code)
+
+            assert assertion.subject == str(principal)
+            assert assertion.context is not None
+            assert assertion.context.amr == frozenset({"otp"})
+            assert assertion.context.auth_time == clock.instant
+
+            await _refused(adapter.verify_totp(principal, code), "invalid_credentials")
+
+    async def test_the_confirming_code_cannot_be_used_again(self) -> None:
+        ctx, principal = _context(), uuid4()
+        adapter = totp_adapter(ctx)
+
+        with frozen_clock() as clock:
+            enrolment = await enrol(adapter, principal, clock.instant)
+
+            await _refused(
+                adapter.verify_totp(principal, code_for(enrolment, clock.instant)),
+                "invalid_credentials",
+            )
+
+    async def test_an_earlier_code_in_the_window_is_refused_after_a_later_one(self) -> None:
+        ctx, principal = _context(), uuid4()
+        adapter = totp_adapter(ctx)
+
+        with frozen_clock() as clock:
+            enrolment = await enrol(adapter, principal, clock.instant)
+            clock.instant += 3 * _STEP
+            await adapter.verify_totp(principal, code_for(enrolment, clock.instant + _STEP))
+
+            await _refused(
+                adapter.verify_totp(principal, code_for(enrolment, clock.instant)),
+                "invalid_credentials",
+            )
+
+    @pytest.mark.parametrize(("offset", "passes"), [(-1, True), (1, True), (-2, False), (2, False)])
+    async def test_the_default_window_is_one_step(self, offset: int, passes: bool) -> None:
+        ctx, principal = _context(), uuid4()
+        adapter = totp_adapter(ctx)
+
+        with frozen_clock() as clock:
+            enrolment = await enrol(adapter, principal, clock.instant)
+            clock.instant += 5 * _STEP
+            code = code_for(enrolment, clock.instant + offset * _STEP)
+
+            if passes:
+                await adapter.verify_totp(principal, code)
+            else:
+                await _refused(adapter.verify_totp(principal, code), "invalid_credentials")
+
+    async def test_a_principal_without_totp_or_with_a_deactivated_one_is_refused(self) -> None:
+        ctx, principal = _context(), uuid4()
+        adapter = totp_adapter(ctx)
+
+        await _refused(adapter.verify_totp(principal, "123456"), "invalid_credentials")
+
+        with frozen_clock() as clock:
+            enrolment = await enrol(adapter, principal, clock.instant)
+            row = await ctx.doc.query(totp_credential_spec).find(
+                filters={"$values": {"principal_id": principal}}
+            )
+            assert row is not None
+            await ctx.doc.command(totp_credential_spec).update(
+                row.id, row.rev, UpdateTotpCredentialCmd(is_active=False)
+            )
+            clock.instant += _STEP
+
+            await _refused(
+                adapter.verify_totp(principal, code_for(enrolment, clock.instant)),
+                "invalid_credentials",
+            )
+
+
+# ....................... #
+
+
+class TestSealing:
+    async def _stored(self, ctx: ExecutionContext, principal: UUID) -> str:
+        row = await ctx.doc.query(totp_credential_spec).find(
+            filters={"$values": {"principal_id": principal}}
+        )
+        assert row is not None
+
+        return row.secret
+
+    async def test_the_stored_secret_is_ciphertext_moved_from_the_enrolment(self) -> None:
+        ctx, principal = _context(), uuid4()
+        adapter = totp_adapter(ctx)
+
+        with frozen_clock() as clock:
+            enrolment = await adapter.begin_enrolment(_me(principal))
+            pending = await challenge_store(ctx).find_live("totp_enrolment", enrolment.enrolment_id)
+            assert pending is not None
+            await adapter.confirm_enrolment(
+                _me(principal), enrolment.enrolment_id, code_for(enrolment, clock.instant)
+            )
+
+        stored = await self._stored(ctx, principal)
+
+        assert stored.startswith("sealed:")
+        assert stored == pending.payload["secret"]
+        assert enrolment.secret not in stored
+
+    async def test_a_secret_sealed_for_another_principal_does_not_open(self) -> None:
+        # The associated data names the principal: a row copied across principals fails.
+        ctx, victim, attacker = _context(), uuid4(), uuid4()
+        cipher = keyring()
+        adapter = totp_adapter(ctx, cipher=cipher)
+
+        with frozen_clock() as clock:
+            enrolment = await enrol(adapter, victim, clock.instant)
+            await enrol(adapter, attacker, clock.instant)
+            await _swap_secret(ctx, source=victim, target=attacker)
+            clock.instant += _STEP
+
+            await _refused(
+                adapter.verify_totp(attacker, code_for(enrolment, clock.instant)),
+                "totp_secret_unreadable",
+            )
+
+    async def test_a_sealed_adapter_refuses_a_plain_row_and_the_reverse(self) -> None:
+        ctx, principal = _context(), uuid4()
+        plain = totp_adapter(
+            ctx,
+            cipher=None,
+            config=TotpConfig(issuer="F", acknowledge_plaintext=True, acknowledge_no_lockout=True),
+        )
+        sealed = totp_adapter(ctx)
+
+        with frozen_clock() as clock:
+            enrolment = await enrol(plain, principal, clock.instant)
+            clock.instant += _STEP
+            code = code_for(enrolment, clock.instant)
+
+            assert (await self._stored(ctx, principal)).startswith("plain:")
+            await _refused(sealed.verify_totp(principal, code), "totp_secret_unreadable")
+
+            other = uuid4()
+            enrolment = await enrol(sealed, other, clock.instant)
+            clock.instant += _STEP
+
+            await _refused(
+                plain.verify_totp(other, code_for(enrolment, clock.instant)),
+                "totp_secret_unreadable",
+            )
+
+    def test_wiring_without_a_keyring_is_refused_unless_acknowledged(self) -> None:
+        ctx = _context()
+
+        with pytest.raises(CoreException) as caught:
+            totp_adapter(ctx, cipher=None)
+
+        assert caught.value.code == "totp_keyring_missing"
+
+        totp_adapter(
+            ctx,
+            cipher=None,
+            config=TotpConfig(issuer="F", acknowledge_plaintext=True, acknowledge_no_lockout=True),
+        )
+
+    def test_wiring_without_a_lockout_is_refused_unless_acknowledged(self) -> None:
+        with pytest.raises(CoreException) as caught:
+            totp_adapter(_context(), config=TotpConfig(issuer="F"))
+
+        assert caught.value.code == "totp_lockout_missing"
+
+
+async def _swap_secret(ctx: ExecutionContext, *, source: UUID, target: UUID) -> None:
+    """Give *target*'s credential row *source*'s sealed secret, as a database writer could."""
+
+    qry, cmd = ctx.doc.query(totp_credential_spec), ctx.doc.command(totp_credential_spec)
+    src = await qry.find(filters={"$values": {"principal_id": source}})
+    dst = await qry.find(filters={"$values": {"principal_id": target}})
+    assert src is not None and dst is not None
+    await cmd.kill(dst.id)
+    await cmd.create(
+        CreateTotpCredentialCmd(
+            principal_id=target,
+            secret=src.secret,
+            algorithm=dst.algorithm,
+            digits=dst.digits,
+            period=dst.period,
+            last_step=dst.last_step,
+        )
+    )
+
+
+# ....................... #
+
+
+class TestEnrolment:
+    async def test_the_uri_is_labelled_with_the_login(self) -> None:
+        ctx, principal = _context(), uuid4()
+        await ctx.doc.command(password_account_spec).create(
+            CreatePasswordAccountCmd(principal_id=principal, username="ann", password_hash="x")
+        )
+        adapter = totp_adapter(ctx, pa_qry=ctx.doc.query(password_account_spec))
+
+        enrolment = await adapter.begin_enrolment(_me(principal))
+
+        assert enrolment.uri.startswith("otpauth://totp/Forze:ann?secret=" + enrolment.secret)
+        assert enrolment.secret not in repr(enrolment)
+
+    async def test_an_enrolment_expires(self) -> None:
+        ctx, principal = _context(), uuid4()
+        adapter = totp_adapter(ctx)
+
+        with frozen_clock() as clock:
+            enrolment = await adapter.begin_enrolment(_me(principal))
+            clock.instant += timedelta(minutes=10)
+
+            await _refused(
+                adapter.confirm_enrolment(
+                    _me(principal), enrolment.enrolment_id, code_for(enrolment, clock.instant)
+                ),
+                "totp_enrolment_invalid",
+            )
+
+    async def test_an_enrolment_confirms_once(self) -> None:
+        ctx, principal = _context(), uuid4()
+        adapter = totp_adapter(ctx)
+
+        with frozen_clock() as clock:
+            enrolment = await enrol(adapter, principal, clock.instant)
+            clock.instant += _STEP
+
+            await _refused(
+                adapter.confirm_enrolment(
+                    _me(principal), enrolment.enrolment_id, code_for(enrolment, clock.instant)
+                ),
+                "totp_enrolment_invalid",
+            )
+
+    async def test_another_principals_enrolment_is_refused(self) -> None:
+        ctx, owner, other = _context(), uuid4(), uuid4()
+        adapter = totp_adapter(ctx)
+
+        with frozen_clock() as clock:
+            enrolment = await adapter.begin_enrolment(_me(owner))
+
+            await _refused(
+                adapter.confirm_enrolment(
+                    _me(other), enrolment.enrolment_id, code_for(enrolment, clock.instant)
+                ),
+                "totp_enrolment_invalid",
+            )
+
+    async def test_a_wrong_code_leaves_the_enrolment_open(self) -> None:
+        ctx, principal = _context(), uuid4()
+        adapter = totp_adapter(ctx)
+
+        with frozen_clock() as clock:
+            enrolment = await adapter.begin_enrolment(_me(principal))
+            wrong = f"{(int(code_for(enrolment, clock.instant)) + 1) % 10**6:06d}"
+
+            await _refused(
+                adapter.confirm_enrolment(_me(principal), enrolment.enrolment_id, wrong),
+                "invalid_credentials",
+            )
+            await adapter.confirm_enrolment(
+                _me(principal), enrolment.enrolment_id, code_for(enrolment, clock.instant)
+            )
+
+    async def test_enrolling_again_needs_a_disable_which_deletes_the_row(self) -> None:
+        ctx, principal = _context(), uuid4()
+        adapter = totp_adapter(ctx)
+
+        with frozen_clock() as clock:
+            await enrol(adapter, principal, clock.instant)
+            await _refused(adapter.begin_enrolment(_me(principal)), "totp_already_enrolled")
+
+            await adapter.disable(_me(principal))
+
+            assert await ctx.doc.query(totp_credential_spec).count() == 0
+            await enrol(adapter, principal, clock.instant)
+            await adapter.reset(principal)
+            assert await ctx.doc.query(totp_credential_spec).count() == 0
+
+    async def test_a_deactivated_leftover_is_replaced_on_enrolment(self) -> None:
+        ctx, principal = _context(), uuid4()
+        adapter = totp_adapter(ctx)
+
+        with frozen_clock() as clock:
+            await enrol(adapter, principal, clock.instant)
+            row = await ctx.doc.query(totp_credential_spec).find(
+                filters={"$values": {"principal_id": principal}}
+            )
+            assert row is not None
+            await ctx.doc.command(totp_credential_spec).update(
+                row.id, row.rev, UpdateTotpCredentialCmd(is_active=False)
+            )
+            await enrol(adapter, principal, clock.instant)
+
+        assert await ctx.doc.query(totp_credential_spec).count() == 1
+
+    async def test_two_pending_enrolments_confirm_only_one(self) -> None:
+        ctx, principal = _context(), uuid4()
+        adapter = totp_adapter(ctx)
+
+        with frozen_clock() as clock:
+            first = await adapter.begin_enrolment(_me(principal))
+            second = await adapter.begin_enrolment(_me(principal))
+            await adapter.confirm_enrolment(
+                _me(principal), first.enrolment_id, code_for(first, clock.instant)
+            )
+
+            await _refused(
+                adapter.confirm_enrolment(
+                    _me(principal), second.enrolment_id, code_for(second, clock.instant)
+                ),
+                "totp_already_enrolled",
+            )
+
+
+# ....................... #
+
+
+class TestLockout:
+    def _adapter(self, ctx: ExecutionContext) -> TotpAdapter:
+        return totp_adapter(
+            ctx,
+            config=TotpConfig(issuer="Forze"),
+            lockout=LoginLockoutGuard(
+                counter=ctx.counter(CounterSpec(name="authn_lockout")),
+                config=LockoutConfig(threshold=3),
+            ),
+        )
+
+    async def test_wrong_confirmations_lock_the_principal_before_any_check(self) -> None:
+        ctx, principal = _context(), uuid4()
+        adapter = self._adapter(ctx)
+
+        with frozen_clock() as clock:
+            enrolment = await adapter.begin_enrolment(_me(principal))
+            right = code_for(enrolment, clock.instant)
+            wrong = f"{(int(right) + 1) % 10**6:06d}"
+
+            for _ in range(3):
+                await _refused(
+                    adapter.confirm_enrolment(_me(principal), enrolment.enrolment_id, wrong),
+                    "invalid_credentials",
+                )
+
+            error = await _refused(
+                adapter.confirm_enrolment(_me(principal), enrolment.enrolment_id, right),
+                "login_locked",
+            )
+
+        assert error.kind.value == "throttled"
+
+    async def test_the_lockout_is_per_principal(self) -> None:
+        ctx, locked, other = _context(), uuid4(), uuid4()
+        adapter = self._adapter(ctx)
+
+        with frozen_clock() as clock:
+            enrolment = await adapter.begin_enrolment(_me(locked))
+
+            wrong = f"{(int(code_for(enrolment, clock.instant)) + 1) % 10**6:06d}"
+
+            for _ in range(3):
+                await _refused(
+                    adapter.confirm_enrolment(_me(locked), enrolment.enrolment_id, wrong),
+                    "invalid_credentials",
+                )
+
+            await enrol(adapter, other, clock.instant)

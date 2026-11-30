@@ -12,6 +12,9 @@ class AuthnResourceName(StrEnum):
     PASSWORD_RESETS = "authn_password_resets"  # nosec B105
     TOKEN_SESSIONS = "authn_token_sessions"  # nosec B105
     IDENTITY_MAPPINGS = "authn_identity_mappings"
+    CHALLENGES = "authn_challenges"
+    TOTP_CREDENTIALS = "authn_totp_credentials"
+    RECOVERY_CODES = "authn_recovery_codes"
 
 
 # Document spec names used during authentication bootstrap. These reads must not rely on
@@ -25,5 +28,8 @@ AUTHN_TENANT_UNAWARE_DOCUMENT_SPEC_NAMES = frozenset(
         AuthnResourceName.PASSWORD_RESETS,
         AuthnResourceName.TOKEN_SESSIONS,
         AuthnResourceName.IDENTITY_MAPPINGS,
+        AuthnResourceName.CHALLENGES,
+        AuthnResourceName.TOTP_CREDENTIALS,
+        AuthnResourceName.RECOVERY_CODES,
     }
 )

@@ -3,7 +3,8 @@
 import functools
 import inspect
 import types
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
+from enum import StrEnum
 from typing import Any
 
 from forze.application.contracts.authn import (
@@ -13,14 +14,16 @@ from forze.application.contracts.authn import (
     PasswordLifecycleDepKey,
     PasswordResetDepKey,
     PrincipalDeactivationDepKey,
+    RecoveryCodesDepKey,
     TokenLifecycleDepKey,
+    TotpLifecycleDepKey,
 )
 from forze.application.contracts.execution import BeforeStep, DeclaresAuthz
 from forze.application.contracts.outbox import OutboxSpec
 from forze.application.execution import ExecutionContext
 from forze.application.execution.operations import OperationDescriptor
 from forze.application.execution.operations.registry import OperationRegistry
-from forze.application.hooks.authn import AuthnRequired
+from forze.application.hooks.authn import AuthnRequired, RecentAuthRequired
 from forze.base.exceptions import exc
 from forze.base.primitives import StrKey, StrKeyNamespace
 
@@ -32,14 +35,20 @@ from .dto import (
     AuthnLoginRequestDTO,
     AuthnPasswordResetAckDTO,
     AuthnPrincipalRefDTO,
+    AuthnRecoveryCodesCountDTO,
+    AuthnRecoveryCodesDTO,
     AuthnRefreshRequestDTO,
     AuthnRequestPasswordResetDTO,
     AuthnResetPasswordDTO,
     AuthnRevokeApiKeyRequestDTO,
     AuthnTokenResponseDTO,
+    AuthnTotpConfirmRequestDTO,
+    AuthnTotpEnrolmentDTO,
 )
 from .handlers import (
     AuthnChangePassword,
+    AuthnCountRecoveryCodes,
+    AuthnGenerateRecoveryCodes,
     AuthnIssueApiKey,
     AuthnListApiKeys,
     AuthnListPrincipalApiKeys,
@@ -51,6 +60,10 @@ from .handlers import (
     AuthnResetPassword,
     AuthnRevokeApiKey,
     AuthnRevokePrincipalApiKey,
+    AuthnTotpConfirm,
+    AuthnTotpDisable,
+    AuthnTotpEnrol,
+    AuthnTotpReset,
     DeactivatePrincipalHandler,
     DeactivatePrincipalRequestDTO,
 )
@@ -115,6 +128,11 @@ def build_authn_registry(
         guards run read-only there: one that writes fails it. All act globally
         (credential accounts are not tenant-scoped), so do not grant them to tenant-scoped
         administrators.
+    The TOTP and recovery-code operations register only for the factors ``spec.mfa`` offers.
+    Disabling TOTP and generating recovery codes then also require a factor check within
+    ``spec.mfa.recheck_window`` (``RecentAuthRequired``); ``totp_reset`` is an admin operation.
+    None of them runs in a transaction: a failed TOTP code's lockout count must not roll back.
+
     :param trust_admin_guards: Skip that check, for a guard that authorizes without declaring
         its keys; the app then answers for ``admin_guards`` admitting only administrators.
     :param tx_route: Transaction route the session-issuing and revoking operations run their
@@ -393,6 +411,8 @@ def build_authn_registry(
         )
         reg = reg.bind(ns.key(AuthnKernelOp.LIST_PRINCIPAL_API_KEYS)).as_query().finish()
 
+    reg = _register_second_factors(spec, ns, reg, admin_guards)
+
     # ``list_api_keys`` is a read (no mutation) — classify it QUERY, and require a
     # bound principal (self-service: you list your own keys).
     reg = (
@@ -421,3 +441,129 @@ def build_authn_registry(
         .before(AuthnRequired().to_step())
         .finish(deep=True)
     )
+
+
+# ....................... #
+
+
+def _register_second_factors(
+    spec: AuthnSpec,
+    ns: StrKeyNamespace,
+    reg: OperationRegistry,
+    admin_guards: tuple[BeforeStep, ...],
+) -> OperationRegistry:
+    """Add the operations of the factors ``spec.mfa`` offers, each behind its guards."""
+
+    factors = spec.mfa.factors
+
+    def _totp(ctx: ExecutionContext) -> Any:
+        return ctx.deps.resolve_configurable(ctx, TotpLifecycleDepKey, spec, route=spec.name)
+
+    def _codes(ctx: ExecutionContext) -> Any:
+        return ctx.deps.resolve_configurable(ctx, RecoveryCodesDepKey, spec, route=spec.name)
+
+    handlers: dict[AuthnKernelOp, Callable[[ExecutionContext], Any]] = {}
+    descriptors: dict[str | StrEnum, OperationDescriptor] = {}
+
+    if "totp" in factors:
+        handlers |= {
+            AuthnKernelOp.TOTP_ENROL: lambda ctx: AuthnTotpEnrol(
+                resolver=ctx.inv_ctx.get_authn, totp=_totp(ctx)
+            ),
+            AuthnKernelOp.TOTP_CONFIRM: lambda ctx: AuthnTotpConfirm(
+                resolver=ctx.inv_ctx.get_authn, totp=_totp(ctx)
+            ),
+            AuthnKernelOp.TOTP_DISABLE: lambda ctx: AuthnTotpDisable(
+                resolver=ctx.inv_ctx.get_authn, totp=_totp(ctx)
+            ),
+        }
+        descriptors |= {
+            AuthnKernelOp.TOTP_ENROL: OperationDescriptor(
+                output_type=AuthnTotpEnrolmentDTO,
+                description=(
+                    "Start a TOTP enrolment for the authenticated identity; the secret and its "
+                    "otpauth URI are returned once."
+                ),
+            ),
+            AuthnKernelOp.TOTP_CONFIRM: OperationDescriptor(
+                input_type=AuthnTotpConfirmRequestDTO,
+                description="Confirm the authenticated identity's TOTP enrolment with a code.",
+            ),
+            AuthnKernelOp.TOTP_DISABLE: OperationDescriptor(
+                description=(
+                    "Delete the authenticated identity's TOTP credential; needs a recent "
+                    "factor check."
+                ),
+            ),
+        }
+
+    if "recovery_code" in factors:
+        handlers |= {
+            AuthnKernelOp.GENERATE_RECOVERY_CODES: lambda ctx: AuthnGenerateRecoveryCodes(
+                resolver=ctx.inv_ctx.get_authn, recovery_codes=_codes(ctx)
+            ),
+            AuthnKernelOp.COUNT_RECOVERY_CODES: lambda ctx: AuthnCountRecoveryCodes(
+                resolver=ctx.inv_ctx.get_authn, recovery_codes=_codes(ctx)
+            ),
+        }
+        descriptors |= {
+            AuthnKernelOp.GENERATE_RECOVERY_CODES: OperationDescriptor(
+                output_type=AuthnRecoveryCodesDTO,
+                description=(
+                    "Replace the authenticated identity's recovery codes, returned once; the "
+                    "previous set stops working. Needs a recent factor check."
+                ),
+            ),
+            AuthnKernelOp.COUNT_RECOVERY_CODES: OperationDescriptor(
+                output_type=AuthnRecoveryCodesCountDTO,
+                description="Count the authenticated identity's unused recovery codes.",
+            ),
+        }
+
+    if not handlers:
+        return reg
+
+    keys = {op: ns.key(op) for op in handlers}
+    reg = OperationRegistry.merge(
+        reg,
+        OperationRegistry(
+            handlers={keys[op]: factory for op, factory in handlers.items()}
+        ).set_descriptors(descriptors, namespace=ns),
+    )
+    recent = RecentAuthRequired(max_age=spec.mfa.recheck_window).to_step()
+
+    if AuthnKernelOp.COUNT_RECOVERY_CODES in keys:
+        reg = reg.bind(keys[AuthnKernelOp.COUNT_RECOVERY_CODES]).as_query().finish()
+
+    reg = reg.bind(*keys.values()).bind_outer().before(AuthnRequired().to_step()).finish(deep=True)
+    fresh = [
+        keys[op]
+        for op in (AuthnKernelOp.TOTP_DISABLE, AuthnKernelOp.GENERATE_RECOVERY_CODES)
+        if op in keys
+    ]
+
+    if fresh:
+        reg = reg.bind(*fresh).bind_outer().before(recent).finish(deep=True)
+
+    if "totp" in factors and admin_guards:
+        reset_key = ns.key(AuthnKernelOp.TOTP_RESET)
+        reset = OperationRegistry(
+            handlers={
+                reset_key: lambda ctx: AuthnTotpReset(
+                    resolver=ctx.inv_ctx.get_authn, totp=_totp(ctx)
+                )
+            }
+        ).set_descriptors(
+            {
+                AuthnKernelOp.TOTP_RESET: OperationDescriptor(
+                    input_type=AuthnPrincipalRefDTO,
+                    description="Delete any principal's TOTP credential (admin).",
+                ),
+            },
+            namespace=ns,
+        )
+        reg = OperationRegistry.merge(
+            reg, reset.bind(reset_key).bind_outer().before(*admin_guards).finish(deep=True)
+        )
+
+    return reg

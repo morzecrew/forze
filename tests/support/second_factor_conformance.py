@@ -1,0 +1,269 @@
+"""Second-factor scenarios shared by every document store: the mock, Postgres and Mongo.
+
+Each scenario takes a context whose document plane serves the three second-factor specs and
+builds the identity adapters over it, so the same assertions run against each backend's
+revision checks and unique indexes.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+from collections.abc import Iterator
+from contextlib import contextmanager
+from datetime import UTC, datetime, timedelta
+from typing import Any
+from uuid import UUID, uuid4
+
+import attrs
+
+from forze.application.contracts.authn import AuthnIdentity, TotpEnrolment
+from forze.application.contracts.crypto import KeyRef, StaticKeyDirectory
+from forze.application.execution import ExecutionContext
+from forze.application.integrations.crypto import Keyring
+from forze.base.crypto import AesGcmAead
+from forze.base.exceptions import CoreException
+from forze.base.primitives import FrozenTimeSource, bind_time_source
+from forze_identity.authn.adapters.challenge_store import (
+    AuthnChallengeStore,
+    purge_expired_challenges,
+)
+from forze_identity.authn.adapters.recovery_codes import RecoveryCodesAdapter
+from forze_identity.authn.adapters.totp import TotpAdapter
+from forze_identity.authn.application.specs import (
+    challenge_spec,
+    recovery_code_set_spec,
+    totp_credential_spec,
+)
+from forze_identity.authn.services import (
+    ChallengeTokenService,
+    RecoveryCodeService,
+    TotpConfig,
+)
+from forze_identity.authn.services.totp import hotp, totp_step
+from forze_mock import MockKeyManagement
+
+# ----------------------- #
+
+SECOND_FACTOR_SPECS = (challenge_spec, totp_credential_spec, recovery_code_set_spec)
+"""The specs every scenario's context must serve."""
+
+START = datetime(2026, 11, 30, 12, 0, 0, tzinfo=UTC)
+"""Where each scenario's frozen clock starts: the first second of a time step."""
+
+CHALLENGE_PEPPER = bytes(range(32))
+RECOVERY_PEPPER = bytes(range(32, 64))
+
+
+def keyring() -> Keyring:
+    """A real keyring over the mock KMS, so sealing and its associated data are real."""
+
+    return Keyring(
+        kms=MockKeyManagement(),
+        aead=AesGcmAead(),
+        directory=StaticKeyDirectory(KeyRef(key_id="cmk-totp")),
+    )
+
+
+def challenge_store(ctx: ExecutionContext) -> AuthnChallengeStore:
+    return AuthnChallengeStore(
+        token_svc=ChallengeTokenService(pepper=CHALLENGE_PEPPER),
+        qry=ctx.doc.query(challenge_spec),
+        cmd=ctx.doc.command(challenge_spec),
+    )
+
+
+def totp_adapter(ctx: ExecutionContext, **kwargs: Any) -> TotpAdapter:
+    """The TOTP adapter, sealing with a fresh keyring and without a lockout unless given."""
+
+    kwargs.setdefault("config", TotpConfig(issuer="Forze", acknowledge_no_lockout=True))
+    kwargs.setdefault("cipher", keyring())
+    kwargs.setdefault("qry", ctx.doc.query(totp_credential_spec))
+
+    return TotpAdapter(
+        challenges=challenge_store(ctx),
+        cmd=ctx.doc.command(totp_credential_spec),
+        **kwargs,
+    )
+
+
+def recovery_adapter(ctx: ExecutionContext, **kwargs: Any) -> RecoveryCodesAdapter:
+    kwargs.setdefault("qry", ctx.doc.query(recovery_code_set_spec))
+
+    return RecoveryCodesAdapter(
+        codes_svc=RecoveryCodeService(pepper=RECOVERY_PEPPER),
+        cmd=ctx.doc.command(recovery_code_set_spec),
+        **kwargs,
+    )
+
+
+@contextmanager
+def frozen_clock() -> Iterator[FrozenTimeSource]:
+    clock = FrozenTimeSource(instant=START)
+
+    with bind_time_source(clock):
+        yield clock
+
+
+def code_for(enrolment: TotpEnrolment, at: datetime, *, digits: int = 6) -> str:
+    """The code an authenticator app holding *enrolment*'s secret shows at *at*."""
+
+    key = base64.b32decode(enrolment.secret + "=" * (-len(enrolment.secret) % 8))
+
+    return hotp(key, totp_step(at), digits=digits, algorithm="SHA1")
+
+
+@attrs.define(slots=True)
+class GatedReads:
+    """A query port whose first *parties* ``find`` calls wait for each other.
+
+    Two calls released together then both read the row at one revision before either
+    writes, which is the race a revision check exists for. Later reads, such as a re-read
+    after a stale write, pass straight through.
+    """
+
+    inner: Any
+    parties: int = 2
+    _reads: int = attrs.field(default=0, init=False)
+    _barrier: asyncio.Barrier | None = attrs.field(default=None, init=False)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.inner, name)
+
+    async def find(self, *args: Any, **kwargs: Any) -> Any:
+        if self._barrier is None:
+            self._barrier = asyncio.Barrier(self.parties)
+
+        row = await self.inner.find(*args, **kwargs)
+        self._reads += 1
+
+        if self._reads <= self.parties:
+            await asyncio.wait_for(self._barrier.wait(), timeout=10)
+
+        return row
+
+
+async def _outcomes(*calls: Any) -> list[bool]:
+    """Whether each call passed: a ``CoreException`` is a refusal, anything else raises."""
+
+    results = await asyncio.gather(*calls, return_exceptions=True)
+
+    for result in results:
+        if isinstance(result, BaseException) and not isinstance(result, CoreException):
+            raise result
+
+    return [not isinstance(result, BaseException) for result in results]
+
+
+# ....................... #
+
+
+async def run_challenge_store_scenario(ctx: ExecutionContext) -> None:
+    """Live lookup, single use under concurrency, claims, and the purge."""
+
+    store = challenge_store(ctx)
+    principal = uuid4()
+
+    with frozen_clock() as clock:
+        token, row = await store.issue(
+            "totp_enrolment", principal_id=principal, ttl=timedelta(minutes=10), payload={"a": 1}
+        )
+
+        assert row.principal_id == principal and row.payload == {"a": 1} and row.attempts == 0
+        assert (await store.find_live("totp_enrolment", token)) == row
+        assert await store.find_live("mfa_ticket", token) is None
+        assert await store.find_live("totp_enrolment", token[:-2]) is None
+        assert await store.find_live("totp_enrolment", "not base64 !") is None
+
+        # A claim returns the row as written; the row read before it is stale for any write.
+        claimed = await store.claim_attempt(row, budget=2)
+
+        assert claimed is not None and claimed.attempts == 1 and claimed.rev != row.rev
+        assert await store.claim_attempt(row, budget=2) is None
+        assert await store.consume(row) is None
+
+        last = await store.claim_attempt(claimed, budget=2)
+
+        assert last is not None and last.attempts == 2
+        assert await store.claim_attempt(last, budget=2) is None
+
+        # Of two consumers holding the latest row, exactly one wins.
+        assert sorted(await _consumers(store, last)) == [False, True]
+        assert await store.find_live("totp_enrolment", token) is None
+
+        # Expiry: live until the instant, gone at it.
+        token2, _ = await store.issue("mfa_ticket", principal_id=None, ttl=timedelta(minutes=1))
+        clock.instant += timedelta(seconds=59)
+
+        assert await store.find_live("mfa_ticket", token2) is not None
+
+        clock.instant += timedelta(seconds=1)
+
+        assert await store.find_live("mfa_ticket", token2) is None
+
+        # The purge deletes rows past their expiry, a batch at a time, and keeps live ones.
+        live, _ = await store.issue(
+            "totp_enrolment", principal_id=principal, ttl=timedelta(hours=1)
+        )
+        clock.instant += timedelta(minutes=11)
+        purged = [await purge_expired_challenges(store.qry, store.cmd, limit=1) for _ in range(3)]
+
+        assert purged == [1, 1, 0]
+        assert await store.find_live("totp_enrolment", live) is not None
+
+
+async def _consumers(store: AuthnChallengeStore, row: Any) -> list[bool]:
+    results = await asyncio.gather(store.consume(row), store.consume(row))
+
+    return [result is not None for result in results]
+
+
+# ....................... #
+
+
+async def enrol(adapter: TotpAdapter, principal: UUID, at: datetime) -> TotpEnrolment:
+    """Enrol and confirm TOTP for *principal* with the code at *at*."""
+
+    identity = AuthnIdentity(principal_id=principal)
+    enrolment = await adapter.begin_enrolment(identity)
+    await adapter.confirm_enrolment(identity, enrolment.enrolment_id, code_for(enrolment, at))
+
+    return enrolment
+
+
+async def run_totp_concurrency_scenario(ctx: ExecutionContext) -> None:
+    """Two verifications of one code, released together, pass exactly once."""
+
+    principal = uuid4()
+
+    with frozen_clock() as clock:
+        enrolment = await enrol(totp_adapter(ctx), principal, clock.instant)
+        clock.instant += timedelta(seconds=30)
+        gated = totp_adapter(ctx, qry=GatedReads(ctx.doc.query(totp_credential_spec)))
+        code = code_for(enrolment, clock.instant)
+
+        outcomes = await _outcomes(
+            gated.verify_totp(principal, code), gated.verify_totp(principal, code)
+        )
+
+    assert sorted(outcomes) == [False, True]
+
+
+async def run_recovery_concurrency_scenario(ctx: ExecutionContext) -> None:
+    """Two different codes used together both pass; one code used twice passes once."""
+
+    adapter = recovery_adapter(ctx)
+    principal = uuid4()
+    codes = await adapter.generate(AuthnIdentity(principal_id=principal))
+    gated = recovery_adapter(ctx, qry=GatedReads(ctx.doc.query(recovery_code_set_spec)))
+
+    assert await _outcomes(
+        gated.consume(principal, codes[0]), gated.consume(principal, codes[1])
+    ) == [True, True]
+
+    gated = recovery_adapter(ctx, qry=GatedReads(ctx.doc.query(recovery_code_set_spec)))
+
+    assert sorted(
+        await _outcomes(gated.consume(principal, codes[2]), gated.consume(principal, codes[2]))
+    ) == [False, True]
+    assert await adapter.remaining(AuthnIdentity(principal_id=principal)) == 7

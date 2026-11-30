@@ -50,3 +50,21 @@ class AuthnKernelOp(StrEnum):
 
     REVOKE_PRINCIPAL_API_KEY = "revoke_principal_api_key"  # nosec B105 # skipcq: SCT-A000
     """Revoke any principal's API key (admin; registered only behind the app's guards)."""
+
+    TOTP_ENROL = "totp_enrol"
+    """Start a TOTP enrolment for the current identity (the secret returned once)."""
+
+    TOTP_CONFIRM = "totp_confirm"
+    """Confirm the current identity's TOTP enrolment with a first code."""
+
+    TOTP_DISABLE = "totp_disable"
+    """Delete the current identity's TOTP credential (needs a recent factor check)."""
+
+    TOTP_RESET = "totp_reset"
+    """Delete any principal's TOTP credential (admin; registered only behind the app's guards)."""
+
+    GENERATE_RECOVERY_CODES = "generate_recovery_codes"
+    """Replace the current identity's recovery codes (shown once; needs a recent factor check)."""
+
+    COUNT_RECOVERY_CODES = "count_recovery_codes"
+    """Count the current identity's unused recovery codes."""

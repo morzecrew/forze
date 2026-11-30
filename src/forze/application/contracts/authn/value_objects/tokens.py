@@ -179,3 +179,24 @@ class IssuedTokens:
 
     refresh: IssuedRefreshToken | None = attrs.field(default=None)
     """Issued refresh token, when applicable."""
+
+
+# ....................... #
+# TOTP enrolment
+
+
+@attrs.define(slots=True, kw_only=True, frozen=True)
+class TotpEnrolment:
+    """A pending TOTP enrolment: the secret, shown once, and the token that confirms it."""
+
+    enrolment_id: str = attrs.field(repr=False)
+    """Single-use token naming the enrolment; pass it back with the first code."""
+
+    secret: str = attrs.field(repr=False)
+    """The shared secret, base32 without padding; returned only here."""
+
+    uri: str = attrs.field(repr=False)
+    """``otpauth://totp/`` URI carrying the secret, for a QR code."""
+
+    expires_at: datetime
+    """When the enrolment stops being confirmable."""

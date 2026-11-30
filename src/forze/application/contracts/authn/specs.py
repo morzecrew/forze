@@ -1,4 +1,5 @@
-from typing import Literal
+from datetime import timedelta
+from typing import Literal, get_args
 
 import attrs
 
@@ -10,6 +11,39 @@ from ..base import BaseSpec
 
 AuthnMethod = Literal["password", "token", "api_key"]
 """Supported credential families for an authn route."""
+
+# ....................... #
+
+SecondFactor = Literal["totp", "recovery_code"]
+"""Second factors a route can offer."""
+
+# ....................... #
+
+
+@attrs.define(slots=True, kw_only=True, frozen=True)
+class MfaPolicy:
+    """Which second factors a route offers, and how fresh a check must be to manage them.
+
+    The default offers none, and then no second-factor operation is registered.
+    """
+
+    factors: frozenset[SecondFactor] = frozenset()
+    """Offered factors; each registers its enrolment and management operations."""
+
+    recheck_window: timedelta = timedelta(minutes=5)
+    """How recent a factor check must be to disable TOTP or generate recovery codes."""
+
+    # ....................... #
+
+    def __attrs_post_init__(self) -> None:
+        unknown = set(self.factors) - set(get_args(SecondFactor))
+
+        if unknown:
+            raise exc.configuration(f"MfaPolicy.factors names unknown factors {sorted(unknown)}")
+
+        if self.recheck_window <= timedelta(0):
+            raise exc.configuration("MfaPolicy.recheck_window must be positive")
+
 
 # ....................... #
 
@@ -28,6 +62,9 @@ class AuthnSpec(BaseSpec):
         factory=lambda: frozenset({"token"}),
     )
     """Credential families enabled for this route. ``AuthnPort`` raises when invoked with a disabled method."""
+
+    mfa: MfaPolicy = attrs.field(factory=MfaPolicy)
+    """Second factors the route offers."""
 
     # ....................... #
 

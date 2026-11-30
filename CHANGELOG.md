@@ -51,6 +51,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Step-up for sensitive operations.** `RecentAuthRequired(max_age=..., amr=...)` refuses with `insufficient_user_authentication` unless the caller logged in recently. A login records `AuthnIdentity.context` (`amr`, `auth_time`) in its access and refresh tokens; a refresh or tenant switch copies it.
 
+- **Authenticator apps (TOTP).** With `AuthnSpec(mfa=MfaPolicy(factors={"totp"}))` and `AuthnDepsModule(totp=..., totp_config=TotpConfig(issuer=...))`, a user enrols at `POST /totp/enrolment`, confirms with a code, and disables at `DELETE /totp` after a recent login. Each code passes once.
+
+- **Recovery codes.** `MfaPolicy(factors={"recovery_code"})` adds `POST /recovery-codes`, ten single-use codes shown once that replace the old set, and `GET /recovery-codes`, the count left. They are stored as HMACs under `recovery_code_pepper`; using one emits `RECOVERY_CODE_USED`.
+
+- **TOTP secrets are sealed by the keyring** and bound to their principal. Startup refuses TOTP without a keyring or `lockout` unless `TotpConfig` acknowledges it. Three new tables (`spec_contributions(second_factors=True)`); `authn_challenge_purge_lifecycle_step()` deletes expired challenges.
+
 ### Changed
 
 - **Startup refuses a database-bookkept table whose revision trigger is `UPDATE OF` some columns** (**Breaking**): an update naming none of them left `rev` as it was. Make it fire on every update, or use `forze_bump_revision`.

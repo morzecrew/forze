@@ -24,6 +24,7 @@ read-only (`QUERY`) operation.
 |-------|------|---------|---------|
 | `name` | `str \| StrEnum` | required | route name — every authn port resolves under it |
 | `enabled_methods` | `frozenset[AuthnMethod]` | `{"token"}` | credential families: `password` / `token` / `api_key`; an empty set is a configuration error, and `AuthnPort` refuses a family the route does not enable |
+| `mfa` | `MfaPolicy` | `MfaPolicy()` | `factors` (`totp`, `recovery_code`) the route offers, each registering its operations, and `recheck_window` (5 minutes), how recent a factor check must be to disable TOTP or generate codes |
 
 ### Ports and dep keys
 
@@ -82,6 +83,16 @@ and then checks eligibility.
 | `PasswordAccountProvisioningPort` | `register_with_password(principal_id, credentials)` | create the password account of a known principal id |
 | | `provision_password_account(operator, principal_id, credentials)` | the same, on an operator's behalf |
 | | `issue_password_invite(operator, principal_id)` · `accept_invite_with_password(invite_token, principal_id, credentials)` | invite flow; the first returns an `IssuedInvite` |
+
+### Second factors
+
+No accessor; the kit resolves them under `spec.name` for the factors `spec.mfa` offers.
+
+| Port | Dep key | Methods |
+|------|---------|---------|
+| `TotpLifecyclePort` | `TotpLifecycleDepKey` | `begin_enrolment(identity, *, account=None)` returns a `TotpEnrolment` (secret, URI, single-use `enrolment_id`); `confirm_enrolment(identity, enrolment_id, code)`; `disable(identity)`; `reset(principal_id)`, an administrator call |
+| `TotpVerifierPort` | — | `verify_totp(principal_id, code)` accepts a code once and returns a `VerifiedAssertion` with `amr` `otp`; the caller counts failures on its own lockout key |
+| `RecoveryCodesPort` | `RecoveryCodesDepKey` | `generate(identity)` replaces the set and returns the codes once; `consume(principal_id, code)`; `remaining(identity)` |
 
 ### Principal state and events
 

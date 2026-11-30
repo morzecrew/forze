@@ -667,6 +667,16 @@ Nor may it act as an administrator, to list or revoke anyone's keys or deactivat
 principal: an agent acting for an administrator is not one. Those routes answer `403` (`delegate_denied`), and so do switching and leaving a
 tenant below.
 
+### TOTP and recovery codes
+
+With `totp` in `AuthnSpec.mfa.factors`, the router also gets `POST /totp/enrolment` (the
+secret and its `otpauth://` URI, once), `POST /totp/enrolment/confirm` (204), `DELETE /totp`
+(204) and, behind `admin_guards`, `DELETE /admin/principals/{id}/totp` (204). With
+`recovery_code`, it gets `POST /recovery-codes` (201, the codes, once) and
+`GET /recovery-codes` (the count left). Disabling and generating need a recent factor
+check. Wiring and refusals are in
+[TOTP and recovery codes](../integrations/authn.md#totp-and-recovery-codes).
+
 Identity, invocation metadata, and error mapping stay with the middlewares and
 exception handlers from the [integration setup](../integrations/fastapi.md) —
 generated routes only validate the input DTO and run the operation through the

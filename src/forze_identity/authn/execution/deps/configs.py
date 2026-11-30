@@ -14,11 +14,13 @@ from ...services import (
     AccessTokenService,
     ApiKeyConfig,
     ApiKeyService,
+    ChallengeTokenService,
     Hs256Signer,
     InviteTokenConfig,
     InviteTokenService,
     PasswordConfig,
     PasswordService,
+    RecoveryCodeService,
     RefreshTokenConfig,
     RefreshTokenService,
     ResetTokenConfig,
@@ -111,6 +113,22 @@ class AuthnKernelConfig:
     api_key: ApiKeyConfig = attrs.field(factory=ApiKeyConfig)
     """API key service configuration."""
 
+    challenge_token_pepper: bytes | None = attrs.field(
+        default=None,
+        repr=False,
+        validator=attrs.validators.optional(attrs.validators.min_len(MIN_SECRET_BYTES)),
+    )
+    """Minimum :data:`MIN_SECRET_BYTES` when set; required for TOTP routes. Keys the digests of
+    single-use challenge tokens, such as pending TOTP enrolments."""
+
+    recovery_code_pepper: bytes | None = attrs.field(
+        default=None,
+        repr=False,
+        validator=attrs.validators.optional(attrs.validators.min_len(MIN_SECRET_BYTES)),
+    )
+    """Minimum :data:`MIN_SECRET_BYTES` when set; required for recovery code routes. Keys the
+    stored digests of recovery codes."""
+
     revocation_states: RevocationStates | None = attrs.field(default=None)
     """When set, verify access tokens from cached revocation states, and write them through
     on every revocation. The verifier and every revoking adapter read this one value."""
@@ -134,6 +152,8 @@ class AuthnKernelConfig:
             self.invite_token_pepper,
             self.reset_token_pepper,
             self.api_key_pepper,
+            self.challenge_token_pepper,
+            self.recovery_code_pepper,
             *(signer.secret for signer in signers if isinstance(signer, Hs256Signer)),
         )
 
@@ -164,6 +184,8 @@ class AuthnSharedServices:
     reset_svc: ResetTokenService | None
     api_key_svc: ApiKeyService | None
     revocation_states: RevocationStates | None = None
+    challenge_svc: ChallengeTokenService | None = None
+    recovery_code_svc: RecoveryCodeService | None = None
 
 
 # ....................... #
@@ -213,6 +235,18 @@ def build_authn_shared_services(kernel: AuthnKernelConfig) -> AuthnSharedService
         else None
     )
 
+    challenge_svc = (
+        ChallengeTokenService(pepper=kernel.challenge_token_pepper)
+        if kernel.challenge_token_pepper is not None
+        else None
+    )
+
+    recovery_code_svc = (
+        RecoveryCodeService(pepper=kernel.recovery_code_pepper)
+        if kernel.recovery_code_pepper is not None
+        else None
+    )
+
     return AuthnSharedServices(
         access_svc=access_svc,
         refresh_svc=refresh_svc,
@@ -221,6 +255,8 @@ def build_authn_shared_services(kernel: AuthnKernelConfig) -> AuthnSharedService
         reset_svc=reset_svc,
         api_key_svc=api_key_svc,
         revocation_states=kernel.revocation_states,
+        challenge_svc=challenge_svc,
+        recovery_code_svc=recovery_code_svc,
     )
 
 
@@ -265,6 +301,8 @@ def validate_shared_matches_route_sets(
     api_key_lifecycle: Collection[StrKey],
     password_account_provisioning: Collection[StrKey],
     password_reset: Collection[StrKey] = (),
+    totp: Collection[StrKey] = (),
+    recovery_codes: Collection[StrKey] = (),
     api_key_verifier_overrides: Collection[StrKey] | None = None,
     token_verifier_overrides: Collection[StrKey] | None = None,
 ) -> None:
@@ -312,3 +350,9 @@ def validate_shared_matches_route_sets(
         msg = "api_key_lifecycle routes require kernel.api_key_pepper"
 
         raise exc.internal(msg)
+
+    if totp and shared.challenge_svc is None:
+        raise exc.internal("totp routes require kernel.challenge_token_pepper")
+
+    if recovery_codes and shared.recovery_code_svc is None:
+        raise exc.internal("recovery_codes routes require kernel.recovery_code_pepper")

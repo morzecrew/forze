@@ -24,6 +24,7 @@ from .tokens import (
     IssuedPasswordReset,
     IssuedRefreshToken,
     IssuedTokens,
+    TotpEnrolment,
 )
 
 # ----------------------- #
@@ -45,6 +46,7 @@ __all__ = [
     "IssuedTokens",
     "PasswordCredentials",
     "RefreshTokenCredentials",
+    "TotpEnrolment",
     "ACT_CLAIM",
     "VerifiedAssertion",
 ]

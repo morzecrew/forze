@@ -14,9 +14,11 @@ from .ports import (
     PrincipalEligibilityPort,
     PrincipalEpochPort,
     PrincipalResolverPort,
+    RecoveryCodesPort,
     RevocationStatesPort,
     TokenLifecyclePort,
     TokenVerifierPort,
+    TotpLifecyclePort,
 )
 from .specs import AuthnSpec, RevocationStatesSpec
 
@@ -55,6 +57,12 @@ ApiKeyLifecycleDepPort = ConfigurableDepPort[AuthnSpec, ApiKeyLifecyclePort]
 PasswordAccountProvisioningDepPort = ConfigurableDepPort[AuthnSpec, PasswordAccountProvisioningPort]
 """Password account provisioning dependency port."""
 
+TotpLifecycleDepPort = ConfigurableDepPort[AuthnSpec, TotpLifecyclePort]
+"""TOTP enrolment and management dependency port."""
+
+RecoveryCodesDepPort = ConfigurableDepPort[AuthnSpec, RecoveryCodesPort]
+"""Recovery codes dependency port."""
+
 # ....................... #
 
 AuthnDepKey = DepKey[AuthnDepPort]("authn")
@@ -88,6 +96,12 @@ PasswordAccountProvisioningDepKey = DepKey[PasswordAccountProvisioningDepPort](
     "authn_password_account_provisioning"
 )
 """Key used to register the `PasswordAccountProvisioningPort` builder implementation."""
+
+TotpLifecycleDepKey = DepKey[TotpLifecycleDepPort]("authn_totp_lifecycle")
+"""Key used to register the `TotpLifecyclePort` builder implementation."""
+
+RecoveryCodesDepKey = DepKey[RecoveryCodesDepPort]("authn_recovery_codes")
+"""Key used to register the `RecoveryCodesPort` builder implementation."""
 
 PrincipalEligibilityDepPort = ConfigurableDepPort[AuthnSpec, PrincipalEligibilityPort]
 """Principal eligibility dependency port."""

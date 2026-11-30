@@ -19,11 +19,14 @@ from forze.base.exceptions import exc
 
 from .authn.application.specs import (
     api_key_account_spec,
+    challenge_spec,
     identity_mapping_spec,
     password_account_spec,
     password_invite_spec,
     password_reset_spec,
+    recovery_code_set_spec,
     session_spec,
+    totp_credential_spec,
 )
 from .authz.application.specs import (
     delegation_grant_spec,
@@ -51,6 +54,11 @@ AUTHN_SPECS = (
     identity_mapping_spec,
 )
 """The six authn document specs. All but ``identity_mapping_spec`` are ``sensitive``."""
+
+SECOND_FACTOR_SPECS = (challenge_spec, totp_credential_spec, recovery_code_set_spec)
+"""The three second-factor specs, all ``sensitive``: challenges, TOTP credentials and recovery
+codes. Not in :data:`AUTHN_SPECS`: only an application that offers TOTP or recovery codes binds
+them, and :func:`spec_contributions` catalogues them on request."""
 
 AUTHZ_SPECS = (
     policy_principal_spec,
@@ -124,14 +132,16 @@ def identity_document_names(
     """The validated spec names for a selection of identity documents.
 
     ``specs`` takes spec objects (the plane tuples or feature groups above) or bare
-    names, defaulting to every identity spec; overlapping groups deduplicate, an empty
+    names, defaulting to every identity spec but :data:`SECOND_FACTOR_SPECS`, which a
+    selection names when it wants them; overlapping groups deduplicate, an empty
     selection is refused, and an unknown or foreign entry fails naming the spec — so a
     renamed or misspelled spec fails a test naming the spec rather than a deploy naming
     a missing binding. Where the rows live — schema, table or collection names, the
     backend config that binds them — is the application's, keyed by these names.
     """
 
-    known = {str(spec.name): spec for spec in (*AUTHN_SPECS, *AUTHZ_SPECS, *TENANCY_SPECS)}
+    default = (*AUTHN_SPECS, *AUTHZ_SPECS, *TENANCY_SPECS)
+    known = {str(spec.name): spec for spec in (*default, *SECOND_FACTOR_SPECS)}
 
     if isinstance(specs, str):
         # A bare string is one name, not an iterable of characters.
@@ -139,7 +149,7 @@ def identity_document_names(
 
     names: dict[str, None] = {}
 
-    for item in known.values() if specs is None else specs:
+    for item in default if specs is None else specs:
         if not isinstance(item, str) and not isinstance(item, DocumentSpec):  # pyright: ignore[reportUnnecessaryIsInstance]
             raise exc.configuration(
                 f"Expected an identity document spec or name, got {type(item).__name__}; "
@@ -185,7 +195,11 @@ _PLANE_SPECS: dict[IdentityPlane, tuple[DocumentSpec[Any, Any, Any, Any], ...]] 
 # ....................... #
 
 
-def spec_contributions(*, planes: Sequence[IdentityPlane] | None = None) -> SpecRegistry:
+def spec_contributions(
+    *,
+    planes: Sequence[IdentityPlane] | None = None,
+    second_factors: bool = False,
+) -> SpecRegistry:
     """Every document spec the named identity planes bind — all three by default.
 
     Merge it into the application's inventory whenever any part of ``forze_identity`` is
@@ -223,6 +237,9 @@ def spec_contributions(*, planes: Sequence[IdentityPlane] | None = None) -> Spec
     :param planes: The planes to catalogue; ``None`` for all three. A literal list checks
         as it is written; a selection held in a variable wants
         ``list[IdentityPlane]``, since ``list[str]`` is not a ``Sequence[IdentityPlane]``.
+    :param second_factors: Also catalogue :data:`SECOND_FACTOR_SPECS`, for an application
+        whose ``AuthnDepsModule`` wires ``totp`` or ``recovery_codes`` routes. Off by default,
+        since a catalogued spec nothing binds fails assembly.
     :raises exc.configuration: on an empty selection, or an unknown plane name.
     """
 
@@ -248,6 +265,7 @@ def spec_contributions(*, planes: Sequence[IdentityPlane] | None = None) -> Spec
 
     return SpecRegistry().register(
         *(spec for plane in selected for spec in _PLANE_SPECS[plane]),
+        *(SECOND_FACTOR_SPECS if second_factors else ()),
         source=SpecSource.FRAMEWORK,
         identity=True,
     )

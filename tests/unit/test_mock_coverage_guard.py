@@ -69,6 +69,17 @@ _EXEMPTIONS: dict[str, tuple[str, str]] = {
         "forze_identity.authn registers it per route; the contract also treats an absent "
         "sink as a no-op, so unregistered is a supported state rather than a hole.",
     ),
+    "authn_totp_lifecycle": (
+        _OTHER_MODULE,
+        "forze_identity.authn registers it per route. Its adapter runs over document ports, so a "
+        "mock-backed app wires forze_identity's TOTP adapter over the mock's documents rather "
+        "than a second in-memory TOTP, which forze_mock could not share code with.",
+    ),
+    "authn_recovery_codes": (
+        _OTHER_MODULE,
+        "forze_identity.authn registers it per route, over document ports the mock already "
+        "serves, as for authn_totp_lifecycle.",
+    ),
     "document_command_hook": (
         _OTHER_MODULE,
         "A hook around a document's command port, registered by the plane that owns the "

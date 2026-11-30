@@ -162,6 +162,16 @@ STALE_RETRIES = 3
 gives up."""
 
 
+def lost_write_race(error: CoreException) -> bool:
+    """Whether a revision-checked write failed because another writer moved or removed the row
+    first: a stale revision, a conflict the store reports, or a row gone."""
+
+    return error.code == "revision_mismatch" or error.kind in (
+        ExceptionKind.CONCURRENCY,
+        ExceptionKind.NOT_FOUND,
+    )
+
+
 def detected_stale(error: CoreException) -> bool:
     """Whether *error* is a stale batch the store detected itself, its transaction usable.
 
