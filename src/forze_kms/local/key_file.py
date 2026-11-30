@@ -1,0 +1,431 @@
+"""A master-key map sealed under an operator passphrase, in one small file.
+
+The file keeps :class:`~forze_kms.local.LocalKeyManagement`'s master keys off the disk in
+the clear, so a copied disk, a snapshot at rest or a backup holds ciphertext only. The
+layout, big-endian::
+
+    magic "FZKF" | version 1 | kdf 1 (Argon2id) | iterations u32 | lanes u32 |
+    memory KiB u32 | salt 16 | nonce 12 | AES-256-GCM(KEK, key map) with tag
+
+The KEK is Argon2id of the passphrase (UTF-8 after NFC normalization, so the same
+passphrase typed on two systems derives the same key) under the file's salt and
+parameters, derived once per operation and never stored. Everything before the ciphertext is the AEAD's associated
+data, so an edited header fails like a wrong passphrase does. The parameters are also
+checked against a floor before deriving, so an edited file cannot make the KDF cheaper,
+and against a ceiling, so it cannot make unlocking allocate without bound. The key map
+plaintext is ``id length u8 | id | 32-byte key``, repeated.
+
+Unlocking takes a few tenths of a second and 256 MiB at the default parameters, on
+purpose: run it off the event loop (``run_cpu``) and rate-limit whatever accepts the
+passphrase.
+"""
+
+import os
+import stat
+import struct
+import tempfile
+import unicodedata
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Final, final
+
+import attrs
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.hazmat.primitives.kdf.argon2 import Argon2id
+
+from forze.base.exceptions import CoreException, exc
+from forze.base.primitives import secure_random_bytes
+
+# ----------------------- #
+
+_MAGIC: Final = b"FZKF"
+_VERSION: Final = 1
+_KDF_ARGON2ID: Final = 1
+
+_HEADER: Final = struct.Struct(">4sBBIII16s12s")
+"""magic, version, kdf id, iterations, lanes, memory KiB, salt, nonce."""
+
+_SALT_SIZE: Final = 16
+_NONCE_SIZE: Final = 12
+_TAG_SIZE: Final = 16
+_KEY_SIZE: Final = 32
+_MAX_KEY_ID_BYTES: Final = 255
+_MAX_FILE_BYTES: Final = 64 * 1024
+
+_FLOOR: tuple[int, int, int] = (3, 4, 64 * 1024)
+"""Lowest accepted (iterations, lanes, memory KiB): the second recommended Argon2id set
+(t=3, p=4, m=64 MiB). Enforced when reading a file and when configuring one."""
+
+_CEILING: Final = (64, 64, 4 * 1024 * 1024)
+"""Highest accepted (iterations, lanes, memory KiB), so a crafted header cannot make
+unlocking allocate or spin without bound (4 GiB of memory at most)."""
+
+
+# ....................... #
+
+
+def _unlock_failed() -> CoreException:
+    # One answer for every reason an intact-looking file does not open: a wrong
+    # passphrase, an edited byte, a file that is not a key file at all.
+    return exc.authentication(
+        "The key file could not be unlocked: the passphrase is wrong, or the file is not "
+        "an intact key file",
+        code="core.crypto.unlock_failed",
+    )
+
+
+def _invalid_input(summary: str) -> CoreException:
+    return exc.validation(summary, code="core.crypto.key_file_input_invalid")
+
+
+def _check_params(params: tuple[int, int, int]) -> None:
+    if any(value < low for value, low in zip(params, _FLOOR, strict=True)) or any(
+        value > high for value, high in zip(params, _CEILING, strict=True)
+    ):
+        raise exc.configuration(
+            f"Key file KDF parameters (iterations, lanes, memory KiB) {params} are outside "
+            f"the accepted range {_FLOOR} to {_CEILING}",
+            code="core.crypto.key_file_kdf_out_of_bounds",
+        )
+
+
+def _normalized(passphrase: str) -> bytes:
+    # The same passphrase typed on two systems can arrive composed or decomposed.
+    return unicodedata.normalize("NFC", passphrase).encode()
+
+
+def _refuse_unsafe(path: Path, info: os.stat_result) -> None:
+    """Refuse anything but a regular file only this user can write.
+
+    The contents are sealed, but whoever can replace the file can still destroy it or
+    roll it back to an older copy, with an old passphrase or without a key added since:
+    the premise checked here is that the file is this user's alone. The same rule the
+    mock's state snapshot follows.
+    """
+
+    if not stat.S_ISREG(info.st_mode):
+        reason = "is not a regular file"
+
+    elif info.st_uid != os.geteuid():
+        reason = f"belongs to uid {info.st_uid}, not to this process"
+
+    elif stat.S_IMODE(info.st_mode) & (stat.S_IWGRP | stat.S_IWOTH):
+        reason = f"is writable beyond its owner (mode 0o{stat.S_IMODE(info.st_mode):o})"
+
+    else:
+        return
+
+    raise exc.configuration(
+        f"Key file {path} {reason}; it must be a file only this user can write (`chmod 600`)",
+        code="core.crypto.key_file_unsafe",
+    )
+
+
+def _encode_keys(keys: Mapping[str, bytearray]) -> bytearray:
+    plaintext = bytearray()
+
+    for key_id, key in keys.items():
+        encoded = key_id.encode()
+        plaintext.append(len(encoded))
+        plaintext += encoded
+        plaintext += key
+
+    return plaintext
+
+
+def _decode_keys(plaintext: bytes) -> dict[str, bytearray]:
+    view = memoryview(plaintext)
+    keys: dict[str, bytearray] = {}
+    at = 0
+
+    while at < len(view):
+        end = at + 1 + view[at] + _KEY_SIZE
+
+        if end > len(view):
+            raise _unlock_failed()
+
+        key_id = bytes(view[at + 1 : end - _KEY_SIZE]).decode()
+        keys[key_id] = bytearray(view[end - _KEY_SIZE : end])
+        at = end
+
+    return keys  # never empty: the length check upstream leaves at least one entry byte
+
+
+def _zero(buffer: bytearray) -> None:
+    buffer[:] = bytes(len(buffer))
+
+
+# ....................... #
+
+
+@final
+@attrs.define(slots=True, frozen=True)
+class PassphraseKeyFile:
+    """A file holding master keys sealed under a passphrase (Argon2id + AES-256-GCM).
+
+    :meth:`create` writes a fresh random master key; :meth:`unlock` returns the key map
+    for :meth:`~forze_kms.local.LockableKeyManagement.unlock` (or
+    :class:`~forze_kms.local.LocalKeyManagement`). :meth:`change_passphrase`,
+    :meth:`add_key` and :meth:`remove_key` re-seal the same file, so envelopes wrapped
+    under a key that stays in it keep opening — adding and removing ids is the
+    rotation overlap of :class:`~forze_kms.local.LocalKeyManagement`.
+
+    Every write is atomic (a temporary file, fsync, rename, then a directory fsync) and
+    leaves the file ``0600``; every read refuses a file another user owns or that is
+    group- or world-writable. Each re-seal draws a fresh salt and nonce and uses this
+    instance's parameters, so a rewrite also upgrades a file to them.
+    """
+
+    path: Path = attrs.field(converter=Path)
+    """Where the key file lives. Its directory must exist."""
+
+    iterations: int = 3
+    """Argon2id passes (t) used when sealing."""
+
+    lanes: int = 4
+    """Argon2id parallelism (p) used when sealing."""
+
+    memory_kib: int = 256 * 1024
+    """Argon2id memory (m), in KiB, used when sealing: 256 MiB, four times the floor."""
+
+    # ....................... #
+
+    def __attrs_post_init__(self) -> None:
+        _check_params((self.iterations, self.lanes, self.memory_kib))
+
+    # ....................... #
+
+    def create(self, passphrase: str, *, key_id: str = "k1") -> None:
+        """Write a new key file holding one random master key under *key_id*.
+
+        :param passphrase: The operator passphrase; must not be empty.
+        :param key_id: The id the key directory's ``KeyRef`` will name.
+        :raises CoreException: ``conflict`` (``core.crypto.key_file_exists``) — a file is
+            already at :attr:`path`, and is left untouched; ``validation``
+            (``core.crypto.key_file_input_invalid``) — an empty passphrase or a key id
+            that is empty or longer than 255 UTF-8 bytes.
+        """
+
+        if self.path.exists():
+            raise exc.conflict(
+                f"A key file already exists at {self.path}; refusing to overwrite the "
+                "only copy of its master keys",
+                code="core.crypto.key_file_exists",
+            )
+
+        # ponytail: checked before the KDF, not at the rename; two creates racing on one
+        # path within that half second could clobber. Link instead of rename if it matters.
+        self._write({key_id: bytearray(secure_random_bytes(_KEY_SIZE))}, passphrase)
+
+    # ....................... #
+
+    def unlock(self, passphrase: str) -> dict[str, bytearray]:
+        """Open the file and return its key map: key id → 32-byte master key.
+
+        The keys come back as ``bytearray`` so the holder can overwrite them;
+        :class:`~forze_kms.local.LockableKeyManagement` takes them over and does so on
+        lock. CPU- and memory-heavy by design (the KDF): call it off the event loop.
+
+        :raises CoreException: ``authentication`` (``core.crypto.unlock_failed``) — a
+            wrong passphrase or a file that is not intact, indistinguishably;
+            ``configuration`` — the file is unsafe (``core.crypto.key_file_unsafe``),
+            cannot be read (``core.crypto.key_file_unreadable``), or names KDF parameters
+            outside the accepted range (``core.crypto.key_file_kdf_out_of_bounds``).
+        """
+
+        raw = self._read()
+
+        if not _HEADER.size + _TAG_SIZE < len(raw) <= _MAX_FILE_BYTES:
+            raise _unlock_failed()
+
+        magic, version, kdf, iterations, lanes, memory_kib, salt, nonce = _HEADER.unpack_from(raw)
+
+        if (magic, version, kdf) != (_MAGIC, _VERSION, _KDF_ARGON2ID):
+            raise _unlock_failed()
+
+        params = (iterations, lanes, memory_kib)
+        _check_params(params)
+        kek = self._kek(passphrase, salt, params)
+
+        try:
+            plaintext = AESGCM(kek).decrypt(nonce, raw[_HEADER.size :], raw[: _HEADER.size])
+
+        except InvalidTag:
+            raise _unlock_failed() from None
+
+        return _decode_keys(plaintext)
+
+    # ....................... #
+
+    def change_passphrase(self, old: str, new: str) -> None:
+        """Re-seal the same master keys under *new*; envelopes stay valid.
+
+        :raises CoreException: as :meth:`unlock` for *old*; ``validation``
+            (``core.crypto.key_file_input_invalid``) for an empty *new*.
+        """
+
+        with self._opened(old) as keys:
+            self._write(keys, new)
+
+    # ....................... #
+
+    def add_key(self, passphrase: str, key_id: str) -> None:
+        """Add a random master key under *key_id*, keeping the others.
+
+        The first half of a rotation: wire the new id as the directory's ``key_ref`` once
+        every replica holds it, and the old id as ``previous_key_ref`` until re-encrypted.
+
+        :raises CoreException: as :meth:`unlock`; ``conflict``
+            (``core.crypto.master_key_exists``) — the id is already in the file.
+        """
+
+        with self._opened(passphrase) as keys:
+            if key_id in keys:
+                raise exc.conflict(
+                    f"Key file already holds a master key {key_id!r}",
+                    code="core.crypto.master_key_exists",
+                )
+
+            keys[key_id] = bytearray(secure_random_bytes(_KEY_SIZE))
+            self._write(keys, passphrase)
+
+    # ....................... #
+
+    def remove_key(self, passphrase: str, key_id: str) -> None:
+        """Remove the master key under *key_id*; every envelope it wrapped stops opening.
+
+        The last step of a rotation, once nothing sealed under the key remains.
+
+        :raises CoreException: as :meth:`unlock`; ``not_found``
+            (``core.crypto.master_key_unknown``) — no such id; ``precondition``
+            (``core.crypto.master_key_last``) — it is the only key left.
+        """
+
+        with self._opened(passphrase) as keys:
+            if key_id not in keys:
+                raise exc.not_found(
+                    f"Key file holds no master key {key_id!r}",
+                    code="core.crypto.master_key_unknown",
+                )
+
+            if len(keys) == 1:
+                raise exc.precondition(
+                    f"Master key {key_id!r} is the last one in the key file; add its "
+                    "replacement first",
+                    code="core.crypto.master_key_last",
+                )
+
+            _zero(keys.pop(key_id))
+            self._write(keys, passphrase)
+
+    # ....................... #
+
+    @contextmanager
+    def _opened(self, passphrase: str) -> Iterator[dict[str, bytearray]]:
+        """The unlocked key map for a re-seal, overwritten once the block is done."""
+
+        keys = self.unlock(passphrase)
+
+        try:
+            yield keys
+
+        finally:
+            for key in keys.values():
+                _zero(key)
+
+    # ....................... #
+
+    @staticmethod
+    def _kek(passphrase: str, salt: bytes, params: tuple[int, int, int]) -> bytes:
+        iterations, lanes, memory_kib = params
+
+        return Argon2id(
+            salt=salt,
+            length=_KEY_SIZE,
+            iterations=iterations,
+            lanes=lanes,
+            memory_cost=memory_kib,
+        ).derive(_normalized(passphrase))
+
+    # ....................... #
+
+    def _read(self) -> bytes:
+        try:
+            descriptor = os.open(self.path, os.O_RDONLY)
+
+        except OSError as error:
+            raise exc.configuration(
+                f"Key file {self.path} cannot be read: {error.strerror}",
+                code="core.crypto.key_file_unreadable",
+            ) from error
+
+        # Judged on the open descriptor, not the path, so the file checked is the one read.
+        try:
+            _refuse_unsafe(self.path, os.fstat(descriptor))
+
+        except BaseException:
+            os.close(descriptor)
+
+            raise
+
+        with os.fdopen(descriptor, "rb") as handle:
+            return handle.read(_MAX_FILE_BYTES + 1)
+
+    # ....................... #
+
+    def _write(self, keys: Mapping[str, bytearray], passphrase: str) -> None:
+        if not passphrase:
+            raise _invalid_input("A key file passphrase must not be empty")
+
+        for key_id in keys:
+            if not 0 < len(key_id.encode()) <= _MAX_KEY_ID_BYTES:
+                raise _invalid_input(
+                    f"A master key id must be 1 to {_MAX_KEY_ID_BYTES} UTF-8 bytes"
+                )
+
+        params = (self.iterations, self.lanes, self.memory_kib)
+        salt = secure_random_bytes(_SALT_SIZE)
+        nonce = secure_random_bytes(_NONCE_SIZE)
+        header = _HEADER.pack(_MAGIC, _VERSION, _KDF_ARGON2ID, *params, salt, nonce)
+        plaintext = _encode_keys(keys)
+
+        try:
+            sealed = header + AESGCM(self._kek(passphrase, salt, params)).encrypt(
+                nonce, plaintext, header
+            )
+
+        finally:
+            _zero(plaintext)
+
+        self._land(sealed)
+
+    # ....................... #
+
+    def _land(self, blob: bytes) -> None:
+        """Put *blob* at :attr:`path` whole or not at all, and make the rename durable."""
+
+        directory = self.path.parent
+        descriptor, staged = tempfile.mkstemp(dir=directory, prefix=f".{self.path.name}.")
+
+        try:
+            with os.fdopen(descriptor, "wb") as handle:
+                handle.write(blob)
+                handle.flush()
+                os.fsync(handle.fileno())
+
+            os.replace(staged, self.path)
+
+        except BaseException:
+            Path(staged).unlink(missing_ok=True)
+
+            raise
+
+        directory_descriptor = os.open(directory, os.O_RDONLY)
+
+        try:
+            os.fsync(directory_descriptor)
+
+        finally:
+            os.close(directory_descriptor)

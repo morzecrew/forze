@@ -32,6 +32,7 @@ from forze.application.contracts.crypto import (
     KeyDirectoryWithPrevious,
     KeyManagementPort,
     KeyRef,
+    LockableKeyManagementPort,
     SyncKeyDirectoryPort,
     SyncKeyDirectoryWithPrevious,
     SyncKeyManagementPort,
@@ -370,6 +371,33 @@ class Keyring:
     _n_enc_hits: int = attrs.field(default=0, init=False)
     _n_dec_hits: int = attrs.field(default=0, init=False)
     _n_cold: int = attrs.field(default=0, init=False)
+
+    # ....................... #
+
+    def __attrs_post_init__(self) -> None:
+        # A backend that can lock tells this keyring when it does, so no data key cached
+        # here outlives the master keys it was unwrapped with.
+        if isinstance(self.kms, LockableKeyManagementPort):
+            self.kms.on_lock(self.purge)
+
+    # ....................... #
+
+    def purge(self) -> None:
+        """Drop every cached data key, on the encrypt and the decrypt path alike.
+
+        For a backend whose key material just went away (a lock, a revocation): until the
+        next fill, every value is sealed or opened through the KMS again, which refuses if
+        it can no longer unwrap. Also forgets the tenant-to-key resolutions, which hold no
+        secret but are re-read the same way. Called by a lockable backend on each lock
+        (:class:`~forze.application.contracts.crypto.LockableKeyManagementPort`).
+
+        It cannot reach what an operation already in flight holds: a stream being sealed
+        or opened, or a decrypt snapshot taken for one batch, finishes with its key.
+        """
+
+        self._enc_cache.clear()
+        self._dec_cache.clear()
+        self._tenant_key.clear()
 
     # ....................... #
 

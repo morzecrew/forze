@@ -1,6 +1,6 @@
 """Ports for key management and value-level encryption."""
 
-from collections.abc import AsyncIterator, Awaitable, Iterable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from typing import Protocol, runtime_checkable
 
 from forze.application.contracts.tenancy import TenantIdentity
@@ -107,6 +107,29 @@ class SyncKeyManagementPort(Protocol):
         key_ref: KeyRef,
     ) -> bytes:
         """Synchronous twin of :meth:`KeyManagementPort.unwrap_data_key`."""
+
+        ...  # pragma: no cover
+
+
+# ....................... #
+
+
+@runtime_checkable
+class LockableKeyManagementPort(Protocol):
+    """A key manager that can drop its key material at runtime, and says when it does.
+
+    Locking a backend stops new wraps and unwraps, but a keyring over it still holds the
+    data keys it already unwrapped, and would go on sealing and opening values with them.
+    A :class:`~forze.application.integrations.crypto.Keyring` built over a backend that
+    implements this registers its ``purge`` here, so the cached data keys go with the
+    master keys. Shipped implementation: ``LockableKeyManagement`` in ``forze_kms.local``.
+    """
+
+    def on_lock(self, callback: Callable[[], None]) -> None:
+        """Call *callback* each time the backend locks, after its key material is dropped.
+
+        :param callback: Takes no arguments; the keyring passes its ``purge``.
+        """
 
         ...  # pragma: no cover
 

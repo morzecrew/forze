@@ -7,13 +7,18 @@ this subpackage — unlike its cloud siblings — needs no extra to import.
 
 See :class:`~forze_kms.local.LocalKeyManagement` for the threat model (master
 keys live in process memory and configuration; the operator's host is the trust
-boundary) and for wiring and rotation-overlap examples.
+boundary) and for wiring and rotation-overlap examples. To keep the keys off the
+disk, seal them in a :class:`~forze_kms.local.PassphraseKeyFile` and start the app
+locked with :class:`~forze_kms.local.LockableKeyManagement`.
 """
 
-from .adapters import LocalKeyManagement
+from .adapters import LocalKeyManagement, LockableKeyManagement
+from .key_file import PassphraseKeyFile
 
 # ----------------------- #
 
 __all__ = [
     "LocalKeyManagement",
+    "LockableKeyManagement",
+    "PassphraseKeyFile",
 ]

@@ -66,10 +66,15 @@ In a fleet every replica must hold the same key map. Each instance logs its key
 ids and a one-way :attr:`~LocalKeyManagement.fingerprint` at construction —
 compare that value across replicas to spot key-map drift before it surfaces as
 unwrap errors.
+
+To keep the master keys off the disk, seal them under an operator passphrase with
+:class:`~forze_kms.local.PassphraseKeyFile` and wire
+:class:`LockableKeyManagement`: the app starts locked and the keys exist only in
+memory, between an unlock and the next lock.
 """
 
 import hashlib
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from types import MappingProxyType
 from typing import final
 
@@ -78,7 +83,7 @@ from cryptography.hazmat.primitives.hashes import SHA256
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 from forze.application.contracts.crypto import AesGcmAead, DataKey, KeyRef
-from forze.base.exceptions import exc
+from forze.base.exceptions import CoreException, exc
 from forze.base.logging import get_logger
 from forze.base.primitives import secure_random_bytes
 
@@ -116,7 +121,7 @@ _WRAPPED_SIZE_V2 = 1 + _WRAP_SALT_SIZE + _NONCE_SIZE + _DEK_SIZE + _TAG_SIZE
 # ....................... #
 
 
-def _copy_keys(keys: Mapping[str, bytes]) -> Mapping[str, bytes]:
+def _copy_keys(keys: Mapping[str, bytes | bytearray]) -> Mapping[str, bytes | bytearray]:
     return MappingProxyType(dict(keys))
 
 
@@ -128,10 +133,12 @@ def _copy_keys(keys: Mapping[str, bytes]) -> Mapping[str, bytes]:
 class LocalKeyManagement:
     """Wrap/unwrap data keys under local master keys (AES-256-GCM), by key id."""
 
-    keys: Mapping[str, bytes] = attrs.field(repr=False, converter=_copy_keys)
+    keys: Mapping[str, bytes | bytearray] = attrs.field(repr=False, converter=_copy_keys)
     """Key id → raw 32-byte key-encryption key; never logged (``repr`` suppressed).
     Detached into a read-only view at construction, so neither mutating the source
     mapping nor writing through this attribute can change the validated key set.
+    A ``bytearray`` value is held as given, not copied, so its owner can overwrite it
+    once the adapter is dropped — :meth:`LockableKeyManagement.lock` does.
 
     Holds the active key and, during a rotation overlap, the previous one(s) —
     which key seals a new envelope is decided by the directory-resolved
@@ -197,7 +204,7 @@ class LocalKeyManagement:
 
     # ....................... #
 
-    def _master_key(self, key_ref: KeyRef) -> bytes:
+    def _master_key(self, key_ref: KeyRef) -> bytes | bytearray:
         key = self.keys.get(key_ref.key_id)
 
         if key is None:
@@ -219,7 +226,7 @@ class LocalKeyManagement:
     # ....................... #
 
     @staticmethod
-    def _wrap_subkey(master: bytes, salt: bytes) -> bytes:
+    def _wrap_subkey(master: bytes | bytearray, salt: bytes) -> bytes:
         """The per-wrap AES key: HKDF-SHA256 of the master key under a fresh salt.
 
         Each envelope's salt is CSPRNG-random and stored alongside it, so every
@@ -261,7 +268,7 @@ class LocalKeyManagement:
         # 93-byte v2 envelope, so the dispatch is unambiguous.
         if len(wrapped) == _WRAPPED_SIZE_V1:
             return self._aead.open(
-                key=self._master_key(key_ref),
+                key=bytes(self._master_key(key_ref)),
                 nonce=wrapped[:_NONCE_SIZE],
                 ciphertext=wrapped[_NONCE_SIZE:],
                 aad=self._aad(key_ref),
@@ -284,6 +291,168 @@ class LocalKeyManagement:
             ciphertext=ciphertext,
             aad=self._aad(key_ref),
         )
+
+    # ....................... #
+
+    async def generate_data_key(self, key_ref: KeyRef) -> DataKey:
+        return self.generate_data_key_sync(key_ref)
+
+    # ....................... #
+
+    async def unwrap_data_key(self, *, wrapped: bytes, key_ref: KeyRef) -> bytes:
+        return self.unwrap_data_key_sync(wrapped=wrapped, key_ref=key_ref)
+
+
+# ....................... #
+
+
+def _locked() -> CoreException:
+    return exc.unavailable(
+        "Encryption keys are locked; unlock them to continue",
+        code="core.crypto.locked",
+    )
+
+
+# ....................... #
+
+
+@final
+@attrs.define(slots=True, eq=False)
+class LockableKeyManagement:
+    """:class:`LocalKeyManagement` that starts locked and can be unlocked and locked again.
+
+    Deps are wired at boot, before an operator can type a passphrase, so this is what
+    ``CryptoDepsModule(kms=...)`` gets: an adapter with no keys yet. Until
+    :meth:`unlock`, and again after :meth:`lock`, every call raises ``unavailable``
+    with code ``core.crypto.locked``, which the FastAPI edge renders as 503 — a frontend
+    can show its unlock screen on it. :meth:`health` answers ``("locked", False)``
+    meanwhile, so naming this adapter's dep key in a readiness probe reports the
+    process not ready instead of letting requests fail.
+
+    A wrapper rather than a state on :class:`LocalKeyManagement`, which stays frozen and
+    always holds keys: unlocking builds one, so the key-size checks, the wrap format and
+    the fingerprint log line are that class's.
+
+    Keys in memory are best effort: :meth:`lock` overwrites the ``bytearray`` it holds,
+    but copies made on the way in (a decrypted key file, a passphrase string, bytes
+    handed to it) are immutable and linger until the allocator reuses them. Where that
+    matters, lock by restarting the process. Call :meth:`unlock` and :meth:`lock` on the
+    event loop, where the keyring calls this adapter, so neither lands mid-wrap.
+    """
+
+    _local: LocalKeyManagement | None = attrs.field(default=None, init=False, repr=False)
+    _held: list[bytearray] = attrs.field(factory=list, init=False, repr=False)
+    _on_lock: list[Callable[[], None]] = attrs.field(factory=list, init=False, repr=False)
+
+    # ....................... #
+
+    @property
+    def locked(self) -> bool:
+        """Whether no keys are installed, so every call refuses."""
+
+        return self._local is None
+
+    # ....................... #
+
+    def unlock(self, master_keys: Mapping[str, bytes | bytearray]) -> None:
+        """Install *master_keys*, replacing (and locking away) any installed before.
+
+        A ``bytearray`` value is taken over as it is — :meth:`lock` overwrites it — and
+        any other value is copied into one, as is a buffer already installed (it is
+        about to be overwritten). Typically the map
+        :meth:`~forze_kms.local.PassphraseKeyFile.unlock` returns.
+
+        :param master_keys: Key id → raw 32-byte master key, as for
+            :class:`LocalKeyManagement`.
+        :raises CoreException: ``configuration`` (``core.crypto.master_key_invalid``) —
+            the map is empty or a key is not 32 bytes; nothing changes then.
+        """
+
+        held = {
+            key_id: (
+                key
+                if isinstance(key, bytearray) and all(key is not mine for mine in self._held)
+                else bytearray(key)
+            )
+            for key_id, key in master_keys.items()
+        }
+        local = LocalKeyManagement(held)  # validates (and logs) before anything is replaced
+
+        self._drop()
+        self._local = local
+        self._held = list(held.values())
+
+    # ....................... #
+
+    def lock(self) -> None:
+        """Drop the keys, overwrite the buffers holding them, and purge keyring caches.
+
+        Every keyring built over this adapter registered its purge through
+        :meth:`on_lock`, so no data key it unwrapped survives the call. A no-op when
+        already locked, apart from re-running the purges.
+        """
+
+        if self._drop():
+            logger.info("Local KMS locked")
+
+    # ....................... #
+
+    def _drop(self) -> bool:
+        """Drop and overwrite the installed keys, purge, and say whether any were installed."""
+
+        was_unlocked = self._local is not None
+        self._local = None
+
+        for key in self._held:
+            key[:] = bytes(len(key))
+
+        self._held = []
+
+        for purge in self._on_lock:
+            purge()
+
+        return was_unlocked
+
+    # ....................... #
+
+    def on_lock(self, callback: Callable[[], None]) -> None:
+        """Run *callback* on every :meth:`lock`, after the keys are dropped.
+
+        :param callback: Takes no arguments; a keyring passes its ``purge``.
+        """
+
+        self._on_lock.append(callback)
+
+    # ....................... #
+
+    async def health(self) -> tuple[str, bool]:
+        """``("locked", False)`` until unlocked, then ``("unlocked", True)``.
+
+        The readiness probe's client signature: name ``KeyManagementDepKey`` in
+        ``attach_readiness_route(probes=...)`` to report a locked process not ready.
+        """
+
+        return ("locked", False) if self._local is None else ("unlocked", True)
+
+    # ....................... #
+
+    def _unlocked(self) -> LocalKeyManagement:
+        local = self._local
+
+        if local is None:
+            raise _locked()
+
+        return local
+
+    # ....................... #
+
+    def generate_data_key_sync(self, key_ref: KeyRef) -> DataKey:
+        return self._unlocked().generate_data_key_sync(key_ref)
+
+    # ....................... #
+
+    def unwrap_data_key_sync(self, *, wrapped: bytes, key_ref: KeyRef) -> bytes:
+        return self._unlocked().unwrap_data_key_sync(wrapped=wrapped, key_ref=key_ref)
 
     # ....................... #
 
