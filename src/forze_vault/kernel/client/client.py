@@ -667,34 +667,7 @@ class VaultClient(VaultClientPort):
                 details={"error": str(e)},
             ) from e
 
-        data = response.get("data", {})
-        keys = data.get("keys", {})
-        version = data.get("latest_version") if key_version is None else key_version
-
-        entry = (  # pyright: ignore[reportUnknownVariableType]
-            keys.get(str(version))  # pyright: ignore[reportUnknownMemberType]
-            if isinstance(keys, dict)
-            else None
-        )
-
-        if key_version is not None and entry is None:
-            raise exc.not_found(
-                f"No version {key_version} of Transit key {key_name!r}",
-                details={"key": key_name, "version": key_version},
-            )
-
-        public_key = (  # pyright: ignore[reportUnknownVariableType]
-            entry.get("public_key")  # pyright: ignore[reportUnknownMemberType]
-            if isinstance(entry, dict)
-            else None
-        )
-
-        if not isinstance(public_key, str) or not isinstance(version, int):
-            raise exc.infrastructure(
-                f"Vault transit key {key_name!r} has no readable public key",
-            )
-
-        return public_key, version
+        return _transit_public_key_entry(response.get("data", {}), key_name, key_version)
 
     # ....................... #
 
@@ -1005,3 +978,50 @@ class VaultClient(VaultClientPort):
 
         except Exception as e:
             return str(e), False
+
+
+# ....................... #
+
+
+def _transit_public_key_entry(
+    data: Any,
+    key_name: str,
+    key_version: int | None,
+) -> tuple[str, int]:
+    """Pick a version's public key out of a Transit ``read_key`` response's ``data``.
+
+    :param data: The response's ``data`` mapping.
+    :param key_name: Transit key name, for errors.
+    :param key_version: Version to pick; the latest when ``None``.
+    :returns: ``(public_key, version)``.
+    :raises CoreException: ``not_found`` for a requested version the key does not have,
+        ``infrastructure`` when the response carries no readable public key.
+    """
+
+    keys = data.get("keys", {})
+    version = data.get("latest_version") if key_version is None else key_version
+
+    entry = (  # pyright: ignore[reportUnknownVariableType]
+        keys.get(str(version))  # pyright: ignore[reportUnknownMemberType]
+        if isinstance(keys, dict)
+        else None
+    )
+
+    if key_version is not None and entry is None:
+        raise exc.not_found(
+            f"No version {key_version} of Transit key {key_name!r}",
+            details={"key": key_name, "version": key_version},
+        )
+
+    public_key = (  # pyright: ignore[reportUnknownVariableType]
+        entry.get("public_key")  # pyright: ignore[reportUnknownMemberType]
+        if isinstance(entry, dict)
+        else None
+    )
+
+    if not isinstance(public_key, str) or not isinstance(version, int):
+        raise exc.infrastructure(
+            f"Vault transit key {key_name!r} has no readable public key",
+        )
+
+    return public_key, version
