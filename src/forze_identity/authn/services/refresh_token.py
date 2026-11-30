@@ -60,11 +60,14 @@ class RefreshTokenService(HmacTokenService):
     # ....................... #
 
     def generate_token(self, context: AuthnContext | None = None) -> str:
-        """Mint a token, carrying *context* (its methods and time, not its session) if given."""
+        """Mint a token, carrying *context* (its methods and time, not its session) if given.
+
+        A context recording no check (a session id alone) is carried as none.
+        """
 
         token = super().generate_token()
 
-        if context is None:
+        if context is None or (not context.amr and context.auth_time is None):
             return token
 
         body: dict[str, Any] = {"amr": sorted(context.amr)}

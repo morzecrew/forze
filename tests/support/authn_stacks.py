@@ -7,9 +7,11 @@ a failed transaction, as a database would.
 
 from __future__ import annotations
 
+from typing import Any
 from uuid import UUID, uuid4
 
 from forze.application.contracts.authz import PrincipalRegistryDepKey
+from forze.application.contracts.counter import CounterDepKey
 from forze.application.contracts.document import DocumentCommandDepKey, DocumentQueryDepKey
 from forze.application.contracts.transaction import TransactionManagerDepKey
 from forze.application.execution import Deps, ExecutionContext
@@ -26,7 +28,11 @@ from forze_identity.authz.application.specs import policy_principal_spec
 from forze_identity.authz.domain.models.policy_principal import CreatePolicyPrincipalCmd
 from forze_identity.authz.execution.deps.deps import ConfigurablePrincipalRegistry
 from forze_mock import MockDepsModule, MockStateDepKey
-from forze_mock.execution.factories import ConfigurableMockDocument, mock_journal_txmanager
+from forze_mock.execution.factories import (
+    ConfigurableMockCounter,
+    ConfigurableMockDocument,
+    mock_journal_txmanager,
+)
 
 # ----------------------- #
 
@@ -43,9 +49,9 @@ AUTHN_KERNEL = AuthnKernelConfig(
 """The identity stack's kernel: HS256 access tokens signed with ``b"k" * 32``."""
 
 
-def identity_authn_context(*extra: Deps, tx: bool = True) -> ExecutionContext:
-    """The identity plane's adapters over mock documents and the journal transaction manager,
-    plus *extra*."""
+def identity_authn_context(*extra: Deps, tx: bool = True, **module: Any) -> ExecutionContext:
+    """The identity plane's adapters over mock documents, the mock counter and the journal
+    transaction manager, plus *extra*. *module* adds or overrides ``AuthnDepsModule`` fields."""
 
     mock = MockDepsModule()
     document = ConfigurableMockDocument(module=mock)
@@ -69,6 +75,7 @@ def identity_authn_context(*extra: Deps, tx: bool = True) -> ExecutionContext:
             password_lifecycle={AUTHN_ROUTE},
             password_account_provisioning={AUTHN_ROUTE},
             password_reset={AUTHN_ROUTE},
+            **module,
         )()
         .merge(
             Deps.routed(
@@ -79,7 +86,11 @@ def identity_authn_context(*extra: Deps, tx: bool = True) -> ExecutionContext:
                 }
             )
         )
-        .merge(Deps.plain({MockStateDepKey: mock.state}))
+        .merge(
+            Deps.plain(
+                {MockStateDepKey: mock.state, CounterDepKey: ConfigurableMockCounter(module=mock)}
+            )
+        )
     )
 
     if tx:
@@ -88,10 +99,11 @@ def identity_authn_context(*extra: Deps, tx: bool = True) -> ExecutionContext:
     return context_from_deps(deps, *extra)
 
 
-def mock_authn_context(*extra: Deps) -> ExecutionContext:
-    """The mock token lifecycle, plus *extra* (winning over the mock's own registrations)."""
+def mock_authn_context(*extra: Deps, **module: Any) -> ExecutionContext:
+    """The mock token lifecycle, plus *extra* (winning over the mock's own registrations).
+    *module* sets ``MockDepsModule`` fields."""
 
-    return context_from_deps(MockDepsModule()(), *extra)
+    return context_from_deps(MockDepsModule(**module)(), *extra)
 
 
 async def stack_principal(ctx: ExecutionContext) -> UUID:

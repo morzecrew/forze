@@ -24,6 +24,7 @@ from forze.application.contracts.authn import (
     PrincipalEligibilityDepKey,
     PrincipalEpochDepKey,
     PrincipalResolverDepKey,
+    ReauthenticationDepKey,
     RevocationStatesDepKey,
     TokenLifecycleDepKey,
     TokenVerifierDepKey,
@@ -240,6 +241,7 @@ from forze_mock.execution.factories import (
     ConfigurableMockProcedure,
     ConfigurableMockPubSub,
     ConfigurableMockQueue,
+    ConfigurableMockReauthentication,
     ConfigurableMockRevocationStates,
     ConfigurableMockSandbox,
     ConfigurableMockSearch,
@@ -644,6 +646,7 @@ class MockDepsModule(DepsModule):
         token_lifecycle = ConfigurableMockTokenLifecycle(module=self)
         password_lifecycle = ConfigurableMockPasswordLifecycle(module=self)
         password_reset = ConfigurableMockPasswordReset(module=self)
+        reauthentication = ConfigurableMockReauthentication(module=self)
 
         # Identity deps are registered ROUTED with configurable factories — the
         # same shape the real identity modules use — so kit handlers, hooks, and
@@ -665,6 +668,7 @@ class MockDepsModule(DepsModule):
             TokenLifecycleDepKey: dict.fromkeys(authn_keys, token_lifecycle),
             PasswordLifecycleDepKey: dict.fromkeys(authn_keys, password_lifecycle),
             PasswordResetDepKey: dict.fromkeys(authn_keys, password_reset),
+            ReauthenticationDepKey: dict.fromkeys(authn_keys, reauthentication),
             ApiKeyLifecycleDepKey: route_stubs(MockApiKeyLifecyclePort, authn_keys),
             PasswordAccountProvisioningDepKey: route_stubs(
                 MockPasswordAccountProvisioningPort, authn_keys

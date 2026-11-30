@@ -14,6 +14,7 @@ from forze.application.contracts.authn.events import (
     AuthnEventEmitter,
     AuthnEventKind,
     login_digest,
+    principal_digest,
 )
 from forze.application.contracts.authn.ports.authn import AuthnPort
 from forze.application.contracts.authn.ports.deactivation import (
@@ -23,6 +24,7 @@ from forze.application.contracts.authn.ports.eligibility import PrincipalEligibi
 from forze.application.contracts.authn.ports.lifecycle import (
     ApiKeyLifecyclePort,
     PasswordLifecyclePort,
+    ReauthenticationPort,
     RefreshTokenReuseError,
     TokenLifecyclePort,
 )
@@ -40,6 +42,7 @@ from forze.application.contracts.authn.value_objects.assertion import VerifiedAs
 from forze.application.contracts.authn.value_objects.credentials import (
     AccessTokenCredentials,
     ApiKeyCredentials,
+    FactorCredentials,
     PasswordCredentials,
     RefreshTokenCredentials,
 )
@@ -56,6 +59,11 @@ from forze.application.contracts.authn.value_objects.tokens import (
     IssuedPasswordReset,
     IssuedRefreshToken,
     IssuedTokens,
+)
+from forze.application.integrations.authn import (
+    LOCKED_LOGIN_CODE,
+    LOCKED_LOGIN_MSG,
+    LoginLockoutGuard,
 )
 from forze.base.exceptions import CoreException, exc
 from forze.base.primitives import StrKey, utcnow, uuid4
@@ -327,6 +335,7 @@ class MockTokenVerifierPort(TokenVerifierPort):
             raise exc.authentication("Invalid token")
 
         context: AuthnContext | None = issued.get("context")
+        sid = str(issued.get("session_id"))
 
         return VerifiedAssertion(
             issuer="mock",
@@ -338,10 +347,11 @@ class MockTokenVerifierPort(TokenVerifierPort):
                 "sid": issued.get("session_id"),
                 "tid": issued.get("tenant_id"),
             },
-            # As the real verifier reads ``amr``/``auth_time`` with the token's ``sid``.
-            context=None
+            # As the real verifier reads ``amr``/``auth_time`` with the token's ``sid``, and a
+            # token carrying neither as a session-only context.
+            context=AuthnContext(session_id=sid)
             if context is None
-            else attrs.evolve(context, session_id=str(issued.get("session_id"))),
+            else attrs.evolve(context, session_id=sid),
         )
 
 
@@ -444,6 +454,9 @@ class MockTokenLifecyclePort(TokenLifecyclePort):
       unchanged. Presenting an already-rotated
       refresh token is reuse — the whole family is revoked before the uniform
       ``Invalid refresh token`` error (the real family-revocation semantics).
+    - **reissue** — rotates the session the identity's context names, as a refresh
+      does, into one carrying that context (a reauthentication); refused with
+      ``session_revoked`` for a session it cannot rotate.
     - **revoke** — marks every session of the principal revoked ("log out
       everywhere"); subsequent verification of session-bound access tokens fails.
 
@@ -595,6 +608,61 @@ class MockTokenLifecyclePort(TokenLifecyclePort):
 
     # ....................... #
 
+    async def reissue_tokens(self, identity: AuthnIdentity) -> IssuedTokens:
+        # Mirrors the real lifecycle, refusal by refusal.
+        if identity.actor is not None:
+            raise exc.authorization(
+                "A delegated caller cannot mint a session for the principal it acts for",
+                code="delegate_denied",
+            )
+
+        session_id = identity.context.session_id if identity.context is not None else None
+
+        if session_id is None:
+            raise exc.authorization(
+                "This credential has no session to reauthenticate",
+                code="reauthentication_unavailable",
+            )
+
+        if self.eligibility is not None:
+            await self.eligibility.require_authentication_allowed(
+                identity.principal_id,
+                for_update=True,
+            )
+
+        ensure_mock_tx_writable(store=f"identity:authn:{self.route}")
+
+        now = utcnow()
+
+        with self.state.lock:
+            store = _route_store(self.state, self.route)
+            old_session = _sessions(store).get(session_id)
+
+            if (
+                old_session is None
+                or old_session.get("revoked_at") is not None
+                or old_session.get("rotated_at") is not None
+                or old_session.get("principal_id") != str(identity.principal_id)
+                or old_session["expires_at"] <= now
+            ):
+                raise exc.authentication("Session revoked", code="session_revoked")
+
+            tokens, new_sid = self._mint(
+                store,
+                principal_id=str(identity.principal_id),
+                tenant_id=old_session.get("tenant_id"),
+                family_id=str(old_session["family_id"]),
+                now=now,
+                context=identity.context,
+            )
+
+            old_session["rotated_at"] = now
+            old_session["replaced_by"] = new_sid
+
+        return tokens
+
+    # ....................... #
+
     async def revoke_tokens(self, identity: AuthnIdentity) -> None:
         ensure_mock_tx_writable(store=f"identity:authn:{self.route}")
 
@@ -725,11 +793,16 @@ class MockTokenLifecyclePort(TokenLifecyclePort):
         """Create a session + access token pair; returns the bundle and new sid.
 
         The session and its access token keep *context* without its session id, as the real
-        refresh token carries only the methods and the time.
+        refresh token carries only the methods and the time; a context recording no check (a
+        session id alone) is kept as none.
         """
 
         sid = uuid4().hex
-        context = None if context is None else attrs.evolve(context, session_id=None)
+        context = (
+            None
+            if context is None or (not context.amr and context.auth_time is None)
+            else attrs.evolve(context, session_id=None)
+        )
         access_token = f"mock_access_{uuid4().hex}"
         refresh_token = f"mock_refresh_{uuid4().hex}"
 
@@ -860,6 +933,101 @@ class MockPasswordLifecyclePort(PasswordLifecyclePort):
                 AuthnEventKind.PASSWORD_CHANGED,
                 principal_id=identity.principal_id,
             )
+
+
+@final
+@attrs.define(slots=True, kw_only=True)
+class MockReauthenticationPort(ReauthenticationPort):
+    """In-memory password re-check mirroring ``ReauthenticationAdapter``.
+
+    Checks the seeded password of the account whose ``principal_map`` entry resolves to the
+    identity's principal. With a lockout guard, every check counts on the principal's key
+    (:func:`principal_digest`), a locked key raises ``login_locked`` first, and a right
+    password resets it. A wrong password or a principal without a seeded password raises the
+    uniform ``invalid_credentials``. A right one returns ``amr={"pwd"}`` stamped now, on the
+    identity's session. Unlike the real adapter it runs without a lockout guard when the
+    module configures none, as ``MockDepsModule``'s lockout is off by default.
+    """
+
+    state: MockState
+    route: str = "main"
+
+    lockout: LoginLockoutGuard | None = None
+    """Optional lockout guard the checks count on (mirrors the real adapter)."""
+
+    events: AuthnEventEmitter | None = None
+    """Optional authn event emitter (mirrors the real adapter): ``LOGIN_LOCKED`` and
+    ``LOGIN_FAILED`` with ``stage="reauthenticate"``, ``REAUTHENTICATED`` on success."""
+
+    # ....................... #
+
+    async def reauthenticate(
+        self,
+        identity: AuthnIdentity,
+        credentials: FactorCredentials,
+    ) -> AuthnContext:
+        principal_id = identity.principal_id
+        digest = principal_digest(principal_id)
+
+        if self.lockout is not None:
+            locked_until = await self.lockout.locked_until(digest)
+
+            if locked_until is not None:
+                if self.events is not None:
+                    await self.events.emit(
+                        AuthnEventKind.LOGIN_LOCKED,
+                        principal_id=principal_id,
+                        login_digest=digest,
+                        details={"stage": "reauthenticate"},
+                    )
+
+                raise exc.throttled(
+                    LOCKED_LOGIN_MSG,
+                    code=LOCKED_LOGIN_CODE,
+                    details={"retry_at": locked_until},
+                )
+
+        with self.state.lock:
+            store = _route_store(self.state, self.route)
+            mapping = store.get("principal_map", {})
+            seeded = next(
+                (
+                    entry.get("password")
+                    for entry in store.get("passwords", {}).values()
+                    if str(mapping.get(str(entry.get("subject")))) == str(principal_id)
+                ),
+                None,
+            )
+
+        if seeded is None or seeded != credentials.password:
+            if self.lockout is not None:
+                await self.lockout.record_failure(digest)
+
+            if self.events is not None:
+                await self.events.emit(
+                    AuthnEventKind.LOGIN_FAILED,
+                    principal_id=principal_id,
+                    login_digest=digest,
+                    details={"stage": "reauthenticate", "factor": "password"},
+                )
+
+            raise exc.authentication("Invalid credentials", code="invalid_credentials")
+
+        if self.lockout is not None:
+            await self.lockout.record_success(digest)
+
+        if self.events is not None:
+            await self.events.emit(
+                AuthnEventKind.REAUTHENTICATED,
+                principal_id=principal_id,
+                details={"factor": "password"},
+            )
+
+        return AuthnContext(
+            amr=frozenset({"pwd"}),
+            auth_time=utcnow(),
+            session_id=identity.context.session_id if identity.context is not None else None,
+        )
 
 
 @final

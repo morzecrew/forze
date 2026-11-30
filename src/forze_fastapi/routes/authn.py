@@ -29,6 +29,10 @@ Authentication posture (read this before exposing the router):
   ``reset_events`` outbox seam of ``build_authn_registry`` (or a custom
   handler). Rate-limit this route at the edge; it is an unauthenticated write.
   ``/password-reset/confirm`` answers a uniform 401 for every bad-token flavor.
+- ``/reauthenticate`` exists only when the spec sets ``mfa=MfaPolicy(reauthentication=True)``.
+  It needs a bound identity whose token names a session (``AuthnRequired``), checks the
+  password again and answers a fresh token pair for that session; in cookie mode it rotates
+  both cookies behind the access cookie's CSRF gate, like login. It is not an anonymous path.
 - ``/logout`` and ``/change-password`` are self-guarding at the *handler* level:
   ``build_authn_registry`` binds no before-hooks, but both handlers resolve the
   bound :class:`~forze.application.contracts.authn.AuthnIdentity` and raise a
@@ -311,7 +315,7 @@ def _cookie_bindings(
     cookies: AuthnCookieCarrier,
     logout_by_refresh_token: OperationRunner,
 ) -> Mapping[str, RouteBinding]:
-    """The action bindings with login/refresh/logout swapped to cookie mode."""
+    """The action bindings with login/refresh/reauthenticate/logout swapped to cookie mode."""
 
     bindings = dict(_AUTHN_BINDINGS)
     bindings[AuthnKernelOp.PASSWORD_LOGIN] = attrs.evolve(
@@ -320,6 +324,9 @@ def _cookie_bindings(
     )
     bindings[AuthnKernelOp.REFRESH_TOKENS] = attrs.evolve(
         bindings[AuthnKernelOp.REFRESH_TOKENS], build=_cookie_refresh_endpoint(cookies)
+    )
+    bindings[AuthnKernelOp.REAUTHENTICATE] = attrs.evolve(
+        bindings[AuthnKernelOp.REAUTHENTICATE], build=_cookie_token_endpoint(cookies)
     )
     bindings[AuthnKernelOp.LOGOUT] = attrs.evolve(
         bindings[AuthnKernelOp.LOGOUT],
@@ -338,6 +345,9 @@ _AUTHN_BINDINGS: Mapping[str, RouteBinding] = {
     # nothing — no body in, 204 out.
     AuthnKernelOp.LOGOUT: RouteBinding(
         method="POST", path="/logout", build=_no_body_endpoint, status_code=204
+    ),
+    AuthnKernelOp.REAUTHENTICATE: RouteBinding(
+        method="POST", path="/reauthenticate", build=body_endpoint
     ),
     AuthnKernelOp.CHANGE_PASSWORD: RouteBinding(
         method="POST",
@@ -468,6 +478,8 @@ def attach_authn_routes(
     - ``POST /login`` → ``password_login`` (200, token response DTO)
     - ``POST /refresh`` → ``refresh_tokens`` (200, token response DTO)
     - ``POST /logout`` → ``logout`` (204, no request body)
+    - ``POST /reauthenticate`` → ``reauthenticate`` (200, token response DTO), only when the
+      spec sets ``MfaPolicy(reauthentication=True)``
     - ``POST /change-password`` → ``change_password`` (204)
     - ``POST /password-reset/request`` → ``request_password_reset`` (202, uniform ack DTO)
     - ``POST /password-reset/confirm`` → ``reset_password`` (204)
@@ -527,7 +539,8 @@ def attach_authn_routes(
             precedence); ``/logout`` revokes the session the access cookie's identity
             or, without one, the refresh cookie names (``logout_by_refresh_token``,
             which gets no route of its own), and expires both cookies.
-            ``/login`` and ``/logout`` apply the same gate on every request. Point
+            ``/login``, ``/logout`` and ``/reauthenticate`` apply the same gate on every
+            request, and ``/reauthenticate`` rotates both cookies. Point
             ``CookieTokenAuthn`` at the carrier's access cookie, and list the
             login, refresh and logout paths in the security middleware's
             ``anonymous_paths`` so a stale access cookie cannot 401 them (a 401'd

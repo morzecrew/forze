@@ -23,6 +23,7 @@ from forze.application.contracts.authn import (
     PrincipalEligibilityDepPort,
     PrincipalResolverDepKey,
     PrincipalResolverDepPort,
+    ReauthenticationDepKey,
     TokenLifecycleDepKey,
     TokenVerifierDepKey,
     TokenVerifierDepPort,
@@ -55,6 +56,7 @@ from .deps import (
     ConfigurablePasswordReset,
     ConfigurablePolicyPrincipalEligibility,
     ConfigurablePrincipalDeactivation,
+    ConfigurableReauthentication,
     ConfigurableTokenLifecycle,
 )
 
@@ -158,6 +160,14 @@ class AuthnDepsModule(DepsModule):
     )
     """Authn routes that expose cascaded principal deactivation."""
 
+    reauthentication: Collection[StrKey] | None = attrs.field(
+        default=None,
+        converter=_normalize_route_set,
+    )
+    """Authn routes that check a factor again for step-up (``reauthenticate``; requires
+    ``kernel.password``). Re-checks count on :attr:`lockout` per principal; without one the
+    module refuses construction unless :attr:`acknowledge_no_lockout`."""
+
     authz_route: StrKey | None = attrs.field(default=None)
     """Authz route name for :class:`PrincipalRegistryPort`: required when deactivation is
     registered, and used by API-key lifecycle routes to require that a delegation key's agent
@@ -221,6 +231,10 @@ class AuthnDepsModule(DepsModule):
     lockout_counter_route: StrKey = attrs.field(default=LOCKOUT_COUNTER_ROUTE)
     """Counter route the lockout guard resolves its ``CounterPort`` from."""
 
+    acknowledge_no_lockout: bool = attrs.field(default=False)
+    """Wire :attr:`reauthentication` routes without :attr:`lockout`, accepting that a stolen
+    session can then guess the password there unthrottled."""
+
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
@@ -249,6 +263,14 @@ class AuthnDepsModule(DepsModule):
                     "not stop its authentication; a production posture refuses it unless an "
                     "Exempt names authn_eligibility:<route>"
                 ),
+            )
+
+        if self.reauthentication and self.lockout is None and not self.acknowledge_no_lockout:
+            raise exc.configuration(
+                "reauthentication routes without a lockout let a stolen session guess the "
+                "password unthrottled: set lockout=LockoutConfig(...), or pass "
+                "acknowledge_no_lockout=True.",
+                code="reauthentication_lockout_missing",
             )
 
         # Every method resolves its principal through the route's one resolver, so a
@@ -285,6 +307,7 @@ class AuthnDepsModule(DepsModule):
             | _normalize_route_set(self.password_account_provisioning)
             | _normalize_route_set(self.password_reset)
             | _normalize_route_set(self.principal_deactivation)
+            | _normalize_route_set(self.reauthentication)
         )
 
     # ....................... #
@@ -332,8 +355,9 @@ class AuthnDepsModule(DepsModule):
         pap = _normalize_route_set(self.password_account_provisioning)
         pr = _normalize_route_set(self.password_reset)
         pd = _normalize_route_set(self.principal_deactivation)
+        ra = _normalize_route_set(self.reauthentication)
 
-        has_registrations = bool(authn_map or tl or pl or akl or pap or pr or pd)
+        has_registrations = bool(authn_map or tl or pl or akl or pap or pr or pd or ra)
 
         if not has_registrations:
             return Deps()
@@ -371,6 +395,7 @@ class AuthnDepsModule(DepsModule):
             api_key_lifecycle=akl,
             password_account_provisioning=pap,
             password_reset=pr,
+            reauthentication=ra,
             api_key_verifier_overrides=api_key_overrides_keys,
             token_verifier_overrides=token_overrides_keys,
         )
@@ -522,6 +547,23 @@ class AuthnDepsModule(DepsModule):
                                 ),
                             )
                             for name in pl
+                        },
+                    },
+                ),
+            )
+
+        if ra:
+            merged = merged.merge(
+                Deps.routed(
+                    {
+                        ReauthenticationDepKey: {
+                            name: ConfigurableReauthentication(
+                                shared=shared,
+                                lockout=self.lockout,
+                                lockout_counter_route=self.lockout_counter_route,
+                                acknowledge_no_lockout=self.acknowledge_no_lockout,
+                            )
+                            for name in ra
                         },
                     },
                 ),

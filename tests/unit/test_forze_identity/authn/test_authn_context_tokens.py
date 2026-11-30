@@ -132,7 +132,8 @@ async def test_an_identity_without_a_context_issues_tokens_without_one() -> None
     assert "amr" not in _claims(issued)
     assert "auth_time" not in _claims(issued)
     assert "." not in _refresh(issued)
-    assert (await stack.verify(issued)).context is None
+    # The ``sid`` alone: a session to rotate, no check the guard accepts.
+    assert (await stack.verify(issued)).context == AuthnContext(session_id=_claims(issued)["sid"])
 
 
 async def test_the_verifier_reads_the_context_back_with_the_session() -> None:
@@ -268,7 +269,7 @@ async def test_a_refresh_token_minted_before_the_segment_refreshes_without_a_con
     assert "amr" not in _claims(rotated)
     assert "auth_time" not in _claims(rotated)
     assert "." not in _refresh(rotated)
-    assert (await stack.verify(rotated)).context is None
+    assert (await stack.verify(rotated)).context == AuthnContext(session_id=_claims(rotated)["sid"])
 
 
 def test_both_digest_formats_are_pinned() -> None:

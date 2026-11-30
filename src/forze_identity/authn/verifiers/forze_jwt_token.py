@@ -54,9 +54,12 @@ class ForzeJwtTokenVerifier(TokenVerifierPort):
     revocation states instead, and the session row is read only on a miss.
 
     A token carrying ``amr`` or ``auth_time`` yields an assertion whose
-    :attr:`~VerifiedAssertion.context` holds them and its ``sid``; one carrying neither yields
-    none. A malformed ``amr`` (not a list of at most 8 non-empty strings of at most 32
-    characters) or ``auth_time`` (not an integer) is refused as ``invalid_access_token``.
+    :attr:`~VerifiedAssertion.context` holds them and its ``sid``. One carrying ``sid`` alone,
+    as tokens minted before the context existed do, yields a context holding only that session,
+    so the session can be reauthenticated; a step-up guard still reads it as no check. One
+    carrying none of the three yields none. A malformed ``amr`` (not a list of at most 8
+    non-empty strings of at most 32 characters) or ``auth_time`` (not an integer) is refused as
+    ``invalid_access_token``.
     """
 
     access_svc: AccessTokenService
@@ -198,10 +201,13 @@ def _invalid_token() -> CoreException:
 
 
 def _context_from_claims(claims: AccessTokenClaims) -> AuthnContext | None:
-    """The authentication context *claims* record, ``None`` when they record no check."""
+    """The authentication context *claims* record: a session-only one for a token carrying
+    ``sid`` alone, ``None`` for a token carrying none of ``amr``, ``auth_time`` and ``sid``."""
+
+    sid = claims.get("sid")
 
     if "amr" not in claims and "auth_time" not in claims:
-        return None
+        return AuthnContext(session_id=sid) if isinstance(sid, str) else None
 
     amr: object = claims.get("amr", [])
     auth_time: object = claims.get("auth_time")
@@ -215,8 +221,6 @@ def _context_from_claims(claims: AccessTokenClaims) -> AuthnContext | None:
 
     if auth_time is not None and (isinstance(auth_time, bool) or not isinstance(auth_time, int)):
         raise _invalid_token()
-
-    sid = claims.get("sid")
 
     try:
         return AuthnContext(

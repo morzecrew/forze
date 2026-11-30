@@ -237,7 +237,8 @@ class AccessTokenService:
         """Sign an access token.
 
         :param context: The identity's authentication context; its methods become ``amr`` and
-            its time ``auth_time``. ``None`` issues neither.
+            its time ``auth_time``. ``None``, or a context recording no check (a session id
+            alone), issues neither.
         """
 
         now = utcnow()
@@ -263,7 +264,7 @@ class AccessTokenService:
         if epoch is not None:
             payload["pep"] = epoch
 
-        if context is not None:
+        if context is not None and (context.amr or context.auth_time is not None):
             payload["amr"] = sorted(context.amr)
 
             if context.auth_time is not None:

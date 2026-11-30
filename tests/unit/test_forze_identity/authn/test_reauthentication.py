@@ -1,0 +1,530 @@
+"""Reauthentication on the identity plane: a factor checked again, the session rotated.
+
+The re-check replaces ``amr`` with the checked factor and stamps ``auth_time`` now. Failures
+count on a lockout key per principal, which no login string shares. ``reissue_tokens`` rotates
+the session the context names as a refresh would, so the old access token stops verifying and
+the old refresh token answers as after a refresh. A token carrying ``sid`` alone reads as a
+session-only context, and issuing writes that context as none.
+"""
+
+from __future__ import annotations
+
+import secrets
+from datetime import UTC, datetime, timedelta
+from typing import Any
+from unittest.mock import AsyncMock
+from uuid import UUID, uuid4
+
+import attrs
+import jwt
+import pytest
+
+from forze.application.contracts.authn import (
+    AuthnContext,
+    AuthnEvent,
+    AuthnEventEmitter,
+    AuthnEventKind,
+    AuthnEventSink,
+    AuthnIdentity,
+    IssuedTokens,
+    PasswordFactor,
+    RefreshTokenCredentials,
+    RefreshTokenReuseError,
+    login_digest,
+    principal_digest,
+)
+from forze.application.integrations.authn import LockoutConfig, LoginLockoutGuard
+from forze.base.exceptions import CoreException
+from forze.base.primitives import FrozenTimeSource, bind_time_source
+from forze_identity.authn import AuthnDepsModule
+from forze_identity.authn.adapters import ReauthenticationAdapter
+from forze_identity.authn.adapters.token_lifecycle import TokenLifecycleAdapter
+from forze_identity.authn.application.specs import password_account_spec, session_spec
+from forze_identity.authn.domain.models.account import (
+    CreatePasswordAccountCmd,
+    PasswordAccount,
+    ReadPasswordAccount,
+    UpdatePasswordAccountCmd,
+)
+from forze_identity.authn.domain.models.session import ReadSession, Session
+from forze_identity.authn.services import (
+    AccessTokenService,
+    Hs256Signer,
+    PasswordConfig,
+    PasswordService,
+    RefreshTokenConfig,
+    RefreshTokenService,
+)
+from forze_identity.authn.services.password import _TIMING_DUMMY_PASSWORD
+from forze_identity.authn.verifiers import ForzeJwtTokenVerifier
+from forze_mock import MockState
+from forze_mock.adapters.counter import MockCounterAdapter
+from forze_mock.adapters.document import MockDocumentAdapter
+from tests.support.authn_stacks import AUTHN_KERNEL
+
+pytestmark = pytest.mark.unit
+
+# ----------------------- #
+
+_T0 = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
+_RIGHT = secrets.token_urlsafe(12)
+_WRONG = _RIGHT + "-not"
+_HASHER = PasswordService(config=PasswordConfig(time_cost=1, memory_cost=8, parallelism=1))
+
+
+class _Sink(AuthnEventSink):
+    def __init__(self) -> None:
+        self.events: list[AuthnEvent] = []
+
+    async def record(self, event: AuthnEvent) -> None:
+        self.events.append(event)
+
+
+class _Recheck:
+    """A password account store, a lockout guard over the mock counter, and the adapter."""
+
+    def __init__(self, *, threshold: int = 5) -> None:
+        self.clock = FrozenTimeSource(_T0)
+        state = MockState()
+        self.accounts: MockDocumentAdapter[Any, Any, Any, Any] = MockDocumentAdapter(
+            spec=password_account_spec,
+            state=state,
+            namespace="accounts",
+            read_model=ReadPasswordAccount,
+            domain_model=PasswordAccount,
+        )
+        self.guard = LoginLockoutGuard(
+            counter=MockCounterAdapter(state=state, namespace="lockout"),
+            config=LockoutConfig(threshold=threshold, window=timedelta(minutes=15)),
+        )
+        self.sink = _Sink()
+        self.hasher = _HASHER
+        self.adapter = ReauthenticationAdapter(
+            password_svc=self.hasher,
+            pa_qry=self.accounts,
+            lockout=self.guard,
+            events=AuthnEventEmitter(sink=self.sink, route="main"),
+        )
+
+    async def account(self, principal_id: UUID, *, active: bool = True) -> None:
+        with bind_time_source(self.clock):
+            created = await self.accounts.create(
+                CreatePasswordAccountCmd(
+                    principal_id=principal_id,
+                    username=f"user-{principal_id.hex[:8]}",
+                    password_hash=self.hasher.hash_password_sync(_RIGHT),
+                )
+            )
+
+            if not active:
+                await self.accounts.update(
+                    created.id, created.rev, UpdatePasswordAccountCmd(is_active=False)
+                )
+
+    async def check(self, identity: AuthnIdentity, secret: str) -> AuthnContext:
+        with bind_time_source(self.clock):
+            return await self.adapter.reauthenticate(identity, PasswordFactor(password=secret))
+
+
+def _identity(principal_id: UUID, *, session_id: str | None = "sid-1") -> AuthnIdentity:
+    return AuthnIdentity(
+        principal_id=principal_id,
+        context=AuthnContext(
+            amr=frozenset({"pwd", "otp", "mfa"}),
+            auth_time=_T0 - timedelta(hours=3),
+            session_id=session_id,
+        ),
+    )
+
+
+# ....................... #
+# The re-check
+
+
+async def test_a_right_password_replaces_amr_and_stamps_now_on_the_same_session() -> None:
+    recheck = _Recheck()
+    principal = uuid4()
+    await recheck.account(principal)
+
+    context = await recheck.check(_identity(principal), _RIGHT)
+
+    assert context == AuthnContext(amr=frozenset({"pwd"}), auth_time=_T0, session_id="sid-1")
+    [event] = recheck.sink.events
+    assert event.kind is AuthnEventKind.REAUTHENTICATED
+    assert event.principal_id == principal
+    assert event.details == {"factor": "password"}
+
+
+async def test_wrong_passwords_lock_the_principal_and_then_a_right_one_is_refused() -> None:
+    recheck = _Recheck(threshold=5)
+    principal = uuid4()
+    await recheck.account(principal)
+
+    for _ in range(5):
+        with pytest.raises(CoreException) as wrong:
+            await recheck.check(_identity(principal), _WRONG)
+
+        assert wrong.value.code == "invalid_credentials"
+
+    with pytest.raises(CoreException) as locked:
+        await recheck.check(_identity(principal), _RIGHT)
+
+    assert locked.value.code == "login_locked"
+    assert locked.value.kind.value == "throttled"
+
+    failed = [e for e in recheck.sink.events if e.kind is AuthnEventKind.LOGIN_FAILED]
+    assert len(failed) == 5
+    assert all(e.details == {"stage": "reauthenticate", "factor": "password"} for e in failed)
+    assert all(e.login_digest == principal_digest(principal) for e in failed)
+    assert not [e for e in recheck.sink.events if e.kind is AuthnEventKind.REAUTHENTICATED]
+
+
+async def test_a_success_resets_the_principal_key() -> None:
+    recheck = _Recheck(threshold=5)
+    principal = uuid4()
+    await recheck.account(principal)
+
+    for _ in range(4):
+        with pytest.raises(CoreException):
+            await recheck.check(_identity(principal), _WRONG)
+
+    await recheck.check(_identity(principal), _RIGHT)
+
+    for _ in range(4):
+        with pytest.raises(CoreException):
+            await recheck.check(_identity(principal), _WRONG)
+
+    await recheck.check(_identity(principal), _RIGHT)
+
+
+@pytest.mark.parametrize("account", ["none", "inactive"])
+async def test_a_missing_account_takes_the_wrong_password_branch(account: str) -> None:
+    recheck = _Recheck(threshold=1)
+    principal = uuid4()
+
+    if account == "inactive":
+        await recheck.account(principal, active=False)
+
+    dummy = AsyncMock(wraps=recheck.hasher.timing_dummy_hash)
+    recheck.adapter = attrs.evolve(recheck.adapter, password_svc=_Spied(recheck.hasher, dummy))
+
+    with pytest.raises(CoreException) as refused:
+        await recheck.check(_identity(principal), _RIGHT)
+
+    assert refused.value.code == "invalid_credentials"
+    dummy.assert_awaited_once()
+
+    # Counted like a wrong password: the next attempt is locked.
+    with pytest.raises(CoreException) as locked:
+        await recheck.check(_identity(principal), _RIGHT)
+
+    assert locked.value.code == "login_locked"
+
+
+@pytest.mark.parametrize("account", ["none", "inactive"])
+async def test_the_timing_dummy_never_verifies_a_missing_account(account: str) -> None:
+    # The dummy hashes a known sentinel: only the account check stops it from passing.
+    recheck = _Recheck()
+    principal = uuid4()
+
+    if account == "inactive":
+        await recheck.account(principal, active=False)
+
+    with pytest.raises(CoreException) as refused:
+        await recheck.check(_identity(principal), _TIMING_DUMMY_PASSWORD)
+
+    assert refused.value.code == "invalid_credentials"
+
+
+class _Spied:
+    """The hasher with its timing dummy observed."""
+
+    def __init__(self, inner: PasswordService, dummy: AsyncMock) -> None:
+        self._inner = inner
+        self.timing_dummy_hash = dummy
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
+
+
+async def test_no_login_string_shares_the_principal_key() -> None:
+    recheck = _Recheck(threshold=1)
+    principal = uuid4()
+    await recheck.account(principal)
+
+    # A stranger failing logins under logins spelled like the principal.
+    for login in (f"principal:{principal}", str(principal)):
+        with bind_time_source(recheck.clock):
+            await recheck.guard.record_failure(login_digest(login))
+
+    assert await recheck.check(_identity(principal), _RIGHT) is not None
+
+
+def test_the_adapter_refuses_to_run_without_a_lockout_unless_acknowledged() -> None:
+    recheck = _Recheck()
+
+    with pytest.raises(CoreException) as refused:
+        ReauthenticationAdapter(password_svc=_HASHER, pa_qry=recheck.accounts)
+
+    assert refused.value.kind.value == "configuration"
+
+    ReauthenticationAdapter(
+        password_svc=_HASHER, pa_qry=recheck.accounts, acknowledge_no_lockout=True
+    )
+
+
+def test_the_module_refuses_reauthentication_without_a_lockout_unless_acknowledged() -> None:
+    with pytest.raises(CoreException) as refused:
+        AuthnDepsModule(kernel=AUTHN_KERNEL, reauthentication={"main"})
+
+    assert refused.value.kind.value == "configuration"
+
+    AuthnDepsModule(kernel=AUTHN_KERNEL, reauthentication={"main"}, acknowledge_no_lockout=True)
+    AuthnDepsModule(kernel=AUTHN_KERNEL, reauthentication={"main"}, lockout=LockoutConfig())
+
+
+# ....................... #
+# The session rotation
+
+
+_SECRET = b"k" * 32
+_PEPPER = b"p" * 32
+_LOGIN = AuthnContext(amr=frozenset({"pwd"}), auth_time=_T0)
+
+
+class _Stack:
+    def __init__(self, *, grace: timedelta = timedelta(0)) -> None:
+        self.clock = FrozenTimeSource(_T0)
+        self.sessions: MockDocumentAdapter[Any, Any, Any, Any] = MockDocumentAdapter(
+            spec=session_spec,
+            state=MockState(),
+            namespace="sessions",
+            read_model=ReadSession,
+            domain_model=Session,
+        )
+        eligibility = AsyncMock()
+        self.access = AccessTokenService(signer=Hs256Signer(secret=_SECRET))
+        self.lifecycle = TokenLifecycleAdapter(
+            access_svc=self.access,
+            refresh_svc=RefreshTokenService(
+                pepper=_PEPPER, config=RefreshTokenConfig(reuse_grace=grace)
+            ),
+            session_qry=self.sessions,
+            session_cmd=self.sessions,
+            eligibility=eligibility,
+        )
+        self.verifier = ForzeJwtTokenVerifier(access_svc=self.access, session_qry=self.sessions)
+
+    async def issue(self, identity: AuthnIdentity) -> IssuedTokens:
+        with bind_time_source(self.clock):
+            return await self.lifecycle.issue_tokens(identity)
+
+    async def reissue(self, identity: AuthnIdentity) -> IssuedTokens:
+        with bind_time_source(self.clock):
+            return await self.lifecycle.reissue_tokens(identity)
+
+    async def rotate(self, issued: IssuedTokens) -> IssuedTokens:
+        with bind_time_source(self.clock):
+            return await self.lifecycle.refresh_tokens(
+                RefreshTokenCredentials(token=_refresh(issued))
+            )
+
+    async def bound(self, issued: IssuedTokens, principal_id: UUID) -> AuthnIdentity:
+        with bind_time_source(self.clock):
+            assertion = await self.verifier.verify_token(issued.access.token)
+
+        return AuthnIdentity(principal_id=principal_id, context=assertion.context)
+
+    async def session(self, issued: IssuedTokens) -> ReadSession:
+        return await self.sessions.get(UUID(_claims(issued)["sid"]))
+
+
+def _refresh(issued: IssuedTokens) -> str:
+    if issued.refresh is None:
+        raise AssertionError("no refresh token issued")
+
+    return issued.refresh.token.token
+
+
+def _claims(issued: IssuedTokens) -> dict[str, Any]:
+    return jwt.decode(issued.access.token.token, options={"verify_signature": False})
+
+
+def _rechecked(identity: AuthnIdentity, at: datetime) -> AuthnIdentity:
+    session_id = identity.context.session_id if identity.context is not None else None
+
+    return attrs.evolve(
+        identity,
+        context=AuthnContext(amr=frozenset({"pwd"}), auth_time=at, session_id=session_id),
+    )
+
+
+async def test_reissue_rotates_the_session_into_one_carrying_the_new_context() -> None:
+    stack = _Stack()
+    principal = uuid4()
+    issued = await stack.issue(AuthnIdentity(principal_id=principal, context=_LOGIN))
+    old = await stack.session(issued)
+    bound = await stack.bound(issued, principal)
+
+    stack.clock.instant += timedelta(minutes=10)
+    reissued = await stack.reissue(_rechecked(bound, stack.clock.instant))
+
+    assert _claims(reissued)["amr"] == ["pwd"]
+    assert _claims(reissued)["auth_time"] == int(stack.clock.instant.timestamp())
+    assert _claims(reissued)["sid"] != _claims(issued)["sid"]
+
+    new = await stack.session(reissued)
+    rotated = await stack.sessions.get(old.id)
+
+    assert new.family_id == old.family_id
+    assert new.tenant_id == old.tenant_id
+    assert rotated.rotated_at == stack.clock.instant
+    assert rotated.replaced_by == new.id
+
+    # A refresh of the new pair keeps the re-check's time, not the login's.
+    stack.clock.instant += timedelta(hours=1)
+    refreshed = await stack.rotate(reissued)
+    assert _claims(refreshed)["auth_time"] == _claims(reissued)["auth_time"]
+
+
+async def test_the_old_access_token_is_refused_after_a_reissue() -> None:
+    stack = _Stack()
+    principal = uuid4()
+    issued = await stack.issue(AuthnIdentity(principal_id=principal, context=_LOGIN))
+
+    await stack.reissue(_rechecked(await stack.bound(issued, principal), _T0))
+
+    with pytest.raises(CoreException) as refused:
+        await stack.bound(issued, principal)
+
+    assert refused.value.code == "session_revoked"
+
+
+async def test_the_old_refresh_token_answers_as_after_a_refresh() -> None:
+    stack = _Stack(grace=timedelta(seconds=10))
+    principal = uuid4()
+    issued = await stack.issue(AuthnIdentity(principal_id=principal, context=_LOGIN))
+    reissued = await stack.reissue(_rechecked(await stack.bound(issued, principal), _T0))
+
+    with pytest.raises(CoreException) as superseded:
+        await stack.rotate(issued)
+
+    assert superseded.value.code == "refresh_superseded"
+
+    stack.clock.instant += timedelta(seconds=11)
+
+    with pytest.raises(RefreshTokenReuseError):
+        await stack.rotate(issued)
+
+    # Reuse revoked the family: the reissued session is gone too.
+    with pytest.raises(CoreException):
+        await stack.rotate(reissued)
+
+
+async def _revoked(stack: _Stack, issued: IssuedTokens, principal: UUID) -> AuthnIdentity:
+    identity = await stack.bound(issued, principal)
+
+    with bind_time_source(stack.clock):
+        await stack.lifecycle.revoke_tokens(identity)
+
+    return identity
+
+
+async def _rotated(stack: _Stack, issued: IssuedTokens, principal: UUID) -> AuthnIdentity:
+    identity = await stack.bound(issued, principal)
+    await stack.rotate(issued)
+
+    return identity
+
+
+async def _expired(stack: _Stack, issued: IssuedTokens, principal: UUID) -> AuthnIdentity:
+    identity = await stack.bound(issued, principal)
+    stack.clock.instant += timedelta(days=60)
+
+    return identity
+
+
+async def _foreign(stack: _Stack, issued: IssuedTokens, principal: UUID) -> AuthnIdentity:
+    return attrs.evolve(await stack.bound(issued, principal), principal_id=uuid4())
+
+
+async def _missing(stack: _Stack, issued: IssuedTokens, principal: UUID) -> AuthnIdentity:
+    identity = await stack.bound(issued, principal)
+
+    return attrs.evolve(identity, context=AuthnContext(session_id=str(uuid4())))
+
+
+async def _malformed(stack: _Stack, issued: IssuedTokens, principal: UUID) -> AuthnIdentity:
+    identity = await stack.bound(issued, principal)
+
+    return attrs.evolve(identity, context=AuthnContext(session_id="not-a-session"))
+
+
+@pytest.mark.parametrize("spoil", [_revoked, _rotated, _expired, _foreign, _missing, _malformed])
+async def test_reissue_refuses_a_session_it_cannot_rotate(spoil: Any) -> None:
+    stack = _Stack()
+    principal = uuid4()
+    issued = await stack.issue(AuthnIdentity(principal_id=principal, context=_LOGIN))
+    identity = await spoil(stack, issued, principal)
+
+    with pytest.raises(CoreException) as refused:
+        await stack.reissue(_rechecked(identity, stack.clock.instant))
+
+    assert refused.value.code == "session_revoked"
+
+
+async def test_reissue_refuses_a_delegated_identity() -> None:
+    stack = _Stack()
+    principal = uuid4()
+    issued = await stack.issue(AuthnIdentity(principal_id=principal, context=_LOGIN))
+    identity = attrs.evolve(
+        await stack.bound(issued, principal), actor=AuthnIdentity(principal_id=uuid4())
+    )
+
+    with pytest.raises(CoreException) as refused:
+        await stack.reissue(_rechecked(identity, _T0))
+
+    assert refused.value.code == "delegate_denied"
+
+
+@pytest.mark.parametrize(
+    "context",
+    [None, AuthnContext(amr=frozenset({"pwd"}), auth_time=_T0)],
+    ids=["no-context", "no-session-id"],
+)
+async def test_reissue_without_a_session_id_is_unavailable(context: AuthnContext | None) -> None:
+    stack = _Stack()
+
+    with pytest.raises(CoreException) as refused:
+        await stack.reissue(AuthnIdentity(principal_id=uuid4(), context=context))
+
+    assert refused.value.code == "reauthentication_unavailable"
+
+
+# ....................... #
+# Sessions minted before the context existed
+
+
+async def test_a_token_carrying_sid_alone_reads_as_a_session_only_context() -> None:
+    stack = _Stack()
+    principal = uuid4()
+    issued = await stack.issue(AuthnIdentity(principal_id=principal))
+
+    identity = await stack.bound(issued, principal)
+
+    assert identity.context == AuthnContext(session_id=_claims(issued)["sid"])
+
+    # Such a session can rotate into one with a full context.
+    reissued = await stack.reissue(_rechecked(identity, _T0))
+    assert _claims(reissued)["amr"] == ["pwd"]
+
+
+async def test_a_session_only_context_is_issued_as_none() -> None:
+    stack = _Stack()
+    issued = await stack.issue(
+        AuthnIdentity(principal_id=uuid4(), context=AuthnContext(session_id=str(uuid4())))
+    )
+
+    assert "amr" not in _claims(issued)
+    assert "auth_time" not in _claims(issued)
+    assert "." not in _refresh(issued)

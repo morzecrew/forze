@@ -23,6 +23,10 @@ class AuthnKernelOp(StrEnum):
     """Revoke what :attr:`LOGOUT` revokes, for the principal of a live refresh token (cookie-mode
     logout without a usable access cookie)."""
 
+    REAUTHENTICATE = "reauthenticate"
+    """Check a factor again for the current session and rotate it with a fresh ``auth_time``
+    (registered only with ``AuthnSpec.mfa.reauthentication``)."""
+
     CHANGE_PASSWORD = "change_password"  # nosec B105 # skipcq: SCT-A000
     """Change the password of the currently authenticated identity."""
 

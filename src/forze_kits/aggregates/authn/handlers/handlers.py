@@ -10,7 +10,9 @@ from forze.application.contracts.authn import (
     AuthnPort,
     IssuedTokens,
     PasswordCredentials,
+    PasswordFactor,
     PasswordLifecyclePort,
+    ReauthenticationPort,
     RefreshTokenCredentials,
     RefreshTokenReuseError,
     TokenLifecyclePort,
@@ -26,6 +28,7 @@ from ..dto import (
     AuthnIssuedApiKeyDTO,
     AuthnLoginRequestDTO,
     AuthnPrincipalRefDTO,
+    AuthnReauthenticateRequestDTO,
     AuthnRefreshRequestDTO,
     AuthnRevokeApiKeyRequestDTO,
     AuthnTokenResponseDTO,
@@ -209,6 +212,56 @@ class AuthnRefreshTokens(Handler[AuthnRefreshRequestDTO, AuthnTokenResponseDTO])
 
                 if attempt == _FAMILY_REVOCATION_ATTEMPTS:
                     raise
+
+
+# ....................... #
+
+
+@attrs.define(slots=True, kw_only=True, frozen=True)
+class AuthnReauthenticate(Handler[AuthnReauthenticateRequestDTO, AuthnTokenResponseDTO]):
+    """Handler checking the password again for the caller's own session, for step-up.
+
+    Refuses a caller with no identity (401), a delegated one (``delegate_denied``), and one
+    whose credential names no session to rotate, such as an API key or an external IdP's
+    token (``reauthentication_unavailable``, 403). The password is checked outside the
+    transaction, as login hashes outside it; the session is then rotated inside it into one
+    carrying the new context.
+    """
+
+    resolver: Callable[[], AuthnIdentity | None]
+    """Callable that resolves the current authenticated identity."""
+
+    reauthentication: ReauthenticationPort
+    """Factor re-check port."""
+
+    token_lifecycle: TokenLifecyclePort
+    """Token lifecycle port."""
+
+    tx: TxScope = nullcontext
+    """Opens the transaction the session rotation runs in."""
+
+    # ....................... #
+
+    async def __call__(self, args: AuthnReauthenticateRequestDTO) -> AuthnTokenResponseDTO:
+        identity = require_own_identity(self.resolver)
+
+        if identity.context is None or identity.context.session_id is None:
+            raise exc.authorization(
+                "This credential has no session to reauthenticate",
+                code="reauthentication_unavailable",
+            )
+
+        context = await self.reauthentication.reauthenticate(
+            identity,
+            PasswordFactor(password=args.password),
+        )
+
+        async with self.tx():
+            tokens = await self.token_lifecycle.reissue_tokens(
+                attrs.evolve(identity, context=context)
+            )
+
+        return token_response_from_issued_tokens(tokens)
 
 
 # ....................... #

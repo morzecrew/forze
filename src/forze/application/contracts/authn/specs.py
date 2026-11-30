@@ -15,6 +15,18 @@ AuthnMethod = Literal["password", "token", "api_key"]
 
 
 @attrs.define(slots=True, kw_only=True, frozen=True)
+class MfaPolicy:
+    """Step-up and second factors on an authn route. The default registers nothing new."""
+
+    reauthentication: bool = False
+    """Register the ``reauthenticate`` operation, which checks one factor again for the current
+    session and rotates it with a fresh ``auth_time``."""
+
+
+# ....................... #
+
+
+@attrs.define(slots=True, kw_only=True, frozen=True)
 class AuthnSpec(BaseSpec):
     """Specification for authentication behavior on a named route.
 
@@ -28,6 +40,9 @@ class AuthnSpec(BaseSpec):
         factory=lambda: frozenset({"token"}),
     )
     """Credential families enabled for this route. ``AuthnPort`` raises when invoked with a disabled method."""
+
+    mfa: MfaPolicy = attrs.field(factory=MfaPolicy)
+    """Step-up and second factors offered on this route."""
 
     # ....................... #
 

@@ -22,6 +22,7 @@ import structlog
 from forze.application.contracts.authn import (
     EPOCH_STATE_KEY,
     ApiKeyStateRead,
+    AuthnContext,
     AuthnIdentity,
     AuthnSpec,
     IssuedTokens,
@@ -38,6 +39,7 @@ from forze.application.contracts.transaction import TransactionManagerDepKey
 from forze.application.execution import Deps, ExecutionContext
 from forze.application.execution.operations import run_operation
 from forze.base.exceptions import CoreException, exc
+from forze.base.primitives import utcnow
 from forze_identity.authn import (
     AuthnDepsModule,
     AuthnKernelConfig,
@@ -647,6 +649,28 @@ async def test_session_binding_refuses_a_token_a_refresh_replaced() -> None:
 
     assert await stack.verify_without_reads(issued) == "session_revoked"
     assert await stack.verify(refreshed) == "admitted"
+
+
+async def test_session_binding_refuses_a_token_a_reissue_replaced() -> None:
+    # A reauthentication rotates the session as a refresh does, the cached state included.
+    stack = _stack(binding="session")
+    principal = await stack.principal()
+    issued = await stack.login(principal)
+    assert await stack.verify(issued) == "admitted"
+
+    rechecked = AuthnIdentity(
+        principal_id=principal,
+        context=AuthnContext(
+            amr=frozenset({"pwd"}), auth_time=utcnow(), session_id=_claims(issued)["sid"]
+        ),
+    )
+
+    async with stack.ctx.tx_ctx.scope(TX):
+        reissued = await stack.lifecycle.reissue_tokens(rechecked)
+
+    assert await stack.verify_without_reads(issued) == "session_revoked"
+    assert await stack.verify(reissued) == "admitted"
+    assert _claims(reissued)["fam"] == _claims(issued)["fam"]
 
 
 @BINDINGS
