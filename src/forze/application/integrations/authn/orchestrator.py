@@ -19,6 +19,7 @@ from forze.application.contracts.authn import (
     AccessTokenCredentials,
     ApiKeyCredentials,
     ApiKeyVerifierPort,
+    AuthnContext,
     AuthnEventEmitter,
     AuthnEventKind,
     AuthnIdentity,
@@ -34,6 +35,7 @@ from forze.application.contracts.authn import (
     login_digest,
 )
 from forze.base.exceptions import CoreException, ExceptionKind, exc
+from forze.base.primitives import utcnow
 
 from .lockout import LOCKED_LOGIN_CODE, LOCKED_LOGIN_MSG, LoginLockoutGuard
 
@@ -57,6 +59,11 @@ class AuthnOrchestrator(AuthnPort):
     mirrors :attr:`AuthnSpec.enabled_methods` and gates each ``authenticate_with_*``
     method: invoking a disabled method raises :class:`AuthenticationError` instead of
     producing a half-defined identity.
+
+    The resolved identity's :attr:`~AuthnIdentity.context` records the factor check: the
+    password path sets the verifier's context, or ``pwd`` at the time it passed; the token path
+    copies the verifier's (``None`` for a token that records none); the API-key path sets none,
+    since a key is not an interactive check.
     """
 
     resolver: PrincipalResolverPort
@@ -220,6 +227,14 @@ class AuthnOrchestrator(AuthnPort):
 
             raise
 
+        # A password is a factor check: the login records it, unless the verifier knew better.
+        identity = attrs.evolve(
+            identity,
+            context=assertion.context
+            if assertion.context is not None
+            else AuthnContext(amr=frozenset({"pwd"}), auth_time=utcnow()),
+        )
+
         if self.lockout is not None and digest is not None:
             await self.lockout.record_success(digest)
 
@@ -251,6 +266,9 @@ class AuthnOrchestrator(AuthnPort):
         assertion = await self.token_verifier.verify_token(credentials)
         identity = await self.resolver.resolve(assertion)
         await self.eligibility.require_authentication_allowed(identity.principal_id)
+
+        # The token carries the check its holder made at login, as its verifier read it.
+        identity = attrs.evolve(identity, context=assertion.context)
 
         if self.actor_claim is not None:
             act = assertion.claims.get(self.actor_claim)

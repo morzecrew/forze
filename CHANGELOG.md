@@ -45,6 +45,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **An outbox route can be relayed in order, across a handover too.** `in_order=True` on `OutboxRelay`, `outbox_relay_background_lifecycle_step` or `RelayBinding` (Postgres `storage="consume"`) holds the route per pass and stops at a refused publish. A row refused `max_attempts` times is parked `failed`.
 
+- **Step-up for sensitive operations.** `RecentAuthRequired(max_age=..., amr=...)` refuses with `insufficient_user_authentication` unless the caller logged in recently. A login records `AuthnIdentity.context` (`amr`, `auth_time`) in its access and refresh tokens; a refresh or tenant switch copies it.
+
 ### Changed
 
 - **Startup refuses a database-bookkept table whose revision trigger is `UPDATE OF` some columns** (**Breaking**): an update naming none of them left `rev` as it was. Make it fire on every update, or use `forze_bump_revision`.
@@ -54,6 +56,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Startup refuses a Postgres column that changes what forze writes** (**Breaking**): a `char(n)`, which pads it, a time column with fewer fractional digits, such as `timestamptz(0)`, or a `numeric` with a smaller scale. `forze schema diff` refuses them too. Alter the column to forze's declared type.
 
 ### Fixed
+
+- **A malformed refresh token answers `Invalid refresh token`.** One that was not valid base64, or held a non-ASCII character, raised a server error instead.
 
 - **A nested routed call no longer waits for its own scope.** After another tenant evicted a guarded routed client, a call inside an open `transaction()`, `bound_connection()`, `detached()` or `advisory_session_lock()` on it waited forever. It now reuses that client; outside callers wait for the replacement.
 

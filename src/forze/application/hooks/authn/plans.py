@@ -1,12 +1,14 @@
 """Wire authentication requirements into operation plans."""
 
+from datetime import timedelta
 from typing import Any, Final, final
 
 import attrs
 
 from forze.application.contracts.execution import Before, BeforeFactory, BeforeStep
 from forze.application.execution.context import ExecutionContext
-from forze.base.primitives import StrKey
+from forze.base.exceptions import exc
+from forze.base.primitives import StrKey, utcnow
 
 from .._base import authentication_guard_before, required_guard_step
 
@@ -14,6 +16,9 @@ from .._base import authentication_guard_before, required_guard_step
 
 AUTHN_PRINCIPAL: Final = "authn.principal"
 """The canonical authentication step id, and the capability that step provides."""
+
+_AUTH_TIME_LEEWAY: Final = timedelta(seconds=10)
+"""How far in the future an ``auth_time`` may lie, for clock skew; the access-token leeway."""
 
 
 @final
@@ -65,6 +70,107 @@ class AuthnRequired(BeforeFactory):
             step_id=step_id,
             requires=requires,
             provides=provides,
+            depends_on=depends_on,
+            priority=priority,
+        )
+
+
+# ....................... #
+
+
+@final
+@attrs.define(slots=True, kw_only=True, frozen=True)
+class RecentAuthRequired(BeforeFactory):
+    """Require a bound identity whose last check is recent and used an accepted method.
+
+    Reads :attr:`~forze.application.contracts.authn.AuthnIdentity.context`, which only a factor
+    check sets (a login); a refresh or a tenant switch carries it unchanged. An identity that
+    crossed a boundary rebuilding it from ids (MCP, Temporal, Inngest, a durable run), or that
+    an API key authenticated, has none and is refused: the guard fails closed off HTTP.
+
+    No bound identity raises ``auth_required``, as :class:`AuthnRequired` does. A delegated
+    identity, one with no context or no ``auth_time``, an ``auth_time`` more than 10 seconds in
+    the future, one older than :attr:`max_age`, or a check that used none of :attr:`amr` raises
+    ``insufficient_user_authentication``: an ``authentication`` error, so a 401; an app whose
+    client refreshes on every 401 maps the code to 403 through ``status_by_code``.
+    """
+
+    max_age: timedelta
+    """How long ago the last check may have passed; positive."""
+
+    amr: frozenset[str] = frozenset()
+    """Methods of which the check must have used at least one; empty accepts any."""
+
+    # ....................... #
+
+    def __attrs_post_init__(self) -> None:
+        max_age: object = self.max_age
+        amr: object = self.amr
+
+        if not isinstance(max_age, timedelta) or max_age <= timedelta(0):
+            raise exc.configuration("RecentAuthRequired.max_age must be a positive timedelta")
+
+        if not isinstance(amr, frozenset) or not all(isinstance(m, str) for m in amr):
+            raise exc.configuration("RecentAuthRequired.amr must be a frozenset of strings")
+
+    # ....................... #
+
+    def __call__(self, ctx: ExecutionContext) -> Before[Any]:
+        async def _before(args: Any) -> None:
+            _ = args
+
+            identity = ctx.inv_ctx.get_authn()
+
+            if identity is None:
+                raise exc.authentication("Authentication required", code="auth_required")
+
+            # The human at the keyboard did not re-check when an agent acts for them.
+            context = None if identity.is_delegated else identity.context
+            auth_time = context.auth_time if context is not None else None
+            now = utcnow()
+
+            if (
+                context is None
+                or auth_time is None
+                or auth_time > now + _AUTH_TIME_LEEWAY
+                or now - auth_time > self.max_age
+                or (self.amr and self.amr.isdisjoint(context.amr))
+            ):
+                raise exc.authentication(
+                    "Recent authentication required",
+                    code="insufficient_user_authentication",
+                )
+
+        return _before
+
+    # ....................... #
+
+    def requires_authn(self) -> bool:
+        """Marker (:class:`~forze.application.contracts.execution.DeclaresAuthn`):
+        this hook demands a bound principal."""
+
+        return True
+
+    # ....................... #
+
+    def to_step(
+        self,
+        *,
+        step_id: StrKey = "authn.recent",
+        requires: tuple[StrKey, ...] = (AUTHN_PRINCIPAL,),
+        depends_on: tuple[StrKey, ...] = (),
+        priority: int = 20,
+    ) -> BeforeStep:
+        """Build a :class:`BeforeStep` using this factory.
+
+        It requires the ``authn.principal`` capability, so it runs after the authentication
+        step; a plan with no such step refuses to freeze. It provides nothing.
+        """
+
+        return required_guard_step(
+            self,
+            step_id=step_id,
+            requires=requires,
             depends_on=depends_on,
             priority=priority,
         )

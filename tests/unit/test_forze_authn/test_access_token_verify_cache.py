@@ -359,20 +359,67 @@ async def test_claims_are_copies(clock: _Clock) -> None:
     assert (await svc.verify_token(token))["sub"] != "someone else"
 
 
-async def test_nested_claims_are_not_cached(clock: _Clock, decodes: list[str]) -> None:
-    secret = secrets.token_bytes(32)
-    svc = _svc(Hs256Signer(secret=secret))
+def _signed(secret: bytes, **extra: Any) -> str:
     now = int(_T0.timestamp())
-    token = jwt.encode(
-        {"iss": "it", "aud": ["api"], "sub": str(uuid4()), "iat": now, "exp": now + 900},
+
+    return jwt.encode(
+        {"iss": "it", "aud": "api", "sub": str(uuid4()), "iat": now, "exp": now + 900, **extra},
         secret,
         algorithm="HS256",
     )
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        pytest.param({"act": {"sub": "agent"}}, id="object"),
+        pytest.param({"amr": ["pwd", 1]}, id="list-of-non-strings"),
+        pytest.param({"amr": [["pwd"]]}, id="nested-list"),
+    ],
+)
+async def test_nested_claims_are_not_cached(
+    clock: _Clock,
+    decodes: list[str],
+    extra: dict[str, Any],
+) -> None:
+    secret = secrets.token_bytes(32)
+    svc = _svc(Hs256Signer(secret=secret))
+    token = _signed(secret, **extra)
 
     await svc.verify_token(token)
     await svc.verify_token(token)
 
     assert len(decodes) == 2
+
+
+async def test_a_list_of_strings_is_cached(clock: _Clock, decodes: list[str]) -> None:
+    secret = secrets.token_bytes(32)
+    svc = _svc(Hs256Signer(secret=secret))
+    token = _signed(secret, amr=["otp", "pwd"], aud=["api"])
+
+    first = await svc.verify_token(token)
+    second = await svc.verify_token(token)
+
+    assert first == second
+    assert second["amr"] == ["otp", "pwd"]  # type: ignore[typeddict-item]
+    assert len(decodes) == 1
+
+
+async def test_a_caller_mutating_a_list_claim_cannot_poison_the_cache(
+    clock: _Clock,
+    decodes: list[str],
+) -> None:
+    secret = secrets.token_bytes(32)
+    svc = _svc(Hs256Signer(secret=secret))
+    token = _signed(secret, amr=["pwd"])
+
+    # The verification that stored the entry, then one served from it.
+    for _ in range(2):
+        claims: dict[str, Any] = dict(await svc.verify_token(token))
+        claims["amr"].append("mfa")
+
+    assert (await svc.verify_token(token))["amr"] == ["pwd"]  # type: ignore[typeddict-item]
+    assert len(decodes) == 1
 
 
 async def test_least_recently_used_goes_first(clock: _Clock, decodes: list[str]) -> None:

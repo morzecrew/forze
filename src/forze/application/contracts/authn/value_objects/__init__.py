@@ -13,7 +13,7 @@ from .credentials import (
     PasswordCredentials,
     RefreshTokenCredentials,
 )
-from .identity import AuthnIdentity
+from .identity import AuthnContext, AuthnIdentity
 from .lifetime import CredentialLifetime
 from .result import AuthnResult
 from .tokens import (
@@ -31,6 +31,7 @@ from .tokens import (
 __all__ = [
     "AccessTokenCredentials",
     "ApiKeyCredentials",
+    "AuthnContext",
     "AuthnIdentity",
     "AuthnResult",
     "ClientIdentity",

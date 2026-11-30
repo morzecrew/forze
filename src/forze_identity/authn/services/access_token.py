@@ -13,6 +13,7 @@ import orjson
 from cryptography.hazmat.primitives.asymmetric import dsa, ec, ed448, ed25519, rsa
 from jwt.utils import base64url_encode
 
+from forze.application.contracts.authn import AuthnContext
 from forze.base.exceptions import exc
 from forze.base.primitives import monotonic, utcnow
 
@@ -41,6 +42,17 @@ in place (a ``PyJWK``, a ``bytearray``) would still equal itself after the chang
 
 _FLAT_CLAIM: Final = (str, int, float, type(None))
 """Claim value types a cached verification may hold; a tuple, as a union costs more per check."""
+
+
+def _cacheable(value: object) -> bool:
+    """A flat claim, or a list of strings (``amr``, a list ``aud``), which the cache holds as a
+    tuple so no caller can change it."""
+
+    if isinstance(value, list):
+        return all(isinstance(v, str) for v in value)  # pyright: ignore[reportUnknownVariableType]
+
+    return isinstance(value, _FLAT_CLAIM)
+
 
 # ....................... #
 
@@ -111,6 +123,10 @@ class AccessTokenClaims(TypedDict):
     """The session's family id; issued only with revocation states configured."""
     pep: NotRequired[int]
     """The principal's epoch at issue; issued only with revocation states configured."""
+    amr: NotRequired[list[str]]
+    """How the holder last authenticated, sorted; issued when the identity has a context."""
+    auth_time: NotRequired[int]
+    """When that check passed, in Unix seconds; issued when the context has a time."""
 
 
 # ....................... #
@@ -216,7 +232,14 @@ class AccessTokenService:
         session_id: UUID | None = None,
         family_id: UUID | None = None,
         epoch: int | None = None,
+        context: AuthnContext | None = None,
     ) -> str:
+        """Sign an access token.
+
+        :param context: The identity's authentication context; its methods become ``amr`` and
+            its time ``auth_time``. ``None`` issues neither.
+        """
+
         now = utcnow()
         exp = now + self.config.expires_in
 
@@ -239,6 +262,12 @@ class AccessTokenService:
 
         if epoch is not None:
             payload["pep"] = epoch
+
+        if context is not None:
+            payload["amr"] = sorted(context.amr)
+
+            if context.auth_time is not None:
+                payload["auth_time"] = int(context.auth_time.timestamp())
 
         header: dict[str, object] = {"alg": self.signer.algorithm, "typ": "JWT"}
 
@@ -297,7 +326,8 @@ class AccessTokenService:
 
         # The deadline again: ``verification_key()`` may have awaited past it.
         if hit is not None and hit[2] == inputs and monotonic() < hit[0]:
-            res = hit[3]
+            # Lists are held as tuples: a fresh list each time, so a caller changes only its own.
+            res = {k: list(v) if isinstance(v, tuple) else v for k, v in hit[3].items()}  # pyright: ignore[reportUnknownArgumentType]
 
         else:
             hit = None
@@ -319,14 +349,16 @@ class AccessTokenService:
 
         _check_times(res, now=utcnow().timestamp(), leeway=leeway.total_seconds())
 
-        # Flat claims only: the shallow copy a caller gets then shares nothing it could mutate.
+        # Flat claims and lists of strings only, the lists stored as tuples: the entry then
+        # shares nothing with what this or any later caller gets and could mutate.
         if (
             ttl
             and hit is None
             and isinstance(key, _IMMUTABLE_KEY)
-            and all(isinstance(v, _FLAT_CLAIM) for v in res.values())
+            and all(_cacheable(v) for v in res.values())
         ):
-            self._remember(digest, (began + ttl, kid, inputs, res))
+            frozen = {k: tuple(v) if isinstance(v, list) else v for k, v in res.items()}  # pyright: ignore[reportUnknownArgumentType]
+            self._remember(digest, (began + ttl, kid, inputs, frozen))
 
         return res
 

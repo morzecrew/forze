@@ -1,11 +1,12 @@
 from datetime import UTC, datetime
-from typing import final
+from typing import Final, final
 from uuid import UUID
 
 import attrs
 
 from forze.application.contracts.authn import (
     AccessTokenCredentials,
+    AuthnContext,
     TokenVerifierPort,
     VerifiedAssertion,
 )
@@ -23,6 +24,14 @@ from ..services import (
 )
 
 # ----------------------- #
+
+_MAX_AMR: Final = 8
+"""Most ``amr`` values a token may carry; forze's own logins write at most four."""
+
+_MAX_AMR_LENGTH: Final = 32
+"""Longest ``amr`` value a token may carry."""
+
+# ....................... #
 
 
 @final
@@ -43,6 +52,11 @@ class ForzeJwtTokenVerifier(TokenVerifierPort):
 
     With :attr:`revocation`, a token carrying ``fam`` and ``pep`` is checked against cached
     revocation states instead, and the session row is read only on a miss.
+
+    A token carrying ``amr`` or ``auth_time`` yields an assertion whose
+    :attr:`~VerifiedAssertion.context` holds them and its ``sid``; one carrying neither yields
+    none. A malformed ``amr`` (not a list of at most 8 non-empty strings of at most 32
+    characters) or ``auth_time`` (not an integer) is refused as ``invalid_access_token``.
     """
 
     access_svc: AccessTokenService
@@ -73,6 +87,7 @@ class ForzeJwtTokenVerifier(TokenVerifierPort):
         credentials: AccessTokenCredentials,
     ) -> VerifiedAssertion:
         claims = await self.access_svc.verify_token(credentials.token)
+        context = _context_from_claims(claims)
 
         if self.session_qry is not None:
             await self._require_active_session(claims)
@@ -88,6 +103,7 @@ class ForzeJwtTokenVerifier(TokenVerifierPort):
             issued_at=issued_at,
             expires_at=expires_at,
             claims=dict(claims),
+            context=context,
         )
 
     # ....................... #
@@ -179,6 +195,38 @@ class ForzeJwtTokenVerifier(TokenVerifierPort):
 
 def _invalid_token() -> CoreException:
     return exc.authentication("Invalid access token", code="invalid_access_token")
+
+
+def _context_from_claims(claims: AccessTokenClaims) -> AuthnContext | None:
+    """The authentication context *claims* record, ``None`` when they record no check."""
+
+    if "amr" not in claims and "auth_time" not in claims:
+        return None
+
+    amr: object = claims.get("amr", [])
+    auth_time: object = claims.get("auth_time")
+
+    if (
+        not isinstance(amr, list)
+        or len(amr) > _MAX_AMR  # pyright: ignore[reportUnknownArgumentType]
+        or not all(isinstance(m, str) and 0 < len(m) <= _MAX_AMR_LENGTH for m in amr)  # pyright: ignore[reportUnknownVariableType]
+    ):
+        raise _invalid_token()
+
+    if auth_time is not None and (isinstance(auth_time, bool) or not isinstance(auth_time, int)):
+        raise _invalid_token()
+
+    sid = claims.get("sid")
+
+    try:
+        return AuthnContext(
+            amr=frozenset(amr),  # pyright: ignore[reportUnknownArgumentType]
+            auth_time=None if auth_time is None else datetime.fromtimestamp(auth_time, tz=UTC),
+            session_id=sid if isinstance(sid, str) else None,
+        )
+
+    except (OverflowError, OSError, ValueError) as e:
+        raise _invalid_token() from e
 
 
 def _uuid_claim(raw: object) -> UUID:
