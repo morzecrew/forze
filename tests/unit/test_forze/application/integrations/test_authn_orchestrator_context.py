@@ -7,9 +7,10 @@ carries none.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
+import attrs
 import pytest
 
 from forze.application.contracts.authn import (
@@ -116,3 +117,22 @@ async def test_an_api_key_carries_no_context_whatever_its_verifier_says() -> Non
     result = await _orchestrator(_CARRIED).authenticate_with_api_key(ApiKeyCredentials(key="k"))
 
     assert result.identity.context is None
+
+
+async def test_the_password_time_is_when_the_password_passed_not_after_resolution() -> None:
+    clock = FrozenTimeSource(_NOW)
+
+    class _SlowResolver(_Resolver):
+        async def resolve(self, assertion: VerifiedAssertion) -> AuthnIdentity:
+            clock.instant += timedelta(seconds=30)  # a slow principal lookup
+            return await super().resolve(assertion)
+
+    orchestrator = attrs.evolve(_orchestrator(None), resolver=_SlowResolver())
+
+    with bind_time_source(clock):
+        result = await orchestrator.authenticate_with_password(
+            PasswordCredentials(login="alice", password="pw")
+        )
+
+    assert result.identity.context is not None
+    assert result.identity.context.auth_time == _NOW
