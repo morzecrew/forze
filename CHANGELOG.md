@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **The local KMS can keep its master key off the disk.** `PassphraseKeyFile` seals master keys under a passphrase (Argon2id with a parameter floor, AES-256-GCM) and `LockableKeyManagement` boots locked: encrypted calls fail with `core.crypto.locked` (503) until `unlock()`, and `lock()` drops the keys again.
+
+- **`Keyring.purge()` drops every cached data key**, and a keyring purges itself whenever a backend implementing `LockableKeyManagementPort` locks, so no unwrapped data key outlives the master keys.
+
 - **A burst of stream appends can go in one call.** `StreamCommandPort.append_many([StreamAppend(...)])` appends to any mix of streams and returns ids in input order; Redis sends one `MULTI`/`EXEC`, other adapters loop `append`. An adapter implementing the port without subclassing it must add the method.
 
 - **`forze schema sql` prints the triggers database bookkeeping needs.** Each `rw_documents` route with `bookkeeping_strategy="database"` gets a `forze_bump_revision` trigger, and with `history=` two `forze_write_history` ones; `forze schema diff` reports one missing or changed.

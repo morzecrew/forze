@@ -47,6 +47,7 @@ from .ports import (
     FieldCipherPort,
     KeyManagementPort,
     KeyringPort,
+    LockableKeyManagementPort,
     StreamingBytesCipherPort,
     SyncKeyManagementPort,
 )
@@ -72,6 +73,7 @@ __all__ = [
     # key management + cipher
     "KeyManagementPort",
     "SyncKeyManagementPort",
+    "LockableKeyManagementPort",
     "KeyRef",
     "DataKey",
     "CryptoKeyringStats",
