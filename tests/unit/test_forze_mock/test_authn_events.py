@@ -377,3 +377,74 @@ class TestLoginLockoutFullFlow:
 
             result = await _login(reg, ctx, password="pw-1")
             assert result.access_token is not None
+
+
+# ----------------------- #
+# The current-password check of a password change counts toward the login lockout
+
+
+async def _change_password(
+    reg: Any,
+    ctx: ExecutionContext,
+    principal_id: Any,
+    *,
+    current: str,
+) -> None:
+    with ctx.inv_ctx.bind(
+        metadata=_metadata(),
+        authn=AuthnIdentity(principal_id=principal_id),
+    ):
+        await run_operation(
+            reg,
+            AUTHN_SPEC.default_namespace.key(AuthnKernelOp.CHANGE_PASSWORD),
+            AuthnChangePasswordRequestDTO(current_password=current, new_password="pw-2"),
+            ctx,
+        )
+
+
+class TestChangePasswordLockout:
+    async def test_wrong_current_passwords_lock_until_the_window_ends(self) -> None:
+        mod, ctx, reg = _env(
+            lockout=LockoutConfig(threshold=3, window=timedelta(minutes=15)),
+        )
+        principal_id = uuid4()
+        seed_password_account(mod.state, login="alice", password="pw-1", principal_id=principal_id)
+
+        with bind_time_source(FrozenTimeSource(T0)):
+            for _ in range(3):
+                with pytest.raises(CoreException) as ei:
+                    await _change_password(reg, ctx, principal_id, current="wrong")
+                assert ei.value.kind is ExceptionKind.AUTHENTICATION
+
+            # Locked: the correct current password is refused too, and so is the login.
+            with pytest.raises(CoreException) as ei:
+                await _change_password(reg, ctx, principal_id, current="pw-1")
+            assert ei.value.kind is ExceptionKind.THROTTLED
+            assert ei.value.code == "login_locked"
+
+            with pytest.raises(CoreException) as ei:
+                await _login(reg, ctx, password="pw-1")
+            assert ei.value.kind is ExceptionKind.THROTTLED
+
+        with bind_time_source(FrozenTimeSource(T0 + timedelta(minutes=15))):
+            await _change_password(reg, ctx, principal_id, current="pw-1")
+
+    async def test_failed_logins_and_wrong_current_passwords_add_up(self) -> None:
+        mod, ctx, reg = _env(
+            lockout=LockoutConfig(threshold=3, window=timedelta(minutes=15)),
+        )
+        principal_id = uuid4()
+        seed_password_account(mod.state, login="alice", password="pw-1", principal_id=principal_id)
+
+        with bind_time_source(FrozenTimeSource(T0)):
+            for _ in range(2):
+                with pytest.raises(CoreException):
+                    await _login(reg, ctx, password="wrong")
+
+            with pytest.raises(CoreException) as ei:
+                await _change_password(reg, ctx, principal_id, current="wrong")
+            assert ei.value.kind is ExceptionKind.AUTHENTICATION
+
+            with pytest.raises(CoreException) as ei:
+                await _change_password(reg, ctx, principal_id, current="pw-1")
+            assert ei.value.kind is ExceptionKind.THROTTLED
