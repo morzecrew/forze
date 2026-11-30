@@ -10122,7 +10122,7 @@ rows 44 to 52.
 - Rows 10, 22, 23, 25, 34, 35, 37 and 41 (`ASSUMED`) are filled in by D-399 to D-405.
 - Row 11 (`ASSUMED`) holds; D-405 records how its factor set grows by phase.
 
-**Drift count: 1.** Nine entries, D-397 to D-405: one `drift`, eight `spec-gap`.
+**Drift count: 1.** Ten entries, D-397 to D-406: one `drift`, nine `spec-gap`.
 
 ## D-397 — The per-principal lockout key leaves the login namespace
 
@@ -10251,3 +10251,24 @@ rows 44 to 52.
   breaks nothing.
 - **Class:** `spec-gap`.
 - **Action:** accepted by the maintainer, 2026-12-01; row 52.
+
+
+## D-406 — A right password leaves the shared principal count
+
+- **Touches:** row 45 (`ASSUMED`, accepted 2026-12-01) and D-398, whose password re-check
+  resets every key it counts on after a success, the principal key included; row 51's rule
+  that a success on one factor does not clear another's guessing run; §9's "still bounded".
+- **Found:** in review on #1008. TOTP re-checks count on the same principal key, so a holder
+  of a session and the password could alternate a wrong code and a right password, and the
+  count would start over each time: TOTP guessing without the principal lockout ever binding.
+- **Built:** on the P2 branch (`feat/authn-reauthenticate`), a right password resets only the
+  password's own login keys; the principal key, shared across factors, is never reset by a
+  success and only expires with its window. The mock re-check port does the same.
+- **Evidence:** `test_a_password_success_leaves_the_shared_principal_key` and, on both stacks,
+  `test_a_right_recheck_keeps_the_principal_count`, red before the change; restoring the reset
+  makes all three fail.
+- **Class:** `spec-gap`.
+- **Proposed row (RFC 0086):** `ASSUMED` — a success resets only the keys of the factor that
+  passed; the principal key, shared across factors, is never reset by a success and expires
+  with its window, so §9's bound holds. Narrows row 45.
+- **Action:** proposed; awaiting the maintainer.
