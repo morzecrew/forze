@@ -355,6 +355,13 @@ class BudgetReservation:
   which reaches the client as **429** with `Retry-After`. Of reservations made together, only
   the first can start past what is left. A subject can overspend by at most what each admitted
   unit spends beyond its hold, and both services accept that.
+- **A refused hold is visible until it is given back.** Between a refused reservation's `incr`
+  and its `decr`, another reservation reads that hold as spend and can be refused too. The
+  give-back runs under the same cancellation shield as `settle`, so the window is one counter
+  round trip, and it errs toward refusing, never toward overspending. A process that dies inside
+  it leaves the hold charged until the day ends, as a crash between reserve and settle does
+  (§9). A compare-and-increment on the counter port would close the window but would have to
+  land in every counter backend, so it waits for a service that measures the over-refusal.
 - **Settle.** `settle` makes one `incr` or `decr` of `spent - hold`, charged to the reservation's
   `day`, so a turn that crosses midnight is charged to the day it started. It runs under a
   cancellation shield, because it is called from `finally` blocks that a disconnect is
@@ -411,7 +418,13 @@ rows. A `CoreException` raised there is an ordinary failure.
    started, so its `finally` runs: a budget settles, an S3 response closes. It then sends each
    chunk over a zero-buffer channel and returns the head once the body is exhausted. The
    `on_success`, dispatch and `finally` hooks and the audit row therefore see the stream end, not
-   its start.
+   its start. A body that ends before its first chunk is an empty stream: the head comes back
+   with nothing to send, and the response is an empty 200.
+   `open_operation_stream(..., prime=False)` hands the head back before the first chunk, for a
+   route that may answer without a body (a 304, a ranged 206). Leaving the context without
+   reading a chunk then closes the never-started body through the result's `aclose()`, so the
+   runner refuses `prime=False` for a result that has none. A read failure on the first chunk
+   then ends a 200 short instead of answering with an error status.
 4. **Before the head.** A failure before the head raises out of `__aenter__`, and the route
    answers 404, 409 or 429 as for any operation.
 5. **The client stops.** A disconnect, or a caller leaving the context early, makes the runner
@@ -470,10 +483,11 @@ RouteBinding(
   `chunks=lambda r: r.stream.chunks`.
 - **One new keyword.** `streamed_download_response(streamed, *, chunks=None)` serves the pumped
   iterator instead of the head's own.
-- **Answers without a body close the stream.** The stored-file route decides a **304** or a
-  ranged **206** after it has opened the stream. It now leaves the opened context before it
-  answers, which closes a body that today is never consumed. The storage route decides both
-  before opening, so it is unchanged there. Range windows keep running through the buffered
+- **Answers without a body read no body.** The stored-file route decides a **304** or a ranged
+  **206** from the stream's validators, so it opens with `prime=False` and decides before any
+  chunk is read: a body read failure cannot replace a 304. It then leaves the opened context
+  before it answers, which closes a body that today is never consumed. The storage route decides
+  both before opening, so it is unchanged there. Range windows keep running through the buffered
   `download_range` operation.
 - **What changes for apps.** A download body now counts in the drain and runs under the
   operation's read-only flag. It is cut at a deadline too, if the app bound a plan deadline on a
@@ -515,10 +529,16 @@ class AssistantKitSpec:
   - `purge`: everything past `retention`, which the app schedules, for example as a durable cron.
 - **`open_turn(ctx, kit, conversation_id, text, *, regenerate) -> OpenTurn`** does all of the
   following in one transaction on `tx_route`:
+  - refuses with `configuration` unless the invocation has a deadline no later than
+    `stale_after` from now, so no answer can stream past `stale_after`;
   - creates the conversation, titled with the first `title_length` characters, or finds the
     owner's conversation and bumps `last_message_at` against its `rev`, so a second turn racing
     on the same conversation gets **409**;
-  - marks stale `streaming` answers `stopped`;
+  - refuses with **409** while the conversation's latest answer is `streaming` and younger than
+    `stale_after`: that answer is still live, so the turn that opened it stays exclusive until
+    it closes, not only until its `open_turn` commits;
+  - marks older `streaming` answers `stopped`: past `stale_after`, the deadline has cut their
+    turn or its process is gone, so nothing can still write them;
   - for a regenerate, drops the messages after the last user message; otherwise it saves the
     user's message at the next `seq`;
   - saves the answer as `streaming`.
@@ -612,8 +632,10 @@ class Chat(Handler[ChatDTO, TurnStream]):      # descriptor: streams=True
             ...  # app policy: compact, to_model_messages, agent.run_stream_events,
                  # RunObserver, coded_ui_stream, wrap-up at the limits or not
         finally:
-            await recorder.close(...)
-            await hold.settle(self.ctx, usage.cost())
+            try:
+                await recorder.close(...)
+            finally:
+                await hold.settle(self.ctx, usage.cost())    # settles even if close fails
 ```
 
 The agent, its limits, the wrap-up policy, the prompt and the palette stay the app's. The
@@ -791,7 +813,7 @@ identity re-binding, the reservation leak and the outside-the-operation body are
 | 10 | `ASSUMED` | **The budget knows no tokens.** Usage weighting lives in the kit's `TokenUsage.cost(cached_share=10)`. An app on forze's inference seam charges `meter.tokens`, which has no cached count. |
 | 11 | `LOCKED` | **A streamed operation's body runs inside the operation**: its deadline, drain slot, read-only flag, identity, hooks and audit cover it. Failures before the first byte answer with their ordinary status. Owner's decision. |
 | 12 | `ASSUMED` | **The runner is core's `open_operation_stream`, beside `run_operation`.** Only the operation runner owns the drain slot, the deadline and the hook scope, and the runner is not chat. It beat a kit (it would need runner internals that a kit should not reach) and a transport-only `ContextVar` sink (a runner per surface, still outside the drain gate). |
-| 13 | `ASSUMED` | **The mechanics:** a child task runs the operation; a pump, as its innermost handler, starts the body and hands over the head together with the first chunk, then feeds a zero-buffer channel. The response owns the opened context. Priming beat head-first, because every handed-over body then runs its `finally`. |
+| 13 | `ASSUMED` | **The mechanics:** a child task runs the operation; a pump, as its innermost handler, starts the body and hands over the head together with the first chunk, then feeds a zero-buffer channel. The response owns the opened context. Priming beat head-first, because every handed-over body then runs its `finally`. `prime=False` is the exception for a route that may answer without a body, and requires the result's `aclose()`. |
 | 14 | `ASSUMED` | **A client stop cancels the body inside the pump's scope, and the operation then returns normally** (audited as admitted; the answer row says `stopped`). A failure after the head fails the operation (audited `failed`) and ends the response short. A deadline is a `deadline_exceeded` failure. |
 | 15 | `ASSUMED` | **Opening refuses** a descriptor without `streams=True`, a plan with a transaction route, and a two-phase plan, each with `configuration`. Writes in a streamed handler open their own transactions. |
 | 16 | `ASSUMED` | **Retry and hedge wraps on a streamed operation are refused by reading the frozen plan**, when the route is attached and again when the stream opens, as `configuration`. A runtime re-entry guard lost: it would refuse only after a client had been answered once, where reading the plan refuses at startup like the other refusals in §5.3. |
@@ -802,21 +824,21 @@ identity re-binding, the reservation leak and the outside-the-operation body are
 | 21 | `ASSUMED` | **PydanticAI is a deliberate dependency of one module**, `assistant/pydantic_ai.py`, behind the `pydantic-ai` extra (`pydantic-ai-slim>=2.61.0,<3`) and an import guard. It beat storing `ModelMessage` JSON (data tied to an SDK), apps writing their own mappings (the duplication stays), and a separate `forze_pydantic_ai` package (the close second; revisit at a second SDK). |
 | 22 | `ASSUMED` | **The kit ships parts, not the turn.** It ships the store operations, `open_turn`, `TurnRecorder`, the transcript, the rebuild, compaction and error masking. The agent run, the wrap-up at limits, and what a tool's result shows the user stay app code: the services already differ there, and it is the loop. |
 | 23 | `ASSUMED` | **A conversation belongs to the invocation's principal.** Every kit operation filters by it, never by its arguments, and another principal's id answers not found. |
-| 24 | `ASSUMED` | **`open_turn` serializes turns per conversation through the conversation's `rev`** (the loser gets 409), backed by a declared unique `(conversation_id, seq)`. |
+| 24 | `ASSUMED` | **A turn is exclusive per conversation for its whole stream.** `open_turn` serializes concurrent opens through the conversation's `rev` (the loser gets 409), backed by a declared unique `(conversation_id, seq)`, and refuses with 409 while the latest answer is a live `streaming` one (row 26). A separate lease field lost: the `streaming` status bounded by the deadline is already one. |
 | 25 | `ASSUMED` | **`delete` is a hard delete of the conversation and its rows; `purge` removes everything past `retention`.** Scheduling the purge stays the app's. |
-| 26 | `ASSUMED` | **A `streaming` answer older than `stale_after` (5 minutes) reads as `stopped`**, and the next `open_turn` saves it as `stopped`. |
+| 26 | `ASSUMED` | **A `streaming` answer older than `stale_after` (5 minutes) reads as `stopped`**, and the next `open_turn` saves it as `stopped`. Age alone is safe because `open_turn` requires a deadline within `stale_after`, so a live answer is never that old. A heartbeat lost: it would add a write per interval to every turn for what the deadline already bounds. |
 | 27 | `ASSUMED` | **Compaction:** past `compact_above` (100,000) input tokens on the previous turn's last request that reported any, it folds everything but the last `keep_messages` (4) and the old summary into a new summary, through the app's `Summarizer`, saved against `rev`. A failure fails the turn. The transcript labels are configurable. |
 | 28 | `ASSUMED` | **The AI SDK stream stays PydanticAI's `VercelAIEventStream`.** The adapter adds only code-only error parts and tool parts named by operation key. |
 | 29 | `ASSUMED` | **A cancelled operation reaches its `finally` hooks as a `Failure`** carrying a `timeout` error, fixed in core separately. A deadline mid-body is therefore a failed operation, which P1b's test pins; a client stop never cancels through the hooks (§5.3). |
 | 30 | `ASSUMED` | **No `OperationToolset` adapter for PydanticAI and no other SDK adapters in this RFC**; both are demand-gated. |
-| 31 | `ASSUMED` | **Phasing as in §12, one PR per phase.** P1a and P1b are independent of each other. |
+| 31 | `ASSUMED` | **Phasing as in §12, one PR per phase.** P1a and P1b are independent of each other; P1b waits for the core cancellation fix. |
 
 ## 12. Phasing
 
 | Phase | Ships | Gated on |
 |---|---|---|
 | **P1a** | `CounterBudget` and `BudgetReservation` in `forze_kits.scopes`, docs section, changelog `Added` | nothing |
-| **P1b** | `open_operation_stream` and `OperationStream` in core execution; `StreamBinding` and `RouteBinding.stream` in `forze_fastapi`; the row 29 test | nothing |
+| **P1b** | `open_operation_stream` and `OperationStream` in core execution; `StreamBinding` and `RouteBinding.stream` in `forze_fastapi`; the row 29 test | the core fix that reports a cancelled operation to its `finally` hooks as a failure (row 29) |
 | **P2** | Both streamed download routes on the runner; `streamed_download_response(chunks=)`; changelog `Changed` | P1b |
 | **P3** | The kit: specs, models, `AssistantKitSpec`, the five operations, `open_turn`, `TurnRecorder`, `read_transcript`, `TokenUsage`; RFC 0022's row 7 and the two docs sentences | P1a, P1b (its docs page shows a turn that uses both) |
 | **P4** | `assistant/pydantic_ai.py` and the `pydantic-ai` extra; the example under `examples/recipes/assistant/` | P3 |
