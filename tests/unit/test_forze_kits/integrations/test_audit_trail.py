@@ -8,6 +8,7 @@ or a committed write with no row, is the failure the split exists to prevent.
 
 from __future__ import annotations
 
+import asyncio
 import time
 from typing import Any, Final
 from unittest.mock import MagicMock
@@ -311,6 +312,39 @@ class TestEveryOutcome:
         [row] = await _rows(ctx)
         assert row.outcome is AuditOutcome.DENIED
         assert row.actor_id == (identity.principal_id if identity else None)
+        assert await _things(ctx) == 0
+
+    @pytest.mark.parametrize("transactional", [True, False], ids=["in-tx", "no-tx"])
+    async def test_a_write_cancelled_in_its_guard_is_recorded_as_failed(
+        self, transactional: bool
+    ) -> None:
+        # Cancelled before its guard answered, the operation was never allowed.
+        ctx = _ctx()
+        entered = asyncio.Event()
+
+        def _factory(_ctx: ExecutionContext) -> Any:
+            async def _before(_args: Any) -> None:
+                entered.set()
+                await asyncio.Event().wait()
+
+            return _before
+
+        binder = OperationRegistry(handlers={"op": lambda c: _Create(ctx=c)}).bind("op")
+
+        if transactional:
+            binder = binder.bind_tx().set_route("mock").finish()
+
+        binder = binder.bind_outer().before(BeforeStep(id="guard", factory=_factory)).finish()
+        reg = Audited(spec=SPEC).bind(binder, transactional=transactional).finish().freeze()
+
+        task = asyncio.create_task(_run(reg, ctx))
+        await entered.wait()
+        task.cancel()
+
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        assert [row.outcome for row in await _rows(ctx)] == [AuditOutcome.FAILED]
         assert await _things(ctx) == 0
 
     async def test_without_a_transaction_the_row_is_written_after_return(self) -> None:

@@ -8,6 +8,7 @@ round-trips through ``jsonb`` — the three places a mock can agree with code a 
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -218,6 +219,38 @@ async def test_a_failed_write_rolls_back_and_its_row_is_committed_after(
 ) -> None:
     with pytest.raises(RuntimeError):
         await _run(_registry(Audited(spec=SPEC)), _ctx(pg_client), _Args(boom=True))
+
+    assert [row["outcome"] for row in await _rows(pg_client)] == ["failed"]
+    assert await _things(pg_client) == 0
+
+
+async def test_a_write_cancelled_mid_query_rolls_back_and_is_recorded_as_failed(
+    pg_client: PostgresClient,
+) -> None:
+    # A client disconnect while the handler's query runs: the cancel interrupts the query,
+    # the transaction rolls back, and the row is written while the cancellation unwinds.
+    entered = asyncio.Event()
+
+    @attrs.define(slots=True, kw_only=True, frozen=True)
+    class _Stalled:
+        ctx: ExecutionContext
+
+        async def __call__(self, args: _Args) -> _ThingRead:
+            await self.ctx.document.command(THINGS).create(_ThingCreate(label=args.label))
+            entered.set()
+            await pg_client.execute("SELECT pg_sleep(30)")
+            raise AssertionError("the cancel did not interrupt the query")
+
+    binder = OperationRegistry(handlers={"op": lambda ctx: _Stalled(ctx=ctx)}).bind("op")
+    reg = Audited(spec=SPEC).bind(binder.bind_tx().set_route("main").finish()).finish().freeze()
+
+    task = asyncio.create_task(_run(reg, _ctx(pg_client)))
+    await entered.wait()
+    await asyncio.sleep(0.05)
+    task.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await task
 
     assert [row["outcome"] for row in await _rows(pg_client)] == ["failed"]
     assert await _things(pg_client) == 0
