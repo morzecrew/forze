@@ -1,5 +1,6 @@
 """Unit tests for the Vault Transit JWT signer (real RSA key, mocked Vault transport)."""
 
+import asyncio
 import base64
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -495,6 +496,27 @@ async def test_client_refuses_a_missing_public_key_version() -> None:
     assert ei.value.kind == "not_found"
 
 
+@pytest.mark.parametrize(
+    "data",
+    [
+        {"keys": {"1": {"public_key": "pem-1"}}},
+        {"latest_version": 1, "keys": {"1": {}}},
+        {"latest_version": 1, "keys": ["pem-1"]},
+    ],
+    ids=["no-latest-version", "no-public-key", "keys-not-a-mapping"],
+)
+async def test_client_refuses_a_response_without_a_readable_public_key(
+    data: dict[str, Any],
+) -> None:
+    mock_hvac = MagicMock()
+    mock_hvac.secrets.transit.read_key.return_value = {"data": data}
+
+    with pytest.raises(CoreException, match="no readable public key") as ei:
+        await _client_with(mock_hvac).transit_public_key_versioned("k")
+
+    assert ei.value.kind == "infrastructure"
+
+
 @pytest.mark.parametrize(("key_version", "sent"), [(None, {}), (2, {"key_version": 2})])
 async def test_client_sends_key_version_only_when_pinned(
     key_version: int | None, sent: dict[str, int]
@@ -510,3 +532,22 @@ async def test_client_sends_key_version_only_when_pinned(
     assert raw == b"sig"
     kwargs = mock_hvac.secrets.transit.sign_data.call_args.kwargs
     assert {k: v for k, v in kwargs.items() if k == "key_version"} == sent
+
+
+async def test_concurrent_first_reads_fetch_the_public_key_once() -> None:
+    signer, client = _signer_with_real_key()
+    held = client.transit_public_key_versioned.return_value
+    release = asyncio.Event()
+
+    async def _slow_fetch(*_args: object, **_kwargs: object) -> tuple[str, int]:
+        await release.wait()
+        return held
+
+    client.transit_public_key_versioned = AsyncMock(side_effect=_slow_fetch)
+    first = asyncio.create_task(signer.verification_key())
+    second = asyncio.create_task(signer.verification_key())
+    await asyncio.sleep(0)
+    release.set()
+
+    assert await first is await second
+    assert client.transit_public_key_versioned.await_count == 1
