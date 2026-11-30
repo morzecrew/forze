@@ -254,11 +254,112 @@ are identical across backends — but envelopes wrapped under a local master key
 still have to be re-encrypted under the new backend's key: an overlap window
 plus a sweep, the same procedure as replacing any key.
 
+### Keys sealed under a passphrase
+
+On one machine — a laptop, a small VM — an env var or a mounted file leaves the
+master key on the same disk as the data it protects, so a copied disk, a VM
+snapshot or a backup holds both. `PassphraseKeyFile` seals the master keys under
+an operator passphrase instead, and `LockableKeyManagement` lets the app boot
+without them and take the passphrase through its own UI or API:
+
+```python
+from forze.application.contracts.crypto import KeyRef, StaticKeyDirectory
+from forze.application.execution import CryptoDepsModule
+from forze_kms.local import LockableKeyManagement, PassphraseKeyFile
+
+key_file = PassphraseKeyFile("/var/lib/app/master.key")
+key_file.create(passphrase)  # once, at setup: a random key under id "k1"
+
+kms = LockableKeyManagement()  # boots locked
+CryptoDepsModule(kms=kms, directory=StaticKeyDirectory(KeyRef(key_id="k1")))
+```
+
+While it is locked, every encrypted read and write fails with
+`core.crypto.locked` (kind `unavailable`), which `forze_fastapi` renders as 503
+with that code — the cue for a frontend to show its unlock screen. Unlock and
+lock it from routes of your own:
+
+```python
+from forze.base.primitives import run_cpu
+
+async def unlock(passphrase: str) -> None:
+    kms.unlock(await run_cpu(key_file.unlock, passphrase))
+
+async def lock() -> None:
+    kms.lock()
+```
+
+**Unlocking is slow on purpose, so rate-limit it.** The key is derived with
+Argon2id, which costs about 0.4 s and 256 MiB per attempt at the default
+parameters (`iterations=3, lanes=4, memory_kib=262144`; measured on an Intel
+i7-11700KF desktop — expect somewhat more on a laptop). That is why the call goes
+through `run_cpu`: on the event loop it would stall every request. The cost makes
+each guess expensive, but forze does not count failed attempts — throttle the
+unlock route yourself. A wrong passphrase and a damaged or edited file give the
+same answer, `core.crypto.unlock_failed` (`authentication`, 401) — except an edit
+that lowers the KDF parameters, which is refused before any key is derived
+(below).
+
+**Report locked as not ready.** `LockableKeyManagement` answers `health()` like
+any client, so naming its key in the
+[readiness probe](../running-in-prod/shutdown-and-fleets.md#readiness) keeps
+traffic away until someone unlocks it:
+
+```python
+from forze.application.contracts.crypto import KeyManagementDepKey
+from forze_fastapi.routes import attach_readiness_route
+
+attach_readiness_route(router, runtime, probes={"kms": KeyManagementDepKey})
+# locked → 503 {"status": "degraded",
+#               "checks": {"kms": {"ok": false, "detail": "locked"}}}
+```
+
+There is no idle auto-lock; call `kms.lock()` from a timer of your own if you
+want one.
+
+**Locking again** drops the master keys, overwrites the buffers that held them,
+and purges every keyring built over the adapter of its cached data keys
+(`Keyring.purge`, wired through `LockableKeyManagementPort`), so the next read
+or write that needs a key fails at once instead of using a cached one. An
+operation already in flight — a stream being sealed or opened — finishes with the
+key it holds. A document cache with an in-process L1 holds decoded documents,
+not keys, and serves them until they expire.
+
+**Rotating and re-sealing** never touch the envelopes. `change_passphrase(old,
+new)` re-wraps only the master keys. `add_key(passphrase, "k2")` and
+`remove_key(passphrase, "k1")` run the
+[replacement overlap above](#self-hosted-keys-no-cloud): add the new key, unlock,
+point the directory at `k2` with `k1` as the previous key, sweep, then remove
+`k1`. Each rewrite draws a fresh salt and uses the instance's parameters, so it
+also upgrades an older file to them.
+
+**The file** is a small versioned header — format, KDF and its parameters, salt,
+nonce — and the AES-256-GCM ciphertext of the key map, with the header as
+associated data, so an edited byte fails to unlock. Unlock refuses parameters
+below Argon2id's second recommended set (`t=3`, `p=4`, 64 MiB) with
+`core.crypto.key_file_kdf_out_of_bounds`, so a file edited to make guessing
+cheaper never derives a key. Writes are atomic and leave the
+file `0600`; a file that another user owns, or that is group- or world-writable,
+is refused (`core.crypto.key_file_unsafe`), as is overwriting an existing one.
+
+**Know what it protects.** The disk, snapshots at rest and backups — given a
+strong passphrase. A stolen file is an offline guessing target that the KDF
+only slows down: a weak passphrase still falls. It does not protect the memory
+of the running process: once unlocked, the master keys and data keys sit in
+memory, where a memory dump, a debugger, a core dump, swap or a hibernation
+image can reach them. Python cannot reliably erase secrets either — `bytes` are
+immutable and copies linger until the allocator reuses them, so `lock()`
+overwriting what it holds is best effort. Where that matters, lock by restarting
+the process. And it seals only the master keys: a `deterministic_root` for
+searchable fields is a separate secret that you still load at boot, and that
+keeps working while the KMS is locked.
+
 ## What it provides
 
 | Contract | Implementation | Dep key |
 |----------|---------------|---------|
-| Key management (envelope encryption) | `AwsKmsKeyManagement` · `GcpKmsKeyManagement` · `YcKmsKeyManagement` · `LocalKeyManagement` | `KeyManagementDepKey` (registered by `CryptoDepsModule`) |
+| Key management (envelope encryption) | `AwsKmsKeyManagement` · `GcpKmsKeyManagement` · `YcKmsKeyManagement` · `LocalKeyManagement` · `LockableKeyManagement` | `KeyManagementDepKey` (registered by `CryptoDepsModule`) |
+| Passphrase-sealed master keys (self-hosted) | `PassphraseKeyFile` | — (returns the key map for `LockableKeyManagement.unlock`) |
 | Per-tenant KEK provisioning | `AwsKmsTenantProvisioner` · `GcpKmsTenantProvisioner` · `YcKmsTenantProvisioner` | via `TenantProvisionerPort` |
 | Key directory (Yandex Cloud only) | `YcKmsKeyDirectory` | passed to `CryptoDepsModule(directory=…)` |
 | Raw client | `AwsKmsClient` · `GcpKmsClient` · `YcKmsClient` | `AwsKmsClientDepKey` · `GcpKmsClientDepKey` · `YcKmsClientDepKey` |
