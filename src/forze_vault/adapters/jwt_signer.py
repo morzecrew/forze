@@ -14,6 +14,14 @@ Supports three algorithms, matched to the Transit key type:
   so it returns the raw ``r||s`` an ES256 JWS expects (no DER→raw conversion here).
 - ``EdDSA`` — an ``ed25519`` key; Vault signs the input itself and returns the 64-byte
   signature, and publishes the public key as raw bytes, served here as an ``OKP`` JWK.
+
+Signing is pinned to the key version whose public key the signer holds, so a process
+never issues a token it cannot verify, and its JWKS always matches what it signs. After
+an in-place Transit rotation, a signer following the latest version switches signing and
+verification together once its cache expires, which cuts tokens signed by the previous
+version. To overlap a rotation instead, pin versions with distinct ``kid`` values: sign
+with ``key_version=N+1`` and keep a ``key_version=N`` signer among the access-token
+service's ``additional_verifiers`` until the old tokens expire.
 """
 
 import asyncio
@@ -58,18 +66,25 @@ class VaultTransitSigner:
 
     public_key_ttl_seconds: float = 300.0
     """Lifetime of the cached public key. After it elapses the key is re-fetched from
-    Vault, so a Transit key rotation is picked up (for verification and the published
-    JWKS) without a process restart. The private key never leaves Vault regardless."""
+    Vault, so a Transit key rotation is picked up (for signing, verification and the
+    published JWKS together) without a process restart. Ignored when :attr:`key_version`
+    is set. The private key never leaves Vault regardless."""
 
-    _public_pem: str | None = attrs.field(default=None, init=False, repr=False)
-    """Cached PEM public key (re-fetched from Vault once the TTL elapses)."""
+    key_version: int | None = None
+    """Transit key version to sign with and verify against. ``None`` follows the latest
+    version (re-read every :attr:`public_key_ttl_seconds`); a pinned version's public key
+    never changes, so it is read once. Pin versions with distinct :attr:`kid` values to
+    keep verifying the previous version's tokens across an in-place rotation."""
+
+    _held: tuple[str, int] | None = attrs.field(default=None, init=False, repr=False)
+    """Cached public key as Vault holds it, and the key version it belongs to."""
 
     _public_key_obj: Any = attrs.field(default=None, init=False, repr=False)
     """Cached parsed public key, so local verification (per token) does not re-parse
     the PEM on every call. Reset whenever the PEM is re-fetched."""
 
     _fetched_at: float | None = attrs.field(default=None, init=False, repr=False)
-    """Monotonic time the cached PEM was fetched, for TTL expiry."""
+    """Monotonic time the cached public key was fetched, for TTL expiry."""
 
     _refresh_lock: asyncio.Lock = attrs.field(factory=asyncio.Lock, init=False, repr=False)
     """Serializes the re-fetch so a concurrent TTL expiry doesn't stampede Vault."""
@@ -83,40 +98,67 @@ class VaultTransitSigner:
                 f"got {self.algorithm!r}.",
             )
 
+        if self.key_version is not None and self.key_version < 1:
+            raise exc.configuration(
+                f"VaultTransitSigner key_version must be >= 1, got {self.key_version}.",
+            )
+
     # ....................... #
 
     def _is_fresh(self) -> bool:
-        if self._public_pem is None or self._fetched_at is None:
+        if self._fetched_at is None:
             return False
+
+        if self.key_version is not None:
+            return True  # a pinned version's public key never changes
 
         age = current_time_source().monotonic() - self._fetched_at
         return age < self.public_key_ttl_seconds
 
     # ....................... #
 
-    async def _public_key_pem(self) -> str:
+    async def _held_key(self) -> tuple[str, int]:
+        """The public key the signer holds and its version, re-read from Vault once stale.
+
+        Signing and verification both resolve through here, so they always use the same
+        key version.
+        """
+
+        held = self._held
+
         # Fast path: a still-fresh cache needs no lock.
-        if self._is_fresh():
-            return self._public_pem  # type: ignore[return-value]  # fresh ⇒ non-None
+        if held is not None and self._is_fresh():
+            return held
 
         async with self._refresh_lock:
+            held = self._held
+
             # Double-checked: another caller may have refreshed while we waited.
-            if not self._is_fresh():
-                self._public_pem = await self.client.transit_public_key(self.key_name)
-                self._public_key_obj = None  # parsed key must track the re-fetched PEM
+            if held is None or not self._is_fresh():
+                held = await self.client.transit_public_key_versioned(
+                    self.key_name,
+                    key_version=self.key_version,
+                )
+                self._held = held
+                self._public_key_obj = None  # parsed key must track the re-fetched one
                 self._fetched_at = current_time_source().monotonic()
 
-            return self._public_pem  # type: ignore[return-value]  # set above
+            return held
 
     # ....................... #
 
     async def sign(self, signing_input: bytes) -> bytes:
+        # Sign with the version whose public key is held, never Vault's latest: after a
+        # rotation the latest may be a version this process cannot yet verify.
+        _, key_version = await self._held_key()
+
         if self.algorithm == "ES256":
             return await self.client.transit_sign(
                 self.key_name,
                 signing_input,
                 signature_algorithm=None,
                 marshaling_algorithm="jws",
+                key_version=key_version,
             )
 
         if self.algorithm == "EdDSA":
@@ -125,16 +167,21 @@ class VaultTransitSigner:
                 signing_input,
                 signature_algorithm=None,
                 hash_algorithm=None,
+                key_version=key_version,
             )
 
-        return await self.client.transit_sign(self.key_name, signing_input)
+        return await self.client.transit_sign(
+            self.key_name,
+            signing_input,
+            key_version=key_version,
+        )
 
     # ....................... #
 
     async def _public_key(self) -> Any:
-        # Resolve the PEM first so the TTL check runs on every call; a re-fetch resets
-        # the parsed key, forcing a re-parse below.
-        pem = await self._public_key_pem()
+        # Resolve the held key first so the TTL check runs on every call; a re-fetch
+        # resets the parsed key, forcing a re-parse below.
+        pem, _ = await self._held_key()
 
         if self._public_key_obj is None:
             self._public_key_obj = (

@@ -126,6 +126,10 @@ _FAILING_CALLS: dict[str, tuple[str, Callable[[VaultClient], Awaitable[Any]]]] =
     ),
     "transit_sign": ("secrets.transit.sign_data", lambda c: c.transit_sign("k", b"data")),
     "transit_public_key": ("secrets.transit.read_key", lambda c: c.transit_public_key("k")),
+    "transit_public_key_versioned": (
+        "secrets.transit.read_key",
+        lambda c: c.transit_public_key_versioned("k", key_version=1),
+    ),
     "transit_rewrap": (
         "secrets.transit.rewrap_data",
         lambda c: c.transit_rewrap("k", "vault:v1:x"),
