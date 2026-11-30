@@ -28,6 +28,14 @@ signature. The `VerifiedAssertion` is the entire seam between them — which is
 why several verifiers (first-party JWT, OIDC, API keys) can sit behind one
 orchestrator and feed the same resolver.
 
+The assertion can also say *how* the holder authenticated: an `AuthnContext` holding
+[RFC 8176](https://www.rfc-editor.org/rfc/rfc8176) `amr` values (`pwd` for a password) and an
+`auth_time`, the moment the oldest factor of that check passed (for a password login, the
+password). The orchestrator copies it onto `AuthnIdentity.context`. Only a login sets it. A
+refresh or a tenant switch carries it unchanged, an API key or an external IdP's token carries
+none, and a boundary that rebuilds the identity from ids (MCP, Temporal, Inngest, a durable run)
+drops it. A [step-up guard](../integrations/authn.md#step-up) reads it.
+
 This is what keeps the rest of Forze provider-agnostic: your domain, tenancy,
 and authorization code only ever see a `UUID` principal. Switching from Google
 OIDC to internal SSO is a new verifier/resolver pair — not a change to a single

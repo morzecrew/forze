@@ -139,7 +139,8 @@ class TokenLifecycleAdapter(TokenLifecyclePort):
         access_expires_at = now + self.access_expires_in
         refresh_expires_at = now + self.refresh_expires_in
 
-        refresh_token = self.refresh_svc.generate_token()
+        # Only a factor check sets the context; issuing carries the identity's as it is.
+        refresh_token = self.refresh_svc.generate_token(identity.context)
         refresh_digest = self.refresh_svc.calculate_token_digest(refresh_token)
 
         session_cmd = CreateSessionCmd(
@@ -157,6 +158,7 @@ class TokenLifecycleAdapter(TokenLifecyclePort):
             session_id=session.id,
             family_id=session.family_id if epoch is not None else None,
             epoch=epoch,
+            context=identity.context,
         )
 
         return IssuedTokens(
@@ -231,7 +233,12 @@ class TokenLifecycleAdapter(TokenLifecyclePort):
         if not refresh_token.token:
             return None
 
-        refresh_digest = self.refresh_svc.calculate_token_digest(refresh_token.token)
+        try:
+            refresh_digest = self.refresh_svc.calculate_token_digest(refresh_token.token)
+
+        except ValueError:
+            # Not a token this service minted (malformed, or a context segment respelled).
+            return None
 
         return await self.session_qry.find(
             filters={
@@ -359,7 +366,10 @@ class TokenLifecycleAdapter(TokenLifecyclePort):
         access_expires_at = now + self.access_expires_in
         refresh_expires_at = now + self.refresh_expires_in
 
-        new_refresh_token = self.refresh_svc.generate_token()
+        # Copied from the presented token, whose digest found the session: a refresh is no
+        # factor check, so it neither raises ``amr`` nor moves ``auth_time``.
+        context = self.refresh_svc.token_context(refresh_token.token)
+        new_refresh_token = self.refresh_svc.generate_token(context)
         new_refresh_digest = self.refresh_svc.calculate_token_digest(new_refresh_token)
 
         new_session_cmd = CreateSessionCmd(
@@ -378,6 +388,7 @@ class TokenLifecycleAdapter(TokenLifecyclePort):
             session_id=res.id,
             family_id=res.family_id if epoch is not None else None,
             epoch=epoch,
+            context=context,
         )
 
         old_session_cmd = UpdateSessionCmd(

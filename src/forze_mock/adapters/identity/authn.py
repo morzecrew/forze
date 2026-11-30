@@ -43,7 +43,10 @@ from forze.application.contracts.authn.value_objects.credentials import (
     PasswordCredentials,
     RefreshTokenCredentials,
 )
-from forze.application.contracts.authn.value_objects.identity import AuthnIdentity
+from forze.application.contracts.authn.value_objects.identity import (
+    AuthnContext,
+    AuthnIdentity,
+)
 from forze.application.contracts.authn.value_objects.lifetime import CredentialLifetime
 from forze.application.contracts.authn.value_objects.tokens import (
     ApiKeyInfo,
@@ -328,6 +331,8 @@ class MockTokenVerifierPort(TokenVerifierPort):
         ):
             raise exc.authentication("Invalid token")
 
+        context: AuthnContext | None = issued.get("context")
+
         return VerifiedAssertion(
             issuer="mock",
             subject=str(issued["principal_id"]),
@@ -338,6 +343,10 @@ class MockTokenVerifierPort(TokenVerifierPort):
                 "sid": issued.get("session_id"),
                 "tid": issued.get("tenant_id"),
             },
+            # As the real verifier reads ``amr``/``auth_time`` with the token's ``sid``.
+            context=None
+            if context is None
+            else attrs.evolve(context, session_id=str(issued.get("session_id"))),
         )
 
 
@@ -432,9 +441,12 @@ class MockTokenLifecyclePort(TokenLifecyclePort):
     participating, like the document-backed sessions in production):
 
     - **issue** — new session in a fresh rotation family; the access token is
-      session-bound, so revocation invalidates it before its expiry.
+      session-bound, so revocation invalidates it before its expiry. The identity's
+      authentication context rides the session and its tokens, so
+      :class:`MockTokenVerifierPort` binds it back and step-up guards can be exercised.
     - **refresh** — single-use rotation: the old session is marked rotated and a
-      new session is created in the *same* family. Presenting an already-rotated
+      new session is created in the *same* family, with the old session's context
+      unchanged. Presenting an already-rotated
       refresh token is reuse — the whole family is revoked before the uniform
       ``Invalid refresh token`` error (the real family-revocation semantics).
     - **revoke** — marks every session of the principal revoked ("log out
@@ -508,6 +520,7 @@ class MockTokenLifecyclePort(TokenLifecyclePort):
                 tenant_id=str(tenant_id) if tenant_id is not None else None,
                 family_id=None,
                 now=utcnow(),
+                context=identity.context,
             )
 
         return tokens
@@ -567,6 +580,8 @@ class MockTokenLifecyclePort(TokenLifecyclePort):
                 tenant_id=old_session.get("tenant_id"),
                 family_id=str(old_session["family_id"]),
                 now=now,
+                # A refresh is no factor check: it carries the session's context unchanged.
+                context=old_session.get("context"),
             )
 
             # Single-use rotation: the old session stays around as a tombstone so
@@ -710,10 +725,16 @@ class MockTokenLifecyclePort(TokenLifecyclePort):
         tenant_id: str | None,
         family_id: str | None,
         now: datetime,
+        context: AuthnContext | None,
     ) -> tuple[IssuedTokens, str]:
-        """Create a session + access token pair; returns the bundle and new sid."""
+        """Create a session + access token pair; returns the bundle and new sid.
+
+        The session and its access token keep *context* without its session id, as the real
+        refresh token carries only the methods and the time.
+        """
 
         sid = uuid4().hex
+        context = None if context is None else attrs.evolve(context, session_id=None)
         access_token = f"mock_access_{uuid4().hex}"
         refresh_token = f"mock_refresh_{uuid4().hex}"
 
@@ -730,6 +751,7 @@ class MockTokenLifecyclePort(TokenLifecyclePort):
             "revoked_at": None,
             "rotated_at": None,
             "replaced_by": None,
+            "context": context,
         }
 
         _access_tokens(store)[access_token] = {
@@ -738,6 +760,7 @@ class MockTokenLifecyclePort(TokenLifecyclePort):
             "tenant_id": tenant_id,
             "issued_at": now,
             "expires_at": access_expires_at,
+            "context": context,
         }
 
         # Self-map the principal subject so the mock resolver round-trips access
