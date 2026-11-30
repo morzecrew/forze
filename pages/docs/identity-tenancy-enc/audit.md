@@ -64,6 +64,7 @@ decides whether it can be trusted:
 | completes | `allowed` | inside its transaction — it commits with the operation's own write, or rolls back with it |
 | is refused by a guard (authentication or authorization) | `denied` | after it returns, in a write of its own |
 | is admitted and then fails | `failed` | after its transaction rolled back, in a write of its own |
+| is cancelled — a disconnect, shutdown, or its deadline — even before a guard answered | `failed` | as it unwinds, in a write of its own |
 
 A denial is the event a trail most needs, and it happens before the handler and before the
 transaction opens — which is why the audit hooks are bound to the operation's outer scope as well

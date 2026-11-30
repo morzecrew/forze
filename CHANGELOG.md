@@ -59,6 +59,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `InferenceHttpClient.initialize` and `HttpClient.initialize` close a `transport` given to a client that is already open, which keeps the one it holds. `HttpClient` also closes it when the client cannot be built.
 
+### Security
+
+- **A cancelled operation is no longer audited as allowed.** Its `finally_` hooks get a `Failure` carrying a `timeout` error, code `operation_cancelled` (or `deadline_exceeded` past the deadline), instead of a success. `on_failure` does not run, and the cancellation still propagates.
+
 ## [0.25.0] - 2026-11-27
 
 ### Added

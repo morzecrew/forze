@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 import attrs
 import pytest
 
@@ -15,8 +17,9 @@ from forze.application.contracts.execution import (
     OnSuccessStep,
 )
 from forze.application.contracts.execution.value_objects import Failure, Success
-from forze.application.execution import ExecutionContext
+from forze.application.execution import ExecutionContext, bind_deadline
 from forze.application.execution.operations.registry import OperationRegistry
+from forze.base.exceptions import CoreException, ExceptionKind
 from forze_mock import MockDepsModule
 from tests.support.execution_context import (
     context_from_deps,
@@ -233,6 +236,137 @@ class TestBeforeFailureHookPhases:
             await reg.resolve("op", ctx)("boom")
 
         assert order == ["before", "on_failure", "finally:failure"]
+
+
+def _outcome_recorder(seen: list[object]):
+    def _factory(_ctx):
+        async def _finally(_args, outcome) -> None:
+            seen.append(outcome)
+
+        return _finally
+
+    return _factory
+
+
+def _blocking_before(entered: asyncio.Event):
+    def _factory(_ctx):
+        async def _before(_args) -> None:
+            entered.set()
+            await asyncio.Event().wait()
+
+        return _before
+
+    return _factory
+
+
+@attrs.define(slots=True, kw_only=True, frozen=True)
+class BlockingHandler(Handler[str, str]):
+    entered: asyncio.Event
+
+    async def __call__(self, args: str) -> str:
+        self.entered.set()
+        await asyncio.Event().wait()
+        return args
+
+
+class TestCancellationHookPhases:
+    """A cancelled operation reaches finally hooks as a failure, and the cancel propagates."""
+
+    def _registry(
+        self,
+        seen: list[object],
+        order: list[str],
+        entered: asyncio.Event,
+        *,
+        block_in_before: bool = False,
+        raising_finally: bool = False,
+    ):
+        before = (
+            _blocking_before(entered)
+            if block_in_before
+            else _before_factory(order, "before")
+        )
+        handler = EchoHandler() if block_in_before else BlockingHandler(entered=entered)
+        binder = (
+            OperationRegistry(handlers={"op": lambda _ctx: handler})
+            .bind("op")
+            .bind_outer()
+            .before(BeforeStep(id="b", factory=before))
+            .on_failure(
+                OnFailureStep(id="f", factory=_on_failure_factory(order, "on_failure"))
+            )
+            .finally_(FinallyStep(id="fin", factory=_outcome_recorder(seen)))
+        )
+
+        if raising_finally:
+
+            def _raising(_ctx):
+                async def _finally(_args, _outcome) -> None:
+                    raise RuntimeError("finally hook failed")
+
+                return _finally
+
+            binder = binder.finally_(FinallyStep(id="boom", factory=_raising))
+
+        return binder.finish(deep=True).freeze()
+
+    async def _cancel_once_entered(self, reg, ctx: ExecutionContext, entered) -> None:
+        task = asyncio.create_task(reg.resolve("op", ctx)("x"))
+        await entered.wait()
+        task.cancel()
+
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    @pytest.mark.parametrize("block_in_before", [False, True], ids=["handler", "before"])
+    async def test_a_cancel_reaches_finally_as_a_failure(
+        self, ctx: ExecutionContext, block_in_before: bool
+    ) -> None:
+        seen: list[object] = []
+        order: list[str] = []
+        entered = asyncio.Event()
+        reg = self._registry(seen, order, entered, block_in_before=block_in_before)
+
+        await self._cancel_once_entered(reg, ctx, entered)
+
+        [outcome] = seen
+        assert isinstance(outcome, Failure), outcome
+        assert isinstance(outcome.exc, CoreException)
+        assert (outcome.exc.kind, outcome.exc.code) == (
+            ExceptionKind.TIMEOUT,
+            "operation_cancelled",
+        )
+        assert isinstance(outcome.exc.__cause__, asyncio.CancelledError)
+        # Reactions do not run inside a cancelled task; only observers hear of it.
+        assert "on_failure" not in order
+
+    async def test_a_deadline_reaches_finally_as_the_timeout_the_caller_sees(
+        self, ctx: ExecutionContext
+    ) -> None:
+        seen: list[object] = []
+        reg = self._registry(seen, [], asyncio.Event())
+
+        with bind_deadline(0.05), pytest.raises(CoreException) as caught:
+            await reg.resolve("op", ctx)("x")
+
+        [outcome] = seen
+        assert isinstance(outcome, Failure), outcome
+        assert isinstance(outcome.exc, CoreException)
+        assert (outcome.exc.kind, outcome.exc.code) == (
+            caught.value.kind,
+            caught.value.code,
+        ) == (ExceptionKind.TIMEOUT, "deadline_exceeded")
+
+    async def test_a_raising_finally_hook_cannot_swallow_the_cancel(
+        self, ctx: ExecutionContext
+    ) -> None:
+        seen: list[object] = []
+        entered = asyncio.Event()
+        reg = self._registry(seen, [], entered, raising_finally=True)
+
+        await self._cancel_once_entered(reg, ctx, entered)
+
+        assert [type(outcome) for outcome in seen] == [Failure]
 
 
 class TestWrapOrdering:

@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any, Protocol, cast
 
 import attrs
 
+from forze.application._logger import logger
 from forze.application.contracts.execution import (
     Failure,
     Handler,
@@ -15,10 +16,11 @@ from forze.application.contracts.execution import (
     TwoPhaseHandler,
 )
 from forze.application.contracts.transaction import AfterCommitPort, IsolationLevel
-from forze.base.exceptions import exc
+from forze.base.exceptions import CoreException, exc
 from forze.base.primitives import StrKey
 
 from ...context.active_operation import continue_operation_on_task
+from ...context.deadline import remaining_time
 
 if TYPE_CHECKING:
     from ...context.invocation import InvocationContext
@@ -92,10 +94,16 @@ async def _run_scope_body[Args, R](
       ``on_success``/dispatch hook raises after a successful handler (the
       operation fails as a whole either way); they do **not** run when a
       ``before`` guard denies the operation.
+    - A cancellation (a client disconnect, shutdown, the invocation deadline)
+      reaches ``finally`` hooks as a :class:`Failure` (see
+      :func:`_cancellation_failure`) and skips ``on_failure``. The
+      :class:`asyncio.CancelledError` itself propagates unchanged: a ``finally``
+      hook that raises while the scope is cancelled is logged, not raised.
     """
 
     result: R | None = None
     failure: Exception | None = None
+    cancelled = False
 
     try:
         await run_graph_before(scope.before, args)
@@ -115,13 +123,56 @@ async def _run_scope_body[Args, R](
         failure = e
         raise
 
+    except asyncio.CancelledError as e:
+        failure = _cancellation_failure(e)
+        cancelled = True
+        raise
+
     finally:
         # Only materialize the outcome when a finally hook will observe it.
         if not scope.finally_empty:
             outcome = Success(value=result) if failure is None else Failure(exc=failure)
-            await run_pipeline_finally(scope.finally_, args, outcome)
+
+            if not cancelled:
+                await run_pipeline_finally(scope.finally_, args, outcome)
+
+            else:
+                try:
+                    await run_pipeline_finally(scope.finally_, args, outcome)
+
+                except Exception:
+                    # Raised here it would replace the cancellation and swallow it.
+                    logger.exception("A finally hook failed while the operation was cancelled")
 
     return cast(R, result)  # type: ignore[redundant-cast]
+
+
+# ....................... #
+
+
+def _cancellation_failure(cancel: asyncio.CancelledError) -> CoreException:
+    """The error a cancelled scope reports to its ``finally`` hooks.
+
+    A ``timeout`` with code ``deadline_exceeded`` when the invocation deadline has passed
+    (the code the caller's error carries, unless the deadline fired at or after a commit),
+    ``operation_cancelled`` otherwise. Never raised: the :class:`asyncio.CancelledError`
+    propagates, and is kept as this error's ``__cause__``.
+
+    :param cancel: The cancellation unwinding the scope.
+    :returns: The error a :class:`Failure` outcome carries.
+    """
+
+    remaining = remaining_time()
+
+    if remaining is not None and remaining <= 0.0:
+        error = exc.timeout("Operation exceeded the invocation deadline", code="deadline_exceeded")
+
+    else:
+        error = exc.timeout("Operation was cancelled", code="operation_cancelled")
+
+    error.__cause__ = cancel
+
+    return error
 
 
 # ....................... #
