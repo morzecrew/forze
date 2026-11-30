@@ -59,6 +59,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`forze schema diff` no longer asks for a plain index a unique one already serves.** A unique index or constraint on the same keys, in order, with the same predicate, satisfies a plain `required_indexes` entry; a unique declaration still needs a unique, immediate index.
+
 - **A nested routed call no longer waits for its own scope.** After another tenant evicted a guarded routed client, a call inside an open `transaction()`, `bound_connection()`, `detached()` or `advisory_session_lock()` on it waited forever. It now reuses that client; outside callers wait for the replacement.
 
 - `MockTenantManagementPort.detach_principal` drops the grants seeded for the principal in that tenant on one authz route, `MockIdentityConfig.detach_authz_route` (`"main"`), as the real tenant management revokes the roles held there. Global grants stay.
