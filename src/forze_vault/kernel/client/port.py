@@ -102,12 +102,14 @@ class VaultClientPort(Protocol):
         signature_algorithm: str | None = "pkcs1v15",
         marshaling_algorithm: str | None = None,
         hash_algorithm: str | None = "sha2-256",
+        key_version: int | None = None,
     ) -> Awaitable[bytes]:
         """Sign *data* with a Transit signing key, returning the raw JWS signature.
 
         RSA (RS256) by default; for an ECDSA (ES256) key pass
         ``signature_algorithm=None, marshaling_algorithm="jws"``, and for an ``ed25519``
-        (EdDSA) key ``signature_algorithm=None, hash_algorithm=None``.
+        (EdDSA) key ``signature_algorithm=None, hash_algorithm=None``. *key_version*
+        signs with that version of the key instead of the latest.
         """
 
         ...  # pragma: no cover
@@ -115,6 +117,17 @@ class VaultClientPort(Protocol):
     def transit_public_key(self, key_name: str) -> Awaitable[str]:
         """Return the public key of a Transit signing key's latest version, as Vault holds
         it: PEM for an RSA or ECDSA key, the base64 raw key for an ``ed25519`` one."""
+
+        ...  # pragma: no cover
+
+    def transit_public_key_versioned(
+        self,
+        key_name: str,
+        *,
+        key_version: int | None = None,
+    ) -> Awaitable[tuple[str, int]]:
+        """Return ``(public_key, version)`` for *key_version* of a Transit signing key
+        (the latest when omitted), the key held as :meth:`transit_public_key` returns it."""
 
         ...  # pragma: no cover
 

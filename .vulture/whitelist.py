@@ -334,6 +334,7 @@ _.invalidate_collection  # unused method (src/forze_mongo/kernel/introspect/intr
 pgroonga_disjunctive_match_text  # unused function (src/forze_postgres/adapters/search/_pgroonga_sql.py:62)
 _.intercept_client  # unused method (src/forze_temporal/interceptors/context.py:165)
 _.transit_rewrap  # unused method (src/forze_vault/kernel/client/port.py:118)
+_.transit_public_key  # unused method (src/forze_vault/kernel/client/port.py:117) — public API, called by applications
 _.revoke_many_api_keys  # unused method (src/forze/application/contracts/authn/ports/lifecycle.py:84)
 _.issue_password_invite  # unused method (src/forze/application/contracts/authn/ports/provisioning.py:30)
 _.is_delegated  # unused property (src/forze/application/contracts/authn/value_objects/identity.py:30)
