@@ -4107,6 +4107,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#step-up" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Step-up
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#check-sessions-and-api-keys-from-redis" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -6838,6 +6849,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#step-up" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Step-up
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#check-sessions-and-api-keys-from-redis" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -7160,6 +7182,78 @@ what is wired.</p>
 </tr>
 </tbody>
 </table>
+<h2 id="step-up">Step-up<a class="headerlink" href="#step-up" title="Permanent link">&para;</a></h2>
+<p>A stolen session can do everything its holder can. For the few operations that should need a
+recent login, such as deleting a workspace, guard them with <code>RecentAuthRequired</code>. It reads how
+and when the caller last proved who they are, and refuses when that was too long ago.</p>
+<div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">datetime</span><span class="w"> </span><span class="kn">import</span> <span class="n">timedelta</span>
+
+<span class="kn">from</span><span class="w"> </span><span class="nn">forze.application.hooks.authn</span><span class="w"> </span><span class="kn">import</span> <span class="n">AuthnRequired</span><span class="p">,</span> <span class="n">RecentAuthRequired</span>
+
+<span class="n">registry</span> <span class="o">=</span> <span class="p">(</span>
+    <span class="n">registry</span><span class="o">.</span><span class="n">bind</span><span class="p">(</span><span class="n">ns</span><span class="o">.</span><span class="n">key</span><span class="p">(</span><span class="s2">"delete_workspace"</span><span class="p">))</span>
+    <span class="o">.</span><span class="n">bind_outer</span><span class="p">()</span>
+    <span class="o">.</span><span class="n">before</span><span class="p">(</span>
+        <span class="n">AuthnRequired</span><span class="p">()</span><span class="o">.</span><span class="n">to_step</span><span class="p">(),</span>
+        <span class="n">RecentAuthRequired</span><span class="p">(</span><span class="n">max_age</span><span class="o">=</span><span class="n">timedelta</span><span class="p">(</span><span class="n">minutes</span><span class="o">=</span><span class="mi">5</span><span class="p">))</span><span class="o">.</span><span class="n">to_step</span><span class="p">(),</span>
+    <span class="p">)</span>
+    <span class="o">.</span><span class="n">finish</span><span class="p">(</span><span class="n">deep</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+    <span class="o">.</span><span class="n">freeze</span><span class="p">()</span>
+<span class="p">)</span>
+</code></pre></div>
+<p>Its step requires the <code>authn.principal</code> capability, so it runs after <code>AuthnRequired</code>. Pass
+<code>amr=frozenset({...})</code> to also require that the check used one of those methods.</p>
+<p><strong>What it reads.</strong> A password login records an <code>AuthnContext</code> on the identity: <code>amr</code> is <code>pwd</code>
+and <code>auth_time</code> is when the password passed (with several factors, the oldest one). The access
+token carries both as the <code>amr</code> (a sorted list) and <code>auth_time</code> (Unix seconds) claims, and the
+refresh token carries them in a second segment that its digest covers. A refresh and a tenant switch copy them, so neither
+moves <code>auth_time</code> forward. Changing the segment makes the token an invalid refresh token.
+Postgres needs no new column. The tokens stay opaque to clients. In this release the only way
+to make the context recent again is a new login.</p>
+<p><strong>What it refuses.</strong></p>
+<table>
+<thead>
+<tr>
+<th>Caller</th>
+<th>Error code</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>no bound identity</td>
+<td><code>auth_required</code></td>
+</tr>
+<tr>
+<td>a delegated identity: an agent acted, the human did not re-check</td>
+<td><code>insufficient_user_authentication</code></td>
+</tr>
+<tr>
+<td>no context: an API key, an external IdP's token, or a refresh token issued before this release</td>
+<td><code>insufficient_user_authentication</code></td>
+</tr>
+<tr>
+<td>an <code>auth_time</code> more than 10 seconds in the future</td>
+<td><code>insufficient_user_authentication</code></td>
+</tr>
+<tr>
+<td>an <code>auth_time</code> older than <code>max_age</code></td>
+<td><code>insufficient_user_authentication</code></td>
+</tr>
+<tr>
+<td>an <code>amr</code> that shares nothing with the guard's <code>amr</code></td>
+<td><code>insufficient_user_authentication</code></td>
+</tr>
+</tbody>
+</table>
+<p>Every refusal is an <code>authentication</code> error, so it answers 401, and the error code is the one
+<a href="https://www.rfc-editor.org/rfc/rfc9470">RFC 9470</a> gives step-up. A client that refreshes on
+every 401 would refresh, retry and fail again. Map the code to 403 with
+<code>ErrorRendering(status_by_code={"insufficient_user_authentication": 403})</code>
+(<a href="../fastapi/">error rendering</a>).</p>
+<p><strong>Where it fails closed.</strong> <abbr title="Model Context Protocol">MCP</abbr>, Temporal, Inngest and durable runs rebuild the identity from
+ids, so the context is gone and the guard refuses. A realtime connection keeps the context it
+connected with. The mock token lifecycle carries the context like the real one, so mock-backed
+tests can exercise the guard.</p>
 <h2 id="check-sessions-and-api-keys-from-redis">Check sessions and API keys from Redis<a class="headerlink" href="#check-sessions-and-api-keys-from-redis" title="Permanent link">&para;</a></h2>
 <p>By default every token verification reads its session row, and every API-key verification
 its key row. With <code>revocation_states</code> on the kernel, a token carries its session's family

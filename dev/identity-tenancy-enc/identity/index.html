@@ -7114,6 +7114,13 @@ jobs. They meet at a single value object — and that's the whole design.</p>
 signature. The <code>VerifiedAssertion</code> is the entire seam between them — which is
 why several verifiers (first-party JWT, <abbr title="OpenID Connect">OIDC</abbr>, API keys) can sit behind one
 orchestrator and feed the same resolver.</p>
+<p>The assertion can also say <em>how</em> the holder authenticated: an <code>AuthnContext</code> holding
+<a href="https://www.rfc-editor.org/rfc/rfc8176">RFC 8176</a> <code>amr</code> values (<code>pwd</code> for a password) and an
+<code>auth_time</code>, the moment the oldest factor of that check passed (for a password login, the
+password). The orchestrator copies it onto <code>AuthnIdentity.context</code>. Only a login sets it. A
+refresh or a tenant switch carries it unchanged, an API key or an external IdP's token carries
+none, and a boundary that rebuilds the identity from ids (<abbr title="Model Context Protocol">MCP</abbr>, Temporal, Inngest, a durable run)
+drops it. A <a href="../../integrations/authn/#step-up">step-up guard</a> reads it.</p>
 <p>This is what keeps the rest of Forze provider-agnostic: your domain, tenancy,
 and authorization code only ever see a <code>UUID</code> principal. Switching from Google
 <abbr title="OpenID Connect">OIDC</abbr> to internal SSO is a new verifier/resolver pair — not a change to a single
