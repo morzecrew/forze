@@ -401,8 +401,8 @@ rows. A `CoreException` raised there is an ordinary failure.
 
 1. **Refusals at open.** The descriptor must say `streams=True`. The plan may declare neither a
    transaction route nor two-phase, because the body would hold the transaction for the whole
-   stream. Retry and hedge wraps are refused too, because a sent head cannot be replayed (row 16
-   leaves the detection method open). Each refusal is `configuration`. Writes in a streamed
+   stream. Retry and hedge wraps are refused too, because a sent head cannot be replayed; the
+   frozen plan is read for them (row 16). Each refusal is `configuration`. Writes in a streamed
    handler open their own short transactions, as both services already do per step.
 2. **A child task.** The runner resolves the operation and replaces its handler with a pump, using
    `attrs.evolve` on the `ResolvedOperation`. It then runs the operation in a child task. That
@@ -777,8 +777,6 @@ identity re-binding, the reservation leak and the outside-the-operation body are
 
 ## 10. Unresolved questions
 
-- **How streamed operations refuse retry and hedge wraps** (row 16): inspect the frozen plan's wrap
-  steps when the route is attached, or guard against re-entry at runtime. Implementation decides.
 - **Whether a cancelled operation's `finally` hooks see `Success(None)`** (row 29). P1b's test
   settles whether §3.1's reading is right. If it is, the general fix in `_run_scope_body` is its
   own small PR, not part of this RFC.
@@ -804,7 +802,7 @@ identity re-binding, the reservation leak and the outside-the-operation body are
 | 13 | `ASSUMED` | **The mechanics:** a child task runs the operation; a pump, as its innermost handler, starts the body and hands over the head together with the first chunk, then feeds a zero-buffer channel. The response owns the opened context. Priming beat head-first, because every handed-over body then runs its `finally`. |
 | 14 | `ASSUMED` | **A client stop cancels the body inside the pump's scope, and the operation then returns normally** (audited as admitted; the answer row says `stopped`). A failure after the head fails the operation (audited `failed`) and ends the response short. A deadline is a `deadline_exceeded` failure. |
 | 15 | `ASSUMED` | **Opening refuses** a descriptor without `streams=True`, a plan with a transaction route, and a two-phase plan, each with `configuration`. Writes in a streamed handler open their own transactions. |
-| 16 | `OPEN` | **How retry and hedge wraps on a streamed operation are detected and refused**: plan introspection when the route is attached, or a runtime re-entry guard. The refusal itself is decided; the mechanism is implementation's. |
+| 16 | `ASSUMED` | **Retry and hedge wraps on a streamed operation are refused by reading the frozen plan**, when the route is attached and again when the stream opens, as `configuration`. A runtime re-entry guard lost: it would refuse only after a client had been answered once, where reading the plan refuses at startup like the other refusals in §5.3. |
 | 17 | `ASSUMED` | **FastAPI support is `RouteBinding.stream: StreamBinding(respond, media_type)`.** `attach_operation_routes` serves a `streams=True` operation that has one and refuses one without, as today. This beat a second generator added for one difference. |
 | 18 | `ASSUMED` | **The runner reads the body from the result's `chunks`, or from a `chunks=` accessor.** No new carrier type; the stored-file result passes `lambda r: r.stream.chunks`. |
 | 19 | `ASSUMED` | **P2 moves both streamed download routes onto the runner** and adds `chunks=` to `streamed_download_response`. A deadline bound on a download operation, or sent in the budget header, now cuts its body: a `Changed` entry. |
