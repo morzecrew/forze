@@ -146,7 +146,7 @@ class TokenLifecycleAdapter(TokenLifecyclePort):
 
         # Only a factor check sets the context; issuing carries the identity's as it is.
         refresh_token = self.refresh_svc.generate_token(identity.context)
-        refresh_digest = self.refresh_svc.calculate_token_digest(refresh_token)
+        refresh_digest = self._bound_digest(refresh_token)
 
         session_cmd = CreateSessionCmd(
             principal_id=identity.principal_id,
@@ -236,26 +236,53 @@ class TokenLifecycleAdapter(TokenLifecyclePort):
 
     # ....................... #
 
+    def _bound_digest(self, refresh_token: str) -> str:
+        """The digest of *refresh_token* bound to the audience this lifecycle issues under."""
+
+        return self.refresh_svc.calculate_bound_token_digest(
+            refresh_token,
+            self.access_svc.config.audience,
+        )
+
+    # ....................... #
+
     async def _find_session(self, refresh_token: RefreshTokenCredentials) -> ReadSession | None:
-        """The session row *refresh_token* was issued for, by its digest."""
+        """The session row *refresh_token* was issued for under this lifecycle's audience.
+
+        A token issued under another audience finds none. A row stored before digests bound
+        the audience is found by the unbound digest under any audience. Live and unexpired, it
+        refreshes once into a bound successor. Rotated, it answers as any rotated row does,
+        expired or not, for as long as the row is kept: a replay after the grace revokes the
+        family under any audience, as it would under its own. Its digest is immutable, so the
+        row cannot be rebound when it rotates.
+        """
 
         if not refresh_token.token:
             return None
 
         try:
-            refresh_digest = self.refresh_svc.calculate_token_digest(refresh_token.token)
+            digests = (
+                self._bound_digest(refresh_token.token),
+                self.refresh_svc.calculate_token_digest(refresh_token.token),
+            )
 
         except ValueError:
             # Not a token this service minted (malformed, or a context segment respelled).
             return None
 
-        return await self.session_qry.find(
-            filters={
-                "$values": {
-                    "refresh_digest": refresh_digest,
+        for refresh_digest in digests:
+            session = await self.session_qry.find(
+                filters={
+                    "$values": {
+                        "refresh_digest": refresh_digest,
+                    }
                 }
-            }
-        )
+            )
+
+            if session is not None:
+                return session
+
+        return None
 
     # ....................... #
 
@@ -378,7 +405,7 @@ class TokenLifecycleAdapter(TokenLifecyclePort):
         # factor check, so it neither raises ``amr`` nor moves ``auth_time``.
         context = self.refresh_svc.token_context(refresh_token.token)
         new_refresh_token = self.refresh_svc.generate_token(context)
-        new_refresh_digest = self.refresh_svc.calculate_token_digest(new_refresh_token)
+        new_refresh_digest = self._bound_digest(new_refresh_token)
 
         new_session_cmd = CreateSessionCmd(
             principal_id=old_session.principal_id,
@@ -482,7 +509,7 @@ class TokenLifecycleAdapter(TokenLifecyclePort):
             CreateSessionCmd(
                 principal_id=old_session.principal_id,
                 tenant_id=old_session.tenant_id,
-                refresh_digest=self.refresh_svc.calculate_token_digest(new_refresh_token),
+                refresh_digest=self._bound_digest(new_refresh_token),
                 expires_at=now + self.refresh_expires_in,
                 family_id=old_session.family_id,
             )
