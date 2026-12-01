@@ -75,13 +75,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Postgres outbox and schedule rows run on the database's clock** (**Breaking**): claims, reclaims, retry delays given as `available_in`, publishes and due schedules use it, so a relay whose host clock runs ahead no longer reclaims a live claim and publishes it twice. A custom outbox store must accept `reclaim_stale_processing(stale_after=...)` and `mark_retry(available_in=...)`, and a custom schedule store `claim_due(now=None)`, which `DurableScheduler.tick` passes; its records may set `claimed_at`.
 
+- **`VaultTransitSigner` verifies the tokens it issues right after a Transit key rotation.** It signed with the new key version while verifying, and publishing its JWKS, with the cached old one, so it refused its own tokens for up to `public_key_ttl_seconds`. It now signs with the version it holds.
+
 ### Security
 
 - **A cancelled operation is no longer audited as allowed.** Its `finally_` hooks get a `Failure` carrying a `timeout` error, code `operation_cancelled` (or `deadline_exceeded` past the deadline), instead of a success. `on_failure` does not run, and the cancellation still propagates.
 
-- **`VaultTransitSigner` verifies the tokens it issues right after a Transit key rotation.** It signed with the new key version while verifying, and publishing its JWKS, with the cached old one, so it refused its own tokens for up to `public_key_ttl_seconds`. It now signs with the version it holds.
-
 - **The current-password check in `change_password` counts toward the login lockout.** With `lockout` configured, a wrong current password counts against every login the account accepts, its username and email, and a locked account refuses the change until it unlocks.
+
+- **A refresh token refreshes only under the audience it was issued for.** Under another `AccessTokenConfig.audience` it is an invalid refresh token, and nothing is revoked. Tokens issued before this release refresh once and rotate into bound ones.
 
 ## [0.25.0] - 2026-11-27
 
