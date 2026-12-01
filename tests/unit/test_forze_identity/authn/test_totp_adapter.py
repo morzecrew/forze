@@ -31,6 +31,7 @@ from tests.support.second_factor_conformance import (
     frozen_clock,
     keyring,
     totp_adapter,
+    wrong_code,
 )
 
 pytestmark = pytest.mark.unit
@@ -322,7 +323,7 @@ class TestEnrolment:
 
         with frozen_clock() as clock:
             enrolment = await adapter.begin_enrolment(_me(principal))
-            wrong = f"{(int(code_for(enrolment, clock.instant)) + 1) % 10**6:06d}"
+            wrong = wrong_code(enrolment.secret, clock.instant)
 
             await _refused(
                 adapter.confirm_enrolment(_me(principal), enrolment.enrolment_id, wrong),
@@ -416,7 +417,7 @@ class TestLockout:
         with frozen_clock() as clock:
             enrolment = await adapter.begin_enrolment(_me(principal))
             right = code_for(enrolment, clock.instant)
-            wrong = f"{(int(right) + 1) % 10**6:06d}"
+            wrong = wrong_code(enrolment.secret, clock.instant)
 
             for _ in range(3):
                 await _refused(
@@ -438,7 +439,7 @@ class TestLockout:
         with frozen_clock() as clock:
             enrolment = await adapter.begin_enrolment(_me(locked))
 
-            wrong = f"{(int(code_for(enrolment, clock.instant)) + 1) % 10**6:06d}"
+            wrong = wrong_code(enrolment.secret, clock.instant)
 
             for _ in range(3):
                 await _refused(

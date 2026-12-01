@@ -38,7 +38,7 @@ from forze_kits.aggregates.authn import (
     build_authn_registry,
 )
 from tests.support.authn_stacks import identity_authn_context, stack_principal
-from tests.support.second_factor_conformance import code_for
+from tests.support.second_factor_conformance import code_for, wrong_code
 
 pytestmark = pytest.mark.unit
 
@@ -295,7 +295,7 @@ async def test_wrong_codes_lock_the_principal_but_not_its_login() -> None:
 
     with bind_time_source(clock):
         me, enrolment = await _enrolled(ctx, clock)
-        wrong = AuthnReauthenticateRequestDTO(totp_code="000000")
+        wrong = AuthnReauthenticateRequestDTO(totp_code=wrong_code(enrolment.secret, clock.instant))
 
         for _ in range(3):
             await _refused(_run(ctx, me, AuthnKernelOp.REAUTHENTICATE, wrong), "invalid_credentials")
