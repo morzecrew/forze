@@ -83,6 +83,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A login holding a lone surrogate gets the uniform refusal.** With a lockout or authn events configured, its digest raised a server error before the password was checked.
+
 - **A malformed refresh token answers `Invalid refresh token`.** One that was not valid base64, or held a non-ASCII character, raised a server error instead.
 
 - **A nested routed call no longer waits for its own scope.** After another tenant evicted a guarded routed client, a call inside an open `transaction()`, `bound_connection()`, `detached()` or `advisory_session_lock()` on it waited forever. It now reuses that client; outside callers wait for the replacement.

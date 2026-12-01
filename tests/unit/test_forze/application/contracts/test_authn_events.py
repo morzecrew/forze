@@ -133,6 +133,12 @@ class TestLoginDigest:
         assert len(digest) == 64
         int(digest, 16)  # hex
 
+    def test_a_lone_surrogate_gets_a_digest_rather_than_an_error(self) -> None:
+        # Decoded from a JSON escape, it must reach the verifier's uniform refusal.
+        expected = hashlib.sha256("lockout:\ud800".encode("utf-8", "surrogatepass")).hexdigest()
+
+        assert login_digest("\ud800") == expected
+
 
 class TestEmitSafe:
     async def test_no_sink_is_a_noop(self) -> None:

@@ -126,7 +126,8 @@ def login_digest(login: str) -> str:
     :attr:`AuthnEvent.login_digest`, so locked logins correlate across the two.
     """
 
-    return hashlib.sha256(f"lockout:{login.lower()}".encode()).hexdigest()
+    # surrogatepass: a login carrying a lone surrogate gets a digest rather than an error.
+    return hashlib.sha256(f"lockout:{login.lower()}".encode("utf-8", "surrogatepass")).hexdigest()
 
 
 def principal_digest(principal_id: UUID) -> str:
