@@ -340,7 +340,9 @@ older than the last accepted one. Two requests with one code, at the same moment
 **Recovery codes.** `generate_recovery_codes` answers ten codes shaped `XXXXX-XXXXX`, shown
 once; the previous set stops working at once. Each works once. Input ignores case, dashes
 and spaces, and reads `O`, `I` and `L` as `0`, `1` and `1`. Only keyed hashes are stored,
-under `recovery_code_pepper`. Spending one emits `RECOVERY_CODE_USED`.
+under `recovery_code_pepper`. Generating a set emits `RECOVERY_CODES_GENERATED`, and spending
+one emits `RECOVERY_CODE_USED`. Confirming TOTP emits `FACTOR_ENROLLED`, and disabling or
+resetting it `FACTOR_REMOVED` with `revoked_by` (`owner` or `admin`).
 
 **The fresh check.** Disabling TOTP and generating codes need a factor check within
 `MfaPolicy.recheck_window` (5 minutes): a login, or a [reauthentication](#reauthenticate) with

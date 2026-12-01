@@ -38,6 +38,7 @@ from forze_fastapi.security import (
 from forze_identity.authn.services.totp import hotp, totp_step
 from forze_kits.aggregates.authn import build_authn_registry
 from tests.support.authn_stacks import AUTHN_ROUTE, identity_authn_context, stack_principal
+from tests.support.second_factor_conformance import wrong_code
 
 pytestmark = pytest.mark.unit
 
@@ -215,7 +216,7 @@ def test_refusals_carry_their_codes() -> None:
     assert secret is not None
     ticket = client.post("/auth/login", json={"login": "alice", "password": "pw-1"}).json()["ticket"]
 
-    wrong = client.post("/auth/mfa/verify", json={"ticket": ticket, "totp_code": "000000"})
+    wrong = client.post("/auth/mfa/verify", json={"ticket": ticket, "totp_code": wrong_code(secret, utcnow())})
     unoffered = client.post("/auth/mfa/challenge", json={"ticket": ticket, "factor": "totp"})
     unknown = client.post("/auth/mfa/verify", json={"ticket": "nope", "totp_code": "000000"})
     both = client.post(

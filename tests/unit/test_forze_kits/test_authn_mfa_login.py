@@ -42,7 +42,7 @@ from forze_kits.aggregates.authn import (
     build_authn_registry,
 )
 from tests.support.authn_stacks import AUTHN_ROUTE, identity_authn_context, stack_principal
-from tests.support.second_factor_conformance import code_for, enrol
+from tests.support.second_factor_conformance import code_for, enrol, wrong_code
 
 pytest.importorskip("jwt")
 pytest.importorskip("argon2")
@@ -195,7 +195,7 @@ async def test_a_holder_of_totp_gets_a_ticket_and_no_tokens() -> None:
     assert pending.factors == ["totp"]
     assert pending.enrolment_required is False
     assert pending.access_token is None and pending.refresh_token is None
-    assert sink.kinds() == [AuthnEventKind.SECOND_FACTOR_REQUIRED]
+    assert sink.kinds() == [AuthnEventKind.FACTOR_ENROLLED, AuthnEventKind.SECOND_FACTOR_REQUIRED]
 
 
 async def test_password_and_totp_complete_with_the_first_factors_auth_time() -> None:
@@ -229,7 +229,11 @@ async def test_password_and_totp_complete_with_the_first_factors_auth_time() -> 
     assert identity.context.amr == frozenset({"pwd", "otp", "mfa"})
     assert identity.context.auth_time == password_at
     # One LOGIN_SUCCEEDED, when the login completes.
-    assert sink.kinds() == [AuthnEventKind.SECOND_FACTOR_REQUIRED, AuthnEventKind.LOGIN_SUCCEEDED]
+    assert sink.kinds() == [
+        AuthnEventKind.FACTOR_ENROLLED,
+        AuthnEventKind.SECOND_FACTOR_REQUIRED,
+        AuthnEventKind.LOGIN_SUCCEEDED,
+    ]
 
 
 async def test_password_and_a_recovery_code() -> None:
@@ -262,14 +266,14 @@ async def test_wrong_codes_lock_the_password_login_across_tickets() -> None:
 
     with bind_time_source(clock):
         principal = await _account(ctx)
-        await _enrolled(ctx, principal, clock.instant)
+        enrolment = await _enrolled(ctx, principal, clock.instant)
         first = await _login(ctx, OPTIONAL)
 
         for _ in range(2):
-            await _refused(_verify(ctx, OPTIONAL, first.ticket, totp_code="000000"), "invalid_credentials")
+            await _refused(_verify(ctx, OPTIONAL, first.ticket, totp_code=wrong_code(enrolment.secret, clock.instant)), "invalid_credentials")
 
         second = await _login(ctx, OPTIONAL)
-        await _refused(_verify(ctx, OPTIONAL, second.ticket, totp_code="000000"), "invalid_credentials")
+        await _refused(_verify(ctx, OPTIONAL, second.ticket, totp_code=wrong_code(enrolment.secret, clock.instant)), "invalid_credentials")
 
         await _refused(_login(ctx, OPTIONAL), "login_locked")
 
@@ -321,7 +325,7 @@ async def test_optional_logs_in_a_principal_with_only_recovery_codes() -> None:
 
     assert isinstance(tokens, AuthnLoginResponseDTO)
     assert tokens.access_token and tokens.mfa_required is None
-    assert sink.kinds() == [AuthnEventKind.LOGIN_SUCCEEDED]
+    assert sink.kinds() == [AuthnEventKind.RECOVERY_CODES_GENERATED, AuthnEventKind.LOGIN_SUCCEEDED]
 
 
 def _as_enrolment(dto: Any) -> TotpEnrolment:

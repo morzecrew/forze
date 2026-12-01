@@ -6,6 +6,8 @@ import attrs
 
 from forze.application.contracts.authn import (
     AuthnContext,
+    AuthnEventEmitter,
+    AuthnEventKind,
     AuthnIdentity,
     TotpEnrolment,
     TotpLifecyclePort,
@@ -109,6 +111,10 @@ class TotpAdapter(TotpLifecyclePort, TotpVerifierPort):
 
     pa_qry: DocumentQueryPort[ReadPasswordAccount] | None = None
     """Password accounts, whose login labels the enrolment; without it, the principal id does."""
+
+    events: AuthnEventEmitter | None = None
+    """Emits ``FACTOR_ENROLLED`` on a confirmation and ``FACTOR_REMOVED`` on a disable or a
+    reset; ``None`` disables emission."""
 
     # ....................... #
 
@@ -326,19 +332,36 @@ class TotpAdapter(TotpLifecyclePort, TotpVerifierPort):
 
             raise
 
+        if self.events is not None:
+            await self.events.emit(
+                AuthnEventKind.FACTOR_ENROLLED,
+                principal_id=principal_id,
+                details={"factor": "totp"},
+            )
+
     # ....................... #
 
     async def disable(self, identity: AuthnIdentity) -> None:
-        await self.reset(identity.principal_id)
+        await self._remove(identity.principal_id, revoked_by="owner")
 
     async def reset(self, principal_id: UUID) -> None:
+        await self._remove(principal_id, revoked_by="admin")
+
+    async def _remove(self, principal_id: UUID, *, revoked_by: str) -> None:
         existing = await self._credential(principal_id)
 
-        if existing is not None:
-            await self._kill(existing.id)
+        if existing is None or not await self._kill(existing.id):
+            return
 
-    async def _kill(self, pk: UUID) -> None:
-        """Delete a credential row; one a concurrent call deleted first is already gone."""
+        if self.events is not None:
+            await self.events.emit(
+                AuthnEventKind.FACTOR_REMOVED,
+                principal_id=principal_id,
+                details={"factor": "totp", "revoked_by": revoked_by},
+            )
+
+    async def _kill(self, pk: UUID) -> bool:
+        """Delete a credential row; ``False`` when a concurrent call deleted it first."""
 
         try:
             await self.cmd.kill(pk)
@@ -346,6 +369,10 @@ class TotpAdapter(TotpLifecyclePort, TotpVerifierPort):
         except CoreException as error:
             if error.kind is not ExceptionKind.NOT_FOUND:
                 raise
+
+            return False
+
+        return True
 
     # ....................... #
 

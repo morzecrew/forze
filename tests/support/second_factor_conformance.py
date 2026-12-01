@@ -329,7 +329,7 @@ async def run_mfa_ticket_concurrency_scenario(ctx: ExecutionContext) -> None:
         # Three wrong guesses read the ticket at one revision: one claims its attempt, the
         # others lose the claim before any code is checked.
         gated = mfa_adapter(ctx, challenges=challenge_store(ctx, qry=GatedReads(ctx.doc.query(challenge_spec), parties=3)))
-        guesses = [gated.verify(pending.ticket, TotpFactor(code="000000")) for _ in range(3)]
+        guesses = [gated.verify(pending.ticket, TotpFactor(code=wrong_code(enrolment.secret, clock.instant))) for _ in range(3)]
 
         assert sorted(await _outcomes(*guesses)) == [
             "invalid_credentials",

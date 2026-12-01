@@ -71,6 +71,9 @@ class TestAuthnEventKind:
             "principal_deactivated",
             "api_key_revoked",
             "recovery_code_used",
+            "recovery_codes_generated",
+            "factor_enrolled",
+            "factor_removed",
         }
 
     def test_str_enum_values(self) -> None:

@@ -88,6 +88,18 @@ class AuthnEventKind(StrEnum):
     RECOVERY_CODE_USED = "recovery_code_used"
     """A principal spent one of its recovery codes; ``details`` carry ``remaining``."""
 
+    RECOVERY_CODES_GENERATED = "recovery_codes_generated"
+    """A principal generated a set of recovery codes, replacing any earlier set; ``details``
+    carry ``count``."""
+
+    FACTOR_ENROLLED = "factor_enrolled"
+    """A principal enrolled a factor. ``details`` carry ``factor`` (``totp``)."""
+
+    FACTOR_REMOVED = "factor_removed"
+    """A factor was removed by its owner or an administrator. ``details`` carry ``factor`` and
+    ``revoked_by`` (``owner`` or ``admin``). Not emitted when nothing was enrolled, nor by the
+    principal-deactivation cascade."""
+
 
 # ....................... #
 

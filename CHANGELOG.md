@@ -59,7 +59,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **TOTP secrets are sealed by the keyring** and bound to their principal. Startup refuses TOTP without a keyring or `lockout` unless `TotpConfig` acknowledges it. Three new tables (`spec_contributions(second_factors=True)`); `authn_challenge_purge_lifecycle_step()` deletes expired challenges.
 
-- **Multi-factor login.** With `MfaPolicy(mode="optional")` or `"required"` and `AuthnDepsModule(mfa=...)`, a password login that still needs a second factor answers `AuthnLoginResponseDTO` with a ticket and no tokens or cookies. `POST /mfa/verify` completes it with a TOTP or recovery code, and under `required` `POST /mfa/challenge` enrols TOTP at login. Wrong codes count on the login's lockout.
+- **Multi-factor login.** With `MfaPolicy(mode="optional")` or `"required"` and `AuthnDepsModule(mfa=...)`, a password login that still needs a second factor answers `AuthnLoginResponseDTO` with a ticket and no tokens or cookies. `POST /mfa/verify` completes it with a TOTP or recovery code, and under `required` `POST /mfa/challenge` enrols TOTP at login. Wrong codes count on the login's lockout and the principal's. TOTP enrolment and removal and recovery-code generation emit `FACTOR_ENROLLED`, `FACTOR_REMOVED` and `RECOVERY_CODES_GENERATED`.
 
 ### Changed
 

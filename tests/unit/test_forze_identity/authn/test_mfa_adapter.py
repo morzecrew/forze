@@ -43,6 +43,7 @@ from tests.support.second_factor_conformance import (
     recovery_adapter,
     run_mfa_ticket_concurrency_scenario,
     totp_adapter,
+    wrong_code,
 )
 
 pytestmark = pytest.mark.unit
@@ -285,7 +286,7 @@ class TestVerify:
             ticket = await env.ticket(principal, clock)
 
             for _ in range(_OPTIONAL.ticket_attempts):
-                await _refused(env.mfa.verify(ticket, TotpFactor(code="000000")), "invalid_credentials")
+                await _refused(env.mfa.verify(ticket, TotpFactor(code=wrong_code(enrolment.secret, clock.instant))), "invalid_credentials")
 
             clock.instant += timedelta(seconds=30)
             await _refused(
@@ -335,9 +336,9 @@ class TestVerify:
         with frozen_clock() as clock:
             enrolment = await enrol(totp_adapter(env.ctx), principal, clock.instant)
             first = await env.ticket(principal, clock)
-            await _refused(env.mfa.verify(first, TotpFactor(code="000000")), "invalid_credentials")
+            await _refused(env.mfa.verify(first, TotpFactor(code=wrong_code(enrolment.secret, clock.instant))), "invalid_credentials")
             second = await env.ticket(principal, clock)
-            await _refused(env.mfa.verify(second, TotpFactor(code="000000")), "invalid_credentials")
+            await _refused(env.mfa.verify(second, TotpFactor(code=wrong_code(enrolment.secret, clock.instant))), "invalid_credentials")
 
             assert await env.guard.locked_until(_KEY) is not None
 
@@ -369,7 +370,7 @@ class TestVerify:
                 )
                 assert pending is not None
                 await _refused(
-                    env.mfa.verify(pending.ticket, TotpFactor(code="000000")),
+                    env.mfa.verify(pending.ticket, TotpFactor(code=wrong_code(enrolment.secret, clock.instant))),
                     "invalid_credentials",
                 )
 

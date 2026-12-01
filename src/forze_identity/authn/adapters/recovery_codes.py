@@ -91,6 +91,13 @@ class RecoveryCodesAdapter(RecoveryCodesPort):
                 merge=False,
             )
 
+        if self.events is not None:
+            await self.events.emit(
+                AuthnEventKind.RECOVERY_CODES_GENERATED,
+                principal_id=identity.principal_id,
+                details={"count": str(len(codes))},
+            )
+
         return codes
 
     def _digest(self, code: str) -> str:

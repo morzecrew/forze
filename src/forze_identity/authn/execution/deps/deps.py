@@ -957,7 +957,7 @@ class ConfigurableReauthentication:
             events=_resolve_events(ctx, spec),
             # Only a route that offers TOTP takes codes for a re-check.
             totp=(
-                self.totp.build(ctx)
+                self.totp.build(ctx, spec)
                 if self.totp is not None and "totp" in spec.mfa.factors
                 else None
             ),
@@ -1142,11 +1142,9 @@ class ConfigurableTotpLifecycle:
         )
 
     def __call__(self, ctx: ExecutionContext, spec: AuthnSpec) -> TotpLifecyclePort:
-        _ = spec
+        return self.build(ctx, spec)
 
-        return self.build(ctx)
-
-    def build(self, ctx: ExecutionContext) -> TotpAdapter:
+    def build(self, ctx: ExecutionContext, spec: AuthnSpec) -> TotpAdapter:
         """The adapter, which also verifies codes for the route's other flows."""
 
         pa_qry = (
@@ -1172,6 +1170,7 @@ class ConfigurableTotpLifecycle:
             if self.lockout is not None
             else None,
             pa_qry=pa_qry,
+            events=_resolve_events(ctx, spec),
         )
 
 
@@ -1229,7 +1228,7 @@ class ConfigurableMfa:
         return MfaAdapter(
             policy=spec.mfa,
             challenges=_challenge_store(ctx, self.shared),
-            totp=self.totp.build(ctx) if self.totp is not None else None,
+            totp=self.totp.build(ctx, spec) if self.totp is not None else None,
             recovery_codes=(
                 self.recovery_codes(ctx, spec) if self.recovery_codes is not None else None
             ),
