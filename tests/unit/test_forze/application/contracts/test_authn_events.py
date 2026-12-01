@@ -74,6 +74,7 @@ class TestAuthnEventKind:
             "recovery_codes_generated",
             "factor_enrolled",
             "factor_removed",
+            "webauthn_sign_count_regression",
         }
 
     def test_str_enum_values(self) -> None:
@@ -131,6 +132,12 @@ class TestLoginDigest:
         assert "alice" not in digest
         assert len(digest) == 64
         int(digest, 16)  # hex
+
+    def test_a_lone_surrogate_gets_a_digest_rather_than_an_error(self) -> None:
+        # Decoded from a JSON escape, it must reach the verifier's uniform refusal.
+        expected = hashlib.sha256("lockout:\ud800".encode("utf-8", "surrogatepass")).hexdigest()
+
+        assert login_digest("\ud800") == expected
 
 
 class TestEmitSafe:

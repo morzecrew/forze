@@ -344,6 +344,14 @@ _.transit_public_key  # unused method (src/forze_vault/kernel/client/port.py:117
 _.revoke_many_api_keys  # unused method (src/forze/application/contracts/authn/ports/lifecycle.py:84)
 _.issue_password_invite  # unused method (src/forze/application/contracts/authn/ports/provisioning.py:30)
 _.claim_attempt  # unused method (src/forze_identity/authn/adapters/challenge_store.py:115)
+_.uv_at_registration  # unused variable (src/forze_identity/authn/domain/models/webauthn.py:47) — stored passkey record
+_.authenticate_with_webauthn  # unused method (src/forze/application/contracts/authn/ports/authn.py:48) — public port, called by applications and the passkey login operation
+_.begin_registration  # unused method (src/forze/application/contracts/authn/ports/webauthn.py:18) — public port
+_.finish_registration  # unused method (src/forze/application/contracts/authn/ports/webauthn.py:33) — public port
+_.begin_login  # unused method (src/forze/application/contracts/authn/ports/webauthn.py:46) — public port
+_.rename  # unused method (src/forze/application/contracts/authn/ports/webauthn.py:68) — public port
+_.revoke_principal  # unused method (src/forze/application/contracts/authn/ports/webauthn.py:93) — public port
+SoftwareAuthenticator  # unused class (src/forze_identity/authn/testing.py:94) — test helper for applications
 _.is_delegated  # unused property (src/forze/application/contracts/authn/value_objects/identity.py:30)
 _._merge_instance  # unused method (src/forze/application/contracts/deps/container.py:154)
 _.update_edge  # unused method (src/forze/application/contracts/graph/ports.py:300)

@@ -27,8 +27,9 @@ from forze_identity.authn.application.specs import (
     recovery_code_set_spec,
     session_spec,
     totp_credential_spec,
+    webauthn_credential_spec,
 )
-from forze_identity.authn.services import PasswordConfig, TotpConfig
+from forze_identity.authn.services import PasswordConfig, TotpConfig, WebAuthnConfig
 from forze_identity.authz.application.specs import policy_principal_spec
 from forze_identity.authz.domain.models.policy_principal import CreatePolicyPrincipalCmd
 from forze_identity.authz.execution.deps.deps import ConfigurablePrincipalRegistry
@@ -60,19 +61,26 @@ AUTHN_KERNEL = AuthnKernelConfig(
 TOTP_CONFIG = TotpConfig(issuer="Forze")
 """The identity stack's TOTP: sealed by the stack's keyring, throttled by its lockout."""
 
+WEBAUTHN_CONFIG = WebAuthnConfig(
+    rp_id="example.com", rp_name="Example", origins={"https://app.example.com"}
+)
+"""The identity stack's passkeys, throttled by its lockout."""
+
 
 def identity_authn_context(
     *extra: Deps,
     tx: bool = True,
     second_factors: bool = False,
     routed_keyring: bool = False,
+    passkeys: bool = False,
     **module: Any,
 ) -> ExecutionContext:
     """The identity plane's adapters over mock documents, the mock counter and the journal
     transaction manager, plus *extra*. With *second_factors*, TOTP and recovery codes too,
     sealed by a keyring and throttled by a lockout; the keyring is registered for the route
-    alone with *routed_keyring*, plainly otherwise. *module* adds or overrides
-    ``AuthnDepsModule`` fields."""
+    alone with *routed_keyring*, plainly otherwise. With *passkeys*, the route also logs in with
+    a passkey, throttled by the same lockout. *module* adds or overrides ``AuthnDepsModule``
+    fields."""
 
     mock = MockDepsModule()
     document = ConfigurableMockDocument(module=mock)
@@ -87,6 +95,7 @@ def identity_authn_context(
             challenge_spec,
             totp_credential_spec,
             recovery_code_set_spec,
+            webauthn_credential_spec,
         )
     }
     factors: dict[str, object] = (
@@ -99,11 +108,20 @@ def identity_authn_context(
         if second_factors
         else {}
     )
+
+    if passkeys:
+        factors |= {
+            "webauthn": {AUTHN_ROUTE},
+            "webauthn_config": WEBAUTHN_CONFIG,
+            "lockout": LockoutConfig(threshold=3),
+        }
+
+    methods = frozenset({"token", "password", *(("webauthn",) if passkeys else ())})
     deps = (
         AuthnDepsModule(
             **{
                 "kernel": AUTHN_KERNEL,
-                "authn": {AUTHN_ROUTE: frozenset({"token", "password"})},
+                "authn": {AUTHN_ROUTE: methods},
                 "authz_route": AUTHN_ROUTE,
                 "principal_deactivation": {AUTHN_ROUTE},
                 "token_lifecycle": {AUTHN_ROUTE},

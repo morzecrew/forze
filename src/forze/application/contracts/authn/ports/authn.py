@@ -6,6 +6,7 @@ from ..value_objects import (
     ApiKeyCredentials,
     AuthnResult,
     PasswordCredentials,
+    WebAuthnAssertionCredentials,
 )
 
 # ----------------------- #
@@ -17,9 +18,10 @@ class AuthnPort(Protocol):
     Implementations dispatch to the matching verifier and resolver pair to produce a
     canonical
     :class:`~forze.application.contracts.authn.value_objects.result.AuthnResult`.
-    The three methods stay separate (rather than collapsing into a single ``authenticate``)
-    to keep call-site type narrowing explicit and to make adding new credential families
-    (e.g. mTLS, WebAuthn) a non-breaking addition.
+    The methods stay separate (rather than collapsing into a single ``authenticate``) to keep
+    call-site type narrowing explicit. Each new credential family adds one, which an
+    implementation of this port must add too: one that does not serve the family raises
+    ``authentication`` with code ``method_disabled``.
     """
 
     def authenticate_with_password(
@@ -41,4 +43,11 @@ class AuthnPort(Protocol):
         credentials: ApiKeyCredentials,
     ) -> Awaitable[AuthnResult]:
         """Authenticate with API key credentials and return the boundary authn result."""
+        ...
+
+    def authenticate_with_webauthn(
+        self,
+        credentials: WebAuthnAssertionCredentials,
+    ) -> Awaitable[AuthnResult]:
+        """Authenticate with a passkey assertion and return the boundary authn result."""
         ...

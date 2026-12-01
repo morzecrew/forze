@@ -93,12 +93,18 @@ class AuthnEventKind(StrEnum):
     carry ``count``."""
 
     FACTOR_ENROLLED = "factor_enrolled"
-    """A principal enrolled a factor. ``details`` carry ``factor`` (``totp``)."""
+    """A principal enrolled a factor. ``details`` carry ``factor`` (``totp`` or ``webauthn``)
+    and, for a passkey, its :func:`credential_digest` as ``credential``."""
 
     FACTOR_REMOVED = "factor_removed"
-    """A factor was removed by its owner or an administrator. ``details`` carry ``factor`` and
-    ``revoked_by`` (``owner`` or ``admin``). Not emitted when nothing was enrolled, nor by the
-    principal-deactivation cascade."""
+    """A factor was removed by its owner or an administrator. ``details`` carry ``factor``,
+    ``revoked_by`` (``owner`` or ``admin``) and, for a passkey, ``credential``. Not emitted when
+    nothing active was removed, nor by the principal-deactivation cascade."""
+
+    WEBAUTHN_SIGN_COUNT_REGRESSION = "webauthn_sign_count_regression"
+    """An authentic passkey assertion carried a signature counter not above the stored one, as a
+    cloned authenticator would; it was refused. ``details`` carry ``credential``, ``stored`` and
+    ``received``."""
 
 
 # ....................... #
@@ -120,7 +126,8 @@ def login_digest(login: str) -> str:
     :attr:`AuthnEvent.login_digest`, so locked logins correlate across the two.
     """
 
-    return hashlib.sha256(f"lockout:{login.lower()}".encode()).hexdigest()
+    # surrogatepass: a login carrying a lone surrogate gets a digest rather than an error.
+    return hashlib.sha256(f"lockout:{login.lower()}".encode("utf-8", "surrogatepass")).hexdigest()
 
 
 def principal_digest(principal_id: UUID) -> str:
@@ -132,6 +139,19 @@ def principal_digest(principal_id: UUID) -> str:
     """
 
     return hashlib.sha256(f"lockout-principal:{principal_id}".encode()).hexdigest()
+
+
+# ....................... #
+
+
+def credential_digest(value: str) -> str:
+    """Short pseudonymous digest of a passkey credential id or user handle, for events and logs.
+
+    The first 16 hex characters of SHA-256 over the value as presented (base64url). Neither is a
+    secret, but logs carry this digest, never the raw value.
+    """
+
+    return hashlib.sha256(value.encode("utf-8", "surrogatepass")).hexdigest()[:16]
 
 
 # ....................... #

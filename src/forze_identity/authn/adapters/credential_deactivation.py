@@ -1,3 +1,4 @@
+from collections.abc import Awaitable, Callable, Sequence
 from typing import Any, final
 from uuid import UUID
 
@@ -25,13 +26,19 @@ from ..domain.models.factors import (
     TotpCredential,
     UpdateTotpCredentialCmd,
 )
+from ..domain.models.webauthn import (
+    CreateWebAuthnCredentialCmd,
+    ReadWebAuthnCredential,
+    UpdateWebAuthnCredentialCmd,
+    WebAuthnCredential,
+)
 from ..services import ApiKeyRevocation
 from ._utils import STALE_RETRIES, detected_stale, find_password_account_by_principal_id
 
 # ----------------------- #
 
 _DEACTIVATE_BATCH = 1_000
-"""API keys deactivated per round trip, below every store's implicit read limit."""
+"""API keys or passkeys deactivated per round trip, below every store's implicit read limit."""
 
 # ....................... #
 
@@ -39,7 +46,7 @@ _DEACTIVATE_BATCH = 1_000
 @final
 @attrs.define(slots=True, kw_only=True, frozen=True)
 class AuthnCredentialDeactivationHelper:
-    """Deactivate password, API key and TOTP credential rows for a principal.
+    """Deactivate password, API key, TOTP and passkey credential rows for a principal.
 
     Each store is optional: a deployment that never wired password or API-key authn has no
     route for that store, and its leg is skipped. Pass both ports of a store or neither.
@@ -81,6 +88,17 @@ class AuthnCredentialDeactivationHelper:
         | None
     ) = None
 
+    wa_qry: DocumentQueryPort[ReadWebAuthnCredential] | None = None
+    wa_cmd: (
+        DocumentCommandPort[
+            ReadWebAuthnCredential,
+            WebAuthnCredential,
+            CreateWebAuthnCredentialCmd,
+            UpdateWebAuthnCredentialCmd,
+        ]
+        | None
+    ) = None
+
     key_revocation: ApiKeyRevocation | None = None
     """When set, every key of the principal, deactivated now or before, has ``revoked`` written
     to the revocation states once the deactivation commits."""
@@ -93,6 +111,7 @@ class AuthnCredentialDeactivationHelper:
             (self.pa_qry is None) != (self.pa_cmd is None)
             or (self.ak_qry is None) != (self.ak_cmd is None)
             or (self.totp_qry is None) != (self.totp_cmd is None)
+            or (self.wa_qry is None) != (self.wa_cmd is None)
         ):
             raise exc.configuration(
                 "AuthnCredentialDeactivationHelper takes both ports of a credential store or "
@@ -105,6 +124,14 @@ class AuthnCredentialDeactivationHelper:
         await self._deactivate_password_account(principal_id)
         await self._deactivate_api_keys(principal_id)
         await self._deactivate_totp(principal_id)
+
+        if self.wa_qry is not None and self.wa_cmd is not None:
+            await _deactivate_paged(
+                self.wa_qry,
+                self.wa_cmd,
+                principal_id,
+                UpdateWebAuthnCredentialCmd(is_active=False),
+            )
 
     # ....................... #
 
@@ -169,43 +196,67 @@ class AuthnCredentialDeactivationHelper:
         if self.ak_qry is None or self.ak_cmd is None:
             return
 
-        offset = 0
+        # Every key, active or not: a retry then repairs a write-through that failed.
+        revoke = self.key_revocation.revoke if self.key_revocation is not None else None
+
+        await _deactivate_paged(
+            self.ak_qry,
+            self.ak_cmd,
+            principal_id,
+            UpdateApiKeyAccountCmd(is_active=False),
+            after_page=revoke,
+        )
+
+
+# ....................... #
+
+
+async def _deactivate_paged[R: ReadApiKeyAccount | ReadWebAuthnCredential](
+    qry: DocumentQueryPort[R],
+    cmd: DocumentCommandPort[R, Any, Any, Any],
+    principal_id: UUID,
+    dto: UpdateApiKeyAccountCmd | UpdateWebAuthnCredentialCmd,
+    *,
+    after_page: Callable[[Sequence[R]], Awaitable[None]] | None = None,
+) -> None:
+    """Write *dto* over every active row of the principal, a page at a time.
+
+    A page a concurrent write made stale is read again, a few times in a row at most.
+    *after_page* sees every row of each page, active or not, once its writes landed.
+    """
+
+    offset = 0
+    stale = 0
+
+    # A read naming no limit stops at the store's implicit cap; page through every row.
+    # ponytail: offset pages; keyset by id if principals ever hold many thousands of rows.
+    while True:
+        page = await qry.find_many(
+            filters={"$values": {"principal_id": principal_id}},
+            pagination={"limit": _DEACTIVATE_BATCH, "offset": offset},
+            sorts={"id": "asc"},
+        )
+        upds = [KeyedUpdate(id=row.id, rev=row.rev, dto=dto) for row in page.hits if row.is_active]
+
+        if upds:
+            try:
+                await cmd.update_many(upds, return_new=False)
+
+            except CoreException as error:
+                if not detected_stale(error) or stale >= STALE_RETRIES:
+                    raise
+
+                # The page is read again, with the row a concurrent write left.
+                stale += 1
+                continue
+
         stale = 0
 
-        # A read naming no limit stops at the store's implicit cap; page through every key.
-        # ponytail: offset pages; keyset by id if principals ever hold many thousands of keys.
-        while True:
-            page = await self.ak_qry.find_many(
-                filters={"$values": {"principal_id": principal_id}},
-                pagination={"limit": _DEACTIVATE_BATCH, "offset": offset},
-                sorts={"id": "asc"},
-            )
-            upds = [
-                KeyedUpdate(id=row.id, rev=row.rev, dto=UpdateApiKeyAccountCmd(is_active=False))
-                for row in page.hits
-                if row.is_active
-            ]
+        if after_page is not None:
+            await after_page(page.hits)
 
-            if upds:
-                try:
-                    await self.ak_cmd.update_many(upds, return_new=False)
+        # A deactivated row stays under the filter, so the next page starts past this one.
+        if len(page.hits) < _DEACTIVATE_BATCH:
+            return
 
-                except CoreException as error:
-                    if not detected_stale(error) or stale >= STALE_RETRIES:
-                        raise
-
-                    # The page is read again, with the key a rotation minted if it committed.
-                    stale += 1
-                    continue
-
-            stale = 0
-
-            # Every key, active or not: a retry then repairs a write-through that failed.
-            if self.key_revocation is not None:
-                await self.key_revocation.revoke(page.hits)
-
-            # A deactivated key stays under the filter, so the next page starts past this one.
-            if len(page.hits) < _DEACTIVATE_BATCH:
-                return
-
-            offset += len(page.hits)
+        offset += len(page.hits)

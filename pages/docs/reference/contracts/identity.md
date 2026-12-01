@@ -23,7 +23,7 @@ read-only (`QUERY`) operation.
 | Field | Type | Default | Meaning |
 |-------|------|---------|---------|
 | `name` | `str \| StrEnum` | required | route name — every authn port resolves under it |
-| `enabled_methods` | `frozenset[AuthnMethod]` | `{"token"}` | credential families: `password` / `token` / `api_key`; an empty set is a configuration error, and `AuthnPort` refuses a family the route does not enable |
+| `enabled_methods` | `frozenset[AuthnMethod]` | `{"token"}` | credential families: `password` / `token` / `api_key` / `webauthn`; an empty set is a configuration error, and `AuthnPort` refuses a family the route does not enable |
 | `mfa` | `MfaPolicy` | `MfaPolicy()` | `mode` (`MfaMode`: `off`, `optional`, `required`), whether a login asks for a second factor; `factors` (`totp`, `recovery_code`, `password`) the route offers, each registering its operations; `recheck_window` (5 minutes), how recent a factor check must be to disable TOTP or generate codes; `ticket_ttl` (5 minutes, at most 15) and `ticket_attempts` (3, from 1 to 10) of a pending login; `passkey_uv_satisfies_mfa`. A policy whose mode can never ask is refused (`mfa_policy_unsatisfiable`) |
 
 ### Ports and dep keys
@@ -96,6 +96,17 @@ No accessor; the kit resolves them under `spec.name` for the factors `spec.mfa` 
 | `TotpVerifierPort` | — | `verify_totp(principal_id, code)` accepts a code once and returns a `VerifiedAssertion` with `amr` `otp`; the caller counts failures on its own lockout key |
 | `RecoveryCodesPort` | `RecoveryCodesDepKey` | `generate(identity)` replaces the set and returns the codes once; `consume(principal_id, code)`; `remaining(identity)` |
 | `MfaPort` | `MfaDepKey` | resolved only when `spec.mfa.mode` is not `off`. `begin(result, *, lockout_key)` after a first factor: `None` when the login is complete, else an `MfaPending` (single-use `ticket`, `factors`, `enrolment_required`, `expires_at`); `challenge(ticket, factor)` starts an enrolment ticket's `TotpEnrolment`; `verify(ticket, credentials, *, enrolment_id=None)` checks a `TotpFactor` or `RecoveryCodeFactor` and returns the completed `AuthnResult`. Refusals: `mfa_ticket_invalid`, `factor_unavailable`, `invalid_credentials`, `login_locked` |
+
+### Passkeys
+
+No accessor; resolve them under `spec.name`. `AuthnPort.authenticate_with_webauthn(credentials)`
+logs in with a `WebAuthnAssertionCredentials` (a `ceremony_id` and the browser's JSON).
+
+| Port | Dep key | Methods |
+|------|---------|---------|
+| `WebAuthnVerifierPort` | `WebAuthnVerifierDepKey` | `verify_webauthn(credentials)` consumes the ceremony and returns a `VerifiedAssertion` whose context carries `hwk` or `swk`, plus `mfa` with user verification; every failure is `invalid_credentials` |
+| `WebAuthnCeremonyPort` | `WebAuthnCeremonyDepKey` | `begin_registration(identity, *, label=None)` and `begin_login(login_hint)` return a `WebAuthnCeremony` (`ceremony_id`, `options`); `finish_registration(identity, credentials)` takes `WebAuthnRegistrationCredentials` and returns a `WebAuthnCredentialInfo` |
+| `WebAuthnCredentialLifecyclePort` | `WebAuthnCredentialLifecycleDepKey` | `list(identity)`, `rename(identity, credential_id, label)`, `revoke(identity, credential_id)`; `list_principal(principal_id)` and `revoke_principal(credential_id)` for an administrator |
 
 ### Principal state and events
 

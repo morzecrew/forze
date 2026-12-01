@@ -61,11 +61,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Multi-factor login.** With `MfaPolicy(mode=...)` other than `"off"` and `AuthnDepsModule(mfa=...)`, a password login owing a second factor gets a ticket and no tokens or cookies; `POST /mfa/verify` completes it, and `POST /mfa/challenge` starts TOTP enrolment on an enrolment ticket.
 
-- **Factor events.** TOTP enrolment and removal emit `FACTOR_ENROLLED` and `FACTOR_REMOVED`, and generating recovery codes emits `RECOVERY_CODES_GENERATED`.
+- **Factor events.** TOTP enrolment and removal, and passkey registration and revocation, emit `FACTOR_ENROLLED` and `FACTOR_REMOVED`; generating recovery codes emits `RECOVERY_CODES_GENERATED`.
+
+- **Passkeys (WebAuthn).** Install `forze[webauthn]`, enable `"webauthn"` on a route and pass `AuthnDepsModule(webauthn=..., webauthn_config=WebAuthnConfig(...))`: passkeys register, log in through `authenticate_with_webauthn` with the lockout and events, and are listed and revoked. Routes come later.
+
+- **Passkey checks.** Each ceremony is single-use, and an assertion is checked in a fixed order behind one uniform error; a counter regression emits `WEBAUTHN_SIGN_COUNT_REGRESSION`. Startup refuses a relying-party config browsers refuse, bar a public-suffix `rp_id`. New table (`spec_contributions(webauthn=True)`).
+
+- `forze_identity.authn.testing.SoftwareAuthenticator` answers passkey ceremonies with the JSON a browser sends, with knobs for its flags, counter, origin and signature, so an application tests passkeys without a browser.
 
 ### Changed
 
 - **`TokenLifecyclePort` gains `reissue_tokens(identity)`** (**Breaking**): a lifecycle implementing the port itself must add it, or raise `reauthentication_unavailable`. `AuthnKernelOp` gains `REAUTHENTICATE`, registered only with `MfaPolicy(reauthentication=True)`, so `include=set(AuthnKernelOp)` needs that policy.
+
+- **`AuthnPort` gains `authenticate_with_webauthn`** (**Breaking** for implementers): add it, raising `authentication` with code `method_disabled` where passkeys are not served. `AuthnMethod` gains `"webauthn"`; an exhaustive match on it needs a case.
 
 - **Startup refuses a database-bookkept table whose revision trigger is `UPDATE OF` some columns** (**Breaking**): an update naming none of them left `rev` as it was. Make it fire on every update, or use `forze_bump_revision`.
 
@@ -74,6 +82,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Startup refuses a Postgres column that changes what forze writes** (**Breaking**): a `char(n)`, which pads it, a time column with fewer fractional digits, such as `timestamptz(0)`, or a `numeric` with a smaller scale. `forze schema diff` refuses them too. Alter the column to forze's declared type.
 
 ### Fixed
+
+- **A login holding a lone surrogate gets the uniform refusal.** With a lockout or authn events configured, its digest raised a server error before the password was checked.
 
 - **A malformed refresh token answers `Invalid refresh token`.** One that was not valid base64, or held a non-ASCII character, raised a server error instead.
 

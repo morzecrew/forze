@@ -14,9 +14,10 @@ Forze prints the DDL for you. With the identity specs in your spec registry,
 `forze schema sql --deps MODULE:ATTR --specs MODULE:ATTR` prints a table for every identity route
 the deps module binds, and `forze schema diff --deps MODULE:ATTR --specs MODULE:ATTR` prints what a
 live database lacks; see [`forze schema`](../reference/schema-cli.md). The SQL on
-this page is that render, for the six tables most deployments bind and the three
-that [TOTP and recovery codes](../integrations/authn.md#totp-and-recovery-codes) add,
-checked against it by forze's tests.
+this page is that render, for the six tables most deployments bind, the three
+that [TOTP and recovery codes](../integrations/authn.md#totp-and-recovery-codes) add and
+the one [passkeys](../integrations/authn.md#passkeys) add, checked against it by forze's
+tests.
 
 The render picks one column type per model field. Startup validation and
 `forze schema diff` also accept the other types of its family:
@@ -200,6 +201,44 @@ CREATE TABLE app.authn_recovery_codes (
 );
 -- required: authn_recovery_codes relies on it over (principal_id)
 CREATE UNIQUE INDEX ON app.authn_recovery_codes (principal_id);
+```
+
+### Passkeys
+
+Only a deployment that enables passkeys needs this table, beside `authn_challenges` above,
+which holds the ceremonies; catalogue both with `spec_contributions(webauthn=True)`. Keep the
+unique index: it is what refuses the second of two concurrent registrations of one credential
+id.
+
+Passkeys (`webauthn_credential_spec`). `sign_count` is `bigint`, since the authenticator's
+counter is an unsigned 32-bit value:
+
+```sql
+CREATE TABLE app.authn_webauthn_credentials (
+    id                 uuid        NOT NULL,
+    rev                integer     NOT NULL,
+    created_at         timestamptz NOT NULL,
+    last_update_at     timestamptz NOT NULL,
+    is_active          boolean     NOT NULL DEFAULT true,
+    sign_count         bigint      NOT NULL,
+    backup_state       boolean     NOT NULL,
+    label              text,
+    last_used_at       timestamptz,
+    principal_id       uuid        NOT NULL,
+    credential_id      text        NOT NULL,
+    public_key         text        NOT NULL,
+    alg                integer     NOT NULL,
+    transports         text[]      NOT NULL,
+    aaguid             text        NOT NULL,
+    backup_eligible    boolean     NOT NULL,
+    uv_at_registration boolean     NOT NULL,
+    user_handle        text        NOT NULL,
+    PRIMARY KEY (id)
+);
+-- required: authn_webauthn_credentials relies on it over (credential_id)
+CREATE UNIQUE INDEX ON app.authn_webauthn_credentials (credential_id);
+-- recommended: authn_webauthn_credentials relies on it over (principal_id)
+CREATE INDEX ON app.authn_webauthn_credentials (principal_id);
 ```
 
 ## Authz

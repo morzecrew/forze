@@ -23,6 +23,8 @@ from .deps import (
     ConfigurableRecoveryCodes,
     ConfigurableTokenLifecycle,
     ConfigurableTotpLifecycle,
+    ConfigurableWebAuthn,
+    ConfigurableWebAuthnCredentialLifecycle,
     EligibilityChoice,
     build_authn_shared_services,
 )
@@ -55,5 +57,7 @@ __all__ = [
     "ConfigurableTokenLifecycle",
     "ConfigurableRecoveryCodes",
     "ConfigurableTotpLifecycle",
+    "ConfigurableWebAuthn",
+    "ConfigurableWebAuthnCredentialLifecycle",
     "authn_challenge_purge_lifecycle_step",
 ]

@@ -21,6 +21,9 @@ from .ports import (
     TokenLifecyclePort,
     TokenVerifierPort,
     TotpLifecyclePort,
+    WebAuthnCeremonyPort,
+    WebAuthnCredentialLifecyclePort,
+    WebAuthnVerifierPort,
 )
 from .specs import AuthnSpec, RevocationStatesSpec
 
@@ -68,6 +71,15 @@ TotpLifecycleDepPort = ConfigurableDepPort[AuthnSpec, TotpLifecyclePort]
 RecoveryCodesDepPort = ConfigurableDepPort[AuthnSpec, RecoveryCodesPort]
 """Recovery codes dependency port."""
 
+WebAuthnVerifierDepPort = ConfigurableDepPort[AuthnSpec, WebAuthnVerifierPort]
+"""Passkey assertion verifier dependency port."""
+
+WebAuthnCeremonyDepPort = ConfigurableDepPort[AuthnSpec, WebAuthnCeremonyPort]
+"""Passkey ceremonies dependency port."""
+
+WebAuthnCredentialLifecycleDepPort = ConfigurableDepPort[AuthnSpec, WebAuthnCredentialLifecyclePort]
+"""Passkey management dependency port."""
+
 MfaDepPort = ConfigurableDepPort[AuthnSpec, MfaPort]
 """Multi-factor login dependency port."""
 
@@ -113,6 +125,17 @@ TotpLifecycleDepKey = DepKey[TotpLifecycleDepPort]("authn_totp_lifecycle")
 
 RecoveryCodesDepKey = DepKey[RecoveryCodesDepPort]("authn_recovery_codes")
 """Key used to register the `RecoveryCodesPort` builder implementation."""
+
+WebAuthnVerifierDepKey = DepKey[WebAuthnVerifierDepPort]("authn_webauthn_verifier")
+"""Key used to register a `WebAuthnVerifierPort` builder implementation."""
+
+WebAuthnCeremonyDepKey = DepKey[WebAuthnCeremonyDepPort]("authn_webauthn_ceremony")
+"""Key used to register the `WebAuthnCeremonyPort` builder implementation."""
+
+WebAuthnCredentialLifecycleDepKey = DepKey[WebAuthnCredentialLifecycleDepPort](
+    "authn_webauthn_credential_lifecycle"
+)
+"""Key used to register the `WebAuthnCredentialLifecyclePort` builder implementation."""
 
 MfaDepKey = DepKey[MfaDepPort]("authn_mfa")
 """Key used to register the `MfaPort` builder implementation."""
