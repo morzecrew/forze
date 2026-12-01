@@ -1,7 +1,7 @@
 # RFC 0086 — Second factors: step-up, multi-factor login, TOTP and passkeys
 
-- **Status:** 📝 Draft — proposed 2026-11-30, not scheduled. Six phases, one PR each; P4 and
-  P5 can run in parallel (§12).
+- **Status:** 🚧 In progress — P1 shipped (#1005), P2 shipped (#1009), P3 in review (#1013),
+  P4 and P5 built on P3. Six phases, one PR each; P4 and P5 can run in parallel (§12).
 - **Scope:** One design for three issues that share their plumbing.
   - **An authentication context** (P1): how and when a session's holder last proved who they
     are, as RFC 8176 `amr` values and an `auth_time`. It rides on `AuthnIdentity`, the access
@@ -755,7 +755,8 @@ default.
    `factor_unavailable` before an attempt is claimed or a credential checked, so a recovery
    code is never tried when the ticket offered only TOTP.
 3. `attempts >= ticket_attempts` raises `mfa_ticket_invalid`.
-4. The lockout is checked on the ticket's key. A locked key raises `login_locked` (429).
+4. The lockout is checked on the ticket's key and on the principal key. Either locked raises
+   `login_locked` (429).
 5. `claim_attempt` runs before the factor is checked, so concurrent guesses cannot exceed the
    budget. It returns the row as written, and a stale claim raises `mfa_ticket_invalid`.
 6. The factor is checked for the ticket's principal. The checks are TOTP (§5.5), a recovery
@@ -763,15 +764,16 @@ default.
    enrolment ticket, the step instead confirms the pending TOTP enrolment (or, in P6, the
    passkey registration) that `mfa_challenge` started. A credential of another principal (its
    recovery code, its passkey) fails like a wrong one.
-7. A failure records a lockout failure and emits `LOGIN_FAILED` with
+7. A failure records a lockout failure on both keys (a TOTP enrolment's confirmation already
+   counts on the principal key, so it adds only the ticket's) and emits `LOGIN_FAILED` with
    `details={"stage": "second_factor", "factor": ...}`, then raises `invalid_credentials`.
 8. `consume` runs on the row step 5 returned, not the one step 1 read, whose revision the
    claim has already moved. A stale write raises `mfa_ticket_invalid`.
 9. The context is built. `amr` is the first factor's, the second factor's and `mfa`, plus
    `recovery` for a recovery code. `auth_time` is the **first factor's**, read from the ticket:
    the older of the two times, so the context never says a factor is fresher than it is (row
-   3). Then the lockout key is reset, `LOGIN_SUCCEEDED` is emitted with the `amr` in
-   `details`, and `RECOVERY_CODE_USED` too for a recovery code.
+   3). Then the ticket's key is reset, never the principal key (row 53), `LOGIN_SUCCEEDED` is
+   emitted with the `amr` in `details`, and `RECOVERY_CODE_USED` too for a recovery code.
 10. The handler issues tokens in the login's own `tx_scope`, through the same
     `issue_tokens(identity)` as login. A failed issue after step 8 costs the user a new login.
 
@@ -788,8 +790,10 @@ default.
 alternate: a few wrong codes, then a correct password, whose success resets the window, and
 again. With a policy other than `off`, only the step that completes the login resets it. The
 ticket carries the login digest of the first factor, so second-factor failures lock the
-password login itself. A passkey first factor has no login string; its ticket carries the
-principal key.
+password login itself. They count on the principal key too, which no success resets: a
+password re-check resets the login keys (row 45) but not the principal key (row 53), so a
+holder of a session and the password buys no extra guesses by alternating. A passkey first
+factor has no login string; its ticket carries the principal key.
 
 **Routes**, both anonymous, both in `anonymous_paths`:
 
@@ -873,7 +877,8 @@ refuses such a config, so it can never authenticate anyone (§8).
 **Documents** (tenant-unaware, `sensitive=True`, cache and history forbidden):
 `WebAuthnCredential` holds:
 
-- `principal_id` (indexed) and `credential_id` (base64url, **unique index**);
+- `principal_id` (indexed) and `credential_id` (base64url, **unique index**, as row 60 says
+  where it is enforced);
 - `public_key` (COSE, base64url), `alg`, `sign_count`, `transports` and `aaguid`;
 - `backup_eligible`, `backup_state` and `uv_at_registration`;
 - `user_handle`, `label`, `last_used_at` and `is_active`.
@@ -1412,7 +1417,7 @@ with the same scenarios.
 | 56 | `ASSUMED` | **Startup also refuses** an `rp_id` that is not a lowercase host name, an origin with its scheme's default port or port 0, and a bare string as `origins`. Widens row 30. Accepted by the maintainer on 2026-12-01. (D-409) |
 | 57 | `ASSUMED` | **`webauthn_registration_failed` is a `validation` error (400)**, since a 401 would read as the session ending; labels are capped at 256 characters (`webauthn_label_invalid`). Accepted by the maintainer on 2026-12-01. (D-410) |
 | 58 | `ASSUMED` | **After a stale counter write the re-read applies the counter rule again**, so a lower count is never written; a race's loser may be refused as a regression. Fills in row 29. Accepted by the maintainer on 2026-12-01. (D-411) |
-| 59 | `ASSUMED` | **The passkey adapters emit `FACTOR_ENROLLED` and `FACTOR_REMOVED`** at registration finish and revoke; P6's operations do not emit them again, and TOTP joins with P4's events. Fills in row 35. Accepted by the maintainer on 2026-12-01. (D-412) |
+| 59 | `ASSUMED` | **The passkey adapters emit `FACTOR_ENROLLED` and `FACTOR_REMOVED`** at registration finish and revoke; P5 adds those two kinds to `AuthnEventKind`, P6's operations do not emit them again, and TOTP joins with P4's events. Fills in row 35. Accepted by the maintainer on 2026-12-01. (D-412) |
 | 60 | `ASSUMED` | **An ineligible principal's valid assertion gets the eligibility gate's own error**, a deactivated principal's passkeys being inactive under the cascade; `excludeCredentials` lists only active passkeys; the unique `credential_id` is a `required_indexes` entry, enforced by Postgres, with a pre-check on every store. Accepted by the maintainer on 2026-12-01. (D-413) |
 | 61 | `ASSUMED` | **Hint decoys assume an exact login lookup**, as shipped; an app with a case-insensitive lookup that turns hints on can single out real ids, and the docs say so. Fills in row 32. Accepted by the maintainer on 2026-12-01. (D-414) |
 
