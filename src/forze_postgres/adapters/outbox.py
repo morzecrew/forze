@@ -45,8 +45,8 @@ _RETRY_DUE = sql.SQL(
 )
 """A retry's due time: the instant given, or the delay given on the database clock.
 
-The delay goes in as seconds: Postgres adds a day-based interval in the session's time zone,
-where a day across a DST change is 23 or 25 hours long."""
+The delay goes in as seconds, so it is elapsed time: a day-based interval would be added in
+the session's time zone, where a day across a DST change is 23 or 25 hours long."""
 
 # ----------------------- #
 
