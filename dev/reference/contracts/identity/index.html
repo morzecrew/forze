@@ -7035,7 +7035,7 @@ read-only (<code>QUERY</code>) operation.</p>
 <td><code>mfa</code></td>
 <td><code>MfaPolicy</code></td>
 <td><code>MfaPolicy()</code></td>
-<td><code>factors</code> (<code>totp</code>, <code>recovery_code</code>) the route offers, each registering its operations, and <code>recheck_window</code> (5 minutes), how recent a factor check must be to disable TOTP or generate codes</td>
+<td><code>mode</code> (<code>MfaMode</code>: <code>off</code>, <code>optional</code>, <code>required</code>), whether a login asks for a second factor; <code>factors</code> (<code>totp</code>, <code>recovery_code</code>, <code>password</code>) the route offers, each registering its operations; <code>recheck_window</code> (5 minutes), how recent a factor check must be to disable TOTP or generate codes; <code>ticket_ttl</code> (5 minutes, at most 15) and <code>ticket_attempts</code> (3, from 1 to 10) of a pending login; <code>passkey_uv_satisfies_mfa</code>. A policy whose mode can never ask is refused (<code>mfa_policy_unsatisfiable</code>)</td>
 </tr>
 </tbody>
 </table>
@@ -7222,7 +7222,7 @@ and then checks eligibility.</p>
 <tr>
 <td><code>ReauthenticationPort</code></td>
 <td><code>reauthenticate(identity, credentials)</code></td>
-<td>checks one factor (<code>PasswordFactor</code> or <code>TotpFactor</code>) for the identity's principal and returns its <code>AuthnContext</code>: <code>amr</code> replaced by that factor's, <code>auth_time</code> now, the same <code>session_id</code>. Wrong factors raise <code>invalid_credentials</code>; the shipped adapter counts them on a lockout key per principal</td>
+<td>checks one factor (<code>PasswordFactor</code> or <code>TotpFactor</code>) for the identity's principal and returns its <code>AuthnContext</code>: <code>amr</code> replaced by that factor's, <code>auth_time</code> now, the same <code>session_id</code>. Wrong factors raise <code>invalid_credentials</code>, and so does a <code>RecoveryCodeFactor</code>, never a re-check factor; the shipped adapter counts them on a lockout key per principal</td>
 </tr>
 <tr>
 <td><code>PasswordLifecyclePort</code></td>
@@ -7301,6 +7301,11 @@ and then checks eligibility.</p>
 <td><code>RecoveryCodesPort</code></td>
 <td><code>RecoveryCodesDepKey</code></td>
 <td><code>generate(identity)</code> replaces the set and returns the codes once; <code>consume(principal_id, code)</code>; <code>remaining(identity)</code></td>
+</tr>
+<tr>
+<td><code>MfaPort</code></td>
+<td><code>MfaDepKey</code></td>
+<td>resolved only when <code>spec.mfa.mode</code> is not <code>off</code>. <code>begin(result, *, lockout_key)</code> after a first factor: <code>None</code> when the login is complete, else an <code>MfaPending</code> (single-use <code>ticket</code>, <code>factors</code>, <code>enrolment_required</code>, <code>expires_at</code>); <code>challenge(ticket, factor)</code> starts an enrolment ticket's <code>TotpEnrolment</code>; <code>verify(ticket, credentials, *, enrolment_id=None)</code> checks a <code>TotpFactor</code> or <code>RecoveryCodeFactor</code> and returns the completed <code>AuthnResult</code>. Refusals: <code>mfa_ticket_invalid</code>, <code>factor_unavailable</code>, <code>invalid_credentials</code>, <code>login_locked</code></td>
 </tr>
 </tbody>
 </table>

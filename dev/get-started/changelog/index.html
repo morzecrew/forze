@@ -11626,6 +11626,12 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 <li>
 <p><strong>TOTP secrets are sealed by the keyring</strong> and bound to their principal. Startup refuses TOTP without a keyring or <code>lockout</code> unless <code>TotpConfig</code> acknowledges it. Three new tables (<code>spec_contributions(second_factors=True)</code>); <code>authn_challenge_purge_lifecycle_step()</code> deletes expired challenges.</p>
 </li>
+<li>
+<p><strong>Multi-factor login.</strong> With <code>MfaPolicy(mode=...)</code> other than <code>"off"</code> and <code>AuthnDepsModule(mfa=...)</code>, a password login owing a second factor gets a ticket and no tokens or cookies; <code>POST /mfa/verify</code> completes it, and <code>POST /mfa/challenge</code> starts TOTP enrolment on an enrolment ticket.</p>
+</li>
+<li>
+<p><strong>Factor events.</strong> TOTP enrolment and removal emit <code>FACTOR_ENROLLED</code> and <code>FACTOR_REMOVED</code>, and generating recovery codes emits <code>RECOVERY_CODES_GENERATED</code>.</p>
+</li>
 </ul>
 <h3 id="changed">Changed<a class="headerlink" href="#changed" title="Permanent link">&para;</a></h3>
 <ul>

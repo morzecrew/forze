@@ -7783,10 +7783,12 @@ no style choice — fixed action paths: <code>POST /login</code> and <code>POST 
 token response), <code>POST /logout</code> (204, no body), <code>POST /change-password</code> (204),
 <code>POST /password-reset/request</code> (202, uniform ack — never the token) and
 <code>POST /password-reset/confirm</code> (204), <code>POST /reauthenticate</code> (200, token response) when the
-spec sets <code>MfaPolicy(reauthentication=True)</code>, and, behind <code>admin_guards</code> only,
-<code>POST /deactivate</code> (204). Login,
-refresh, and the password-reset pair are meant to be reachable without a bearer
-token (the operations authenticate via their bodies, or deliberately not at all
+spec sets <code>MfaPolicy(reauthentication=True)</code>, <code>POST /mfa/challenge</code> and <code>POST /mfa/verify</code>
+(200, token response) when its <code>MfaPolicy.mode</code> is not <code>off</code>
+(<a href="../../integrations/authn/#multi-factor-login">multi-factor login</a>), and, behind
+<code>admin_guards</code> only, <code>POST /deactivate</code> (204). Login,
+refresh, the two MFA routes and the password-reset pair are meant to be reachable without a
+bearer token (the operations authenticate via their bodies, or deliberately not at all
 for the reset request); logout, change-password and reauthenticate declare <code>AuthnRequired</code> (so
 they 401 without a bound identity and show up protected under
 <code>apply_openapi_security</code>). The operations that act on another principal,
@@ -7807,8 +7809,9 @@ body keeps the scheme and the <code>*_expires_in</code> lifetimes, so a cookie c
 learns how long its credential is valid. Refresh reads the refresh cookie when
 the request has no body or an empty JSON object (<code>{}</code>, as fetch wrappers and
 generated clients send); a token in the body takes precedence. Reauthenticate
-rotates both cookies like login. Logout revokes the session and expires both
-cookies idempotently.</p>
+rotates both cookies like login. A login still waiting for its second factor sets no
+cookie, and <code>/mfa/verify</code> sets both once it passes. Logout revokes the session and expires
+both cookies idempotently.</p>
 <div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">fastapi</span><span class="w"> </span><span class="kn">import</span> <span class="n">APIRouter</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">forze_fastapi.security</span><span class="w"> </span><span class="kn">import</span> <span class="n">AuthnCookieCarrier</span>
 
@@ -7837,12 +7840,13 @@ client refreshes again once the winner's response has set the new cookie: a retr
 before then gets <code>refresh_superseded</code> again, so wait for the other refresh or retry after
 a short delay.</p>
 <p>Point the inbound <code>CookieTokenAuthn</code>'s <code>cookie_name</code> at the same
-<code>access_cookie</code>, and list the login, refresh and logout paths in the security
+<code>access_cookie</code>, and list the login, refresh and logout paths (and <code>/mfa/challenge</code> and
+<code>/mfa/verify</code> with a multi-factor policy) in the security
 middleware's <a href="../../integrations/fastapi/#bind-request-context"><code>anonymous_paths</code></a> —
 otherwise a stale access cookie 401s the very route that would replace it. A 401'd
 logout never runs, so the session stays live and the cookies stay set.
 <code>check_authn_cookie_paths</code> also refuses to start an app whose security middleware
-leaves one of the three cookie-mode routes out of <code>anonymous_paths</code>.
+leaves one of those cookie-mode routes out of <code>anonymous_paths</code>.
 Cookies are always <code>HttpOnly</code> and <code>Secure</code> by default, with <code>samesite="lax"</code> as
 the outbound browser-side default. Inbound, <code>CookieTokenAuthn</code> ships a
 server-side CSRF gate <strong>on by default</strong> (<code>CookieCsrf</code>): a request using either

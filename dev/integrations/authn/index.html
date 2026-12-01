@@ -4146,6 +4146,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#multi-factor-login" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Multi-factor login
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#check-sessions-and-api-keys-from-redis" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -6916,6 +6927,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#multi-factor-login" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Multi-factor login
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#check-sessions-and-api-keys-from-redis" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -7246,6 +7268,11 @@ what is wired.</p>
 <td><code>RecoveryCodesAdapter</code></td>
 <td><code>RecoveryCodesDepKey</code></td>
 </tr>
+<tr>
+<td>Multi-factor login</td>
+<td><code>MfaAdapter</code></td>
+<td><code>MfaDepKey</code></td>
+</tr>
 </tbody>
 </table>
 <h2 id="step-up">Step-up<a class="headerlink" href="#step-up" title="Permanent link">&para;</a></h2>
@@ -7422,8 +7449,8 @@ without one it refuses the same way,
 unless <code>MockDepsModule(acknowledge_no_lockout=True)</code>.</p>
 <h2 id="totp-and-recovery-codes">TOTP and recovery codes<a class="headerlink" href="#totp-and-recovery-codes" title="Permanent link">&para;</a></h2>
 <p>A principal can enrol an authenticator app (TOTP, RFC 6238) and keep a set of single-use
-recovery codes. In this release they serve enrolment and management; a later release asks
-for them at login.</p>
+recovery codes. This section covers enrolling and managing them; to ask for them at login,
+see <a href="#multi-factor-login">Multi-factor login</a>.</p>
 <p>Offer them on the route's spec, and wire them in the deps module:</p>
 <div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">datetime</span><span class="w"> </span><span class="kn">import</span> <span class="n">timedelta</span>
 
@@ -7518,7 +7545,9 @@ older than the last accepted one. Two requests with one code, at the same moment
 <p><strong>Recovery codes.</strong> <code>generate_recovery_codes</code> answers ten codes shaped <code>XXXXX-XXXXX</code>, shown
 once; the previous set stops working at once. Each works once. Input ignores case, dashes
 and spaces, and reads <code>O</code>, <code>I</code> and <code>L</code> as <code>0</code>, <code>1</code> and <code>1</code>. Only keyed hashes are stored,
-under <code>recovery_code_pepper</code>. Spending one emits <code>RECOVERY_CODE_USED</code>.</p>
+under <code>recovery_code_pepper</code>. Generating a set emits <code>RECOVERY_CODES_GENERATED</code>, and spending
+one emits <code>RECOVERY_CODE_USED</code>. Confirming TOTP emits <code>FACTOR_ENROLLED</code>, and disabling or
+resetting it <code>FACTOR_REMOVED</code> with <code>revoked_by</code> (<code>owner</code> or <code>admin</code>).</p>
 <p><strong>The fresh check.</strong> Disabling TOTP and generating codes need a factor check within
 <code>MfaPolicy.recheck_window</code> (5 minutes): a login, or a <a href="#reauthenticate">reauthentication</a> with
 the password or a TOTP code. An older session answers <code>insufficient_user_authentication</code>, as
@@ -7539,6 +7568,175 @@ from <a href="../../recipes/provision-identity-postgres/#second-factors">the rec
 <code>spec_contributions(second_factors=True)</code>. Expired challenges are refused at once and deleted
 by <code>authn_challenge_purge_lifecycle_step()</code> on an interval. Disabling or resetting TOTP
 deletes the row, and deactivating a principal marks its credential inactive.</p>
+<h2 id="multi-factor-login">Multi-factor login<a class="headerlink" href="#multi-factor-login" title="Permanent link">&para;</a></h2>
+<p>A password alone lets in anyone who learned it. A multi-factor login asks a principal that
+enrolled TOTP for a code after the password, and can require every principal to enrol one.
+Until the second factor passes, the login issues no tokens and sets no cookie.</p>
+<p>Set a mode on the policy, and add the route to <code>mfa</code> beside its TOTP and recovery-code routes:</p>
+<div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">forze.application.contracts.authn</span><span class="w"> </span><span class="kn">import</span> <span class="n">AuthnSpec</span><span class="p">,</span> <span class="n">MfaPolicy</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">forze_identity.authn</span><span class="w"> </span><span class="kn">import</span> <span class="n">AuthnDepsModule</span><span class="p">,</span> <span class="n">LockoutConfig</span><span class="p">,</span> <span class="n">TotpConfig</span>
+
+<span class="n">spec</span> <span class="o">=</span> <span class="n">AuthnSpec</span><span class="p">(</span>
+    <span class="n">name</span><span class="o">=</span><span class="s2">"api"</span><span class="p">,</span>
+    <span class="n">enabled_methods</span><span class="o">=</span><span class="nb">frozenset</span><span class="p">({</span><span class="s2">"password"</span><span class="p">,</span> <span class="s2">"token"</span><span class="p">}),</span>
+    <span class="n">mfa</span><span class="o">=</span><span class="n">MfaPolicy</span><span class="p">(</span><span class="n">mode</span><span class="o">=</span><span class="s2">"optional"</span><span class="p">,</span> <span class="n">factors</span><span class="o">=</span><span class="nb">frozenset</span><span class="p">({</span><span class="s2">"totp"</span><span class="p">,</span> <span class="s2">"recovery_code"</span><span class="p">})),</span>
+<span class="p">)</span>
+
+<span class="n">AuthnDepsModule</span><span class="p">(</span>
+    <span class="n">kernel</span><span class="o">=</span><span class="n">kernel</span><span class="p">,</span>
+    <span class="n">authn</span><span class="o">=</span><span class="p">{</span><span class="s2">"api"</span><span class="p">:</span> <span class="n">spec</span><span class="o">.</span><span class="n">enabled_methods</span><span class="p">},</span>
+    <span class="n">token_lifecycle</span><span class="o">=</span><span class="p">{</span><span class="s2">"api"</span><span class="p">},</span>
+    <span class="n">totp</span><span class="o">=</span><span class="p">{</span><span class="s2">"api"</span><span class="p">},</span>
+    <span class="n">recovery_codes</span><span class="o">=</span><span class="p">{</span><span class="s2">"api"</span><span class="p">},</span>
+    <span class="n">mfa</span><span class="o">=</span><span class="p">{</span><span class="s2">"api"</span><span class="p">},</span>
+    <span class="n">totp_config</span><span class="o">=</span><span class="n">TotpConfig</span><span class="p">(</span><span class="n">issuer</span><span class="o">=</span><span class="s2">"Acme"</span><span class="p">),</span>
+    <span class="n">lockout</span><span class="o">=</span><span class="n">LockoutConfig</span><span class="p">(),</span>
+<span class="p">)</span>
+</code></pre></div>
+<p>Tickets live in <code>authn_challenges</code>, the table <a href="#totp-and-recovery-codes">TOTP</a> already needs,
+so there is no new table or secret.</p>
+<p><strong>The policy.</strong></p>
+<table>
+<thead>
+<tr>
+<th>Field</th>
+<th>Default</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>mode</code></td>
+<td><code>"off"</code></td>
+<td><code>off</code>: never ask. <code>optional</code>: ask a principal that holds an offered factor; one that holds none, or only recovery codes, logs in with its password. <code>required</code>: ask everyone, and have a principal without a factor enrol TOTP while logging in</td>
+</tr>
+<tr>
+<td><code>factors</code></td>
+<td><code>frozenset()</code></td>
+<td>the second factors offered: <code>totp</code>, <code>recovery_code</code>, <code>password</code></td>
+</tr>
+<tr>
+<td><code>ticket_ttl</code></td>
+<td>5 minutes</td>
+<td>how long a login waits for its second factor, at most 15 minutes</td>
+</tr>
+<tr>
+<td><code>ticket_attempts</code></td>
+<td>3</td>
+<td>second-factor attempts one login gets, from 1 to 10</td>
+</tr>
+<tr>
+<td><code>passkey_uv_satisfies_mfa</code></td>
+<td><code>True</code></td>
+<td>whether a passkey with user verification completes a login alone; nothing reads it until passkeys ship</td>
+</tr>
+</tbody>
+</table>
+<p><code>optional</code> is per principal, not per login: whoever enrolled is always asked. A policy that
+can never ask is refused when it is built (<code>mfa_policy_unsatisfiable</code>): a mode other than
+<code>off</code> without <code>totp</code> or <code>password</code> among the factors, since recovery codes alone never ask,
+and <code>required</code> without <code>totp</code>, since a principal without a factor could then never log in.
+On a route with password logins the spec also refuses a mode other than <code>off</code> without
+<code>totp</code>: the password is their first factor, so <code>password</code> is never asked. With <code>off</code>, the
+default, nothing registers, the login's body and OpenAPI schema stay as they were, and no
+<code>MfaDepKey</code> is resolved.</p>
+<p><strong>The login.</strong> With a mode other than <code>off</code>, <code>password_login</code> declares
+<code>AuthnLoginResponseDTO</code>, the token response plus four optional fields. When a second factor is
+due it answers them and no tokens:</p>
+<div class="highlight"><pre><span></span><code><span class="p">{</span><span class="nt">"mfa_required"</span><span class="p">:</span><span class="w"> </span><span class="kc">true</span><span class="p">,</span><span class="w"> </span><span class="nt">"ticket"</span><span class="p">:</span><span class="w"> </span><span class="s2">"…"</span><span class="p">,</span><span class="w"> </span><span class="nt">"factors"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="s2">"totp"</span><span class="p">,</span><span class="w"> </span><span class="s2">"recovery_code"</span><span class="p">],</span>
+<span class="w"> </span><span class="nt">"enrolment_required"</span><span class="p">:</span><span class="w"> </span><span class="kc">false</span><span class="p">,</span><span class="w"> </span><span class="nt">"access_token_type"</span><span class="p">:</span><span class="w"> </span><span class="s2">"Bearer"</span><span class="p">}</span>
+</code></pre></div>
+<p><code>factors</code> lists what the principal can use: TOTP when it holds one, and recovery codes when
+some are left. When the login needs nothing more, it answers tokens as before. <code>refresh_tokens</code>
+and the tenant switch keep the plain token response under every mode.</p>
+<p><strong>Completing it.</strong> Two anonymous operations take the ticket in the body, so list both paths in
+<code>anonymous_paths</code>, like <code>/login</code>:</p>
+<table>
+<thead>
+<tr>
+<th>Operation</th>
+<th>Route</th>
+<th>Body</th>
+<th>Answers</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>mfa_verify</code></td>
+<td><code>POST /mfa/verify</code></td>
+<td><code>ticket</code> and one of <code>totp_code</code>, <code>recovery_code</code>; plus <code>enrolment_id</code> on an enrolment ticket</td>
+<td>the token pair; in cookie mode it sets both cookies behind the CSRF gate, like login</td>
+</tr>
+<tr>
+<td><code>mfa_challenge</code></td>
+<td><code>POST /mfa/challenge</code></td>
+<td><code>ticket</code> and <code>factor</code> (<code>totp</code>)</td>
+<td>on an enrolment ticket with <code>factor</code> <code>totp</code>, a TOTP enrolment: the secret, its URI and an <code>enrolment_id</code>, returned once</td>
+</tr>
+</tbody>
+</table>
+<p>The tokens carry <code>amr</code> holding both factors and <code>mfa</code> (<code>pwd</code>, <code>otp</code> and <code>mfa</code>; a recovery code
+adds <code>recovery</code> instead of <code>otp</code>), and <code>auth_time</code> from the password. That is the older check,
+so a <a href="#step-up">step-up</a> guard shorter than the gap between the two factors refuses right
+after the login, and the user re-checks once.</p>
+<p><strong>Enrolment under <code>required</code>.</strong> A principal with no TOTP gets an enrolment ticket
+(<code>enrolment_required</code> is true, <code>factors</code> is <code>["totp"]</code>). The client calls <code>mfa_challenge</code> for
+the secret, shows the QR code, and sends the first code with the <code>enrolment_id</code> to
+<code>mfa_verify</code>, which confirms the enrolment and completes the login. Until a principal enrols,
+its password alone protects it: whoever holds that password can enrol their own
+authenticator and get in. Have users enrol before you switch the mode to <code>required</code>.</p>
+<p><strong>Lockout.</strong> A ticket carries the password login's lockout key, so wrong second factors count
+on the same key as wrong passwords, and enough of them lock the password login itself. They
+also count on the principal's own key, which every login of the account shares, as
+<code>reauthenticate</code> does, so starting tickets under the username and then the email buys no more
+guesses. Only the step that completes the login resets the login key: a right password between
+wrong codes does not. The principal's key only expires with its window. Without
+<code>lockout</code> the module is refused (<code>mfa_lockout_missing</code>) unless you pass
+<code>acknowledge_no_lockout=True</code>, and so are <code>mfa</code> routes missing from <code>token_lifecycle</code>
+(<code>mfa_token_lifecycle_missing</code>) or from <code>totp</code> (<code>mfa_factor_unwired</code>). A policy offering
+recovery codes on a route missing from <code>recovery_codes</code> is refused when the route's operations
+are built.</p>
+<p><strong>What it refuses.</strong> Every check runs in this order, and none of the answers says anything
+about the account: the caller already passed the password.</p>
+<table>
+<thead>
+<tr>
+<th>Case</th>
+<th>Error code</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>an unknown, expired or used ticket, another route's, or one whose attempts ran out</td>
+<td><code>mfa_ticket_invalid</code> (401): start the login again</td>
+</tr>
+<tr>
+<td>a factor the ticket did not list, or the policy no longer offers; <code>mfa_challenge</code> with nothing to start</td>
+<td><code>factor_unavailable</code> (400), before an attempt is spent</td>
+</tr>
+<tr>
+<td>a locked login or principal key</td>
+<td><code>login_locked</code> (429)</td>
+</tr>
+<tr>
+<td>a wrong, spent or another principal's code, or another principal's enrolment</td>
+<td><code>invalid_credentials</code> (401): ask for the code again</td>
+</tr>
+<tr>
+<td>a body with neither or both of <code>totp_code</code> and <code>recovery_code</code>, or a blank one</td>
+<td>validation error (422), before an attempt is spent</td>
+</tr>
+</tbody>
+</table>
+<p>Each verification spends one attempt before the code is checked, so concurrent guesses never
+exceed <code>ticket_attempts</code>, and of two requests completing one ticket only one gets tokens. A
+recovery code is never tried on a ticket that did not list it. Recovery codes are never a
+re-check factor: <code>reauthenticate</code> refuses one as <code>invalid_credentials</code>.</p>
+<p>Events: a pending login emits <code>SECOND_FACTOR_REQUIRED</code> with the listed <code>factors</code>; a wrong
+second factor <code>LOGIN_FAILED</code> with <code>details</code> <code>stage="second_factor"</code> and its <code>factor</code>; a
+locked one <code>LOGIN_LOCKED</code>. <code>LOGIN_SUCCEEDED</code> fires once, when the login completes, with the
+<code>amr</code> in <code>details</code>; a recovery code also emits <code>RECOVERY_CODE_USED</code>. The mock module does not
+implement the multi-factor login.</p>
 <h2 id="check-sessions-and-api-keys-from-redis">Check sessions and API keys from Redis<a class="headerlink" href="#check-sessions-and-api-keys-from-redis" title="Permanent link">&para;</a></h2>
 <p>By default every token verification reads its session row, and every API-key verification
 its key row. With <code>revocation_states</code> on the kernel, a token carries its session's family
