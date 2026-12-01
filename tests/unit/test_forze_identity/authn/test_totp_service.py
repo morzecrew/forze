@@ -168,6 +168,7 @@ def test_the_uri_percent_encodes_the_label_and_carries_the_parameters() -> None:
     [
         {"issuer": ""},
         {"issuer": "  "},
+        {"issuer": None},
         {"issuer": "x", "digits": 5},
         {"issuer": "x", "digits": 9},
         {"issuer": "x", "window": 3},

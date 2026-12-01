@@ -55,7 +55,7 @@ class TotpConfig:
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
-        if not self.issuer.strip():
+        if not isinstance(self.issuer, str) or not self.issuer.strip():
             raise exc.configuration("TotpConfig.issuer must not be empty")
 
         if self.algorithm not in get_args(TotpAlgorithm):
