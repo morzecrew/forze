@@ -463,9 +463,10 @@ public key a signature can be checked with, a credential id of at most 1023 byte
 `max_credentials` passkeys, and an id no one has registered. Every failure is
 `webauthn_registration_failed`. The count and the insert are separate writes, so concurrent
 registrations can overrun `max_credentials`; a hinted login still lists exactly that many ids.
-The user handle stored on the authenticator is 32 bytes keyed from the principal by the
-challenge pepper, the same for each of its passkeys and never its id. A
-registration emits `FACTOR_ENROLLED`; a revocation emits `FACTOR_REMOVED`.
+The user handle stored on the authenticator is the same for each of the principal's passkeys
+and never its id: its first passkey's, revoked or not, so a new passkey replaces one left on the
+authenticator, or for its first an HMAC of `rp_id` and the principal id under the challenge
+pepper. A registration emits `FACTOR_ENROLLED`; a revocation emits `FACTOR_REMOVED`.
 
 **Hinted login is off by default.** `begin_login(None)` starts a usernameless login with a
 discoverable passkey. With `login_hints=True`, `begin_login(login)` resolves the login through
