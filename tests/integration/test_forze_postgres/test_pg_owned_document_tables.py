@@ -167,3 +167,63 @@ async def test_a_field_named_for_a_keyword_is_quoted_in_its_index(
         delta = diff_relation(relation, await read_catalog(introspector, relation))
 
     assert delta.blocks == ()
+
+
+class _Tagged(Document):
+    tag: str
+    rank: int = 0
+
+
+class _TaggedRead(ReadDocument):
+    tag: str
+    rank: int = 0
+
+
+@pytest.mark.parametrize(
+    ("unique_sql", "serves"),
+    [
+        ("ALTER TABLE {} ADD UNIQUE (tag, rank)", True),
+        ("ALTER TABLE {} ADD UNIQUE (tag, rank) DEFERRABLE INITIALLY DEFERRED", True),
+        ("CREATE UNIQUE INDEX ON {} (tag, rank) NULLS NOT DISTINCT", True),
+        ("ALTER TABLE {} ADD UNIQUE (rank, tag)", False),
+    ],
+    ids=["constraint", "deferrable", "nulls-not-distinct", "other-order"],
+)
+async def test_a_unique_index_on_the_same_keys_serves_a_plain_declaration(
+    pg_client: PostgresClient, unique_sql: str, serves: bool
+) -> None:
+    # A plain index only speeds reads, and a unique one over the same keys in the same order
+    # serves every read it would: the diff must not ask for a duplicate. Uniqueness, nulls
+    # and deferral change no read; the key order does.
+    schema = f"owned_unique_{uuid4().hex[:8]}"
+    tagged = DocumentSpec(
+        name="tagged",
+        read=_TaggedRead,
+        write={"domain": _Tagged, "create_cmd": BaseDTO},
+        required_indexes=(DocumentIndex(fields=("tag", "rank")),),
+    )
+    registry = SpecRegistry().register(tagged, source=SpecSource.FRAMEWORK).freeze()
+    deps = PostgresDepsModule(
+        client=PostgresClient(),
+        rw_documents={"tagged": document_config(schema, "tagged", tenant_aware=False)},
+    )
+    relations = owned_relations(deps, specs=registry)
+
+    await pg_client.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
+
+    # The table without the plain index the render declares, then the unique one instead.
+    for statement in split_sql(render_sql(relations.tables, version="9.9.9")):
+        if "INDEX" not in statement.upper():
+            await pg_client.execute(sql.SQL(statement))  # type: ignore[arg-type]
+
+    table = sql.Identifier(schema, "tagged")
+    await pg_client.execute(sql.SQL(unique_sql).format(table))  # type: ignore[arg-type]
+
+    introspector = PostgresIntrospector(client=pg_client)
+    options = PostgresTransactionOptions(read_only=True, isolation="repeatable_read")
+
+    async with pg_client.transaction(options=options):
+        (relation,) = relations.documents
+        delta = diff_relation(relation, await read_catalog(introspector, relation))
+
+    assert (delta.blocks == ()) is serves

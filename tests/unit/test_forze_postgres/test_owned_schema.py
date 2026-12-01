@@ -859,6 +859,62 @@ class TestDiff:
             "DROP INDEX CONCURRENTLY bi.leftover;"
         ]
 
+    def test_an_invalid_unique_index_is_dropped_once_for_its_unique_declaration(self) -> None:
+        # Only the unique declaration drops it: a second DROP would fail the script.
+        relation = _run()
+        keys = ("status", "updated_at")
+        shape = attrs.evolve(
+            relation.shape,
+            indexes=(*relation.shape.indexes, OwnedIndex(keys=keys, unique=True, comment="u")),
+        )
+        relation = attrs.evolve(relation, shape=shape)
+        name = _index_named(relation, keys)
+        catalog = _with(
+            _in_sync(_run()),
+            drop=[name],
+            add=[_found(keys, name=name, unique=True, valid=False)],
+        )
+
+        assert _statements(diff_relation(relation, catalog)) == [
+            "CREATE INDEX CONCURRENTLY ON bi.durable_run (status, updated_at);",
+            f"DROP INDEX CONCURRENTLY bi.{name};",
+            "CREATE UNIQUE INDEX CONCURRENTLY ON bi.durable_run (status, updated_at);",
+        ]
+
+    def test_an_invalid_unique_index_is_kept_for_a_plain_declaration(self) -> None:
+        # It still enforces uniqueness on writes, which no declaration asks forze to give up.
+        relation = _run()
+        keys = ("status", "updated_at")
+        name = _index_named(relation, keys)
+        catalog = _with(
+            _in_sync(relation),
+            drop=[name],
+            add=[_found(keys, name="status_updated_at_key", unique=True, valid=False)],
+        )
+
+        assert _statements(diff_relation(relation, catalog)) == [
+            "CREATE INDEX CONCURRENTLY ON bi.durable_run (status, updated_at);",
+        ]
+
+    def test_an_invalid_unique_index_during_a_build_warns_a_plain_declaration(self) -> None:
+        # The unique build may still succeed and serve it, so no plain index is printed yet.
+        relation = _run()
+        keys = ("status", "updated_at")
+        name = _index_named(relation, keys)
+        catalog = attrs.evolve(
+            _with(
+                _in_sync(relation),
+                drop=[name],
+                add=[_found(keys, name="status_updated_at_key", unique=True, valid=False)],
+            ),
+            building=True,
+        )
+
+        delta = diff_relation(relation, catalog)
+
+        assert _statements(delta) == []
+        assert len(delta.warnings) == 1
+
     def test_an_invalid_index_during_a_build_is_a_warning_and_nothing_else(self) -> None:
         relation = _run()
         keys = ("status", "updated_at")
