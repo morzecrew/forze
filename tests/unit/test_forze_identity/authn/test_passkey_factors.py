@@ -565,6 +565,17 @@ class TestWiring:
             lockout=LockoutConfig(),
         )
 
+    def test_an_mfa_route_verifying_passkeys_builds_without_their_ceremonies(self) -> None:
+        # Its passkey logins may be asked for the password alone.
+        AuthnDepsModule(
+            kernel=AUTHN_KERNEL,
+            authn={"main": frozenset({"webauthn"})},
+            token_lifecycle={"main"},
+            webauthn_config=WEBAUTHN_CONFIG,
+            mfa={"main"},
+            lockout=LockoutConfig(),
+        )
+
     def test_an_mfa_route_with_neither_totp_nor_passkeys_is_refused(self) -> None:
         with pytest.raises(CoreException) as caught:
             AuthnDepsModule(

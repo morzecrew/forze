@@ -218,7 +218,8 @@ class AuthnDepsModule(DepsModule):
     )
     """Authn routes whose login can ask for a second factor (``MfaPolicy.mode`` other than
     ``off``; requires ``kernel.challenge_token_pepper``, and each route in
-    :attr:`token_lifecycle`, and in :attr:`totp` or :attr:`webauthn`). Each factor the route's
+    :attr:`token_lifecycle`, and in :attr:`totp` or :attr:`webauthn` or enabling the
+    ``webauthn`` method). Each factor the route's
     policy offers needs its own wiring: the route in :attr:`totp`, :attr:`webauthn` or
     :attr:`recovery_codes`, and ``kernel.password`` for ``password``. Failed second factors
     count on :attr:`lockout`; without one the module refuses construction unless
@@ -348,19 +349,19 @@ class AuthnDepsModule(DepsModule):
                 code="mfa_lockout_missing",
             )
 
-        # Every policy a login can satisfy offers TOTP or passkeys: a password login asks
-        # nothing else and enrols nothing else, and a passkey login enrols only TOTP.
+        # A password login asks and enrols only TOTP or a passkey; a route that verifies
+        # passkeys may instead ask its passkey logins for the password alone.
         unwired = sorted(
             str.__str__(route)
             for route in _normalize_route_set(self.mfa)
             - _normalize_route_set(self.totp)
-            - _normalize_route_set(self.webauthn)
+            - self._passkey_routes()
         )
 
         if unwired:
             raise exc.configuration(
-                f"mfa routes {unwired!r} are neither totp nor webauthn routes, but every "
-                "multi-factor policy offers TOTP or passkeys: add them to totp=... with a "
+                f"mfa routes {unwired!r} neither offer TOTP nor verify passkeys, but a "
+                "password login asks for nothing else: add them to totp=... with a "
                 "totp_config, or to webauthn=... with a webauthn_config.",
                 code="mfa_factor_unwired",
             )
