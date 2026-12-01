@@ -21,7 +21,7 @@ from forze.application.contracts.authn import (
     WebAuthnCredentialLifecycleDepKey,
     credential_digest,
 )
-from forze.application.contracts.document import DocumentQueryDepKey
+from forze.application.contracts.document import DocumentCommandDepKey, DocumentQueryDepKey
 from forze.application.execution import Deps, DepsRegistry, ExecutionContext
 from forze.application.integrations.authn import LockoutConfig
 from forze.application.integrations.authn.orchestrator import webauthn_lockout_key
@@ -32,6 +32,7 @@ from forze_identity.authn.adapters.webauthn import WebAuthnAdapter
 from forze_identity.authn.adapters.webauthn_credentials import (
     WebAuthnCredentialLifecycleAdapter,
 )
+from forze_identity.authn.application.specs import challenge_spec, webauthn_credential_spec
 from forze_identity.authn.services.webauthn import b64url
 from forze_identity.authz.application.specs import policy_principal_spec
 from forze_identity.authz.domain.models.policy_principal import UpdatePolicyPrincipalCmd
@@ -205,15 +206,31 @@ def _module(**kwargs: Any) -> AuthnDepsModule:
     return AuthnDepsModule(kernel=kernel, **kwargs)
 
 
+def _documents(*, passkeys: bool = True) -> Deps:
+    """Stand-in document ports: the policy principals, and the passkey stores unless not."""
+
+    stores = (challenge_spec.name, webauthn_credential_spec.name) if passkeys else ()
+
+    def stub(ctx: Any, spec: Any) -> None:
+        return None
+
+    routes: dict[Any, Any] = {
+        DocumentQueryDepKey: dict.fromkeys((policy_principal_spec.name, *stores), stub)
+    }
+
+    if stores:
+        routes[DocumentCommandDepKey] = dict.fromkeys(stores, stub)
+
+    return Deps.routed(routes)
+
+
 def test_a_passkey_only_route_is_throttled() -> None:
     deps = _module(
         authn={AUTHN_ROUTE: frozenset({"webauthn"})},
         webauthn_config=WEBAUTHN_CONFIG,
         lockout=LockoutConfig(threshold=2),
     )()
-    documents = Deps.routed(
-        {DocumentQueryDepKey: {policy_principal_spec.name: lambda ctx, spec: None}}
-    )
+    documents = _documents()
     factory = context_from_deps(deps, documents).deps.provide(AuthnDepKey, route=AUTHN_ROUTE)
 
     assert factory.lockout == LockoutConfig(threshold=2)  # type: ignore[attr-defined]
@@ -260,10 +277,34 @@ class TestRefusals:
 
         assert "challenge_token_pepper" in caught.value.summary
 
-    def test_hints_without_the_password_accounts_refuse_the_boot(self) -> None:
-        documents = Deps.routed(
-            {DocumentQueryDepKey: {policy_principal_spec.name: lambda ctx, spec: None}}
+    @pytest.mark.parametrize(
+        ("kwargs", "provider"),
+        [
+            ({"webauthn": {AUTHN_ROUTE}}, "authn_webauthn_ceremony"),
+            ({"webauthn": {AUTHN_ROUTE}}, "authn_webauthn_credential_lifecycle"),
+            ({"authn": {AUTHN_ROUTE: frozenset({"webauthn"})}}, "authn_webauthn_verifier"),
+        ],
+    )
+    def test_passkeys_without_their_documents_refuse_the_boot(
+        self, kwargs: dict[str, Any], provider: str
+    ) -> None:
+        registry = DepsRegistry.from_modules(
+            _module(webauthn_config=WEBAUTHN_CONFIG, **kwargs),
+            lambda: _documents(passkeys=False),
         )
+
+        with pytest.raises(CoreException) as caught:
+            registry.freeze()
+
+        assert caught.value.code == "dependency_requirement_unbound"
+        unbound = (
+            f"'{provider}' on route '{AUTHN_ROUTE}' resolves 'document_query' on route "
+            f"'{webauthn_credential_spec.name}'"
+        )
+        assert unbound in caught.value.summary
+
+    def test_hints_without_the_password_accounts_refuse_the_boot(self) -> None:
+        documents = _documents()
         hinted = attrs.evolve(WEBAUTHN_CONFIG, login_hints=True)
         registry = DepsRegistry.from_modules(
             _module(webauthn={AUTHN_ROUTE}, webauthn_config=hinted), lambda: documents

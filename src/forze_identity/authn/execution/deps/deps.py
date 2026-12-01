@@ -1222,6 +1222,22 @@ _HINTS_REMEDY = (
     "account document, or turn WebAuthnConfig.login_hints off."
 )
 
+_PASSKEY_STORE_REMEDY = (
+    "Wire the passkey documents (catalogue them with spec_contributions(webauthn=True)), or "
+    "drop the passkey routes from AuthnDepsModule."
+)
+
+
+def _document_requirements(*names: StrKey) -> tuple[Requirement, ...]:
+    """Both document ports of each spec in *names*, so wiring without them refuses the boot
+    rather than the first passkey call."""
+
+    return tuple(
+        Requirement(key=key, route=name, remedy=_PASSKEY_STORE_REMEDY)
+        for name in names
+        for key in (DocumentQueryDepKey, DocumentCommandDepKey)
+    )
+
 
 @final
 @attrs.define(slots=True, frozen=True, kw_only=True)
@@ -1241,13 +1257,16 @@ class ConfigurableWebAuthn:
     # ....................... #
 
     def requirements(self) -> tuple[Requirement, ...]:
-        """The password accounts a hinted login resolves through, when hints are on, so wiring
-        without them refuses the boot."""
+        """The ceremonies and passkeys, and the password accounts a hinted login resolves
+        through when hints are on, so wiring without them refuses the boot."""
+
+        stores = _document_requirements(challenge_spec.name, webauthn_credential_spec.name)
 
         if not self.config.login_hints:
-            return ()
+            return stores
 
         return (
+            *stores,
             Requirement(
                 key=DocumentQueryDepKey,
                 route=password_account_spec.name,
@@ -1281,6 +1300,11 @@ class ConfigurableWebAuthn:
 @attrs.define(slots=True, frozen=True, kw_only=True)
 class ConfigurableWebAuthnCredentialLifecycle:
     """Build :class:`WebAuthnCredentialLifecycleAdapter`."""
+
+    def requirements(self) -> tuple[Requirement, ...]:
+        """The passkeys it manages, so wiring without them refuses the boot."""
+
+        return _document_requirements(webauthn_credential_spec.name)
 
     def __call__(self, ctx: ExecutionContext, spec: AuthnSpec) -> WebAuthnCredentialLifecyclePort:
         return WebAuthnCredentialLifecycleAdapter(

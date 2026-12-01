@@ -35,8 +35,8 @@ WebAuthnCommands = DocumentCommandPort[
     UpdateWebAuthnCredentialCmd,
 ]
 
-_LIST_LIMIT: Final = 200
-"""Cap on the passkeys one principal's list returns, revoked ones included."""
+_PAGE: Final = 200
+"""Passkeys read per round trip."""
 
 MAX_LABEL_LENGTH: Final = 256
 """The longest label a passkey may carry."""
@@ -69,7 +69,7 @@ async def principal_credentials(
 ) -> list[ReadWebAuthnCredential]:
     """The principal's passkeys, oldest first; only the active ones with *active*.
 
-    :raises CoreException: ``internal`` past :data:`_LIST_LIMIT`, rather than a list cut short.
+    Read a page at a time, since revoked passkeys stay as rows and pile up past any page.
     """
 
     values: dict[str, Any] = {"principal_id": principal_id}
@@ -78,19 +78,19 @@ async def principal_credentials(
         values["is_active"] = True
 
     filters: Any = {"$values": values}
-    page = await qry.find_many(
-        filters=filters,
-        pagination={"limit": _LIST_LIMIT + 1},
-        sorts={"created_at": "asc"},
-    )
+    rows: list[ReadWebAuthnCredential] = []
 
-    if len(page.hits) > _LIST_LIMIT:
-        raise exc.internal(
-            f"Principal {principal_id} has more than {_LIST_LIMIT} passkeys; refusing to "
-            "return a list cut short."
+    # ponytail: offset pages; keyset by created_at if principals ever hold many thousands.
+    while True:
+        page = await qry.find_many(
+            filters=filters,
+            pagination={"limit": _PAGE, "offset": len(rows)},
+            sorts={"created_at": "asc", "id": "asc"},
         )
+        rows.extend(page.hits)
 
-    return list(page.hits)
+        if len(page.hits) < _PAGE:
+            return rows
 
 
 def credential_info(row: ReadWebAuthnCredential) -> WebAuthnCredentialInfo:

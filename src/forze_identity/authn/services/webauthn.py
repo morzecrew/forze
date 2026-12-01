@@ -9,6 +9,7 @@ from collections.abc import Iterable
 from datetime import timedelta
 from typing import Final, Literal, NoReturn, get_args
 from urllib.parse import urlsplit
+from uuid import UUID
 
 import attrs
 from cryptography.hazmat.primitives import hashes
@@ -88,10 +89,14 @@ def _check_origin(origin: str, rp_id: str) -> None:
     if host != rp_id and not host.endswith("." + rp_id):
         _refuse(f"WebAuthnConfig origin {origin!r} is neither rp_id {rp_id!r} nor under it")
 
+    # A percent escape or a non-ASCII letter: the browser rewrites it, so it never matches.
+    if not all(_HOST_LABEL.fullmatch(label) for label in host.split(".")):
+        _refuse(f"WebAuthnConfig origin {origin!r} has a host that is not a lowercase host name")
+
 
 def _check_ceremony_time(name: str, value: timedelta) -> None:
-    if not timedelta(0) < value <= _MAX_CEREMONY:
-        _refuse(f"WebAuthnConfig.{name} must be positive and at most 15 minutes")
+    if not isinstance(value, timedelta) or not timedelta(0) < value <= _MAX_CEREMONY:  # pyright: ignore[reportUnnecessaryIsInstance]
+        _refuse(f"WebAuthnConfig.{name} must be a positive timedelta of at most 15 minutes")
 
 
 # ....................... #
@@ -143,7 +148,9 @@ class WebAuthnConfig:
     login_hints: bool = False
     """Allow a login to name the account whose passkeys the options list. Off by default, since
     the list then shows that a login has a passkey unless every real id has a length in
-    :attr:`decoy_id_lengths`."""
+    :attr:`decoy_id_lengths`, and the decoys are keyed by the login as typed: an account's
+    username and email list the same real ids among different decoys, so comparing the two
+    answers singles the real ids out whatever their lengths."""
 
     decoy_id_lengths: tuple[int, ...] = attrs.field(default=(16, 32, 48, 64), converter=tuple)
     """Lengths, in bytes, of the decoy ids that pad a hinted login's list; set them to the
@@ -179,14 +186,14 @@ class WebAuthnConfig:
         _check_ceremony_time("timeout", self.timeout)
         _check_ceremony_time("challenge_ttl", self.challenge_ttl)
 
-        if self.max_credentials < 1:
-            _refuse("WebAuthnConfig.max_credentials must be at least 1")
+        if type(self.max_credentials) is not int or self.max_credentials < 1:  # pyright: ignore[reportUnnecessaryComparison]
+            _refuse("WebAuthnConfig.max_credentials must be an integer of at least 1")
 
         if not self.decoy_id_lengths or not all(
-            _MIN_DECOY_BYTES <= length <= MAX_CREDENTIAL_ID_BYTES
+            type(length) is int and _MIN_DECOY_BYTES <= length <= MAX_CREDENTIAL_ID_BYTES  # pyright: ignore[reportUnnecessaryComparison]
             for length in self.decoy_id_lengths
         ):
-            _refuse("WebAuthnConfig.decoy_id_lengths must hold lengths from 16 to 1023 bytes")
+            _refuse("WebAuthnConfig.decoy_id_lengths must hold integers from 16 to 1023 bytes")
 
 
 # ....................... #
@@ -224,6 +231,13 @@ def _keyed(pepper: bytes, label: str, login: str, *extra: bytes) -> bytes:
     return hmac.new(pepper, b"|".join((message, *extra)), hashlib.sha256).digest()
 
 
+def user_handle(pepper: bytes, principal_id: UUID) -> str:
+    """The principal's user handle: keyed by the pepper, so it says nothing, and derived, so
+    every registration names the same account on the authenticator."""
+
+    return b64url(_keyed(pepper, "user-handle", str(principal_id)))
+
+
 def hinted_credential_ids(
     pepper: bytes,
     login: str,
@@ -233,16 +247,18 @@ def hinted_credential_ids(
     lengths: tuple[int, ...],
 ) -> list[str]:
     """The ``allowCredentials`` ids of a hinted login: *real* padded with decoys to *count*, in an
-    order keyed by *login*.
+    order keyed by *login*. Past *count*, which concurrent registrations can overrun, only the
+    first *count* real ids are listed, so the list's length still says nothing.
 
     Decoy ``i`` is keyed by the pepper, the login and the slot, stretched with HKDF to a length
     chosen from *lengths* the same way, so every answer for one login is the same across calls
     and processes whether it holds a real id or not.
     """
 
+    real = real[:count]
     decoys = []
 
-    for slot in range(max(0, count - len(real))):
+    for slot in range(count - len(real)):
         pick = _keyed(pepper, f"decoy-length:{slot}", login)
         length = lengths[int.from_bytes(pick[:4], "big") % len(lengths)]
         hkdf = HKDF(algorithm=hashes.SHA256(), length=length, salt=None, info=b"forze:webauthn")

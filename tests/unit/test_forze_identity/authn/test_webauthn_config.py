@@ -92,6 +92,10 @@ def test_an_rp_id_a_browser_refuses_is_refused(rp_id: str, reason: str) -> None:
         "https://notexample.com",
         "https://example.com.evil.org",
         "example.com",
+        # Spellings the browser rewrites before it reports them.
+        "https://%61pp.example.com",
+        "https://äpp.example.com",
+        "https://app..example.com",
     ],
 )
 def test_an_origin_other_than_an_exact_allowed_one_is_refused(origin: str) -> None:
@@ -117,7 +121,13 @@ def test_origins_must_be_a_collection_and_not_empty() -> None:
         {"challenge_ttl": -timedelta(seconds=1)},
         {"challenge_ttl": timedelta(minutes=15, seconds=1)},
         {"max_credentials": 0},
+        {"max_credentials": 2.5},
+        {"max_credentials": True},
+        {"timeout": 300},
+        {"challenge_ttl": 300.0},
         {"decoy_id_lengths": ()},
+        {"decoy_id_lengths": (16.5,)},
+        {"decoy_id_lengths": (True,)},
         {"decoy_id_lengths": (15,)},
         {"decoy_id_lengths": (16, 1024)},
     ],
@@ -165,3 +175,12 @@ def test_decoys_are_the_same_in_another_process() -> None:
         assert there == repr(here)
 
     assert len(here) == 10 and "AAAA" in here
+
+
+def test_a_hinted_answer_past_the_cap_still_lists_exactly_the_cap() -> None:
+    real = [f"{i:02d}" + "A" * 20 for i in range(12)]
+
+    listed = hinted_credential_ids(b"p" * 32, "alice", real, count=10, lengths=(16,))
+
+    # The oldest ten, no decoy: the same length as any other login's answer.
+    assert sorted(listed) == real[:10]
