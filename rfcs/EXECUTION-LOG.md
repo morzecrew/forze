@@ -10660,7 +10660,8 @@ Branch `feat/authn-passkey-ops`, PR #1018. The maintainer accepted the six propo
   past every session revocation. In review, a registration begun just inside the window could
   still store its passkey after the window lapsed.
 - **Built:** `webauthn_register_begin`, `webauthn_register_finish` and
-  `revoke_webauthn_credential` also run `RecentAuthRequired(max_age=recheck_window)`.
+  `revoke_webauthn_credential` also run `RecentAuthRequired(max_age=recheck_window)` as each
+  starts, so the window can end only during a finish's own run.
 - **Evidence:** removing the check from any of the three is caught.
 - **Class:** `discovery`.
 - **Action:** accepted by the maintainer, 2026-12-02; row 76.
@@ -10682,9 +10683,11 @@ Branch `feat/authn-passkey-ops`, PR #1018. The maintainer accepted the six propo
 ## D-431 — A password after a passkey counts on the account's login keys
 
 - **Touches:** §5.6's lockout paragraph; row 45.
-- **Built:** a wrong password on a ticket also counts on `login_digest` of the account's
-  username and email, and the completing step resets them, as a re-check does.
-- **Evidence:** dropping the login keys is caught.
+- **Built:** a locked `login_digest` of the account's username or email refuses a password on
+  a ticket before it is checked, a wrong one counts on them, and the completing step resets
+  them, as a re-check does.
+- **Evidence:** dropping the login keys is caught, and a locked login refuses even the right
+  password.
 - **Class:** `spec-gap`.
 - **Action:** accepted by the maintainer, 2026-12-02; row 78.
 
