@@ -126,8 +126,9 @@ class MfaPort(Protocol):  # pragma: no cover
         :param result: The first factor's result, its identity carrying that check's context.
         :param lockout_key: The first factor's lockout key (the login's digest for a
             password); ``None`` counts on the principal's own key.
-        :returns: ``None`` when the login is complete (the key is then reset and
-            ``LOGIN_SUCCEEDED`` emitted), else the pending login.
+        :returns: ``None`` when the login is complete (the first factor's key is then reset,
+            unless it is the principal's, and ``LOGIN_SUCCEEDED`` emitted), else the pending
+            login.
         """
         ...
 
