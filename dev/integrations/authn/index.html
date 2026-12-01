@@ -7701,6 +7701,11 @@ issued before is then refused by its epoch, so the eligibility read has nothing 
   its holder learns only that it was just rotated, but it raises <code>REFRESH_SUPERSEDED</code>, not
   the <code>REFRESH_REUSE_DETECTED</code> theft signal, so keep the grace to seconds. It must be
   shorter than the refresh lifetime; the default <code>0</code> keeps strict reuse detection.</li>
+<li><strong>Audiences:</strong> a refresh token refreshes, and logs out, only under the
+  <code>AccessTokenConfig.audience</code> it was issued under, so kernels with different audiences can
+  share one session store. Elsewhere it is an invalid refresh token, and nothing is revoked.
+  A token issued before this binding refreshes once under any audience, into a bound one,
+  and replaying it after that counts as reuse under any audience.</li>
 <li><strong>Issued API keys:</strong> <code>issue_api_key</code> returns an <code>IssuedApiKey</code>; its raw key, shown only
   at issuance, is <code>issued.secret</code>. It stays out of <code>repr()</code> and <code>str()</code>, so logging the
   result does not log the key.</li>

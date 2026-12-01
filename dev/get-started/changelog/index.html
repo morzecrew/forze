@@ -11647,6 +11647,9 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 <li>
 <p><code>InferenceHttpClient.initialize</code> and <code>HttpClient.initialize</code> close a <code>transport</code> given to a client that is already open, which keeps the one it holds. <code>HttpClient</code> also closes it when the client cannot be built.</p>
 </li>
+<li>
+<p><strong><code>VaultTransitSigner</code> verifies the tokens it issues right after a Transit key rotation.</strong> It signed with the new key version while verifying, and publishing its <abbr title="JSON Web Key Set">JWKS</abbr>, with the cached old one, so it refused its own tokens for up to <code>public_key_ttl_seconds</code>. It now signs with the version it holds.</p>
+</li>
 </ul>
 <h3 id="security">Security<a class="headerlink" href="#security" title="Permanent link">&para;</a></h3>
 <ul>
@@ -11654,10 +11657,10 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 <p><strong>A cancelled operation is no longer audited as allowed.</strong> Its <code>finally_</code> hooks get a <code>Failure</code> carrying a <code>timeout</code> error, code <code>operation_cancelled</code> (or <code>deadline_exceeded</code> past the deadline), instead of a success. <code>on_failure</code> does not run, and the cancellation still propagates.</p>
 </li>
 <li>
-<p><strong><code>VaultTransitSigner</code> verifies the tokens it issues right after a Transit key rotation.</strong> It signed with the new key version while verifying, and publishing its <abbr title="JSON Web Key Set">JWKS</abbr>, with the cached old one, so it refused its own tokens for up to <code>public_key_ttl_seconds</code>. It now signs with the version it holds.</p>
+<p><strong>The current-password check in <code>change_password</code> counts toward the login lockout.</strong> With <code>lockout</code> configured, a wrong current password counts against every login the account accepts, its username and email, and a locked account refuses the change until it unlocks.</p>
 </li>
 <li>
-<p><strong>The current-password check in <code>change_password</code> counts toward the login lockout.</strong> With <code>lockout</code> configured, a wrong current password counts against every login the account accepts, its username and email, and a locked account refuses the change until it unlocks.</p>
+<p><strong>A refresh token refreshes only under the audience it was issued for.</strong> Under another <code>AccessTokenConfig.audience</code> it is an invalid refresh token, and nothing is revoked. Tokens issued before this release refresh once and rotate into bound ones.</p>
 </li>
 </ul>
 <h2 id="0250-2026-11-27"><a href="https://github.com/morzecrew/forze/compare/v0.24.1...v0.25.0">0.25.0</a> - 2026-11-27<a class="headerlink" href="#0250-2026-11-27" title="Permanent link">&para;</a></h2>
