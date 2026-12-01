@@ -25,6 +25,7 @@ from forze.application.contracts.authn import (
     PrincipalEpochDepKey,
     PrincipalResolverDepKey,
     PrincipalResolverPort,
+    ReauthenticationPort,
     RevocationStatesDepKey,
     RevocationStatesPort,
     RevocationStatesSpec,
@@ -63,6 +64,7 @@ from ...adapters import (
     PasswordAccountProvisioningAdapter,
     PasswordLifecycleAdapter,
     PasswordResetAdapter,
+    ReauthenticationAdapter,
     TokenLifecycleAdapter,
 )
 from ...adapters.credential_deactivation import AuthnCredentialDeactivationHelper
@@ -886,6 +888,47 @@ class ConfigurablePasswordLifecycle:
                 if self.lockout is not None
                 else None
             ),
+        )
+
+
+# ....................... #
+
+
+@final
+@attrs.define(slots=True, frozen=True, kw_only=True)
+class ConfigurableReauthentication:
+    """Build :class:`ReauthenticationAdapter`."""
+
+    shared: AuthnSharedServices
+
+    lockout: LockoutConfig | None = attrs.field(default=None)
+    """Lockout policy the re-checks count on; ``None`` needs :attr:`acknowledge_no_lockout`."""
+
+    lockout_counter_route: StrKey = attrs.field(default=LOCKOUT_COUNTER_ROUTE)
+    """Counter route the lockout guard resolves its ``CounterPort`` from."""
+
+    acknowledge_no_lockout: bool = attrs.field(default=False)
+    """Accept re-checks without a lockout guard."""
+
+    # ....................... #
+
+    def __call__(self, ctx: ExecutionContext, spec: AuthnSpec) -> ReauthenticationPort:
+        if self.shared.password_svc is None:
+            raise exc.internal("Reauthentication requires kernel.password")
+
+        return ReauthenticationAdapter(
+            password_svc=self.shared.password_svc,
+            pa_qry=ctx.doc.query(password_account_spec),
+            lockout=(
+                LoginLockoutGuard(
+                    counter=ctx.counter(CounterSpec(name=self.lockout_counter_route)),
+                    config=self.lockout,
+                )
+                if self.lockout is not None
+                else None
+            ),
+            acknowledge_no_lockout=self.acknowledge_no_lockout,
+            events=_resolve_events(ctx, spec),
         )
 
 

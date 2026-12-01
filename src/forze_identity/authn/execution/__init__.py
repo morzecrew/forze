@@ -18,6 +18,7 @@ from .deps import (
     ConfigurablePasswordReset,
     ConfigurablePolicyPrincipalEligibility,
     ConfigurablePrincipalDeactivation,
+    ConfigurableReauthentication,
     ConfigurableTokenLifecycle,
     EligibilityChoice,
     build_authn_shared_services,
@@ -44,6 +45,7 @@ __all__ = [
     "ConfigurablePasswordLifecycle",
     "ConfigurablePasswordReset",
     "ConfigurablePolicyPrincipalEligibility",
+    "ConfigurableReauthentication",
     "ConfigurablePrincipalDeactivation",
     "ConfigurableTokenLifecycle",
 ]
