@@ -184,6 +184,13 @@ class TotpAdapter(TotpLifecyclePort, TotpVerifierPort):
     async def _credential(self, principal_id: UUID) -> ReadTotpCredential | None:
         return await self.qry.find(filters={"$values": {"principal_id": principal_id}})
 
+    async def enrolled(self, principal_id: UUID) -> bool:
+        """Whether *principal_id* holds a confirmed, active TOTP credential."""
+
+        credential = await self._credential(principal_id)
+
+        return credential is not None and credential.is_active
+
     async def _require_unlocked(self, key: str) -> None:
         locked_until = await self.lockout.locked_until(key) if self.lockout is not None else None
 

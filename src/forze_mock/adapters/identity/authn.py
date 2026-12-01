@@ -45,6 +45,7 @@ from forze.application.contracts.authn.value_objects.credentials import (
     FactorCredentials,
     PasswordCredentials,
     PasswordFactor,
+    RecoveryCodeFactor,
     RefreshTokenCredentials,
 )
 from forze.application.contracts.authn.value_objects.identity import (
@@ -1062,9 +1063,16 @@ class MockReauthenticationPort(ReauthenticationPort):
             ]
 
         seeded = mine[0][1] if mine else None
-        # The mock holds no TOTP: a code is refused, counted on the principal key alone.
+        # The mock holds no TOTP, and a recovery code is never a re-check factor: either is
+        # refused, counted on the principal key alone.
         password = credentials.password if isinstance(credentials, PasswordFactor) else None
-        factor = "totp" if password is None else "password"
+        factor = (
+            "password"
+            if password is not None
+            else "recovery_code"
+            if isinstance(credentials, RecoveryCodeFactor)
+            else "totp"
+        )
         digests = (
             [digest]
             if password is None

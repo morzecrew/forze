@@ -28,7 +28,7 @@ security middleware's ``anonymous_paths``."""
 
 def check_authn_cookie_paths(app: Any) -> None:
     """Refuse a cookie-mode logout route the refresh cookie's path does not cover, and a
-    cookie-mode login, refresh or logout route missing from ``anonymous_paths``.
+    cookie-mode login, refresh, logout or MFA verify route missing from ``anonymous_paths``.
 
     Cookie-mode logout revokes the session the access cookie's identity or, without one,
     the refresh cookie names. The access cookie expires first, so only the refresh cookie

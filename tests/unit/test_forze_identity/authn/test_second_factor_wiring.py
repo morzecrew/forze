@@ -10,6 +10,7 @@ import pytest
 
 from forze.application.contracts.authn import (
     AuthnSpec,
+    MfaDepKey,
     MfaPolicy,
     RecoveryCodesDepKey,
     TotpLifecycleDepKey,
@@ -19,6 +20,7 @@ from forze.application.execution import Deps, DepsRegistry
 from forze.application.integrations.authn import LockoutConfig
 from forze.base.exceptions import CoreException
 from forze_identity.authn import AuthnDepsModule, AuthnKernelConfig, StateMacKeys
+from forze_identity.authn.adapters.mfa import MfaAdapter
 from forze_identity.authn.adapters.recovery_codes import RecoveryCodesAdapter
 from forze_identity.authn.adapters.totp import TotpAdapter
 from forze_identity.authn.application.specs import totp_credential_spec
@@ -173,3 +175,69 @@ class TestRefusals:
                 )
 
             assert caught.value.code == "authn_state_mac_key_reused"
+
+
+# ....................... #
+
+_MFA_SPEC = AuthnSpec(
+    name=AUTHN_ROUTE,
+    enabled_methods=frozenset({"token", "password"}),
+    mfa=MfaPolicy(mode="optional", factors=frozenset({"totp", "recovery_code"})),
+)
+
+
+class TestTheMultiFactorLogin:
+    def test_an_mfa_route_checks_the_routes_totp_and_recovery_codes(self) -> None:
+        ctx = identity_authn_context(second_factors=True, mfa={AUTHN_ROUTE})
+        adapter = ctx.deps.resolve_configurable(ctx, MfaDepKey, _MFA_SPEC, route=AUTHN_ROUTE)
+
+        assert isinstance(adapter, MfaAdapter)
+        assert adapter.policy == _MFA_SPEC.mfa
+        assert isinstance(adapter.totp, TotpAdapter)
+        assert isinstance(adapter.recovery_codes, RecoveryCodesAdapter)
+        assert adapter.lockout is not None and adapter.lockout.config.threshold == 3
+
+    def test_no_mfa_route_registers_nothing(self) -> None:
+        ctx = identity_authn_context(second_factors=True)
+
+        assert not ctx.deps.exists(MfaDepKey, route=AUTHN_ROUTE)
+
+    def test_a_policy_offering_an_unwired_factor_refuses_the_build(self) -> None:
+        ctx = identity_authn_context(mfa={AUTHN_ROUTE}, lockout=LockoutConfig())
+
+        with pytest.raises(CoreException) as caught:
+            ctx.deps.resolve_configurable(ctx, MfaDepKey, _MFA_SPEC, route=AUTHN_ROUTE)
+
+        assert caught.value.code == "mfa_factor_unwired"
+
+    def test_without_a_lockout_unless_acknowledged(self) -> None:
+        routes = {"mfa": {AUTHN_ROUTE}, "token_lifecycle": {AUTHN_ROUTE}}
+
+        with pytest.raises(CoreException) as caught:
+            _module(**routes)
+
+        assert caught.value.code == "mfa_lockout_missing"
+
+        _module(**routes, acknowledge_no_lockout=True)
+        _module(**routes, lockout=LockoutConfig())
+
+    def test_a_route_without_a_token_lifecycle(self) -> None:
+        with pytest.raises(CoreException) as caught:
+            _module(mfa={AUTHN_ROUTE}, lockout=LockoutConfig())
+
+        assert caught.value.code == "mfa_token_lifecycle_missing"
+
+    def test_without_the_challenge_pepper(self) -> None:
+        kernel = AuthnKernelConfig(
+            access_token_secret=b"k" * 32, refresh_token_pepper=b"p" * 32
+        )
+        error = _refusal(
+            _module(
+                kernel=kernel,
+                mfa={AUTHN_ROUTE},
+                token_lifecycle={AUTHN_ROUTE},
+                lockout=LockoutConfig(),
+            )
+        )
+
+        assert "challenge_token_pepper" in error.summary

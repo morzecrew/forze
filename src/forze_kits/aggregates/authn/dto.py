@@ -4,6 +4,7 @@ from uuid import UUID
 
 from pydantic import Field, model_validator
 
+from forze.application.contracts.authn import SecondFactor
 from forze.domain.models import BaseDTO
 
 # ----------------------- #
@@ -130,6 +131,73 @@ class AuthnTokenResponseDTO(BaseDTO):
 
     refresh_expires_in: int | None = None
     """Lifetime of the refresh token in seconds, when known."""
+
+
+# ....................... #
+
+
+class AuthnLoginResponseDTO(AuthnTokenResponseDTO):
+    """A login's response where a second factor may still be due: the token response, or a
+    pending login carrying no tokens.
+
+    Declared only by operations that can answer a pending login, so the token response's
+    schema stays as it is everywhere else. A route dropping ``None`` fields renders a completed
+    login exactly like the token response.
+    """
+
+    mfa_required: bool | None = None
+    """``True`` when the login waits for a second factor; the body then carries no tokens."""
+
+    ticket: str | None = None
+    """Single-use token naming the pending login; send it to ``mfa_verify``."""
+
+    factors: list[SecondFactor] | None = None
+    """The factors the principal can use now, or can enrol when ``enrolment_required``."""
+
+    enrolment_required: bool | None = None
+    """Whether the principal must enrol a factor (``mfa_challenge``) to finish logging in."""
+
+
+# ....................... #
+
+
+class AuthnMfaChallengeRequestDTO(BaseDTO):
+    """DTO asking what a pending login needs before it verifies a factor."""
+
+    ticket: str
+    """The pending login's ticket."""
+
+    factor: SecondFactor
+    """The factor to prepare; on an enrolment ticket, ``totp`` starts its enrolment."""
+
+
+# ....................... #
+
+
+class AuthnMfaVerifyRequestDTO(BaseDTO):
+    """DTO completing a pending login with one second factor."""
+
+    ticket: str
+    """The pending login's ticket."""
+
+    totp_code: str | None = None
+    """A code from the principal's authenticator app."""
+
+    recovery_code: str | None = None
+    """One of the principal's recovery codes."""
+
+    enrolment_id: str | None = None
+    """On an enrolment ticket, the enrolment ``mfa_challenge`` started; ``totp_code`` is then
+    its first code."""
+
+    # ....................... #
+
+    @model_validator(mode="after")
+    def _one_factor(self) -> Self:
+        if (self.totp_code is None) == (self.recovery_code is None):
+            raise ValueError("Give exactly one factor: totp_code or recovery_code")
+
+        return self
 
 
 # ....................... #

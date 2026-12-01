@@ -1463,6 +1463,7 @@ class ConfigurableMockAuthn(_MockFactoryBase):
             api_key_verifier=(port(ApiKeyVerifierDepKey) if "api_key" in methods else None),
             events=resolve_authn_event_emitter(context, spec),
             lockout=guard,
+            completes_login=spec.mfa.mode == "off",
         )
 
 

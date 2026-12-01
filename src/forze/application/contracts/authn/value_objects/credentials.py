@@ -35,8 +35,17 @@ class TotpFactor:
     """The current TOTP code."""
 
 
-type FactorCredentials = PasswordFactor | TotpFactor
-"""A factor a principal can check again for its current session."""
+@attrs.define(slots=True, kw_only=True, frozen=True)
+class RecoveryCodeFactor:
+    """One of the principal's recovery codes, standing in for its authenticator at login."""
+
+    code: str = attrs.field(repr=False)
+    """The recovery code, separators and case ignored."""
+
+
+type FactorCredentials = PasswordFactor | TotpFactor | RecoveryCodeFactor
+"""A factor a principal checks after its first: again for its current session (never a
+recovery code), or as a login's second factor."""
 
 
 # ....................... #

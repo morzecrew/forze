@@ -6,6 +6,7 @@ from .ports import (
     ApiKeyLifecyclePort,
     ApiKeyVerifierPort,
     AuthnPort,
+    MfaPort,
     PasswordAccountProvisioningPort,
     PasswordLifecyclePort,
     PasswordResetPort,
@@ -67,6 +68,9 @@ TotpLifecycleDepPort = ConfigurableDepPort[AuthnSpec, TotpLifecyclePort]
 RecoveryCodesDepPort = ConfigurableDepPort[AuthnSpec, RecoveryCodesPort]
 """Recovery codes dependency port."""
 
+MfaDepPort = ConfigurableDepPort[AuthnSpec, MfaPort]
+"""Multi-factor login dependency port."""
+
 # ....................... #
 
 AuthnDepKey = DepKey[AuthnDepPort]("authn")
@@ -109,6 +113,9 @@ TotpLifecycleDepKey = DepKey[TotpLifecycleDepPort]("authn_totp_lifecycle")
 
 RecoveryCodesDepKey = DepKey[RecoveryCodesDepPort]("authn_recovery_codes")
 """Key used to register the `RecoveryCodesPort` builder implementation."""
+
+MfaDepKey = DepKey[MfaDepPort]("authn_mfa")
+"""Key used to register the `MfaPort` builder implementation."""
 
 PrincipalEligibilityDepPort = ConfigurableDepPort[AuthnSpec, PrincipalEligibilityPort]
 """Principal eligibility dependency port."""

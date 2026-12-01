@@ -1,0 +1,425 @@
+"""The multi-factor login adapter over the mock document store.
+
+``begin`` decides what a passed password still needs; ``verify`` checks the second factor of a
+ticket in a fixed order (live ticket, offered factor, attempts left, lockout, claim, check,
+consume); ``challenge`` starts the TOTP enrolment of an enrolment ticket.
+"""
+
+from __future__ import annotations
+
+from datetime import timedelta
+from typing import Any
+from uuid import UUID, uuid4
+
+import pytest
+
+from forze.application.contracts.authn import (
+    AuthnEvent,
+    AuthnEventEmitter,
+    AuthnEventKind,
+    AuthnEventSink,
+    AuthnIdentity,
+    MfaPolicy,
+    PasswordFactor,
+    RecoveryCodeFactor,
+    TotpFactor,
+)
+from forze.application.execution import ExecutionContext
+from forze.application.integrations.authn import LockoutConfig, LoginLockoutGuard
+from forze.base.exceptions import CoreException
+from forze.base.primitives import FrozenTimeSource
+from forze.testing import context_from_deps
+from forze_identity.authn.adapters.mfa import MfaAdapter
+from forze_mock import MockDepsModule, MockState
+from forze_mock.adapters.counter import MockCounterAdapter
+from tests.support.second_factor_conformance import (
+    challenge_store,
+    code_for,
+    enrol,
+    first_factor,
+    frozen_clock,
+    mfa_adapter,
+    recovery_adapter,
+    run_mfa_ticket_concurrency_scenario,
+    totp_adapter,
+)
+
+pytestmark = pytest.mark.unit
+
+# ----------------------- #
+
+_OPTIONAL = MfaPolicy(mode="optional", factors=frozenset({"totp", "recovery_code"}))
+_REQUIRED = MfaPolicy(mode="required", factors=frozenset({"totp", "recovery_code"}))
+_KEY = "login-key"
+
+
+class _Sink(AuthnEventSink):
+    def __init__(self) -> None:
+        self.events: list[AuthnEvent] = []
+
+    async def record(self, event: AuthnEvent) -> None:
+        self.events.append(event)
+
+    def kinds(self) -> list[AuthnEventKind]:
+        return [event.kind for event in self.events]
+
+
+class _Env:
+    """Mock documents, a lockout over the mock counter, an event sink and the adapter."""
+
+    def __init__(self, *, policy: MfaPolicy = _OPTIONAL, threshold: int = 3) -> None:
+        self.ctx: ExecutionContext = context_from_deps(MockDepsModule()())
+        self.sink = _Sink()
+        self.guard = LoginLockoutGuard(
+            counter=MockCounterAdapter(state=MockState(), namespace="lockout"),
+            config=LockoutConfig(threshold=threshold, window=timedelta(minutes=15)),
+        )
+        self.mfa = self.adapter(policy=policy)
+
+    def adapter(self, **kwargs: Any) -> MfaAdapter:
+        events = AuthnEventEmitter(sink=self.sink, route="main")
+        kwargs.setdefault("recovery_codes", recovery_adapter(self.ctx, events=events))
+        kwargs.setdefault("lockout", self.guard)
+
+        return mfa_adapter(self.ctx, events=events, **kwargs)
+
+    async def ticket(self, principal: UUID, clock: FrozenTimeSource) -> str:
+        pending = await self.mfa.begin(first_factor(principal, clock.instant), lockout_key=_KEY)
+
+        if pending is None:
+            raise AssertionError("expected a ticket")
+
+        return pending.ticket
+
+    async def attempts(self, ticket: str) -> int:
+        row = await challenge_store(self.ctx).find_live("mfa_ticket", ticket)
+
+        if row is None:
+            raise AssertionError("the ticket is not live")
+
+        return row.attempts
+
+
+async def _refused(call: Any, code: str) -> CoreException:
+    with pytest.raises(CoreException) as caught:
+        await call
+
+    assert caught.value.code == code
+
+    return caught.value
+
+
+# ....................... #
+
+
+async def test_a_ticket_is_used_once_and_never_exceeds_its_attempts() -> None:
+    await run_mfa_ticket_concurrency_scenario(context_from_deps(MockDepsModule()()))
+
+
+class TestBegin:
+    async def test_optional_completes_a_login_with_nothing_to_ask(self) -> None:
+        env = _Env()
+        lone, coded = uuid4(), uuid4()
+        await recovery_adapter(env.ctx).generate(AuthnIdentity(principal_id=coded))
+
+        with frozen_clock() as clock:
+            for principal in (lone, coded):
+                assert await env.mfa.begin(first_factor(principal, clock.instant), lockout_key=_KEY) is None
+
+        assert env.sink.kinds() == [AuthnEventKind.LOGIN_SUCCEEDED] * 2
+        assert env.sink.events[0].login_digest == _KEY
+
+    async def test_a_completed_begin_resets_the_first_factors_key(self) -> None:
+        env = _Env(threshold=2)
+
+        with frozen_clock() as clock:
+            await env.guard.record_failure(_KEY)
+            await env.mfa.begin(first_factor(uuid4(), clock.instant), lockout_key=_KEY)
+            await env.guard.record_failure(_KEY)
+
+            assert await env.guard.locked_until(_KEY) is None
+
+    async def test_a_holder_of_totp_gets_a_ticket_listing_its_factors(self) -> None:
+        env = _Env()
+        principal = uuid4()
+
+        with frozen_clock() as clock:
+            await enrol(totp_adapter(env.ctx), principal, clock.instant)
+            only_totp = await env.mfa.begin(first_factor(principal, clock.instant), lockout_key=_KEY)
+            await recovery_adapter(env.ctx).generate(AuthnIdentity(principal_id=principal))
+            both = await env.mfa.begin(first_factor(principal, clock.instant), lockout_key=_KEY)
+
+        assert only_totp is not None and only_totp.factors == ("totp",)
+        assert not only_totp.enrolment_required
+        assert only_totp.expires_at == clock.instant + _OPTIONAL.ticket_ttl
+        assert both is not None and both.factors == ("totp", "recovery_code")
+        assert env.sink.kinds() == [AuthnEventKind.SECOND_FACTOR_REQUIRED] * 2
+        assert env.sink.events[1].details == {"factors": "totp,recovery_code", "enrol": "false"}
+
+    async def test_a_factor_the_policy_does_not_offer_is_never_asked(self) -> None:
+        env = _Env(policy=MfaPolicy(mode="optional", factors=frozenset({"password"})))
+        principal = uuid4()
+
+        with frozen_clock() as clock:
+            await enrol(totp_adapter(env.ctx), principal, clock.instant)
+
+            assert await env.mfa.begin(first_factor(principal, clock.instant), lockout_key=_KEY) is None
+
+    @pytest.mark.parametrize("codes", [False, True], ids=["nothing", "recovery-codes-only"])
+    async def test_required_hands_an_unenrolled_principal_an_enrolment_ticket(
+        self, codes: bool
+    ) -> None:
+        env = _Env(policy=_REQUIRED)
+        principal = uuid4()
+
+        if codes:
+            await recovery_adapter(env.ctx).generate(AuthnIdentity(principal_id=principal))
+
+        with frozen_clock() as clock:
+            pending = await env.mfa.begin(first_factor(principal, clock.instant), lockout_key=_KEY)
+
+        assert pending is not None
+        assert pending.enrolment_required
+        assert pending.factors == ("totp",)
+        assert AuthnEventKind.LOGIN_SUCCEEDED not in env.sink.kinds()
+
+
+class TestVerify:
+    async def test_totp_completes_the_login_with_both_factors(self) -> None:
+        env = _Env()
+        principal = uuid4()
+
+        with frozen_clock() as clock:
+            enrolment = await enrol(totp_adapter(env.ctx), principal, clock.instant)
+            first_at = clock.instant
+            ticket = await env.ticket(principal, clock)
+            clock.instant += timedelta(minutes=4)
+
+            result = await env.mfa.verify(ticket, TotpFactor(code=code_for(enrolment, clock.instant)))
+
+            await _refused(env.mfa.verify(ticket, TotpFactor(code="123456")), "mfa_ticket_invalid")
+
+        context = result.identity.context
+        assert result.identity.principal_id == principal
+        assert context is not None
+        assert context.amr == frozenset({"pwd", "otp", "mfa"})
+        # The older of the two checks, so the password never looks fresher than it is.
+        assert context.auth_time == first_at
+        assert env.sink.kinds()[-1] is AuthnEventKind.LOGIN_SUCCEEDED
+        assert env.sink.events[-1].details == {"amr": "mfa,otp,pwd"}
+
+    async def test_the_first_correct_try_consumes_the_row_it_claimed(self) -> None:
+        env = _Env()
+        principal = uuid4()
+
+        with frozen_clock() as clock:
+            enrolment = await enrol(totp_adapter(env.ctx), principal, clock.instant)
+            ticket = await env.ticket(principal, clock)
+            row = await challenge_store(env.ctx).find_live("mfa_ticket", ticket)
+            clock.instant += timedelta(seconds=30)
+            await env.mfa.verify(ticket, TotpFactor(code=code_for(enrolment, clock.instant)))
+            used = await challenge_store(env.ctx).qry.get(row.id) if row is not None else None
+
+        assert used is not None and used.attempts == 1 and used.used_at is not None
+
+    async def test_a_recovery_code_completes_the_login_and_spends_the_code(self) -> None:
+        env = _Env()
+        principal = uuid4()
+
+        with frozen_clock() as clock:
+            await enrol(totp_adapter(env.ctx), principal, clock.instant)
+            codes = await recovery_adapter(env.ctx).generate(AuthnIdentity(principal_id=principal))
+            ticket = await env.ticket(principal, clock)
+
+            result = await env.mfa.verify(ticket, RecoveryCodeFactor(code=codes[0]))
+
+        assert result.identity.context is not None
+        assert result.identity.context.amr == frozenset({"pwd", "recovery", "mfa"})
+        assert env.sink.kinds()[-2:] == [
+            AuthnEventKind.RECOVERY_CODE_USED,
+            AuthnEventKind.LOGIN_SUCCEEDED,
+        ]
+        assert await recovery_adapter(env.ctx).remaining(AuthnIdentity(principal_id=principal)) == 9
+
+    async def test_another_principals_recovery_code_fails_like_a_wrong_one(self) -> None:
+        env = _Env()
+        principal, other = uuid4(), uuid4()
+
+        with frozen_clock() as clock:
+            await enrol(totp_adapter(env.ctx), principal, clock.instant)
+            await recovery_adapter(env.ctx).generate(AuthnIdentity(principal_id=principal))
+            theirs = await recovery_adapter(env.ctx).generate(AuthnIdentity(principal_id=other))
+            ticket = await env.ticket(principal, clock)
+
+            await _refused(
+                env.mfa.verify(ticket, RecoveryCodeFactor(code=theirs[0])), "invalid_credentials"
+            )
+
+        failed = env.sink.events[-1]
+        assert failed.kind is AuthnEventKind.LOGIN_FAILED
+        assert failed.details == {"stage": "second_factor", "factor": "recovery_code"}
+        assert failed.login_digest == _KEY
+        assert await recovery_adapter(env.ctx).remaining(AuthnIdentity(principal_id=other)) == 10
+
+    async def test_an_expired_ticket_is_invalid(self) -> None:
+        env = _Env()
+        principal = uuid4()
+
+        with frozen_clock() as clock:
+            enrolment = await enrol(totp_adapter(env.ctx), principal, clock.instant)
+            ticket = await env.ticket(principal, clock)
+            clock.instant += _OPTIONAL.ticket_ttl
+
+            await _refused(
+                env.mfa.verify(ticket, TotpFactor(code=code_for(enrolment, clock.instant))),
+                "mfa_ticket_invalid",
+            )
+
+    async def test_a_ticket_whose_attempts_ran_out_is_invalid(self) -> None:
+        env = _Env(threshold=10)
+        principal = uuid4()
+
+        with frozen_clock() as clock:
+            enrolment = await enrol(totp_adapter(env.ctx), principal, clock.instant)
+            ticket = await env.ticket(principal, clock)
+
+            for _ in range(_OPTIONAL.ticket_attempts):
+                await _refused(env.mfa.verify(ticket, TotpFactor(code="000000")), "invalid_credentials")
+
+            clock.instant += timedelta(seconds=30)
+            await _refused(
+                env.mfa.verify(ticket, TotpFactor(code=code_for(enrolment, clock.instant))),
+                "mfa_ticket_invalid",
+            )
+
+    @pytest.mark.parametrize("token", ["", "not base64 !", "A" * 43])
+    async def test_an_unknown_ticket_is_invalid(self, token: str) -> None:
+        await _refused(_Env().mfa.verify(token, TotpFactor(code="123456")), "mfa_ticket_invalid")
+
+    async def test_an_unoffered_factor_claims_no_attempt(self) -> None:
+        env = _Env(policy=MfaPolicy(mode="optional", factors=frozenset({"totp"})))
+        principal = uuid4()
+
+        with frozen_clock() as clock:
+            await enrol(totp_adapter(env.ctx), principal, clock.instant)
+            codes = await recovery_adapter(env.ctx).generate(AuthnIdentity(principal_id=principal))
+            ticket = await env.ticket(principal, clock)
+
+            refused = await _refused(
+                env.mfa.verify(ticket, RecoveryCodeFactor(code=codes[0])), "factor_unavailable"
+            )
+            await _refused(env.mfa.verify(ticket, PasswordFactor(password="pw")), "factor_unavailable")
+
+            assert await env.attempts(ticket) == 0
+
+        assert refused.kind.value == "precondition"
+        assert await recovery_adapter(env.ctx).remaining(AuthnIdentity(principal_id=principal)) == 10
+
+    async def test_a_factor_the_policy_stopped_offering_is_unavailable(self) -> None:
+        env = _Env()
+        principal = uuid4()
+
+        with frozen_clock() as clock:
+            await enrol(totp_adapter(env.ctx), principal, clock.instant)
+            codes = await recovery_adapter(env.ctx).generate(AuthnIdentity(principal_id=principal))
+            ticket = await env.ticket(principal, clock)
+            narrowed = env.adapter(policy=MfaPolicy(mode="optional", factors=frozenset({"totp"})))
+
+            await _refused(narrowed.verify(ticket, RecoveryCodeFactor(code=codes[0])), "factor_unavailable")
+
+    async def test_failures_count_on_the_tickets_key_and_lock_before_any_claim(self) -> None:
+        env = _Env(threshold=2)
+        principal = uuid4()
+
+        with frozen_clock() as clock:
+            enrolment = await enrol(totp_adapter(env.ctx), principal, clock.instant)
+            first = await env.ticket(principal, clock)
+            await _refused(env.mfa.verify(first, TotpFactor(code="000000")), "invalid_credentials")
+            second = await env.ticket(principal, clock)
+            await _refused(env.mfa.verify(second, TotpFactor(code="000000")), "invalid_credentials")
+
+            assert await env.guard.locked_until(_KEY) is not None
+
+            third = await env.ticket(principal, clock)
+            clock.instant += timedelta(seconds=30)
+            await _refused(
+                env.mfa.verify(third, TotpFactor(code=code_for(enrolment, clock.instant))),
+                "login_locked",
+            )
+
+            assert await env.attempts(third) == 0
+
+        assert env.sink.kinds()[-1] is AuthnEventKind.LOGIN_LOCKED
+        assert env.sink.events[-1].details == {"stage": "second_factor"}
+
+
+class TestEnrolmentTicket:
+    async def test_challenge_starts_an_enrolment_and_verify_confirms_it(self) -> None:
+        env = _Env(policy=_REQUIRED)
+        principal = uuid4()
+
+        with frozen_clock() as clock:
+            ticket = await env.ticket(principal, clock)
+            enrolment = await env.mfa.challenge(ticket, "totp")
+            code = code_for(enrolment, clock.instant)
+
+            result = await env.mfa.verify(
+                ticket, TotpFactor(code=code), enrolment_id=enrolment.enrolment_id
+            )
+
+            # Enrolled now, so the next login asks for the code instead.
+            pending = await env.mfa.begin(first_factor(principal, clock.instant), lockout_key=_KEY)
+
+        assert result.identity.context is not None
+        assert result.identity.context.amr == frozenset({"pwd", "otp", "mfa"})
+        assert pending is not None and not pending.enrolment_required
+
+    async def test_another_principals_enrolment_fails_like_a_wrong_code(self) -> None:
+        env = _Env(policy=_REQUIRED)
+        principal, other = uuid4(), uuid4()
+
+        with frozen_clock() as clock:
+            ticket = await env.ticket(principal, clock)
+            theirs = await totp_adapter(env.ctx).begin_enrolment(AuthnIdentity(principal_id=other))
+
+            await _refused(
+                env.mfa.verify(
+                    ticket,
+                    TotpFactor(code=code_for(theirs, clock.instant)),
+                    enrolment_id=theirs.enrolment_id,
+                ),
+                "invalid_credentials",
+            )
+
+            assert await env.attempts(ticket) == 1
+
+    async def test_a_ticket_with_nothing_to_start_answers_factor_unavailable(self) -> None:
+        env = _Env()
+        principal = uuid4()
+
+        with frozen_clock() as clock:
+            await enrol(totp_adapter(env.ctx), principal, clock.instant)
+            ticket = await env.ticket(principal, clock)
+
+            await _refused(env.mfa.challenge(ticket, "totp"), "factor_unavailable")
+            await _refused(env.mfa.challenge(ticket, "recovery_code"), "factor_unavailable")
+            await _refused(env.mfa.challenge("nope", "totp"), "mfa_ticket_invalid")
+
+
+class TestConstruction:
+    def test_it_refuses_to_run_without_a_lockout_unless_acknowledged(self) -> None:
+        env = _Env()
+
+        with pytest.raises(CoreException) as refused:
+            env.adapter(lockout=None, acknowledge_no_lockout=False)
+
+        assert refused.value.code == "mfa_lockout_missing"
+
+        env.adapter(lockout=None, acknowledge_no_lockout=True)
+
+    @pytest.mark.parametrize("missing", ["totp", "recovery_codes"])
+    def test_it_refuses_a_factor_the_policy_offers_but_nothing_checks(self, missing: str) -> None:
+        with pytest.raises(CoreException) as refused:
+            _Env().adapter(**{missing: None})
+
+        assert refused.value.code == "mfa_factor_unwired"

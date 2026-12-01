@@ -23,6 +23,8 @@ from forze.application.contracts.authn import (
     AuthnIdentity,
     AuthnSpec,
     PasswordFactor,
+    RecoveryCodeFactor,
+    TotpFactor,
     login_digest,
     principal_digest,
 )
@@ -293,6 +295,25 @@ class TestEmissionMatrix:
         assert reauthenticated.details == {"factor": "password"}
         assert failed.login_digest == lock.login_digest == principal_digest(principal_id)
         assert {e.principal_id for e in mod.state.authn_events} == {principal_id}
+
+    @pytest.mark.parametrize(
+        ("credentials", "factor"),
+        [(TotpFactor(code="123456"), "totp"), (RecoveryCodeFactor(code="ABCDE-12345"), "recovery_code")],
+    )
+    async def test_reauthenticate_refuses_every_factor_but_a_password(
+        self, credentials: Any, factor: str
+    ) -> None:
+        mod, ctx, _ = _env(lockout=LockoutConfig(threshold=5, window=timedelta(minutes=15)))
+        principal_id = uuid4()
+        seed_password_account(mod.state, login="alice", password="pw-1", principal_id=principal_id)
+        identity = AuthnIdentity(principal_id=principal_id, context=AuthnContext(session_id="s"))
+
+        with pytest.raises(CoreException) as refused:
+            await ctx.authn.reauthentication(AUTHN_SPEC).reauthenticate(identity, credentials)
+
+        assert refused.value.code == "invalid_credentials"
+        [failed] = mod.state.authn_events
+        assert failed.details == {"stage": "reauthenticate", "factor": factor}
 
     async def test_raw_login_never_reaches_the_event_stream(self) -> None:
         mod, ctx, reg = _env()

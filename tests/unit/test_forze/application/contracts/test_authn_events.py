@@ -59,6 +59,7 @@ class TestAuthnEventKind:
             "login_succeeded",
             "login_failed",
             "login_locked",
+            "second_factor_required",
             "reauthenticated",
             "token_refreshed",
             "refresh_reuse_detected",
