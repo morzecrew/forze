@@ -4115,6 +4115,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Step-up">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#reauthenticate" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Reauthenticate
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -6857,6 +6874,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Step-up">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#reauthenticate" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Reauthenticate
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -7206,10 +7240,10 @@ and when the caller last proved who they are, and refuses when that was too long
 <p><strong>What it reads.</strong> A password login records an <code>AuthnContext</code> on the identity: <code>amr</code> is <code>pwd</code>
 and <code>auth_time</code> is when the password passed (with several factors, the oldest one). The access
 token carries both as the <code>amr</code> (a sorted list) and <code>auth_time</code> (Unix seconds) claims, and the
-refresh token carries them in a second segment that its digest covers. A refresh and a tenant switch copy them, so neither
-moves <code>auth_time</code> forward. Changing the segment makes the token an invalid refresh token.
-Postgres needs no new column. The tokens stay opaque to clients. In this release the only way
-to make the context recent again is a new login.</p>
+refresh token carries them in a second segment that its digest covers. A refresh and a tenant
+switch copy them, so neither moves <code>auth_time</code> forward. Changing the segment makes the token an
+invalid refresh token.
+Postgres needs no new column. The tokens stay opaque to clients.</p>
 <p><strong>What it refuses.</strong></p>
 <table>
 <thead>
@@ -7228,7 +7262,7 @@ to make the context recent again is a new login.</p>
 <td><code>insufficient_user_authentication</code></td>
 </tr>
 <tr>
-<td>no context: an API key, an external IdP's token, or a refresh token issued before this release</td>
+<td>no context, or no <code>auth_time</code>: an API key, an external IdP's token, or a session issued before the context existed</td>
 <td><code>insufficient_user_authentication</code></td>
 </tr>
 <tr>
@@ -7254,6 +7288,94 @@ every 401 would refresh, retry and fail again. Map the code to 403 with
 ids, so the context is gone and the guard refuses. A realtime connection keeps the context it
 connected with. The mock token lifecycle carries the context like the real one, so mock-backed
 tests can exercise the guard.</p>
+<h3 id="reauthenticate">Reauthenticate<a class="headerlink" href="#reauthenticate" title="Permanent link">&para;</a></h3>
+<p>When the guard refuses, the client asks for the password again and calls <code>reauthenticate</code>
+instead of logging in. It checks the password for the caller's own session and rotates that
+session into one whose <code>auth_time</code> is now. Turn it on in the spec and give the module a lockout:</p>
+<div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">forze.application.contracts.authn</span><span class="w"> </span><span class="kn">import</span> <span class="n">AuthnSpec</span><span class="p">,</span> <span class="n">MfaPolicy</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">forze.application.integrations.authn</span><span class="w"> </span><span class="kn">import</span> <span class="n">LockoutConfig</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">forze_identity.authn</span><span class="w"> </span><span class="kn">import</span> <span class="n">AuthnDepsModule</span>
+
+<span class="n">spec</span> <span class="o">=</span> <span class="n">AuthnSpec</span><span class="p">(</span>
+    <span class="n">name</span><span class="o">=</span><span class="s2">"main"</span><span class="p">,</span>
+    <span class="n">enabled_methods</span><span class="o">=</span><span class="nb">frozenset</span><span class="p">({</span><span class="s2">"password"</span><span class="p">,</span> <span class="s2">"token"</span><span class="p">}),</span>
+    <span class="n">mfa</span><span class="o">=</span><span class="n">MfaPolicy</span><span class="p">(</span><span class="n">reauthentication</span><span class="o">=</span><span class="kc">True</span><span class="p">),</span>
+<span class="p">)</span>
+
+<span class="n">module</span> <span class="o">=</span> <span class="n">AuthnDepsModule</span><span class="p">(</span>
+    <span class="n">kernel</span><span class="o">=</span><span class="n">kernel</span><span class="p">,</span>
+    <span class="n">authn</span><span class="o">=</span><span class="p">{</span><span class="s2">"main"</span><span class="p">:</span> <span class="nb">frozenset</span><span class="p">({</span><span class="s2">"password"</span><span class="p">,</span> <span class="s2">"token"</span><span class="p">})},</span>
+    <span class="n">token_lifecycle</span><span class="o">=</span><span class="p">{</span><span class="s2">"main"</span><span class="p">},</span>
+    <span class="n">reauthentication</span><span class="o">=</span><span class="p">{</span><span class="s2">"main"</span><span class="p">},</span>
+    <span class="n">lockout</span><span class="o">=</span><span class="n">LockoutConfig</span><span class="p">(),</span>
+<span class="p">)</span>
+</code></pre></div>
+<p><code>build_authn_registry(spec)</code> then registers <code>reauthenticate</code> behind <code>AuthnRequired</code>, and
+<code>attach_authn_routes</code> serves it as <code>POST /reauthenticate</code> with a <code>{"password": ...}</code> body. It
+answers a token pair like login. In cookie mode it rotates both cookies behind the same CSRF
+gate. Without <code>MfaPolicy(reauthentication=True)</code> nothing registers, so the routes and the
+OpenAPI document stay as they were.</p>
+<p><strong>What changes.</strong> The new tokens carry <code>amr</code> of <code>pwd</code> alone and an <code>auth_time</code> of now. The
+methods are replaced, not merged: one <code>auth_time</code> cannot say which of several methods was
+recent, so a password re-check after a two-factor login does not satisfy a guard asking for
+<code>otp</code>. The old session is marked rotated, as a refresh marks it. Its access token stops
+verifying at once, except under <code>session_binding="family"</code>, where it verifies until it expires,
+as after a refresh. Its refresh token answers <code>refresh_superseded</code> within the reuse grace and
+counts as reuse after it. The new session stays in the same family and tenant.</p>
+<p><strong>Lockout.</strong> A valid session gets no password guesses beyond what logging in already allows.
+Every wrong password counts on a lockout key for the principal and on the keys of every login
+the account accepts, its username and its email, which failed logins count on too. Once any of
+them is locked, a re-check answers 429 <code>login_locked</code>, even with the right password, until the
+latest window ends. So failed logins and wrong re-checks reach the threshold together, and
+guessing here locks the password login as well. A right password resets the login keys; the
+principal key is shared with the other factors and only expires with its window, so a right
+password never clears another factor's guessing run. A principal
+without a password account counts on its principal key alone. <code>AuthnDepsModule</code> refuses
+<code>reauthentication</code> routes without <code>lockout</code> (<code>reauthentication_lockout_missing</code>) unless you pass
+<code>acknowledge_no_lockout=True</code>, and routes missing from <code>token_lifecycle</code>
+(<code>reauthentication_token_lifecycle_missing</code>).</p>
+<p><strong>What it refuses.</strong></p>
+<table>
+<thead>
+<tr>
+<th>Caller</th>
+<th>Error code</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>no bound identity</td>
+<td><code>auth_required</code> (401)</td>
+</tr>
+<tr>
+<td>a delegated identity</td>
+<td><code>delegate_denied</code> (403)</td>
+</tr>
+<tr>
+<td>no session to rotate: an API key or an external IdP's token</td>
+<td><code>reauthentication_unavailable</code> (403)</td>
+</tr>
+<tr>
+<td>a wrong password, or a principal without a password account</td>
+<td><code>invalid_credentials</code> (401)</td>
+</tr>
+<tr>
+<td>a locked principal</td>
+<td><code>login_locked</code> (429)</td>
+</tr>
+<tr>
+<td>a session revoked, rotated or expired since the token was issued</td>
+<td><code>session_revoked</code> (401)</td>
+</tr>
+</tbody>
+</table>
+<p>A session issued before the context existed carries only its session id. The guard refuses
+it, and <code>reauthenticate</code> can rotate it into a session with a full context. A tenant switch
+from it writes no <code>amr</code> claim.</p>
+<p>Events: a wrong password emits <code>LOGIN_FAILED</code> with <code>details</code> <code>stage="reauthenticate"</code> and
+<code>factor="password"</code>, and a right one <code>REAUTHENTICATED</code>. The mock module serves the operation
+over its seeded passwords and counts on its own <code>lockout</code>; without one it refuses the same way,
+unless <code>MockDepsModule(acknowledge_no_lockout=True)</code>.</p>
 <h2 id="check-sessions-and-api-keys-from-redis">Check sessions and API keys from Redis<a class="headerlink" href="#check-sessions-and-api-keys-from-redis" title="Permanent link">&para;</a></h2>
 <p>By default every token verification reads its session row, and every API-key verification
 its key row. With <code>revocation_states</code> on the kernel, a token carries its session's family

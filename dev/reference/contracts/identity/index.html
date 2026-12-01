@@ -7187,6 +7187,16 @@ and then checks eligibility.</p>
 <td>revoke every live session of one rotation family</td>
 </tr>
 <tr>
+<td></td>
+<td><code>reissue_tokens(identity)</code></td>
+<td>rotates the session <code>identity.context.session_id</code> names into one of the same family carrying <code>identity.context</code>, after a factor check; the old tokens answer as after a refresh: the access token stops verifying (under <code>session_binding="family"</code> it verifies until it expires), and the refresh token is superseded, then reuse. Refuses a missing, revoked, rotated, expired or foreign session (<code>session_revoked</code>) and a delegated identity; an identity with no session id, or an implementation with no sessions, raises <code>reauthentication_unavailable</code></td>
+</tr>
+<tr>
+<td><code>ReauthenticationPort</code></td>
+<td><code>reauthenticate(identity, credentials)</code></td>
+<td>checks one factor (<code>PasswordFactor</code>) for the identity's principal and returns its <code>AuthnContext</code>: <code>amr</code> replaced by that factor's, <code>auth_time</code> now, the same <code>session_id</code>. Wrong factors raise <code>invalid_credentials</code>; the shipped adapter counts them on a lockout key per principal</td>
+</tr>
+<tr>
 <td><code>PasswordLifecyclePort</code></td>
 <td><code>change_password(identity, current_password, new_password)</code></td>
 <td>re-authenticates with the current password first</td>

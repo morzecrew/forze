@@ -7760,11 +7760,12 @@ same way. Authn flows are RPC-shaped with one natural surface each, so there is
 no style choice — fixed action paths: <code>POST /login</code> and <code>POST /refresh</code> (200,
 token response), <code>POST /logout</code> (204, no body), <code>POST /change-password</code> (204),
 <code>POST /password-reset/request</code> (202, uniform ack — never the token) and
-<code>POST /password-reset/confirm</code> (204), and, behind <code>admin_guards</code> only,
+<code>POST /password-reset/confirm</code> (204), <code>POST /reauthenticate</code> (200, token response) when the
+spec sets <code>MfaPolicy(reauthentication=True)</code>, and, behind <code>admin_guards</code> only,
 <code>POST /deactivate</code> (204). Login,
 refresh, and the password-reset pair are meant to be reachable without a bearer
 token (the operations authenticate via their bodies, or deliberately not at all
-for the reset request); logout and change-password declare <code>AuthnRequired</code> (so
+for the reset request); logout, change-password and reauthenticate declare <code>AuthnRequired</code> (so
 they 401 without a bound identity and show up protected under
 <code>apply_openapi_security</code>). The operations that act on another principal,
 <code>deactivate_principal</code> and the admin API-key routes below, are registered only when
@@ -7783,8 +7784,9 @@ set and rotate two <code>HttpOnly</code> cookies instead of returning token stri
 body keeps the scheme and the <code>*_expires_in</code> lifetimes, so a cookie client still
 learns how long its credential is valid. Refresh reads the refresh cookie when
 the request has no body or an empty JSON object (<code>{}</code>, as fetch wrappers and
-generated clients send); a token in the body takes precedence. Logout revokes
-the session and expires both cookies idempotently.</p>
+generated clients send); a token in the body takes precedence. Reauthenticate
+rotates both cookies like login. Logout revokes the session and expires both
+cookies idempotently.</p>
 <div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">fastapi</span><span class="w"> </span><span class="kn">import</span> <span class="n">APIRouter</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">forze_fastapi.security</span><span class="w"> </span><span class="kn">import</span> <span class="n">AuthnCookieCarrier</span>
 
