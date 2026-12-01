@@ -15,6 +15,7 @@ from fastapi import APIRouter, FastAPI
 from fastapi.testclient import TestClient
 
 from forze.application.contracts.authn import AuthnSpec, MfaPolicy
+from forze.application.integrations.authn import LockoutConfig
 from forze_fastapi.exceptions import ERROR_CODE_HEADER, register_exception_handlers
 from forze_fastapi.middlewares import SecurityContextMiddleware
 from forze_fastapi.routes import attach_authn_routes
@@ -46,7 +47,7 @@ _CROSS_SITE = {"origin": "https://evil.example"}
 def _app(spec: AuthnSpec = _SPEC, cookies: AuthnCookieCarrier | None = None) -> TestClient:
     state = MockState()
     seed_password_account(state, login="alice", password=_RIGHT, principal_id=uuid4())
-    ctx = context_from_modules(MockDepsModule(state=state))
+    ctx = context_from_modules(MockDepsModule(state=state, lockout=LockoutConfig()))
 
     router = APIRouter(prefix="/auth")
     attach_authn_routes(

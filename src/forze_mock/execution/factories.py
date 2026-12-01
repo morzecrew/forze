@@ -1515,7 +1515,8 @@ class ConfigurableMockPasswordLifecycle(_MockFactoryBase):
 @final
 @attrs.define(slots=True, kw_only=True)
 class ConfigurableMockReauthentication(_MockFactoryBase):
-    """Build the state-backed mock password re-check, counting on the module's lockout."""
+    """Build the state-backed mock password re-check, counting on the module's lockout; without
+    one it refuses unless the module sets ``acknowledge_no_lockout``."""
 
     def __call__(
         self,
@@ -1535,6 +1536,7 @@ class ConfigurableMockReauthentication(_MockFactoryBase):
                 if lockout is not None
                 else None
             ),
+            acknowledge_no_lockout=self.module.acknowledge_no_lockout,
             events=resolve_authn_event_emitter(context, spec),
         )
 

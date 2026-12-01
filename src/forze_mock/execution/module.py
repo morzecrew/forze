@@ -436,10 +436,16 @@ class MockDepsModule(DepsModule):
     still be merged under ``AuthnEventSinkDepKey`` after the module's output."""
 
     lockout: LockoutConfig | None = attrs.field(default=None)
-    """Optional fixed-window login lockout for password authn routes and the
-    current-password check of a password change, backed by the in-memory mock
-    counter (route ``authn_lockout``). ``None`` disables it,
-    mirroring the real :class:`~forze_identity.authn.AuthnDepsModule`."""
+    """Optional fixed-window login lockout for password authn routes, the
+    current-password check of a password change and reauthentication, backed by the
+    in-memory mock counter (route ``authn_lockout``). ``None`` disables it,
+    mirroring the real :class:`~forze_identity.authn.AuthnDepsModule`; reauthentication
+    then refuses (``reauthentication_lockout_missing``) unless
+    :attr:`acknowledge_no_lockout`."""
+
+    acknowledge_no_lockout: bool = attrs.field(default=False)
+    """Serve reauthentication without :attr:`lockout`, as the real module's knob of the same
+    name allows."""
 
     def __attrs_post_init__(self) -> None:
         # What the identity plane's configuration refuses, the mock refuses too: a declaration
