@@ -14,8 +14,20 @@ AuthnMethod = Literal["password", "token", "api_key"]
 
 # ....................... #
 
-SecondFactor = Literal["totp", "recovery_code"]
+SecondFactor = Literal["totp", "recovery_code", "password"]
 """Second factors a route can offer."""
+
+MfaMode = Literal["off", "optional", "required"]
+"""Whether a login asks for a second factor: never, of whoever enrolled one, or of everyone."""
+
+_ASKABLE: frozenset[SecondFactor] = frozenset({"totp", "password"})
+"""Factors a login can ask a principal for; recovery codes only stand in for one."""
+
+_ENROLLABLE: frozenset[SecondFactor] = frozenset({"totp"})
+"""Factors a principal can enrol while logging in."""
+
+_TICKET_TTL_MAX = timedelta(minutes=15)
+_TICKET_ATTEMPTS_MAX = 10
 
 # ....................... #
 
@@ -24,7 +36,17 @@ SecondFactor = Literal["totp", "recovery_code"]
 class MfaPolicy:
     """Step-up and second factors on an authn route, and how fresh a check must be to manage
     them. The default registers nothing new.
+
+    A mode other than ``off`` refuses construction (``mfa_policy_unsatisfiable``) when
+    ``factors`` hold nothing a login can ask for (``totp`` or ``password``: recovery codes
+    alone never ask), and ``required`` also when they hold nothing a principal can enrol at
+    login (``totp``).
     """
+
+    mode: MfaMode = "off"
+    """``off`` never asks; ``optional`` asks a principal holding an offered factor;
+    ``required`` asks everyone, and has a principal with none enrol one while logging in.
+    Anything but ``off`` registers ``mfa_challenge`` and ``mfa_verify``."""
 
     reauthentication: bool = False
     """Register the ``reauthenticate`` operation, which checks one factor again for the current
@@ -36,6 +58,15 @@ class MfaPolicy:
     recheck_window: timedelta = timedelta(minutes=5)
     """How recent a factor check must be to disable TOTP or generate recovery codes."""
 
+    passkey_uv_satisfies_mfa: bool = True
+    """Whether a passkey verified with user verification completes a login alone."""
+
+    ticket_ttl: timedelta = timedelta(minutes=5)
+    """How long a login waits for its second factor; at most 15 minutes."""
+
+    ticket_attempts: int = 3
+    """Second-factor attempts one login gets, from 1 to 10."""
+
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
@@ -44,8 +75,44 @@ class MfaPolicy:
         if unknown:
             raise exc.configuration(f"MfaPolicy.factors names unknown factors {sorted(unknown)}")
 
-        if self.recheck_window <= timedelta(0):
-            raise exc.configuration("MfaPolicy.recheck_window must be positive")
+        if self.mode not in get_args(MfaMode):
+            raise exc.configuration(
+                f"MfaPolicy.mode {self.mode!r} is not one of {get_args(MfaMode)}"
+            )
+
+        # The annotations are not enforced at runtime: True is an int, and a number of seconds
+        # no timedelta.
+        if not isinstance(self.recheck_window, timedelta) or self.recheck_window <= timedelta(0):
+            raise exc.configuration("MfaPolicy.recheck_window must be a positive timedelta")
+
+        if (
+            not isinstance(self.ticket_ttl, timedelta)
+            or not timedelta(0) < self.ticket_ttl <= _TICKET_TTL_MAX
+        ):
+            raise exc.configuration(
+                "MfaPolicy.ticket_ttl must be a positive timedelta of at most 15 minutes"
+            )
+
+        if (
+            isinstance(self.ticket_attempts, bool)
+            or not isinstance(self.ticket_attempts, int)
+            or not 1 <= self.ticket_attempts <= _TICKET_ATTEMPTS_MAX
+        ):
+            raise exc.configuration("MfaPolicy.ticket_attempts must be an integer from 1 to 10")
+
+        if self.mode != "off" and not self.factors & _ASKABLE:
+            raise exc.configuration(
+                f"MfaPolicy(mode={self.mode!r}) offers nothing a login can ask for: add 'totp' "
+                "or 'password' to factors; recovery codes alone never ask.",
+                code="mfa_policy_unsatisfiable",
+            )
+
+        if self.mode == "required" and not self.factors & _ENROLLABLE:
+            raise exc.configuration(
+                "MfaPolicy(mode='required') offers nothing a principal can enrol at login: add "
+                "'totp' to factors, or a principal without a factor could never log in.",
+                code="mfa_policy_unsatisfiable",
+            )
 
 
 # ....................... #
@@ -67,7 +134,8 @@ class AuthnSpec(BaseSpec):
     """Credential families enabled for this route. ``AuthnPort`` raises when invoked with a disabled method."""
 
     mfa: MfaPolicy = attrs.field(factory=MfaPolicy)
-    """Step-up and second factors offered on this route."""
+    """Step-up and second factors offered on this route. With ``password`` enabled, a mode other
+    than ``off`` needs ``totp`` among its factors (``mfa_policy_unsatisfiable``)."""
 
     # ....................... #
 
@@ -75,6 +143,19 @@ class AuthnSpec(BaseSpec):
         if not self.enabled_methods:
             raise exc.configuration(
                 "AuthnSpec.enabled_methods must contain at least one credential family",
+            )
+
+        # A password login's first factor is the password, so only TOTP is left to ask.
+        if (
+            self.mfa.mode != "off"
+            and "password" in self.enabled_methods
+            and "totp" not in self.mfa.factors
+        ):
+            raise exc.configuration(
+                f"MfaPolicy(mode={self.mfa.mode!r}) asks a password login for nothing: the "
+                "password is its first factor, and recovery codes alone never ask. Add 'totp' "
+                "to factors.",
+                code="mfa_policy_unsatisfiable",
             )
 
 

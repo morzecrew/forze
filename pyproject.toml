@@ -816,6 +816,7 @@ keys = [
     "authn_api_key_lifecycle",
     "authn_api_key_verifier",
     "authn_event_sink",
+    "authn_mfa",
     "authn_password_account_provisioning",
     "authn_password_lifecycle",
     "authn_password_reset",

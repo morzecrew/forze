@@ -2,6 +2,7 @@ from datetime import datetime
 
 import attrs
 
+from ..specs import SecondFactor
 from .identity import AuthnIdentity
 
 # ----------------------- #
@@ -31,3 +32,23 @@ class AuthnResult:
     credential open for hours, so it needs the instant to close the socket on, and
     the alternative is every resolver decoding the token a second time — behind the
     verifier's back, in a format only some verifiers speak."""
+
+
+# ....................... #
+
+
+@attrs.define(slots=True, kw_only=True, frozen=True)
+class MfaPending:
+    """A login whose first factor passed and whose second is still due: no tokens yet."""
+
+    ticket: str = attrs.field(repr=False)
+    """Single-use token naming the pending login; pass it back with the second factor."""
+
+    factors: tuple[SecondFactor, ...]
+    """The factors the principal can use now, or can enrol when :attr:`enrolment_required`."""
+
+    enrolment_required: bool
+    """Whether the principal holds no factor and must enrol one to finish logging in."""
+
+    expires_at: datetime
+    """When the ticket stops being accepted."""

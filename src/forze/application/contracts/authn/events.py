@@ -32,11 +32,18 @@ class AuthnEventKind(StrEnum):
     """The kind of an authentication flow event."""
 
     LOGIN_SUCCEEDED = "login_succeeded"
-    """A password login passed verification, resolution, and eligibility."""
+    """A password login passed verification, resolution, and eligibility. Under a multi-factor
+    policy it is emitted once, when the login completes; after a second factor ``details``
+    carry the ``amr``."""
 
     LOGIN_FAILED = "login_failed"
     """A password login failed with the uniform authentication error. A failed re-check of an
-    authenticated principal carries ``details`` ``stage="reauthenticate"`` and its ``factor``."""
+    authenticated principal carries ``details`` ``stage="reauthenticate"`` and its ``factor``;
+    a failed second factor ``stage="second_factor"`` and its ``factor``."""
+
+    SECOND_FACTOR_REQUIRED = "second_factor_required"
+    """A first factor passed and the login waits for a second; ``details`` carry the listed
+    ``factors`` and whether the principal must ``enrol`` one."""
 
     LOGIN_LOCKED = "login_locked"
     """A login attempt was rejected by the lockout guard before verification."""
@@ -80,6 +87,18 @@ class AuthnEventKind(StrEnum):
 
     RECOVERY_CODE_USED = "recovery_code_used"
     """A principal spent one of its recovery codes; ``details`` carry ``remaining``."""
+
+    RECOVERY_CODES_GENERATED = "recovery_codes_generated"
+    """A principal generated a set of recovery codes, replacing any earlier set; ``details``
+    carry ``count``."""
+
+    FACTOR_ENROLLED = "factor_enrolled"
+    """A principal enrolled a factor. ``details`` carry ``factor`` (``totp``)."""
+
+    FACTOR_REMOVED = "factor_removed"
+    """A factor was removed by its owner or an administrator. ``details`` carry ``factor`` and
+    ``revoked_by`` (``owner`` or ``admin``). Not emitted when nothing was enrolled, nor by the
+    principal-deactivation cascade."""
 
 
 # ....................... #

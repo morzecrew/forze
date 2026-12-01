@@ -1,24 +1,39 @@
-"""Self-service and admin handlers for TOTP and recovery codes."""
+"""Self-service and admin handlers for TOTP and recovery codes, and the multi-factor login."""
 
 from collections.abc import Callable
+from contextlib import nullcontext
 
 import attrs
 
 from forze.application.contracts.authn import (
     AuthnIdentity,
+    FactorCredentials,
+    MfaPort,
+    RecoveryCodeFactor,
     RecoveryCodesPort,
+    TokenLifecyclePort,
+    TotpFactor,
     TotpLifecyclePort,
 )
 from forze.application.contracts.execution import Handler
 
 from ..dto import (
+    AuthnLoginResponseDTO,
+    AuthnMfaChallengeRequestDTO,
+    AuthnMfaVerifyRequestDTO,
     AuthnPrincipalRefDTO,
     AuthnRecoveryCodesCountDTO,
     AuthnRecoveryCodesDTO,
     AuthnTotpConfirmRequestDTO,
     AuthnTotpEnrolmentDTO,
 )
-from ._utils import require_admin_identity, require_identity, require_own_identity
+from ._utils import (
+    TxScope,
+    require_admin_identity,
+    require_identity,
+    require_own_identity,
+    token_response_from_issued_tokens,
+)
 
 # ----------------------- #
 
@@ -146,3 +161,59 @@ class AuthnCountRecoveryCodes(Handler[None, AuthnRecoveryCodesCountDTO]):
         remaining = await self.recovery_codes.remaining(require_identity(self.resolver))
 
         return AuthnRecoveryCodesCountDTO(remaining=remaining)
+
+
+# ....................... #
+
+
+@attrs.define(slots=True, kw_only=True, frozen=True)
+class AuthnMfaChallenge(Handler[AuthnMfaChallengeRequestDTO, AuthnTotpEnrolmentDTO]):
+    """Anonymous: start what a pending login needs before its second factor. On an enrolment
+    ticket that is a TOTP enrolment, whose secret is in the body this once."""
+
+    mfa: MfaPort
+    """Multi-factor login port."""
+
+    async def __call__(self, args: AuthnMfaChallengeRequestDTO) -> AuthnTotpEnrolmentDTO:
+        enrolment = await self.mfa.challenge(args.ticket, args.factor)
+
+        return AuthnTotpEnrolmentDTO(
+            enrolment_id=enrolment.enrolment_id,
+            secret=enrolment.secret,
+            uri=enrolment.uri,
+            expires_at=enrolment.expires_at,
+        )
+
+
+# ....................... #
+
+
+@attrs.define(slots=True, kw_only=True, frozen=True)
+class AuthnMfaVerify(Handler[AuthnMfaVerifyRequestDTO, AuthnLoginResponseDTO]):
+    """Anonymous: complete a pending login with its second factor and issue a token pair.
+
+    The factor is checked outside the transaction, so a failure's lockout count is never rolled
+    back; the tokens are issued inside it, as at login.
+    """
+
+    mfa: MfaPort
+    """Multi-factor login port."""
+
+    token_lifecycle: TokenLifecyclePort
+    """Token lifecycle port."""
+
+    tx: TxScope = nullcontext
+    """Opens the transaction the tokens are issued in."""
+
+    async def __call__(self, args: AuthnMfaVerifyRequestDTO) -> AuthnLoginResponseDTO:
+        credentials: FactorCredentials = (
+            TotpFactor(code=args.totp_code)
+            if args.totp_code is not None
+            else RecoveryCodeFactor(code=args.recovery_code or "")
+        )
+        result = await self.mfa.verify(args.ticket, credentials, enrolment_id=args.enrolment_id)
+
+        async with self.tx():
+            tokens = await self.token_lifecycle.issue_tokens(result.identity)
+
+        return token_response_from_issued_tokens(tokens, AuthnLoginResponseDTO)

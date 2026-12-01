@@ -304,6 +304,7 @@ def validate_shared_matches_route_sets(
     reauthentication: Collection[StrKey] = (),
     totp: Collection[StrKey] = (),
     recovery_codes: Collection[StrKey] = (),
+    mfa: Collection[StrKey] = (),
     api_key_verifier_overrides: Collection[StrKey] | None = None,
     token_verifier_overrides: Collection[StrKey] | None = None,
 ) -> None:
@@ -359,6 +360,9 @@ def validate_shared_matches_route_sets(
 
     if totp and shared.challenge_svc is None:
         raise exc.internal("totp routes require kernel.challenge_token_pepper")
+
+    if mfa and shared.challenge_svc is None:
+        raise exc.internal("mfa routes require kernel.challenge_token_pepper")
 
     if recovery_codes and shared.recovery_code_svc is None:
         raise exc.internal("recovery_codes routes require kernel.recovery_code_pepper")

@@ -127,6 +127,7 @@ what is wired.
 | Principal resolver | `JwtNativeUuidResolver` | `PrincipalResolverDepKey` |
 | TOTP enrolment | `TotpAdapter` | `TotpLifecycleDepKey` |
 | Recovery codes | `RecoveryCodesAdapter` | `RecoveryCodesDepKey` |
+| Multi-factor login | `MfaAdapter` | `MfaDepKey` |
 
 ## Step-up
 
@@ -266,8 +267,8 @@ unless `MockDepsModule(acknowledge_no_lockout=True)`.
 ## TOTP and recovery codes
 
 A principal can enrol an authenticator app (TOTP, RFC 6238) and keep a set of single-use
-recovery codes. In this release they serve enrolment and management; a later release asks
-for them at login.
+recovery codes. This section covers enrolling and managing them; to ask for them at login,
+see [Multi-factor login](#multi-factor-login).
 
 Offer them on the route's spec, and wire them in the deps module:
 
@@ -339,7 +340,9 @@ older than the last accepted one. Two requests with one code, at the same moment
 **Recovery codes.** `generate_recovery_codes` answers ten codes shaped `XXXXX-XXXXX`, shown
 once; the previous set stops working at once. Each works once. Input ignores case, dashes
 and spaces, and reads `O`, `I` and `L` as `0`, `1` and `1`. Only keyed hashes are stored,
-under `recovery_code_pepper`. Spending one emits `RECOVERY_CODE_USED`.
+under `recovery_code_pepper`. Generating a set emits `RECOVERY_CODES_GENERATED`, and spending
+one emits `RECOVERY_CODE_USED`. Confirming TOTP emits `FACTOR_ENROLLED`, and disabling or
+resetting it `FACTOR_REMOVED` with `revoked_by` (`owner` or `admin`).
 
 **The fresh check.** Disabling TOTP and generating codes need a factor check within
 `MfaPolicy.recheck_window` (5 minutes): a login, or a [reauthentication](#reauthenticate) with
@@ -364,6 +367,125 @@ from [the recipe](../recipes/provision-identity-postgres.md#second-factors). Cat
 `spec_contributions(second_factors=True)`. Expired challenges are refused at once and deleted
 by `authn_challenge_purge_lifecycle_step()` on an interval. Disabling or resetting TOTP
 deletes the row, and deactivating a principal marks its credential inactive.
+
+## Multi-factor login
+
+A password alone lets in anyone who learned it. A multi-factor login asks a principal that
+enrolled TOTP for a code after the password, and can require every principal to enrol one.
+Until the second factor passes, the login issues no tokens and sets no cookie.
+
+Set a mode on the policy, and add the route to `mfa` beside its TOTP and recovery-code routes:
+
+```python
+from forze.application.contracts.authn import AuthnSpec, MfaPolicy
+from forze_identity.authn import AuthnDepsModule, LockoutConfig, TotpConfig
+
+spec = AuthnSpec(
+    name="api",
+    enabled_methods=frozenset({"password", "token"}),
+    mfa=MfaPolicy(mode="optional", factors=frozenset({"totp", "recovery_code"})),
+)
+
+AuthnDepsModule(
+    kernel=kernel,
+    authn={"api": spec.enabled_methods},
+    token_lifecycle={"api"},
+    totp={"api"},
+    recovery_codes={"api"},
+    mfa={"api"},
+    totp_config=TotpConfig(issuer="Acme"),
+    lockout=LockoutConfig(),
+)
+```
+
+Tickets live in `authn_challenges`, the table [TOTP](#totp-and-recovery-codes) already needs,
+so there is no new table or secret.
+
+**The policy.**
+
+| Field | Default | Meaning |
+|---|---|---|
+| `mode` | `"off"` | `off`: never ask. `optional`: ask a principal that holds an offered factor; one that holds none, or only recovery codes, logs in with its password. `required`: ask everyone, and have a principal without a factor enrol TOTP while logging in |
+| `factors` | `frozenset()` | the second factors offered: `totp`, `recovery_code`, `password` |
+| `ticket_ttl` | 5 minutes | how long a login waits for its second factor, at most 15 minutes |
+| `ticket_attempts` | 3 | second-factor attempts one login gets, from 1 to 10 |
+| `passkey_uv_satisfies_mfa` | `True` | whether a passkey with user verification completes a login alone; nothing reads it until passkeys ship |
+
+`optional` is per principal, not per login: whoever enrolled is always asked. A policy that
+can never ask is refused when it is built (`mfa_policy_unsatisfiable`): a mode other than
+`off` without `totp` or `password` among the factors, since recovery codes alone never ask,
+and `required` without `totp`, since a principal without a factor could then never log in.
+On a route with password logins the spec also refuses a mode other than `off` without
+`totp`: the password is their first factor, so `password` is never asked. With `off`, the
+default, nothing registers, the login's body and OpenAPI schema stay as they were, and no
+`MfaDepKey` is resolved.
+
+**The login.** With a mode other than `off`, `password_login` declares
+`AuthnLoginResponseDTO`, the token response plus four optional fields. When a second factor is
+due it answers them and no tokens:
+
+```json
+{"mfa_required": true, "ticket": "…", "factors": ["totp", "recovery_code"],
+ "enrolment_required": false, "access_token_type": "Bearer"}
+```
+
+`factors` lists what the principal can use: TOTP when it holds one, and recovery codes when
+some are left. When the login needs nothing more, it answers tokens as before. `refresh_tokens`
+and the tenant switch keep the plain token response under every mode.
+
+**Completing it.** Two anonymous operations take the ticket in the body, so list both paths in
+`anonymous_paths`, like `/login`:
+
+| Operation | Route | Body | Answers |
+|---|---|---|---|
+| `mfa_verify` | `POST /mfa/verify` | `ticket` and one of `totp_code`, `recovery_code`; plus `enrolment_id` on an enrolment ticket | the token pair; in cookie mode it sets both cookies behind the CSRF gate, like login |
+| `mfa_challenge` | `POST /mfa/challenge` | `ticket` and `factor` (`totp`) | on an enrolment ticket with `factor` `totp`, a TOTP enrolment: the secret, its URI and an `enrolment_id`, returned once |
+
+The tokens carry `amr` holding both factors and `mfa` (`pwd`, `otp` and `mfa`; a recovery code
+adds `recovery` instead of `otp`), and `auth_time` from the password. That is the older check,
+so a [step-up](#step-up) guard shorter than the gap between the two factors refuses right
+after the login, and the user re-checks once.
+
+**Enrolment under `required`.** A principal with no TOTP gets an enrolment ticket
+(`enrolment_required` is true, `factors` is `["totp"]`). The client calls `mfa_challenge` for
+the secret, shows the QR code, and sends the first code with the `enrolment_id` to
+`mfa_verify`, which confirms the enrolment and completes the login. Until a principal enrols,
+its password alone protects it: whoever holds that password can enrol their own
+authenticator and get in. Have users enrol before you switch the mode to `required`.
+
+**Lockout.** A ticket carries the password login's lockout key, so wrong second factors count
+on the same key as wrong passwords, and enough of them lock the password login itself. They
+also count on the principal's own key, which every login of the account shares, as
+`reauthenticate` does, so starting tickets under the username and then the email buys no more
+guesses. Only the step that completes the login resets the login key: a right password between
+wrong codes does not. The principal's key only expires with its window. Without
+`lockout` the module is refused (`mfa_lockout_missing`) unless you pass
+`acknowledge_no_lockout=True`, and so are `mfa` routes missing from `token_lifecycle`
+(`mfa_token_lifecycle_missing`) or from `totp` (`mfa_factor_unwired`). A policy offering
+recovery codes on a route missing from `recovery_codes` is refused when the route's operations
+are built.
+
+**What it refuses.** Every check runs in this order, and none of the answers says anything
+about the account: the caller already passed the password.
+
+| Case | Error code |
+|---|---|
+| an unknown, expired or used ticket, another route's, or one whose attempts ran out | `mfa_ticket_invalid` (401): start the login again |
+| a factor the ticket did not list, or the policy no longer offers; `mfa_challenge` with nothing to start | `factor_unavailable` (400), before an attempt is spent |
+| a locked login or principal key | `login_locked` (429) |
+| a wrong, spent or another principal's code, or another principal's enrolment | `invalid_credentials` (401): ask for the code again |
+| a body with neither or both of `totp_code` and `recovery_code`, or a blank one | validation error (422), before an attempt is spent |
+
+Each verification spends one attempt before the code is checked, so concurrent guesses never
+exceed `ticket_attempts`, and of two requests completing one ticket only one gets tokens. A
+recovery code is never tried on a ticket that did not list it. Recovery codes are never a
+re-check factor: `reauthenticate` refuses one as `invalid_credentials`.
+
+Events: a pending login emits `SECOND_FACTOR_REQUIRED` with the listed `factors`; a wrong
+second factor `LOGIN_FAILED` with `details` `stage="second_factor"` and its `factor`; a
+locked one `LOGIN_LOCKED`. `LOGIN_SUCCEEDED` fires once, when the login completes, with the
+`amr` in `details`; a recovery code also emits `RECOVERY_CODE_USED`. The mock module does not
+implement the multi-factor login.
 
 ## Check sessions and API keys from Redis
 

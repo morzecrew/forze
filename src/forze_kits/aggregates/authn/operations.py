@@ -72,3 +72,11 @@ class AuthnKernelOp(StrEnum):
 
     COUNT_RECOVERY_CODES = "count_recovery_codes"
     """Count the current identity's unused recovery codes."""
+
+    MFA_CHALLENGE = "mfa_challenge"
+    """Start what a pending login needs before its second factor: on an enrolment ticket, a TOTP
+    enrolment (registered only with ``AuthnSpec.mfa.mode`` other than ``off``)."""
+
+    MFA_VERIFY = "mfa_verify"
+    """Complete a pending login with its second factor and issue a token pair (registered only
+    with ``AuthnSpec.mfa.mode`` other than ``off``)."""

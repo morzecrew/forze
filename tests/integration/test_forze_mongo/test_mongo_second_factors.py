@@ -18,6 +18,7 @@ from tests.support.execution_context import context_from_deps
 from tests.support.second_factor_conformance import (
     SECOND_FACTOR_SPECS,
     run_challenge_store_scenario,
+    run_mfa_ticket_concurrency_scenario,
     run_recovery_concurrency_scenario,
     run_totp_concurrency_scenario,
 )
@@ -53,3 +54,7 @@ async def test_one_totp_code_verified_twice_at_once_passes_once(mongo_client: Mo
 
 async def test_recovery_codes_under_concurrency(mongo_client: MongoClient) -> None:
     await run_recovery_concurrency_scenario(_context(mongo_client))
+
+
+async def test_a_login_ticket_is_used_once_within_its_attempts(mongo_client: MongoClient) -> None:
+    await run_mfa_ticket_concurrency_scenario(_context(mongo_client))

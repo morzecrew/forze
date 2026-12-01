@@ -57,7 +57,8 @@ class RecoveryCodesAdapter(RecoveryCodesPort):
     """Recovery code set command port."""
 
     events: AuthnEventEmitter | None = None
-    """Emits ``RECOVERY_CODE_USED``; ``None`` disables emission."""
+    """Emits ``RECOVERY_CODES_GENERATED`` on a generation and ``RECOVERY_CODE_USED`` on a use;
+    ``None`` disables emission."""
 
     # ....................... #
 
@@ -89,6 +90,13 @@ class RecoveryCodesAdapter(RecoveryCodesPort):
                 UpdateRecoveryCodeSetCmd(codes=entries),
                 return_new=False,
                 merge=False,
+            )
+
+        if self.events is not None:
+            await self.events.emit(
+                AuthnEventKind.RECOVERY_CODES_GENERATED,
+                principal_id=identity.principal_id,
+                details={"count": str(len(codes))},
             )
 
         return codes

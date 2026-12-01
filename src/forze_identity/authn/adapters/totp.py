@@ -6,6 +6,8 @@ import attrs
 
 from forze.application.contracts.authn import (
     AuthnContext,
+    AuthnEventEmitter,
+    AuthnEventKind,
     AuthnIdentity,
     TotpEnrolment,
     TotpLifecyclePort,
@@ -110,6 +112,10 @@ class TotpAdapter(TotpLifecyclePort, TotpVerifierPort):
     pa_qry: DocumentQueryPort[ReadPasswordAccount] | None = None
     """Password accounts, whose login labels the enrolment; without it, the principal id does."""
 
+    events: AuthnEventEmitter | None = None
+    """Emits ``FACTOR_ENROLLED`` on a confirmation and ``FACTOR_REMOVED`` on a disable or a
+    reset; ``None`` disables emission."""
+
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
@@ -172,6 +178,13 @@ class TotpAdapter(TotpLifecyclePort, TotpVerifierPort):
 
     async def _credential(self, principal_id: UUID) -> ReadTotpCredential | None:
         return await self.qry.find(filters={"$values": {"principal_id": principal_id}})
+
+    async def enrolled(self, principal_id: UUID) -> bool:
+        """Whether *principal_id* holds a confirmed, active TOTP credential."""
+
+        credential = await self._credential(principal_id)
+
+        return credential is not None and credential.is_active
 
     async def _require_unlocked(self, key: str) -> None:
         locked_until = await self.lockout.locked_until(key) if self.lockout is not None else None
@@ -256,9 +269,21 @@ class TotpAdapter(TotpLifecyclePort, TotpVerifierPort):
         enrolment_id: str,
         code: str,
     ) -> None:
-        principal_id = identity.principal_id
-        key = principal_digest(principal_id)
+        key = principal_digest(identity.principal_id)
         await self._require_unlocked(key)
+
+        try:
+            await self.complete_enrolment(identity.principal_id, enrolment_id, code)
+
+        except CoreException as error:
+            if error.code == "invalid_credentials" and self.lockout is not None:
+                await self.lockout.record_failure(key)
+
+            raise
+
+    async def complete_enrolment(self, principal_id: UUID, enrolment_id: str, code: str) -> None:
+        """:meth:`confirm_enrolment` without the lockout, for a caller that checks and counts
+        the principal's keys itself, as a multi-factor login does."""
 
         row = await self.challenges.find_live("totp_enrolment", enrolment_id)
 
@@ -270,9 +295,6 @@ class TotpAdapter(TotpLifecyclePort, TotpVerifierPort):
         step = self._match(secret, code, digits=payload["digits"], algorithm=payload["algorithm"])
 
         if step is None:
-            if self.lockout is not None:
-                await self.lockout.record_failure(key)
-
             raise _invalid_code()
 
         await self._replace_credential(row, principal_id, step)
@@ -319,19 +341,37 @@ class TotpAdapter(TotpLifecyclePort, TotpVerifierPort):
 
             raise
 
+        if self.events is not None:
+            await self.events.emit(
+                AuthnEventKind.FACTOR_ENROLLED,
+                principal_id=principal_id,
+                details={"factor": "totp"},
+            )
+
     # ....................... #
 
     async def disable(self, identity: AuthnIdentity) -> None:
-        await self.reset(identity.principal_id)
+        await self._remove(identity.principal_id, revoked_by="owner")
 
     async def reset(self, principal_id: UUID) -> None:
+        await self._remove(principal_id, revoked_by="admin")
+
+    async def _remove(self, principal_id: UUID, *, revoked_by: str) -> None:
         existing = await self._credential(principal_id)
 
-        if existing is not None:
-            await self._kill(existing.id)
+        # A deactivated principal's leftover is no factor: deleting it removes none.
+        if existing is None or not await self._kill(existing.id) or not existing.is_active:
+            return
 
-    async def _kill(self, pk: UUID) -> None:
-        """Delete a credential row; one a concurrent call deleted first is already gone."""
+        if self.events is not None:
+            await self.events.emit(
+                AuthnEventKind.FACTOR_REMOVED,
+                principal_id=principal_id,
+                details={"factor": "totp", "revoked_by": revoked_by},
+            )
+
+    async def _kill(self, pk: UUID) -> bool:
+        """Delete a credential row; ``False`` when a concurrent call deleted it first."""
 
         try:
             await self.cmd.kill(pk)
@@ -339,6 +379,10 @@ class TotpAdapter(TotpLifecyclePort, TotpVerifierPort):
         except CoreException as error:
             if error.kind is not ExceptionKind.NOT_FOUND:
                 raise
+
+            return False
+
+        return True
 
     # ....................... #
 

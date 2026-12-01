@@ -32,6 +32,7 @@ from forze.application.contracts.authn import (
     MfaPolicy,
     PasswordFactor,
     ReauthenticationDepKey,
+    RecoveryCodeFactor,
     RefreshTokenCredentials,
     RefreshTokenReuseError,
     TotpFactor,
@@ -437,6 +438,29 @@ async def test_a_right_recheck_resets_the_login_keys_too() -> None:
                 await recheck.guard.record_failure(key)
 
             assert await recheck.guard.locked_until(key) is None
+
+
+async def test_a_recovery_code_is_never_a_recheck_factor() -> None:
+    """Recovery codes replace a lost device at login; a re-check refuses one, counted on the
+    principal key alone, as a code on a route without TOTP is."""
+
+    recheck = _Recheck(threshold=1)
+    principal = uuid4()
+    await recheck.account(principal, username="alice")
+
+    with bind_time_source(recheck.clock), pytest.raises(CoreException) as refused:
+        await recheck.adapter.reauthenticate(
+            _identity(principal), RecoveryCodeFactor(code="ABCDE-12345")
+        )
+
+    assert refused.value.code == "invalid_credentials"
+    [event] = recheck.sink.events
+    assert event.kind is AuthnEventKind.LOGIN_FAILED
+    assert event.details == {"stage": "reauthenticate", "factor": "recovery_code"}
+
+    with bind_time_source(recheck.clock):
+        assert await recheck.guard.locked_until(principal_digest(principal)) is not None
+        assert await recheck.guard.locked_until(login_digest("alice")) is None
 
 
 def _totp(error: CoreException | None = None) -> MagicMock:

@@ -11,6 +11,8 @@ from forze.application.contracts.authn import (
     ApiKeyLifecycleDepKey,
     AuthnDepKey,
     AuthnSpec,
+    MfaDepKey,
+    MfaPort,
     PasswordLifecycleDepKey,
     PasswordResetDepKey,
     PrincipalDeactivationDepKey,
@@ -34,6 +36,9 @@ from .dto import (
     AuthnIssueApiKeyRequestDTO,
     AuthnIssuedApiKeyDTO,
     AuthnLoginRequestDTO,
+    AuthnLoginResponseDTO,
+    AuthnMfaChallengeRequestDTO,
+    AuthnMfaVerifyRequestDTO,
     AuthnPasswordResetAckDTO,
     AuthnPrincipalRefDTO,
     AuthnReauthenticateRequestDTO,
@@ -56,6 +61,8 @@ from .handlers import (
     AuthnListPrincipalApiKeys,
     AuthnLogout,
     AuthnLogoutByRefreshToken,
+    AuthnMfaChallenge,
+    AuthnMfaVerify,
     AuthnPasswordLogin,
     AuthnReauthenticate,
     AuthnRefreshTokens,
@@ -149,6 +156,12 @@ def build_authn_registry(
     With ``spec.mfa.reauthentication``, ``reauthenticate`` is registered too, behind
     ``AuthnRequired``: it checks the password again for the caller's own session and rotates
     the session on *tx_route*. Without it, the registry is unchanged.
+
+    With ``spec.mfa.mode`` other than ``off``, a passed password may answer a pending login
+    instead of tokens, so ``password_login`` declares ``AuthnLoginResponseDTO``, and the
+    anonymous ``mfa_challenge`` and ``mfa_verify`` register to finish it; ``mfa_verify`` issues
+    its tokens on *tx_route*. With ``off`` (the default) neither registers, the login declares
+    ``AuthnTokenResponseDTO`` and resolves no ``MfaDepKey``.
     """
 
     ns = ns or spec.default_namespace
@@ -168,9 +181,31 @@ def build_authn_registry(
             code="admin_guards_unauthorized",
         )
 
+    multi_factor = spec.mfa.mode != "off"
+
+    def _mfa(ctx: ExecutionContext) -> MfaPort:
+        return ctx.deps.resolve_configurable(ctx, MfaDepKey, spec, route=spec.name)
+
     def _password_login(ctx: ExecutionContext) -> AuthnPasswordLogin:
         return AuthnPasswordLogin(
             authn=ctx.deps.resolve_configurable(ctx, AuthnDepKey, spec, route=spec.name),
+            token_lifecycle=ctx.deps.resolve_configurable(
+                ctx,
+                TokenLifecycleDepKey,
+                spec,
+                route=spec.name,
+            ),
+            tx=tx_scope(ctx, tx_route),
+            # Under ``off`` the login never enters the multi-factor path.
+            mfa=_mfa(ctx) if multi_factor else None,
+        )
+
+    def _mfa_challenge(ctx: ExecutionContext) -> AuthnMfaChallenge:
+        return AuthnMfaChallenge(mfa=_mfa(ctx))
+
+    def _mfa_verify(ctx: ExecutionContext) -> AuthnMfaVerify:
+        return AuthnMfaVerify(
+            mfa=_mfa(ctx),
             token_lifecycle=ctx.deps.resolve_configurable(
                 ctx,
                 TokenLifecycleDepKey,
@@ -337,8 +372,13 @@ def build_authn_registry(
         {
             AuthnKernelOp.PASSWORD_LOGIN: OperationDescriptor(
                 input_type=AuthnLoginRequestDTO,
-                output_type=AuthnTokenResponseDTO,
-                description="Authenticate with password credentials and issue a token pair.",
+                output_type=AuthnLoginResponseDTO if multi_factor else AuthnTokenResponseDTO,
+                description=(
+                    "Authenticate with password credentials and issue a token pair, or, when "
+                    "a second factor is due, a ticket for mfa_verify and no tokens."
+                    if multi_factor
+                    else "Authenticate with password credentials and issue a token pair."
+                ),
             ),
             AuthnKernelOp.REFRESH_TOKENS: OperationDescriptor(
                 input_type=AuthnRefreshRequestDTO,
@@ -457,6 +497,38 @@ def build_authn_registry(
             ),
         )
     reg = _register_second_factors(spec, ns, reg, admin_guards)
+
+    # Anonymous like login: the ticket in the body is the credential.
+    if multi_factor:
+        reg = OperationRegistry.merge(
+            reg,
+            OperationRegistry(
+                handlers={
+                    ns.key(AuthnKernelOp.MFA_CHALLENGE): _mfa_challenge,
+                    ns.key(AuthnKernelOp.MFA_VERIFY): _mfa_verify,
+                },
+            ).set_descriptors(
+                {
+                    AuthnKernelOp.MFA_CHALLENGE: OperationDescriptor(
+                        input_type=AuthnMfaChallengeRequestDTO,
+                        output_type=AuthnTotpEnrolmentDTO,
+                        description=(
+                            "Start what a pending login needs before its second factor: on an "
+                            "enrolment ticket, a TOTP enrolment whose secret is returned once."
+                        ),
+                    ),
+                    AuthnKernelOp.MFA_VERIFY: OperationDescriptor(
+                        input_type=AuthnMfaVerifyRequestDTO,
+                        output_type=AuthnLoginResponseDTO,
+                        description=(
+                            "Complete a pending login with a TOTP code (or the enrolment it "
+                            "confirms) or a recovery code, and issue a token pair."
+                        ),
+                    ),
+                },
+                namespace=ns,
+            ),
+        )
 
     # ``list_api_keys`` is a read (no mutation) — classify it QUERY, and require a
     # bound principal (self-service: you list your own keys).

@@ -17,7 +17,14 @@ from uuid import UUID, uuid4
 
 import attrs
 
-from forze.application.contracts.authn import AuthnIdentity, TotpEnrolment
+from forze.application.contracts.authn import (
+    AuthnContext,
+    AuthnIdentity,
+    AuthnResult,
+    MfaPolicy,
+    TotpEnrolment,
+    TotpFactor,
+)
 from forze.application.contracts.crypto import KeyRef, StaticKeyDirectory
 from forze.application.execution import ExecutionContext
 from forze.application.integrations.crypto import Keyring
@@ -28,6 +35,7 @@ from forze_identity.authn.adapters.challenge_store import (
     AuthnChallengeStore,
     purge_expired_challenges,
 )
+from forze_identity.authn.adapters.mfa import MfaAdapter
 from forze_identity.authn.adapters.recovery_codes import RecoveryCodesAdapter
 from forze_identity.authn.adapters.totp import TotpAdapter
 from forze_identity.authn.application.specs import (
@@ -65,10 +73,10 @@ def keyring() -> Keyring:
     )
 
 
-def challenge_store(ctx: ExecutionContext) -> AuthnChallengeStore:
+def challenge_store(ctx: ExecutionContext, *, qry: Any = None) -> AuthnChallengeStore:
     return AuthnChallengeStore(
         token_svc=ChallengeTokenService(pepper=CHALLENGE_PEPPER),
-        qry=ctx.doc.query(challenge_spec),
+        qry=qry or ctx.doc.query(challenge_spec),
         cmd=ctx.doc.command(challenge_spec),
     )
 
@@ -95,6 +103,32 @@ def recovery_adapter(ctx: ExecutionContext, **kwargs: Any) -> RecoveryCodesAdapt
         cmd=ctx.doc.command(recovery_code_set_spec),
         **kwargs,
     )
+
+
+MFA_ROUTE = "main"
+"""The route the multi-factor adapters serve unless told otherwise."""
+
+
+def mfa_adapter(ctx: ExecutionContext, **kwargs: Any) -> MfaAdapter:
+    """The multi-factor login over the TOTP and recovery adapters, without a lockout unless
+    given; the policy asks for TOTP when the principal holds it."""
+
+    kwargs.setdefault("route", MFA_ROUTE)
+    kwargs.setdefault("policy", MfaPolicy(mode="optional", factors=frozenset({"totp", "recovery_code"})))
+    kwargs.setdefault("challenges", challenge_store(ctx))
+    kwargs.setdefault("totp", totp_adapter(ctx))
+    kwargs.setdefault("recovery_codes", recovery_adapter(ctx))
+    kwargs.setdefault("acknowledge_no_lockout", kwargs.get("lockout") is None)
+
+    return MfaAdapter(**kwargs)
+
+
+def first_factor(principal: UUID, at: datetime) -> AuthnResult:
+    """A password login's result for *principal*, the password checked at *at*."""
+
+    context = AuthnContext(amr=frozenset({"pwd"}), auth_time=at)
+
+    return AuthnResult(identity=AuthnIdentity(principal_id=principal, context=context))
 
 
 @contextmanager
@@ -278,3 +312,60 @@ async def run_recovery_concurrency_scenario(ctx: ExecutionContext) -> None:
         await _outcomes(gated.consume(principal, codes[2]), gated.consume(principal, codes[2]))
     ) == ["invalid_credentials", "passed"]
     assert await adapter.remaining(AuthnIdentity(principal_id=principal)) == 7
+
+
+# ....................... #
+
+
+async def run_mfa_ticket_concurrency_scenario(ctx: ExecutionContext) -> None:
+    """Concurrent verifications of one ticket never exceed its attempts, and a ticket that
+    completed a login is not accepted again."""
+
+    principal = uuid4()
+
+    with frozen_clock() as clock:
+        enrolment = await enrol(totp_adapter(ctx), principal, clock.instant)
+        mfa = mfa_adapter(ctx)
+        pending = await mfa.begin(first_factor(principal, clock.instant), lockout_key="k")
+
+        if pending is None:
+            raise AssertionError("a principal holding TOTP gets a ticket")
+
+        # Three wrong guesses read the ticket at one revision: one claims its attempt, the
+        # others lose the claim before any code is checked.
+        gated = mfa_adapter(ctx, challenges=challenge_store(ctx, qry=GatedReads(ctx.doc.query(challenge_spec), parties=3)))
+        guesses = [gated.verify(pending.ticket, TotpFactor(code=wrong_code(enrolment.secret, clock.instant))) for _ in range(3)]
+
+        assert sorted(await _outcomes(*guesses)) == [
+            "invalid_credentials",
+            "mfa_ticket_invalid",
+            "mfa_ticket_invalid",
+        ]
+
+        row = await challenge_store(ctx).find_live("mfa_ticket", pending.ticket)
+
+        assert row is not None and row.attempts == 1
+
+        clock.instant += timedelta(seconds=30)
+        code = code_for(enrolment, clock.instant)
+        result = await mfa.verify(pending.ticket, TotpFactor(code=code))
+
+        assert result.identity.principal_id == principal
+        assert await challenge_store(ctx).find_live("mfa_ticket", pending.ticket) is None
+
+        # Two completions of one fresh ticket, released together: exactly one consumes it.
+        clock.instant += timedelta(seconds=30)
+        pending = await mfa.begin(first_factor(principal, clock.instant), lockout_key="k")
+
+        if pending is None:
+            raise AssertionError("a principal holding TOTP gets a ticket")
+
+        code = code_for(enrolment, clock.instant)
+        gated = mfa_adapter(ctx, challenges=challenge_store(ctx, qry=GatedReads(ctx.doc.query(challenge_spec))))
+
+        assert sorted(
+            await _outcomes(
+                gated.verify(pending.ticket, TotpFactor(code=code)),
+                gated.verify(pending.ticket, TotpFactor(code=code)),
+            )
+        ) == ["mfa_ticket_invalid", "passed"]

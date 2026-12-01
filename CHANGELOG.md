@@ -59,6 +59,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **TOTP secrets are sealed by the keyring** and bound to their principal. Startup refuses TOTP without a keyring or `lockout` unless `TotpConfig` acknowledges it. Three new tables (`spec_contributions(second_factors=True)`); `authn_challenge_purge_lifecycle_step()` deletes expired challenges.
 
+- **Multi-factor login.** With `MfaPolicy(mode=...)` other than `"off"` and `AuthnDepsModule(mfa=...)`, a password login owing a second factor gets a ticket and no tokens or cookies; `POST /mfa/verify` completes it, and `POST /mfa/challenge` starts TOTP enrolment on an enrolment ticket.
+
+- **Factor events.** TOTP enrolment and removal emit `FACTOR_ENROLLED` and `FACTOR_REMOVED`, and generating recovery codes emits `RECOVERY_CODES_GENERATED`.
+
 ### Changed
 
 - **`TokenLifecyclePort` gains `reissue_tokens(identity)`** (**Breaking**): a lifecycle implementing the port itself must add it, or raise `reauthentication_unavailable`. `AuthnKernelOp` gains `REAUTHENTICATE`, registered only with `MfaPolicy(reauthentication=True)`, so `include=set(AuthnKernelOp)` needs that policy.
