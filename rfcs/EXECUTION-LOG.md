@@ -10398,6 +10398,7 @@ proposed row on 2026-12-01; each is appended to RFC 0086 as rows 62 to 70.
 - §5.6's `mfa_verify` shape and sample body are departed from by D-417 and D-418.
 - §5.6 steps 4, 7 and 9 are overridden by D-421, which a review of the RFC found.
 - Rows 35, 42 and 43 (`ASSUMED`) are filled in or widened by D-419, D-420 and D-422.
+- D-422 also adds the factor events that rows 51 and 59 left to P4.
 
 **Drift count: 2.** Nine entries, D-415 to D-423: two `drift`, seven `spec-gap`.
 
@@ -10477,12 +10478,20 @@ proposed row on 2026-12-01; each is appended to RFC 0086 as rows 62 to 70.
 - **Class:** `spec-gap`.
 - **Action:** accepted by the maintainer, 2026-12-01; row 68.
 
-## D-422 — The lock and ticket events carry their stage and factors
+## D-422 — The login's events, and the factor events P4 was to add
 
-- **Touches:** row 35 (`ASSUMED`).
-- **Built:** a locked ticket key emits `LOGIN_LOCKED` with
-  `details={"stage": "second_factor"}`, and `SECOND_FACTOR_REQUIRED` carries `factors`
-  (comma-joined) and `enrol`.
+- **Touches:** row 35 (`ASSUMED`), and rows 51 and 59, which leave TOTP's enrolment and
+  removal events and recovery-code generation's event to P4.
+- **Built:**
+  - a locked ticket key emits `LOGIN_LOCKED` with `details={"stage": "second_factor"}`, and
+    `SECOND_FACTOR_REQUIRED` carries `factors` (comma-joined) and `enrol`;
+  - TOTP's confirmation emits `FACTOR_ENROLLED` with `factor="totp"`, its disable and reset
+    `FACTOR_REMOVED` with `revoked_by` (`owner` or `admin`), and recovery-code generation
+    `RECOVERY_CODES_GENERATED` with `count`. A removal that finds nothing enrolled emits
+    nothing. P4 adds the three kinds; P5 adds the first two as well, and whichever of P4 and
+    P5 merges second keeps one definition.
+- **Found:** the first build of P4 left these events out; a review of this log on #1014
+  pointed at rows 51 and 59.
 - **Class:** `spec-gap`.
 - **Action:** accepted by the maintainer, 2026-12-01; row 69.
 
@@ -10497,3 +10506,38 @@ proposed row on 2026-12-01; each is appended to RFC 0086 as rows 62 to 70.
   (row 40).
 - **Class:** `spec-gap`.
 - **Action:** accepted by the maintainer, 2026-12-01; row 70.
+
+## Decision-row outcomes — 2026-12-01 (RFC 0086 P2 to P5)
+
+The maintainer accepted every row proposed by Units 43 to 45 as written. Rows 44 to 52 came
+with Unit 43, rows 54 to 61 with Unit 44 and rows 62 to 70 with Unit 45; row 53 has its own
+table above.
+
+| RFC | Row | Outcome | Grade | Decision | From |
+|---|---|---|---|---|---|
+| 0086 | 44 | Accepted | `ASSUMED` | The per-principal lockout key is `principal_digest(id)`, a key space apart from the login's | D-397 |
+| 0086 | 45 | Accepted | `ASSUMED` | A password re-check also counts on the account's logins | D-398 |
+| 0086 | 46 | Accepted | `ASSUMED` | `forze_mock` gains a re-check port | D-399 |
+| 0086 | 47 | Accepted | `ASSUMED` | `reauthentication_unavailable` is a 403, a reissue that loses its revision check answers `session_revoked`, and a locked re-check emits `LOGIN_LOCKED` | D-400 |
+| 0086 | 48 | Accepted | `ASSUMED` | `recheck_window` lives on `MfaPolicy` | D-401 |
+| 0086 | 49 | Accepted | `ASSUMED` | The second-factor specs are opt-in for the inventory | D-402 |
+| 0086 | 50 | Accepted | `ASSUMED` | A missing keyring refuses through the registry's requirement | D-403 |
+| 0086 | 51 | Accepted | `ASSUMED` | TOTP details: replay, the purge, the events P3 adds and the refusal codes | D-404 |
+| 0086 | 52 | Accepted | `ASSUMED` | `SecondFactor` and `MfaPolicy` grow by phase | D-405 |
+| 0086 | 54 | Accepted | `ASSUMED` | A passkey's lockout key is `sha256("lockout-webauthn:" + rawId)` | D-407 |
+| 0086 | 55 | Accepted | `ASSUMED` | Flags and response shape are checked as registered | D-408 |
+| 0086 | 56 | Accepted | `ASSUMED` | Startup also refuses three more relying-party settings | D-409 |
+| 0086 | 57 | Accepted | `ASSUMED` | `webauthn_registration_failed` is a 400, and labels are bounded | D-410 |
+| 0086 | 58 | Accepted | `ASSUMED` | After a stale counter write the re-read applies the counter rule again | D-411 |
+| 0086 | 59 | Accepted | `ASSUMED` | The passkey adapters emit `FACTOR_ENROLLED` and `FACTOR_REMOVED` | D-412 |
+| 0086 | 60 | Accepted | `ASSUMED` | Eligibility, re-registration and where the unique credential id is enforced | D-413 |
+| 0086 | 61 | Accepted | `ASSUMED` | Hint decoys assume an exact login lookup | D-414 |
+| 0086 | 62 | Accepted | `ASSUMED` | An enrolment ticket's `enrolment_id` is the TOTP enrolment's own token | D-415 |
+| 0086 | 63 | Accepted | `ASSUMED` | Before P6, `mfa_challenge` answers a TOTP enrolment only | D-416 |
+| 0086 | 64 | Accepted | `ASSUMED` | The verify body names its factor by its field | D-417 |
+| 0086 | 65 | Accepted | `ASSUMED` | A pending login's body also carries `access_token_type` | D-418 |
+| 0086 | 66 | Accepted | `ASSUMED` | `factor_unavailable` is a 400 | D-419 |
+| 0086 | 67 | Accepted | `ASSUMED` | An offered factor the route does not wire refuses construction | D-420 |
+| 0086 | 68 | Accepted | `ASSUMED` | A ticket's failures count on the principal key too, and no completed login resets it | D-421 |
+| 0086 | 69 | Accepted | `ASSUMED` | The login's events, and the factor events P4 was to add | D-422 |
+| 0086 | 70 | Accepted | `ASSUMED` | P4 ships no passkey rule | D-423 |
