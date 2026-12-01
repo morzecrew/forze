@@ -167,7 +167,7 @@ class MongoDurableScheduleStore(TenancyMixin, DurableScheduleStorePort):
             limit=limit,
         )
 
-        return [_record_from_row(row) for row in rows]
+        return [attrs.evolve(_record_from_row(row), claimed_at=due_by) for row in rows]
 
     # ....................... #
 

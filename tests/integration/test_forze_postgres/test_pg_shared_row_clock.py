@@ -7,6 +7,7 @@ process's clock somewhere else, so only the database clock can make it pass.
 
 # covers: OutboxQueryPort.claim_pending
 # covers: OutboxQueryPort.mark_published
+# covers: OutboxQueryPort.mark_retry
 # covers: OutboxQueryPort.reclaim_stale_processing
 # covers: OutboxAdminPort.oldest_pending_age
 # covers: DurableScheduleStorePort.claim_due
@@ -211,6 +212,41 @@ async def test_a_relay_whose_clock_runs_ahead_leaves_a_live_claim_alone(
     assert len(published) == 1
 
 
+async def test_a_relay_whose_clock_lags_backs_a_retry_off_on_the_database_clock(
+    clock: PgClock, outbox_table: str
+) -> None:
+    async def refuse(claim: OutboxClaim, payload: Any) -> None:
+        del claim, payload
+        raise RuntimeError("broker down")
+
+    runtime = _runtime(clock.client, PostgresOutboxConfig(relation=("public", outbox_table)))
+    backoff = timedelta(minutes=1)
+
+    async with runtime.scope():
+        ctx = runtime.get_context()
+        store = ctx.outbox.query(_SPEC)
+
+        async def relay() -> Any:
+            return await relay_outbox_claims(
+                ctx,
+                outbox_spec=_SPEC,
+                publish_one=refuse,
+                retry_base_delay=backoff,
+                retry_max_backoff=backoff,
+            )
+
+        # An hour behind, the process would set a retry that is already ripe.
+        with _app_clock(_DB - timedelta(hours=1)):
+            await _stage(store, "refused")  # type: ignore[arg-type]
+            assert (await relay()).retried == 1
+            assert (await relay()).claimed == 0
+
+        await clock.advance(backoff + timedelta(seconds=1))
+
+        with _app_clock(_DB - timedelta(hours=1)):
+            assert (await relay()).claimed == 1
+
+
 async def test_staging_claiming_and_publishing_stamp_the_database_clock(
     clock: PgClock, outbox_table: str
 ) -> None:
@@ -386,7 +422,7 @@ async def test_a_schedule_falls_due_on_the_database_clock(
             schedule_id=schedule_id, name="fn", cron="* * * * *", next_fire_at=next_fire_at
         )
 
-    await schedules.put(record("due", _DB - timedelta(minutes=1)))
+    await schedules.put(record("due", _DB - timedelta(minutes=30)))
     await schedules.put(record("early", _DB + timedelta(minutes=30)))
 
     # An hour behind, the process would fire "due" late; an hour ahead, "early" too soon.
@@ -395,11 +431,24 @@ async def test_a_schedule_falls_due_on_the_database_clock(
 
     fired = await schedules.load("due")
     assert fired is not None
-    # On from the instant it fired, never back to the process's own past.
-    assert fired.next_fire_at == _DB
+    # On from the database's instant: the occurrences it missed are skipped, not fired one
+    # per tick from the process's own past.
+    assert fired.next_fire_at == _DB + timedelta(minutes=1)
+
+    with _app_clock(_DB - timedelta(hours=1)):
+        assert await scheduler.tick(ctx) == 0
 
     with _app_clock(_DB + timedelta(hours=1)):
-        assert await scheduler.tick(ctx) == 1  # "due" at 00:00, and not "early"
+        assert await scheduler.tick(ctx) == 0  # neither "due" at 00:01 nor "early"
+
+    await clock.advance(timedelta(minutes=1))
+
+    # An hour ahead, the process would skip the hour of occurrences still to come.
+    with _app_clock(_DB + timedelta(hours=1)):
+        assert await scheduler.tick(ctx) == 1
+
+    fired = await schedules.load("due")
+    assert fired is not None and fired.next_fire_at == _DB + timedelta(minutes=2)
 
     early = await schedules.load("early")
     assert early is not None and early.next_fire_at == _DB + timedelta(minutes=30)

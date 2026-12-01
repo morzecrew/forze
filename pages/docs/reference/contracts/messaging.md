@@ -73,7 +73,7 @@ relay. See [Transactional outbox](../../recipes/transactional-outbox.md).
 | `claim_pending` | `claim_pending(*, limit=None)` | claim a batch for relay; skips rows whose `available_at` is in the future |
 | `mark_published` | `mark_published(ids)` | mark relayed |
 | `mark_failed` | `mark_failed(ids, *, error=None)` | mark terminally failed (operator re-drives) |
-| `mark_retry` | `mark_retry(ids, *, attempts, available_at, error=None)` | reschedule for a future retry with the durable attempt counter |
+| `mark_retry` | `mark_retry(ids, *, attempts, available_at=None, available_in=None, error=None)` | reschedule for a future retry with the durable attempt counter: claimable at `available_at`, or after `available_in` by the store's clock; neither, at once |
 | `reclaim_stale_processing` | `reclaim_stale_processing(*, older_than=None, stale_after=None)` | reset stuck rows to pending: claimed more than `stale_after` ago by the store's clock, or before `older_than`; pass one |
 | `requeue_failed` | `requeue_failed(ids)` | re-drive failed rows; resets `attempts` to 0 |
 

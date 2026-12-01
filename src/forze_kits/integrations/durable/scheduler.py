@@ -63,9 +63,10 @@ class DurableScheduler:
 
     Which schedules are due is the store's call, on its own clock where it has one, so
     schedulers on hosts whose clocks disagree fire the same schedules. The next occurrence is
-    counted from the ambient :class:`~forze.base.primitives.TimeSource`, and never from before
-    the instant that fired, so schedules are deterministic under simulation (pass *now* to pin
-    both in a test).
+    counted from the instant the store found the schedule due, or from the ambient
+    :class:`~forze.base.primitives.TimeSource` for a store that does not report one, and never
+    from before the instant that fired, so schedules are deterministic under simulation (pass
+    *now* to pin both in a test).
     """
 
     telemetry: DurableTelemetry | None = None
@@ -158,15 +159,16 @@ class DurableScheduler:
                         tenant_id=schedule.tenant_id,
                     )
 
-                    # Counted on from the fired instant when this process's clock lags the
-                    # store's: from its own past, the schedule would move back and fire every
-                    # occurrence in between.
+                    # Counted on from the instant the store found it due: on this process's
+                    # clock, one running ahead would skip occurrences still to come, and one
+                    # lagging would fire each missed one on its own tick. Never from before
+                    # the fired instant, for a store that does not report one.
                     advanced = await schedules.advance(
                         schedule.schedule_id,
                         from_fire_at=schedule.next_fire_at,
                         to_fire_at=next_cron_fire(
                             schedule.cron,
-                            after=max(moment, schedule.next_fire_at),
+                            after=max(schedule.claimed_at or moment, schedule.next_fire_at),
                             tz=schedule.tz,
                         ),
                     )

@@ -73,7 +73,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `InferenceHttpClient.initialize` and `HttpClient.initialize` close a `transport` given to a client that is already open, which keeps the one it holds. `HttpClient` also closes it when the client cannot be built.
 
-- **Postgres outbox and schedule rows run on the database's clock.** Claims, reclaims, publishes and due schedules use it, so a relay whose host clock runs ahead no longer reclaims a live claim and publishes it twice. The relay calls `reclaim_stale_processing(stale_after=...)`, which a custom outbox store must accept.
+- **Postgres outbox and schedule rows run on the database's clock** (**Breaking**): claims, reclaims, retries, publishes and due schedules use it, so a relay whose host clock runs ahead no longer reclaims a live claim and publishes it twice. A custom outbox store must accept `reclaim_stale_processing(stale_after=...)` and `mark_retry(available_in=...)`, and a custom schedule store `claim_due(now=None)`, which `DurableScheduler.tick` passes; its records may set `claimed_at`.
 
 ### Security
 

@@ -88,7 +88,7 @@ class MockDurableScheduleStore(DurableScheduleStorePort):
                 key=lambda data: data["next_fire_at"],
             )
 
-            return [_to_record(data) for data in due[:limit]]
+            return [attrs.evolve(_to_record(data), claimed_at=due_by) for data in due[:limit]]
 
     # ....................... #
 

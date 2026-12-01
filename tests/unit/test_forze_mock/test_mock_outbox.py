@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import timedelta
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from pydantic import BaseModel
@@ -165,7 +165,13 @@ async def test_mock_outbox_reclaim_stale_processing() -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "bound", [{}, {"older_than": utcnow(), "stale_after": timedelta(minutes=5)}]
+    "bound",
+    [
+        {},
+        {"older_than": utcnow(), "stale_after": timedelta(minutes=5)},
+        {"stale_after": timedelta(0)},
+    ],
+    ids=["neither", "both", "not-positive"],
 )
 async def test_mock_outbox_reclaim_takes_exactly_one_bound(bound: dict[str, object]) -> None:
     outbox_spec = OutboxSpec(name="events", codec=PydanticModelCodec(_EventPayload))
@@ -178,6 +184,68 @@ async def test_mock_outbox_reclaim_takes_exactly_one_bound(bound: dict[str, obje
             await query.reclaim_stale_processing(**bound)  # type: ignore[arg-type]
 
     assert refused.value.code == "outbox_reclaim_bound"
+
+
+def _processing_row(row_id: UUID) -> MockOutboxRow:
+    return MockOutboxRow(
+        id=row_id,
+        outbox_route="events",
+        event_id=uuid4(),
+        event_type="job.requested",
+        payload={"n": 1},
+        status=OutboxStatus.PROCESSING,
+        tenant_id=None,
+        execution_id=None,
+        correlation_id=None,
+        causation_id=None,
+        occurred_at=utcnow(),
+        created_at=utcnow(),
+        processing_at=utcnow(),
+    )
+
+
+@pytest.mark.asyncio
+async def test_mock_outbox_retry_after_a_delay_is_due_that_long_from_now() -> None:
+    outbox_spec = OutboxSpec(name="events", codec=PydanticModelCodec(_EventPayload))
+    runtime = ExecutionRuntime(deps=DepsRegistry.from_modules(MockDepsModule()).freeze())
+
+    async with runtime.scope():
+        ctx = runtime.get_context()
+        state = ctx.deps.provide(MockStateDepKey)
+        row_id = uuid4()
+        state.outbox_rows["events"] = [_processing_row(row_id)]
+        before = utcnow()
+
+        query = ctx.outbox.query(outbox_spec)
+        assert await query.mark_retry([row_id], attempts=1, available_in=timedelta(minutes=1)) == 1
+
+        available_at = state.outbox_rows["events"][0].available_at
+        assert available_at is not None
+        assert before + timedelta(minutes=1) <= available_at <= utcnow() + timedelta(minutes=1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "due",
+    [
+        {"available_at": utcnow(), "available_in": timedelta(minutes=1)},
+        {"available_in": timedelta(seconds=-1)},
+    ],
+    ids=["both", "negative"],
+)
+async def test_mock_outbox_retry_refuses_a_due_time_it_cannot_honour(
+    due: dict[str, object],
+) -> None:
+    outbox_spec = OutboxSpec(name="events", codec=PydanticModelCodec(_EventPayload))
+    runtime = ExecutionRuntime(deps=DepsRegistry.from_modules(MockDepsModule()).freeze())
+
+    async with runtime.scope():
+        query = runtime.get_context().outbox.query(outbox_spec)
+
+        with pytest.raises(CoreException) as refused:
+            await query.mark_retry([uuid4()], attempts=1, **due)  # type: ignore[arg-type]
+
+    assert refused.value.kind == "validation"
 
 
 @pytest.mark.asyncio

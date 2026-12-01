@@ -25,6 +25,7 @@ from forze.application.contracts.outbox import (
     OutboxStatus,
     StagedOutboxEntry,
     TransactionalOutboxPasses,
+    check_retry_due,
     reclaim_bound,
 )
 from forze.application.contracts.querying import QueryValueCaster
@@ -35,6 +36,13 @@ from forze_postgres.execution.deps.configs.outbox import PostgresOutboxConfig
 from forze_postgres.kernel.client import PostgresClientPort
 from forze_postgres.kernel.gateways.base import PostgresQualifiedName
 from forze_postgres.kernel.relation import resolve_postgres_qname
+
+# ----------------------- #
+
+_RETRY_DUE = sql.SQL(
+    "COALESCE(%(available_at)s::timestamptz, statement_timestamp() + %(available_in)s::interval)"
+)
+"""A retry's due time: the instant given, or the delay given on the database clock."""
 
 # ----------------------- #
 
@@ -599,17 +607,20 @@ class PostgresOutboxStore[M: BaseModel](
         ids: Sequence[UUID],
         *,
         attempts: int,
-        available_at: datetime | None,
+        available_at: datetime | None = None,
+        available_in: timedelta | None = None,
         error: str | None = None,
     ) -> int:
+        check_retry_due(available_at=available_at, available_in=available_in)
+        due = {"available_at": available_at, "available_in": available_in}
+
         if self.transactional_passes:
             return await self._update_claimed(
                 ids,
                 sql.SQL(
-                    "attempts = %(attempts)s, available_at = %(available_at)s, "
-                    "last_error = %(last_error)s"
-                ),
-                {"attempts": attempts, "available_at": available_at, "last_error": error},
+                    "attempts = %(attempts)s, available_at = {due}, last_error = %(last_error)s"
+                ).format(due=_RETRY_DUE),
+                {"attempts": attempts, **due, "last_error": error},
             )
 
         if not ids:
@@ -621,7 +632,7 @@ class PostgresOutboxStore[M: BaseModel](
             "pending": OutboxStatus.PENDING.value,
             "processing": OutboxStatus.PROCESSING.value,
             "attempts": attempts,
-            "available_at": available_at,
+            **due,
             "last_error": error,
         }
 
@@ -631,12 +642,12 @@ class PostgresOutboxStore[M: BaseModel](
             SET status = %(pending)s,
                 processing_at = NULL,
                 attempts = %(attempts)s,
-                available_at = %(available_at)s,
+                available_at = {due},
                 last_error = %(last_error)s
             WHERE id = ANY(%(ids)b::uuid[])
               AND status = %(processing)s
             """
-        ).format(table=table.ident())
+        ).format(table=table.ident(), due=_RETRY_DUE)
 
         rowcount = await self.client.execute(stmt, params, return_rowcount=True)
         return int(rowcount or 0)

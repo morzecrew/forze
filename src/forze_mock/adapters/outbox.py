@@ -19,6 +19,7 @@ from forze.application.contracts.outbox import (
     OutboxSpec,
     OutboxStatus,
     StagedOutboxEntry,
+    check_retry_due,
     reclaim_bound,
 )
 from forze.base.primitives import utcnow, uuid7
@@ -226,11 +227,17 @@ class MockOutboxStore[M: BaseModel](MockTenancyMixin, OutboxQueryPort, OutboxAdm
         ids: Sequence[UUID],
         *,
         attempts: int,
-        available_at: datetime | None,
+        available_at: datetime | None = None,
+        available_in: timedelta | None = None,
         error: str | None = None,
     ) -> int:
+        check_retry_due(available_at=available_at, available_in=available_in)
+
         if not ids:
             return 0
+
+        if available_in is not None:
+            available_at = utcnow() + available_in
 
         id_set = set(as_uuid_pks(ids))
         route = self._route()

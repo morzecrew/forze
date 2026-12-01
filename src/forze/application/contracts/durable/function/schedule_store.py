@@ -49,6 +49,10 @@ class DurableScheduleRecord:
     tenant_id: UUID | None = None
     """Owning tenant (tagged tier); ``None`` for single-tenant deployments."""
 
+    claimed_at: datetime | None = None
+    """The instant :meth:`DurableScheduleStorePort.claim_due` found the schedule due at; ``None``
+    on a record read any other way."""
+
 
 # ....................... #
 
@@ -93,7 +97,9 @@ class DurableScheduleStorePort(Protocol):
         """Return up to *limit* enabled schedules due at *now* (``next_fire_at <= now``).
 
         Without *now*, it is the store's own clock where it has one, so schedulers on hosts
-        whose clocks disagree agree on what is due. Pass *now* to pin the instant.
+        whose clocks disagree agree on what is due. Pass *now* to pin the instant. Each record
+        carries the instant it was found due at as ``claimed_at``, which the scheduler counts
+        the next occurrence from.
 
         Uses ``FOR UPDATE SKIP LOCKED`` to reduce cross-scanner contention; correctness does
         not depend on it (the run idempotency key + :meth:`advance` CAS make firing
