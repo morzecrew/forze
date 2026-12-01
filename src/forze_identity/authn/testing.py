@@ -183,6 +183,15 @@ class SoftwareAuthenticator:
             user_handle=_unb64(options["user"]["id"]),
             discoverable=self.discoverable and resident != "discouraged",
         )
+        # A discoverable credential replaces the one held for the same account at the RP.
+        if credential.discoverable:
+            for held in list(self.credentials.values()):
+                if held.discoverable and (held.rp_id, held.user_handle) == (
+                    rp_id,
+                    credential.user_handle,
+                ):
+                    del self.credentials[held.credential_id]
+
         self.credentials[credential.credential_id] = credential
         self.credential_id = None
 

@@ -3,6 +3,7 @@ it: canonical CBOR, the ids it is told to use, and the refusals a browser makes.
 
 from __future__ import annotations
 
+import base64
 from typing import Any
 
 import pytest
@@ -46,6 +47,19 @@ def test_a_credential_the_options_exclude_is_not_created_again() -> None:
         device.create(_options(excludeCredentials=[{"type": "public-key", "id": held}]))
 
     assert len(device.credentials) == 1
+
+
+def test_a_discoverable_credential_replaces_the_accounts_earlier_one() -> None:
+    device = SoftwareAuthenticator(origin=_ORIGIN)
+    discoverable = {"residentKey": "required"}
+    bob = {"id": "BBBB", "name": "bob", "displayName": "bob"}
+    device.create(_options(authenticatorSelection=discoverable))
+    kept = device.create(_options(user=bob, authenticatorSelection=discoverable))["rawId"]
+    later = device.create(_options(authenticatorSelection=discoverable))["rawId"]
+
+    # One discoverable credential per account at the relying party: alice's latest, and bob's.
+    held = {base64.urlsafe_b64encode(cid).rstrip(b"=").decode() for cid in device.credentials}
+    assert held == {kept, later}
 
 
 def test_a_device_without_discoverable_credentials_refuses_options_requiring_one() -> None:
