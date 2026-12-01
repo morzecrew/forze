@@ -47,12 +47,9 @@ CONFIG = WebAuthnConfig(rp_id="example.com", rp_name="Example", origins={ORIGIN}
 def webauthn_adapter(ctx: ExecutionContext, **kwargs: Any) -> WebAuthnAdapter:
     kwargs.setdefault("config", CONFIG)
     kwargs.setdefault("qry", ctx.doc.query(webauthn_credential_spec))
+    kwargs.setdefault("cmd", ctx.doc.command(webauthn_credential_spec))
 
-    return WebAuthnAdapter(
-        challenges=challenge_store(ctx),
-        cmd=ctx.doc.command(webauthn_credential_spec),
-        **kwargs,
-    )
+    return WebAuthnAdapter(challenges=challenge_store(ctx), **kwargs)
 
 
 def lifecycle_adapter(ctx: ExecutionContext, **kwargs: Any) -> WebAuthnCredentialLifecycleAdapter:
@@ -147,7 +144,8 @@ async def run_passkey_scenario(ctx: ExecutionContext) -> None:
     # A credential id is registered once, for anyone.
     copy = authenticator(credential_id=next(iter(phone.credentials)))
     assert await outcome(register(adapter, copy, other)) == "webauthn_registration_failed"
-    copy.credential_id = next(iter(phone.credentials))
+    # A fresh device: one holding the id would refuse the options' exclusion, as a browser does.
+    copy = authenticator(credential_id=next(iter(phone.credentials)))
     assert await outcome(register(adapter, copy, principal)) == "webauthn_registration_failed"
 
     listed = {info.credential_id: info for info in await lifecycle.list_principal(principal)}
@@ -158,7 +156,7 @@ async def run_passkey_scenario(ctx: ExecutionContext) -> None:
     stored = await ctx.doc.query(webauthn_credential_spec).find(
         filters={"$values": {"credential_id": first.credential_id}}
     )
-    assert stored is not None and stored.sign_count == 2
+    assert stored is not None and stored.sign_count == 1
 
     await lifecycle.revoke(AuthnIdentity(principal_id=principal), first.credential_id)
     assert await outcome(login(adapter, phone)) == "invalid_credentials"

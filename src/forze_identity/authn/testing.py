@@ -43,8 +43,8 @@ def _head(major: int, length: int) -> bytes:
 
 
 def cbor_encode(value: object) -> bytes:
-    """Canonical CBOR (RFC 8949 §4.2.3 as CTAP2 applies it) of ints, bytes, text, lists, maps,
-    booleans and ``None``; map keys sorted by encoded length, then bytewise."""
+    """Canonical CBOR (CTAP2's form) of ints, bytes, text, lists, maps, booleans and ``None``;
+    map keys sorted by major type, then encoded length, then bytewise."""
 
     match value:
         case bool():
@@ -69,7 +69,7 @@ def cbor_encode(value: object) -> bytes:
         case dict():
             items = sorted(
                 ((cbor_encode(k), cbor_encode(v)) for k, v in value.items()),  # pyright: ignore[reportUnknownVariableType]
-                key=lambda kv: (len(kv[0]), kv[0]),
+                key=lambda kv: (kv[0][0] >> 5, len(kv[0]), kv[0]),
             )
             return _head(5, len(items)) + b"".join(k + v for k, v in items)
 
@@ -89,6 +89,8 @@ class SoftwareCredential:
     rp_id: str
     user_handle: bytes = attrs.field(repr=False)
     sign_count: int = 0
+    discoverable: bool = True
+    """Whether a login without ``allowCredentials`` can select it."""
 
 
 @attrs.define(slots=True, kw_only=True)
@@ -113,7 +115,11 @@ class SoftwareAuthenticator:
 
     counter: Literal["increment", "fixed", "zero"] = "increment"
     """``increment`` adds one per signature, ``fixed`` repeats the credential's count, ``zero``
-    always reports 0, as a synced passkey does."""
+    always reports 0, as a synced passkey does. A registration reports the count as it stands."""
+
+    discoverable: bool = True
+    """Whether it can create discoverable credentials. When not, its credentials sign only for
+    options that list their id, and options requiring a discoverable one are refused."""
 
     corrupt_signature: bool = False
     """Flip a bit of the signature."""
@@ -141,14 +147,37 @@ class SoftwareAuthenticator:
     # ....................... #
 
     def create(self, options: Mapping[str, Any]) -> dict[str, Any]:
-        """Answer ``PublicKeyCredentialCreationOptionsJSON`` with a ``RegistrationResponseJSON``."""
+        """Answer ``PublicKeyCredentialCreationOptionsJSON`` with a ``RegistrationResponseJSON``.
+
+        :raises ValueError: as a browser refuses: it holds a credential the options exclude, or
+            the options require a discoverable credential it cannot create.
+        """
 
         rp_id = options["rp"]["id"]
+        excluded = {_unb64(item["id"]) for item in options.get("excludeCredentials", [])}
+
+        if any(
+            held.rp_id == rp_id
+            for held in self.credentials.values()
+            if held.credential_id in excluded
+        ):
+            raise ValueError("InvalidStateError: the authenticator holds an excluded credential")
+
+        selection = options.get("authenticatorSelection", {})
+
+        if selection.get("residentKey") == "required" and not self.discoverable:
+            raise ValueError("NotAllowedError: the authenticator cannot create a discoverable one")
+
         credential = SoftwareCredential(
-            credential_id=self.credential_id or secure_random_bytes(self.credential_id_length),
+            credential_id=(
+                self.credential_id
+                if self.credential_id is not None
+                else secure_random_bytes(self.credential_id_length)
+            ),
             key=ec.generate_private_key(ec.SECP256R1()),
             rp_id=rp_id,
             user_handle=_unb64(options["user"]["id"]),
+            discoverable=self.discoverable and selection.get("residentKey") != "discouraged",
         )
         self.credentials[credential.credential_id] = credential
         self.credential_id = None
@@ -195,7 +224,8 @@ class SoftwareAuthenticator:
 
     def get(self, options: Mapping[str, Any]) -> dict[str, Any]:
         """Answer ``PublicKeyCredentialRequestOptionsJSON`` with an
-        ``AuthenticationResponseJSON``, signed by the first held credential the options allow."""
+        ``AuthenticationResponseJSON``, signed by the first held credential the options allow:
+        one they list, or with no list, a discoverable one."""
 
         rp_id = options["rpId"]
         allowed = {_unb64(item["id"]) for item in options.get("allowCredentials", [])}
@@ -203,7 +233,8 @@ class SoftwareAuthenticator:
             (
                 held
                 for held in self.credentials.values()
-                if held.rp_id == rp_id and (not allowed or held.credential_id in allowed)
+                if held.rp_id == rp_id
+                and (held.credential_id in allowed if allowed else held.discoverable)
             ),
             None,
         )
@@ -256,7 +287,8 @@ class SoftwareAuthenticator:
             | (_AT if attested else 0)
         )
 
-        if self.counter == "increment":
+        # A signature advances the count; a registration signs nothing.
+        if self.counter == "increment" and not attested:
             credential.sign_count += 1
 
         count = 0 if self.counter == "zero" else credential.sign_count
