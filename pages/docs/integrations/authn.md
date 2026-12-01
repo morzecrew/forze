@@ -125,6 +125,8 @@ what is wired.
 | Password verifier | `Argon2PasswordVerifier` | `PasswordVerifierDepKey` |
 | API-key verifier | `HmacApiKeyVerifier` | `ApiKeyVerifierDepKey` |
 | Principal resolver | `JwtNativeUuidResolver` | `PrincipalResolverDepKey` |
+| TOTP enrolment | `TotpAdapter` | `TotpLifecycleDepKey` |
+| Recovery codes | `RecoveryCodesAdapter` | `RecoveryCodesDepKey` |
 
 ## Step-up
 
@@ -209,13 +211,14 @@ module = AuthnDepsModule(
 ```
 
 `build_authn_registry(spec)` then registers `reauthenticate` behind `AuthnRequired`, and
-`attach_authn_routes` serves it as `POST /reauthenticate` with a `{"password": ...}` body. It
-answers a token pair like login. In cookie mode it rotates both cookies behind the same CSRF
-gate. Without `MfaPolicy(reauthentication=True)` nothing registers, so the routes and the
+`attach_authn_routes` serves it as `POST /reauthenticate` with a `{"password": ...}` body, or
+`{"totp_code": ...}` on a route that also offers TOTP (`MfaPolicy(factors={"totp"})` and
+`AuthnDepsModule(totp=...)`). It answers a token pair like login. In cookie mode it rotates
+both cookies behind the same CSRF gate. Without `MfaPolicy(reauthentication=True)` nothing registers, so the routes and the
 OpenAPI document stay as they were.
 
-**What changes.** The new tokens carry `amr` of `pwd` alone and an `auth_time` of now. The
-methods are replaced, not merged: one `auth_time` cannot say which of several methods was
+**What changes.** The new tokens carry the checked factor's `amr` alone, `pwd` or `otp`, and an
+`auth_time` of now. The methods are replaced, not merged: one `auth_time` cannot say which of several methods was
 recent, so a password re-check after a two-factor login does not satisfy a guard asking for
 `otp`. The old session is marked rotated, as a refresh marks it. Its access token stops
 verifying at once, except under `session_binding="family"`, where it verifies until it expires,
@@ -230,7 +233,9 @@ latest window ends. So failed logins and wrong re-checks reach the threshold tog
 guessing here locks the password login as well. A right password resets the login keys; the
 principal key is shared with the other factors and only expires with its window, so a right
 password never clears another factor's guessing run. A principal
-without a password account counts on its principal key alone. `AuthnDepsModule` refuses
+without a password account counts on its principal key alone, and so does a TOTP code, which
+has no login string: wrong codes lock re-checks, not the password login. A code is accepted
+once, so one already used to confirm or re-check is refused. `AuthnDepsModule` refuses
 `reauthentication` routes without `lockout` (`reauthentication_lockout_missing`) unless you pass
 `acknowledge_no_lockout=True`, and routes missing from `token_lifecycle`
 (`reauthentication_token_lifecycle_missing`).
@@ -243,6 +248,8 @@ without a password account counts on its principal key alone. `AuthnDepsModule` 
 | a delegated identity | `delegate_denied` (403) |
 | no session to rotate: an API key or an external IdP's token | `reauthentication_unavailable` (403) |
 | a wrong password, or a principal without a password account | `invalid_credentials` (401) |
+| a wrong, spent or unenrolled TOTP code, or any code on a route without TOTP | `invalid_credentials` (401) |
+| a body with neither or both of `password` and `totp_code` | validation error (422) |
 | a locked principal | `login_locked` (429) |
 | a session revoked, rotated or expired since the token was issued | `session_revoked` (401) |
 
@@ -250,10 +257,113 @@ A session issued before the context existed carries only its session id. The gua
 it, and `reauthenticate` can rotate it into a session with a full context. A tenant switch
 from it writes no `amr` claim.
 
-Events: a wrong password emits `LOGIN_FAILED` with `details` `stage="reauthenticate"` and
-`factor="password"`, and a right one `REAUTHENTICATED`. The mock module serves the operation
-over its seeded passwords and counts on its own `lockout`; without one it refuses the same way,
+Events: a wrong factor emits `LOGIN_FAILED` with `details` `stage="reauthenticate"` and
+`factor` `"password"` or `"totp"`, and a right one `REAUTHENTICATED`. The mock module serves the
+operation over its seeded passwords, refuses every TOTP code, and counts on its own `lockout`;
+without one it refuses the same way,
 unless `MockDepsModule(acknowledge_no_lockout=True)`.
+
+## TOTP and recovery codes
+
+A principal can enrol an authenticator app (TOTP, RFC 6238) and keep a set of single-use
+recovery codes. In this release they serve enrolment and management; a later release asks
+for them at login.
+
+Offer them on the route's spec, and wire them in the deps module:
+
+```python
+from datetime import timedelta
+
+from forze.application.contracts.authn import AuthnSpec, MfaPolicy
+from forze_identity.authn import (
+    AuthnDepsModule,
+    AuthnKernelConfig,
+    LockoutConfig,
+    TotpConfig,
+    authn_challenge_purge_lifecycle_step,
+)
+
+spec = AuthnSpec(
+    name="api",
+    enabled_methods=frozenset({"password", "token"}),
+    mfa=MfaPolicy(factors=frozenset({"totp", "recovery_code"})),
+)
+
+AuthnDepsModule(
+    kernel=AuthnKernelConfig(
+        ...,
+        challenge_token_pepper=secrets["challenge_pepper"],
+        recovery_code_pepper=secrets["recovery_pepper"],
+    ),
+    authn={"api": spec.enabled_methods},
+    totp={"api"},
+    recovery_codes={"api"},
+    totp_config=TotpConfig(issuer="Acme"),
+    lockout=LockoutConfig(),
+)
+
+lifecycle_steps = [authn_challenge_purge_lifecycle_step()]
+```
+
+The two peppers are secrets of their own, at least 32 bytes each. They join the kernel's
+refusal of a revocation-state MAC key that reuses another authn secret.
+
+`build_authn_registry(spec)` then registers these operations, and `attach_authn_routes`
+mounts them:
+
+| Operation | Route | Guard |
+|---|---|---|
+| `totp_enrol` | `POST /totp/enrolment` | a bound identity, not an agent's |
+| `totp_confirm` | `POST /totp/enrolment/confirm` (204) | a bound identity, not an agent's |
+| `totp_disable` | `DELETE /totp` (204) | a factor check within `MfaPolicy.recheck_window` |
+| `totp_reset` | `DELETE /admin/principals/{id}/totp` (204) | `admin_guards`, registered only with them |
+| `generate_recovery_codes` | `POST /recovery-codes` (201) | a factor check within `MfaPolicy.recheck_window` |
+| `count_recovery_codes` | `GET /recovery-codes` | a bound identity; a query |
+
+With the default `MfaPolicy()` none of them is registered, and no new table or secret is
+needed.
+
+**Enrolment.** `totp_enrol` answers the secret (base32), an `otpauth://totp/` URI for a QR
+code, and an `enrolment_id`, valid for `TotpConfig.enrolment_ttl` (10 minutes). Rendering the
+QR code is the client's job. `totp_confirm` takes the `enrolment_id` and the code the app
+shows. Only then does the credential exist, and the confirming code cannot be used again. A
+principal holds one credential: enrolling again answers `totp_already_enrolled` (409) until
+it is disabled. An unknown, expired, used or foreign `enrolment_id` answers
+`totp_enrolment_invalid`, and a wrong code `invalid_credentials`, both 401.
+
+**Codes.** The defaults are SHA-1, 6 digits and 30-second steps, which every authenticator
+app supports; `TotpConfig` takes SHA-256 or SHA-512, 6 to 8 digits, and a `window` of 0 to 2
+steps either side for clock drift (1 by default). A code is accepted once, and never a code
+older than the last accepted one. Two requests with one code, at the same moment, pass once.
+
+**Recovery codes.** `generate_recovery_codes` answers ten codes shaped `XXXXX-XXXXX`, shown
+once; the previous set stops working at once. Each works once. Input ignores case, dashes
+and spaces, and reads `O`, `I` and `L` as `0`, `1` and `1`. Only keyed hashes are stored,
+under `recovery_code_pepper`. Spending one emits `RECOVERY_CODE_USED`.
+
+**The fresh check.** Disabling TOTP and generating codes need a factor check within
+`MfaPolicy.recheck_window` (5 minutes): a login, or a [reauthentication](#reauthenticate) with
+the password or a TOTP code. An older session answers `insufficient_user_authentication`, as
+[step-up](#step-up) describes. Disabling takes no code,
+so someone who lost the phone can still disable it after logging in.
+
+**Sealing.** The secret is sealed by the keyring with no tenant and the principal in the
+associated data, so a secret copied to another principal's row does not open. Without a
+keyring (`CryptoDepsModule`) the boot is refused, unless `TotpConfig(acknowledge_plaintext=True)`
+stores secrets in the clear. A sealing adapter refuses a plain row and the reverse
+(`totp_secret_unreadable`), so a development row never reaches production silently.
+
+**Lockout.** A code holds about 20 bits, so wrong confirmations count on the module's
+`lockout`, keyed per principal. Once locked, a confirmation answers `login_locked` (429)
+before the code is checked. Without `lockout` the module is refused, unless
+`TotpConfig(acknowledge_no_lockout=True)`.
+
+**Storage.** Three tenant-unaware, sensitive documents: `authn_challenges` (pending
+enrolments), `authn_totp_credentials` and `authn_recovery_codes`; on Postgres, create them
+from [the recipe](../recipes/provision-identity-postgres.md#second-factors). Catalogue them with
+`spec_contributions(second_factors=True)`. Expired challenges are refused at once and deleted
+by `authn_challenge_purge_lifecycle_step()` on an interval. Disabling or resetting TOTP
+deletes the row, and deactivating a principal marks its credential inactive.
 
 ## Check sessions and API keys from Redis
 

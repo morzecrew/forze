@@ -1,4 +1,5 @@
-from typing import Literal
+from datetime import timedelta
+from typing import Literal, get_args
 
 import attrs
 
@@ -13,14 +14,38 @@ AuthnMethod = Literal["password", "token", "api_key"]
 
 # ....................... #
 
+SecondFactor = Literal["totp", "recovery_code"]
+"""Second factors a route can offer."""
+
+# ....................... #
+
 
 @attrs.define(slots=True, kw_only=True, frozen=True)
 class MfaPolicy:
-    """Step-up and second factors on an authn route. The default registers nothing new."""
+    """Step-up and second factors on an authn route, and how fresh a check must be to manage
+    them. The default registers nothing new.
+    """
 
     reauthentication: bool = False
     """Register the ``reauthenticate`` operation, which checks one factor again for the current
     session and rotates it with a fresh ``auth_time``."""
+
+    factors: frozenset[SecondFactor] = attrs.field(default=frozenset(), converter=frozenset)
+    """Offered factors; each registers its enrolment and management operations."""
+
+    recheck_window: timedelta = timedelta(minutes=5)
+    """How recent a factor check must be to disable TOTP or generate recovery codes."""
+
+    # ....................... #
+
+    def __attrs_post_init__(self) -> None:
+        unknown = set(self.factors) - set(get_args(SecondFactor))
+
+        if unknown:
+            raise exc.configuration(f"MfaPolicy.factors names unknown factors {sorted(unknown)}")
+
+        if self.recheck_window <= timedelta(0):
+            raise exc.configuration("MfaPolicy.recheck_window must be positive")
 
 
 # ....................... #

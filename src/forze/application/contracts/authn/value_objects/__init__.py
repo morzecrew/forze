@@ -14,6 +14,7 @@ from .credentials import (
     PasswordCredentials,
     PasswordFactor,
     RefreshTokenCredentials,
+    TotpFactor,
 )
 from .identity import (
     AMR_MAX_LENGTH,
@@ -32,6 +33,7 @@ from .tokens import (
     IssuedPasswordReset,
     IssuedRefreshToken,
     IssuedTokens,
+    TotpEnrolment,
 )
 
 # ----------------------- #
@@ -57,6 +59,8 @@ __all__ = [
     "PasswordCredentials",
     "PasswordFactor",
     "RefreshTokenCredentials",
+    "TotpEnrolment",
+    "TotpFactor",
     "ACT_CLAIM",
     "VerifiedAssertion",
     "is_amr_method",

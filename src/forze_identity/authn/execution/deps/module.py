@@ -24,9 +24,11 @@ from forze.application.contracts.authn import (
     PrincipalResolverDepKey,
     PrincipalResolverDepPort,
     ReauthenticationDepKey,
+    RecoveryCodesDepKey,
     TokenLifecycleDepKey,
     TokenVerifierDepKey,
     TokenVerifierDepPort,
+    TotpLifecycleDepKey,
 )
 from forze.application.contracts.deps import Deps, DepsModule
 from forze.application.execution import WiringFinding
@@ -37,6 +39,7 @@ from forze_identity._routes import normalize_route_set as _normalize_route_set
 from forze_identity._routes import refuse_undeclared_overrides
 from forze_identity.authn._logger import logger
 
+from ...services import TotpConfig
 from .configs import (
     AuthnKernelConfig,
     build_authn_shared_services,
@@ -57,7 +60,9 @@ from .deps import (
     ConfigurablePolicyPrincipalEligibility,
     ConfigurablePrincipalDeactivation,
     ConfigurableReauthentication,
+    ConfigurableRecoveryCodes,
     ConfigurableTokenLifecycle,
+    ConfigurableTotpLifecycle,
 )
 
 # ----------------------- #
@@ -168,6 +173,22 @@ class AuthnDepsModule(DepsModule):
     ``kernel.password``, and each route in :attr:`token_lifecycle`). Re-checks count on
     :attr:`lockout` per principal and on the account's login keys, as failed logins do; without
     one the module refuses construction unless :attr:`acknowledge_no_lockout`."""
+    totp: Collection[StrKey] | None = attrs.field(
+        default=None,
+        converter=_normalize_route_set,
+    )
+    """Authn routes that expose TOTP enrolment (requires ``kernel.challenge_token_pepper`` and
+    ``totp_config``; a keyring unless ``totp_config.acknowledge_plaintext``; ``lockout`` unless
+    ``totp_config.acknowledge_no_lockout``)."""
+
+    totp_config: TotpConfig | None = attrs.field(default=None)
+    """TOTP parameters; required with ``totp`` routes."""
+
+    recovery_codes: Collection[StrKey] | None = attrs.field(
+        default=None,
+        converter=_normalize_route_set,
+    )
+    """Authn routes that expose recovery codes (requires ``kernel.recovery_code_pepper``)."""
 
     authz_route: StrKey | None = attrs.field(default=None)
     """Authz route name for :class:`PrincipalRegistryPort`: required when deactivation is
@@ -266,6 +287,16 @@ class AuthnDepsModule(DepsModule):
                 ),
             )
 
+        if self.totp:
+            if self.totp_config is None:
+                raise exc.configuration("totp routes require totp_config")
+
+            if self.lockout is None and not self.totp_config.acknowledge_no_lockout:
+                raise exc.configuration(
+                    "totp routes need a lockout, since a TOTP code holds about 20 bits: pass "
+                    "lockout=LockoutConfig(...), or TotpConfig(acknowledge_no_lockout=True).",
+                    code="totp_lockout_missing",
+                )
         if self.reauthentication and self.lockout is None and not self.acknowledge_no_lockout:
             raise exc.configuration(
                 "reauthentication routes without a lockout let a stolen session guess the "
@@ -324,6 +355,8 @@ class AuthnDepsModule(DepsModule):
             | _normalize_route_set(self.password_reset)
             | _normalize_route_set(self.principal_deactivation)
             | _normalize_route_set(self.reauthentication)
+            | _normalize_route_set(self.totp)
+            | _normalize_route_set(self.recovery_codes)
         )
 
     # ....................... #
@@ -372,8 +405,12 @@ class AuthnDepsModule(DepsModule):
         pr = _normalize_route_set(self.password_reset)
         pd = _normalize_route_set(self.principal_deactivation)
         ra = _normalize_route_set(self.reauthentication)
+        totp = _normalize_route_set(self.totp)
+        rc = _normalize_route_set(self.recovery_codes)
 
-        has_registrations = bool(authn_map or tl or pl or akl or pap or pr or pd or ra)
+        has_registrations = bool(
+            authn_map or tl or pl or akl or pap or pr or pd or ra or totp or rc
+        )
 
         if not has_registrations:
             return Deps()
@@ -412,6 +449,8 @@ class AuthnDepsModule(DepsModule):
             password_account_provisioning=pap,
             password_reset=pr,
             reauthentication=ra,
+            totp=totp,
+            recovery_codes=rc,
             api_key_verifier_overrides=api_key_overrides_keys,
             token_verifier_overrides=token_overrides_keys,
         )
@@ -570,6 +609,22 @@ class AuthnDepsModule(DepsModule):
                 ),
             )
 
+        # One factory per TOTP route, shared by its lifecycle and its code re-checks.
+        totp_factories = (
+            {
+                name: ConfigurableTotpLifecycle(
+                    route=name,
+                    shared=shared,
+                    config=self.totp_config,
+                    lockout=self.lockout,
+                    lockout_counter_route=self.lockout_counter_route,
+                )
+                for name in totp
+            }
+            if self.totp_config is not None
+            else {}
+        )
+
         if ra:
             merged = merged.merge(
                 Deps.routed(
@@ -580,6 +635,7 @@ class AuthnDepsModule(DepsModule):
                                 lockout=self.lockout,
                                 lockout_counter_route=self.lockout_counter_route,
                                 acknowledge_no_lockout=self.acknowledge_no_lockout,
+                                totp=totp_factories.get(name),
                             )
                             for name in ra
                         },
@@ -623,6 +679,20 @@ class AuthnDepsModule(DepsModule):
                                 revoke_sessions_on_reset=(self.revoke_sessions_on_reset),
                             )
                             for name in pr
+                        },
+                    },
+                ),
+            )
+
+        if totp_factories:
+            merged = merged.merge(Deps.routed({TotpLifecycleDepKey: dict(totp_factories)}))
+
+        if rc:
+            merged = merged.merge(
+                Deps.routed(
+                    {
+                        RecoveryCodesDepKey: {
+                            name: ConfigurableRecoveryCodes(shared=shared) for name in rc
                         },
                     },
                 ),

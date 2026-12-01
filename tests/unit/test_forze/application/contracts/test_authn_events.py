@@ -69,6 +69,7 @@ class TestAuthnEventKind:
             "password_reset_completed",
             "principal_deactivated",
             "api_key_revoked",
+            "recovery_code_used",
         }
 
     def test_str_enum_values(self) -> None:
@@ -140,7 +141,9 @@ class TestEmitSafe:
 
         assert sink.events == [event]
 
-    async def test_sink_failure_is_swallowed_and_logged(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def test_sink_failure_is_swallowed_and_logged(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         from forze.application.contracts.authn import events as events_module
 
         warnings: list[tuple[object, ...]] = []

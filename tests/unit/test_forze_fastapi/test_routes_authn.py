@@ -96,8 +96,20 @@ _ADMIN_OPS = frozenset(
 )
 
 # Run by cookie-mode logout from the refresh cookie; no route of its own. ``reauthenticate``
-# is opt-in on the spec, which these apps do not ask for.
-_UNROUTED_OPS = frozenset({AuthnKernelOp.LOGOUT_BY_REFRESH_TOKEN, AuthnKernelOp.REAUTHENTICATE})
+# and the second-factor operations register only for a spec offering them, which these apps
+# do not ask for (test_routes_authn_second_factors).
+_UNROUTED_OPS = frozenset(
+    {
+        AuthnKernelOp.LOGOUT_BY_REFRESH_TOKEN,
+        AuthnKernelOp.REAUTHENTICATE,
+        AuthnKernelOp.TOTP_ENROL,
+        AuthnKernelOp.TOTP_CONFIRM,
+        AuthnKernelOp.TOTP_DISABLE,
+        AuthnKernelOp.TOTP_RESET,
+        AuthnKernelOp.GENERATE_RECOVERY_CODES,
+        AuthnKernelOp.COUNT_RECOVERY_CODES,
+    }
+)
 
 # Auth-flow action routes are all POST; the self-service API-key collection uses
 # resource verbs (POST create + GET list on the collection, DELETE on the item).

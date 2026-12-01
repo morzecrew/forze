@@ -1,8 +1,8 @@
 """Every document spec forze ships, catalogued as the framework's (RFC 0080 §5.7).
 
 ``forze schema`` prints the table of each of these, so a test that covers "every framework
-spec" takes them from here: the identity plane's nineteen, audit, progress jobs, the realtime
-mailbox and cursors, and stored files.
+spec" takes them from here: the identity plane's nineteen and its three second-factor ones,
+audit, progress jobs, the realtime mailbox and cursors, and stored files.
 """
 
 from typing import Any
@@ -34,7 +34,7 @@ STORED_FILES = StoredFileKitSpec(name="stored_files")
 def framework_contributions() -> SpecRegistry:
     """Every framework document spec, catalogued through the helper that ships it."""
 
-    return identity_contributions().merge(
+    return identity_contributions(second_factors=True).merge(
         audit_spec_contributions(audit_record_spec()),
         progress_spec_contributions(spec=job_record_spec()),
         realtime_document_contributions(

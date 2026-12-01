@@ -162,6 +162,17 @@ STALE_RETRIES = 3
 gives up."""
 
 
+def lost_write_race(error: CoreException) -> bool:
+    """Whether a revision-checked write failed because another writer moved or removed the row
+    first: a stale revision the store detected (:func:`detected_stale`) or a row gone.
+
+    A conflict the backend reports, such as a serialization failure or a deadlock, is not one:
+    it aborted the transaction, so it propagates.
+    """
+
+    return error.kind is ExceptionKind.NOT_FOUND or detected_stale(error)
+
+
 def detected_stale(error: CoreException) -> bool:
     """Whether *error* is a stale batch the store detected itself, its transaction usable.
 

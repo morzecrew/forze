@@ -23,6 +23,20 @@ from ..domain.models.account import (
     UpdateApiKeyAccountCmd,
     UpdatePasswordAccountCmd,
 )
+from ..domain.models.factors import (
+    AuthnChallenge,
+    CreateAuthnChallengeCmd,
+    CreateRecoveryCodeSetCmd,
+    CreateTotpCredentialCmd,
+    ReadAuthnChallenge,
+    ReadRecoveryCodeSet,
+    ReadTotpCredential,
+    RecoveryCodeSet,
+    TotpCredential,
+    UpdateAuthnChallengeCmd,
+    UpdateRecoveryCodeSetCmd,
+    UpdateTotpCredentialCmd,
+)
 from ..domain.models.identity_mapping import (
     CreateIdentityMappingCmd,
     IdentityMapping,
@@ -142,4 +156,49 @@ identity_mapping_spec = DocumentSpec(
     # First sight of a subject checks for a mapping and then inserts: only the index makes the
     # second of two concurrent first logins conflict and read the first one's principal.
     required_indexes=(DocumentIndex(fields=("issuer", "subject"), unique=True),),
+)
+
+# ....................... #
+# Second factors
+
+challenge_spec = DocumentSpec(
+    name=AuthnResourceName.CHALLENGES,
+    read=ReadAuthnChallenge,
+    write={
+        "domain": AuthnChallenge,
+        "create_cmd": CreateAuthnChallengeCmd,
+        "update_cmd": UpdateAuthnChallengeCmd,
+    },
+    sensitive=True,
+    # A challenge is found by its token's digest; the purge deletes by expiry.
+    required_indexes=(
+        DocumentIndex(fields=("token_digest",), unique=True),
+        DocumentIndex(fields=("expires_at",)),
+    ),
+)
+
+totp_credential_spec = DocumentSpec(
+    name=AuthnResourceName.TOTP_CREDENTIALS,
+    read=ReadTotpCredential,
+    write={
+        "domain": TotpCredential,
+        "create_cmd": CreateTotpCredentialCmd,
+        "update_cmd": UpdateTotpCredentialCmd,
+    },
+    sensitive=True,
+    # Confirming checks for a credential and then inserts: only the index stops two
+    # concurrent confirmations leaving a principal with two.
+    required_indexes=(DocumentIndex(fields=("principal_id",), unique=True),),
+)
+
+recovery_code_set_spec = DocumentSpec(
+    name=AuthnResourceName.RECOVERY_CODES,
+    read=ReadRecoveryCodeSet,
+    write={
+        "domain": RecoveryCodeSet,
+        "create_cmd": CreateRecoveryCodeSetCmd,
+        "update_cmd": UpdateRecoveryCodeSetCmd,
+    },
+    sensitive=True,
+    required_indexes=(DocumentIndex(fields=("principal_id",), unique=True),),
 )

@@ -19,6 +19,12 @@ from ..domain.models.account import (
     UpdateApiKeyAccountCmd,
     UpdatePasswordAccountCmd,
 )
+from ..domain.models.factors import (
+    CreateTotpCredentialCmd,
+    ReadTotpCredential,
+    TotpCredential,
+    UpdateTotpCredentialCmd,
+)
 from ..services import ApiKeyRevocation
 from ._utils import STALE_RETRIES, detected_stale, find_password_account_by_principal_id
 
@@ -33,7 +39,7 @@ _DEACTIVATE_BATCH = 1_000
 @final
 @attrs.define(slots=True, kw_only=True, frozen=True)
 class AuthnCredentialDeactivationHelper:
-    """Deactivate password and API key credential rows for a principal.
+    """Deactivate password, API key and TOTP credential rows for a principal.
 
     Each store is optional: a deployment that never wired password or API-key authn has no
     route for that store, and its leg is skipped. Pass both ports of a store or neither.
@@ -64,6 +70,17 @@ class AuthnCredentialDeactivationHelper:
         | None
     ) = None
 
+    totp_qry: DocumentQueryPort[ReadTotpCredential] | None = None
+    totp_cmd: (
+        DocumentCommandPort[
+            ReadTotpCredential,
+            TotpCredential,
+            CreateTotpCredentialCmd,
+            UpdateTotpCredentialCmd,
+        ]
+        | None
+    ) = None
+
     key_revocation: ApiKeyRevocation | None = None
     """When set, every key of the principal, deactivated now or before, has ``revoked`` written
     to the revocation states once the deactivation commits."""
@@ -72,8 +89,10 @@ class AuthnCredentialDeactivationHelper:
 
     def __attrs_post_init__(self) -> None:
         # Half a store would skip its leg silently, leaving credentials active.
-        if (self.pa_qry is None) != (self.pa_cmd is None) or (self.ak_qry is None) != (
-            self.ak_cmd is None
+        if (
+            (self.pa_qry is None) != (self.pa_cmd is None)
+            or (self.ak_qry is None) != (self.ak_cmd is None)
+            or (self.totp_qry is None) != (self.totp_cmd is None)
         ):
             raise exc.configuration(
                 "AuthnCredentialDeactivationHelper takes both ports of a credential store or "
@@ -85,6 +104,35 @@ class AuthnCredentialDeactivationHelper:
     async def deactivate_all(self, principal_id: UUID) -> None:
         await self._deactivate_password_account(principal_id)
         await self._deactivate_api_keys(principal_id)
+        await self._deactivate_totp(principal_id)
+
+    # ....................... #
+
+    async def _deactivate_totp(self, principal_id: UUID) -> None:
+        if self.totp_qry is None or self.totp_cmd is None:
+            return
+
+        for attempt in range(STALE_RETRIES + 1):
+            credential = await self.totp_qry.find(
+                filters={"$values": {"principal_id": principal_id}}
+            )
+
+            if credential is None or not credential.is_active:
+                return
+
+            try:
+                # A concurrent code check moves the revision; the credential is read again.
+                await self.totp_cmd.update(
+                    credential.id,
+                    credential.rev,
+                    UpdateTotpCredentialCmd(is_active=False),
+                    return_new=False,
+                )
+                return
+
+            except CoreException as error:
+                if not detected_stale(error) or attempt == STALE_RETRIES:
+                    raise
 
     # ....................... #
 

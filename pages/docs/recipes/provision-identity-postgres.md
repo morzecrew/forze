@@ -14,8 +14,9 @@ Forze prints the DDL for you. With the identity specs in your spec registry,
 `forze schema sql --deps MODULE:ATTR --specs MODULE:ATTR` prints a table for every identity route
 the deps module binds, and `forze schema diff --deps MODULE:ATTR --specs MODULE:ATTR` prints what a
 live database lacks; see [`forze schema`](../reference/schema-cli.md). The SQL on
-this page is that render, for the six tables most deployments bind, checked
-against it by forze's tests.
+this page is that render, for the six tables most deployments bind and the three
+that [TOTP and recovery codes](../integrations/authn.md#totp-and-recovery-codes) add,
+checked against it by forze's tests.
 
 The render picks one column type per model field. Startup validation and
 `forze schema diff` also accept the other types of its family:
@@ -130,6 +131,75 @@ CREATE TABLE app.authn_password_resets (
     expires_at     timestamptz NOT NULL,
     PRIMARY KEY (id)
 );
+```
+
+### Second factors
+
+Only a deployment whose `AuthnDepsModule` wires `totp` or `recovery_codes` routes needs these
+three; catalogue them with `spec_contributions(second_factors=True)`. Keep each unique index:
+it is what makes a challenge token, a principal's TOTP credential and its recovery code set
+one row each when two requests race.
+
+Challenges (`challenge_spec`) hold short-lived single-use state, such as a pending TOTP
+enrolment. Rows past `expires_at` are refused at once and deleted by
+`authn_challenge_purge_lifecycle_step()`:
+
+```sql
+CREATE TABLE app.authn_challenges (
+    id             uuid        NOT NULL,
+    rev            integer     NOT NULL,
+    created_at     timestamptz NOT NULL,
+    last_update_at timestamptz NOT NULL,
+    attempts       integer     NOT NULL DEFAULT 0,
+    used_at        timestamptz,
+    kind           text        NOT NULL,
+    token_digest   text        NOT NULL,
+    principal_id   uuid,
+    expires_at     timestamptz NOT NULL,
+    payload        jsonb       NOT NULL,
+    PRIMARY KEY (id)
+);
+-- required: authn_challenges relies on it over (token_digest)
+CREATE UNIQUE INDEX ON app.authn_challenges (token_digest);
+-- recommended: authn_challenges relies on it over (expires_at)
+CREATE INDEX ON app.authn_challenges (expires_at);
+```
+
+TOTP credentials (`totp_credential_spec`):
+
+```sql
+CREATE TABLE app.authn_totp_credentials (
+    id             uuid        NOT NULL,
+    rev            integer     NOT NULL,
+    created_at     timestamptz NOT NULL,
+    last_update_at timestamptz NOT NULL,
+    is_active      boolean     NOT NULL DEFAULT true,
+    last_step      integer     NOT NULL,
+    principal_id   uuid        NOT NULL,
+    secret         text        NOT NULL,
+    algorithm      text        NOT NULL,
+    digits         integer     NOT NULL,
+    period         integer     NOT NULL,
+    PRIMARY KEY (id)
+);
+-- required: authn_totp_credentials relies on it over (principal_id)
+CREATE UNIQUE INDEX ON app.authn_totp_credentials (principal_id);
+```
+
+Recovery codes (`recovery_code_set_spec`):
+
+```sql
+CREATE TABLE app.authn_recovery_codes (
+    id             uuid        NOT NULL,
+    rev            integer     NOT NULL,
+    created_at     timestamptz NOT NULL,
+    last_update_at timestamptz NOT NULL,
+    codes          jsonb       NOT NULL,
+    principal_id   uuid        NOT NULL,
+    PRIMARY KEY (id)
+);
+-- required: authn_recovery_codes relies on it over (principal_id)
+CREATE UNIQUE INDEX ON app.authn_recovery_codes (principal_id);
 ```
 
 ## Authz

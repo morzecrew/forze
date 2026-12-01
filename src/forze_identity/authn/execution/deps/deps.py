@@ -26,6 +26,7 @@ from forze.application.contracts.authn import (
     PrincipalResolverDepKey,
     PrincipalResolverPort,
     ReauthenticationPort,
+    RecoveryCodesPort,
     RevocationStatesDepKey,
     RevocationStatesPort,
     RevocationStatesSpec,
@@ -33,10 +34,12 @@ from forze.application.contracts.authn import (
     TokenLifecyclePort,
     TokenVerifierDepKey,
     TokenVerifierPort,
+    TotpLifecyclePort,
     resolve_authn_event_emitter,
 )
 from forze.application.contracts.authz import AuthzSpec, PrincipalRegistryDepKey
 from forze.application.contracts.counter import CounterSpec
+from forze.application.contracts.crypto import KeyringDepKey
 from forze.application.contracts.deps import Requirement, backend_of, implements
 from forze.application.contracts.document import (
     DocumentCommandDepKey,
@@ -67,6 +70,7 @@ from ...adapters import (
     ReauthenticationAdapter,
     TokenLifecycleAdapter,
 )
+from ...adapters.challenge_store import AuthnChallengeStore
 from ...adapters.credential_deactivation import AuthnCredentialDeactivationHelper
 from ...adapters.principal_deactivation import PrincipalDeactivationAdapter
 from ...adapters.principal_eligibility import (
@@ -74,13 +78,18 @@ from ...adapters.principal_eligibility import (
     AllowAllPrincipalEligibilityAdapter,
     PolicyPrincipalEligibilityAdapter,
 )
+from ...adapters.recovery_codes import RecoveryCodesAdapter
+from ...adapters.totp import TotpAdapter
 from ...application.specs import (
     api_key_account_spec,
+    challenge_spec,
     identity_mapping_spec,
     password_account_spec,
     password_invite_spec,
     password_reset_spec,
+    recovery_code_set_spec,
     session_spec,
+    totp_credential_spec,
 )
 from ...orchestrator import AuthnOrchestrator
 from ...resolvers import (
@@ -94,6 +103,7 @@ from ...services import (
     PolicyPrincipalEpochHook,
     RevocationStates,
     SessionRevocation,
+    TotpConfig,
 )
 from ...verifiers import (
     Argon2PasswordVerifier,
@@ -777,16 +787,25 @@ class ConfigurablePrincipalDeactivation:
         )
         pa_qry, pa_cmd = _credential_store(ctx, password_account_spec)
         ak_qry, ak_cmd = _credential_store(ctx, api_key_account_spec)
+        totp_qry, totp_cmd = _credential_store(ctx, totp_credential_spec)
         credentials = AuthnCredentialDeactivationHelper(
             pa_qry=pa_qry,
             pa_cmd=pa_cmd,
             ak_qry=ak_qry,
             ak_cmd=ak_cmd,
+            totp_qry=totp_qry,
+            totp_cmd=totp_cmd,
             key_revocation=_api_key_revocation(ctx, self.shared) if ak_qry is not None else None,
         )
         revocation = _session_revocation(ctx, spec, self.shared, raises=False)
         stores = (
-            (pa_cmd, ak_cmd, ctx.doc.command(policy_principal_spec), ctx.doc.command(session_spec))
+            (
+                pa_cmd,
+                ak_cmd,
+                totp_cmd,
+                ctx.doc.command(policy_principal_spec),
+                ctx.doc.command(session_spec),
+            )
             if revocation is not None
             else ()
         )
@@ -910,6 +929,10 @@ class ConfigurableReauthentication:
     acknowledge_no_lockout: bool = attrs.field(default=False)
     """Accept re-checks without a lockout guard."""
 
+    totp: "ConfigurableTotpLifecycle | None" = attrs.field(default=None)
+    """The route's TOTP, so a code can be checked again; ``None``, or a spec whose
+    ``mfa.factors`` lacks ``totp``, refuses codes."""
+
     # ....................... #
 
     def __call__(self, ctx: ExecutionContext, spec: AuthnSpec) -> ReauthenticationPort:
@@ -929,6 +952,12 @@ class ConfigurableReauthentication:
             ),
             acknowledge_no_lockout=self.acknowledge_no_lockout,
             events=_resolve_events(ctx, spec),
+            # Only a route that offers TOTP takes codes for a re-check.
+            totp=(
+                self.totp.build(ctx)
+                if self.totp is not None and "totp" in spec.mfa.factors
+                else None
+            ),
         )
 
 
@@ -1052,6 +1081,118 @@ class ConfigurablePasswordAccountProvisioning:
             invite_cmd=invite_cmd,
             revocation=_session_revocation(ctx, spec, self.shared, raises=False),
             key_revocation=_caller_key_revocation(ctx, self.shared),
+        )
+
+
+# ....................... #
+
+
+def _challenge_store(ctx: ExecutionContext, shared: AuthnSharedServices) -> AuthnChallengeStore:
+    if shared.challenge_svc is None:
+        raise exc.internal("TOTP requires kernel.challenge_token_pepper")
+
+    return AuthnChallengeStore(
+        token_svc=shared.challenge_svc,
+        qry=ctx.doc.query(challenge_spec),
+        cmd=ctx.doc.command(challenge_spec),
+    )
+
+
+@final
+@attrs.define(slots=True, frozen=True, kw_only=True)
+class ConfigurableTotpLifecycle:
+    """Build :class:`TotpAdapter`, sealing with the keyring and counting failed codes on the
+    module's lockout."""
+
+    route: StrKey
+    """The authn route this factory is registered for."""
+
+    shared: AuthnSharedServices
+
+    config: TotpConfig
+    """TOTP parameters and acknowledgements."""
+
+    lockout: LockoutConfig | None = None
+    """Lockout policy; ``None`` only with ``config.acknowledge_no_lockout``."""
+
+    lockout_counter_route: StrKey = attrs.field(default=LOCKOUT_COUNTER_ROUTE)
+    """Counter route the lockout guard resolves its ``CounterPort`` from."""
+
+    # ....................... #
+
+    def requirements(self) -> tuple[Requirement, ...]:
+        """The keyring that seals the secrets, unless plaintext is acknowledged, so wiring
+        without one refuses the boot."""
+
+        if self.config.acknowledge_plaintext:
+            return ()
+
+        return (
+            Requirement(
+                key=KeyringDepKey,
+                route=self.route,
+                remedy=(
+                    "Wire a keyring (CryptoDepsModule) to seal TOTP secrets, or pass "
+                    "TotpConfig(acknowledge_plaintext=True) to store them in the clear."
+                ),
+            ),
+        )
+
+    def __call__(self, ctx: ExecutionContext, spec: AuthnSpec) -> TotpLifecyclePort:
+        _ = spec
+
+        return self.build(ctx)
+
+    def build(self, ctx: ExecutionContext) -> TotpAdapter:
+        """The adapter, which also verifies codes for the route's other flows."""
+
+        pa_qry = (
+            ctx.doc.query(password_account_spec)
+            if ctx.deps.resolvable(DocumentQueryDepKey, route=password_account_spec.name)
+            else None
+        )
+
+        return TotpAdapter(
+            config=self.config,
+            challenges=_challenge_store(ctx, self.shared),
+            qry=ctx.doc.query(totp_credential_spec),
+            cmd=ctx.doc.command(totp_credential_spec),
+            # A keyring seals whenever one is wired; without one the adapter refuses unless
+            # plaintext is acknowledged.
+            cipher=ctx.deps.provide(KeyringDepKey, route=self.route)
+            if ctx.deps.exists(KeyringDepKey, route=self.route) or ctx.deps.exists(KeyringDepKey)
+            else None,
+            lockout=LoginLockoutGuard(
+                counter=ctx.counter(CounterSpec(name=self.lockout_counter_route)),
+                config=self.lockout,
+            )
+            if self.lockout is not None
+            else None,
+            pa_qry=pa_qry,
+        )
+
+
+# ....................... #
+
+
+@final
+@attrs.define(slots=True, frozen=True, kw_only=True)
+class ConfigurableRecoveryCodes:
+    """Build :class:`RecoveryCodesAdapter`."""
+
+    shared: AuthnSharedServices
+
+    # ....................... #
+
+    def __call__(self, ctx: ExecutionContext, spec: AuthnSpec) -> RecoveryCodesPort:
+        if self.shared.recovery_code_svc is None:
+            raise exc.internal("Recovery codes require kernel.recovery_code_pepper")
+
+        return RecoveryCodesAdapter(
+            codes_svc=self.shared.recovery_code_svc,
+            qry=ctx.doc.query(recovery_code_set_spec),
+            cmd=ctx.doc.command(recovery_code_set_spec),
+            events=_resolve_events(ctx, spec),
         )
 
 
