@@ -188,7 +188,10 @@ class TestBuildAuthnRegistry:
         frozen = build_authn_registry(spec, admin_guards=_admin_guards()).freeze()
         catalog = frozen.catalog()
         ns = spec.default_namespace
-        assert set(catalog) == {ns.key(op) for op in AuthnKernelOp}
+        # ``reauthenticate`` is opt-in on the spec (``MfaPolicy(reauthentication=True)``).
+        assert set(catalog) == {
+            ns.key(op) for op in AuthnKernelOp if op is not AuthnKernelOp.REAUTHENTICATE
+        }
         for entry in catalog.values():
             assert entry.descriptor is not None
 

@@ -22,10 +22,13 @@ SecondFactor = Literal["totp", "recovery_code"]
 
 @attrs.define(slots=True, kw_only=True, frozen=True)
 class MfaPolicy:
-    """Which second factors a route offers, and how fresh a check must be to manage them.
-
-    The default offers none, and then no second-factor operation is registered.
+    """Step-up and second factors on an authn route, and how fresh a check must be to manage
+    them. The default registers nothing new.
     """
+
+    reauthentication: bool = False
+    """Register the ``reauthenticate`` operation, which checks one factor again for the current
+    session and rotates it with a fresh ``auth_time``."""
 
     factors: frozenset[SecondFactor] = frozenset()
     """Offered factors; each registers its enrolment and management operations."""
@@ -64,7 +67,7 @@ class AuthnSpec(BaseSpec):
     """Credential families enabled for this route. ``AuthnPort`` raises when invoked with a disabled method."""
 
     mfa: MfaPolicy = attrs.field(factory=MfaPolicy)
-    """Second factors the route offers."""
+    """Step-up and second factors offered on this route."""
 
     # ....................... #
 

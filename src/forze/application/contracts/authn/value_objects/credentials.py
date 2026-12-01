@@ -16,6 +16,22 @@ class PasswordCredentials:
 
 
 # ....................... #
+# Factors checked again for an authenticated principal
+
+
+@attrs.define(slots=True, kw_only=True, frozen=True)
+class PasswordFactor:
+    """The principal's password, checked again for step-up."""
+
+    password: str = attrs.field(repr=False)
+    """Plaintext password."""
+
+
+type FactorCredentials = PasswordFactor
+"""A factor a principal can check again for its current session (a password)."""
+
+
+# ....................... #
 # API key
 
 

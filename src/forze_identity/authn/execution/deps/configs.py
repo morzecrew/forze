@@ -301,6 +301,7 @@ def validate_shared_matches_route_sets(
     api_key_lifecycle: Collection[StrKey],
     password_account_provisioning: Collection[StrKey],
     password_reset: Collection[StrKey] = (),
+    reauthentication: Collection[StrKey] = (),
     totp: Collection[StrKey] = (),
     recovery_codes: Collection[StrKey] = (),
     api_key_verifier_overrides: Collection[StrKey] | None = None,
@@ -330,8 +331,13 @@ def validate_shared_matches_route_sets(
 
             raise exc.internal(msg)
 
-    if (password_lifecycle or password_account_provisioning) and shared.password_svc is None:
-        msg = "password_lifecycle / password_account_provisioning routes require kernel.password"
+    if (
+        password_lifecycle or password_account_provisioning or reauthentication
+    ) and shared.password_svc is None:
+        msg = (
+            "password_lifecycle / password_account_provisioning / reauthentication routes "
+            "require kernel.password"
+        )
 
         raise exc.internal(msg)
 

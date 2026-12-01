@@ -153,6 +153,7 @@ from forze_mock.adapters.identity import (
     MockPasswordLifecyclePort,
     MockPasswordResetPort,
     MockPrincipalDeactivationPort,
+    MockReauthenticationPort,
     MockTokenLifecyclePort,
 )
 from forze_mock.adapters.outbox import MockOutboxStore
@@ -1493,10 +1494,49 @@ class ConfigurableMockPasswordLifecycle(_MockFactoryBase):
         context: ExecutionContext,
         spec: AuthnSpec,
     ) -> MockPasswordLifecyclePort:
+        lockout = self.module.lockout
+
         return MockPasswordLifecyclePort(
             state=self._state(context),
             route=str(spec.name),
             eligibility=_route_eligibility(context, spec),
+            events=resolve_authn_event_emitter(context, spec),
+            lockout=(
+                LoginLockoutGuard(
+                    counter=context.counter(CounterSpec(name=LOCKOUT_COUNTER_ROUTE)),
+                    config=lockout,
+                )
+                if lockout is not None
+                else None
+            ),
+        )
+
+
+@final
+@attrs.define(slots=True, kw_only=True)
+class ConfigurableMockReauthentication(_MockFactoryBase):
+    """Build the state-backed mock password re-check, counting on the module's lockout; without
+    one it refuses unless the module sets ``acknowledge_no_lockout``."""
+
+    def __call__(
+        self,
+        context: ExecutionContext,
+        spec: AuthnSpec,
+    ) -> MockReauthenticationPort:
+        lockout = self.module.lockout
+
+        return MockReauthenticationPort(
+            state=self._state(context),
+            route=str(spec.name),
+            lockout=(
+                LoginLockoutGuard(
+                    counter=context.counter(CounterSpec(name=LOCKOUT_COUNTER_ROUTE)),
+                    config=lockout,
+                )
+                if lockout is not None
+                else None
+            ),
+            acknowledge_no_lockout=self.module.acknowledge_no_lockout,
             events=resolve_authn_event_emitter(context, spec),
         )
 

@@ -44,6 +44,16 @@ class AuthnChangePasswordRequestDTO(BaseDTO):
 # ....................... #
 
 
+class AuthnReauthenticateRequestDTO(BaseDTO):
+    """DTO for checking a factor again for the current session."""
+
+    password: str
+    """The current identity's plaintext password."""
+
+
+# ....................... #
+
+
 class AuthnRequestPasswordResetDTO(BaseDTO):
     """DTO for requesting a self-service password reset."""
 

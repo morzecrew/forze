@@ -7,6 +7,7 @@ from .factors import RecoveryCodesPort, TotpLifecyclePort, TotpVerifierPort
 from .lifecycle import (
     ApiKeyLifecyclePort,
     PasswordLifecyclePort,
+    ReauthenticationPort,
     RefreshTokenReuseError,
     TokenLifecyclePort,
 )
@@ -41,6 +42,7 @@ __all__ = [
     "PasswordAccountProvisioningPort",
     "PasswordLifecyclePort",
     "PasswordResetPort",
+    "ReauthenticationPort",
     "RecoveryCodesPort",
     "TotpLifecyclePort",
     "TotpVerifierPort",

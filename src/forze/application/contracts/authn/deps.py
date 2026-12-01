@@ -14,6 +14,7 @@ from .ports import (
     PrincipalEligibilityPort,
     PrincipalEpochPort,
     PrincipalResolverPort,
+    ReauthenticationPort,
     RecoveryCodesPort,
     RevocationStatesPort,
     TokenLifecyclePort,
@@ -50,6 +51,9 @@ PasswordResetDepPort = ConfigurableDepPort[AuthnSpec, PasswordResetPort]
 
 TokenLifecycleDepPort = ConfigurableDepPort[AuthnSpec, TokenLifecyclePort]
 """Token lifecycle dependency port."""
+
+ReauthenticationDepPort = ConfigurableDepPort[AuthnSpec, ReauthenticationPort]
+"""Reauthentication (factor re-check) dependency port."""
 
 ApiKeyLifecycleDepPort = ConfigurableDepPort[AuthnSpec, ApiKeyLifecyclePort]
 """API key lifecycle dependency port."""
@@ -88,6 +92,9 @@ PasswordResetDepKey = DepKey[PasswordResetDepPort]("authn_password_reset")
 
 TokenLifecycleDepKey = DepKey[TokenLifecycleDepPort]("authn_token_lifecycle")
 """Key used to register the `TokenLifecyclePort` builder implementation."""
+
+ReauthenticationDepKey = DepKey[ReauthenticationDepPort]("authn_reauthentication")
+"""Key used to register the `ReauthenticationPort` builder implementation."""
 
 ApiKeyLifecycleDepKey = DepKey[ApiKeyLifecycleDepPort]("authn_api_key_lifecycle")
 """Key used to register the `ApiKeyLifecyclePort` builder implementation."""
@@ -191,6 +198,11 @@ class AuthnDeps(ConvenientDeps):
         """Resolve token lifecycle for ``spec`` (a write — guarded)."""
 
         return self._resolve_command(TokenLifecycleDepKey, spec, route=spec.name)
+
+    def reauthentication(self, spec: AuthnSpec) -> ReauthenticationPort:
+        """Resolve the factor re-check for ``spec`` (a write — guarded: it counts lockouts)."""
+
+        return self._resolve_command(ReauthenticationDepKey, spec, route=spec.name)
 
     def password_lifecycle(self, spec: AuthnSpec) -> PasswordLifecyclePort:
         """Resolve password lifecycle for ``spec`` (a write — guarded)."""

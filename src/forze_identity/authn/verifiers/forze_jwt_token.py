@@ -22,7 +22,7 @@ from ..services import (
     SessionRevocation,
     remember_admitted_session,
 )
-from ..services._authn_context import read_authn_context
+from ..services._authn_context import ABSENT, read_authn_context
 
 # ----------------------- #
 
@@ -47,9 +47,12 @@ class ForzeJwtTokenVerifier(TokenVerifierPort):
     revocation states instead, and the session row is read only on a miss.
 
     A token carrying ``amr`` or ``auth_time`` yields an assertion whose
-    :attr:`~VerifiedAssertion.context` holds them and its ``sid``; one carrying neither yields
-    none. A malformed ``amr`` (not a list of at most 8 non-empty strings of at most 32
-    characters) or ``auth_time`` (not an integer) is refused as ``invalid_access_token``.
+    :attr:`~VerifiedAssertion.context` holds them and its ``sid``. One carrying ``sid`` alone,
+    as tokens minted before the context existed do, yields a context holding only that session,
+    so the session can be reauthenticated; a step-up guard still reads it as no check. One
+    carrying none of the three yields none. A malformed ``amr`` (not a list of at most 8
+    non-empty strings of at most 32 characters) or ``auth_time`` (not an integer) is refused as
+    ``invalid_access_token``.
     """
 
     access_svc: AccessTokenService
@@ -191,17 +194,15 @@ def _invalid_token() -> CoreException:
 
 
 def _context_from_claims(claims: AccessTokenClaims) -> AuthnContext | None:
-    """The authentication context *claims* record, ``None`` when they record no check."""
-
-    if "amr" not in claims and "auth_time" not in claims:
-        return None
+    """The authentication context *claims* record: a session-only one for a token carrying
+    ``sid`` alone, ``None`` for a token carrying none of ``amr``, ``auth_time`` and ``sid``."""
 
     sid = claims.get("sid")
 
     try:
         return read_authn_context(
-            claims.get("amr", []),
-            claims.get("auth_time"),
+            claims.get("amr", ABSENT),
+            claims.get("auth_time", ABSENT),
             session_id=sid if isinstance(sid, str) else None,
         )
 

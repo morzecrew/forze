@@ -25,6 +25,7 @@ from forze.application.contracts.authn import (
     PrincipalEpochDepKey,
     PrincipalResolverDepKey,
     PrincipalResolverPort,
+    ReauthenticationPort,
     RecoveryCodesPort,
     RevocationStatesDepKey,
     RevocationStatesPort,
@@ -66,6 +67,7 @@ from ...adapters import (
     PasswordAccountProvisioningAdapter,
     PasswordLifecycleAdapter,
     PasswordResetAdapter,
+    ReauthenticationAdapter,
     TokenLifecycleAdapter,
 )
 from ...adapters.challenge_store import AuthnChallengeStore
@@ -865,6 +867,14 @@ class ConfigurablePasswordLifecycle:
     """Whether a successful password change revokes all of the principal's sessions
     ("log out everywhere"); wires the session document ports when enabled."""
 
+    lockout: LockoutConfig | None = attrs.field(default=None)
+    """Optional login lockout policy the current-password check counts toward; ``None``
+    disables it."""
+
+    lockout_counter_route: StrKey = attrs.field(default=LOCKOUT_COUNTER_ROUTE)
+    """Counter route the lockout guard resolves its ``CounterPort`` from; the login's route,
+    so both paths count on the same keys."""
+
     # ....................... #
 
     def __call__(
@@ -889,6 +899,55 @@ class ConfigurablePasswordLifecycle:
             revoke_sessions_on_password_change=revoke,
             events=_resolve_events(ctx, spec),
             revocation=_session_revocation(ctx, spec, self.shared) if revoke else None,
+            lockout=(
+                LoginLockoutGuard(
+                    counter=ctx.counter(CounterSpec(name=self.lockout_counter_route)),
+                    config=self.lockout,
+                )
+                if self.lockout is not None
+                else None
+            ),
+        )
+
+
+# ....................... #
+
+
+@final
+@attrs.define(slots=True, frozen=True, kw_only=True)
+class ConfigurableReauthentication:
+    """Build :class:`ReauthenticationAdapter`."""
+
+    shared: AuthnSharedServices
+
+    lockout: LockoutConfig | None = attrs.field(default=None)
+    """Lockout policy the re-checks count on; ``None`` needs :attr:`acknowledge_no_lockout`."""
+
+    lockout_counter_route: StrKey = attrs.field(default=LOCKOUT_COUNTER_ROUTE)
+    """Counter route the lockout guard resolves its ``CounterPort`` from."""
+
+    acknowledge_no_lockout: bool = attrs.field(default=False)
+    """Accept re-checks without a lockout guard."""
+
+    # ....................... #
+
+    def __call__(self, ctx: ExecutionContext, spec: AuthnSpec) -> ReauthenticationPort:
+        if self.shared.password_svc is None:
+            raise exc.internal("Reauthentication requires kernel.password")
+
+        return ReauthenticationAdapter(
+            password_svc=self.shared.password_svc,
+            pa_qry=ctx.doc.query(password_account_spec),
+            lockout=(
+                LoginLockoutGuard(
+                    counter=ctx.counter(CounterSpec(name=self.lockout_counter_route)),
+                    config=self.lockout,
+                )
+                if self.lockout is not None
+                else None
+            ),
+            acknowledge_no_lockout=self.acknowledge_no_lockout,
+            events=_resolve_events(ctx, spec),
         )
 
 

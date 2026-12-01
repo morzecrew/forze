@@ -10,7 +10,7 @@ import orjson
 from forze.application.contracts.authn import AuthnContext
 from forze.base.exceptions import exc
 
-from ._authn_context import read_authn_context
+from ._authn_context import read_authn_context, written_context
 from ._hmac_token import HmacTokenService, TokenConfigLike
 
 # ----------------------- #
@@ -54,11 +54,12 @@ class RefreshTokenConfig(TokenConfigLike):
 class RefreshTokenService(HmacTokenService):
     """Refresh token service.
 
-    A token for an identity with an authentication context carries it in a second segment,
-    ``<random>.<b64url(compact JSON {"amr": [...], "at": <unix s>})>``, and its digest is
-    ``HMAC-SHA-256(K, random || b"." || JSON)`` under ``K = HMAC-SHA-256(pepper,
-    b"forze:refresh-token:context")``. A token without one has no segment and the digest
-    ``HMAC-SHA-256(pepper, random)``, as before the segment existed. The session is found by
+    A token whose context records a check (methods or an authentication time) carries it in a
+    second segment, ``<random>.<b64url(compact JSON {"amr": [...], "at": <unix s>})>``, and its
+    digest is ``HMAC-SHA-256(K, random || b"." || JSON)`` under ``K = HMAC-SHA-256(pepper,
+    b"forze:refresh-token:context")``. A token without one, a session-only context included, is
+    dotless, with the digest ``HMAC-SHA-256(pepper, random)``, as before the segment existed.
+    The session is found by
     the digest, so an altered, stripped or appended segment finds none, and so does the same
     bytes spelled as one dotless token, which the key keeps apart.
     """
@@ -68,9 +69,13 @@ class RefreshTokenService(HmacTokenService):
     # ....................... #
 
     def generate_token(self, context: AuthnContext | None = None) -> str:
-        """Mint a token, carrying *context* (its methods and time, not its session) if given."""
+        """Mint a token, carrying *context* (its methods and time, not its session) if given.
+
+        A context recording no check (a session id alone) is carried as none.
+        """
 
         token = super().generate_token()
+        context = written_context(context)
 
         if context is None:
             return token

@@ -7,6 +7,7 @@ a failed transaction, as a database would.
 
 from __future__ import annotations
 
+from typing import Any
 from uuid import UUID, uuid4
 
 from forze.application.contracts.authz import PrincipalRegistryDepKey
@@ -65,11 +66,13 @@ def identity_authn_context(
     tx: bool = True,
     second_factors: bool = False,
     routed_keyring: bool = False,
+    **module: Any,
 ) -> ExecutionContext:
-    """The identity plane's adapters over mock documents and the journal transaction manager,
-    plus *extra*. With *second_factors*, TOTP and recovery codes too, sealed by a keyring and
-    throttled by a lockout over the mock counter; the keyring is registered for the route alone
-    with *routed_keyring*, plainly otherwise."""
+    """The identity plane's adapters over mock documents, the mock counter and the journal
+    transaction manager, plus *extra*. With *second_factors*, TOTP and recovery codes too,
+    sealed by a keyring and throttled by a lockout; the keyring is registered for the route
+    alone with *routed_keyring*, plainly otherwise. *module* adds or overrides
+    ``AuthnDepsModule`` fields."""
 
     mock = MockDepsModule()
     document = ConfigurableMockDocument(module=mock)
@@ -98,15 +101,18 @@ def identity_authn_context(
     )
     deps = (
         AuthnDepsModule(
-            kernel=AUTHN_KERNEL,
-            authn={AUTHN_ROUTE: frozenset({"token", "password"})},
-            authz_route=AUTHN_ROUTE,
-            principal_deactivation={AUTHN_ROUTE},
-            token_lifecycle={AUTHN_ROUTE},
-            password_lifecycle={AUTHN_ROUTE},
-            password_account_provisioning={AUTHN_ROUTE},
-            password_reset={AUTHN_ROUTE},
-            **factors,  # type: ignore[arg-type]
+            **{
+                "kernel": AUTHN_KERNEL,
+                "authn": {AUTHN_ROUTE: frozenset({"token", "password"})},
+                "authz_route": AUTHN_ROUTE,
+                "principal_deactivation": {AUTHN_ROUTE},
+                "token_lifecycle": {AUTHN_ROUTE},
+                "password_lifecycle": {AUTHN_ROUTE},
+                "password_account_provisioning": {AUTHN_ROUTE},
+                "password_reset": {AUTHN_ROUTE},
+                **factors,
+                **module,
+            }
         )()
         .merge(
             Deps.routed(
@@ -117,11 +123,14 @@ def identity_authn_context(
                 }
             )
         )
-        .merge(Deps.plain({MockStateDepKey: mock.state}))
+        .merge(
+            Deps.plain(
+                {MockStateDepKey: mock.state, CounterDepKey: ConfigurableMockCounter(module=mock)}
+            )
+        )
     )
 
     if second_factors:
-        deps = deps.merge(Deps.plain({CounterDepKey: ConfigurableMockCounter(module=mock)}))
         deps = deps.merge(
             Deps.routed({KeyringDepKey: {AUTHN_ROUTE: keyring()}})
             if routed_keyring
@@ -134,10 +143,11 @@ def identity_authn_context(
     return context_from_deps(deps, *extra)
 
 
-def mock_authn_context(*extra: Deps) -> ExecutionContext:
-    """The mock token lifecycle, plus *extra* (winning over the mock's own registrations)."""
+def mock_authn_context(*extra: Deps, **module: Any) -> ExecutionContext:
+    """The mock token lifecycle, plus *extra* (winning over the mock's own registrations).
+    *module* sets ``MockDepsModule`` fields."""
 
-    return context_from_deps(MockDepsModule()(), *extra)
+    return context_from_deps(MockDepsModule(**module)(), *extra)
 
 
 async def stack_principal(ctx: ExecutionContext) -> UUID:
