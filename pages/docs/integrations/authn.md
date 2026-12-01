@@ -155,9 +155,9 @@ Its step requires the `authn.principal` capability, so it runs after `AuthnRequi
 `amr=frozenset({...})` to also require that the check used one of those methods.
 
 **What it reads.** A password login records an `AuthnContext` on the identity: `amr` is `pwd`
-and `auth_time` is when the password passed. The access token carries both as the `amr` (a
-sorted list) and `auth_time` (Unix seconds) claims, and the refresh token carries them in a
-second segment that its digest covers. A refresh and a tenant switch copy them, so neither
+and `auth_time` is when the password passed (with several factors, the oldest one). The access
+token carries both as the `amr` (a sorted list) and `auth_time` (Unix seconds) claims, and the
+refresh token carries them in a second segment that its digest covers. A refresh and a tenant switch copy them, so neither
 moves `auth_time` forward. Changing the segment makes the token an invalid refresh token.
 Postgres needs no new column. The tokens stay opaque to clients. In this release the only way
 to make the context recent again is a new login.

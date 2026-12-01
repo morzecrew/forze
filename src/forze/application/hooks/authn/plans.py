@@ -5,6 +5,12 @@ from typing import Any, Final, final
 
 import attrs
 
+from forze.application.contracts.authn import (
+    AMR_MAX_LENGTH,
+    AuthnContext,
+    AuthnIdentity,
+    is_amr_method,
+)
 from forze.application.contracts.execution import Before, BeforeFactory, BeforeStep
 from forze.application.execution.context import ExecutionContext
 from forze.base.exceptions import exc
@@ -99,7 +105,8 @@ class RecentAuthRequired(BeforeFactory):
     """How long ago the last check may have passed; positive."""
 
     amr: frozenset[str] = frozenset()
-    """Methods of which the check must have used at least one; empty accepts any."""
+    """Methods of which the check must have used at least one; empty accepts any. Each is a
+    name a context can hold, 1 to 32 characters, or the guard would refuse every caller."""
 
     # ....................... #
 
@@ -110,8 +117,11 @@ class RecentAuthRequired(BeforeFactory):
         if not isinstance(max_age, timedelta) or max_age <= timedelta(0):
             raise exc.configuration("RecentAuthRequired.max_age must be a positive timedelta")
 
-        if not isinstance(amr, frozenset) or not all(isinstance(m, str) for m in amr):
-            raise exc.configuration("RecentAuthRequired.amr must be a frozenset of strings")
+        if not isinstance(amr, frozenset) or not all(is_amr_method(m) for m in amr):  # pyright: ignore[reportUnknownVariableType]
+            raise exc.configuration(
+                f"RecentAuthRequired.amr must be a frozenset of names of 1 to {AMR_MAX_LENGTH} "
+                "characters"
+            )
 
     # ....................... #
 
@@ -124,24 +134,31 @@ class RecentAuthRequired(BeforeFactory):
             if identity is None:
                 raise exc.authentication("Authentication required", code="auth_required")
 
-            # The human at the keyboard did not re-check when an agent acts for them.
-            context = None if identity.is_delegated else identity.context
-            auth_time = context.auth_time if context is not None else None
-            now = utcnow()
-
-            if (
-                context is None
-                or auth_time is None
-                or auth_time > now + _AUTH_TIME_LEEWAY
-                or now - auth_time > self.max_age
-                or (self.amr and self.amr.isdisjoint(context.amr))
-            ):
+            if not self._satisfied_by(_own_check(identity)):
                 raise exc.authentication(
                     "Recent authentication required",
                     code="insufficient_user_authentication",
                 )
 
         return _before
+
+    # ....................... #
+
+    def _satisfied_by(self, context: AuthnContext | None) -> bool:
+        """Whether *context* records a check that is recent, not future-dated, and used one of
+        :attr:`amr` (any method when it is empty)."""
+
+        auth_time = context.auth_time if context is not None else None
+
+        if context is None or auth_time is None:
+            return False
+
+        now = utcnow()
+
+        if auth_time > now + _AUTH_TIME_LEEWAY or now - auth_time > self.max_age:
+            return False
+
+        return not self.amr or not self.amr.isdisjoint(context.amr)
 
     # ....................... #
 
@@ -174,3 +191,13 @@ class RecentAuthRequired(BeforeFactory):
             depends_on=depends_on,
             priority=priority,
         )
+
+
+# ....................... #
+
+
+def _own_check(identity: AuthnIdentity) -> AuthnContext | None:
+    """The check *identity*'s own holder made: none when an agent acts for them, since the human
+    at the keyboard did not re-check (``is_delegated`` is a property: an actor is attached)."""
+
+    return None if identity.is_delegated else identity.context
