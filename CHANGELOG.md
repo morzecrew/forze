@@ -63,15 +63,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Factor events.** TOTP enrolment and removal, and passkey registration and revocation, emit `FACTOR_ENROLLED` and `FACTOR_REMOVED`; generating recovery codes emits `RECOVERY_CODES_GENERATED`.
 
-- **Passkeys (WebAuthn).** Install `forze[webauthn]`, enable `"webauthn"` on a route and pass `AuthnDepsModule(webauthn=..., webauthn_config=WebAuthnConfig(...))`: passkeys register, log in through `authenticate_with_webauthn` with the lockout and events, and are listed and revoked. Routes come later.
+- **Passkeys (WebAuthn).** Install `forze[webauthn]`, enable `"webauthn"` on a route and pass `AuthnDepsModule(webauthn=..., webauthn_config=WebAuthnConfig(...))`: passkeys register, log in through `authenticate_with_webauthn` with the lockout and events, and are listed and revoked.
 
 - **Passkey checks.** Each ceremony is single-use, and an assertion is checked in a fixed order behind one uniform error; a counter regression emits `WEBAUTHN_SIGN_COUNT_REGRESSION`. Startup refuses a relying-party config browsers refuse, bar a public-suffix `rp_id`. New table (`spec_contributions(webauthn=True)`).
+
+- **Passkey routes.** A spec enabling `"webauthn"` or offering it in `MfaPolicy.factors` registers passkey registration, login (`POST /webauthn/login/options`, `POST /webauthn/login`), listing, renaming and revocation, and admin ones behind `admin_guards`. Registering or revoking one needs a recent check.
+
+- **Passkeys in the multi-factor login.** `MfaPolicy(factors={"webauthn"})` asks a password login for a passkey, or enrols one under `required`. A passkey login is asked for the password or a code; one that verified its user completes alone unless `passkey_uv_satisfies_mfa=False`.
+
+- **Passkey re-checks.** `POST /reauthenticate/options` starts a passkey check bound to the caller's session, and `reauthenticate` takes the browser's answer, recording `hwk` or `swk` with `mfa` when the user was verified.
 
 - `forze_identity.authn.testing.SoftwareAuthenticator` answers passkey ceremonies with the JSON a browser sends, with knobs for its flags, counter, origin and signature, so an application tests passkeys without a browser.
 
 ### Changed
 
 - **`TokenLifecyclePort` gains `reissue_tokens(identity)`** (**Breaking**): a lifecycle implementing the port itself must add it, or raise `reauthentication_unavailable`. `AuthnKernelOp` gains `REAUTHENTICATE`, registered only with `MfaPolicy(reauthentication=True)`, so `include=set(AuthnKernelOp)` needs that policy.
+
+- **`ReauthenticationPort` gains `begin_reauthentication(identity)`** (**Breaking** for implementers): raise `precondition` (`factor_unavailable`) where passkeys are not checked. `FactorCredentials` gains `WebAuthnAssertionCredentials`, and `MfaPort` passkey ceremonies and registrations; an exhaustive match needs a case.
 
 - **`AuthnPort` gains `authenticate_with_webauthn`** (**Breaking** for implementers): add it, raising `authentication` with code `method_disabled` where passkeys are not served. `AuthnMethod` gains `"webauthn"`; an exhaustive match on it needs a case.
 

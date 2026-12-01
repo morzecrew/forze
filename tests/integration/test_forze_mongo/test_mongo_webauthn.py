@@ -17,6 +17,7 @@ from forze_mongo.kernel.client import MongoClient
 from tests.support.execution_context import context_from_deps
 from tests.support.webauthn_conformance import (
     WEBAUTHN_SPECS,
+    run_bound_assertion_scenario,
     run_concurrent_login_scenario,
     run_paging_scenario,
     run_passkey_scenario,
@@ -53,3 +54,7 @@ async def test_concurrent_logins_of_one_passkey(mongo_client: MongoClient) -> No
 
 async def test_a_list_past_one_page(mongo_client: MongoClient) -> None:
     await run_paging_scenario(_context(mongo_client))
+
+
+async def test_a_bound_check_after_a_first_factor(mongo_client: MongoClient) -> None:
+    await run_bound_assertion_scenario(_context(mongo_client))

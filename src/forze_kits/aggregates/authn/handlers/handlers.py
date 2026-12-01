@@ -8,6 +8,7 @@ from forze.application.contracts.authn import (
     ApiKeyLifecyclePort,
     AuthnIdentity,
     AuthnPort,
+    FactorCredentials,
     IssuedTokens,
     MfaPort,
     PasswordCredentials,
@@ -18,6 +19,7 @@ from forze.application.contracts.authn import (
     RefreshTokenReuseError,
     TokenLifecyclePort,
     TotpFactor,
+    WebAuthnAssertionCredentials,
     login_digest,
 )
 from forze.application.contracts.execution import Handler
@@ -30,7 +32,6 @@ from ..dto import (
     AuthnIssueApiKeyRequestDTO,
     AuthnIssuedApiKeyDTO,
     AuthnLoginRequestDTO,
-    AuthnLoginResponseDTO,
     AuthnPrincipalRefDTO,
     AuthnReauthenticateRequestDTO,
     AuthnRefreshRequestDTO,
@@ -39,9 +40,11 @@ from ..dto import (
 )
 from ._utils import (
     TxScope,
+    complete_login,
     require_admin_identity,
     require_identity,
     require_own_identity,
+    require_session_identity,
     token_response_from_issued_tokens,
 )
 
@@ -86,25 +89,14 @@ class AuthnPasswordLogin(Handler[AuthnLoginRequestDTO, AuthnTokenResponseDTO]):
         # inside one would hold a connection for the whole hash.
         authn = await self.authn.authenticate_with_password(creds)
 
-        if self.mfa is not None:
-            # Second-factor failures count on the password login's own key.
-            pending = await self.mfa.begin(authn, lockout_key=login_digest(args.login))
-
-            if pending is not None:
-                return AuthnLoginResponseDTO(
-                    mfa_required=True,
-                    ticket=pending.ticket,
-                    factors=list(pending.factors),
-                    enrolment_required=pending.enrolment_required,
-                )
-
-        async with self.tx():
-            tokens: IssuedTokens = await self.token_lifecycle.issue_tokens(authn.identity)
-
-        if self.mfa is not None:
-            return token_response_from_issued_tokens(tokens, AuthnLoginResponseDTO)
-
-        return token_response_from_issued_tokens(tokens)
+        # Second-factor failures count on the password login's own key.
+        return await complete_login(
+            authn,
+            lockout_key=login_digest(args.login),
+            mfa=self.mfa,
+            token_lifecycle=self.token_lifecycle,
+            tx=self.tx,
+        )
 
 
 # ....................... #
@@ -246,8 +238,8 @@ class AuthnRefreshTokens(Handler[AuthnRefreshRequestDTO, AuthnTokenResponseDTO])
 
 @attrs.define(slots=True, kw_only=True, frozen=True)
 class AuthnReauthenticate(Handler[AuthnReauthenticateRequestDTO, AuthnTokenResponseDTO]):
-    """Handler checking the password or a TOTP code again for the caller's own session, for
-    step-up.
+    """Handler checking the password, a TOTP code or a passkey again for the caller's own
+    session, for step-up.
 
     Refuses a caller with no identity (401), a delegated one (``delegate_denied``), and one
     whose credential names no session to rotate, such as an API key or an external IdP's
@@ -271,19 +263,20 @@ class AuthnReauthenticate(Handler[AuthnReauthenticateRequestDTO, AuthnTokenRespo
     # ....................... #
 
     async def __call__(self, args: AuthnReauthenticateRequestDTO) -> AuthnTokenResponseDTO:
-        identity = require_own_identity(self.resolver)
+        identity = require_session_identity(self.resolver)
+        factor: FactorCredentials
 
-        if identity.context is None or identity.context.session_id is None:
-            raise exc.authorization(
-                "This credential has no session to reauthenticate",
-                code="reauthentication_unavailable",
+        if args.totp_code is not None:
+            factor = TotpFactor(code=args.totp_code)
+
+        elif args.credential is not None:
+            factor = WebAuthnAssertionCredentials(
+                ceremony_id=args.ceremony_id or "", credential=args.credential
             )
 
-        factor = (
-            TotpFactor(code=args.totp_code)
-            if args.totp_code is not None
-            else PasswordFactor(password=args.password or "")
-        )
+        else:
+            factor = PasswordFactor(password=args.password or "")
+
         context = await self.reauthentication.reauthenticate(identity, factor)
 
         async with self.tx():

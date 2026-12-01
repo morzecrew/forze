@@ -1,5 +1,7 @@
 import attrs
 
+from .webauthn import WebAuthnAssertionCredentials
+
 # ----------------------- #
 # Password
 
@@ -43,9 +45,12 @@ class RecoveryCodeFactor:
     """The recovery code, separators and case ignored."""
 
 
-type FactorCredentials = PasswordFactor | TotpFactor | RecoveryCodeFactor
+type FactorCredentials = (
+    PasswordFactor | TotpFactor | RecoveryCodeFactor | WebAuthnAssertionCredentials
+)
 """A factor a principal checks after its first: again for its current session (never a
-recovery code), or as a login's second factor."""
+recovery code), or as a login's second factor. A passkey answers a ceremony begun for that
+check."""
 
 
 # ....................... #

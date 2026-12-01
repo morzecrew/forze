@@ -64,6 +64,7 @@ from forze.application.contracts.authn.value_objects.tokens import (
 )
 from forze.application.contracts.authn.value_objects.webauthn import (
     WebAuthnAssertionCredentials,
+    WebAuthnCeremony,
 )
 from forze.application.integrations.authn import (
     LOCKED_LOGIN_CODE,
@@ -1024,8 +1025,9 @@ class MockPasswordLifecyclePort(PasswordLifecyclePort):
 @final
 @attrs.define(slots=True, kw_only=True)
 class MockReauthenticationPort(ReauthenticationPort):
-    """In-memory password re-check mirroring ``ReauthenticationAdapter``; a TOTP code is always
-    refused, counted on the principal's key alone.
+    """In-memory password re-check mirroring ``ReauthenticationAdapter``; a TOTP code or a
+    passkey is always refused, counted on the principal's key alone, and a passkey re-check
+    never begins (``factor_unavailable``).
 
     Checks the seeded password of the account whose ``principal_map`` entry resolves to the
     identity's principal. Every check counts on the principal's key (:func:`principal_digest`)
@@ -1082,14 +1084,16 @@ class MockReauthenticationPort(ReauthenticationPort):
             ]
 
         seeded = mine[0][1] if mine else None
-        # The mock holds no TOTP, and a recovery code is never a re-check factor: either is
-        # refused, counted on the principal key alone.
+        # The mock holds no TOTP and no passkey, and a recovery code is never a re-check factor:
+        # each is refused, counted on the principal key alone.
         password = credentials.password if isinstance(credentials, PasswordFactor) else None
         factor = (
             "password"
             if password is not None
             else "recovery_code"
             if isinstance(credentials, RecoveryCodeFactor)
+            else "webauthn"
+            if isinstance(credentials, WebAuthnAssertionCredentials)
             else "totp"
         )
         digests = (
@@ -1154,6 +1158,14 @@ class MockReauthenticationPort(ReauthenticationPort):
             amr=frozenset({"pwd"}),
             auth_time=now,
             session_id=identity.context.session_id if identity.context is not None else None,
+        )
+
+    async def begin_reauthentication(self, identity: AuthnIdentity) -> WebAuthnCeremony:
+        _ = identity
+
+        # The mock holds no passkeys, as a route checking none answers.
+        raise exc.precondition(
+            "This factor is not available for this login", code="factor_unavailable"
         )
 
 

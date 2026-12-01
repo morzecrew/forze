@@ -20,6 +20,8 @@ from forze.application.contracts.authn import (
     RecoveryCodesDepKey,
     TokenLifecycleDepKey,
     TotpLifecycleDepKey,
+    WebAuthnCeremonyDepKey,
+    WebAuthnCredentialLifecycleDepKey,
 )
 from forze.application.contracts.execution import BeforeStep, DeclaresAuthz
 from forze.application.contracts.outbox import OutboxSpec
@@ -37,6 +39,7 @@ from .dto import (
     AuthnIssuedApiKeyDTO,
     AuthnLoginRequestDTO,
     AuthnLoginResponseDTO,
+    AuthnMfaChallengeDTO,
     AuthnMfaChallengeRequestDTO,
     AuthnMfaVerifyRequestDTO,
     AuthnPasswordResetAckDTO,
@@ -45,12 +48,20 @@ from .dto import (
     AuthnRecoveryCodesCountDTO,
     AuthnRecoveryCodesDTO,
     AuthnRefreshRequestDTO,
+    AuthnRenameWebAuthnCredentialDTO,
     AuthnRequestPasswordResetDTO,
     AuthnResetPasswordDTO,
     AuthnRevokeApiKeyRequestDTO,
     AuthnTokenResponseDTO,
     AuthnTotpConfirmRequestDTO,
     AuthnTotpEnrolmentDTO,
+    AuthnWebAuthnCeremonyDTO,
+    AuthnWebAuthnCredentialDTO,
+    AuthnWebAuthnCredentialListDTO,
+    AuthnWebAuthnCredentialRefDTO,
+    AuthnWebAuthnLoginRequestDTO,
+    AuthnWebAuthnRegistrationRequestDTO,
+    AuthnWebAuthnResponseDTO,
 )
 from .handlers import (
     AuthnChangePassword,
@@ -59,21 +70,31 @@ from .handlers import (
     AuthnIssueApiKey,
     AuthnListApiKeys,
     AuthnListPrincipalApiKeys,
+    AuthnListPrincipalWebAuthnCredentials,
+    AuthnListWebAuthnCredentials,
     AuthnLogout,
     AuthnLogoutByRefreshToken,
     AuthnMfaChallenge,
     AuthnMfaVerify,
     AuthnPasswordLogin,
     AuthnReauthenticate,
+    AuthnReauthenticateBegin,
     AuthnRefreshTokens,
+    AuthnRenameWebAuthnCredential,
     AuthnRequestPasswordReset,
     AuthnResetPassword,
     AuthnRevokeApiKey,
     AuthnRevokePrincipalApiKey,
+    AuthnRevokePrincipalWebAuthnCredential,
+    AuthnRevokeWebAuthnCredential,
     AuthnTotpConfirm,
     AuthnTotpDisable,
     AuthnTotpEnrol,
     AuthnTotpReset,
+    AuthnWebAuthnLogin,
+    AuthnWebAuthnLoginBegin,
+    AuthnWebAuthnRegisterBegin,
+    AuthnWebAuthnRegisterFinish,
     DeactivatePrincipalHandler,
     DeactivatePrincipalRequestDTO,
 )
@@ -162,6 +183,14 @@ def build_authn_registry(
     anonymous ``mfa_challenge`` and ``mfa_verify`` register to finish it; ``mfa_verify`` issues
     its tokens on *tx_route*. With ``off`` (the default) neither registers, the login declares
     ``AuthnTokenResponseDTO`` and resolves no ``MfaDepKey``.
+
+    With ``webauthn`` enabled or offered in ``spec.mfa.factors``, the passkey operations
+    register behind ``AuthnRequired``: registration, listing, renaming and revocation, the first
+    and the last also needing a factor check within ``spec.mfa.recheck_window``; with
+    ``reauthentication``, ``reauthenticate_begin`` too. Where ``webauthn`` is enabled, the
+    anonymous ``webauthn_login_begin`` and ``webauthn_login_finish`` register, the latter issuing
+    its tokens on *tx_route* as ``password_login`` does. The admin listing and revocation of any
+    principal's passkeys register only behind ``admin_guards``.
     """
 
     ns = ns or spec.default_namespace
@@ -182,6 +211,7 @@ def build_authn_registry(
         )
 
     multi_factor = spec.mfa.mode != "off"
+    offers_passkeys = "webauthn" in spec.mfa.factors
 
     def _mfa(ctx: ExecutionContext) -> MfaPort:
         return ctx.deps.resolve_configurable(ctx, MfaDepKey, spec, route=spec.name)
@@ -201,7 +231,7 @@ def build_authn_registry(
         )
 
     def _mfa_challenge(ctx: ExecutionContext) -> AuthnMfaChallenge:
-        return AuthnMfaChallenge(mfa=_mfa(ctx))
+        return AuthnMfaChallenge(mfa=_mfa(ctx), passkeys=offers_passkeys)
 
     def _mfa_verify(ctx: ExecutionContext) -> AuthnMfaVerify:
         return AuthnMfaVerify(
@@ -488,8 +518,9 @@ def build_authn_registry(
                         input_type=AuthnReauthenticateRequestDTO,
                         output_type=AuthnTokenResponseDTO,
                         description=(
-                            "Check the password or a TOTP code again for the current session "
-                            "and rotate it into a token pair whose authentication time is now."
+                            "Check the password, a TOTP code or a passkey again for the current "
+                            "session and rotate it into a token pair whose authentication time "
+                            "is now."
                         ),
                     ),
                 },
@@ -497,6 +528,7 @@ def build_authn_registry(
             ),
         )
     reg = _register_second_factors(spec, ns, reg, admin_guards)
+    reg = _register_passkeys(spec, ns, reg, admin_guards, tx_route)
 
     # Anonymous like login: the ticket in the body is the credential.
     if multi_factor:
@@ -511,10 +543,14 @@ def build_authn_registry(
                 {
                     AuthnKernelOp.MFA_CHALLENGE: OperationDescriptor(
                         input_type=AuthnMfaChallengeRequestDTO,
-                        output_type=AuthnTotpEnrolmentDTO,
+                        # The TOTP enrolment's own body, unless passkeys may answer instead.
+                        output_type=(
+                            AuthnMfaChallengeDTO if offers_passkeys else AuthnTotpEnrolmentDTO
+                        ),
                         description=(
-                            "Start what a pending login needs before its second factor: on an "
-                            "enrolment ticket, a TOTP enrolment whose secret is returned once."
+                            "Start what a pending login needs before its second factor: a "
+                            "passkey ceremony, or on an enrolment ticket a TOTP enrolment, whose "
+                            "secret is returned once, or a passkey registration."
                         ),
                     ),
                     AuthnKernelOp.MFA_VERIFY: OperationDescriptor(
@@ -522,7 +558,8 @@ def build_authn_registry(
                         output_type=AuthnLoginResponseDTO,
                         description=(
                             "Complete a pending login with a TOTP code (or the enrolment it "
-                            "confirms) or a recovery code, and issue a token pair."
+                            "confirms), a passkey (or the one it registers), the password or a "
+                            "recovery code, and issue a token pair."
                         ),
                     ),
                 },
@@ -689,3 +726,208 @@ def _register_second_factors(
         )
 
     return reg
+
+
+# ....................... #
+
+
+def _register_passkeys(
+    spec: AuthnSpec,
+    ns: StrKeyNamespace,
+    reg: OperationRegistry,
+    admin_guards: tuple[BeforeStep, ...],
+    tx_route: StrKey | None,
+) -> OperationRegistry:
+    """Add the passkey operations: the login where ``webauthn`` is enabled, registration and
+    management where it is enabled or offered, and the passkey re-check with reauthentication.
+    """
+
+    login = "webauthn" in spec.enabled_methods
+
+    if not login and "webauthn" not in spec.mfa.factors:
+        return reg
+
+    multi_factor = spec.mfa.mode != "off"
+
+    def _ceremonies(ctx: ExecutionContext) -> Any:
+        return ctx.deps.resolve_configurable(ctx, WebAuthnCeremonyDepKey, spec, route=spec.name)
+
+    def _lifecycle(ctx: ExecutionContext) -> Any:
+        return ctx.deps.resolve_configurable(
+            ctx, WebAuthnCredentialLifecycleDepKey, spec, route=spec.name
+        )
+
+    def _login(ctx: ExecutionContext) -> AuthnWebAuthnLogin:
+        return AuthnWebAuthnLogin(
+            authn=ctx.deps.resolve_configurable(ctx, AuthnDepKey, spec, route=spec.name),
+            token_lifecycle=ctx.deps.resolve_configurable(
+                ctx, TokenLifecycleDepKey, spec, route=spec.name
+            ),
+            tx=tx_scope(ctx, tx_route),
+            mfa=(
+                ctx.deps.resolve_configurable(ctx, MfaDepKey, spec, route=spec.name)
+                if multi_factor
+                else None
+            ),
+        )
+
+    own: dict[AuthnKernelOp, Callable[[ExecutionContext], Any]] = {
+        AuthnKernelOp.WEBAUTHN_REGISTER_BEGIN: lambda ctx: AuthnWebAuthnRegisterBegin(
+            resolver=ctx.inv_ctx.get_authn, ceremonies=_ceremonies(ctx)
+        ),
+        AuthnKernelOp.WEBAUTHN_REGISTER_FINISH: lambda ctx: AuthnWebAuthnRegisterFinish(
+            resolver=ctx.inv_ctx.get_authn, ceremonies=_ceremonies(ctx)
+        ),
+        AuthnKernelOp.LIST_WEBAUTHN_CREDENTIALS: lambda ctx: AuthnListWebAuthnCredentials(
+            resolver=ctx.inv_ctx.get_authn, lifecycle=_lifecycle(ctx)
+        ),
+        AuthnKernelOp.RENAME_WEBAUTHN_CREDENTIAL: lambda ctx: AuthnRenameWebAuthnCredential(
+            resolver=ctx.inv_ctx.get_authn, lifecycle=_lifecycle(ctx)
+        ),
+        AuthnKernelOp.REVOKE_WEBAUTHN_CREDENTIAL: lambda ctx: AuthnRevokeWebAuthnCredential(
+            resolver=ctx.inv_ctx.get_authn, lifecycle=_lifecycle(ctx)
+        ),
+    }
+    descriptors: dict[str | StrEnum, OperationDescriptor] = {
+        AuthnKernelOp.WEBAUTHN_REGISTER_BEGIN: OperationDescriptor(
+            input_type=AuthnWebAuthnRegistrationRequestDTO,
+            output_type=AuthnWebAuthnCeremonyDTO,
+            description=(
+                "Start registering a passkey for the authenticated identity; needs a recent "
+                "factor check, since a passkey logs in alone."
+            ),
+        ),
+        AuthnKernelOp.WEBAUTHN_REGISTER_FINISH: OperationDescriptor(
+            input_type=AuthnWebAuthnResponseDTO,
+            output_type=AuthnWebAuthnCredentialDTO,
+            description="Store the passkey the authenticated identity's registration created.",
+        ),
+        AuthnKernelOp.LIST_WEBAUTHN_CREDENTIALS: OperationDescriptor(
+            output_type=AuthnWebAuthnCredentialListDTO,
+            description=(
+                "List the authenticated identity's passkeys (non-secret descriptors, revoked "
+                "ones included)."
+            ),
+        ),
+        AuthnKernelOp.RENAME_WEBAUTHN_CREDENTIAL: OperationDescriptor(
+            input_type=AuthnRenameWebAuthnCredentialDTO,
+            description="Set the label of one of the authenticated identity's passkeys.",
+        ),
+        AuthnKernelOp.REVOKE_WEBAUTHN_CREDENTIAL: OperationDescriptor(
+            input_type=AuthnWebAuthnCredentialRefDTO,
+            description=(
+                "Revoke one of the authenticated identity's passkeys; needs a recent factor check."
+            ),
+        ),
+    }
+
+    if spec.mfa.reauthentication:
+        own[AuthnKernelOp.REAUTHENTICATE_BEGIN] = lambda ctx: AuthnReauthenticateBegin(
+            resolver=ctx.inv_ctx.get_authn,
+            reauthentication=ctx.deps.resolve_configurable(
+                ctx, ReauthenticationDepKey, spec, route=spec.name
+            ),
+        )
+        descriptors[AuthnKernelOp.REAUTHENTICATE_BEGIN] = OperationDescriptor(
+            output_type=AuthnWebAuthnCeremonyDTO,
+            description=(
+                "Start a passkey check of the current session's principal, answered to "
+                "reauthenticate."
+            ),
+        )
+
+    keys = {op: ns.key(op) for op in own}
+    reg = OperationRegistry.merge(
+        reg,
+        OperationRegistry(
+            handlers={keys[op]: factory for op, factory in own.items()}
+        ).set_descriptors(descriptors, namespace=ns),
+    )
+    reg = reg.bind(keys[AuthnKernelOp.LIST_WEBAUTHN_CREDENTIALS]).as_query().finish()
+    reg = reg.bind(*keys.values()).bind_outer().before(AuthnRequired().to_step()).finish(deep=True)
+    # A passkey logs in alone, so adding one is as sensitive as removing one.
+    reg = (
+        reg.bind(
+            keys[AuthnKernelOp.WEBAUTHN_REGISTER_BEGIN],
+            keys[AuthnKernelOp.REVOKE_WEBAUTHN_CREDENTIAL],
+        )
+        .bind_outer()
+        .before(RecentAuthRequired(max_age=spec.mfa.recheck_window).to_step())
+        .finish(deep=True)
+    )
+
+    # Anonymous like the password login: the ceremony and the assertion are the credential.
+    if login:
+        reg = OperationRegistry.merge(
+            reg,
+            OperationRegistry(
+                handlers={
+                    ns.key(AuthnKernelOp.WEBAUTHN_LOGIN_BEGIN): lambda ctx: AuthnWebAuthnLoginBegin(
+                        ceremonies=_ceremonies(ctx)
+                    ),
+                    ns.key(AuthnKernelOp.WEBAUTHN_LOGIN_FINISH): _login,
+                }
+            ).set_descriptors(
+                {
+                    AuthnKernelOp.WEBAUTHN_LOGIN_BEGIN: OperationDescriptor(
+                        input_type=AuthnWebAuthnLoginRequestDTO,
+                        output_type=AuthnWebAuthnCeremonyDTO,
+                        description=(
+                            "Start a passkey login: usernameless, or for a login hint where "
+                            "the route allows hints."
+                        ),
+                    ),
+                    AuthnKernelOp.WEBAUTHN_LOGIN_FINISH: OperationDescriptor(
+                        input_type=AuthnWebAuthnResponseDTO,
+                        output_type=AuthnLoginResponseDTO
+                        if multi_factor
+                        else AuthnTokenResponseDTO,
+                        description=(
+                            "Authenticate with a passkey and issue a token pair, or, when a "
+                            "second factor is due, a ticket for mfa_verify and no tokens."
+                            if multi_factor
+                            else "Authenticate with a passkey and issue a token pair."
+                        ),
+                    ),
+                },
+                namespace=ns,
+            ),
+        )
+
+    if not admin_guards:
+        return reg
+
+    admin_handlers = {
+        ns.key(AuthnKernelOp.LIST_PRINCIPAL_WEBAUTHN_CREDENTIALS): (
+            lambda ctx: AuthnListPrincipalWebAuthnCredentials(
+                resolver=ctx.inv_ctx.get_authn, lifecycle=_lifecycle(ctx)
+            )
+        ),
+        ns.key(AuthnKernelOp.REVOKE_PRINCIPAL_WEBAUTHN_CREDENTIAL): (
+            lambda ctx: AuthnRevokePrincipalWebAuthnCredential(
+                resolver=ctx.inv_ctx.get_authn, lifecycle=_lifecycle(ctx)
+            )
+        ),
+    }
+    admin = OperationRegistry(handlers=admin_handlers).set_descriptors(
+        {
+            AuthnKernelOp.LIST_PRINCIPAL_WEBAUTHN_CREDENTIALS: OperationDescriptor(
+                input_type=AuthnPrincipalRefDTO,
+                output_type=AuthnWebAuthnCredentialListDTO,
+                description=(
+                    "List any principal's passkeys (admin; non-secret descriptors, revoked "
+                    "ones included)."
+                ),
+            ),
+            AuthnKernelOp.REVOKE_PRINCIPAL_WEBAUTHN_CREDENTIAL: OperationDescriptor(
+                input_type=AuthnWebAuthnCredentialRefDTO,
+                description="Revoke any principal's passkey (admin).",
+            ),
+        },
+        namespace=ns,
+    )
+    reg = OperationRegistry.merge(
+        reg, admin.bind(*admin_handlers).bind_outer().before(*admin_guards).finish(deep=True)
+    )
+
+    return reg.bind(ns.key(AuthnKernelOp.LIST_PRINCIPAL_WEBAUTHN_CREDENTIALS)).as_query().finish()

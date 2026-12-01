@@ -42,6 +42,10 @@ def test_the_default_is_off_with_the_documented_ticket() -> None:
         {"mode": "required", "factors": frozenset({"totp"})},
         {"mode": "required", "factors": frozenset({"totp", "recovery_code", "password"})},
         {"mode": "off", "factors": frozenset({"recovery_code"})},
+        # A passkey can be asked for, and enrolled at login.
+        {"mode": "optional", "factors": frozenset({"webauthn"})},
+        {"mode": "required", "factors": frozenset({"webauthn"})},
+        {"mode": "required", "factors": frozenset({"webauthn", "password", "recovery_code"})},
     ],
 )
 def test_a_satisfiable_policy_builds(kwargs: dict[str, Any]) -> None:
@@ -68,7 +72,7 @@ def test_an_unsatisfiable_policy_is_refused(kwargs: dict[str, Any]) -> None:
     "kwargs",
     [
         {"mode": "sometimes"},
-        {"factors": frozenset({"webauthn"})},
+        {"factors": frozenset({"sms"})},
         {"ticket_ttl": timedelta(0)},
         {"ticket_ttl": timedelta(minutes=15, seconds=1)},
         {"ticket_attempts": 0},
@@ -117,8 +121,12 @@ def test_the_policy_refuses_what_it_cannot_offer(kwargs: dict[str, object]) -> N
     [
         ({"password"}, {"totp"}),
         ({"password"}, {"password", "totp"}),
+        ({"password"}, {"webauthn"}),
         # No login of this route starts with a password.
         ({"token"}, {"password"}),
+        # A passkey login can be asked for its password.
+        ({"webauthn"}, {"password"}),
+        ({"password", "webauthn"}, {"webauthn", "password"}),
     ],
 )
 def test_a_route_whose_logins_can_be_asked_builds(methods: set[str], factors: set[str]) -> None:
@@ -136,3 +144,31 @@ def test_a_password_route_offering_only_the_password_is_refused(factors: set[str
         AuthnSpec(name="main", enabled_methods=frozenset({"password"}), mfa=policy)
 
     assert caught.value.code == "mfa_policy_unsatisfiable"
+
+
+@pytest.mark.parametrize("uv_satisfies", [True, False], ids=["uv-satisfies", "uv-does-not"])
+def test_a_required_passkey_route_without_totp_needs_uv_to_satisfy(uv_satisfies: bool) -> None:
+    # A passkey login that must always add a factor could enrol only another passkey.
+    policy = MfaPolicy(
+        mode="required",
+        factors=frozenset({"webauthn", "password"}),
+        passkey_uv_satisfies_mfa=uv_satisfies,
+    )
+
+    if uv_satisfies:
+        assert AuthnSpec(name="main", enabled_methods=frozenset({"webauthn"}), mfa=policy)
+
+        return
+
+    with pytest.raises(CoreException) as caught:
+        AuthnSpec(name="main", enabled_methods=frozenset({"webauthn"}), mfa=policy)
+
+    assert caught.value.code == "mfa_policy_unsatisfiable"
+
+
+def test_a_required_passkey_route_offering_totp_builds_without_uv() -> None:
+    policy = MfaPolicy(
+        mode="required", factors=frozenset({"totp", "webauthn"}), passkey_uv_satisfies_mfa=False
+    )
+
+    assert AuthnSpec(name="main", enabled_methods=frozenset({"webauthn"}), mfa=policy).mfa is policy

@@ -258,7 +258,12 @@ class WebAuthnAdapter(WebAuthnVerifierPort, WebAuthnCeremonyPort):
         identity: AuthnIdentity,
         *,
         label: str | None = None,
+        binding: str | None = None,
     ) -> WebAuthnCeremony:
+        """Start registering a passkey; with *binding*, one only :meth:`finish_registration`
+        given the same binding stores, as an enrolment ticket's registration, and without, one
+        it refuses there."""
+
         check_label(label)
         principal_id = identity.principal_id
         active = await principal_credentials(self.qry, principal_id, active=True)
@@ -279,7 +284,12 @@ class WebAuthnAdapter(WebAuthnVerifierPort, WebAuthnCeremonyPort):
             "webauthn_registration",
             principal_id=principal_id,
             ttl=self.config.challenge_ttl,
-            payload={"challenge": challenge, "user_handle": handle, "label": label},
+            payload={
+                "challenge": challenge,
+                "user_handle": handle,
+                "label": label,
+                "binding": binding,
+            },
         )
 
         return WebAuthnCeremony(
@@ -379,6 +389,58 @@ class WebAuthnAdapter(WebAuthnVerifierPort, WebAuthnCeremonyPort):
 
         return principal_id, allowed
 
+    async def enrolled(self, principal_id: UUID) -> bool:
+        """Whether *principal_id* holds an active passkey."""
+
+        page = await self.qry.find_many(
+            filters={"$values": {"principal_id": principal_id, "is_active": True}},
+            pagination={"limit": 1},
+        )
+
+        return bool(page.hits)
+
+    async def begin_assertion(self, principal_id: UUID, *, binding: str) -> WebAuthnCeremony:
+        """Start a passkey check of a principal known already: a login's second factor or a
+        re-check, bound to *binding* so that neither answers the other. The options list the
+        principal's active passkeys, and only they may answer.
+
+        :raises CoreException: ``precondition`` (``factor_unavailable``) when the principal
+            holds none.
+        """
+
+        rows = await principal_credentials(self.qry, principal_id, active=True)
+
+        if not rows:
+            raise exc.precondition(
+                "This factor is not available for this login", code="factor_unavailable"
+            )
+
+        challenge = b64url(secure_random_bytes(_RANDOM_BYTES))
+        token, _ = await self.challenges.issue(
+            "webauthn_assertion",
+            principal_id=principal_id,
+            ttl=self.config.challenge_ttl,
+            payload={
+                "challenge": challenge,
+                "allowed": [row.credential_id for row in rows],
+                "binding": binding,
+            },
+        )
+
+        return WebAuthnCeremony(
+            ceremony_id=token,
+            options={
+                "challenge": challenge,
+                "timeout": self._timeout_ms,
+                "rpId": self.config.rp_id,
+                "userVerification": self.config.user_verification,
+                "allowCredentials": [
+                    {"type": "public-key", "id": row.credential_id, "transports": row.transports}
+                    for row in rows
+                ],
+            },
+        )
+
     @property
     def _timeout_ms(self) -> int:
         return int(self.config.timeout.total_seconds() * 1000)
@@ -470,11 +532,18 @@ class WebAuthnAdapter(WebAuthnVerifierPort, WebAuthnCeremonyPort):
         self,
         identity: AuthnIdentity,
         credentials: WebAuthnRegistrationCredentials,
+        *,
+        binding: str | None = None,
     ) -> WebAuthnCredentialInfo:
         try:
             row = await self._consume(
                 "webauthn_registration", credentials.ceremony_id, identity.principal_id
             )
+
+            # Consumed first: a registration begun for another flow gets no second try here.
+            if row.payload.get("binding") != binding:
+                raise _Refused("binding")
+
             create = self._attest(row, credentials, identity.principal_id)
             created = await self._store(create)
 
@@ -601,6 +670,39 @@ class WebAuthnAdapter(WebAuthnVerifierPort, WebAuthnCeremonyPort):
         remember_admitted_session(None)
 
         return verified
+
+    async def verify_assertion(
+        self,
+        principal_id: UUID,
+        credentials: WebAuthnAssertionCredentials,
+        *,
+        binding: str,
+    ) -> VerifiedAssertion:
+        """Check an assertion answering a ceremony :meth:`begin_assertion` started for
+        *principal_id* and *binding*, in the order of :meth:`verify_webauthn`.
+
+        The caller decides what the check completes, so the request's admitted session is left
+        as it is.
+
+        :raises CoreException: ``authentication`` (``invalid_credentials``) for every failure.
+        """
+
+        try:
+            row = await self._consume("webauthn_assertion", credentials.ceremony_id, principal_id)
+
+            # Consumed first: a ceremony begun for another check gets no second try here.
+            if row.payload.get("binding") != binding:
+                raise _Refused("binding")
+
+            return await self._verify_assertion(row, credentials)
+
+        except _Refused as refused:
+            logger.info(
+                "webauthn.assertion_refused",
+                step=refused.step,
+                credential=_presented_digest(credentials.credential),
+            )
+            raise _invalid() from None
 
     async def _verify_assertion(
         self,

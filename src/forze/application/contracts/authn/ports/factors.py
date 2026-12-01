@@ -10,6 +10,8 @@ from ..value_objects import (
     MfaPending,
     TotpEnrolment,
     VerifiedAssertion,
+    WebAuthnCeremony,
+    WebAuthnRegistrationCredentials,
 )
 
 # ----------------------- #
@@ -132,9 +134,12 @@ class MfaPort(Protocol):  # pragma: no cover
         """
         ...
 
-    def challenge(self, ticket: str, factor: SecondFactor) -> Awaitable[TotpEnrolment]:
-        """Start what the client needs before it verifies: on an enrolment ticket, a TOTP
-        enrolment for the ticket's principal.
+    def challenge(
+        self, ticket: str, factor: SecondFactor
+    ) -> Awaitable[TotpEnrolment | WebAuthnCeremony]:
+        """Start what the client needs before it verifies: for ``webauthn``, a passkey
+        assertion bound to the ticket, whose options list the ticket's principal's passkeys; on
+        an enrolment ticket, a TOTP enrolment or a passkey registration for that principal.
 
         :raises CoreException: ``authentication`` (``mfa_ticket_invalid``) for an unknown,
             expired, used or spent ticket; ``precondition`` (``factor_unavailable``) for a
@@ -146,12 +151,12 @@ class MfaPort(Protocol):  # pragma: no cover
     def verify(
         self,
         ticket: str,
-        credentials: FactorCredentials,
+        credentials: FactorCredentials | WebAuthnRegistrationCredentials,
         *,
         enrolment_id: str | None = None,
     ) -> Awaitable[AuthnResult]:
-        """Check the second factor, or confirm the enrolment *enrolment_id* names on an
-        enrolment ticket, and consume the ticket.
+        """Check the second factor, or on an enrolment ticket confirm the TOTP enrolment
+        *enrolment_id* names or register the passkey, and consume the ticket.
 
         :returns: The completed login, whose identity's context holds both factors' methods
             and ``mfa``, and the first factor's ``auth_time``.

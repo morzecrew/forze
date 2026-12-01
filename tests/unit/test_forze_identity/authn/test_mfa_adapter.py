@@ -35,9 +35,12 @@ from forze.base.exceptions import CoreException
 from forze.base.primitives import FrozenTimeSource, monotonic
 from forze.testing import context_from_deps
 from forze_identity.authn.adapters.mfa import MfaAdapter
+from forze_identity.authn.application.specs import password_account_spec
 from forze_identity.authn.services import (
     AdmittedSession,
     FreshEpoch,
+    PasswordConfig,
+    PasswordService,
     RevocationStates,
     admitted_just_now,
     remember_admitted_session,
@@ -64,6 +67,7 @@ pytestmark = pytest.mark.unit
 _OPTIONAL = MfaPolicy(mode="optional", factors=frozenset({"totp", "recovery_code"}))
 _REQUIRED = MfaPolicy(mode="required", factors=frozenset({"totp", "recovery_code"}))
 _KEY = "login-key"
+_HASHER = PasswordService(config=PasswordConfig(time_cost=1, memory_cost=8, parallelism=1))
 
 
 class _Sink(AuthnEventSink):
@@ -80,14 +84,16 @@ class _Sink(AuthnEventSink):
 class _Env:
     """Mock documents, a lockout over the mock counter, an event sink and the adapter."""
 
-    def __init__(self, *, policy: MfaPolicy = _OPTIONAL, threshold: int = 3) -> None:
+    def __init__(
+        self, *, policy: MfaPolicy = _OPTIONAL, threshold: int = 3, **kwargs: Any
+    ) -> None:
         self.ctx: ExecutionContext = context_from_deps(MockDepsModule()())
         self.sink = _Sink()
         self.guard = LoginLockoutGuard(
             counter=MockCounterAdapter(state=MockState(), namespace="lockout"),
             config=LockoutConfig(threshold=threshold, window=timedelta(minutes=15)),
         )
-        self.mfa = self.adapter(policy=policy)
+        self.mfa = self.adapter(policy=policy, **kwargs)
 
     def adapter(self, **kwargs: Any) -> MfaAdapter:
         events = AuthnEventEmitter(sink=self.sink, route="main")
@@ -170,7 +176,11 @@ class TestBegin:
         assert env.sink.events[1].details == {"factors": "totp,recovery_code", "enrol": "false"}
 
     async def test_a_factor_the_policy_does_not_offer_is_never_asked(self) -> None:
-        env = _Env(policy=MfaPolicy(mode="optional", factors=frozenset({"password"})))
+        env = _Env(
+            policy=MfaPolicy(mode="optional", factors=frozenset({"password"})),
+            password_svc=_HASHER,
+            pa_qry=context_from_deps(MockDepsModule()()).doc.query(password_account_spec),
+        )
         principal = uuid4()
 
         with frozen_clock() as clock:

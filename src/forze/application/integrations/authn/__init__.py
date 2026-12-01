@@ -8,7 +8,7 @@ from .lockout import (
     LockoutConfig,
     LoginLockoutGuard,
 )
-from .orchestrator import AuthnOrchestrator
+from .orchestrator import AuthnOrchestrator, webauthn_lockout_key
 from .sinks import LoggingAuthnEventSink
 
 __all__ = [
@@ -20,4 +20,5 @@ __all__ = [
     "LockoutConfig",
     "LoggingAuthnEventSink",
     "LoginLockoutGuard",
+    "webauthn_lockout_key",
 ]

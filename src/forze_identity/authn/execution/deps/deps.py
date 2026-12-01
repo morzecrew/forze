@@ -955,6 +955,10 @@ class ConfigurableReauthentication:
     """The route's TOTP, so a code can be checked again; ``None``, or a spec whose
     ``mfa.factors`` lacks ``totp``, refuses codes."""
 
+    webauthn: "ConfigurableWebAuthn | None" = attrs.field(default=None)
+    """The route's passkeys, so one can be checked again; ``None``, or a spec that neither
+    enables nor offers ``webauthn``, refuses passkeys."""
+
     # ....................... #
 
     def __call__(self, ctx: ExecutionContext, spec: AuthnSpec) -> ReauthenticationPort:
@@ -978,6 +982,13 @@ class ConfigurableReauthentication:
             totp=(
                 self.totp.build(ctx, spec)
                 if self.totp is not None and "totp" in spec.mfa.factors
+                else None
+            ),
+            # A route that logs in with passkeys, or offers them, checks them again.
+            webauthn=(
+                self.webauthn(ctx, spec)
+                if self.webauthn is not None
+                and "webauthn" in spec.enabled_methods | spec.mfa.factors
                 else None
             ),
         )
@@ -1222,8 +1233,8 @@ class ConfigurableRecoveryCodes:
 @final
 @attrs.define(slots=True, frozen=True, kw_only=True)
 class ConfigurableMfa:
-    """Build :class:`MfaAdapter` for the route's policy, over the route's TOTP and recovery
-    codes, counting failed second factors on the module's lockout."""
+    """Build :class:`MfaAdapter` for the route's policy, over the route's TOTP, recovery codes,
+    passkeys and password accounts, counting failed second factors on the module's lockout."""
 
     shared: AuthnSharedServices
 
@@ -1243,6 +1254,9 @@ class ConfigurableMfa:
     recovery_codes: ConfigurableRecoveryCodes | None = None
     """The route's recovery codes factory; ``None`` when the route wires none."""
 
+    webauthn: "ConfigurableWebAuthn | None" = None
+    """The route's passkeys factory; ``None`` when the route runs no passkey ceremonies."""
+
     # ....................... #
 
     def __call__(self, ctx: ExecutionContext, spec: AuthnSpec) -> MfaPort:
@@ -1253,6 +1267,13 @@ class ConfigurableMfa:
             totp=self.totp.build(ctx, spec) if self.totp is not None else None,
             recovery_codes=(
                 self.recovery_codes(ctx, spec) if self.recovery_codes is not None else None
+            ),
+            webauthn=self.webauthn(ctx, spec) if self.webauthn is not None else None,
+            password_svc=self.shared.password_svc,
+            pa_qry=(
+                ctx.doc.query(password_account_spec)
+                if ctx.deps.resolvable(DocumentQueryDepKey, route=password_account_spec.name)
+                else None
             ),
             lockout=(
                 LoginLockoutGuard(
