@@ -354,6 +354,38 @@ async def test_registering_a_passkey_needs_a_recent_check() -> None:
         )
 
 
+async def test_a_registration_begun_in_time_is_not_stored_once_the_check_lapses() -> None:
+    ctx = _context()
+    clock = FrozenTimeSource(_T0)
+    device = _device()
+
+    with bind_time_source(clock):
+        await _account(ctx)
+        identity = await _signed_in(ctx)
+        clock.instant += OFF.mfa.recheck_window - timedelta(seconds=30)
+        ceremony = await _run(
+            ctx,
+            OFF,
+            AuthnKernelOp.WEBAUTHN_REGISTER_BEGIN,
+            AuthnWebAuthnRegistrationRequestDTO(),
+            as_=identity,
+        )
+        clock.instant += timedelta(seconds=31)
+
+        await _refused(
+            _run(
+                ctx,
+                OFF,
+                AuthnKernelOp.WEBAUTHN_REGISTER_FINISH,
+                AuthnWebAuthnResponseDTO(
+                    ceremony_id=ceremony.ceremony_id, credential=device.create(ceremony.options)
+                ),
+                as_=identity,
+            ),
+            "insufficient_user_authentication",
+        )
+
+
 async def test_revoking_a_passkey_needs_a_recent_check() -> None:
     ctx = _context()
     clock = FrozenTimeSource(_T0)

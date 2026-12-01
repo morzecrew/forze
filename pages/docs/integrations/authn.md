@@ -571,7 +571,7 @@ enabled, and the admin operations only with `admin_guards`. `attach_authn_routes
 | Operation | Route | Guard |
 |---|---|---|
 | `webauthn_register_begin` | `POST /webauthn/register/options` | `AuthnRequired`, and a factor check within `recheck_window` |
-| `webauthn_register_finish` | `POST /webauthn/register` (201) | `AuthnRequired` |
+| `webauthn_register_finish` | `POST /webauthn/register` (201) | `AuthnRequired`, and a factor check within `recheck_window` |
 | `webauthn_login_begin` | `POST /webauthn/login/options` | anonymous |
 | `webauthn_login_finish` | `POST /webauthn/login` | anonymous; in cookie mode it sets both cookies behind the CSRF gate, like login |
 | `list_webauthn_credentials` | `GET /webauthn/credentials` | `AuthnRequired` |
@@ -582,7 +582,8 @@ enabled, and the admin operations only with `admin_guards`. `attach_authn_routes
 | `reauthenticate_begin` | `POST /reauthenticate/options` | `AuthnRequired`; with `MfaPolicy(reauthentication=True)` |
 
 A passkey logs in alone, so adding one asks for a recent factor check, as removing one does:
-a stolen session cannot plant its own. `{id}` is the `credential_id` the listing answers.
+a stolen session cannot plant its own. The check must still be recent when the passkey is
+stored. `{id}` is the `credential_id` the listing answers.
 The login completes as `password_login` does: the assertion is checked outside the
 transaction, the [multi-factor](#multi-factor-login) step runs under a mode other than `off`,
 and the tokens are issued inside it. List both login paths in `anonymous_paths`. Each call to

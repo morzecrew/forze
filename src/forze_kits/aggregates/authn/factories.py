@@ -185,8 +185,9 @@ def build_authn_registry(
     ``AuthnTokenResponseDTO`` and resolves no ``MfaDepKey``.
 
     With ``webauthn`` enabled or offered in ``spec.mfa.factors``, the passkey operations
-    register behind ``AuthnRequired``: registration, listing, renaming and revocation, the first
-    and the last also needing a factor check within ``spec.mfa.recheck_window``; with
+    register behind ``AuthnRequired``: registration, listing, renaming and revocation, both
+    steps of registration and revocation also needing a factor check within
+    ``spec.mfa.recheck_window``; with
     ``reauthentication``, ``reauthenticate_begin`` too. Where ``webauthn`` is enabled, the
     anonymous ``webauthn_login_begin`` and ``webauthn_login_finish`` register, the latter issuing
     its tokens on *tx_route* as ``password_login`` does. The admin listing and revocation of any
@@ -800,7 +801,10 @@ def _register_passkeys(
         AuthnKernelOp.WEBAUTHN_REGISTER_FINISH: OperationDescriptor(
             input_type=AuthnWebAuthnResponseDTO,
             output_type=AuthnWebAuthnCredentialDTO,
-            description="Store the passkey the authenticated identity's registration created.",
+            description=(
+                "Store the passkey the authenticated identity's registration created; the "
+                "factor check must still be recent."
+            ),
         ),
         AuthnKernelOp.LIST_WEBAUTHN_CREDENTIALS: OperationDescriptor(
             output_type=AuthnWebAuthnCredentialListDTO,
@@ -845,10 +849,12 @@ def _register_passkeys(
     )
     reg = reg.bind(keys[AuthnKernelOp.LIST_WEBAUTHN_CREDENTIALS]).as_query().finish()
     reg = reg.bind(*keys.values()).bind_outer().before(AuthnRequired().to_step()).finish(deep=True)
-    # A passkey logs in alone, so adding one is as sensitive as removing one.
+    # A passkey logs in alone, so adding one is as sensitive as removing one. The finish is
+    # checked too: the check must still be recent when the passkey is stored.
     reg = (
         reg.bind(
             keys[AuthnKernelOp.WEBAUTHN_REGISTER_BEGIN],
+            keys[AuthnKernelOp.WEBAUTHN_REGISTER_FINISH],
             keys[AuthnKernelOp.REVOKE_WEBAUTHN_CREDENTIAL],
         )
         .bind_outer()
