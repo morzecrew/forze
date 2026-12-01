@@ -328,7 +328,9 @@ def _declared_index(
     casts = text_columns(catalog.columns)
     matches = [found for found in catalog.indexes if satisfies(index, found, casts)]
     present = any(found.valid for found in matches)
-    invalid = [found for found in matches if not found.valid]
+    # An invalid unique index still enforces uniqueness on writes, so only a unique
+    # declaration may drop one: a plain one only adds its own index beside it.
+    invalid = [found for found in matches if not found.valid and found.unique == index.unique]
     create = Block(
         comments=(index.label,),
         statement=create_index(relation, index, concurrently=True),
@@ -721,8 +723,7 @@ def diff_relation(
             continue
 
         created, warned = _declared_index(relation, index, catalog)
-        # A plain and a unique declaration on the same keys can both match one invalid index.
-        statements.extend(block for block in created if block not in statements)
+        statements.extend(created)
         warnings.extend(warned)
         building_declared = building_declared or bool(warned)
 

@@ -859,9 +859,8 @@ class TestDiff:
             "DROP INDEX CONCURRENTLY bi.leftover;"
         ]
 
-    def test_an_invalid_index_two_declarations_match_is_dropped_once(self) -> None:
-        # A plain and a unique declaration on the same keys both match an invalid unique
-        # index: a second DROP of it would fail the script.
+    def test_an_invalid_unique_index_is_dropped_once_for_its_unique_declaration(self) -> None:
+        # Only the unique declaration drops it: a second DROP would fail the script.
         relation = _run()
         keys = ("status", "updated_at")
         shape = attrs.evolve(
@@ -877,9 +876,24 @@ class TestDiff:
         )
 
         assert _statements(diff_relation(relation, catalog)) == [
-            f"DROP INDEX CONCURRENTLY bi.{name};",
             "CREATE INDEX CONCURRENTLY ON bi.durable_run (status, updated_at);",
+            f"DROP INDEX CONCURRENTLY bi.{name};",
             "CREATE UNIQUE INDEX CONCURRENTLY ON bi.durable_run (status, updated_at);",
+        ]
+
+    def test_an_invalid_unique_index_is_kept_for_a_plain_declaration(self) -> None:
+        # It still enforces uniqueness on writes, which no declaration asks forze to give up.
+        relation = _run()
+        keys = ("status", "updated_at")
+        name = _index_named(relation, keys)
+        catalog = _with(
+            _in_sync(relation),
+            drop=[name],
+            add=[_found(keys, name="status_updated_at_key", unique=True, valid=False)],
+        )
+
+        assert _statements(diff_relation(relation, catalog)) == [
+            "CREATE INDEX CONCURRENTLY ON bi.durable_run (status, updated_at);",
         ]
 
     def test_an_invalid_index_during_a_build_is_a_warning_and_nothing_else(self) -> None:
