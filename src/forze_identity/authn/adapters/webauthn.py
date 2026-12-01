@@ -260,9 +260,9 @@ class WebAuthnAdapter(WebAuthnVerifierPort, WebAuthnCeremonyPort):
         label: str | None = None,
         binding: str | None = None,
     ) -> WebAuthnCeremony:
-        """Start registering a passkey; with *binding*, one only :meth:`finish_registration`
-        given the same binding stores, as an enrolment ticket's registration, and without, one
-        it refuses there."""
+        """Start registering a passkey. A ceremony begun with *binding*, as an enrolment
+        ticket's registration, is stored only by :meth:`finish_registration` given the same
+        binding; one begun without is stored only by a call given none."""
 
         check_label(label)
         principal_id = identity.principal_id

@@ -67,9 +67,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Passkey checks.** Each ceremony is single-use, and an assertion is checked in a fixed order behind one uniform error; a counter regression emits `WEBAUTHN_SIGN_COUNT_REGRESSION`. Startup refuses a relying-party config browsers refuse, bar a public-suffix `rp_id`. New table (`spec_contributions(webauthn=True)`).
 
-- **Passkey routes.** A spec enabling `"webauthn"` or offering it in `MfaPolicy.factors` registers passkey registration, login (`POST /webauthn/login/options`, `POST /webauthn/login`), listing, renaming and revocation, and admin ones behind `admin_guards`. Registering or revoking one needs a recent check.
+- **Passkey routes.** A spec enabling `"webauthn"` or offering it in `MfaPolicy.factors` registers passkey registration, listing, renaming and revocation, and admin ones behind `admin_guards`; one enabling it also registers the login (`POST /webauthn/login/options`, `POST /webauthn/login`). Registering or revoking one needs a recent check.
 
-- **Passkeys in the multi-factor login.** `MfaPolicy(factors={"webauthn"})` asks a password login for a passkey, or enrols one under `required`. A passkey login is asked for the password or a code; one that verified its user completes alone unless `passkey_uv_satisfies_mfa=False`.
+- **Passkeys in the multi-factor login.** `MfaPolicy(mode="optional", factors={"webauthn"})` asks a password login for a passkey when the principal has one; `mode="required"` enrols one when needed. A passkey login is asked for the password or a code; one that verified its user completes alone unless `passkey_uv_satisfies_mfa=False`.
 
 - **Passkey re-checks.** `POST /reauthenticate/options` starts a passkey check bound to the caller's session, and `reauthenticate` takes the browser's answer, recording `hwk` or `swk` with `mfa` when the user was verified.
 

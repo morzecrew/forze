@@ -552,6 +552,9 @@ def build_authn_registry(
                             "Start what a pending login needs before its second factor: a "
                             "passkey ceremony, or on an enrolment ticket a TOTP enrolment, whose "
                             "secret is returned once, or a passkey registration."
+                            if offers_passkeys
+                            else "Start the TOTP enrolment an enrolment ticket needs before "
+                            "its code; the secret is returned once."
                         ),
                     ),
                     AuthnKernelOp.MFA_VERIFY: OperationDescriptor(
