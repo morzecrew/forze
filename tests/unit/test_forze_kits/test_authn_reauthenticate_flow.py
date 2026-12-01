@@ -263,6 +263,14 @@ def test_reauthenticate_takes_exactly_one_factor(factors: dict[str, str]) -> Non
         AuthnReauthenticateRequestDTO(**factors)
 
 
+@pytest.mark.parametrize("factor", ["password", "totp_code"])
+@pytest.mark.parametrize("blank", ["", "   "])
+def test_reauthenticate_refuses_a_blank_factor(factor: str, blank: str) -> None:
+    # Malformed, never a wrong guess to count.
+    with pytest.raises(ValueError, match="non-blank"):
+        AuthnReauthenticateRequestDTO(**{factor: blank})
+
+
 @STACKS
 async def test_failed_logins_and_wrong_rechecks_reach_the_threshold_together(
     on_mock: bool,

@@ -71,6 +71,10 @@ class AuthnReauthenticateRequestDTO(BaseDTO):
         if len(given) != 1:
             raise ValueError("Give exactly one factor: password, totp_code or credential")
 
+        # A blank secret is a malformed request, never a wrong guess to count.
+        if any(isinstance(f, str) and not f.strip() for f in given):
+            raise ValueError("Give a non-blank password or totp_code")
+
         if (self.credential is None) != (self.ceremony_id is None):
             raise ValueError("A passkey's credential and ceremony_id go together")
 
