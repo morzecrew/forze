@@ -241,10 +241,11 @@ class TokenLifecycleAdapter(TokenLifecyclePort):
         """The session row *refresh_token* was issued for under this lifecycle's audience.
 
         A token issued under another audience finds none. A row stored before digests bound
-        the audience is found by the unbound digest under any audience until it expires: live,
-        it refreshes once into a bound successor; rotated, it answers as a rotated row does, so
-        a replay after the grace revokes the family under any audience, as it would under its
-        own. Its digest is immutable, so the row cannot be rebound when it rotates.
+        the audience is found by the unbound digest under any audience. Live and unexpired, it
+        refreshes once into a bound successor. Rotated, it answers as any rotated row does,
+        expired or not, for as long as the row is kept: a replay after the grace revokes the
+        family under any audience, as it would under its own. Its digest is immutable, so the
+        row cannot be rebound when it rotates.
         """
 
         if not refresh_token.token:
