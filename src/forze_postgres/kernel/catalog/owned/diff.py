@@ -588,7 +588,8 @@ def _retired_indexes(
             if found.primary or not same_keys(shape, found):
                 continue
 
-            # An index that is also a declared shape serves forze today.
+            # An index that is also a declared shape serves forze today, so it is neither
+            # dropped nor reported, even a unique one serving a plain declaration.
             if any(satisfies(index, found, casts) for index in declared):
                 continue
 
@@ -720,7 +721,8 @@ def diff_relation(
             continue
 
         created, warned = _declared_index(relation, index, catalog)
-        statements.extend(created)
+        # A plain and a unique declaration on the same keys can both match one invalid index.
+        statements.extend(block for block in created if block not in statements)
         warnings.extend(warned)
         building_declared = building_declared or bool(warned)
 

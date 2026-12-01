@@ -69,7 +69,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `InferenceHttpClient.initialize` and `HttpClient.initialize` close a `transport` given to a client that is already open, which keeps the one it holds. `HttpClient` also closes it when the client cannot be built.
 
-- **`forze schema diff` no longer asks for a plain index a unique one already serves.** A unique index or constraint on the same keys, in order, with the same predicate, satisfies a plain `required_indexes` entry; a unique declaration still needs a unique, immediate index.
+- **`forze schema diff` no longer asks for a plain index a unique one already serves.** A unique index or constraint on the same keys, in order, with the same predicate and default operator classes and collations, satisfies a plain `required_indexes` entry, unless it is the primary key; a unique declaration still needs a unique, immediate index with the declared null semantics.
 
 ### Security
 

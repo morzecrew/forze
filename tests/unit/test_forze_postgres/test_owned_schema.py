@@ -859,6 +859,29 @@ class TestDiff:
             "DROP INDEX CONCURRENTLY bi.leftover;"
         ]
 
+    def test_an_invalid_index_two_declarations_match_is_dropped_once(self) -> None:
+        # A plain and a unique declaration on the same keys both match an invalid unique
+        # index: a second DROP of it would fail the script.
+        relation = _run()
+        keys = ("status", "updated_at")
+        shape = attrs.evolve(
+            relation.shape,
+            indexes=(*relation.shape.indexes, OwnedIndex(keys=keys, unique=True, comment="u")),
+        )
+        relation = attrs.evolve(relation, shape=shape)
+        name = _index_named(relation, keys)
+        catalog = _with(
+            _in_sync(_run()),
+            drop=[name],
+            add=[_found(keys, name=name, unique=True, valid=False)],
+        )
+
+        assert _statements(diff_relation(relation, catalog)) == [
+            f"DROP INDEX CONCURRENTLY bi.{name};",
+            "CREATE INDEX CONCURRENTLY ON bi.durable_run (status, updated_at);",
+            "CREATE UNIQUE INDEX CONCURRENTLY ON bi.durable_run (status, updated_at);",
+        ]
+
     def test_an_invalid_index_during_a_build_is_a_warning_and_nothing_else(self) -> None:
         relation = _run()
         keys = ("status", "updated_at")
