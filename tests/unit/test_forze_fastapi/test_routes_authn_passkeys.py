@@ -196,6 +196,28 @@ def test_a_bearer_registers_manages_and_logs_in_with_a_passkey() -> None:
     assert (refused.status_code, refused.headers[ERROR_CODE_HEADER]) == (401, "invalid_credentials")
 
 
+def test_a_rename_needs_the_label_and_null_clears_it() -> None:
+    client = TestClient(_app(_context()))
+    headers = _bearer(client)
+    registered = _register(client, headers, SoftwareAuthenticator(origin=_ORIGIN))
+    credential_id = registered.json()["credential_id"]
+    path = f"/auth/webauthn/credentials/{credential_id}"
+    client.patch(path, json={"label": "Phone"}, headers=headers)
+
+
+    def labels() -> list[Any]:
+        listed = client.get("/auth/webauthn/credentials", headers=headers).json()
+
+        return [c.get("label") for c in listed["credentials"]]
+
+    omitted = client.patch(path, json={}, headers=headers)
+    kept = labels()
+    cleared = client.patch(path, json={"label": None}, headers=headers)
+
+    assert (omitted.status_code, kept) == (422, ["Phone"])
+    assert (cleared.status_code, labels()) == (204, [None])
+
+
 def test_management_needs_a_bound_identity() -> None:
     client = TestClient(_app(_context()))
 

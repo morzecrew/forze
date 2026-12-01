@@ -536,5 +536,6 @@ class AuthnRenameWebAuthnCredentialDTO(BaseDTO):
     id: str
     """The passkey's ``credential_id``."""
 
-    label: str | None = None
-    """The new label; ``None`` clears it."""
+    label: str | None
+    """The new label; ``None`` clears it. Required, so a request that omits it changes
+    nothing."""
