@@ -15,8 +15,10 @@ from typing import Any
 from uuid import UUID, uuid4
 
 import attrs
-import jwt
 import pytest
+
+jwt = pytest.importorskip("jwt")
+pytest.importorskip("argon2")
 
 from forze.application.contracts.authn import (
     AccessTokenCredentials,
@@ -50,9 +52,6 @@ from tests.support.authn_stacks import (
     mock_authn_context,
     stack_principal,
 )
-
-pytest.importorskip("jwt")
-pytest.importorskip("argon2")
 
 pytestmark = pytest.mark.unit
 
