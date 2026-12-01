@@ -445,3 +445,27 @@ async def test_correct_current_password_resets_the_window() -> None:
         await guard.record_failure(digest)
 
         assert not await guard.is_locked(digest)
+
+
+@pytest.mark.asyncio
+async def test_a_login_the_account_spells_twice_is_charged_once() -> None:
+    """A username equal to the email up to case is one lockout key, counted once a failure."""
+
+    svc = PasswordService(config=_slow_password_config())
+    account = _account(svc.hash_password_sync("old-secret")).model_copy(
+        update={"username": "Bob@Example.com", "email": "bob@example.com"}
+    )
+    identity = AuthnIdentity(principal_id=account.principal_id)
+    guard = _guard(threshold=2)
+    adapter, pa_cmd = _locked_adapter(svc, account, guard)
+
+    with bind_time_source(FrozenTimeSource(_T0)):
+        with pytest.raises(CoreException) as ei:
+            await adapter.change_password(identity, "wrong-secret", "new-secret")
+
+        assert ei.value.kind is ExceptionKind.AUTHENTICATION
+        assert not await guard.is_locked(login_digest("bob@example.com"))
+
+        await adapter.change_password(identity, "old-secret", "new-secret")
+
+    pa_cmd.update.assert_awaited_once()

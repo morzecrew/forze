@@ -13,6 +13,7 @@ from forze.application.contracts.authn import (
     PasswordLifecycleDepKey,
     PasswordResetDepKey,
     PrincipalDeactivationDepKey,
+    ReauthenticationDepKey,
     TokenLifecycleDepKey,
 )
 from forze.application.contracts.execution import BeforeStep, DeclaresAuthz
@@ -32,6 +33,7 @@ from .dto import (
     AuthnLoginRequestDTO,
     AuthnPasswordResetAckDTO,
     AuthnPrincipalRefDTO,
+    AuthnReauthenticateRequestDTO,
     AuthnRefreshRequestDTO,
     AuthnRequestPasswordResetDTO,
     AuthnResetPasswordDTO,
@@ -46,6 +48,7 @@ from .handlers import (
     AuthnLogout,
     AuthnLogoutByRefreshToken,
     AuthnPasswordLogin,
+    AuthnReauthenticate,
     AuthnRefreshTokens,
     AuthnRequestPasswordReset,
     AuthnResetPassword,
@@ -118,12 +121,16 @@ def build_authn_registry(
     :param trust_admin_guards: Skip that check, for a guard that authorizes without declaring
         its keys; the app then answers for ``admin_guards`` admitting only administrators.
     :param tx_route: Transaction route the session-issuing and revoking operations run their
-        writes on: login, refresh, logout, password change and reset, and deactivation. Each
-        then commits or rolls back whole, and an issue's eligibility check holds its lock until
-        the session commits. Login checks the password before the transaction opens. The deps
-        module must register a transaction manager on this route; ``None`` runs the writes
-        without a transaction, so a failure part-way can leave a principal deactivated with
-        live sessions.
+        writes on: login, refresh, reauthentication, logout, password change and reset, and
+        deactivation. Each then commits or rolls back whole, and an issue's eligibility check
+        holds its lock until the session commits. Login and reauthentication check the password
+        before the transaction opens. The deps module must register a transaction manager on
+        this route; ``None`` runs the writes without a transaction, so a failure part-way can
+        leave a principal deactivated with live sessions.
+
+    With ``spec.mfa.reauthentication``, ``reauthenticate`` is registered too, behind
+    ``AuthnRequired``: it checks the password again for the caller's own session and rotates
+    the session on *tx_route*. Without it, the registry is unchanged.
     """
 
     ns = ns or spec.default_namespace
@@ -196,6 +203,24 @@ def build_authn_registry(
             password_lifecycle=ctx.deps.resolve_configurable(
                 ctx,
                 PasswordLifecycleDepKey,
+                spec,
+                route=spec.name,
+            ),
+            tx=tx_scope(ctx, tx_route),
+        )
+
+    def _reauthenticate(ctx: ExecutionContext) -> AuthnReauthenticate:
+        return AuthnReauthenticate(
+            resolver=ctx.inv_ctx.get_authn,
+            reauthentication=ctx.deps.resolve_configurable(
+                ctx,
+                ReauthenticationDepKey,
+                spec,
+                route=spec.name,
+            ),
+            token_lifecycle=ctx.deps.resolve_configurable(
+                ctx,
+                TokenLifecycleDepKey,
                 spec,
                 route=spec.name,
             ),
@@ -393,6 +418,27 @@ def build_authn_registry(
         )
         reg = reg.bind(ns.key(AuthnKernelOp.LIST_PRINCIPAL_API_KEYS)).as_query().finish()
 
+    # Step-up is opt-in on the spec, so an app that does not ask keeps its routes and schema.
+    if spec.mfa.reauthentication:
+        reg = OperationRegistry.merge(
+            reg,
+            OperationRegistry(
+                handlers={ns.key(AuthnKernelOp.REAUTHENTICATE): _reauthenticate},
+            ).set_descriptors(
+                {
+                    AuthnKernelOp.REAUTHENTICATE: OperationDescriptor(
+                        input_type=AuthnReauthenticateRequestDTO,
+                        output_type=AuthnTokenResponseDTO,
+                        description=(
+                            "Check the password again for the current session and rotate it "
+                            "into a token pair whose authentication time is now."
+                        ),
+                    ),
+                },
+                namespace=ns,
+            ),
+        )
+
     # ``list_api_keys`` is a read (no mutation) — classify it QUERY, and require a
     # bound principal (self-service: you list your own keys).
     reg = (
@@ -403,20 +449,25 @@ def build_authn_registry(
         .finish(deep=True)
     )
 
-    # ``logout``/``change_password`` and the API-key issue/revoke ops act on the
-    # *current* identity, so they require a bound principal. Declaring it as a hook
+    # ``logout``/``change_password``/``reauthenticate`` and the API-key issue/revoke ops act
+    # on the *current* identity, so they require a bound principal. Declaring it as a hook
     # (rather than only the handler's own guard) makes the requirement
     # introspectable: the catalog flags ``requires_authn``, which the FastAPI/MCP
     # surfaces project into their auth descriptions. The 401 (``auth_required``) is
     # unchanged. Login/refresh and the reset pair authenticate via their bodies (no
     # bound principal); the admin operations exist only behind ``admin_guards``.
+    own = [
+        AuthnKernelOp.LOGOUT,
+        AuthnKernelOp.CHANGE_PASSWORD,
+        AuthnKernelOp.ISSUE_API_KEY,
+        AuthnKernelOp.REVOKE_API_KEY,
+    ]
+
+    if spec.mfa.reauthentication:
+        own.append(AuthnKernelOp.REAUTHENTICATE)
+
     return (
-        reg.bind(
-            ns.key(AuthnKernelOp.LOGOUT),
-            ns.key(AuthnKernelOp.CHANGE_PASSWORD),
-            ns.key(AuthnKernelOp.ISSUE_API_KEY),
-            ns.key(AuthnKernelOp.REVOKE_API_KEY),
-        )
+        reg.bind(*(ns.key(op) for op in own))
         .bind_outer()
         .before(AuthnRequired().to_step())
         .finish(deep=True)

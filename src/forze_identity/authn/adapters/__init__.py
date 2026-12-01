@@ -15,6 +15,7 @@ from .principal_eligibility import (
     AllowAllPrincipalEligibilityAdapter,
     PolicyPrincipalEligibilityAdapter,
 )
+from .reauthentication import ReauthenticationAdapter
 from .token_lifecycle import TokenLifecycleAdapter
 
 # ----------------------- #
@@ -28,5 +29,6 @@ __all__ = [
     "AdmittedTokenEligibilityAdapter",
     "PolicyPrincipalEligibilityAdapter",
     "PrincipalDeactivationAdapter",
+    "ReauthenticationAdapter",
     "TokenLifecycleAdapter",
 ]
