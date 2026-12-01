@@ -248,7 +248,11 @@ def test_a_passkey_recheck_rotates_the_session_over_http() -> None:
     )
 
     assert rotated.status_code == 200
-    assert rotated.json()["access_token"]
+    fresh = {"Authorization": f"Bearer {rotated.json()['access_token']}"}
+
+    # The old session is retired; the new pair carries on.
+    assert client.get("/auth/webauthn/credentials", headers=headers).status_code == 401
+    assert client.get("/auth/webauthn/credentials", headers=fresh).status_code == 200
 
 
 def test_cookie_mode_sets_the_cookies_at_a_passkey_login() -> None:
