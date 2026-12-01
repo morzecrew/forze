@@ -4,13 +4,15 @@ from __future__ import annotations
 
 import asyncio
 from datetime import UTC, datetime, timedelta
+from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
 import pytest
 
-from forze.base.exceptions import CoreException
+from forze.base.exceptions import CoreException, exc
 from forze.base.primitives import FrozenTimeSource, bind_time_source
 from forze.testing import context_from_deps
+from forze_identity.authn.adapters.challenge_store import purge_expired_challenges
 from forze_identity.authn.application.specs import challenge_spec
 from forze_identity.authn.execution import authn_challenge_purge_lifecycle_step
 from forze_mock import MockDepsModule
@@ -62,3 +64,17 @@ async def test_it_purges_expired_challenges_on_an_interval_and_stops() -> None:
 def test_it_refuses_values_outside_their_ranges(kwargs: dict[str, object]) -> None:
     with pytest.raises(CoreException):
         authn_challenge_purge_lifecycle_step(**kwargs)  # type: ignore[arg-type]
+
+
+async def test_a_purge_that_finds_its_rows_taken_ends_its_tick() -> None:
+    # Another replica deleted some of the selected rows first: the delete refuses them all.
+    expired = MagicMock(hits=[MagicMock(id=uuid4())])
+    qry = MagicMock(find_many=AsyncMock(return_value=expired))
+    cmd = MagicMock(kill_many=AsyncMock(side_effect=exc.not_found("Some records not found")))
+
+    assert await purge_expired_challenges(qry, cmd, limit=10) == 0
+
+    cmd.kill_many.side_effect = exc.internal("store down")
+
+    with pytest.raises(CoreException):
+        await purge_expired_challenges(qry, cmd, limit=10)

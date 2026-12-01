@@ -55,7 +55,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Authenticator apps (TOTP).** With `AuthnSpec(mfa=MfaPolicy(factors={"totp"}))` and `AuthnDepsModule(totp=..., totp_config=TotpConfig(issuer=...))`, a user enrols at `POST /totp/enrolment`, confirms with a code, and disables at `DELETE /totp` after a recent login. Each code passes once.
 
-- **Recovery codes.** `MfaPolicy(factors={"recovery_code"})` adds `POST /recovery-codes`, ten single-use codes shown once that replace the old set, and `GET /recovery-codes`, the count left. They are stored as HMACs under `recovery_code_pepper`; using one emits `RECOVERY_CODE_USED`.
+- **Recovery codes.** With `MfaPolicy(factors={"recovery_code"})`, `AuthnDepsModule(recovery_codes=...)` and `recovery_code_pepper`, `POST /recovery-codes` returns ten single-use codes shown once that replace the old set, and `GET /recovery-codes` the count left. They are stored as HMACs; using one emits `RECOVERY_CODE_USED` to the configured event sink.
 
 - **TOTP secrets are sealed by the keyring** and bound to their principal. Startup refuses TOTP without a keyring or `lockout` unless `TotpConfig` acknowledges it. Three new tables (`spec_contributions(second_factors=True)`); `authn_challenge_purge_lifecycle_step()` deletes expired challenges.
 

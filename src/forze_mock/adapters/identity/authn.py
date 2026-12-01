@@ -1020,7 +1020,8 @@ class MockPasswordLifecyclePort(PasswordLifecyclePort):
 @final
 @attrs.define(slots=True, kw_only=True)
 class MockReauthenticationPort(ReauthenticationPort):
-    """In-memory password re-check mirroring ``ReauthenticationAdapter``.
+    """In-memory password re-check mirroring ``ReauthenticationAdapter``; a TOTP code is always
+    refused, counted on the principal's key alone.
 
     Checks the seeded password of the account whose ``principal_map`` entry resolves to the
     identity's principal. Every check counts on the principal's key (:func:`principal_digest`)

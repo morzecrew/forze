@@ -1,5 +1,7 @@
 import attrs
 
+from forze.base.exceptions import exc
+
 from ._hmac_token import HmacTokenService, TokenConfigLike
 
 # ----------------------- #
@@ -10,7 +12,13 @@ class ChallengeTokenConfig(TokenConfigLike):
     """Challenge token configuration."""
 
     length: int = 32  # type: ignore[override]
-    """Length of the random token material."""
+    """Bytes of random token material, at least 16."""
+
+    # ....................... #
+
+    def __attrs_post_init__(self) -> None:
+        if self.length < 16:
+            raise exc.configuration("ChallengeTokenConfig.length must be at least 16 bytes")
 
 
 # ....................... #

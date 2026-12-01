@@ -8,6 +8,9 @@ from uuid import uuid4
 
 import pytest
 
+pytest.importorskip("jwt")
+pytest.importorskip("argon2")
+
 from forze.application.contracts.authn import (
     AccessTokenCredentials,
     AuthnIdentity,
@@ -36,9 +39,6 @@ from forze_kits.aggregates.authn import (
 )
 from tests.support.authn_stacks import identity_authn_context, stack_principal
 from tests.support.second_factor_conformance import code_for
-
-pytest.importorskip("jwt")
-pytest.importorskip("argon2")
 
 pytestmark = pytest.mark.unit
 

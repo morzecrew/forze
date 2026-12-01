@@ -178,8 +178,8 @@ class AuthnDepsModule(DepsModule):
         converter=_normalize_route_set,
     )
     """Authn routes that expose TOTP enrolment (requires ``kernel.challenge_token_pepper`` and
-    ``totp_config``; a keyring unless ``acknowledge_plaintext``; ``lockout`` unless
-    ``acknowledge_no_lockout``)."""
+    ``totp_config``; a keyring unless ``totp_config.acknowledge_plaintext``; ``lockout`` unless
+    ``totp_config.acknowledge_no_lockout``)."""
 
     totp_config: TotpConfig | None = attrs.field(default=None)
     """TOTP parameters; required with ``totp`` routes."""

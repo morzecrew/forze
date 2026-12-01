@@ -82,7 +82,7 @@ class _PurgeStartup(LifecycleHook):
 
         # Resolved now, so a missing or tenant-scoped route fails startup rather than each tick.
         require_tenant_global(ctx.doc.query(challenge_spec), what="Authn challenge purge")
-        ctx.doc.command(challenge_spec)
+        require_tenant_global(ctx.doc.command(challenge_spec), what="Authn challenge purge")
 
         self.control.arm()
 
@@ -107,7 +107,8 @@ class _PurgeStartup(LifecycleHook):
                 except Exception:
                     logger.exception("Authn challenge purge failed")
 
-                # Concurrent purges are safe (deletes are idempotent); jitter only spreads them.
+                # Concurrent purges are safe (one finding its rows gone ends its tick); jitter
+                # only spreads them.
                 if await self.control.sleep_or_stop(
                     self.interval.total_seconds()
                     * (

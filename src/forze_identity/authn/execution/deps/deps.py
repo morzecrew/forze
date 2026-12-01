@@ -930,7 +930,8 @@ class ConfigurableReauthentication:
     """Accept re-checks without a lockout guard."""
 
     totp: "ConfigurableTotpLifecycle | None" = attrs.field(default=None)
-    """The route's TOTP, so a code can be checked again; ``None`` refuses codes."""
+    """The route's TOTP, so a code can be checked again; ``None``, or a spec whose
+    ``mfa.factors`` lacks ``totp``, refuses codes."""
 
     # ....................... #
 
@@ -951,7 +952,12 @@ class ConfigurableReauthentication:
             ),
             acknowledge_no_lockout=self.acknowledge_no_lockout,
             events=_resolve_events(ctx, spec),
-            totp=self.totp.build(ctx) if self.totp is not None else None,
+            # Only a route that offers TOTP takes codes for a re-check.
+            totp=(
+                self.totp.build(ctx)
+                if self.totp is not None and "totp" in spec.mfa.factors
+                else None
+            ),
         )
 
 

@@ -30,7 +30,7 @@ class MfaPolicy:
     """Register the ``reauthenticate`` operation, which checks one factor again for the current
     session and rotates it with a fresh ``auth_time``."""
 
-    factors: frozenset[SecondFactor] = frozenset()
+    factors: frozenset[SecondFactor] = attrs.field(default=frozenset(), converter=frozenset)
     """Offered factors; each registers its enrolment and management operations."""
 
     recheck_window: timedelta = timedelta(minutes=5)
