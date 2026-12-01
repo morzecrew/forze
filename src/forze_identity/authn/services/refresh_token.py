@@ -54,11 +54,12 @@ class RefreshTokenConfig(TokenConfigLike):
 class RefreshTokenService(HmacTokenService):
     """Refresh token service.
 
-    A token for an identity with an authentication context carries it in a second segment,
-    ``<random>.<b64url(compact JSON {"amr": [...], "at": <unix s>})>``, and its digest is
-    ``HMAC-SHA-256(K, random || b"." || JSON)`` under ``K = HMAC-SHA-256(pepper,
-    b"forze:refresh-token:context")``. A token without one has no segment and the digest
-    ``HMAC-SHA-256(pepper, random)``, as before the segment existed. The session is found by
+    A token whose context records a check (methods or an authentication time) carries it in a
+    second segment, ``<random>.<b64url(compact JSON {"amr": [...], "at": <unix s>})>``, and its
+    digest is ``HMAC-SHA-256(K, random || b"." || JSON)`` under ``K = HMAC-SHA-256(pepper,
+    b"forze:refresh-token:context")``. A token without one, a session-only context included, is
+    dotless, with the digest ``HMAC-SHA-256(pepper, random)``, as before the segment existed.
+    The session is found by
     the digest, so an altered, stripped or appended segment finds none, and so does the same
     bytes spelled as one dotless token, which the key keeps apart.
     """

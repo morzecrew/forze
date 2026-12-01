@@ -133,9 +133,10 @@ class TokenLifecyclePort(Protocol):  # pragma: no cover
         """Rotate the session ``identity.context.session_id`` names into a new session of the
         same family and tenant, whose tokens carry ``identity.context``.
 
-        The old session is marked rotated, so its access token stops verifying, and its refresh
-        token is answered as after a refresh: ``refresh_superseded`` within the reuse grace,
-        reuse detection after it.
+        The old session is marked rotated, and its tokens are answered as after a refresh: its
+        access token stops verifying under session binding and, under family binding, verifies
+        until it expires; its refresh token gets ``refresh_superseded`` within the reuse grace
+        and reuse detection after it.
 
         :raises CoreException: ``authorization`` (``reauthentication_unavailable``) for an
             identity with no session id; ``authorization`` (``delegate_denied``) for a delegated

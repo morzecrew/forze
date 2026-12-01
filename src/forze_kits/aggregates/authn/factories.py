@@ -121,12 +121,12 @@ def build_authn_registry(
     :param trust_admin_guards: Skip that check, for a guard that authorizes without declaring
         its keys; the app then answers for ``admin_guards`` admitting only administrators.
     :param tx_route: Transaction route the session-issuing and revoking operations run their
-        writes on: login, refresh, logout, password change and reset, and deactivation. Each
-        then commits or rolls back whole, and an issue's eligibility check holds its lock until
-        the session commits. Login checks the password before the transaction opens. The deps
-        module must register a transaction manager on this route; ``None`` runs the writes
-        without a transaction, so a failure part-way can leave a principal deactivated with
-        live sessions.
+        writes on: login, refresh, reauthentication, logout, password change and reset, and
+        deactivation. Each then commits or rolls back whole, and an issue's eligibility check
+        holds its lock until the session commits. Login and reauthentication check the password
+        before the transaction opens. The deps module must register a transaction manager on
+        this route; ``None`` runs the writes without a transaction, so a failure part-way can
+        leave a principal deactivated with live sessions.
 
     With ``spec.mfa.reauthentication``, ``reauthenticate`` is registered too, behind
     ``AuthnRequired``: it checks the password again for the caller's own session and rotates

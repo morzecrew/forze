@@ -128,10 +128,13 @@ class AuthnEvent:
     """What happened."""
 
     principal_id: UUID | None = attrs.field(default=None, kw_only=True)
-    """Resolved principal, when the flow knows one (``None`` for failed logins)."""
+    """Resolved principal, when the flow knows one: ``None`` only for failed password logins,
+    set on a failed re-check of an authenticated principal (reauthentication)."""
 
     login_digest: str | None = attrs.field(default=None, kw_only=True)
-    """Pseudonymous :func:`login_digest` of the presented login — **never** the raw login."""
+    """Pseudonymous :func:`login_digest` of the presented login — **never** the raw login. A
+    check keyed on a principal rather than a login (reauthentication) carries its
+    :func:`principal_digest` here instead."""
 
     tenant_id: UUID | None = attrs.field(default=None, kw_only=True)
     """Tenant bound to the credential/session, when known."""

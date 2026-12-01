@@ -218,8 +218,9 @@ OpenAPI document stay as they were.
 methods are replaced, not merged: one `auth_time` cannot say which of several methods was
 recent, so a password re-check after a two-factor login does not satisfy a guard asking for
 `otp`. The old session is marked rotated, as a refresh marks it. Its access token stops
-verifying at once, and its refresh token answers `refresh_superseded` within the reuse grace
-and counts as reuse after it. The new session stays in the same family and tenant.
+verifying at once, except under `session_binding="family"`, where it verifies until it expires,
+as after a refresh. Its refresh token answers `refresh_superseded` within the reuse grace and
+counts as reuse after it. The new session stays in the same family and tenant.
 
 **Lockout.** A valid session gets no password guesses beyond what logging in already allows.
 Every wrong password counts on a lockout key for the principal and on the keys of every login
@@ -231,7 +232,8 @@ principal key is shared with the other factors and only expires with its window,
 password never clears another factor's guessing run. A principal
 without a password account counts on its principal key alone. `AuthnDepsModule` refuses
 `reauthentication` routes without `lockout` (`reauthentication_lockout_missing`) unless you pass
-`acknowledge_no_lockout=True`.
+`acknowledge_no_lockout=True`, and routes missing from `token_lifecycle`
+(`reauthentication_token_lifecycle_missing`).
 
 **What it refuses.**
 
@@ -250,7 +252,8 @@ from it writes no `amr` claim.
 
 Events: a wrong password emits `LOGIN_FAILED` with `details` `stage="reauthenticate"` and
 `factor="password"`, and a right one `REAUTHENTICATED`. The mock module serves the operation
-over its seeded passwords and counts on its own lockout when one is configured.
+over its seeded passwords and counts on its own `lockout`; without one it refuses the same way,
+unless `MockDepsModule(acknowledge_no_lockout=True)`.
 
 ## Check sessions and API keys from Redis
 
