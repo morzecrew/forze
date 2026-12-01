@@ -35,10 +35,14 @@ class AuthnEventKind(StrEnum):
     """A password login passed verification, resolution, and eligibility."""
 
     LOGIN_FAILED = "login_failed"
-    """A password login failed with the uniform authentication error."""
+    """A password login failed with the uniform authentication error. A failed re-check of an
+    authenticated principal carries ``details`` ``stage="reauthenticate"`` and its ``factor``."""
 
     LOGIN_LOCKED = "login_locked"
     """A login attempt was rejected by the lockout guard before verification."""
+
+    REAUTHENTICATED = "reauthenticated"
+    """An authenticated principal checked a factor again (``details["factor"]``)."""
 
     TOKEN_REFRESHED = "token_refreshed"  # nosec B105
     """A refresh token rotated into a fresh access/refresh pair."""
@@ -114,6 +118,17 @@ def login_digest(login: str) -> str:
     return hashlib.sha256(f"lockout:{login.lower()}".encode()).hexdigest()
 
 
+def principal_digest(principal_id: UUID) -> str:
+    """Lockout counter and event digest for checks keyed on a principal rather than a login.
+
+    SHA-256 over ``"lockout-principal:" + principal_id``. The prefix differs from
+    :func:`login_digest`'s, so no login string shares the key: a stranger failing logins under
+    a login spelled like a principal never locks that principal's re-checks.
+    """
+
+    return hashlib.sha256(f"lockout-principal:{principal_id}".encode()).hexdigest()
+
+
 # ....................... #
 
 
@@ -143,10 +158,13 @@ class AuthnEvent:
     """What happened."""
 
     principal_id: UUID | None = attrs.field(default=None, kw_only=True)
-    """Resolved principal, when the flow knows one (``None`` for failed logins)."""
+    """Resolved principal, when the flow knows one: ``None`` only for failed password logins,
+    set on a failed re-check of an authenticated principal (reauthentication)."""
 
     login_digest: str | None = attrs.field(default=None, kw_only=True)
-    """Pseudonymous :func:`login_digest` of the presented login — **never** the raw login."""
+    """Pseudonymous :func:`login_digest` of the presented login — **never** the raw login. A
+    check keyed on a principal rather than a login (reauthentication) carries its
+    :func:`principal_digest` here instead."""
 
     tenant_id: UUID | None = attrs.field(default=None, kw_only=True)
     """Tenant bound to the credential/session, when known."""

@@ -29,12 +29,14 @@ why several verifiers (first-party JWT, OIDC, API keys) can sit behind one
 orchestrator and feed the same resolver.
 
 The assertion can also say *how* the holder authenticated: an `AuthnContext` holding
-[RFC 8176](https://www.rfc-editor.org/rfc/rfc8176) `amr` values (`pwd` for a password, `hwk` or
-`swk` for a [passkey](../integrations/authn.md#passkeys), with `mfa` when it verified the user) and an
-`auth_time`, the moment the last factor passed. The orchestrator copies it onto
-`AuthnIdentity.context`. Only a login sets it. A refresh or a tenant switch carries it
-unchanged, an API key or an external IdP's token carries none, and a boundary that rebuilds the
-identity from ids (MCP, Temporal, Inngest, a durable run) drops it. A
+[RFC 8176](https://www.rfc-editor.org/rfc/rfc8176) `amr` values (`pwd` for a password, `otp` for a
+TOTP code, `hwk` or `swk` for a [passkey](../integrations/authn.md#passkeys), with `mfa` when it
+verified the user) and an `auth_time`, the moment the oldest factor of that check passed (for a
+password login, the password). The orchestrator copies it onto `AuthnIdentity.context`. Only a
+factor check sets it: a login, or a reauthentication of the current session. A refresh or a
+tenant switch carries it unchanged. An API key carries none, and neither does an external IdP's
+token under the shipped verifiers; a custom verifier can set one on its `VerifiedAssertion`. A
+boundary that rebuilds the identity from ids (MCP, Temporal, Inngest, a durable run) drops it. A
 [step-up guard](../integrations/authn.md#step-up) reads it.
 
 This is what keeps the rest of Forze provider-agnostic: your domain, tenancy,
@@ -412,7 +414,9 @@ that unlock instant as `details["retry_at"]`, which the [FastAPI edge](../integr
 sends as `Retry-After`; the body still withholds the details. It counts
 **login strings, not accounts**, so a nonexistent login locks exactly like a real one —
 preserving the no-enumeration posture. The unlock instant is the same for every login
-string, so the header discloses nothing either.
+string, so the header discloses nothing either. The current-password check of a password
+change counts toward the lockout of the account's username, so a valid session gets no more
+guesses than the login does.
 
 Set `lock_for` to keep a locked login locked past its window, for example
 `LockoutConfig(threshold=5, window=timedelta(minutes=15), lock_for=timedelta(hours=1))`. The

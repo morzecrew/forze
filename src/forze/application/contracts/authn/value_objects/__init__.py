@@ -10,10 +10,19 @@ from .client import ClientIdentity
 from .credentials import (
     AccessTokenCredentials,
     ApiKeyCredentials,
+    FactorCredentials,
     PasswordCredentials,
+    PasswordFactor,
     RefreshTokenCredentials,
+    TotpFactor,
 )
-from .identity import AuthnContext, AuthnIdentity
+from .identity import (
+    AMR_MAX_LENGTH,
+    AMR_MAX_METHODS,
+    AuthnContext,
+    AuthnIdentity,
+    is_amr_method,
+)
 from .lifetime import CredentialLifetime
 from .result import AuthnResult
 from .tokens import (
@@ -38,11 +47,14 @@ from .webauthn import (
 __all__ = [
     "AccessTokenCredentials",
     "ApiKeyCredentials",
+    "AMR_MAX_LENGTH",
+    "AMR_MAX_METHODS",
     "AuthnContext",
     "AuthnIdentity",
     "AuthnResult",
     "ClientIdentity",
     "CredentialLifetime",
+    "FactorCredentials",
     "IssuedAccessToken",
     "ApiKeyInfo",
     "IssuedApiKey",
@@ -51,12 +63,15 @@ __all__ = [
     "IssuedRefreshToken",
     "IssuedTokens",
     "PasswordCredentials",
+    "PasswordFactor",
     "RefreshTokenCredentials",
     "TotpEnrolment",
+    "TotpFactor",
     "WebAuthnAssertionCredentials",
     "WebAuthnCeremony",
     "WebAuthnCredentialInfo",
     "WebAuthnRegistrationCredentials",
     "ACT_CLAIM",
     "VerifiedAssertion",
+    "is_amr_method",
 ]

@@ -23,6 +23,7 @@ from forze.application.contracts.authn import (
     PrincipalEligibilityDepPort,
     PrincipalResolverDepKey,
     PrincipalResolverDepPort,
+    ReauthenticationDepKey,
     RecoveryCodesDepKey,
     TokenLifecycleDepKey,
     TokenVerifierDepKey,
@@ -62,6 +63,7 @@ from .deps import (
     ConfigurablePasswordReset,
     ConfigurablePolicyPrincipalEligibility,
     ConfigurablePrincipalDeactivation,
+    ConfigurableReauthentication,
     ConfigurableRecoveryCodes,
     ConfigurableTokenLifecycle,
     ConfigurableTotpLifecycle,
@@ -172,6 +174,14 @@ class AuthnDepsModule(DepsModule):
     )
     """Authn routes that expose cascaded principal deactivation."""
 
+    reauthentication: Collection[StrKey] | None = attrs.field(
+        default=None,
+        converter=_normalize_route_set,
+    )
+    """Authn routes that check a factor again for step-up (``reauthenticate``; requires
+    ``kernel.password``, and each route in :attr:`token_lifecycle`). Re-checks count on
+    :attr:`lockout` per principal and on the account's login keys, as failed logins do; without
+    one the module refuses construction unless :attr:`acknowledge_no_lockout`."""
     totp: Collection[StrKey] | None = attrs.field(
         default=None,
         converter=_normalize_route_set,
@@ -256,12 +266,16 @@ class AuthnDepsModule(DepsModule):
     the deps merge; a fallback one is shadowed by the module's sink."""
 
     lockout: LockoutConfig | None = attrs.field(default=None)
-    """Optional fixed-window login lockout for password routes. ``None``
-    (default) disables it. Requires a registered counter backend resolvable on
-    :attr:`lockout_counter_route`."""
+    """Optional fixed-window login lockout for password routes and the current-password
+    check of :attr:`password_lifecycle` routes. ``None`` (default) disables it. Requires a
+    registered counter backend resolvable on :attr:`lockout_counter_route`."""
 
     lockout_counter_route: StrKey = attrs.field(default=LOCKOUT_COUNTER_ROUTE)
     """Counter route the lockout guard resolves its ``CounterPort`` from."""
+
+    acknowledge_no_lockout: bool = attrs.field(default=False)
+    """Wire :attr:`reauthentication` routes without :attr:`lockout`, accepting that a stolen
+    session can then guess the password there unthrottled."""
 
     # ....................... #
 
@@ -303,6 +317,28 @@ class AuthnDepsModule(DepsModule):
                     "lockout=LockoutConfig(...), or TotpConfig(acknowledge_no_lockout=True).",
                     code="totp_lockout_missing",
                 )
+        if self.reauthentication and self.lockout is None and not self.acknowledge_no_lockout:
+            raise exc.configuration(
+                "reauthentication routes without a lockout let a stolen session guess the "
+                "password unthrottled: set lockout=LockoutConfig(...), or pass "
+                "acknowledge_no_lockout=True.",
+                code="reauthentication_lockout_missing",
+            )
+
+        # The operation rotates the session through the route's token lifecycle: without one
+        # it would fail on every request instead of here.
+        stranded = sorted(
+            str.__str__(route)
+            for route in _normalize_route_set(self.reauthentication)
+            - _normalize_route_set(self.token_lifecycle)
+        )
+
+        if stranded:
+            raise exc.configuration(
+                f"reauthentication routes {stranded!r} are not token_lifecycle routes: the "
+                "session it rotates needs the route's token lifecycle.",
+                code="reauthentication_token_lifecycle_missing",
+            )
 
         if self._passkey_routes():
             if self.webauthn_config is None:
@@ -360,6 +396,7 @@ class AuthnDepsModule(DepsModule):
             | _normalize_route_set(self.password_account_provisioning)
             | _normalize_route_set(self.password_reset)
             | _normalize_route_set(self.principal_deactivation)
+            | _normalize_route_set(self.reauthentication)
             | _normalize_route_set(self.totp)
             | _normalize_route_set(self.recovery_codes)
             | _normalize_route_set(self.webauthn)
@@ -410,12 +447,13 @@ class AuthnDepsModule(DepsModule):
         pap = _normalize_route_set(self.password_account_provisioning)
         pr = _normalize_route_set(self.password_reset)
         pd = _normalize_route_set(self.principal_deactivation)
+        ra = _normalize_route_set(self.reauthentication)
         totp = _normalize_route_set(self.totp)
         rc = _normalize_route_set(self.recovery_codes)
         wa = _normalize_route_set(self.webauthn)
 
         has_registrations = bool(
-            authn_map or tl or pl or akl or pap or pr or pd or totp or rc or wa
+            authn_map or tl or pl or akl or pap or pr or pd or ra or totp or rc or wa
         )
 
         if not has_registrations:
@@ -454,6 +492,7 @@ class AuthnDepsModule(DepsModule):
             api_key_lifecycle=akl,
             password_account_provisioning=pap,
             password_reset=pr,
+            reauthentication=ra,
             totp=totp,
             recovery_codes=rc,
             webauthn=wa,
@@ -615,8 +654,44 @@ class AuthnDepsModule(DepsModule):
                                 revoke_sessions_on_password_change=(
                                     self.revoke_sessions_on_password_change
                                 ),
+                                lockout=self.lockout,
+                                lockout_counter_route=self.lockout_counter_route,
                             )
                             for name in pl
+                        },
+                    },
+                ),
+            )
+
+        # One factory per TOTP route, shared by its lifecycle and its code re-checks.
+        totp_factories = (
+            {
+                name: ConfigurableTotpLifecycle(
+                    route=name,
+                    shared=shared,
+                    config=self.totp_config,
+                    lockout=self.lockout,
+                    lockout_counter_route=self.lockout_counter_route,
+                )
+                for name in totp
+            }
+            if self.totp_config is not None
+            else {}
+        )
+
+        if ra:
+            merged = merged.merge(
+                Deps.routed(
+                    {
+                        ReauthenticationDepKey: {
+                            name: ConfigurableReauthentication(
+                                shared=shared,
+                                lockout=self.lockout,
+                                lockout_counter_route=self.lockout_counter_route,
+                                acknowledge_no_lockout=self.acknowledge_no_lockout,
+                                totp=totp_factories.get(name),
+                            )
+                            for name in ra
                         },
                     },
                 ),
@@ -663,23 +738,8 @@ class AuthnDepsModule(DepsModule):
                 ),
             )
 
-        if totp and self.totp_config is not None:
-            merged = merged.merge(
-                Deps.routed(
-                    {
-                        TotpLifecycleDepKey: {
-                            name: ConfigurableTotpLifecycle(
-                                route=name,
-                                shared=shared,
-                                config=self.totp_config,
-                                lockout=self.lockout,
-                                lockout_counter_route=self.lockout_counter_route,
-                            )
-                            for name in totp
-                        },
-                    },
-                ),
-            )
+        if totp_factories:
+            merged = merged.merge(Deps.routed({TotpLifecycleDepKey: dict(totp_factories)}))
 
         if rc:
             merged = merged.merge(

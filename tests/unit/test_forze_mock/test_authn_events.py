@@ -16,14 +16,19 @@ from uuid import uuid4
 import pytest
 
 from forze.application.contracts.authn import (
+    AuthnContext,
+    AuthnEvent,
+    AuthnEventEmitter,
     AuthnEventKind,
     AuthnIdentity,
     AuthnSpec,
+    PasswordFactor,
     login_digest,
+    principal_digest,
 )
 from forze.application.execution import ExecutionContext, InvocationMetadata
 from forze.application.execution.operations import run_operation
-from forze.application.integrations.authn import LockoutConfig
+from forze.application.integrations.authn import LockoutConfig, LoginLockoutGuard
 from forze.base.exceptions import CoreException, ExceptionKind
 from forze.base.primitives import FrozenTimeSource, bind_time_source
 from forze_kits.aggregates.authn import (
@@ -35,8 +40,9 @@ from forze_kits.aggregates.authn import (
     AuthnResetPasswordDTO,
     build_authn_registry,
 )
-from forze_mock import MockDepsModule
-from forze_mock.adapters.identity import seed_password_account
+from forze_mock import MockDepsModule, MockState
+from forze_mock.adapters.counter import MockCounterAdapter
+from forze_mock.adapters.identity import MockReauthenticationPort, seed_password_account
 from tests.support.execution_context import context_from_modules
 
 # ----------------------- #
@@ -246,6 +252,48 @@ class TestEmissionMatrix:
         assert _kinds(mod) == [AuthnEventKind.LOGOUT, AuthnEventKind.PRINCIPAL_DEACTIVATED]
         assert {e.principal_id for e in mod.state.authn_events} == {principal_id}
 
+    async def test_reauthenticate_failure_lock_and_success(self) -> None:
+        mod, ctx, _ = _env(
+            lockout=LockoutConfig(threshold=1, window=timedelta(minutes=15)),
+        )
+        principal_id = uuid4()
+        seed_password_account(
+            mod.state, login="alice", password="pw-1", principal_id=principal_id
+        )
+        port = ctx.authn.reauthentication(AUTHN_SPEC)
+        identity = AuthnIdentity(
+            principal_id=principal_id, context=AuthnContext(session_id="sid-1")
+        )
+
+        with bind_time_source(FrozenTimeSource(T0)):
+            with pytest.raises(CoreException) as wrong:
+                await port.reauthenticate(identity, PasswordFactor(password="wrong"))
+
+            assert wrong.value.code == "invalid_credentials"
+
+            with pytest.raises(CoreException) as locked:
+                await port.reauthenticate(identity, PasswordFactor(password="pw-1"))
+
+            assert locked.value.code == "login_locked"
+
+        with bind_time_source(FrozenTimeSource(T0 + timedelta(minutes=15))):
+            context = await port.reauthenticate(identity, PasswordFactor(password="pw-1"))
+
+        assert context.amr == frozenset({"pwd"})
+        assert context.session_id == "sid-1"
+        assert _kinds(mod) == [
+            AuthnEventKind.LOGIN_FAILED,
+            AuthnEventKind.LOGIN_LOCKED,
+            AuthnEventKind.REAUTHENTICATED,
+        ]
+
+        failed, lock, reauthenticated = mod.state.authn_events
+        assert failed.details == {"stage": "reauthenticate", "factor": "password"}
+        assert lock.details == {"stage": "reauthenticate"}
+        assert reauthenticated.details == {"factor": "password"}
+        assert failed.login_digest == lock.login_digest == principal_digest(principal_id)
+        assert {e.principal_id for e in mod.state.authn_events} == {principal_id}
+
     async def test_raw_login_never_reaches_the_event_stream(self) -> None:
         mod, ctx, reg = _env()
         seed_password_account(
@@ -377,3 +425,181 @@ class TestLoginLockoutFullFlow:
 
             result = await _login(reg, ctx, password="pw-1")
             assert result.access_token is not None
+
+
+# ----------------------- #
+# The current-password check of a password change counts toward the login lockout
+
+
+async def _change_password(
+    reg: Any,
+    ctx: ExecutionContext,
+    principal_id: Any,
+    *,
+    current: str,
+) -> None:
+    with ctx.inv_ctx.bind(
+        metadata=_metadata(),
+        authn=AuthnIdentity(principal_id=principal_id),
+    ):
+        await run_operation(
+            reg,
+            AUTHN_SPEC.default_namespace.key(AuthnKernelOp.CHANGE_PASSWORD),
+            AuthnChangePasswordRequestDTO(current_password=current, new_password="pw-2"),
+            ctx,
+        )
+
+
+class TestChangePasswordLockout:
+    async def test_wrong_current_passwords_lock_until_the_window_ends(self) -> None:
+        mod, ctx, reg = _env(
+            lockout=LockoutConfig(threshold=3, window=timedelta(minutes=15)),
+        )
+        principal_id = uuid4()
+        seed_password_account(mod.state, login="alice", password="pw-1", principal_id=principal_id)
+
+        with bind_time_source(FrozenTimeSource(T0)):
+            for _ in range(3):
+                with pytest.raises(CoreException) as ei:
+                    await _change_password(reg, ctx, principal_id, current="wrong")
+                assert ei.value.kind is ExceptionKind.AUTHENTICATION
+
+            # Locked: the correct current password is refused too, and so is the login.
+            with pytest.raises(CoreException) as ei:
+                await _change_password(reg, ctx, principal_id, current="pw-1")
+            assert ei.value.kind is ExceptionKind.THROTTLED
+            assert ei.value.code == "login_locked"
+
+            with pytest.raises(CoreException) as ei:
+                await _login(reg, ctx, password="pw-1")
+            assert ei.value.kind is ExceptionKind.THROTTLED
+
+        with bind_time_source(FrozenTimeSource(T0 + timedelta(minutes=15))):
+            await _change_password(reg, ctx, principal_id, current="pw-1")
+
+    async def test_failed_logins_and_wrong_current_passwords_add_up(self) -> None:
+        mod, ctx, reg = _env(
+            lockout=LockoutConfig(threshold=3, window=timedelta(minutes=15)),
+        )
+        principal_id = uuid4()
+        seed_password_account(mod.state, login="alice", password="pw-1", principal_id=principal_id)
+
+        with bind_time_source(FrozenTimeSource(T0)):
+            for _ in range(2):
+                with pytest.raises(CoreException):
+                    await _login(reg, ctx, password="wrong")
+
+            with pytest.raises(CoreException) as ei:
+                await _change_password(reg, ctx, principal_id, current="wrong")
+            assert ei.value.kind is ExceptionKind.AUTHENTICATION
+
+            with pytest.raises(CoreException) as ei:
+                await _change_password(reg, ctx, principal_id, current="pw-1")
+            assert ei.value.kind is ExceptionKind.THROTTLED
+
+
+# ----------------------- #
+# A login seeded twice (case variants) is one lockout key, charged once a failure
+
+
+class TestOneChargePerLockoutKey:
+    async def test_reauthenticate(self) -> None:
+        mod, ctx, _ = _env(lockout=LockoutConfig(threshold=2, window=timedelta(minutes=15)))
+        principal_id = uuid4()
+
+        for login in ("alice", "Alice"):
+            seed_password_account(mod.state, login=login, password="pw-1", principal_id=principal_id)
+
+        port = ctx.authn.reauthentication(AUTHN_SPEC)
+        identity = AuthnIdentity(
+            principal_id=principal_id, context=AuthnContext(session_id="sid-1")
+        )
+
+        with bind_time_source(FrozenTimeSource(T0)):
+            with pytest.raises(CoreException) as wrong:
+                await port.reauthenticate(identity, PasswordFactor(password="wrong"))
+            assert wrong.value.code == "invalid_credentials"
+
+            await port.reauthenticate(identity, PasswordFactor(password="pw-1"))
+
+    async def test_change_password(self) -> None:
+        mod, ctx, reg = _env(lockout=LockoutConfig(threshold=2, window=timedelta(minutes=15)))
+        principal_id = uuid4()
+
+        for login in ("alice", "Alice"):
+            seed_password_account(mod.state, login=login, password="pw-1", principal_id=principal_id)
+
+        with bind_time_source(FrozenTimeSource(T0)):
+            with pytest.raises(CoreException) as ei:
+                await _change_password(reg, ctx, principal_id, current="wrong")
+            assert ei.value.kind is ExceptionKind.AUTHENTICATION
+
+            await _change_password(reg, ctx, principal_id, current="pw-1")
+
+
+# ----------------------- #
+# Reauthentication on the mock
+
+
+class _AdvancingSink:
+    """Records events, moving the clock on as each lands."""
+
+    def __init__(self, clock: FrozenTimeSource) -> None:
+        self.clock = clock
+        self.events: list[AuthnEvent] = []
+
+    async def record(self, event: AuthnEvent) -> None:
+        self.events.append(event)
+        self.clock.instant += timedelta(seconds=5)
+
+
+class TestMockReauthentication:
+    async def test_auth_time_is_when_the_password_matched(self) -> None:
+        state = MockState()
+        clock = FrozenTimeSource(T0)
+        principal_id = uuid4()
+        seed_password_account(state, login="alice", password="pw-1", principal_id=principal_id)
+        port = MockReauthenticationPort(
+            state=state,
+            lockout=LoginLockoutGuard(
+                counter=MockCounterAdapter(state=state, namespace="lockout"),
+                config=LockoutConfig(),
+            ),
+            events=AuthnEventEmitter(sink=_AdvancingSink(clock), route="main"),
+        )
+
+        with bind_time_source(clock):
+            context = await port.reauthenticate(
+                AuthnIdentity(principal_id=principal_id), PasswordFactor(password="pw-1")
+            )
+
+        assert context.auth_time == T0
+        assert clock.instant == T0 + timedelta(seconds=5)
+
+    def test_the_port_refuses_to_run_without_a_lockout_unless_acknowledged(self) -> None:
+        with pytest.raises(CoreException) as refused:
+            MockReauthenticationPort(state=MockState())
+
+        assert refused.value.kind is ExceptionKind.CONFIGURATION
+        assert refused.value.code == "reauthentication_lockout_missing"
+
+        MockReauthenticationPort(state=MockState(), acknowledge_no_lockout=True)
+
+    async def test_the_module_refuses_it_without_a_lockout_unless_acknowledged(self) -> None:
+        _, ctx, _ = _env()
+
+        with pytest.raises(CoreException) as refused:
+            ctx.authn.reauthentication(AUTHN_SPEC)
+
+        assert refused.value.code == "reauthentication_lockout_missing"
+
+        mod, ctx, _ = _env(acknowledge_no_lockout=True)
+        principal_id = uuid4()
+        seed_password_account(mod.state, login="alice", password="pw-1", principal_id=principal_id)
+        port = ctx.authn.reauthentication(AUTHN_SPEC)
+
+        context = await port.reauthenticate(
+            AuthnIdentity(principal_id=principal_id), PasswordFactor(password="pw-1")
+        )
+
+        assert context.amr == frozenset({"pwd"})

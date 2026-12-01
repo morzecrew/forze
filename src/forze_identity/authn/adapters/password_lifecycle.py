@@ -8,8 +8,14 @@ from forze.application.contracts.authn import (
     AuthnIdentity,
     PasswordLifecyclePort,
     PrincipalEligibilityPort,
+    login_digest,
 )
 from forze.application.contracts.document import DocumentCommandPort, DocumentQueryPort
+from forze.application.integrations.authn import (
+    LOCKED_LOGIN_CODE,
+    LOCKED_LOGIN_MSG,
+    LoginLockoutGuard,
+)
 from forze.base.exceptions import exc
 from forze_identity._secure_spec import forbid_cache_and_history
 
@@ -83,6 +89,15 @@ class PasswordLifecycleAdapter(PasswordLifecyclePort):
     revocation: SessionRevocation | None = None
     """When set, the session revocation raises the principal's epoch."""
 
+    lockout: LoginLockoutGuard | None = None
+    """Optional login lockout guard, the one the password login uses; ``None`` disables it.
+
+    The current-password check counts toward the lockout of every login the account
+    accepts, its username and its email, so failed logins and wrong current passwords
+    share a budget whichever form the login used: a valid session buys no more guesses
+    than logging in allows. A check locked through either raises the login's ``throttled``
+    error before the password is verified."""
+
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
@@ -126,6 +141,26 @@ class PasswordLifecycleAdapter(PasswordLifecyclePort):
         if pa is None or not pa.is_active:
             raise exc.authentication("Password account not found")
 
+        # The login lockout counts the login string as typed, and a login accepts the
+        # username or the email. Counting on every one the account accepts means this check
+        # adds no guesses beyond what logging in already allows (see ``lockout``). Each key
+        # once: a username equal to the email up to case is one login.
+        digests = list(
+            dict.fromkeys(login_digest(login) for login in (pa.username, pa.email) if login)
+        )
+
+        if self.lockout is not None:
+            ends = [
+                until for d in digests if (until := await self.lockout.locked_until(d)) is not None
+            ]
+
+            if ends:
+                raise exc.throttled(
+                    LOCKED_LOGIN_MSG,
+                    code=LOCKED_LOGIN_CODE,
+                    details={"retry_at": max(ends)},
+                )
+
         # Re-authenticate with the current password before allowing the change, so a
         # hijacked session (a valid bearer identity) cannot escalate to a full account
         # takeover by silently resetting the password.
@@ -133,10 +168,18 @@ class PasswordLifecycleAdapter(PasswordLifecyclePort):
             password_hash=pa.password_hash,
             password=current_password,
         ):
+            if self.lockout is not None:
+                for d in digests:
+                    await self.lockout.record_failure(d)
+
             raise exc.authentication(
                 "Current password is incorrect",
                 code="invalid_credentials",
             )
+
+        if self.lockout is not None:
+            for d in digests:
+                await self.lockout.record_success(d)
 
         new_pwd_hash = await self.password_svc.hash_password(new_password)
         upd_cmd = UpdatePasswordAccountCmd(password_hash=new_pwd_hash)

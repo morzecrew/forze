@@ -30,6 +30,7 @@ from forze_kits.aggregates.authn import (
     AuthnKernelOp,
     AuthnLoginRequestDTO,
     AuthnPrincipalRefDTO,
+    AuthnReauthenticateRequestDTO,
     AuthnTotpConfirmRequestDTO,
     build_authn_registry,
 )
@@ -44,7 +45,7 @@ pytestmark = pytest.mark.unit
 # ----------------------- #
 
 _T0 = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
-_FACTORS = MfaPolicy(factors=frozenset({"totp", "recovery_code"}))
+_FACTORS = MfaPolicy(reauthentication=True, factors=frozenset({"totp", "recovery_code"}))
 SPEC = AuthnSpec(name="main", enabled_methods=frozenset({"token", "password"}), mfa=_FACTORS)
 NS = SPEC.default_namespace
 _SECOND_FACTOR_OPS = {
@@ -235,6 +236,83 @@ async def test_an_administrator_resets_anyones_totp() -> None:
             )
 
         await _run(ctx, me, AuthnKernelOp.TOTP_ENROL)
+
+
+async def _enrolled(ctx: ExecutionContext, clock: FrozenTimeSource) -> tuple[AuthnIdentity, Any]:
+    """A logged-in identity with a confirmed TOTP, and its enrolment."""
+
+    me = await _logged_in(ctx)
+    enrolment = await _run(ctx, me, AuthnKernelOp.TOTP_ENROL)
+    await _run(
+        ctx,
+        me,
+        AuthnKernelOp.TOTP_CONFIRM,
+        AuthnTotpConfirmRequestDTO(
+            enrolment_id=enrolment.enrolment_id,
+            code=code_for(_as_enrolment(enrolment), clock.instant),
+        ),
+    )
+
+    return me, enrolment
+
+
+async def test_a_totp_code_reauthenticates_once_with_otp() -> None:
+    ctx = identity_authn_context(second_factors=True, reauthentication={"main"})
+    clock = FrozenTimeSource(_T0)
+
+    with bind_time_source(clock):
+        me, enrolment = await _enrolled(ctx, clock)
+        clock.instant += timedelta(seconds=30)  # the next step: the confirming code is spent
+        code = code_for(_as_enrolment(enrolment), clock.instant)
+
+        tokens = await _run(
+            ctx, me, AuthnKernelOp.REAUTHENTICATE, AuthnReauthenticateRequestDTO(totp_code=code)
+        )
+        result = await ctx.authn.authn(SPEC).authenticate_with_token(
+            AccessTokenCredentials(token=tokens.access_token)
+        )
+
+        assert result.identity.context is not None
+        assert result.identity.context.amr == frozenset({"otp"})
+        assert result.identity.context.auth_time == clock.instant
+
+        # A code is accepted once.
+        await _refused(
+            _run(
+                ctx,
+                result.identity,
+                AuthnKernelOp.REAUTHENTICATE,
+                AuthnReauthenticateRequestDTO(totp_code=code),
+            ),
+            "invalid_credentials",
+        )
+
+
+async def test_wrong_codes_lock_the_principal_but_not_its_login() -> None:
+    # The stack's lockout locks at three failures.
+    ctx = identity_authn_context(second_factors=True, reauthentication={"main"})
+    clock = FrozenTimeSource(_T0)
+
+    with bind_time_source(clock):
+        me, enrolment = await _enrolled(ctx, clock)
+        wrong = AuthnReauthenticateRequestDTO(totp_code="000000")
+
+        for _ in range(3):
+            await _refused(_run(ctx, me, AuthnKernelOp.REAUTHENTICATE, wrong), "invalid_credentials")
+
+        clock.instant += timedelta(seconds=30)
+        right = AuthnReauthenticateRequestDTO(
+            totp_code=code_for(_as_enrolment(enrolment), clock.instant)
+        )
+        await _refused(_run(ctx, me, AuthnKernelOp.REAUTHENTICATE, right), "login_locked")
+
+        # A code has no login string, so the password login keeps its own budget.
+        await run_operation(
+            _registry(),
+            NS.key(AuthnKernelOp.PASSWORD_LOGIN),
+            AuthnLoginRequestDTO(login="alice", password="pw-1"),
+            ctx,
+        )
 
 
 def _as_enrolment(dto: Any) -> TotpEnrolment:

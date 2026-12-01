@@ -536,11 +536,12 @@ same way. Authn flows are RPC-shaped with one natural surface each, so there is
 no style choice — fixed action paths: `POST /login` and `POST /refresh` (200,
 token response), `POST /logout` (204, no body), `POST /change-password` (204),
 `POST /password-reset/request` (202, uniform ack — never the token) and
-`POST /password-reset/confirm` (204), and, behind `admin_guards` only,
+`POST /password-reset/confirm` (204), `POST /reauthenticate` (200, token response) when the
+spec sets `MfaPolicy(reauthentication=True)`, and, behind `admin_guards` only,
 `POST /deactivate` (204). Login,
 refresh, and the password-reset pair are meant to be reachable without a bearer
 token (the operations authenticate via their bodies, or deliberately not at all
-for the reset request); logout and change-password declare `AuthnRequired` (so
+for the reset request); logout, change-password and reauthenticate declare `AuthnRequired` (so
 they 401 without a bound identity and show up protected under
 `apply_openapi_security`). The operations that act on another principal,
 `deactivate_principal` and the admin API-key routes below, are registered only when
@@ -562,8 +563,9 @@ set and rotate two `HttpOnly` cookies instead of returning token strings; the
 body keeps the scheme and the `*_expires_in` lifetimes, so a cookie client still
 learns how long its credential is valid. Refresh reads the refresh cookie when
 the request has no body or an empty JSON object (`{}`, as fetch wrappers and
-generated clients send); a token in the body takes precedence. Logout revokes
-the session and expires both cookies idempotently.
+generated clients send); a token in the body takes precedence. Reauthenticate
+rotates both cookies like login. Logout revokes the session and expires both
+cookies idempotently.
 
 ```python
 from fastapi import APIRouter

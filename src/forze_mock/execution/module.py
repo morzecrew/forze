@@ -24,6 +24,7 @@ from forze.application.contracts.authn import (
     PrincipalEligibilityDepKey,
     PrincipalEpochDepKey,
     PrincipalResolverDepKey,
+    ReauthenticationDepKey,
     RevocationStatesDepKey,
     TokenLifecycleDepKey,
     TokenVerifierDepKey,
@@ -240,6 +241,7 @@ from forze_mock.execution.factories import (
     ConfigurableMockProcedure,
     ConfigurableMockPubSub,
     ConfigurableMockQueue,
+    ConfigurableMockReauthentication,
     ConfigurableMockRevocationStates,
     ConfigurableMockSandbox,
     ConfigurableMockSearch,
@@ -434,9 +436,16 @@ class MockDepsModule(DepsModule):
     still be merged under ``AuthnEventSinkDepKey`` after the module's output."""
 
     lockout: LockoutConfig | None = attrs.field(default=None)
-    """Optional fixed-window login lockout for password authn routes, backed by
-    the in-memory mock counter (route ``authn_lockout``). ``None`` disables it,
-    mirroring the real :class:`~forze_identity.authn.AuthnDepsModule`."""
+    """Optional fixed-window login lockout for password authn routes, the
+    current-password check of a password change and reauthentication, backed by the
+    in-memory mock counter (route ``authn_lockout``). ``None`` disables it,
+    mirroring the real :class:`~forze_identity.authn.AuthnDepsModule`; reauthentication
+    then refuses (``reauthentication_lockout_missing``) unless
+    :attr:`acknowledge_no_lockout`."""
+
+    acknowledge_no_lockout: bool = attrs.field(default=False)
+    """Serve reauthentication without :attr:`lockout`, as the real module's knob of the same
+    name allows."""
 
     def __attrs_post_init__(self) -> None:
         # What the identity plane's configuration refuses, the mock refuses too: a declaration
@@ -644,6 +653,7 @@ class MockDepsModule(DepsModule):
         token_lifecycle = ConfigurableMockTokenLifecycle(module=self)
         password_lifecycle = ConfigurableMockPasswordLifecycle(module=self)
         password_reset = ConfigurableMockPasswordReset(module=self)
+        reauthentication = ConfigurableMockReauthentication(module=self)
 
         # Identity deps are registered ROUTED with configurable factories — the
         # same shape the real identity modules use — so kit handlers, hooks, and
@@ -665,6 +675,7 @@ class MockDepsModule(DepsModule):
             TokenLifecycleDepKey: dict.fromkeys(authn_keys, token_lifecycle),
             PasswordLifecycleDepKey: dict.fromkeys(authn_keys, password_lifecycle),
             PasswordResetDepKey: dict.fromkeys(authn_keys, password_reset),
+            ReauthenticationDepKey: dict.fromkeys(authn_keys, reauthentication),
             ApiKeyLifecycleDepKey: route_stubs(MockApiKeyLifecyclePort, authn_keys),
             PasswordAccountProvisioningDepKey: route_stubs(
                 MockPasswordAccountProvisioningPort, authn_keys

@@ -1,4 +1,4 @@
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import final
 from uuid import UUID
 
@@ -22,6 +22,7 @@ from forze.application.contracts.document import DocumentCommandPort, DocumentQu
 from forze.base.exceptions import CoreException, exc
 from forze.base.primitives import utcnow
 from forze_identity._secure_spec import forbid_cache_and_history
+from forze_identity._transaction import enlisted
 
 from ..domain.constants import ACCESS_TOKEN_SCHEME
 from ..domain.models.session import (
@@ -44,7 +45,12 @@ from ._utils import detected_stale, revoke_sessions_matching
 @final
 @attrs.define(slots=True, kw_only=True, frozen=True)
 class TokenLifecycleAdapter(TokenLifecyclePort):
-    """Token lifecycle adapter."""
+    """Token lifecycle adapter.
+
+    :meth:`reissue_tokens` rotates the caller's own session after a factor check: the session
+    row is read under a lock in the transaction, a successor is created in its family and
+    tenant, and the old row is marked rotated into it, as a refresh would.
+    """
 
     access_svc: AccessTokenService
     """Access token service."""
@@ -136,7 +142,6 @@ class TokenLifecycleAdapter(TokenLifecyclePort):
             await self.revocation.recheck_caller(identity.principal_id, epoch=epoch)
         now = utcnow()
 
-        access_expires_at = now + self.access_expires_in
         refresh_expires_at = now + self.refresh_expires_in
 
         # Only a factor check sets the context; issuing carries the identity's as it is.
@@ -161,16 +166,20 @@ class TokenLifecycleAdapter(TokenLifecyclePort):
             context=identity.context,
         )
 
+        return self._issued(access_token, refresh_token, now=now)
+
+    # ....................... #
+
+    def _issued(self, access_token: str, refresh_token: str, *, now: datetime) -> IssuedTokens:
+        """The token pair minted at *now*, with both lifetimes."""
+
         return IssuedTokens(
             access=IssuedAccessToken(
-                token=AccessTokenCredentials(
-                    token=access_token,
-                    scheme=ACCESS_TOKEN_SCHEME,
-                ),
+                token=AccessTokenCredentials(token=access_token, scheme=ACCESS_TOKEN_SCHEME),
                 lifetime=CredentialLifetime(
                     expires_in=self.access_expires_in,
                     issued_at=now,
-                    expires_at=access_expires_at,
+                    expires_at=now + self.access_expires_in,
                 ),
             ),
             refresh=IssuedRefreshToken(
@@ -178,7 +187,7 @@ class TokenLifecycleAdapter(TokenLifecyclePort):
                 lifetime=CredentialLifetime(
                     expires_in=self.refresh_expires_in,
                     issued_at=now,
-                    expires_at=refresh_expires_at,
+                    expires_at=now + self.refresh_expires_in,
                 ),
             ),
         )
@@ -363,7 +372,6 @@ class TokenLifecycleAdapter(TokenLifecyclePort):
         epoch = await self._hold_epoch(old_session.principal_id)
         now = utcnow()
 
-        access_expires_at = now + self.access_expires_in
         refresh_expires_at = now + self.refresh_expires_in
 
         # Copied from the presented token, whose digest found the session: a refresh is no
@@ -431,24 +439,120 @@ class TokenLifecycleAdapter(TokenLifecyclePort):
                 tenant_id=old_session.tenant_id,
             )
 
-        return IssuedTokens(
-            access=IssuedAccessToken(
-                token=AccessTokenCredentials(
-                    token=new_access_token,
-                    scheme=ACCESS_TOKEN_SCHEME,
-                ),
-                lifetime=CredentialLifetime(
-                    expires_in=self.access_expires_in,
-                    issued_at=now,
-                    expires_at=access_expires_at,
-                ),
-            ),
-            refresh=IssuedRefreshToken(
-                token=RefreshTokenCredentials(token=new_refresh_token),
-                lifetime=CredentialLifetime(
-                    expires_in=self.refresh_expires_in,
-                    issued_at=now,
-                    expires_at=refresh_expires_at,
-                ),
-            ),
+        return self._issued(new_access_token, new_refresh_token, now=now)
+
+    # ....................... #
+
+    async def reissue_tokens(self, identity: AuthnIdentity) -> IssuedTokens:
+        if identity.actor is not None:
+            raise exc.authorization(
+                "A delegated caller cannot mint a session for the principal it acts for",
+                code="delegate_denied",
+            )
+
+        session_id = identity.context.session_id if identity.context is not None else None
+
+        if session_id is None:
+            raise exc.authorization(
+                "This credential has no session to reauthenticate",
+                code="reauthentication_unavailable",
+            )
+
+        # Taken in the order an issue takes them, so a deactivation cannot interleave.
+        if self.key_revocation is not None:
+            await self.key_revocation.recheck_caller()
+
+        await self.eligibility.require_authentication_allowed(
+            identity.principal_id,
+            for_update=True,
         )
+
+        epoch = await self._hold_epoch(identity.principal_id)
+
+        if self.revocation is not None:
+            await self.revocation.recheck_caller(identity.principal_id, epoch=epoch)
+
+        old_session = await self._rotatable_session(identity.principal_id, session_id)
+        now = utcnow()
+
+        # A factor check: the new session carries the context it produced, not the old one.
+        new_refresh_token = self.refresh_svc.generate_token(identity.context)
+
+        res = await self.session_cmd.create(
+            CreateSessionCmd(
+                principal_id=old_session.principal_id,
+                tenant_id=old_session.tenant_id,
+                refresh_digest=self.refresh_svc.calculate_token_digest(new_refresh_token),
+                expires_at=now + self.refresh_expires_in,
+                family_id=old_session.family_id,
+            )
+        )
+
+        new_access_token = await self.access_svc.issue_token(
+            principal_id=old_session.principal_id,
+            tenant_id=old_session.tenant_id,
+            session_id=res.id,
+            family_id=res.family_id if epoch is not None else None,
+            epoch=epoch,
+            context=identity.context,
+        )
+
+        try:
+            await self.session_cmd.update(
+                old_session.id,
+                old_session.rev,
+                UpdateSessionCmd(rotated_at=now, replaced_by=res.id),
+                return_new=False,
+            )
+
+        except CoreException as error:
+            # A refresh or a revocation wrote the session since it was read; a conflict the
+            # backend reports has aborted the transaction and propagates as it is.
+            if not detected_stale(error):
+                raise
+
+            raise _session_revoked() from error
+
+        if self.revocation is not None:
+            await self.revocation.rotated(old_session.principal_id, old_session.id)
+
+        return self._issued(new_access_token, new_refresh_token, now=now)
+
+    # ....................... #
+
+    async def _rotatable_session(self, principal_id: UUID, session_id: str) -> ReadSession:
+        """The live session *session_id* names for *principal_id*, row-locked when the open
+        transaction holds the store.
+
+        :raises CoreException: ``session_revoked`` for one that is missing, revoked, rotated,
+            expired or another principal's.
+        """
+
+        try:
+            sid = UUID(session_id)
+
+        except ValueError:
+            raise _session_revoked() from None
+
+        session = await self.session_qry.find(
+            filters={"$values": {"id": sid}},
+            for_update=enlisted(self.session_qry),
+        )
+
+        if (
+            session is None
+            or session.revoked_at is not None
+            or session.rotated_at is not None
+            or session.principal_id != principal_id
+            or session.expires_at <= utcnow()
+        ):
+            raise _session_revoked()
+
+        return session
+
+
+# ....................... #
+
+
+def _session_revoked() -> CoreException:
+    return exc.authentication("Session revoked", code="session_revoked")

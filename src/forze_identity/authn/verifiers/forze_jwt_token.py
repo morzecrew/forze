@@ -1,5 +1,5 @@
 from datetime import UTC, datetime
-from typing import Final, final
+from typing import final
 from uuid import UUID
 
 import attrs
@@ -22,16 +22,9 @@ from ..services import (
     SessionRevocation,
     remember_admitted_session,
 )
+from ..services._authn_context import ABSENT, read_authn_context
 
 # ----------------------- #
-
-_MAX_AMR: Final = 8
-"""Most ``amr`` values a token may carry; forze's own logins write at most four."""
-
-_MAX_AMR_LENGTH: Final = 32
-"""Longest ``amr`` value a token may carry."""
-
-# ....................... #
 
 
 @final
@@ -54,9 +47,12 @@ class ForzeJwtTokenVerifier(TokenVerifierPort):
     revocation states instead, and the session row is read only on a miss.
 
     A token carrying ``amr`` or ``auth_time`` yields an assertion whose
-    :attr:`~VerifiedAssertion.context` holds them and its ``sid``; one carrying neither yields
-    none. A malformed ``amr`` (not a list of at most 8 non-empty strings of at most 32
-    characters) or ``auth_time`` (not an integer) is refused as ``invalid_access_token``.
+    :attr:`~VerifiedAssertion.context` holds them and its ``sid``. One carrying ``sid`` alone,
+    as tokens minted before the context existed do, yields a context holding only that session,
+    so the session can be reauthenticated; a step-up guard still reads it as no check. One
+    carrying none of the three yields none. A malformed ``amr`` (not a list of at most 8
+    non-empty strings of at most 32 characters) or ``auth_time`` (not an integer) is refused as
+    ``invalid_access_token``.
     """
 
     access_svc: AccessTokenService
@@ -198,34 +194,19 @@ def _invalid_token() -> CoreException:
 
 
 def _context_from_claims(claims: AccessTokenClaims) -> AuthnContext | None:
-    """The authentication context *claims* record, ``None`` when they record no check."""
-
-    if "amr" not in claims and "auth_time" not in claims:
-        return None
-
-    amr: object = claims.get("amr", [])
-    auth_time: object = claims.get("auth_time")
-
-    if (
-        not isinstance(amr, list)
-        or len(amr) > _MAX_AMR  # pyright: ignore[reportUnknownArgumentType]
-        or not all(isinstance(m, str) and 0 < len(m) <= _MAX_AMR_LENGTH for m in amr)  # pyright: ignore[reportUnknownVariableType]
-    ):
-        raise _invalid_token()
-
-    if auth_time is not None and (isinstance(auth_time, bool) or not isinstance(auth_time, int)):
-        raise _invalid_token()
+    """The authentication context *claims* record: a session-only one for a token carrying
+    ``sid`` alone, ``None`` for a token carrying none of ``amr``, ``auth_time`` and ``sid``."""
 
     sid = claims.get("sid")
 
     try:
-        return AuthnContext(
-            amr=frozenset(amr),  # pyright: ignore[reportUnknownArgumentType]
-            auth_time=None if auth_time is None else datetime.fromtimestamp(auth_time, tz=UTC),
+        return read_authn_context(
+            claims.get("amr", ABSENT),
+            claims.get("auth_time", ABSENT),
             session_id=sid if isinstance(sid, str) else None,
         )
 
-    except (OverflowError, OSError, ValueError) as e:
+    except ValueError as e:
         raise _invalid_token() from e
 
 

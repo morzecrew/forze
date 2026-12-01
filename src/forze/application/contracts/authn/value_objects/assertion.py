@@ -53,5 +53,6 @@ class VerifiedAssertion:
     """Opaque claims snapshot kept for resolvers and audit trails; not consumed by domain code."""
 
     context: AuthnContext | None = attrs.field(default=None)
-    """How and when the holder last proved a factor, when the verifier knows; the orchestrator
-    copies it onto the resolved identity. ``None`` records no check."""
+    """How and when the holder last authenticated (its ``auth_time``: when the oldest factor of
+    that check passed), when the verifier knows; the orchestrator copies it onto the resolved
+    identity. ``None`` records no check."""

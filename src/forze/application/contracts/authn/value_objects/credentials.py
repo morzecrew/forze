@@ -16,6 +16,30 @@ class PasswordCredentials:
 
 
 # ....................... #
+# Factors checked again for an authenticated principal
+
+
+@attrs.define(slots=True, kw_only=True, frozen=True)
+class PasswordFactor:
+    """The principal's password, checked again for step-up."""
+
+    password: str = attrs.field(repr=False)
+    """Plaintext password."""
+
+
+@attrs.define(slots=True, kw_only=True, frozen=True)
+class TotpFactor:
+    """A code from the principal's authenticator app, checked again for step-up."""
+
+    code: str = attrs.field(repr=False)
+    """The current TOTP code."""
+
+
+type FactorCredentials = PasswordFactor | TotpFactor
+"""A factor a principal can check again for its current session."""
+
+
+# ....................... #
 # API key
 
 
