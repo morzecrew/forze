@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import secrets
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import pytest
@@ -12,6 +12,7 @@ pytest.importorskip("jwt")
 
 from forze.application.contracts.authn import (
     AccessTokenCredentials,
+    AuthnContext,
     AuthnIdentity,
     RefreshTokenCredentials,
 )
@@ -335,3 +336,46 @@ async def test_two_audiences_on_one_session_table_refresh_only_their_own(
 
         assert type(exc_info.value) is CoreException
         assert (await admin.refresh_tokens(successor.refresh.token)).refresh is not None
+
+
+async def test_refresh_carries_the_authentication_context(pg_client: PostgresClient) -> None:
+    # A Postgres app adds no column: the context rides the refresh token, under its digest.
+    suffix = uuid4().hex[:12]
+    ctx = await _authn_pg_setup(pg_client, suffix=suffix)
+    pid = uuid4()
+    await insert_policy_principal_row(
+        pg_client,
+        table=f"authz_pri_{suffix}",
+        principal_id=pid,
+    )
+
+    adapter, access_svc = _token_services(ctx, pepper=secrets.token_bytes(32))
+    login = AuthnContext(amr=frozenset({"pwd"}), auth_time=datetime(2026, 6, 1, tzinfo=UTC))
+    authn = _orchestrator(
+        eligibility=_eligibility(ctx),
+        access_svc=access_svc,
+        session_qry=ctx.document.query(session_spec),
+        methods=frozenset({"token"}),
+    )
+
+    with ctx.inv_ctx.bind(metadata=_invocation_metadata()):
+        issued = await adapter.issue_tokens(AuthnIdentity(principal_id=pid, context=login))
+
+    assert issued.refresh is not None
+    presented = issued.refresh.token.token
+    random, segment = presented.split(".")
+
+    for tampered in (random, f"{random}.{segment}AAAA", f"{presented}."):
+        with (
+            ctx.inv_ctx.bind(metadata=_invocation_metadata()),
+            pytest.raises(CoreException, match="Invalid refresh token"),
+        ):
+            await adapter.refresh_tokens(RefreshTokenCredentials(token=tampered))
+
+    with ctx.inv_ctx.bind(metadata=_invocation_metadata()):
+        rotated = await adapter.refresh_tokens(issued.refresh.token)
+        bound = await authn.authenticate_with_token(rotated.access.token)
+
+    assert bound.identity.context is not None
+    assert bound.identity.context.amr == login.amr
+    assert bound.identity.context.auth_time == login.auth_time

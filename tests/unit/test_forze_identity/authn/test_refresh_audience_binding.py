@@ -17,6 +17,7 @@ from uuid import uuid4
 import pytest
 
 from forze.application.contracts.authn import (
+    AuthnContext,
     AuthnIdentity,
     IssuedTokens,
     RefreshTokenCredentials,
@@ -200,14 +201,32 @@ async def test_logout_by_a_legacy_refresh_token_still_works() -> None:
     assert await _live(sessions) == 0
 
 
+async def test_a_token_carrying_a_context_is_bound_to_its_audience() -> None:
+    sessions = _store()
+    api, admin = _lifecycle(sessions, "api"), _lifecycle(sessions, "admin")
+    login = AuthnContext(amr=frozenset({"pwd"}), auth_time=utcnow())
+    token = _refresh(await api.issue_tokens(AuthnIdentity(principal_id=uuid4(), context=login)))
+    random, segment = token.token.split(".")
+
+    await _refused(admin, token)
+
+    for tampered in (random, f"{random}.{segment}AAAA", f"{token.token}."):
+        await _refused(api, RefreshTokenCredentials(token=tampered))
+
+    rotated = _refresh(await api.refresh_tokens(token))
+
+    assert "." in rotated.token
+    assert await _live(sessions) == 1
+
+
 async def test_a_token_crafted_from_a_bound_digest_input_finds_nothing() -> None:
     # The unbound lookup digests whatever bytes a token decodes to. A token whose bytes are
     # another token's bound digest input must not reach that token's session through it.
     sessions = _store()
     api, admin = _lifecycle(sessions, "api"), _lifecycle(sessions, "admin")
     token = _refresh(await api.issue_tokens(AuthnIdentity(principal_id=uuid4())))
-    raw = base64.urlsafe_b64decode(token.token + "=" * (-len(token.token) % 4))
-    framed = b"\x01" + len(b"api").to_bytes(4, "big") + b"api" + raw
+    unbound = bytes.fromhex(api.refresh_svc.calculate_token_digest(token.token))
+    framed = b"\x01" + len(b"api").to_bytes(4, "big") + b"api" + unbound
 
     for forged in (framed, RefreshTokenService.AUDIENCE_BOUND_LABEL + framed):
         crafted = base64.urlsafe_b64encode(forged).rstrip(b"=").decode("ascii")
@@ -235,15 +254,15 @@ def test_bound_digest_fixed_vectors_and_unchanged_legacy_digest() -> None:
     )
     assert (
         svc.calculate_bound_token_digest(_TOKEN_43, "api")
-        == "a34f41a9ac4192cf65d1ff2b9942ef2209722b2c55fbdfd5c2f4bd5d7a216869"
+        == "8a276187ba3bf9fc619d518cf1eca6534533b4d06703eaa26653db2de0c7961a"
     )
     assert (
         svc.calculate_bound_token_digest(_TOKEN_43, None)
-        == "796cb58cdcdd2f5a71ee94a3fd0ce6530594af498d522c902f08b6f4e28ec86b"
+        == "d2aac58196411c2a19f9e1d255b7e09defd5b49f2b9bde4a47bcb276b976e7bf"
     )
     assert (
         svc.calculate_bound_token_digest(_TOKEN_43, "")
-        == "68d097d54badc50a0f50b72044d1498da02400fef2ca860e6122f1de8dbb4db3"
+        == "a623790ee457a0720bd50e9188ebd5e98ef4d93403895b69cb724ee76548336d"
     )
 
 
