@@ -219,9 +219,11 @@ class AuthnDepsModule(DepsModule):
     """Authn routes whose login can ask for a second factor (``MfaPolicy.mode`` other than
     ``off``; requires ``kernel.challenge_token_pepper``, and each route in
     :attr:`token_lifecycle`, and in :attr:`totp` or :attr:`webauthn` or enabling the
-    ``webauthn`` method). Each factor the route's
-    policy offers needs its own wiring: the route in :attr:`totp`, :attr:`webauthn` or
-    :attr:`recovery_codes`, and ``kernel.password`` for ``password``. Failed second factors
+    ``webauthn`` method). Each factor the route's policy offers needs its own wiring: the route
+    in :attr:`totp`, :attr:`webauthn` or :attr:`recovery_codes`, and ``kernel.password`` for
+    ``password``. The module does not see policies, so a factor offered without its wiring, such
+    as ``webauthn`` on a route that only enables the method, is refused
+    (``mfa_factor_unwired``) when the route's operations are built. Failed second factors
     count on :attr:`lockout`; without one the module refuses construction unless
     :attr:`acknowledge_no_lockout`."""
 

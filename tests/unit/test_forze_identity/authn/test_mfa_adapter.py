@@ -592,3 +592,12 @@ class TestConstruction:
             _Env().adapter(**{missing: None})
 
         assert refused.value.code == "mfa_factor_unwired"
+
+    def test_it_refuses_passkeys_the_policy_offers_without_their_ceremonies(self) -> None:
+        # A route that only enables the method passes the module's check and stops here.
+        policy = MfaPolicy(mode="optional", factors=frozenset({"totp", "webauthn"}))
+
+        with pytest.raises(CoreException) as refused:
+            _Env().adapter(policy=policy, webauthn=None)
+
+        assert refused.value.code == "mfa_factor_unwired"

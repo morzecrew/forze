@@ -489,9 +489,10 @@ guesses. Only the step that completes the login resets the login key: a right pa
 wrong codes does not. The principal's key only expires with its window. Without
 `lockout` the module is refused (`mfa_lockout_missing`) unless you pass
 `acknowledge_no_lockout=True`, and so are `mfa` routes missing from `token_lifecycle`
-(`mfa_token_lifecycle_missing`) or from both `totp` and `webauthn` (`mfa_factor_unwired`). A
-policy offering a factor the route does not wire (recovery codes on a route missing from
-`recovery_codes`, say, or `password` without `kernel.password`) is refused when the route's
+(`mfa_token_lifecycle_missing`) or from both `totp` and `webauthn` without enabling the
+`webauthn` method (`mfa_factor_unwired`). A policy offering a factor the route does not wire
+(recovery codes on a route missing from `recovery_codes`, say, passkeys on a route that only
+enables the method, or `password` without `kernel.password`) is refused when the route's
 operations are built.
 
 **What it refuses.** Every check runs in this order, and none of the answers says anything
