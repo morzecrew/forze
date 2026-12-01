@@ -75,6 +75,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **`forze schema diff` no longer asks for a plain index a unique one already serves.** A unique index or constraint on the same keys, in order, with the same predicate and default operator classes and collations, satisfies a plain `required_indexes` entry, unless it is the primary key; a unique declaration still needs a unique, immediate index with the declared null semantics.
 
+- **Postgres outbox and schedule rows run on the database's clock** (**Breaking**): claims, reclaims, retry delays given as `available_in`, publishes and due schedules use it, so a relay whose host clock runs ahead no longer reclaims a live claim and publishes it twice. A custom outbox store must accept `reclaim_stale_processing(stale_after=...)` and `mark_retry(available_in=...)`, and a custom schedule store `claim_due(now=None)`, which `DurableScheduler.tick` passes; its records may set `claimed_at`.
+
 - **`VaultTransitSigner` verifies the tokens it issues right after a Transit key rotation.** It signed with the new key version while verifying, and publishing its JWKS, with the cached old one, so it refused its own tokens for up to `public_key_ttl_seconds`. It now signs with the version it holds.
 
 ### Security

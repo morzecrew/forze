@@ -143,7 +143,7 @@ class MongoDurableScheduleStore(TenancyMixin, DurableScheduleStorePort):
     async def claim_due(
         self,
         *,
-        now: datetime,
+        now: datetime | None = None,
         limit: int,
     ) -> Sequence[DurableScheduleRecord]:
         if limit <= 0:
@@ -152,7 +152,9 @@ class MongoDurableScheduleStore(TenancyMixin, DurableScheduleStorePort):
             return []
 
         coll = await self._collection()
-        filter_: dict[str, Any] = {"enabled": True, "next_fire_at": {"$lte": now}}
+        # On this process's clock, as the run store's scan is.
+        due_by = utcnow() if now is None else now
+        filter_: dict[str, Any] = {"enabled": True, "next_fire_at": {"$lte": due_by}}
         tenant_id = self._tenant_id_for_resolve()
 
         if tenant_id is not None:
@@ -165,7 +167,7 @@ class MongoDurableScheduleStore(TenancyMixin, DurableScheduleStorePort):
             limit=limit,
         )
 
-        return [_record_from_row(row) for row in rows]
+        return [attrs.evolve(_record_from_row(row), claimed_at=due_by) for row in rows]
 
     # ....................... #
 
