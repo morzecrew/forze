@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import pytest
 
+pytest.importorskip("fido2")
+
 from forze.application.execution import ExecutionContext
 from forze.testing import context_from_deps
 from forze_mock import MockDepsModule

@@ -16,6 +16,9 @@ from uuid import UUID, uuid4
 import attrs
 import pytest
 import structlog
+
+pytest.importorskip("fido2")
+
 from fido2 import cbor
 
 from forze.application.contracts.authn import (

@@ -8,6 +8,8 @@ from typing import Any
 import attrs
 import pytest
 
+pytest.importorskip("fido2")
+
 from forze.application.contracts.authn import (
     AuthnDepKey,
     AuthnEvent,

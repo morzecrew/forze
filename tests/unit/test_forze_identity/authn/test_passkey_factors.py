@@ -15,6 +15,9 @@ from uuid import UUID, uuid4
 
 import pytest
 
+pytest.importorskip("fido2")
+pytest.importorskip("argon2")
+
 from forze.application.contracts.authn import (
     AuthnContext,
     AuthnEvent,
@@ -64,9 +67,6 @@ from tests.support.webauthn_conformance import (
     register,
     webauthn_adapter,
 )
-
-pytest.importorskip("fido2")
-pytest.importorskip("argon2")
 
 pytestmark = pytest.mark.unit
 
