@@ -10568,7 +10568,9 @@ appended to RFC 0086 as rows 71 to 74.
   credential left on the authenticator sat beside the new one as a second account.
 - **Built:** a registration reuses the handle of the principal's first passkey, revoked or
   not; a principal with none gets an HMAC of the relying party id and the principal id under
-  the challenge pepper.
+  the challenge pepper. A rotation strands every ceremony in flight, since one pepper finds
+  them, but before the first passkey it changes the keyed handle, so a registration abandoned
+  on the authenticator can stay beside the next.
 - **Evidence:** the tests for racing ceremonies, a revocation and a rotation each fail when the
   handle is drawn at random or read from active passkeys only.
 - **Class:** `discovery`.
