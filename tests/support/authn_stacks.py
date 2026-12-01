@@ -67,15 +67,17 @@ def identity_authn_context(*extra: Deps, tx: bool = True, **module: Any) -> Exec
     }
     deps = (
         AuthnDepsModule(
-            kernel=AUTHN_KERNEL,
-            authn={AUTHN_ROUTE: frozenset({"token", "password"})},
-            authz_route=AUTHN_ROUTE,
-            principal_deactivation={AUTHN_ROUTE},
-            token_lifecycle={AUTHN_ROUTE},
-            password_lifecycle={AUTHN_ROUTE},
-            password_account_provisioning={AUTHN_ROUTE},
-            password_reset={AUTHN_ROUTE},
-            **module,
+            **{
+                "kernel": AUTHN_KERNEL,
+                "authn": {AUTHN_ROUTE: frozenset({"token", "password"})},
+                "authz_route": AUTHN_ROUTE,
+                "principal_deactivation": {AUTHN_ROUTE},
+                "token_lifecycle": {AUTHN_ROUTE},
+                "password_lifecycle": {AUTHN_ROUTE},
+                "password_account_provisioning": {AUTHN_ROUTE},
+                "password_reset": {AUTHN_ROUTE},
+                **module,
+            }
         )()
         .merge(
             Deps.routed(

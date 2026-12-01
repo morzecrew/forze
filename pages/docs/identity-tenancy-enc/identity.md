@@ -33,8 +33,9 @@ The assertion can also say *how* the holder authenticated: an `AuthnContext` hol
 `auth_time`, the moment the oldest factor of that check passed (for a password login, the
 password). The orchestrator copies it onto `AuthnIdentity.context`. Only a factor check sets
 it: a login, or a reauthentication of the current session. A refresh or a tenant switch carries
-it unchanged, an API key or an external IdP's token carries none, and a boundary that rebuilds
-the identity from ids (MCP, Temporal, Inngest, a durable run) drops it. A
+it unchanged. An API key carries none, and neither does an external IdP's token under the shipped
+verifiers; a custom verifier can set one on its `VerifiedAssertion`. A boundary that rebuilds the
+identity from ids (MCP, Temporal, Inngest, a durable run) drops it. A
 [step-up guard](../integrations/authn.md#step-up) reads it.
 
 This is what keeps the rest of Forze provider-agnostic: your domain, tenancy,
