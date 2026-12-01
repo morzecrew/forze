@@ -4157,6 +4157,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#passkeys" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Passkeys
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#check-sessions-and-api-keys-from-redis" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -6938,6 +6949,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#passkeys" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Passkeys
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#check-sessions-and-api-keys-from-redis" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -7109,7 +7131,7 @@
 <p><code>forze[authn]</code> is the built-in authentication stack — the <code>forze_identity.authn</code>
 plane. It implements the verify-then-resolve seam from <a href="../../identity-tenancy-enc/identity/">Identity &amp;
 access</a>: password (Argon2), bearer-token (Forze JWT),
-and API-key verifiers, paired with resolvers that map a <code>VerifiedAssertion</code> to a
+API-key and passkey verifiers, paired with resolvers that map a <code>VerifiedAssertion</code> to a
 <code>UUID</code> principal.</p>
 <h2 id="install">Install<a class="headerlink" href="#install" title="Permanent link">&para;</a></h2>
 <div class="highlight"><pre><span></span><code>uv<span class="w"> </span>add<span class="w"> </span><span class="s1">'forze[authn]'</span>
@@ -7267,6 +7289,16 @@ what is wired.</p>
 <td>Recovery codes</td>
 <td><code>RecoveryCodesAdapter</code></td>
 <td><code>RecoveryCodesDepKey</code></td>
+</tr>
+<tr>
+<td>Passkey verifier and ceremonies</td>
+<td><code>WebAuthnAdapter</code></td>
+<td><code>WebAuthnVerifierDepKey</code>, <code>WebAuthnCeremonyDepKey</code></td>
+</tr>
+<tr>
+<td>Passkey management</td>
+<td><code>WebAuthnCredentialLifecycleAdapter</code></td>
+<td><code>WebAuthnCredentialLifecycleDepKey</code></td>
 </tr>
 <tr>
 <td>Multi-factor login</td>
@@ -7628,7 +7660,7 @@ so there is no new table or secret.</p>
 <tr>
 <td><code>passkey_uv_satisfies_mfa</code></td>
 <td><code>True</code></td>
-<td>whether a passkey with user verification completes a login alone; nothing reads it until passkeys ship</td>
+<td>whether a passkey with user verification completes a login alone; nothing reads it until passkeys join the multi-factor login</td>
 </tr>
 </tbody>
 </table>
@@ -7737,6 +7769,165 @@ second factor <code>LOGIN_FAILED</code> with <code>details</code> <code>stage="s
 locked one <code>LOGIN_LOCKED</code>. <code>LOGIN_SUCCEEDED</code> fires once, when the login completes, with the
 <code>amr</code> in <code>details</code>; a recovery code also emits <code>RECOVERY_CODE_USED</code>. The mock module does not
 implement the multi-factor login.</p>
+<h2 id="passkeys">Passkeys<a class="headerlink" href="#passkeys" title="Permanent link">&para;</a></h2>
+<p>A passkey is a key pair held by the user's device or security key: the browser signs a
+server-chosen challenge with it, so there is no shared secret to phish or leak. In this release
+the identity plane verifies passkeys and runs their ceremonies; the kit operations and routes
+that expose them come in a later release.</p>
+<p>Install the extra beside <code>authn</code>. It brings Yubico's <code>fido2</code>, whose parsers forze uses:</p>
+<div class="highlight"><pre><span></span><code>uv<span class="w"> </span>add<span class="w"> </span><span class="s1">'forze[authn,webauthn]'</span>
+</code></pre></div>
+<p>Enable the method on the route's spec, and wire the passkey routes and their configuration:</p>
+<div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">forze.application.contracts.authn</span><span class="w"> </span><span class="kn">import</span> <span class="n">AuthnSpec</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">forze_identity.authn</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
+    <span class="n">AuthnDepsModule</span><span class="p">,</span>
+    <span class="n">AuthnKernelConfig</span><span class="p">,</span>
+    <span class="n">LockoutConfig</span><span class="p">,</span>
+    <span class="n">WebAuthnConfig</span><span class="p">,</span>
+<span class="p">)</span>
+
+<span class="n">spec</span> <span class="o">=</span> <span class="n">AuthnSpec</span><span class="p">(</span><span class="n">name</span><span class="o">=</span><span class="s2">"api"</span><span class="p">,</span> <span class="n">enabled_methods</span><span class="o">=</span><span class="nb">frozenset</span><span class="p">({</span><span class="s2">"password"</span><span class="p">,</span> <span class="s2">"token"</span><span class="p">,</span> <span class="s2">"webauthn"</span><span class="p">}))</span>
+
+<span class="n">module</span> <span class="o">=</span> <span class="n">AuthnDepsModule</span><span class="p">(</span>
+    <span class="n">kernel</span><span class="o">=</span><span class="n">AuthnKernelConfig</span><span class="p">(</span><span class="n">challenge_token_pepper</span><span class="o">=</span><span class="n">secrets</span><span class="p">[</span><span class="s2">"challenge_pepper"</span><span class="p">]),</span>
+    <span class="n">authn</span><span class="o">=</span><span class="p">{</span><span class="s2">"api"</span><span class="p">:</span> <span class="n">spec</span><span class="o">.</span><span class="n">enabled_methods</span><span class="p">},</span>
+    <span class="n">webauthn</span><span class="o">=</span><span class="p">{</span><span class="s2">"api"</span><span class="p">},</span>
+    <span class="n">webauthn_config</span><span class="o">=</span><span class="n">WebAuthnConfig</span><span class="p">(</span>
+        <span class="n">rp_id</span><span class="o">=</span><span class="s2">"example.com"</span><span class="p">,</span>
+        <span class="n">rp_name</span><span class="o">=</span><span class="s2">"Acme"</span><span class="p">,</span>
+        <span class="n">origins</span><span class="o">=</span><span class="p">{</span><span class="s2">"https://app.example.com"</span><span class="p">},</span>
+    <span class="p">),</span>
+    <span class="n">lockout</span><span class="o">=</span><span class="n">LockoutConfig</span><span class="p">(),</span>
+<span class="p">)</span>
+</code></pre></div>
+<p>The challenge pepper is the one TOTP uses, at least 32 bytes. A route enabling <code>webauthn</code> gets
+the verifier (<code>WebAuthnVerifierDepKey</code>), which the orchestrator calls from
+<code>AuthnPort.authenticate_with_webauthn</code>. A route in <code>webauthn</code> gets the ceremonies
+(<code>WebAuthnCeremonyDepKey</code>: <code>begin_registration</code>, <code>finish_registration</code>, <code>begin_login</code>) and
+management (<code>WebAuthnCredentialLifecycleDepKey</code>: list, rename and revoke, your own or any as an
+administrator). A ceremony answers the options JSON the browser passes to
+<code>navigator.credentials.create()</code> or <code>.get()</code>, and a single-use <code>ceremony_id</code> to send back with
+the browser's response.</p>
+<p><strong>Configuration.</strong> <code>WebAuthnConfig</code> refuses at startup what a browser could never accept:</p>
+<table>
+<thead>
+<tr>
+<th>Setting</th>
+<th>Default</th>
+<th>Refused</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>rp_id</code>, <code>rp_name</code></td>
+<td>required</td>
+<td>an IP address, in any spelling a browser reads as one (<code>127.1</code>); a dotless id other than <code>localhost</code>; non-ASCII (give punycode); anything but a lowercase host name</td>
+</tr>
+<tr>
+<td><code>origins</code></td>
+<td>required</td>
+<td>anything but an exact <code>scheme://host[:port]</code> with a lowercase host name (no percent escapes); a scheme other than <code>https</code>, except <code>http://localhost</code>; a host that is neither <code>rp_id</code> nor under it; a default port, which the browser never sends</td>
+</tr>
+<tr>
+<td><code>user_verification</code></td>
+<td><code>required</code></td>
+<td>values outside <code>required</code>, <code>preferred</code>, <code>discouraged</code></td>
+</tr>
+<tr>
+<td><code>attestation</code></td>
+<td><code>none</code></td>
+<td>anything else: attestation is not verified</td>
+</tr>
+<tr>
+<td><code>resident_key</code></td>
+<td><code>preferred</code></td>
+<td>values outside the three; set <code>required</code> for usernameless-only logins</td>
+</tr>
+<tr>
+<td><code>algorithms</code></td>
+<td>ES256, EdDSA, RS256</td>
+<td>an empty set; an algorithm the verifier cannot check</td>
+</tr>
+<tr>
+<td><code>timeout</code>, <code>challenge_ttl</code></td>
+<td>5 minutes each</td>
+<td>not a <code>timedelta</code>; non-positive, or over 15 minutes</td>
+</tr>
+<tr>
+<td><code>max_credentials</code></td>
+<td>10</td>
+<td>not an integer; below 1</td>
+</tr>
+<tr>
+<td><code>login_hints</code></td>
+<td>off</td>
+<td>—</td>
+</tr>
+<tr>
+<td><code>decoy_id_lengths</code></td>
+<td>16, 32, 48 and 64 bytes</td>
+<td>empty; a length that is not an integer from 16 to 1023</td>
+</tr>
+</tbody>
+</table>
+<p>A public suffix as <code>rp_id</code> (<code>co.uk</code>) is not detected; a browser refuses it anyway.</p>
+<p><strong>What a login checks.</strong> The ceremony is consumed first, so it gets one try and a replay finds
+it spent. Then, in this order: the client data's <code>type</code>, its challenge (in constant time), its
+origin, by exact equality with one in <code>origins</code> and never from a cross-origin frame nor with a
+<code>topOrigin</code>; the RP id
+hash; the user-present flag, and the user-verified flag when <code>user_verification</code> is <code>required</code>;
+the passkey, active, listed by a hinted login's options and, for a usernameless login, with a
+matching user handle; the signature,
+with the stored key; and last the signature counter. Every failure is the same
+<code>invalid_credentials</code> (401), and the log names the failed step with a digest of the credential
+id, never the id itself.</p>
+<p><strong>The counter.</strong> When the stored or the received count is non-zero, the received one must be
+greater, or the login is refused and <code>WEBAUTHN_SIGN_COUNT_REGRESSION</code> is emitted: the sign of a
+cloned authenticator. Synced passkeys always report 0, and 0 after 0 passes. The check runs
+after the signature, so the event names only an authentic assertion.</p>
+<p><strong>What a login records.</strong> The identity's <code>amr</code> is <code>hwk</code> for a key the authenticator reports as
+device-bound, or <code>swk</code> for one it reports as syncable, plus <code>mfa</code> when it verified the user.
+The authenticator reports these flags itself and nothing attests them, so <code>hwk</code> means a
+device-bound key as reported, not proven hardware. A login counts on the module's <code>lockout</code>,
+keyed by the credential id in a space of its own, and emits <code>LOGIN_SUCCEEDED</code>, <code>LOGIN_FAILED</code>
+and <code>LOGIN_LOCKED</code> with <code>method</code> and <code>credential</code> in their details, as passwords do. A
+deactivated principal is refused by eligibility. Under a <a href="#multi-factor-login">multi-factor</a>
+mode other than <code>off</code>, a passkey is a first factor like a password: a right one neither resets
+its lockout key nor emits <code>LOGIN_SUCCEEDED</code>, which the step completing the login does.
+Passkeys join the multi-factor login, as a first factor and as a second, in a later release.</p>
+<p><strong>Registration.</strong> <code>begin_registration</code> answers creation options whose <code>excludeCredentials</code>
+lists the principal's passkeys. <code>finish_registration</code> checks the same first steps with
+<code>webauthn.create</code>, then requires attestation <code>none</code>, a key algorithm from <code>algorithms</code>, a
+public key a signature can be checked with, a credential id of at most 1023 bytes, fewer than
+<code>max_credentials</code> passkeys, and an id no one has registered. Every failure is
+<code>webauthn_registration_failed</code>. The count and the insert are separate writes, so concurrent
+registrations can overrun <code>max_credentials</code>; a hinted login still lists exactly that many ids.
+The user handle stored on the authenticator is the same for each of the principal's passkeys
+and never its id: its first passkey's, revoked or not, so a new passkey replaces one left on the
+authenticator, or for its first an HMAC of <code>rp_id</code> and the principal id under the challenge
+pepper. A registration emits <code>FACTOR_ENROLLED</code>; a revocation emits <code>FACTOR_REMOVED</code>.</p>
+<p><strong>Hinted login is off by default.</strong> <code>begin_login(None)</code> starts a usernameless login with a
+discoverable passkey. With <code>login_hints=True</code>, <code>begin_login(login)</code> resolves the login through
+the password accounts (the boot is refused without them) and lists the principal's credential
+ids, padded with decoys to exactly <code>max_credentials</code>, so an unknown login, one without
+passkeys and one with several answer alike, the same way on every call. A real id whose length
+is not in <code>decoy_id_lengths</code> still shows that the login has a passkey, so set the lengths your
+authenticators produce before turning hints on. The decoys are keyed by the login as typed, so
+an account's username and email list the same real ids among different decoys: comparing the
+two answers singles out the real ids, whatever their lengths. Turn hints on only if that is
+acceptable. With hints off, a hint is refused
+(<code>webauthn_login_hint_disabled</code>) whatever the login.</p>
+<p><strong>Storage.</strong> Passkeys live in the tenant-unaware, sensitive <code>authn_webauthn_credentials</code>
+document and their ceremonies in <code>authn_challenges</code>; on Postgres, create them from
+<a href="../../recipes/provision-identity-postgres/#passkeys">the recipe</a>, and catalogue them with
+<code>spec_contributions(webauthn=True)</code>. A revoked passkey stays as an inactive row, so its id
+cannot be registered again, and deactivating a principal marks its passkeys inactive.
+<code>authn_challenge_purge_lifecycle_step()</code> deletes expired ceremonies.</p>
+<p><strong>Testing.</strong> <code>forze_identity.authn.testing.SoftwareAuthenticator</code> answers creation and request
+options with the browser's JSON, with knobs for the flags, the counter, the origin, the RP id,
+discoverability and a corrupted signature. Like a browser, it refuses to create a credential
+the options exclude. It encodes CBOR on its own rather than through <code>fido2</code>, so the
+verifier is checked against an independent encoder.</p>
 <h2 id="check-sessions-and-api-keys-from-redis">Check sessions and API keys from Redis<a class="headerlink" href="#check-sessions-and-api-keys-from-redis" title="Permanent link">&para;</a></h2>
 <p>By default every token verification reads its session row, and every API-key verification
 its key row. With <code>revocation_states</code> on the kernel, a token carries its session's family

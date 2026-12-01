@@ -11630,13 +11630,25 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 <p><strong>Multi-factor login.</strong> With <code>MfaPolicy(mode=...)</code> other than <code>"off"</code> and <code>AuthnDepsModule(mfa=...)</code>, a password login owing a second factor gets a ticket and no tokens or cookies; <code>POST /mfa/verify</code> completes it, and <code>POST /mfa/challenge</code> starts TOTP enrolment on an enrolment ticket.</p>
 </li>
 <li>
-<p><strong>Factor events.</strong> TOTP enrolment and removal emit <code>FACTOR_ENROLLED</code> and <code>FACTOR_REMOVED</code>, and generating recovery codes emits <code>RECOVERY_CODES_GENERATED</code>.</p>
+<p><strong>Factor events.</strong> TOTP enrolment and removal, and passkey registration and revocation, emit <code>FACTOR_ENROLLED</code> and <code>FACTOR_REMOVED</code>; generating recovery codes emits <code>RECOVERY_CODES_GENERATED</code>.</p>
+</li>
+<li>
+<p><strong>Passkeys (WebAuthn).</strong> Install <code>forze[webauthn]</code>, enable <code>"webauthn"</code> on a route and pass <code>AuthnDepsModule(webauthn=..., webauthn_config=WebAuthnConfig(...))</code>: passkeys register, log in through <code>authenticate_with_webauthn</code> with the lockout and events, and are listed and revoked. Routes come later.</p>
+</li>
+<li>
+<p><strong>Passkey checks.</strong> Each ceremony is single-use, and an assertion is checked in a fixed order behind one uniform error; a counter regression emits <code>WEBAUTHN_SIGN_COUNT_REGRESSION</code>. Startup refuses a relying-party config browsers refuse, bar a public-suffix <code>rp_id</code>. New table (<code>spec_contributions(webauthn=True)</code>).</p>
+</li>
+<li>
+<p><code>forze_identity.authn.testing.SoftwareAuthenticator</code> answers passkey ceremonies with the JSON a browser sends, with knobs for its flags, counter, origin and signature, so an application tests passkeys without a browser.</p>
 </li>
 </ul>
 <h3 id="changed">Changed<a class="headerlink" href="#changed" title="Permanent link">&para;</a></h3>
 <ul>
 <li>
 <p><strong><code>TokenLifecyclePort</code> gains <code>reissue_tokens(identity)</code></strong> (<strong>Breaking</strong>): a lifecycle implementing the port itself must add it, or raise <code>reauthentication_unavailable</code>. <code>AuthnKernelOp</code> gains <code>REAUTHENTICATE</code>, registered only with <code>MfaPolicy(reauthentication=True)</code>, so <code>include=set(AuthnKernelOp)</code> needs that policy.</p>
+</li>
+<li>
+<p><strong><code>AuthnPort</code> gains <code>authenticate_with_webauthn</code></strong> (<strong>Breaking</strong> for implementers): add it, raising <code>authentication</code> with code <code>method_disabled</code> where passkeys are not served. <code>AuthnMethod</code> gains <code>"webauthn"</code>; an exhaustive match on it needs a case.</p>
 </li>
 <li>
 <p><strong>Startup refuses a database-bookkept table whose revision trigger is <code>UPDATE OF</code> some columns</strong> (<strong>Breaking</strong>): an update naming none of them left <code>rev</code> as it was. Make it fire on every update, or use <code>forze_bump_revision</code>.</p>
@@ -11650,6 +11662,9 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 </ul>
 <h3 id="fixed">Fixed<a class="headerlink" href="#fixed" title="Permanent link">&para;</a></h3>
 <ul>
+<li>
+<p><strong>A login holding a lone surrogate gets the uniform refusal.</strong> With a lockout or authn events configured, its digest raised a server error before the password was checked.</p>
+</li>
 <li>
 <p><strong>A malformed refresh token answers <code>Invalid refresh token</code>.</strong> One that was not valid base64, or held a non-ASCII character, raised a server error instead.</p>
 </li>

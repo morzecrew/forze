@@ -6031,6 +6031,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#passkeys" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Passkeys
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#principal-state-and-events" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -6835,6 +6846,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#passkeys" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Passkeys
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#principal-state-and-events" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -7029,7 +7051,7 @@ read-only (<code>QUERY</code>) operation.</p>
 <td><code>enabled_methods</code></td>
 <td><code>frozenset[AuthnMethod]</code></td>
 <td><code>{"token"}</code></td>
-<td>credential families: <code>password</code> / <code>token</code> / <code>api_key</code>; an empty set is a configuration error, and <code>AuthnPort</code> refuses a family the route does not enable</td>
+<td>credential families: <code>password</code> / <code>token</code> / <code>api_key</code> / <code>webauthn</code>; an empty set is a configuration error, and <code>AuthnPort</code> refuses a family the route does not enable</td>
 </tr>
 <tr>
 <td><code>mfa</code></td>
@@ -7306,6 +7328,35 @@ and then checks eligibility.</p>
 <td><code>MfaPort</code></td>
 <td><code>MfaDepKey</code></td>
 <td>resolved only when <code>spec.mfa.mode</code> is not <code>off</code>. <code>begin(result, *, lockout_key)</code> after a first factor: <code>None</code> when the login is complete, else an <code>MfaPending</code> (single-use <code>ticket</code>, <code>factors</code>, <code>enrolment_required</code>, <code>expires_at</code>); <code>challenge(ticket, factor)</code> starts an enrolment ticket's <code>TotpEnrolment</code>; <code>verify(ticket, credentials, *, enrolment_id=None)</code> checks a <code>TotpFactor</code> or <code>RecoveryCodeFactor</code> and returns the completed <code>AuthnResult</code>. Refusals: <code>mfa_ticket_invalid</code>, <code>factor_unavailable</code>, <code>invalid_credentials</code>, <code>login_locked</code></td>
+</tr>
+</tbody>
+</table>
+<h3 id="passkeys">Passkeys<a class="headerlink" href="#passkeys" title="Permanent link">&para;</a></h3>
+<p>No accessor; resolve them under <code>spec.name</code>. <code>AuthnPort.authenticate_with_webauthn(credentials)</code>
+logs in with a <code>WebAuthnAssertionCredentials</code> (a <code>ceremony_id</code> and the browser's JSON).</p>
+<table>
+<thead>
+<tr>
+<th>Port</th>
+<th>Dep key</th>
+<th>Methods</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>WebAuthnVerifierPort</code></td>
+<td><code>WebAuthnVerifierDepKey</code></td>
+<td><code>verify_webauthn(credentials)</code> consumes the ceremony and returns a <code>VerifiedAssertion</code> whose context carries <code>hwk</code> or <code>swk</code>, plus <code>mfa</code> with user verification; every failure is <code>invalid_credentials</code></td>
+</tr>
+<tr>
+<td><code>WebAuthnCeremonyPort</code></td>
+<td><code>WebAuthnCeremonyDepKey</code></td>
+<td><code>begin_registration(identity, *, label=None)</code> and <code>begin_login(login_hint)</code> return a <code>WebAuthnCeremony</code> (<code>ceremony_id</code>, <code>options</code>); <code>finish_registration(identity, credentials)</code> takes <code>WebAuthnRegistrationCredentials</code> and returns a <code>WebAuthnCredentialInfo</code></td>
+</tr>
+<tr>
+<td><code>WebAuthnCredentialLifecyclePort</code></td>
+<td><code>WebAuthnCredentialLifecycleDepKey</code></td>
+<td><code>list(identity)</code>, <code>rename(identity, credential_id, label)</code>, <code>revoke(identity, credential_id)</code>; <code>list_principal(principal_id)</code> and <code>revoke_principal(credential_id)</code> for an administrator</td>
 </tr>
 </tbody>
 </table>
