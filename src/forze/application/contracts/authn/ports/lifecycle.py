@@ -61,7 +61,8 @@ class ReauthenticationPort(Protocol):  # pragma: no cover
         :class:`WebAuthnAssertionCredentials`.
 
         :raises CoreException: ``precondition`` (``factor_unavailable``) when the route checks
-            no passkeys or the principal holds none.
+            no passkeys or the principal holds none; ``authorization``
+            (``reauthentication_unavailable``) when *identity* names no session.
         """
         ...
 

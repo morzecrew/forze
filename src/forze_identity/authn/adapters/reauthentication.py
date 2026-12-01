@@ -136,6 +136,13 @@ class ReauthenticationAdapter(ReauthenticationPort):
 
         session_id = identity.context.session_id if identity.context is not None else None
 
+        # The ceremony is bound to the session it rotates; without one it would bind to none.
+        if session_id is None:
+            raise exc.authorization(
+                "This credential has no session to reauthenticate",
+                code="reauthentication_unavailable",
+            )
+
         return await self.webauthn.begin_assertion(
             identity.principal_id, binding=_binding(session_id)
         )
@@ -201,6 +208,9 @@ class ReauthenticationAdapter(ReauthenticationPort):
 
             await self._refuse(principal_id, digests, "totp")
 
+        # When the code matched: the event takes time of its own.
+        now = utcnow()
+
         if self.events is not None:
             await self.events.emit(
                 AuthnEventKind.REAUTHENTICATED,
@@ -208,7 +218,7 @@ class ReauthenticationAdapter(ReauthenticationPort):
                 details={"factor": "totp"},
             )
 
-        return AuthnContext(amr=frozenset({"otp"}), auth_time=utcnow(), session_id=session_id)
+        return AuthnContext(amr=frozenset({"otp"}), auth_time=now, session_id=session_id)
 
     async def _recheck_passkey(
         self,
@@ -234,6 +244,8 @@ class ReauthenticationAdapter(ReauthenticationPort):
 
             await self._refuse(principal_id, digests, "webauthn")
 
+        now = utcnow()
+
         if self.events is not None:
             await self.events.emit(
                 AuthnEventKind.REAUTHENTICATED,
@@ -243,7 +255,7 @@ class ReauthenticationAdapter(ReauthenticationPort):
 
         amr = assertion.context.amr if assertion.context is not None else frozenset()
 
-        return AuthnContext(amr=amr, auth_time=utcnow(), session_id=session_id)
+        return AuthnContext(amr=amr, auth_time=now, session_id=session_id)
 
     async def _recheck_password(
         self, principal_id: UUID, credentials: PasswordFactor, session_id: str | None

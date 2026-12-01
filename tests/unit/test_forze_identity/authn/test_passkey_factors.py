@@ -7,6 +7,7 @@ the wrong kind for its ticket; and the re-check counts a failed passkey on the p
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import timedelta
 from typing import Any
 from unittest.mock import MagicMock
@@ -33,7 +34,7 @@ from forze.application.contracts.authn.admission import current_authn_admission
 from forze.application.execution import ExecutionContext
 from forze.application.integrations.authn import LockoutConfig, LoginLockoutGuard
 from forze.base.exceptions import CoreException
-from forze.base.primitives import monotonic
+from forze.base.primitives import FrozenTimeSource, bind_time_source, monotonic, utcnow
 from forze.testing import context_from_deps
 from forze_identity.authn import AuthnDepsModule
 from forze_identity.authn.adapters.reauthentication import ReauthenticationAdapter
@@ -76,12 +77,19 @@ _PASSKEYS = MfaPolicy(mode="optional", factors=frozenset({"webauthn"}))
 _REQUIRED = MfaPolicy(mode="required", factors=frozenset({"webauthn"}))
 
 
+_SLOW = timedelta(seconds=5)
+
+
 class _Sink(AuthnEventSink):
-    def __init__(self) -> None:
+    def __init__(self, *, on_record: Callable[[], None] | None = None) -> None:
         self.events: list[AuthnEvent] = []
+        self._on_record = on_record
 
     async def record(self, event: AuthnEvent) -> None:
         self.events.append(event)
+
+        if self._on_record is not None:
+            self._on_record()
 
 
 def _ctx() -> ExecutionContext:
@@ -531,6 +539,44 @@ class TestPasskeyRecheck:
         failed = [e for e in sink.events if e.kind is AuthnEventKind.LOGIN_FAILED]
         assert len(failed) == 3
         assert failed[0].details == {"stage": "reauthenticate", "factor": "webauthn"}
+
+    async def test_auth_time_is_when_the_passkey_matched(self) -> None:
+        """Time the event takes does not move ``auth_time``."""
+
+        ctx = _ctx()
+        adapter, device, principal = await _enrolled(ctx)
+        clock = FrozenTimeSource(utcnow())
+        at = clock.instant
+        sink = _Sink(on_record=lambda: setattr(clock, "instant", clock.instant + _SLOW))
+        recheck = self._recheck(
+            ctx, webauthn=adapter, events=AuthnEventEmitter(sink=sink, route="main")
+        )
+        identity = AuthnIdentity(principal_id=principal, context=AuthnContext(session_id="s"))
+
+        with bind_time_source(clock):
+            ceremony = await recheck.begin_reauthentication(identity)
+            context = await recheck.reauthenticate(
+                identity,
+                WebAuthnAssertionCredentials(
+                    ceremony_id=ceremony.ceremony_id, credential=device.get(ceremony.options)
+                ),
+            )
+
+        assert context.auth_time == at
+        assert clock.instant == at + _SLOW
+
+    async def test_an_identity_without_a_session_begins_no_check(self) -> None:
+        ctx = _ctx()
+        adapter, _, principal = await _enrolled(ctx)
+        recheck = self._recheck(ctx, webauthn=adapter)
+
+        for context in (None, AuthnContext()):
+            with pytest.raises(CoreException) as caught:
+                await recheck.begin_reauthentication(
+                    AuthnIdentity(principal_id=principal, context=context)
+                )
+
+            assert caught.value.code == "reauthentication_unavailable"
 
     async def test_a_ceremony_of_another_session_is_refused(self) -> None:
         ctx = _ctx()
