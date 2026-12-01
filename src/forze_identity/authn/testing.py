@@ -164,8 +164,12 @@ class SoftwareAuthenticator:
             raise ValueError("InvalidStateError: the authenticator holds an excluded credential")
 
         selection = options.get("authenticatorSelection", {})
+        # Without residentKey, the legacy requireResidentKey decides, and false is discouraged.
+        resident = selection.get("residentKey") or (
+            "required" if selection.get("requireResidentKey") is True else "discouraged"
+        )
 
-        if selection.get("residentKey") == "required" and not self.discoverable:
+        if resident == "required" and not self.discoverable:
             raise ValueError("NotAllowedError: the authenticator cannot create a discoverable one")
 
         credential = SoftwareCredential(
@@ -177,7 +181,7 @@ class SoftwareAuthenticator:
             key=ec.generate_private_key(ec.SECP256R1()),
             rp_id=rp_id,
             user_handle=_unb64(options["user"]["id"]),
-            discoverable=self.discoverable and selection.get("residentKey") != "discouraged",
+            discoverable=self.discoverable and resident != "discouraged",
         )
         self.credentials[credential.credential_id] = credential
         self.credential_id = None

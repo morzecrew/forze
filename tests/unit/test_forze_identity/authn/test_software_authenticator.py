@@ -68,3 +68,24 @@ def test_the_encoder_covers_the_types_a_response_holds() -> None:
 
     with pytest.raises(ValueError, match="out of range"):
         cbor_encode(1 << 64)
+
+
+@pytest.mark.parametrize(
+    "selection",
+    [{"requireResidentKey": True}, {"residentKey": "required", "requireResidentKey": False}],
+)
+def test_either_resident_key_field_can_require_a_discoverable_credential(
+    selection: dict[str, Any],
+) -> None:
+    device = SoftwareAuthenticator(origin=_ORIGIN, discoverable=False)
+
+    with pytest.raises(ValueError, match="NotAllowedError"):
+        device.create(_options(authenticatorSelection=selection))
+
+
+def test_options_naming_no_resident_key_create_a_non_discoverable_credential() -> None:
+    device = SoftwareAuthenticator(origin=_ORIGIN)
+    device.create(_options())
+
+    with pytest.raises(LookupError):
+        device.get({"rpId": "example.com", "challenge": "AAAA", "allowCredentials": []})
