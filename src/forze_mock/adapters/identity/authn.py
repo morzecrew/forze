@@ -580,6 +580,10 @@ class MockTokenLifecyclePort(TokenLifecyclePort):
                 for_update=True,
             )
 
+        # Read after the gate, as the real adapter reads it: the grace and the rotation are
+        # judged at the time of the write, not of the lookup.
+        now = utcnow()
+
         try:
             with self.state.lock:
                 store = _route_store(self.state, self.route)

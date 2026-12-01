@@ -138,7 +138,9 @@ class AccessTokenClaims(TypedDict):
     """The principal's epoch at issue; issued only with revocation states configured."""
     amr: NotRequired[list[str]]
     """How the holder last authenticated, sorted; issued when the context records a check
-    (methods or an authentication time). A session-only context issues ``sid`` but no ``amr``."""
+    (methods or an authentication time). A session-only context issues no ``amr``; ``sid`` comes
+    from the ``session_id`` given to :meth:`AccessTokenService.issue_token`, never from the
+    context."""
     auth_time: NotRequired[int]
     """When the oldest factor of that check passed, in Unix seconds; issued when the context
     has a time."""

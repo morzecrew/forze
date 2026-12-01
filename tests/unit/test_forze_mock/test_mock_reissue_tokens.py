@@ -205,9 +205,10 @@ async def test_a_token_without_a_context_reads_as_a_session_only_one() -> None:
 class _ReissueOnCheck:
     """An eligibility gate that reissues a session once, while a refresh awaits it."""
 
-    def __init__(self, stack: _Stack) -> None:
+    def __init__(self, stack: _Stack, *, then_wait: timedelta = timedelta(0)) -> None:
         self.stack = stack
         self.identity: AuthnIdentity | None = None
+        self.then_wait = then_wait
 
     async def require_authentication_allowed(
         self, principal_id: UUID, *, for_update: bool = False
@@ -216,20 +217,26 @@ class _ReissueOnCheck:
 
         if identity is not None:
             await self.stack.reissue(identity)
+            self.stack.clock.instant += self.then_wait
 
 
 @pytest.mark.parametrize(
-    ("grace", "code"),
-    [(timedelta(0), "revision_mismatch"), (timedelta(seconds=10), "refresh_superseded")],
+    ("grace", "then_wait", "code"),
+    [
+        (timedelta(0), timedelta(0), "revision_mismatch"),
+        (timedelta(seconds=10), timedelta(0), "refresh_superseded"),
+        # The gate outlasted the grace: judged at the write, it is no longer an overlap.
+        (timedelta(seconds=10), timedelta(seconds=11), "revision_mismatch"),
+    ],
 )
 async def test_a_refresh_refuses_a_session_rotated_while_it_awaited_eligibility(
-    grace: timedelta, code: str
+    grace: timedelta, then_wait: timedelta, code: str
 ) -> None:
     """The refresh read the session live, then a reissue rotated it: the refresh mints
     nothing, as the real adapter's rotation write finds the session changed."""
 
     stack = _Stack(grace=grace)
-    gate = _ReissueOnCheck(stack)
+    gate = _ReissueOnCheck(stack, then_wait=then_wait)
     stack.lifecycle = attrs.evolve(stack.lifecycle, eligibility=gate)
     issued = await stack.issue()
     gate.identity = await stack.bound(issued)
