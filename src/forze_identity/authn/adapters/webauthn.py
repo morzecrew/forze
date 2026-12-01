@@ -7,9 +7,10 @@ give, so the tests pin forze's order rather than a library's.
 
 import hashlib
 import hmac
+import json
 import struct
 from collections.abc import Mapping
-from typing import Any, Final, final
+from typing import Any, Final, cast, final
 from uuid import UUID
 
 import attrs
@@ -43,12 +44,14 @@ from ..domain.models.webauthn import (
     ReadWebAuthnCredential,
     UpdateWebAuthnCredentialCmd,
 )
+from ..services.revocation_states import remember_admitted_session
 from ..services.webauthn import (
     MAX_CREDENTIAL_ID_BYTES,
     WebAuthnConfig,
     b64url,
     b64url_decode,
     hinted_credential_ids,
+    user_handle,
 )
 from ._utils import (
     find_password_account_by_login,
@@ -67,7 +70,7 @@ from .webauthn_credentials import (
 try:
     from fido2 import cbor
     from fido2.cose import CoseKey
-    from fido2.webauthn import AttestationObject, AuthenticatorData, CollectedClientData
+    from fido2.webauthn import AttestationObject, AuthenticatorData
 
 except ImportError as error:  # pragma: no cover - exercised only where the extra is absent
     raise exc.configuration(
@@ -90,7 +93,7 @@ _PARSE_ERRORS: Final = (
 
 _TRANSPORTS: Final = frozenset({"usb", "nfc", "ble", "smart-card", "hybrid", "internal"})
 _RANDOM_BYTES: Final = 32
-"""Length of a challenge and of a user handle."""
+"""Length of a challenge."""
 
 
 def check_algorithms(algorithms: tuple[int, ...]) -> None:
@@ -131,6 +134,22 @@ def _presented_digest(credential: Mapping[str, Any]) -> str:
     raw = credential.get("rawId")
 
     return credential_digest(raw if isinstance(raw, str) else "")
+
+
+def _check_public_key(cose: Mapping[int, Any]) -> None:
+    """Build the key as a login will, so a key no signature could ever be checked with is
+    refused before it is stored: an empty signature then fails only after the key is built."""
+
+    try:
+        CoseKey.parse(cose).verify(b"", b"")
+
+    except InvalidSignature:
+        return
+
+    except (NotImplementedError, *_PARSE_ERRORS):
+        pass
+
+    raise _Refused("public_key")
 
 
 def _same(presented: object, stored: str) -> bool:
@@ -248,8 +267,12 @@ class WebAuthnAdapter(WebAuthnVerifierPort, WebAuthnCeremonyPort):
             logger.info("webauthn.registration_refused", step="max_credentials")
             raise _registration_failed()
 
-        # One handle per principal, reused from a live passkey; random, so it says nothing.
-        handle = active[0].user_handle if active else b64url(secure_random_bytes(_RANDOM_BYTES))
+        # A live passkey's handle first, so a pepper rotation leaves the account as it was.
+        handle = (
+            active[0].user_handle
+            if active
+            else user_handle(self.challenges.token_svc.pepper, principal_id)
+        )
         challenge = b64url(secure_random_bytes(_RANDOM_BYTES))
         account = (
             await find_password_account_by_principal_id(self.pa_qry, principal_id)
@@ -295,15 +318,21 @@ class WebAuthnAdapter(WebAuthnVerifierPort, WebAuthnCeremonyPort):
                 "Passkey login hints are disabled", code="webauthn_login_hint_disabled"
             )
 
-        principal_id, allowed = (
-            await self._hinted(login_hint) if login_hint is not None else (None, [])
-        )
         challenge = b64url(secure_random_bytes(_RANDOM_BYTES))
+        payload: dict[str, Any] = {"challenge": challenge}
+        principal_id: UUID | None = None
+        allowed: list[str] = []
+
+        if login_hint is not None:
+            principal_id, allowed = await self._hinted(login_hint)
+            # Only an id the options listed may answer (W3C WebAuthn §7.2); a decoy matches none.
+            payload["allowed"] = allowed
+
         token, _ = await self.challenges.issue(
             "webauthn_login",
             principal_id=principal_id,
             ttl=self.config.challenge_ttl,
-            payload={"challenge": challenge},
+            payload=payload,
         )
 
         return WebAuthnCeremony(
@@ -369,22 +398,36 @@ class WebAuthnAdapter(WebAuthnVerifierPort, WebAuthnCeremonyPort):
         """Steps 2 to 4: the client data's type, its challenge, and its origin."""
 
         try:
-            data = CollectedClientData(data_json)
+            data = json.loads(data_json)
 
         except _PARSE_ERRORS:
             raise _Refused("client_data") from None
 
-        if data.type != kind:
+        if not isinstance(data, dict):
+            raise _Refused("client_data")
+
+        members = cast(dict[str, Any], data)
+
+        if members.get("type") != kind:
             raise _Refused("type")
 
-        if not hmac.compare_digest(data.challenge, b64url_decode(row.payload["challenge"])):
+        challenge = members.get("challenge")
+
+        # The issued spelling, not its bytes: a padded spelling decodes alike.
+        if not isinstance(challenge, str) or not hmac.compare_digest(
+            challenge.encode(), str(row.payload["challenge"]).encode()
+        ):
             raise _Refused("challenge")
 
-        # Exact equality: no prefix, suffix or case folding. A cross-origin iframe is refused.
+        origin = members.get("origin")
+
+        # Exact equality: no prefix, suffix or case folding. A cross-origin frame is refused,
+        # and so is a top origin, which only a cross-origin frame has.
         if (
-            not isinstance(data.origin, str)  # pyright: ignore[reportUnnecessaryIsInstance]
-            or data.origin not in self.config.origins
-            or data.cross_origin is not False
+            not isinstance(origin, str)
+            or origin not in self.config.origins
+            or members.get("crossOrigin", False) is not False
+            or "topOrigin" in members
         ):
             raise _Refused("origin")
 
@@ -474,6 +517,8 @@ class WebAuthnAdapter(WebAuthnVerifierPort, WebAuthnCeremonyPort):
         if type(alg) is not int or alg not in self.config.algorithms:
             raise _Refused("algorithm")
 
+        _check_public_key(data.public_key)
+
         transports = response.fields.get("transports")
 
         return CreateWebAuthnCredentialCmd(
@@ -522,8 +567,7 @@ class WebAuthnAdapter(WebAuthnVerifierPort, WebAuthnCeremonyPort):
     async def verify_webauthn(self, credentials: WebAuthnAssertionCredentials) -> VerifiedAssertion:
         try:
             row = await self._consume("webauthn_login", credentials.ceremony_id)
-
-            return await self._verify_assertion(row, credentials)
+            verified = await self._verify_assertion(row, credentials)
 
         except _Refused as refused:
             logger.info(
@@ -532,6 +576,11 @@ class WebAuthnAdapter(WebAuthnVerifierPort, WebAuthnCeremonyPort):
                 credential=_presented_digest(credentials.credential),
             )
             raise _invalid() from None
+
+        # The request now authenticates with a passkey, not with any token verified before.
+        remember_admitted_session(None)
+
+        return verified
 
     async def _verify_assertion(
         self,
@@ -577,10 +626,13 @@ class WebAuthnAdapter(WebAuthnVerifierPort, WebAuthnCeremonyPort):
 
         stored = await find_credential(self.qry, response.raw_id)
 
+        allowed = row.payload.get("allowed")
+
         if (
             stored is None
             or not stored.is_active
             or (row.principal_id is not None and stored.principal_id != row.principal_id)
+            or (allowed is not None and stored.credential_id not in allowed)
         ):
             raise _Refused("credential")
 

@@ -9,12 +9,14 @@ from __future__ import annotations
 
 import base64
 import json
+from datetime import timedelta
 from typing import Any
 from uuid import UUID, uuid4
 
 import attrs
 import pytest
 import structlog
+from fido2 import cbor
 
 from forze.application.contracts.authn import (
     AuthnEvent,
@@ -26,9 +28,16 @@ from forze.application.contracts.authn import (
     WebAuthnRegistrationCredentials,
     credential_digest,
 )
+from forze.application.contracts.authn.admission import current_authn_admission
 from forze.application.execution import ExecutionContext
 from forze.base.exceptions import CoreException, exc
+from forze.base.primitives import monotonic
 from forze.testing import context_from_deps
+from forze_identity.authn.adapters._utils import STALE_RETRIES
+from forze_identity.authn.adapters.challenge_store import AuthnChallengeStore
+from forze_identity.authn.adapters.credential_deactivation import (
+    AuthnCredentialDeactivationHelper,
+)
 from forze_identity.authn.adapters.webauthn import WebAuthnAdapter
 from forze_identity.authn.application.specs import (
     password_account_spec,
@@ -36,8 +45,15 @@ from forze_identity.authn.application.specs import (
 )
 from forze_identity.authn.domain.models.account import CreatePasswordAccountCmd
 from forze_identity.authn.domain.models.webauthn import CreateWebAuthnCredentialCmd
-from forze_identity.authn.services import WebAuthnConfig
-from forze_identity.authn.testing import SoftwareAuthenticator
+from forze_identity.authn.services import (
+    AdmittedSession,
+    FreshEpoch,
+    RevocationStates,
+    WebAuthnConfig,
+    admitted_just_now,
+    remember_admitted_session,
+)
+from forze_identity.authn.testing import SoftwareAuthenticator, cbor_encode
 from forze_mock import MockDepsModule
 from tests.support.second_factor_conformance import frozen_clock
 from tests.support.webauthn_conformance import (
@@ -74,6 +90,10 @@ def _context() -> ExecutionContext:
 
 def _b64(raw: bytes) -> str:
     return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+
+
+def _stale() -> CoreException:
+    return exc.concurrency("Stale revision", code="revision_mismatch")
 
 
 async def _enrolled(
@@ -155,7 +175,7 @@ class TestAssertion:
             filters={"$values": {"principal_id": principal}}
         )
         assert row is not None
-        assert (row.sign_count, row.backup_state, row.last_used_at) == (2, True, clock.instant)
+        assert (row.sign_count, row.backup_state, row.last_used_at) == (1, True, clock.instant)
 
     async def test_a_replayed_ceremony_is_refused(self) -> None:
         adapter, device, _, _ = await _enrolled()
@@ -194,6 +214,8 @@ class TestAssertion:
             ({"origin": "https://APP.example.com"}, "origin"),
             ({"origin": "https://app.example.com/"}, "origin"),
             ({"crossOrigin": True}, "origin"),
+            ({"topOrigin": ORIGIN}, "origin"),
+            ({"crossOrigin": False, "topOrigin": "https://evil.org"}, "origin"),
         ],
     )
     async def test_signed_client_data_that_does_not_match_is_refused(
@@ -224,6 +246,83 @@ class TestAssertion:
             setattr(device, name, value)
 
         assert await _refused_at(login(adapter, device)) == step
+
+    async def test_a_padded_spelling_of_the_challenge_is_refused(self) -> None:
+        adapter, device, _, _ = await _enrolled()
+        ceremony = await adapter.begin_login(None)
+        # The same bytes, spelled otherwise than issued.
+        device.client_data = {"challenge": ceremony.options["challenge"] + "="}
+        presented = WebAuthnAssertionCredentials(
+            ceremony_id=ceremony.ceremony_id, credential=device.get(ceremony.options)
+        )
+
+        assert await _refused_at(adapter.verify_webauthn(presented)) == "challenge"
+
+    async def test_a_passkey_login_forgets_a_token_verified_before_it(self) -> None:
+        adapter, device, principal, _ = await _enrolled()
+        session = AdmittedSession(principal_id=principal, session_id=uuid4(), family_id=None, epoch=1)
+        states = RevocationStates(route="states", ttl=timedelta(minutes=1))
+        remember_admitted_session(
+            session, fresh=FreshEpoch(principal_id=principal, states=states, until=monotonic() + 60)
+        )
+
+        await login(adapter, device)
+
+        # The eligibility check after a passkey reads the principal, and an issue re-checks
+        # the passkey's login, not the token's session.
+        assert admitted_just_now(principal) is None
+        assert current_authn_admission() is None
+
+    async def test_a_ceremony_consumed_by_a_concurrent_answer_is_refused(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        adapter, device, _, _ = await _enrolled()
+        presented = await assertion(adapter, device)
+
+        async def lost(self: Any, row: Any) -> None:
+            return None
+
+        monkeypatch.setattr(AuthnChallengeStore, "consume", lost)
+
+        assert await _refused_at(adapter.verify_webauthn(presented)) == "ceremony"
+
+    async def test_a_login_racing_another_twice_is_refused(self) -> None:
+        ctx = _context()
+        _, device, _, _ = await _enrolled(ctx)
+        cmd = _Scripted(ctx.doc.command(webauthn_credential_spec), "update", _stale(), _stale())
+        adapter = webauthn_adapter(ctx, cmd=cmd)
+
+        assert await _refused_at(login(adapter, device)) == "concurrent_use"
+
+    async def test_a_login_whose_passkey_went_away_during_its_write_is_refused(self) -> None:
+        ctx = _context()
+        _, device, principal, _ = await _enrolled(ctx)
+        inner = ctx.doc.command(webauthn_credential_spec)
+        row = await ctx.doc.query(webauthn_credential_spec).find(
+            filters={"$values": {"principal_id": principal}}
+        )
+        assert row is not None
+
+        async def removed() -> CoreException:
+            await inner.kill(row.id)
+            return exc.not_found("Gone")
+
+        adapter = webauthn_adapter(ctx, cmd=_Scripted(inner, "update", removed))
+
+        assert await _refused_at(login(adapter, device)) == "credential"
+
+    @pytest.mark.parametrize("before", [(), (_stale(),)])
+    async def test_a_write_failing_otherwise_propagates(self, before: tuple[Any, ...]) -> None:
+        ctx = _context()
+        _, device, _, _ = await _enrolled(ctx)
+        cmd = _Scripted(
+            ctx.doc.command(webauthn_credential_spec), "update", *before, exc.internal("Down")
+        )
+
+        with pytest.raises(CoreException) as caught:
+            await login(webauthn_adapter(ctx, cmd=cmd), device)
+
+        assert caught.value.code == "core.internal"
 
     async def test_authenticator_data_changed_after_signing_is_refused(self) -> None:
         adapter, device, _, _ = await _enrolled()
@@ -342,9 +441,10 @@ class TestUserHandle:
             presented = _with_response(await assertion(adapter, device), userHandle=handle)
             assert await _refused_at(adapter.verify_webauthn(presented)) == "user_handle"
 
-    async def test_a_usernameless_login_refuses_another_user_handle(self) -> None:
+    @pytest.mark.parametrize("handle", [_b64(b"\x00" * 32), "not base64url!"])
+    async def test_a_usernameless_login_refuses_another_user_handle(self, handle: str) -> None:
         adapter, device, _, _ = await _enrolled()
-        presented = _with_response(await assertion(adapter, device), userHandle=_b64(b"\x00" * 32))
+        presented = _with_response(await assertion(adapter, device), userHandle=handle)
 
         assert await _refused_at(adapter.verify_webauthn(presented)) == "user_handle"
 
@@ -363,6 +463,20 @@ class TestUserHandle:
         assert len(handle) == 32 and principal.bytes not in handle
         assert next(iter(device.credentials.values())).user_handle == handle
 
+    async def test_the_handle_holds_across_racing_ceremonies_and_a_revocation(self) -> None:
+        ctx = _context()
+        adapter = webauthn_adapter(ctx)
+        me = AuthnIdentity(principal_id=uuid4())
+        # Two ceremonies begun before any passkey exists.
+        handles = {(await adapter.begin_registration(me)).options["user"]["id"] for _ in range(2)}
+        info = await register(adapter, authenticator(), me.principal_id)
+        await lifecycle_adapter(ctx).revoke(me, info.credential_id)
+        handles.add((await adapter.begin_registration(me)).options["user"]["id"])
+
+        assert len(handles) == 1
+        other = await adapter.begin_registration(AuthnIdentity(principal_id=uuid4()))
+        assert other.options["user"]["id"] not in handles
+
 
 # ....................... #
 
@@ -370,9 +484,9 @@ class TestUserHandle:
 class TestCounter:
     async def test_a_regression_is_refused_and_reported(self) -> None:
         adapter, device, principal, sink = await _enrolled()
-        await login(adapter, device)  # stored count: 2
+        await login(adapter, device)  # stored count: 1
         held = next(iter(device.credentials.values()))
-        device.counter, held.sign_count = "fixed", 2
+        device.counter, held.sign_count = "fixed", 1
 
         assert await _refused_at(login(adapter, device)) == "sign_count"
         regression = sink.events[-1]
@@ -380,12 +494,13 @@ class TestCounter:
         assert regression.principal_id == principal
         assert regression.details == {
             "credential": credential_digest(_b64(held.credential_id)),
-            "stored": "2",
-            "received": "2",
+            "stored": "1",
+            "received": "1",
         }
 
     async def test_a_zero_after_a_count_is_a_regression(self) -> None:
         adapter, device, _, sink = await _enrolled()
+        await login(adapter, device)  # stored count: 1
         device.counter = "zero"
 
         assert await _refused_at(login(adapter, device)) == "sign_count"
@@ -490,7 +605,7 @@ class TestRegistration:
         row = await ctx.doc.query(webauthn_credential_spec).find(
             filters={"$values": {"credential_id": info.credential_id}}
         )
-        assert row is not None and row.alg == -7 and row.uv_at_registration and row.sign_count == 1
+        assert row is not None and row.alg == -7 and row.uv_at_registration and row.sign_count == 0
         assert sink.events[-1].kind is AuthnEventKind.FACTOR_ENROLLED
         assert sink.events[-1].details == {
             "factor": "webauthn",
@@ -521,6 +636,7 @@ class TestRegistration:
             ({"attestation_statement": {"alg": -7}}, {}, "attestation"),
             ({"algorithm": -36}, {}, "algorithm"),
             ({"credential_id_length": 1024}, {}, "response"),
+            ({}, {"topOrigin": ORIGIN}, "origin"),
         ],
     )
     async def test_a_registration_failing_a_check_is_refused(
@@ -620,6 +736,58 @@ class TestRegistration:
             == "credential_data"
         )
 
+    async def test_an_attestation_object_that_does_not_parse_is_refused(self) -> None:
+        adapter = webauthn_adapter(_context())
+        identity = AuthnIdentity(principal_id=uuid4())
+        ceremony = await adapter.begin_registration(identity)
+        response = authenticator().create(ceremony.options)
+        response["response"]["attestationObject"] = _b64(b"\xff\x00")
+        presented = WebAuthnRegistrationCredentials(
+            ceremony_id=ceremony.ceremony_id, credential=response
+        )
+
+        assert (
+            await _refused_at(
+                adapter.finish_registration(identity, presented),
+                code="webauthn_registration_failed",
+            )
+            == "attestation_object"
+        )
+
+    async def test_a_store_failing_otherwise_than_a_conflict_propagates(self) -> None:
+        ctx = _context()
+        cmd = _Scripted(ctx.doc.command(webauthn_credential_spec), "create", exc.internal("Down"))
+        adapter = webauthn_adapter(ctx, cmd=cmd)
+
+        with pytest.raises(CoreException) as caught:
+            await register(adapter, authenticator(), uuid4())
+
+        assert caught.value.code == "core.internal"
+
+    @pytest.mark.parametrize("missing", [-2, -3])
+    async def test_a_key_no_signature_could_be_checked_with_is_refused(self, missing: int) -> None:
+        sink = _Sink()
+        adapter = webauthn_adapter(_context(), events=AuthnEventEmitter(sink=sink, route="main"))
+        identity = AuthnIdentity(principal_id=uuid4())
+        ceremony = await adapter.begin_registration(identity)
+        response = authenticator().create(ceremony.options)
+        fields = response["response"]
+        fields["attestationObject"] = _b64(
+            _without_key_member(base64.urlsafe_b64decode(fields["attestationObject"] + "=="), missing)
+        )
+        presented = WebAuthnRegistrationCredentials(
+            ceremony_id=ceremony.ceremony_id, credential=response
+        )
+
+        assert (
+            await _refused_at(
+                adapter.finish_registration(identity, presented),
+                code="webauthn_registration_failed",
+            )
+            == "public_key"
+        )
+        assert sink.events == []
+
     async def test_a_label_is_bounded(self) -> None:
         adapter = webauthn_adapter(_context())
 
@@ -667,13 +835,16 @@ class TestHints:
         ctx = _context()
         adapter = _hinted_adapter(ctx)
         alice = await _account(ctx, "alice")
-        device = authenticator()
+        device = authenticator(discoverable=False)
         await register(adapter, device, alice)
 
         presented = _with_response(await assertion(adapter, device, "alice"), userHandle=None)
         verified = await adapter.verify_webauthn(presented)
 
         assert verified.subject == str(alice)
+        # Without the hint, no options list it, so the authenticator offers nothing.
+        with pytest.raises(LookupError):
+            await assertion(adapter, device)
         ceremony = await adapter.begin_login("alice")
         assert all(set(item) == {"type", "id"} for item in ceremony.options["allowCredentials"])
 
@@ -691,6 +862,25 @@ class TestHints:
 
         assert await _refused_at(adapter.verify_webauthn(presented)) == "credential"
 
+    @pytest.mark.parametrize("hint", ["alice", "nobody"])
+    async def test_a_hinted_ceremony_refuses_a_passkey_its_options_did_not_list(
+        self, hint: str
+    ) -> None:
+        ctx = _context()
+        adapter = _hinted_adapter(ctx)
+        alice = await _account(ctx, "alice")
+        await register(adapter, authenticator(), alice)
+        ceremony = await adapter.begin_login(hint)
+        # Alice's own passkey, registered after the options were issued.
+        later = authenticator()
+        await register(adapter, later, alice)
+        options = {**ceremony.options, "allowCredentials": []}
+        presented = WebAuthnAssertionCredentials(
+            ceremony_id=ceremony.ceremony_id, credential=later.get(options)
+        )
+
+        assert await _refused_at(adapter.verify_webauthn(presented)) == "credential"
+
     async def test_a_hinted_login_refuses_a_wrong_user_handle(self) -> None:
         ctx = _context()
         adapter = _hinted_adapter(ctx)
@@ -702,6 +892,20 @@ class TestHints:
         )
 
         assert await _refused_at(adapter.verify_webauthn(presented)) == "user_handle"
+
+
+def _without_key_member(attestation: bytes, member: int) -> bytes:
+    """*attestation* with one member taken out of its COSE key: a coordinate, say."""
+
+    decoded: Any = cbor.decode(attestation)
+    auth: bytes = decoded["authData"]
+    # rpIdHash, flags and count (37 bytes), the AAGUID (16), then the id's length and the id.
+    start = 55 + int.from_bytes(auth[53:55], "big")
+    key: Any = cbor.decode(auth[start:])
+    del key[member]
+    decoded["authData"] = auth[:start] + cbor_encode(key)
+
+    return cbor_encode(decoded)
 
 
 _STORED = "not-a-real-hash"
@@ -757,6 +961,27 @@ class TestLifecycle:
         assert sink.events[0].details["revoked_by"] == "owner"
         assert await outcome(login(adapter, device)) == "invalid_credentials"
 
+    async def test_a_list_holds_every_passkey_past_one_page(self) -> None:
+        ctx = _context()
+        _, _, principal, _ = await _enrolled(ctx)
+        row = await ctx.doc.query(webauthn_credential_spec).find(
+            filters={"$values": {"principal_id": principal}}
+        )
+        assert row is not None
+        template = row.model_dump(include=set(CreateWebAuthnCredentialCmd.model_fields))
+        # More rows than one page holds, as revoked passkeys left behind pile up.
+        await ctx.doc.command(webauthn_credential_spec).create_many(
+            [
+                CreateWebAuthnCredentialCmd(**template | {"credential_id": _b64(i.to_bytes(16, "big"))})
+                for i in range(1, 401)
+            ]
+        )
+
+        listed = await lifecycle_adapter(ctx).list(AuthnIdentity(principal_id=principal))
+
+        assert len(listed) == 401
+        assert len({info.credential_id for info in listed}) == 401
+
     async def test_another_principals_passkey_is_not_found(self) -> None:
         ctx = _context()
         lifecycle = lifecycle_adapter(ctx)
@@ -783,13 +1008,64 @@ class TestLifecycle:
             "webauthn_credential_not_found"
         )
 
+    async def test_a_revocation_stale_past_its_retries_propagates(self) -> None:
+        ctx = _context()
+        _, _, principal, _ = await _enrolled(ctx)
+        cmd = _Scripted(
+            ctx.doc.command(webauthn_credential_spec), "update", *[_stale()] * (STALE_RETRIES + 1)
+        )
+        lifecycle = lifecycle_adapter(ctx, cmd=cmd)
+        (info,) = await lifecycle.list_principal(principal)
+
+        with pytest.raises(CoreException) as caught:
+            await lifecycle.revoke(AuthnIdentity(principal_id=principal), info.credential_id)
+
+        assert caught.value.code == "revision_mismatch"
+
+    async def test_a_revocation_of_a_passkey_removed_meanwhile_is_not_found(self) -> None:
+        ctx = _context()
+        _, _, principal, _ = await _enrolled(ctx)
+        inner = ctx.doc.command(webauthn_credential_spec)
+        (info,) = await lifecycle_adapter(ctx).list_principal(principal)
+        row = await ctx.doc.query(webauthn_credential_spec).find(
+            filters={"$values": {"credential_id": info.credential_id}}
+        )
+        assert row is not None
+
+        async def removed() -> CoreException:
+            await inner.kill(row.id)
+            return _stale()
+
+        lifecycle = lifecycle_adapter(ctx, cmd=_Scripted(inner, "update", removed))
+
+        assert await outcome(
+            lifecycle.revoke(AuthnIdentity(principal_id=principal), info.credential_id)
+        ) == ("webauthn_credential_not_found")
+
+    async def test_a_deactivation_stale_past_its_retries_propagates(self) -> None:
+        ctx = _context()
+        _, _, principal, _ = await _enrolled(ctx)
+        cmd = _Scripted(
+            ctx.doc.command(webauthn_credential_spec),
+            "update_many",
+            *[_stale()] * (STALE_RETRIES + 1),
+        )
+        helper = AuthnCredentialDeactivationHelper(
+            wa_qry=ctx.doc.query(webauthn_credential_spec), wa_cmd=cmd
+        )
+
+        with pytest.raises(CoreException) as caught:
+            await helper.deactivate_all(principal)
+
+        assert caught.value.code == "revision_mismatch"
+
     async def test_a_revocation_survives_a_concurrent_login(self) -> None:
         ctx = _context()
         adapter = webauthn_adapter(ctx)
         principal = uuid4()
         device = authenticator()
         info = await register(adapter, device, principal)
-        cmd = _StaleOnce(ctx.doc.command(webauthn_credential_spec))
+        cmd = _Scripted(ctx.doc.command(webauthn_credential_spec), "update", _stale())
         lifecycle = lifecycle_adapter(ctx, cmd=cmd)
 
         await lifecycle.revoke(AuthnIdentity(principal_id=principal), info.credential_id)
@@ -798,19 +1074,28 @@ class TestLifecycle:
         assert [i.is_active for i in await lifecycle.list_principal(principal)] == [False]
 
 
-class _StaleOnce:
-    """A command port whose first update loses a race, as a concurrent login would make it."""
+class _Scripted:
+    """A command port whose next calls of one method fail as scripted, then pass through.
 
-    def __init__(self, inner: Any) -> None:
+    A step is an error, or a coroutine function doing something first and returning the error.
+    """
+
+    def __init__(self, inner: Any, method: str, *steps: Any) -> None:
         self.inner = inner
+        self.method = method
+        self.steps = list(steps)
         self.refused = 0
 
     def __getattr__(self, name: str) -> Any:
-        return getattr(self.inner, name)
+        if name != self.method:
+            return getattr(self.inner, name)
 
-    async def update(self, *args: Any, **kwargs: Any) -> Any:
-        if not self.refused:
-            self.refused += 1
-            raise exc.concurrency("Stale revision", code="revision_mismatch")
+        async def call(*args: Any, **kwargs: Any) -> Any:
+            if self.steps:
+                step = self.steps.pop(0)
+                self.refused += 1
+                raise step if isinstance(step, CoreException) else await step()
 
-        return await self.inner.update(*args, **kwargs)
+            return await getattr(self.inner, name)(*args, **kwargs)
+
+        return call
