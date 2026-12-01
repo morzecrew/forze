@@ -2,7 +2,15 @@ from collections.abc import Awaitable, Sequence
 from typing import Protocol
 from uuid import UUID
 
-from ..value_objects import AuthnIdentity, TotpEnrolment, VerifiedAssertion
+from ..specs import SecondFactor
+from ..value_objects import (
+    AuthnIdentity,
+    AuthnResult,
+    FactorCredentials,
+    MfaPending,
+    TotpEnrolment,
+    VerifiedAssertion,
+)
 
 # ----------------------- #
 
@@ -92,4 +100,62 @@ class RecoveryCodesPort(Protocol):  # pragma: no cover
 
     def remaining(self, identity: AuthnIdentity) -> Awaitable[int]:
         """How many unused codes the identity's set holds."""
+        ...
+
+
+# ....................... #
+
+
+class MfaPort(Protocol):  # pragma: no cover
+    """The second step of a login whose policy asks for more than its first factor.
+
+    A pending login is a single-use ticket: each verification claims one of its attempts
+    before the factor is checked, and the one that passes consumes it. Failures count on the
+    first factor's lockout key, so they lock that login too, and only the completing step
+    resets it.
+    """
+
+    def begin(
+        self,
+        result: AuthnResult,
+        *,
+        lockout_key: str | None,
+    ) -> Awaitable[MfaPending | None]:
+        """Decide what a passed first factor still needs.
+
+        :param result: The first factor's result, its identity carrying that check's context.
+        :param lockout_key: The first factor's lockout key (the login's digest for a
+            password); ``None`` counts on the principal's own key.
+        :returns: ``None`` when the login is complete (the first factor's key is then reset,
+            unless it is the principal's, and ``LOGIN_SUCCEEDED`` emitted), else the pending
+            login.
+        """
+        ...
+
+    def challenge(self, ticket: str, factor: SecondFactor) -> Awaitable[TotpEnrolment]:
+        """Start what the client needs before it verifies: on an enrolment ticket, a TOTP
+        enrolment for the ticket's principal.
+
+        :raises CoreException: ``authentication`` (``mfa_ticket_invalid``) for an unknown,
+            expired, used or spent ticket; ``precondition`` (``factor_unavailable``) for a
+            factor the ticket does not list or the policy no longer offers, or one with nothing
+            to start; ``throttled`` (``login_locked``) while the ticket's key is locked.
+        """
+        ...
+
+    def verify(
+        self,
+        ticket: str,
+        credentials: FactorCredentials,
+        *,
+        enrolment_id: str | None = None,
+    ) -> Awaitable[AuthnResult]:
+        """Check the second factor, or confirm the enrolment *enrolment_id* names on an
+        enrolment ticket, and consume the ticket.
+
+        :returns: The completed login, whose identity's context holds both factors' methods
+            and ``mfa``, and the first factor's ``auth_time``.
+        :raises CoreException: as :meth:`challenge`, and ``authentication``
+            (``invalid_credentials``) for a wrong factor.
+        """
         ...

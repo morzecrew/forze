@@ -95,9 +95,9 @@ _ADMIN_OPS = frozenset(
     }
 )
 
-# Run by cookie-mode logout from the refresh cookie; no route of its own. ``reauthenticate``
-# and the second-factor operations register only for a spec offering them, which these apps
-# do not ask for (test_routes_authn_second_factors).
+# Run by cookie-mode logout from the refresh cookie; no route of its own. ``reauthenticate``,
+# the second-factor operations and the multi-factor login register only for a spec offering
+# them, which these apps do not ask for (test_routes_authn_second_factors, _mfa).
 _UNROUTED_OPS = frozenset(
     {
         AuthnKernelOp.LOGOUT_BY_REFRESH_TOKEN,
@@ -108,6 +108,8 @@ _UNROUTED_OPS = frozenset(
         AuthnKernelOp.TOTP_RESET,
         AuthnKernelOp.GENERATE_RECOVERY_CODES,
         AuthnKernelOp.COUNT_RECOVERY_CODES,
+        AuthnKernelOp.MFA_CHALLENGE,
+        AuthnKernelOp.MFA_VERIFY,
     }
 )
 

@@ -9,6 +9,7 @@ from forze.application.contracts.authn import (
     AuthnIdentity,
     AuthnPort,
     IssuedTokens,
+    MfaPort,
     PasswordCredentials,
     PasswordFactor,
     PasswordLifecyclePort,
@@ -17,6 +18,7 @@ from forze.application.contracts.authn import (
     RefreshTokenReuseError,
     TokenLifecyclePort,
     TotpFactor,
+    login_digest,
 )
 from forze.application.contracts.execution import Handler
 from forze.base.exceptions import CoreException, ExceptionKind, exc
@@ -28,6 +30,7 @@ from ..dto import (
     AuthnIssueApiKeyRequestDTO,
     AuthnIssuedApiKeyDTO,
     AuthnLoginRequestDTO,
+    AuthnLoginResponseDTO,
     AuthnPrincipalRefDTO,
     AuthnReauthenticateRequestDTO,
     AuthnRefreshRequestDTO,
@@ -52,7 +55,12 @@ _FAMILY_REVOCATION_ATTEMPTS = 3
 
 @attrs.define(slots=True, kw_only=True, frozen=True)
 class AuthnPasswordLogin(Handler[AuthnLoginRequestDTO, AuthnTokenResponseDTO]):
-    """Handler for password-based authentication login."""
+    """Handler for password-based authentication login.
+
+    With :attr:`mfa`, a passed password may still need a second factor: the handler then
+    answers the pending login, with a ticket and no tokens, in an
+    :class:`AuthnLoginResponseDTO`.
+    """
 
     authn: AuthnPort
     """Authentication port."""
@@ -62,6 +70,9 @@ class AuthnPasswordLogin(Handler[AuthnLoginRequestDTO, AuthnTokenResponseDTO]):
 
     tx: TxScope = nullcontext
     """Opens the transaction the lifecycle calls run in."""
+
+    mfa: MfaPort | None = None
+    """The route's multi-factor login; ``None`` when its policy is ``off``."""
 
     # ....................... #
 
@@ -75,8 +86,23 @@ class AuthnPasswordLogin(Handler[AuthnLoginRequestDTO, AuthnTokenResponseDTO]):
         # inside one would hold a connection for the whole hash.
         authn = await self.authn.authenticate_with_password(creds)
 
+        if self.mfa is not None:
+            # Second-factor failures count on the password login's own key.
+            pending = await self.mfa.begin(authn, lockout_key=login_digest(args.login))
+
+            if pending is not None:
+                return AuthnLoginResponseDTO(
+                    mfa_required=True,
+                    ticket=pending.ticket,
+                    factors=list(pending.factors),
+                    enrolment_required=pending.enrolment_required,
+                )
+
         async with self.tx():
             tokens: IssuedTokens = await self.token_lifecycle.issue_tokens(authn.identity)
+
+        if self.mfa is not None:
+            return token_response_from_issued_tokens(tokens, AuthnLoginResponseDTO)
 
         return token_response_from_issued_tokens(tokens)
 

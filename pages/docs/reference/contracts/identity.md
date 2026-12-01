@@ -24,7 +24,7 @@ read-only (`QUERY`) operation.
 |-------|------|---------|---------|
 | `name` | `str \| StrEnum` | required | route name — every authn port resolves under it |
 | `enabled_methods` | `frozenset[AuthnMethod]` | `{"token"}` | credential families: `password` / `token` / `api_key` / `webauthn`; an empty set is a configuration error, and `AuthnPort` refuses a family the route does not enable |
-| `mfa` | `MfaPolicy` | `MfaPolicy()` | `factors` (`totp`, `recovery_code`) the route offers, each registering its operations, and `recheck_window` (5 minutes), how recent a factor check must be to disable TOTP or generate codes |
+| `mfa` | `MfaPolicy` | `MfaPolicy()` | `mode` (`MfaMode`: `off`, `optional`, `required`), whether a login asks for a second factor; `factors` (`totp`, `recovery_code`, `password`) the route offers, each registering its operations; `recheck_window` (5 minutes), how recent a factor check must be to disable TOTP or generate codes; `ticket_ttl` (5 minutes, at most 15) and `ticket_attempts` (3, from 1 to 10) of a pending login; `passkey_uv_satisfies_mfa`. A policy whose mode can never ask is refused (`mfa_policy_unsatisfiable`) |
 
 ### Ports and dep keys
 
@@ -74,7 +74,7 @@ and then checks eligibility.
 | | `revoke_tokens_by_refresh_token(refresh_token)` | logout holding only a refresh token; an unknown, revoked, rotated or expired one revokes nothing and raises nothing |
 | | `revoke_chain_of_tokens(principal_id, family_id)` | revoke every live session of one rotation family |
 | | `reissue_tokens(identity)` | rotates the session `identity.context.session_id` names into one of the same family carrying `identity.context`, after a factor check; the old tokens answer as after a refresh: the access token stops verifying (under `session_binding="family"` it verifies until it expires), and the refresh token is superseded, then reuse. Refuses a missing, revoked, rotated, expired or foreign session (`session_revoked`) and a delegated identity; an identity with no session id, or an implementation with no sessions, raises `reauthentication_unavailable` |
-| `ReauthenticationPort` | `reauthenticate(identity, credentials)` | checks one factor (`PasswordFactor` or `TotpFactor`) for the identity's principal and returns its `AuthnContext`: `amr` replaced by that factor's, `auth_time` now, the same `session_id`. Wrong factors raise `invalid_credentials`; the shipped adapter counts them on a lockout key per principal |
+| `ReauthenticationPort` | `reauthenticate(identity, credentials)` | checks one factor (`PasswordFactor` or `TotpFactor`) for the identity's principal and returns its `AuthnContext`: `amr` replaced by that factor's, `auth_time` now, the same `session_id`. Wrong factors raise `invalid_credentials`, and so does a `RecoveryCodeFactor`, never a re-check factor; the shipped adapter counts them on a lockout key per principal |
 | `PasswordLifecyclePort` | `change_password(identity, current_password, new_password)` | re-authenticates with the current password first |
 | `PasswordResetPort` | `request_reset(login)` | returns an `IssuedPasswordReset` carrying the raw token, or `None` for an unknown or ineligible login; a new reset invalidates the previous one. Keeping the *caller's* response uniform is the handler's job |
 | | `reset_password(token, new_password)` | an invalid, expired or used token is one uniform `authentication` error; success marks the token used and revokes the principal's sessions (the shipped adapter keeps them only with `revoke_sessions_on_reset=False`) |
@@ -95,6 +95,7 @@ No accessor; the kit resolves them under `spec.name` for the factors `spec.mfa` 
 | `TotpLifecyclePort` | `TotpLifecycleDepKey` | `begin_enrolment(identity, *, account=None)` returns a `TotpEnrolment` (secret, URI, single-use `enrolment_id`); `confirm_enrolment(identity, enrolment_id, code)`; `disable(identity)`; `reset(principal_id)`, an administrator call |
 | `TotpVerifierPort` | — | `verify_totp(principal_id, code)` accepts a code once and returns a `VerifiedAssertion` with `amr` `otp`; the caller counts failures on its own lockout key |
 | `RecoveryCodesPort` | `RecoveryCodesDepKey` | `generate(identity)` replaces the set and returns the codes once; `consume(principal_id, code)`; `remaining(identity)` |
+| `MfaPort` | `MfaDepKey` | resolved only when `spec.mfa.mode` is not `off`. `begin(result, *, lockout_key)` after a first factor: `None` when the login is complete, else an `MfaPending` (single-use `ticket`, `factors`, `enrolment_required`, `expires_at`); `challenge(ticket, factor)` starts an enrolment ticket's `TotpEnrolment`; `verify(ticket, credentials, *, enrolment_id=None)` checks a `TotpFactor` or `RecoveryCodeFactor` and returns the completed `AuthnResult`. Refusals: `mfa_ticket_invalid`, `factor_unavailable`, `invalid_credentials`, `login_locked` |
 
 ### Passkeys
 

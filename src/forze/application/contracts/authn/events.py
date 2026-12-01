@@ -32,11 +32,18 @@ class AuthnEventKind(StrEnum):
     """The kind of an authentication flow event."""
 
     LOGIN_SUCCEEDED = "login_succeeded"
-    """A password login passed verification, resolution, and eligibility."""
+    """A password login passed verification, resolution, and eligibility. Under a multi-factor
+    policy it is emitted once, when the login completes; after a second factor ``details``
+    carry the ``amr``."""
 
     LOGIN_FAILED = "login_failed"
     """A password login failed with the uniform authentication error. A failed re-check of an
-    authenticated principal carries ``details`` ``stage="reauthenticate"`` and its ``factor``."""
+    authenticated principal carries ``details`` ``stage="reauthenticate"`` and its ``factor``;
+    a failed second factor ``stage="second_factor"`` and its ``factor``."""
+
+    SECOND_FACTOR_REQUIRED = "second_factor_required"
+    """A first factor passed and the login waits for a second; ``details`` carry the listed
+    ``factors`` and whether the principal must ``enrol`` one."""
 
     LOGIN_LOCKED = "login_locked"
     """A login attempt was rejected by the lockout guard before verification."""
@@ -81,14 +88,18 @@ class AuthnEventKind(StrEnum):
     RECOVERY_CODE_USED = "recovery_code_used"
     """A principal spent one of its recovery codes; ``details`` carry ``remaining``."""
 
+    RECOVERY_CODES_GENERATED = "recovery_codes_generated"
+    """A principal generated a set of recovery codes, replacing any earlier set; ``details``
+    carry ``count``."""
+
     FACTOR_ENROLLED = "factor_enrolled"
-    """A principal enrolled a factor. ``details`` carry ``factor`` (``webauthn``) and, for a
-    passkey, its :func:`credential_digest` as ``credential``."""
+    """A principal enrolled a factor. ``details`` carry ``factor`` (``totp`` or ``webauthn``)
+    and, for a passkey, its :func:`credential_digest` as ``credential``."""
 
     FACTOR_REMOVED = "factor_removed"
-    """A factor was revoked by its owner or an administrator. ``details`` carry ``factor``,
-    ``revoked_by`` (``owner`` or ``admin``) and, for a passkey, ``credential``. Not emitted for a
-    factor already revoked, nor by the principal-deactivation cascade."""
+    """A factor was removed by its owner or an administrator. ``details`` carry ``factor``,
+    ``revoked_by`` (``owner`` or ``admin``) and, for a passkey, ``credential``. Not emitted when
+    nothing active was removed, nor by the principal-deactivation cascade."""
 
     WEBAUTHN_SIGN_COUNT_REGRESSION = "webauthn_sign_count_regression"
     """An authentic passkey assertion carried a signature counter not above the stored one, as a

@@ -29,6 +29,12 @@ Authentication posture (read this before exposing the router):
   ``reset_events`` outbox seam of ``build_authn_registry`` (or a custom
   handler). Rate-limit this route at the edge; it is an unauthenticated write.
   ``/password-reset/confirm`` answers a uniform 401 for every bad-token flavor.
+- ``/mfa/challenge`` and ``/mfa/verify`` exist only when the spec's ``MfaPolicy.mode`` is not
+  ``off``. Both are anonymous, like ``/login``: the ticket in the body is the credential, so
+  list them in ``anonymous_paths`` too. ``/login`` then answers a ticket and no tokens while a
+  second factor is due (``mfa_required``), and sets no cookie in cookie mode; ``/mfa/verify``
+  answers the token pair, and in cookie mode sets both cookies behind the access cookie's CSRF
+  gate, like login.
 - ``/reauthenticate`` exists only when the spec sets ``mfa=MfaPolicy(reauthentication=True)``.
   It needs a bound identity whose token names a session (``AuthnRequired``), checks the
   password again and answers a fresh token pair for that session; in cookie mode it rotates
@@ -53,7 +59,8 @@ Authentication posture (read this before exposing the router):
 
 Responses of ``/login`` and ``/refresh`` carry token material in the body by
 design (the OAuth2-shaped :class:`~forze_kits.aggregates.authn.AuthnTokenResponseDTO`), as
-do ``POST /totp/enrolment`` (the TOTP secret) and ``POST /recovery-codes`` (the codes);
+do ``POST /totp/enrolment`` and ``POST /mfa/challenge`` (the TOTP secret) and
+``POST /recovery-codes`` (the codes);
 the stock :class:`~forze_fastapi.middlewares.LoggingMiddleware` logs only
 method/path/status/duration, never bodies — keep any custom access logging
 equally body-blind.
@@ -252,6 +259,24 @@ def _cookie_refresh_endpoint(cookies: AuthnCookieCarrier) -> Any:
     return build
 
 
+def _anonymous_endpoint(build: EndpointBuilder) -> EndpointBuilder:
+    """*build*, marked for :func:`check_authn_cookie_paths`: a route that sets no cookie but
+    receives the stale access cookie all the same, so its mounted path must be in
+    ``anonymous_paths``."""
+
+    def wrapped(
+        runner: OperationRunner,
+        input_type: type[BaseModel] | None,
+        op: str,
+    ) -> Callable[..., Awaitable[Any]]:
+        endpoint = build(runner, input_type, op)
+        setattr(endpoint, AUTHN_COOKIE_ANONYMOUS_ATTR, True)
+
+        return endpoint
+
+    return wrapped
+
+
 def _cookie_logout_endpoint(
     cookies: AuthnCookieCarrier,
     logout_by_refresh_token: OperationRunner,
@@ -316,7 +341,8 @@ def _cookie_bindings(
     cookies: AuthnCookieCarrier,
     logout_by_refresh_token: OperationRunner,
 ) -> Mapping[str, RouteBinding]:
-    """The action bindings with login/refresh/reauthenticate/logout swapped to cookie mode."""
+    """The action bindings with login/refresh/reauthenticate/MFA verify/logout swapped to
+    cookie mode, and the MFA challenge marked anonymous."""
 
     bindings = dict(_AUTHN_BINDINGS)
     bindings[AuthnKernelOp.PASSWORD_LOGIN] = attrs.evolve(
@@ -328,6 +354,13 @@ def _cookie_bindings(
     )
     bindings[AuthnKernelOp.REAUTHENTICATE] = attrs.evolve(
         bindings[AuthnKernelOp.REAUTHENTICATE], build=_cookie_token_endpoint(cookies)
+    )
+    bindings[AuthnKernelOp.MFA_CHALLENGE] = attrs.evolve(
+        bindings[AuthnKernelOp.MFA_CHALLENGE], build=_anonymous_endpoint(body_endpoint)
+    )
+    bindings[AuthnKernelOp.MFA_VERIFY] = attrs.evolve(
+        bindings[AuthnKernelOp.MFA_VERIFY],
+        build=_cookie_token_endpoint(cookies, anonymous=True),
     )
     bindings[AuthnKernelOp.LOGOUT] = attrs.evolve(
         bindings[AuthnKernelOp.LOGOUT],
@@ -428,6 +461,11 @@ _AUTHN_BINDINGS: Mapping[str, RouteBinding] = {
     AuthnKernelOp.COUNT_RECOVERY_CODES: RouteBinding(
         method="GET", path="/recovery-codes", build=_no_body_endpoint
     ),
+    # Registered only with a multi-factor policy; anonymous, like login.
+    AuthnKernelOp.MFA_CHALLENGE: RouteBinding(
+        method="POST", path="/mfa/challenge", build=body_endpoint
+    ),
+    AuthnKernelOp.MFA_VERIFY: RouteBinding(method="POST", path="/mfa/verify", build=body_endpoint),
 }
 """Fixed action-path bindings per authn kernel operation.
 
@@ -522,6 +560,10 @@ def attach_authn_routes(
     - with ``recovery_code`` in ``AuthnSpec.mfa.factors``: ``POST /recovery-codes`` →
       ``generate_recovery_codes`` (201, the codes returned once, needs a recent factor check)
       and ``GET /recovery-codes`` → ``count_recovery_codes``
+    - with ``AuthnSpec.mfa.mode`` other than ``off``: ``POST /mfa/challenge`` →
+      ``mfa_challenge`` (an enrolment ticket's TOTP enrolment) and ``POST /mfa/verify`` →
+      ``mfa_verify`` (200, token response DTO), both anonymous; ``/login`` then answers a
+      ticket and no tokens while a second factor is due
 
     Self-service API-key management is a real resource collection, so it uses
     resource-style verbs (the auth-flow actions stay ``POST``). All three require a
@@ -570,10 +612,12 @@ def attach_authn_routes(
             precedence); ``/logout`` revokes the session the access cookie's identity
             or, without one, the refresh cookie names (``logout_by_refresh_token``,
             which gets no route of its own), and expires both cookies.
-            ``/login``, ``/logout`` and ``/reauthenticate`` apply the same gate on every
-            request, and ``/reauthenticate`` rotates both cookies. Point
+            ``/login``, ``/logout``, ``/reauthenticate`` and ``/mfa/verify`` apply the same
+            gate on every request; ``/reauthenticate`` rotates both cookies, and
+            ``/mfa/verify`` sets them (a login still waiting for its second factor sets
+            none). Point
             ``CookieTokenAuthn`` at the carrier's access cookie, and list the
-            login, refresh and logout paths in the security middleware's
+            login, refresh, logout and MFA verify paths in the security middleware's
             ``anonymous_paths`` so a stale access cookie cannot 401 them (a 401'd
             logout revokes nothing and leaves the cookies set). The path of the
             refresh cookie must cover the logout route. Both are checked at startup by

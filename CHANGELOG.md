@@ -59,6 +59,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **TOTP secrets are sealed by the keyring** and bound to their principal. Startup refuses TOTP without a keyring or `lockout` unless `TotpConfig` acknowledges it. Three new tables (`spec_contributions(second_factors=True)`); `authn_challenge_purge_lifecycle_step()` deletes expired challenges.
 
+- **Multi-factor login.** With `MfaPolicy(mode=...)` other than `"off"` and `AuthnDepsModule(mfa=...)`, a password login owing a second factor gets a ticket and no tokens or cookies; `POST /mfa/verify` completes it, and `POST /mfa/challenge` starts TOTP enrolment on an enrolment ticket.
+
+- **Factor events.** TOTP enrolment and removal, and passkey registration and revocation, emit `FACTOR_ENROLLED` and `FACTOR_REMOVED`; generating recovery codes emits `RECOVERY_CODES_GENERATED`.
+
 - **Passkeys (WebAuthn).** Install `forze[webauthn]`, enable `"webauthn"` on a route and pass `AuthnDepsModule(webauthn=..., webauthn_config=WebAuthnConfig(...))`: passkeys register, log in through `authenticate_with_webauthn` with the lockout and events, and are listed and revoked. Routes come later.
 
 - **Passkey checks.** Each ceremony is single-use, and an assertion is checked in a fixed order behind one uniform error; a counter regression emits `WEBAUTHN_SIGN_COUNT_REGRESSION`. Startup refuses a relying-party config browsers refuse, bar a public-suffix `rp_id`. New table (`spec_contributions(webauthn=True)`).

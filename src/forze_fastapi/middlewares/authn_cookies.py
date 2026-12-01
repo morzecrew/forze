@@ -21,14 +21,14 @@ carrier's ``(access_path, refresh_path)``, which :func:`check_authn_cookie_paths
 against the route."""
 
 AUTHN_COOKIE_ANONYMOUS_ATTR: Final[str] = "__forze_authn_cookie_anonymous__"
-"""Marker the cookie-mode login, refresh and logout endpoints carry (set by
+"""Marker the cookie-mode login, refresh, logout and MFA endpoints carry (set by
 ``attach_authn_routes``): the routes :func:`check_authn_cookie_paths` requires in every
 security middleware's ``anonymous_paths``."""
 
 
 def check_authn_cookie_paths(app: Any) -> None:
     """Refuse a cookie-mode logout route the refresh cookie's path does not cover, and a
-    cookie-mode login, refresh or logout route missing from ``anonymous_paths``.
+    cookie-mode login, refresh, logout or MFA route missing from ``anonymous_paths``.
 
     Cookie-mode logout revokes the session the access cookie's identity or, without one,
     the refresh cookie names. The access cookie expires first, so only the refresh cookie
@@ -36,10 +36,10 @@ def check_authn_cookie_paths(app: Any) -> None:
     logout path (``/auth/refresh`` with logout at ``/auth/logout``) would answer a logout
     after the access cookie expires with 204 and revoke nothing.
 
-    The browser keeps sending a stale access cookie to login, refresh and logout, so a
-    :class:`~forze_fastapi.middlewares.SecurityContextMiddleware` 401s each one its
-    ``anonymous_paths`` misses before the route runs: logout then neither revokes from the
-    refresh cookie nor clears the cookies. Each must be listed on every such middleware, as
+    The browser keeps sending a stale access cookie to login, refresh, logout and the MFA
+    routes, so a :class:`~forze_fastapi.middlewares.SecurityContextMiddleware` 401s each one
+    its ``anonymous_paths`` misses before the route runs: logout then neither revokes from the
+    refresh cookie nor clears the cookies, and a pending login cannot finish. Each must be listed on every such middleware, as
     the middleware reads the list; an app without one has nothing that 401s them.
 
     The path is the effective one, every router prefix applied, under the app's own
@@ -57,7 +57,7 @@ def check_authn_cookie_paths(app: Any) -> None:
 
     :raises CoreException: ``configuration`` when the refresh cookie's path does not
         cover a cookie-mode logout route, or a security middleware's ``anonymous_paths``
-        misses a cookie-mode login, refresh or logout route.
+        misses a cookie-mode login, refresh, logout or MFA route.
     """
 
     for level, scopes in iter_mounted_apps(app):
@@ -84,7 +84,7 @@ def _check_level(app: Any, scopes: Callable[[str], list[Scope]]) -> None:
                 f"The cookie-mode authn route {browser_path!r} is not in the security "
                 "middleware's anonymous_paths, so a stale access cookie 401s it before it "
                 "runs: logout would neither revoke the session from the refresh cookie nor "
-                "clear the cookies. List the mounted login, refresh and logout paths in "
+                "clear the cookies. List the mounted login, refresh, logout and MFA paths in "
                 "SecurityContextMiddleware(anonymous_paths=...). Under FastAPI(root_path=...) "
                 "list them relative to it, and declare it without a trailing slash."
             )

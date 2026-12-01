@@ -14,6 +14,7 @@ from forze.application.contracts.authn import (
     AuthnEventSink,
     AuthnPort,
     AuthnSpec,
+    MfaPort,
     PasswordAccountProvisioningPort,
     PasswordLifecyclePort,
     PasswordResetPort,
@@ -75,6 +76,7 @@ from ...adapters import (
 )
 from ...adapters.challenge_store import AuthnChallengeStore
 from ...adapters.credential_deactivation import AuthnCredentialDeactivationHelper
+from ...adapters.mfa import MfaAdapter
 from ...adapters.principal_deactivation import PrincipalDeactivationAdapter
 from ...adapters.principal_eligibility import (
     AdmittedTokenEligibilityAdapter,
@@ -547,6 +549,7 @@ class ConfigurableAuthn:
             actor_claim=self.actor_claim,
             events=_resolve_events(ctx, spec),
             lockout=guard,
+            completes_login=spec.mfa.mode == "off",
         )
 
 
@@ -973,7 +976,7 @@ class ConfigurableReauthentication:
             events=_resolve_events(ctx, spec),
             # Only a route that offers TOTP takes codes for a re-check.
             totp=(
-                self.totp.build(ctx)
+                self.totp.build(ctx, spec)
                 if self.totp is not None and "totp" in spec.mfa.factors
                 else None
             ),
@@ -1108,7 +1111,9 @@ class ConfigurablePasswordAccountProvisioning:
 
 def _challenge_store(ctx: ExecutionContext, shared: AuthnSharedServices) -> AuthnChallengeStore:
     if shared.challenge_svc is None:
-        raise exc.internal("TOTP and passkeys require kernel.challenge_token_pepper")
+        raise exc.internal(
+            "TOTP, passkeys and multi-factor login require kernel.challenge_token_pepper"
+        )
 
     return AuthnChallengeStore(
         token_svc=shared.challenge_svc,
@@ -1158,11 +1163,9 @@ class ConfigurableTotpLifecycle:
         )
 
     def __call__(self, ctx: ExecutionContext, spec: AuthnSpec) -> TotpLifecyclePort:
-        _ = spec
+        return self.build(ctx, spec)
 
-        return self.build(ctx)
-
-    def build(self, ctx: ExecutionContext) -> TotpAdapter:
+    def build(self, ctx: ExecutionContext, spec: AuthnSpec) -> TotpAdapter:
         """The adapter, which also verifies codes for the route's other flows."""
 
         pa_qry = (
@@ -1188,6 +1191,7 @@ class ConfigurableTotpLifecycle:
             if self.lockout is not None
             else None,
             pa_qry=pa_qry,
+            events=_resolve_events(ctx, spec),
         )
 
 
@@ -1211,6 +1215,54 @@ class ConfigurableRecoveryCodes:
             codes_svc=self.shared.recovery_code_svc,
             qry=ctx.doc.query(recovery_code_set_spec),
             cmd=ctx.doc.command(recovery_code_set_spec),
+            events=_resolve_events(ctx, spec),
+        )
+
+
+@final
+@attrs.define(slots=True, frozen=True, kw_only=True)
+class ConfigurableMfa:
+    """Build :class:`MfaAdapter` for the route's policy, over the route's TOTP and recovery
+    codes, counting failed second factors on the module's lockout."""
+
+    shared: AuthnSharedServices
+
+    lockout: LockoutConfig | None = None
+    """Lockout policy; ``None`` needs :attr:`acknowledge_no_lockout`."""
+
+    lockout_counter_route: StrKey = attrs.field(default=LOCKOUT_COUNTER_ROUTE)
+    """Counter route the lockout guard resolves its ``CounterPort`` from; the login's route,
+    so second factors count on the login's keys."""
+
+    acknowledge_no_lockout: bool = False
+    """Accept second factors without a lockout guard."""
+
+    totp: ConfigurableTotpLifecycle | None = None
+    """The route's TOTP factory; ``None`` when the route wires no TOTP."""
+
+    recovery_codes: ConfigurableRecoveryCodes | None = None
+    """The route's recovery codes factory; ``None`` when the route wires none."""
+
+    # ....................... #
+
+    def __call__(self, ctx: ExecutionContext, spec: AuthnSpec) -> MfaPort:
+        return MfaAdapter(
+            route=str.__str__(spec.name),
+            policy=spec.mfa,
+            challenges=_challenge_store(ctx, self.shared),
+            totp=self.totp.build(ctx, spec) if self.totp is not None else None,
+            recovery_codes=(
+                self.recovery_codes(ctx, spec) if self.recovery_codes is not None else None
+            ),
+            lockout=(
+                LoginLockoutGuard(
+                    counter=ctx.counter(CounterSpec(name=self.lockout_counter_route)),
+                    config=self.lockout,
+                )
+                if self.lockout is not None
+                else None
+            ),
+            acknowledge_no_lockout=self.acknowledge_no_lockout,
             events=_resolve_events(ctx, spec),
         )
 

@@ -96,6 +96,11 @@ _EXEMPTIONS: dict[str, tuple[str, str]] = {
         "forze_identity.authn registers it per route, over document ports the mock already "
         "serves, as for authn_webauthn_verifier.",
     ),
+    "authn_mfa": (
+        _OTHER_MODULE,
+        "forze_identity.authn registers it per route, over the challenge store and the TOTP and "
+        "recovery-code adapters it wires over the mock's documents, as for authn_totp_lifecycle.",
+    ),
     "document_command_hook": (
         _OTHER_MODULE,
         "A hook around a document's command port, registered by the plane that owns the "

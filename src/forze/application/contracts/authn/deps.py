@@ -6,6 +6,7 @@ from .ports import (
     ApiKeyLifecyclePort,
     ApiKeyVerifierPort,
     AuthnPort,
+    MfaPort,
     PasswordAccountProvisioningPort,
     PasswordLifecyclePort,
     PasswordResetPort,
@@ -79,6 +80,9 @@ WebAuthnCeremonyDepPort = ConfigurableDepPort[AuthnSpec, WebAuthnCeremonyPort]
 WebAuthnCredentialLifecycleDepPort = ConfigurableDepPort[AuthnSpec, WebAuthnCredentialLifecyclePort]
 """Passkey management dependency port."""
 
+MfaDepPort = ConfigurableDepPort[AuthnSpec, MfaPort]
+"""Multi-factor login dependency port."""
+
 # ....................... #
 
 AuthnDepKey = DepKey[AuthnDepPort]("authn")
@@ -132,6 +136,9 @@ WebAuthnCredentialLifecycleDepKey = DepKey[WebAuthnCredentialLifecycleDepPort](
     "authn_webauthn_credential_lifecycle"
 )
 """Key used to register the `WebAuthnCredentialLifecyclePort` builder implementation."""
+
+MfaDepKey = DepKey[MfaDepPort]("authn_mfa")
+"""Key used to register the `MfaPort` builder implementation."""
 
 PrincipalEligibilityDepPort = ConfigurableDepPort[AuthnSpec, PrincipalEligibilityPort]
 """Principal eligibility dependency port."""

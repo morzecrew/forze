@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
+import attrs
 import pytest
 
 from forze.application.contracts.authn import (
@@ -13,6 +14,8 @@ from forze.application.contracts.authn import (
     AuthnEventKind,
     AuthnEventSink,
     AuthnIdentity,
+    AuthnSpec,
+    MfaPolicy,
     PasswordCredentials,
     VerifiedAssertion,
     login_digest,
@@ -375,3 +378,50 @@ class TestPasswordLockout:
 
         result = await orchestrator.authenticate_with_password(GOOD)
         assert result.identity.principal_id == PRINCIPAL
+
+
+# ....................... #
+
+
+class TestFirstFactorOfAMultiFactorLogin:
+    """With ``completes_login=False`` a passed password is only the first step: the step that
+    completes the login resets the lockout and emits ``LOGIN_SUCCEEDED``, never this one."""
+
+    async def test_a_passed_password_neither_resets_nor_emits(self) -> None:
+        sink = _RecordingSink()
+        guard, _counter = _guard(threshold=2)
+        orchestrator, _verifier = _orchestrator(sink=sink, lockout=guard)
+        orchestrator = attrs.evolve(orchestrator, completes_login=False)
+
+        with bind_time_source(FrozenTimeSource(T0)):
+            with pytest.raises(CoreException):
+                await orchestrator.authenticate_with_password(BAD)
+
+            result = await orchestrator.authenticate_with_password(GOOD)
+
+            # The failure before the success still counts: one more locks the login.
+            with pytest.raises(CoreException):
+                await orchestrator.authenticate_with_password(BAD)
+
+            with pytest.raises(CoreException) as locked:
+                await orchestrator.authenticate_with_password(GOOD)
+
+        assert result.identity.context is not None
+        assert locked.value.code == "login_locked"
+        assert AuthnEventKind.LOGIN_SUCCEEDED not in {e.kind for e in sink.events}
+
+    @pytest.mark.parametrize(("mode", "completes"), [("off", True), ("optional", False)])
+    def test_from_spec_follows_the_mode(self, mode: str, completes: bool) -> None:
+        spec = AuthnSpec(
+            name="main",
+            enabled_methods=frozenset({"password"}),
+            mfa=MfaPolicy(mode=mode, factors=frozenset({"totp"})),  # type: ignore[arg-type]
+        )
+        orchestrator = AuthnOrchestrator.from_spec(
+            spec,
+            resolver=_Resolver(),
+            eligibility=_Eligibility(),
+            password_verifier=_SpyVerifier(),
+        )
+
+        assert orchestrator.completes_login is completes

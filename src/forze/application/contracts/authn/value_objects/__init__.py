@@ -13,6 +13,7 @@ from .credentials import (
     FactorCredentials,
     PasswordCredentials,
     PasswordFactor,
+    RecoveryCodeFactor,
     RefreshTokenCredentials,
     TotpFactor,
 )
@@ -24,7 +25,7 @@ from .identity import (
     is_amr_method,
 )
 from .lifetime import CredentialLifetime
-from .result import AuthnResult
+from .result import AuthnResult, MfaPending
 from .tokens import (
     ApiKeyInfo,
     IssuedAccessToken,
@@ -62,8 +63,10 @@ __all__ = [
     "IssuedPasswordReset",
     "IssuedRefreshToken",
     "IssuedTokens",
+    "MfaPending",
     "PasswordCredentials",
     "PasswordFactor",
+    "RecoveryCodeFactor",
     "RefreshTokenCredentials",
     "TotpEnrolment",
     "TotpFactor",

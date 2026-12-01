@@ -105,6 +105,17 @@ async def test_using_a_code_emits_an_event_with_what_is_left() -> None:
     codes = await adapter.generate(AuthnIdentity(principal_id=principal))
     await adapter.consume(principal, codes[3])
 
-    events.emit.assert_awaited_once_with(
+    events.emit.assert_awaited_with(
         AuthnEventKind.RECOVERY_CODE_USED, principal_id=principal, details={"remaining": "9"}
+    )
+
+
+async def test_generating_codes_emits_an_event_with_their_count() -> None:
+    ctx, principal = context_from_deps(MockDepsModule()()), uuid4()
+    events = AsyncMock()
+
+    await recovery_adapter(ctx, events=events).generate(AuthnIdentity(principal_id=principal))
+
+    events.emit.assert_awaited_once_with(
+        AuthnEventKind.RECOVERY_CODES_GENERATED, principal_id=principal, details={"count": "10"}
     )

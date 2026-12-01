@@ -13,6 +13,7 @@ from forze.application.contracts.authn import (
     AuthnEventSinkDepKey,
     AuthnEventSinkDepPort,
     AuthnMethod,
+    MfaDepKey,
     PasswordAccountProvisioningDepKey,
     PasswordLifecycleDepKey,
     PasswordResetDepKey,
@@ -58,6 +59,7 @@ from .deps import (
     ConfigurableForzeJwtTokenVerifier,
     ConfigurableHmacApiKeyVerifier,
     ConfigurableJwtNativeUuidResolver,
+    ConfigurableMfa,
     ConfigurablePasswordAccountProvisioning,
     ConfigurablePasswordLifecycle,
     ConfigurablePasswordReset,
@@ -210,6 +212,16 @@ class AuthnDepsModule(DepsModule):
     """The relying party's passkey configuration; required with ``webauthn`` routes or a route
     enabling the ``webauthn`` method."""
 
+    mfa: Collection[StrKey] | None = attrs.field(
+        default=None,
+        converter=_normalize_route_set,
+    )
+    """Authn routes whose login can ask for a second factor (``MfaPolicy.mode`` other than
+    ``off``; requires ``kernel.challenge_token_pepper``, and each route in
+    :attr:`token_lifecycle`) and :attr:`totp`. Recovery codes the route's policy offers need
+    the route in :attr:`recovery_codes` too. Failed second factors count on :attr:`lockout`;
+    without one the module refuses construction unless :attr:`acknowledge_no_lockout`."""
+
     authz_route: StrKey | None = attrs.field(default=None)
     """Authz route name for :class:`PrincipalRegistryPort`: required when deactivation is
     registered, and used by API-key lifecycle routes to require that a delegation key's agent
@@ -274,8 +286,9 @@ class AuthnDepsModule(DepsModule):
     """Counter route the lockout guard resolves its ``CounterPort`` from."""
 
     acknowledge_no_lockout: bool = attrs.field(default=False)
-    """Wire :attr:`reauthentication` routes without :attr:`lockout`, accepting that a stolen
-    session can then guess the password there unthrottled."""
+    """Wire :attr:`reauthentication` and :attr:`mfa` routes without :attr:`lockout`, accepting
+    that a stolen session can then guess the password there unthrottled, and a password holder
+    can guess second factors bounded only by each ticket's attempts."""
 
     # ....................... #
 
@@ -325,20 +338,55 @@ class AuthnDepsModule(DepsModule):
                 code="reauthentication_lockout_missing",
             )
 
-        # The operation rotates the session through the route's token lifecycle: without one
-        # it would fail on every request instead of here.
-        stranded = sorted(
+        if self.mfa and self.lockout is None and not self.acknowledge_no_lockout:
+            raise exc.configuration(
+                "mfa routes without a lockout let a password holder guess second factors on "
+                "ticket after ticket: set lockout=LockoutConfig(...), or pass "
+                "acknowledge_no_lockout=True.",
+                code="mfa_lockout_missing",
+            )
+
+        # Every policy a password login can satisfy offers TOTP: a login there asks nothing
+        # else, and enrols nothing else.
+        untotp = sorted(
             str.__str__(route)
-            for route in _normalize_route_set(self.reauthentication)
-            - _normalize_route_set(self.token_lifecycle)
+            for route in _normalize_route_set(self.mfa) - _normalize_route_set(self.totp)
         )
 
-        if stranded:
+        if untotp:
             raise exc.configuration(
-                f"reauthentication routes {stranded!r} are not token_lifecycle routes: the "
-                "session it rotates needs the route's token lifecycle.",
-                code="reauthentication_token_lifecycle_missing",
+                f"mfa routes {untotp!r} are not totp routes, but every multi-factor policy on a "
+                "password login offers TOTP: add them to totp=... with a totp_config.",
+                code="mfa_factor_unwired",
             )
+
+        # Both operations issue or rotate a session through the route's token lifecycle:
+        # without one they would fail on every request instead of here.
+        for field, routes, code, reason in (
+            (
+                "reauthentication",
+                self.reauthentication,
+                "reauthentication_token_lifecycle_missing",
+                "the session it rotates needs the route's token lifecycle.",
+            ),
+            (
+                "mfa",
+                self.mfa,
+                "mfa_token_lifecycle_missing",
+                "a completed login issues its tokens through the route's token lifecycle.",
+            ),
+        ):
+            stranded = sorted(
+                str.__str__(route)
+                for route in _normalize_route_set(routes)
+                - _normalize_route_set(self.token_lifecycle)
+            )
+
+            if stranded:
+                raise exc.configuration(
+                    f"{field} routes {stranded!r} are not token_lifecycle routes: {reason}",
+                    code=code,
+                )
 
         if self._passkey_routes():
             if self.webauthn_config is None:
@@ -400,6 +448,7 @@ class AuthnDepsModule(DepsModule):
             | _normalize_route_set(self.totp)
             | _normalize_route_set(self.recovery_codes)
             | _normalize_route_set(self.webauthn)
+            | _normalize_route_set(self.mfa)
         )
 
     # ....................... #
@@ -451,9 +500,10 @@ class AuthnDepsModule(DepsModule):
         totp = _normalize_route_set(self.totp)
         rc = _normalize_route_set(self.recovery_codes)
         wa = _normalize_route_set(self.webauthn)
+        mfa = _normalize_route_set(self.mfa)
 
         has_registrations = bool(
-            authn_map or tl or pl or akl or pap or pr or pd or ra or totp or rc or wa
+            authn_map or tl or pl or akl or pap or pr or pd or ra or totp or rc or wa or mfa
         )
 
         if not has_registrations:
@@ -496,6 +546,7 @@ class AuthnDepsModule(DepsModule):
             totp=totp,
             recovery_codes=rc,
             webauthn=wa,
+            mfa=mfa,
             api_key_verifier_overrides=api_key_overrides_keys,
             token_verifier_overrides=token_overrides_keys,
         )
@@ -741,12 +792,25 @@ class AuthnDepsModule(DepsModule):
         if totp_factories:
             merged = merged.merge(Deps.routed({TotpLifecycleDepKey: dict(totp_factories)}))
 
-        if rc:
+        recovery_factories = {name: ConfigurableRecoveryCodes(shared=shared) for name in rc}
+
+        if recovery_factories:
+            merged = merged.merge(Deps.routed({RecoveryCodesDepKey: dict(recovery_factories)}))
+
+        if mfa:
             merged = merged.merge(
                 Deps.routed(
                     {
-                        RecoveryCodesDepKey: {
-                            name: ConfigurableRecoveryCodes(shared=shared) for name in rc
+                        MfaDepKey: {
+                            name: ConfigurableMfa(
+                                shared=shared,
+                                lockout=self.lockout,
+                                lockout_counter_route=self.lockout_counter_route,
+                                acknowledge_no_lockout=self.acknowledge_no_lockout,
+                                totp=totp_factories.get(name),
+                                recovery_codes=recovery_factories.get(name),
+                            )
+                            for name in mfa
                         },
                     },
                 ),

@@ -5,6 +5,8 @@ from .deactivate_principal import (
 from .factors import (
     AuthnCountRecoveryCodes,
     AuthnGenerateRecoveryCodes,
+    AuthnMfaChallenge,
+    AuthnMfaVerify,
     AuthnTotpConfirm,
     AuthnTotpDisable,
     AuthnTotpEnrol,
@@ -34,6 +36,8 @@ __all__ = [
     "AuthnChangePassword",
     "AuthnCountRecoveryCodes",
     "AuthnGenerateRecoveryCodes",
+    "AuthnMfaChallenge",
+    "AuthnMfaVerify",
     "AuthnTotpConfirm",
     "AuthnTotpDisable",
     "AuthnTotpEnrol",

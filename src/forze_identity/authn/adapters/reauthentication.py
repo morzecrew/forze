@@ -11,6 +11,7 @@ from forze.application.contracts.authn import (
     FactorCredentials,
     PasswordFactor,
     ReauthenticationPort,
+    RecoveryCodeFactor,
     TotpFactor,
     TotpVerifierPort,
     login_digest,
@@ -46,7 +47,8 @@ class ReauthenticationAdapter(ReauthenticationPort):
     password, or a principal with no active password account (checked against the timing dummy
     hash, as an unknown login is, and counted on the principal key alone), records a failure on
     every key, emits ``LOGIN_FAILED`` and raises the uniform ``invalid_credentials``; so does a
-    wrong, replayed or unenrolled TOTP code, or any code without :attr:`totp`. A right password
+    wrong, replayed or unenrolled TOTP code, or any code without :attr:`totp`; and a recovery
+    code, which is never a re-check factor, counted on the principal key alone. A right password
     resets the login keys (the principal key, shared with the other factors, only expires with
     its window), emits ``REAUTHENTICATED`` and returns ``amr={"pwd"}`` stamped now; a right
     code returns ``amr={"otp"}``. The methods are replaced, not merged, since one ``auth_time``
@@ -97,6 +99,13 @@ class ReauthenticationAdapter(ReauthenticationPort):
 
         if isinstance(credentials, TotpFactor):
             return await self._recheck_totp(principal_id, credentials.code, session_id)
+
+        if isinstance(credentials, RecoveryCodeFactor):
+            # Codes replace a lost device at login; spending them on re-checks would empty
+            # the set.
+            digests = [principal_digest(principal_id)]
+            await self._refuse_if_locked(principal_id, digests)
+            await self._refuse(principal_id, digests, "recovery_code")
 
         return await self._recheck_password(principal_id, credentials, session_id)
 

@@ -11,7 +11,7 @@ from uuid import UUID, uuid4
 import attrs
 import pytest
 
-from forze.application.contracts.authn import AuthnIdentity, login_digest
+from forze.application.contracts.authn import AuthnEventKind, AuthnIdentity, login_digest
 from forze.application.contracts.counter import CounterSpec
 from forze.application.execution import ExecutionContext
 from forze.application.integrations.authn import LockoutConfig, LoginLockoutGuard
@@ -550,3 +550,52 @@ class TestStoreFailures:
                 await failing.verify_totp(principal, code_for(enrolment, clock.instant))
 
         assert failed.value.code != "invalid_credentials"
+
+
+class TestEvents:
+    async def test_a_confirmation_emits_the_enrolment(self) -> None:
+        ctx, principal, events = _context(), uuid4(), AsyncMock()
+
+        with frozen_clock() as clock:
+            await enrol(totp_adapter(ctx, events=events), principal, clock.instant)
+
+        events.emit.assert_awaited_once_with(
+            AuthnEventKind.FACTOR_ENROLLED, principal_id=principal, details={"factor": "totp"}
+        )
+
+    @pytest.mark.parametrize(("by", "revoked_by"), [("disable", "owner"), ("reset", "admin")])
+    async def test_a_removal_emits_who_removed_it(self, by: str, revoked_by: str) -> None:
+        ctx, principal, events = _context(), uuid4(), AsyncMock()
+
+        with frozen_clock() as clock:
+            await enrol(totp_adapter(ctx), principal, clock.instant)
+
+        adapter = totp_adapter(ctx, events=events)
+        await (adapter.disable(_me(principal)) if by == "disable" else adapter.reset(principal))
+        # Nothing is left to remove the second time, so nothing more is emitted.
+        await adapter.reset(principal)
+
+        events.emit.assert_awaited_once_with(
+            AuthnEventKind.FACTOR_REMOVED,
+            principal_id=principal,
+            details={"factor": "totp", "revoked_by": revoked_by},
+        )
+
+    async def test_deleting_a_deactivated_leftover_emits_no_removal(self) -> None:
+        # Deactivating the principal already took the factor; the row is only a leftover.
+        ctx, principal, events = _context(), uuid4(), AsyncMock()
+
+        with frozen_clock() as clock:
+            await enrol(totp_adapter(ctx), principal, clock.instant)
+
+        row = await ctx.doc.query(totp_credential_spec).find(
+            filters={"$values": {"principal_id": principal}}
+        )
+        assert row is not None
+        await ctx.doc.command(totp_credential_spec).update(
+            row.id, row.rev, UpdateTotpCredentialCmd(is_active=False)
+        )
+        await totp_adapter(ctx, events=events).reset(principal)
+
+        assert await ctx.doc.query(totp_credential_spec).count() == 0
+        events.emit.assert_not_awaited()

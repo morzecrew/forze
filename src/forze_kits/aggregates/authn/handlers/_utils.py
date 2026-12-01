@@ -3,6 +3,7 @@
 import functools
 from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager, nullcontext
+from typing import overload
 
 from forze.application.contracts.authn import AuthnIdentity, CredentialLifetime, IssuedTokens
 from forze.application.execution import ExecutionContext
@@ -45,13 +46,30 @@ def _expires_in_seconds(lifetime: CredentialLifetime | None) -> int | None:
 # ....................... #
 
 
-def token_response_from_issued_tokens(tokens: IssuedTokens) -> AuthnTokenResponseDTO:
+@overload
+def token_response_from_issued_tokens(tokens: IssuedTokens) -> AuthnTokenResponseDTO: ...
+
+
+@overload
+def token_response_from_issued_tokens[T: AuthnTokenResponseDTO](
+    tokens: IssuedTokens,
+    response_type: type[T],
+) -> T: ...
+
+
+def token_response_from_issued_tokens(
+    tokens: IssuedTokens,
+    response_type: type[AuthnTokenResponseDTO] = AuthnTokenResponseDTO,
+) -> AuthnTokenResponseDTO:
     """Map an :class:`IssuedTokens` bundle onto :class:`AuthnTokenResponseDTO`.
 
     Both the access and refresh ``expires_in`` are emitted as integer seconds
     when the underlying lifecycle reports a lifetime, so HTTP transports can
     derive cookie ``Max-Age`` values without re-deriving them from the token
     itself.
+
+    :param response_type: The response DTO to build, a subclass where the operation declares
+        one.
     """
 
     access = tokens.access
@@ -68,7 +86,7 @@ def token_response_from_issued_tokens(tokens: IssuedTokens) -> AuthnTokenRespons
         refresh_token = refresh.token.token
         refresh_expires_in = _expires_in_seconds(refresh.lifetime)
 
-    return AuthnTokenResponseDTO(
+    return response_type(
         access_token=access_token,
         refresh_token=refresh_token,
         access_token_type=access_token_type,

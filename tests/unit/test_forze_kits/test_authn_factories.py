@@ -179,19 +179,21 @@ class TestBuildAuthnRegistry:
         assert registry_has_handler(reg, ns.key(AuthnKernelOp.RESET_PASSWORD))
 
     def test_catalog_has_descriptor_for_every_op(self) -> None:
-        # Every factor offered, so every operation registers.
+        # Every factor offered, step-up and a multi-factor login on, so every operation
+        # registers.
         spec = AuthnSpec(
             name="app",
             enabled_methods=frozenset({"password", "token"}),
-            mfa=MfaPolicy(factors=frozenset({"totp", "recovery_code"})),
+            mfa=MfaPolicy(
+                mode="optional",
+                reauthentication=True,
+                factors=frozenset({"totp", "recovery_code"}),
+            ),
         )
         frozen = build_authn_registry(spec, admin_guards=_admin_guards()).freeze()
         catalog = frozen.catalog()
         ns = spec.default_namespace
-        # ``reauthenticate`` is opt-in on the spec (``MfaPolicy(reauthentication=True)``).
-        assert set(catalog) == {
-            ns.key(op) for op in AuthnKernelOp if op is not AuthnKernelOp.REAUTHENTICATE
-        }
+        assert set(catalog) == {ns.key(op) for op in AuthnKernelOp}
         for entry in catalog.values():
             assert entry.descriptor is not None
 

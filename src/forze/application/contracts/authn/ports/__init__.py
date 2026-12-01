@@ -3,7 +3,7 @@
 from .authn import AuthnPort
 from .deactivation import PrincipalDeactivationPort
 from .eligibility import PrincipalEligibilityPort
-from .factors import RecoveryCodesPort, TotpLifecyclePort, TotpVerifierPort
+from .factors import MfaPort, RecoveryCodesPort, TotpLifecyclePort, TotpVerifierPort
 from .lifecycle import (
     ApiKeyLifecyclePort,
     PasswordLifecyclePort,
@@ -45,6 +45,7 @@ __all__ = [
     "WebAuthnCredentialLifecyclePort",
     "WebAuthnVerifierPort",
     "PasswordAccountProvisioningPort",
+    "MfaPort",
     "PasswordLifecyclePort",
     "PasswordResetPort",
     "ReauthenticationPort",

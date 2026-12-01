@@ -137,6 +137,12 @@ class AuthnOrchestrator(AuthnPort):
     ``Retry-After``. The passkey path is checked the same way, on
     :func:`webauthn_lockout_key` of the presented credential id."""
 
+    completes_login: bool = attrs.field(default=True)
+    """Whether a passed password completes the login. ``False`` under a multi-factor policy:
+    the password path then still checks the lockout and counts failures, but neither resets
+    the window nor emits ``LOGIN_SUCCEEDED``, which the step completing the login does, so a
+    right password between wrong second factors never clears their count."""
+
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
@@ -186,6 +192,7 @@ class AuthnOrchestrator(AuthnPort):
             api_key_verifier=api_key_verifier,
             webauthn_verifier=webauthn_verifier,
             actor_claim=actor_claim,
+            completes_login=spec.mfa.mode == "off",
         )
 
     # ....................... #
@@ -304,6 +311,13 @@ class AuthnOrchestrator(AuthnPort):
             raise
 
         identity = attrs.evolve(identity, context=context)
+
+        if not self.completes_login:
+            return AuthnResult(
+                identity=identity,
+                issuer_tenant_hint=assertion.issuer_tenant_hint,
+                expires_at=assertion.expires_at,
+            )
 
         await self._record_success(digest, identity, login=digest, details=None)
 
