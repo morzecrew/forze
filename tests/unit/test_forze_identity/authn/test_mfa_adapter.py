@@ -14,11 +14,14 @@ from uuid import UUID, uuid4
 import pytest
 
 from forze.application.contracts.authn import (
+    AMR_MAX_METHODS,
+    AuthnContext,
     AuthnEvent,
     AuthnEventEmitter,
     AuthnEventKind,
     AuthnEventSink,
     AuthnIdentity,
+    AuthnResult,
     MfaPolicy,
     PasswordFactor,
     RecoveryCodeFactor,
@@ -443,6 +446,38 @@ class TestEnrolmentTicket:
 
             assert await env.attempts(ticket) == 1
 
+    @pytest.mark.parametrize("login_key", [_KEY, None], ids=["login-key", "principal-key"])
+    @pytest.mark.parametrize("stale", [False, True], ids=["wrong-code", "unknown-enrolment"])
+    @pytest.mark.parametrize("totp_guarded", [False, True], ids=["mfa-guard", "both-guards"])
+    async def test_a_failure_counts_once_on_each_of_the_tickets_keys(
+        self, login_key: str | None, stale: bool, totp_guarded: bool
+    ) -> None:
+        # The principal's key counts whether or not the TOTP adapter has a lockout, and once
+        # when it is the ticket's key as well.
+        env = _Env(policy=_REQUIRED, threshold=2)
+        totp = totp_adapter(env.ctx, lockout=env.guard) if totp_guarded else totp_adapter(env.ctx)
+        mfa = env.adapter(policy=_REQUIRED, totp=totp)
+        principal = uuid4()
+
+        with frozen_clock() as clock:
+            pending = await mfa.begin(first_factor(principal, clock.instant), lockout_key=login_key)
+            assert pending is not None
+            enrolment = await mfa.challenge(pending.ticket, "totp")
+            await _refused(
+                mfa.verify(
+                    pending.ticket,
+                    TotpFactor(code=wrong_code(enrolment.secret, clock.instant)),
+                    enrolment_id="unknown" if stale else enrolment.enrolment_id,
+                ),
+                "invalid_credentials",
+            )
+
+            # One failure on each key, under a threshold of two: the next one locks it.
+            for key in {login_key or principal_digest(principal), principal_digest(principal)}:
+                assert await env.guard.locked_until(key) is None
+                await env.guard.record_failure(key)
+                assert await env.guard.locked_until(key) is not None
+
     async def test_a_ticket_with_nothing_to_start_answers_factor_unavailable(self) -> None:
         env = _Env()
         principal = uuid4()
@@ -454,6 +489,49 @@ class TestEnrolmentTicket:
             await _refused(env.mfa.challenge(ticket, "totp"), "factor_unavailable")
             await _refused(env.mfa.challenge(ticket, "recovery_code"), "factor_unavailable")
             await _refused(env.mfa.challenge("nope", "totp"), "mfa_ticket_invalid")
+
+
+class TestRoutes:
+    async def test_another_routes_ticket_is_invalid_and_claims_nothing(self) -> None:
+        # Every route's tickets share one table; another route's policy must not complete them.
+        env = _Env()
+        other = env.adapter(route="other", lockout=None, acknowledge_no_lockout=True)
+        principal = uuid4()
+
+        with frozen_clock() as clock:
+            enrolment = await enrol(totp_adapter(env.ctx), principal, clock.instant)
+            ticket = await env.ticket(principal, clock)
+            clock.instant += timedelta(seconds=30)
+            code = TotpFactor(code=code_for(enrolment, clock.instant))
+
+            await _refused(other.verify(ticket, code), "mfa_ticket_invalid")
+            await _refused(other.challenge(ticket, "totp"), "mfa_ticket_invalid")
+
+            assert await env.attempts(ticket) == 0
+
+            await env.mfa.verify(ticket, code)
+
+
+class TestFirstFactorContext:
+    async def test_a_context_leaving_no_room_for_the_second_factor_issues_no_ticket(
+        self,
+    ) -> None:
+        # Completing adds the factor and ``mfa``: refused before a ticket exists, never once a
+        # code is spent on it.
+        env = _Env()
+        principal = uuid4()
+
+        with frozen_clock() as clock:
+            await enrol(totp_adapter(env.ctx), principal, clock.instant)
+            crowded = AuthnContext(
+                amr=frozenset(f"m{n}" for n in range(AMR_MAX_METHODS - 1)), auth_time=clock.instant
+            )
+            result = AuthnResult(identity=AuthnIdentity(principal_id=principal, context=crowded))
+
+            with pytest.raises(CoreException):
+                await env.mfa.begin(result, lockout_key=_KEY)
+
+        assert AuthnEventKind.SECOND_FACTOR_REQUIRED not in env.sink.kinds()
 
 
 class TestConstruction:

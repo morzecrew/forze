@@ -1226,6 +1226,7 @@ class ConfigurableMfa:
 
     def __call__(self, ctx: ExecutionContext, spec: AuthnSpec) -> MfaPort:
         return MfaAdapter(
+            route=str.__str__(spec.name),
             policy=spec.mfa,
             challenges=_challenge_store(ctx, self.shared),
             totp=self.totp.build(ctx, spec) if self.totp is not None else None,

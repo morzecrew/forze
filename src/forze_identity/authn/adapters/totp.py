@@ -269,9 +269,21 @@ class TotpAdapter(TotpLifecyclePort, TotpVerifierPort):
         enrolment_id: str,
         code: str,
     ) -> None:
-        principal_id = identity.principal_id
-        key = principal_digest(principal_id)
+        key = principal_digest(identity.principal_id)
         await self._require_unlocked(key)
+
+        try:
+            await self.complete_enrolment(identity.principal_id, enrolment_id, code)
+
+        except CoreException as error:
+            if error.code == "invalid_credentials" and self.lockout is not None:
+                await self.lockout.record_failure(key)
+
+            raise
+
+    async def complete_enrolment(self, principal_id: UUID, enrolment_id: str, code: str) -> None:
+        """:meth:`confirm_enrolment` without the lockout, for a caller that checks and counts
+        the principal's keys itself, as a multi-factor login does."""
 
         row = await self.challenges.find_live("totp_enrolment", enrolment_id)
 
@@ -283,9 +295,6 @@ class TotpAdapter(TotpLifecyclePort, TotpVerifierPort):
         step = self._match(secret, code, digits=payload["digits"], algorithm=payload["algorithm"])
 
         if step is None:
-            if self.lockout is not None:
-                await self.lockout.record_failure(key)
-
             raise _invalid_code()
 
         await self._replace_credential(row, principal_id, step)
@@ -350,7 +359,8 @@ class TotpAdapter(TotpLifecyclePort, TotpVerifierPort):
     async def _remove(self, principal_id: UUID, *, revoked_by: str) -> None:
         existing = await self._credential(principal_id)
 
-        if existing is None or not await self._kill(existing.id):
+        # A deactivated principal's leftover is no factor: deleting it removes none.
+        if existing is None or not await self._kill(existing.id) or not existing.is_active:
             return
 
         if self.events is not None:

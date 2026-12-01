@@ -105,10 +105,15 @@ def recovery_adapter(ctx: ExecutionContext, **kwargs: Any) -> RecoveryCodesAdapt
     )
 
 
+MFA_ROUTE = "main"
+"""The route the multi-factor adapters serve unless told otherwise."""
+
+
 def mfa_adapter(ctx: ExecutionContext, **kwargs: Any) -> MfaAdapter:
     """The multi-factor login over the TOTP and recovery adapters, without a lockout unless
     given; the policy asks for TOTP when the principal holds it."""
 
+    kwargs.setdefault("route", MFA_ROUTE)
     kwargs.setdefault("policy", MfaPolicy(mode="optional", factors=frozenset({"totp", "recovery_code"})))
     kwargs.setdefault("challenges", challenge_store(ctx))
     kwargs.setdefault("totp", totp_adapter(ctx))

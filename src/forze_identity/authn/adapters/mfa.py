@@ -1,6 +1,6 @@
 """The second step of a multi-factor login: tickets, their factors, and enrolment at login."""
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from datetime import datetime
 from typing import Final, NoReturn, final
 from uuid import UUID
@@ -72,6 +72,17 @@ def _factor_of(credentials: FactorCredentials) -> SecondFactor:
     return "password"
 
 
+def _completed(
+    amr: Iterable[str], auth_time: datetime | None, factor: SecondFactor
+) -> AuthnContext:
+    """The context of a login the first factor began and *factor* completed.
+
+    The first factor's ``auth_time``: the older check, so neither looks fresher than it is.
+    """
+
+    return AuthnContext(amr=frozenset(amr) | {_AMR[factor], "mfa"}, auth_time=auth_time)
+
+
 # ....................... #
 
 
@@ -82,8 +93,9 @@ class MfaAdapter(MfaPort):
     recovery codes.
 
     The ticket holds the first factor's ``amr`` and ``auth_time``, its lockout key, the factors
-    it lists and whether it is an enrolment ticket. A verification refuses, in this order: a
-    ticket that is not live (``mfa_ticket_invalid``); a factor the ticket does not list or the
+    it lists, whether it is an enrolment ticket and the route that issued it. A verification
+    refuses, in this order: a ticket that is not live or another route's
+    (``mfa_ticket_invalid``); a factor the ticket does not list or the
     policy no longer offers (``factor_unavailable``, before anything is claimed); a ticket whose
     attempts ran out; a locked key (``login_locked``). It then claims an attempt by a
     revision-checked write, so concurrent guesses never exceed the budget, checks the factor,
@@ -95,6 +107,9 @@ class MfaAdapter(MfaPort):
     On an enrolment ticket, :meth:`challenge` starts a TOTP enrolment for the ticket's
     principal, and :meth:`verify` confirms it with its ``enrolment_id`` and first code.
     """
+
+    route: str
+    """The authn route the adapter serves: it issues tickets for it and completes only them."""
 
     policy: MfaPolicy
     """The route's policy: its mode, offered factors and ticket."""
@@ -164,6 +179,11 @@ class MfaAdapter(MfaPort):
             tuple(f for f in _ENROLLABLE if f in self.policy.factors) if enrol else tuple(usable)
         )
         context = identity.context or AuthnContext()
+
+        # Refused here, before a ticket exists, rather than once its factor is spent.
+        for factor in factors:
+            _completed(context.amr, context.auth_time, factor)
+
         token, row = await self.challenges.issue(
             "mfa_ticket",
             principal_id=principal_id,
@@ -174,6 +194,7 @@ class MfaAdapter(MfaPort):
                 "lockout_key": key,
                 "factors": list(factors),
                 "enrol": enrol,
+                "route": self.route,
             },
         )
 
@@ -252,19 +273,15 @@ class MfaAdapter(MfaPort):
             if error.code not in _WRONG_FACTOR_CODES:
                 raise
 
-            # Confirming an enrolment counts on the principal's key itself.
-            counted = keys[:1] if claimed.payload["enrol"] else keys
-            await self._refuse(principal_id, counted, factor)
+            await self._refuse(principal_id, keys, factor)
 
         # The claimed row, whose revision is current: the one read first is stale by now.
         if await self.challenges.consume(claimed) is None:
             raise _ticket_invalid()
 
         stamped = claimed.payload["auth_time"]
-        context = AuthnContext(
-            amr=frozenset(claimed.payload["amr"]) | {_AMR[factor], "mfa"},
-            # The first factor's: the older check, so neither looks fresher than it is.
-            auth_time=datetime.fromisoformat(stamped) if stamped else None,
+        context = _completed(
+            claimed.payload["amr"], datetime.fromisoformat(stamped) if stamped else None, factor
         )
         await self._complete(principal_id, key, amr=context.amr)
 
@@ -280,9 +297,10 @@ class MfaAdapter(MfaPort):
 
         if isinstance(credentials, TotpFactor) and self.totp is not None:
             if row.payload["enrol"]:
-                # Refuses an enrolment of another principal, an expired or a used one.
-                await self.totp.confirm_enrolment(
-                    AuthnIdentity(principal_id=principal_id), enrolment_id or "", credentials.code
+                # Refuses an enrolment of another principal, an expired or a used one; the
+                # ticket's keys count a failure, the principal's among them.
+                await self.totp.complete_enrolment(
+                    principal_id, enrolment_id or "", credentials.code
                 )
 
             else:
@@ -304,7 +322,8 @@ class MfaAdapter(MfaPort):
     async def _live(self, ticket: str) -> ReadAuthnChallenge:
         row = await self.challenges.find_live("mfa_ticket", ticket)
 
-        if row is None or row.principal_id is None:
+        # Every route's tickets share one table: another route's would escape this policy.
+        if row is None or row.principal_id is None or row.payload.get("route") != self.route:
             raise _ticket_invalid()
 
         return row
