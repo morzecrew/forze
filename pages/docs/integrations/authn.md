@@ -583,8 +583,8 @@ enabled, and the admin operations only with `admin_guards`. `attach_authn_routes
 | `reauthenticate_begin` | `POST /reauthenticate/options` | `AuthnRequired`; with `MfaPolicy(reauthentication=True)` |
 
 A passkey logs in alone, so adding one asks for a recent factor check, as removing one does:
-a stolen session cannot plant its own. The check must still be recent when the passkey is
-stored. `{id}` is the `credential_id` the listing answers.
+a stolen session cannot plant its own. The finish is checked as it starts too, so a check
+that lapsed after the begin stores nothing. `{id}` is the `credential_id` the listing answers.
 The login completes as `password_login` does: the assertion is checked outside the
 transaction, the [multi-factor](#multi-factor-login) step runs under a mode other than `off`,
 and the tokens are issued inside it. List both login paths in `anonymous_paths`. Each call to

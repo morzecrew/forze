@@ -853,7 +853,7 @@ def _register_passkeys(
     reg = reg.bind(keys[AuthnKernelOp.LIST_WEBAUTHN_CREDENTIALS]).as_query().finish()
     reg = reg.bind(*keys.values()).bind_outer().before(AuthnRequired().to_step()).finish(deep=True)
     # A passkey logs in alone, so adding one is as sensitive as removing one. The finish is
-    # checked too: the check must still be recent when the passkey is stored.
+    # checked as it starts too, so a check that lapsed after the begin stores nothing.
     reg = (
         reg.bind(
             keys[AuthnKernelOp.WEBAUTHN_REGISTER_BEGIN],
