@@ -6,6 +6,7 @@ import attrs
 
 from forze.application.contracts.authn import (
     AccessTokenCredentials,
+    AuthnContext,
     TokenVerifierPort,
     VerifiedAssertion,
 )
@@ -21,6 +22,7 @@ from ..services import (
     SessionRevocation,
     remember_admitted_session,
 )
+from ..services._authn_context import ABSENT, read_authn_context
 
 # ----------------------- #
 
@@ -43,6 +45,14 @@ class ForzeJwtTokenVerifier(TokenVerifierPort):
 
     With :attr:`revocation`, a token carrying ``fam`` and ``pep`` is checked against cached
     revocation states instead, and the session row is read only on a miss.
+
+    A token carrying ``amr`` or ``auth_time`` yields an assertion whose
+    :attr:`~VerifiedAssertion.context` holds them and its ``sid``. One carrying ``sid`` alone,
+    as tokens minted before the context existed do, yields a context holding only that session,
+    so the session can be reauthenticated; a step-up guard still reads it as no check. One
+    carrying none of the three yields none. A malformed ``amr`` (not a list of at most 8
+    non-empty strings of at most 32 characters) or ``auth_time`` (not an integer) is refused as
+    ``invalid_access_token``.
     """
 
     access_svc: AccessTokenService
@@ -73,6 +83,7 @@ class ForzeJwtTokenVerifier(TokenVerifierPort):
         credentials: AccessTokenCredentials,
     ) -> VerifiedAssertion:
         claims = await self.access_svc.verify_token(credentials.token)
+        context = _context_from_claims(claims)
 
         if self.session_qry is not None:
             await self._require_active_session(claims)
@@ -88,6 +99,7 @@ class ForzeJwtTokenVerifier(TokenVerifierPort):
             issued_at=issued_at,
             expires_at=expires_at,
             claims=dict(claims),
+            context=context,
         )
 
     # ....................... #
@@ -179,6 +191,23 @@ class ForzeJwtTokenVerifier(TokenVerifierPort):
 
 def _invalid_token() -> CoreException:
     return exc.authentication("Invalid access token", code="invalid_access_token")
+
+
+def _context_from_claims(claims: AccessTokenClaims) -> AuthnContext | None:
+    """The authentication context *claims* record: a session-only one for a token carrying
+    ``sid`` alone, ``None`` for a token carrying none of ``amr``, ``auth_time`` and ``sid``."""
+
+    sid = claims.get("sid")
+
+    try:
+        return read_authn_context(
+            claims.get("amr", ABSENT),
+            claims.get("auth_time", ABSENT),
+            session_id=sid if isinstance(sid, str) else None,
+        )
+
+    except ValueError as e:
+        raise _invalid_token() from e
 
 
 def _uuid_claim(raw: object) -> UUID:

@@ -6,6 +6,7 @@ from .eligibility import PrincipalEligibilityPort
 from .lifecycle import (
     ApiKeyLifecyclePort,
     PasswordLifecyclePort,
+    ReauthenticationPort,
     RefreshTokenReuseError,
     TokenLifecyclePort,
 )
@@ -40,6 +41,7 @@ __all__ = [
     "PasswordAccountProvisioningPort",
     "PasswordLifecyclePort",
     "PasswordResetPort",
+    "ReauthenticationPort",
     "RefreshTokenReuseError",
     "TokenLifecyclePort",
     "ApiKeyLifecyclePort",
