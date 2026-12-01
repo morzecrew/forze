@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Self
+from typing import Literal, Self
 from uuid import UUID
 
 from pydantic import Field, model_validator
@@ -167,8 +167,8 @@ class AuthnMfaChallengeRequestDTO(BaseDTO):
     ticket: str
     """The pending login's ticket."""
 
-    factor: SecondFactor
-    """The factor to prepare; on an enrolment ticket, ``totp`` starts its enrolment."""
+    factor: Literal["totp"]
+    """The factor to prepare: on an enrolment ticket, ``totp`` starts its enrolment."""
 
 
 # ....................... #
@@ -194,8 +194,11 @@ class AuthnMfaVerifyRequestDTO(BaseDTO):
 
     @model_validator(mode="after")
     def _one_factor(self) -> Self:
-        if (self.totp_code is None) == (self.recovery_code is None):
-            raise ValueError("Give exactly one factor: totp_code or recovery_code")
+        given = [code for code in (self.totp_code, self.recovery_code) if code is not None]
+
+        # A blank code is a malformed request, never a wrong guess to count.
+        if len(given) != 1 or not given[0].strip():
+            raise ValueError("Give exactly one non-blank factor: totp_code or recovery_code")
 
         return self
 

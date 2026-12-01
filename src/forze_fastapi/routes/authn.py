@@ -259,6 +259,24 @@ def _cookie_refresh_endpoint(cookies: AuthnCookieCarrier) -> Any:
     return build
 
 
+def _anonymous_endpoint(build: EndpointBuilder) -> EndpointBuilder:
+    """*build*, marked for :func:`check_authn_cookie_paths`: a route that sets no cookie but
+    receives the stale access cookie all the same, so its mounted path must be in
+    ``anonymous_paths``."""
+
+    def wrapped(
+        runner: OperationRunner,
+        input_type: type[BaseModel] | None,
+        op: str,
+    ) -> Callable[..., Awaitable[Any]]:
+        endpoint = build(runner, input_type, op)
+        setattr(endpoint, AUTHN_COOKIE_ANONYMOUS_ATTR, True)
+
+        return endpoint
+
+    return wrapped
+
+
 def _cookie_logout_endpoint(
     cookies: AuthnCookieCarrier,
     logout_by_refresh_token: OperationRunner,
@@ -324,7 +342,7 @@ def _cookie_bindings(
     logout_by_refresh_token: OperationRunner,
 ) -> Mapping[str, RouteBinding]:
     """The action bindings with login/refresh/reauthenticate/MFA verify/logout swapped to
-    cookie mode."""
+    cookie mode, and the MFA challenge marked anonymous."""
 
     bindings = dict(_AUTHN_BINDINGS)
     bindings[AuthnKernelOp.PASSWORD_LOGIN] = attrs.evolve(
@@ -336,6 +354,9 @@ def _cookie_bindings(
     )
     bindings[AuthnKernelOp.REAUTHENTICATE] = attrs.evolve(
         bindings[AuthnKernelOp.REAUTHENTICATE], build=_cookie_token_endpoint(cookies)
+    )
+    bindings[AuthnKernelOp.MFA_CHALLENGE] = attrs.evolve(
+        bindings[AuthnKernelOp.MFA_CHALLENGE], build=_anonymous_endpoint(body_endpoint)
     )
     bindings[AuthnKernelOp.MFA_VERIFY] = attrs.evolve(
         bindings[AuthnKernelOp.MFA_VERIFY],

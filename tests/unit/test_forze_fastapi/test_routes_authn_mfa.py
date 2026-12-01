@@ -25,6 +25,7 @@ from forze.application.contracts.authn import (
     TotpLifecycleDepKey,
 )
 from forze.application.execution import ExecutionContext
+from forze.base.exceptions import CoreException
 from forze.base.primitives import utcnow
 from forze_fastapi.exceptions import ERROR_CODE_HEADER, register_exception_handlers
 from forze_fastapi.middlewares import SecurityContextMiddleware, check_authn_cookie_paths
@@ -69,7 +70,11 @@ _MFA_FIELDS = {"mfa_required", "ticket", "factors", "enrolment_required"}
 
 
 def _app(
-    ctx: ExecutionContext, spec: AuthnSpec, cookies: AuthnCookieCarrier | None = None
+    ctx: ExecutionContext,
+    spec: AuthnSpec,
+    cookies: AuthnCookieCarrier | None = None,
+    *,
+    anonymous: frozenset[str] = frozenset(_ANONYMOUS),
 ) -> FastAPI:
     router = APIRouter(prefix="/auth")
     attach_authn_routes(
@@ -92,7 +97,7 @@ def _app(
             ),
         ),
         when_multiple_credentials="first_in_order",
-        anonymous_paths=_ANONYMOUS,
+        anonymous_paths=anonymous,
     )
 
     return app
@@ -222,6 +227,10 @@ def test_refusals_carry_their_codes() -> None:
     both = client.post(
         "/auth/mfa/verify", json={"ticket": ticket, "totp_code": "1", "recovery_code": "2"}
     )
+    blank = client.post("/auth/mfa/verify", json={"ticket": ticket, "totp_code": "  "})
+    not_enrollable = client.post(
+        "/auth/mfa/challenge", json={"ticket": ticket, "factor": "recovery_code"}
+    )
 
     assert (wrong.status_code, wrong.headers[ERROR_CODE_HEADER]) == (401, "invalid_credentials")
     assert (unoffered.status_code, unoffered.headers[ERROR_CODE_HEADER]) == (
@@ -230,6 +239,8 @@ def test_refusals_carry_their_codes() -> None:
     )
     assert (unknown.status_code, unknown.headers[ERROR_CODE_HEADER]) == (401, "mfa_ticket_invalid")
     assert both.status_code == 422
+    assert blank.status_code == 422
+    assert not_enrollable.status_code == 422
 
 
 def test_cookie_mode_sets_no_cookie_before_the_second_factor() -> None:
@@ -255,6 +266,18 @@ def test_cookie_mode_sets_no_cookie_before_the_second_factor() -> None:
     assert verified.status_code == 200
     assert "access_token" not in verified.json()
     assert client.cookies.get("forze_access") and client.cookies.get("forze_refresh")
+
+
+@pytest.mark.parametrize("missing", ["/auth/mfa/challenge", "/auth/mfa/verify"])
+def test_cookie_mode_needs_both_mfa_routes_in_anonymous_paths(missing: str) -> None:
+    # A stale access cookie would 401 either before it runs, and the login could not finish.
+    ctx = identity_authn_context(second_factors=True, mfa={AUTHN_ROUTE})
+    app = _app(ctx, OPTIONAL, _carrier(), anonymous=frozenset(_ANONYMOUS - {missing}))
+
+    with pytest.raises(CoreException) as caught:
+        check_authn_cookie_paths(app)
+
+    assert missing in caught.value.summary
 
 
 def test_cookie_verify_without_origin_proof_is_refused() -> None:

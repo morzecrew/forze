@@ -12,6 +12,7 @@ from forze.application.contracts.authn import (
     AuthnDepKey,
     AuthnSpec,
     MfaDepKey,
+    MfaPort,
     PasswordLifecycleDepKey,
     PasswordResetDepKey,
     PrincipalDeactivationDepKey,
@@ -182,7 +183,7 @@ def build_authn_registry(
 
     multi_factor = spec.mfa.mode != "off"
 
-    def _mfa(ctx: ExecutionContext) -> Any:
+    def _mfa(ctx: ExecutionContext) -> MfaPort:
         return ctx.deps.resolve_configurable(ctx, MfaDepKey, spec, route=spec.name)
 
     def _password_login(ctx: ExecutionContext) -> AuthnPasswordLogin:
