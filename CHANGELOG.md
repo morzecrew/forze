@@ -51,7 +51,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Step-up for sensitive operations.** `RecentAuthRequired(max_age=..., amr=...)` refuses with `insufficient_user_authentication` unless the caller logged in recently. A login records `AuthnIdentity.context` (`amr`, `auth_time`) in its access and refresh tokens; a refresh or tenant switch copies it.
 
-- **Step-up without a new login.** With `MfaPolicy(reauthentication=True)` on the spec, `reauthenticate` (`POST /reauthenticate`) checks the password again and rotates the session, `auth_time` now. Failures count as failed logins: `AuthnDepsModule(reauthentication=...)` needs `lockout` or `acknowledge_no_lockout=True`.
+- **Step-up without a new login.** With `MfaPolicy(reauthentication=True)` on the spec, `reauthenticate` (`POST /reauthenticate`) checks the password, or a TOTP code where the route offers TOTP, again and rotates the session, `auth_time` now. Failures count as failed logins: `AuthnDepsModule(reauthentication=...)` needs `lockout` or `acknowledge_no_lockout=True`.
+
+- **Authenticator apps (TOTP).** With `AuthnSpec(mfa=MfaPolicy(factors={"totp"}))` and `AuthnDepsModule(totp=..., totp_config=TotpConfig(issuer=...))`, a user enrols at `POST /totp/enrolment`, confirms with a code, and disables at `DELETE /totp` after a recent login. Each code passes once.
+
+- **Recovery codes.** With `MfaPolicy(factors={"recovery_code"})`, `AuthnDepsModule(recovery_codes=...)` and `recovery_code_pepper`, `POST /recovery-codes` returns ten single-use codes shown once that replace the old set, and `GET /recovery-codes` the count left. They are stored as HMACs; using one emits `RECOVERY_CODE_USED` to the configured event sink.
+
+- **TOTP secrets are sealed by the keyring** and bound to their principal. Startup refuses TOTP without a keyring or `lockout` unless `TotpConfig` acknowledges it. Three new tables (`spec_contributions(second_factors=True)`); `authn_challenge_purge_lifecycle_step()` deletes expired challenges.
 
 ### Changed
 
@@ -72,6 +78,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `MockTenantManagementPort.detach_principal` drops the grants seeded for the principal in that tenant on one authz route, `MockIdentityConfig.detach_authz_route` (`"main"`), as the real tenant management revokes the roles held there. Global grants stay.
 
 - `InferenceHttpClient.initialize` and `HttpClient.initialize` close a `transport` given to a client that is already open, which keeps the one it holds. `HttpClient` also closes it when the client cannot be built.
+
+- **`forze schema diff` no longer asks for a plain index a unique one already serves.** A unique index or constraint on the same keys, in order, with the same predicate and default operator classes and collations, satisfies a plain `required_indexes` entry, unless it is the primary key; a unique declaration still needs a unique, immediate index with the declared null semantics.
+
+- **Postgres outbox and schedule rows run on the database's clock** (**Breaking**): claims, reclaims, retry delays given as `available_in`, publishes and due schedules use it, so a relay whose host clock runs ahead no longer reclaims a live claim and publishes it twice. A custom outbox store must accept `reclaim_stale_processing(stale_after=...)` and `mark_retry(available_in=...)`, and a custom schedule store `claim_due(now=None)`, which `DurableScheduler.tick` passes; its records may set `claimed_at`.
 
 - **`VaultTransitSigner` verifies the tokens it issues right after a Transit key rotation.** It signed with the new key version while verifying, and publishing its JWKS, with the cached old one, so it refused its own tokens for up to `public_key_ttl_seconds`. It now signs with the version it holds.
 

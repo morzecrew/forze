@@ -2,6 +2,14 @@ from .deactivate_principal import (
     DeactivatePrincipalHandler,
     DeactivatePrincipalRequestDTO,
 )
+from .factors import (
+    AuthnCountRecoveryCodes,
+    AuthnGenerateRecoveryCodes,
+    AuthnTotpConfirm,
+    AuthnTotpDisable,
+    AuthnTotpEnrol,
+    AuthnTotpReset,
+)
 from .handlers import (
     AuthnChangePassword,
     AuthnIssueApiKey,
@@ -24,6 +32,12 @@ from .password_reset import (
 
 __all__ = [
     "AuthnChangePassword",
+    "AuthnCountRecoveryCodes",
+    "AuthnGenerateRecoveryCodes",
+    "AuthnTotpConfirm",
+    "AuthnTotpDisable",
+    "AuthnTotpEnrol",
+    "AuthnTotpReset",
     "AuthnIssueApiKey",
     "AuthnListApiKeys",
     "AuthnRevokeApiKey",

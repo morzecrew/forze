@@ -112,7 +112,7 @@ from forze.application.integrations.outbox import (
     is_encrypted_payload,
 )
 from forze.base.exceptions import CoreException, exc
-from forze.base.primitives import current_entropy_source, utcnow
+from forze.base.primitives import current_entropy_source
 from forze_kits.integrations._logger import logger
 
 if TYPE_CHECKING:
@@ -328,8 +328,10 @@ async def _relay_pass(
 
     try:
         if reclaim_stale_after is not None:
-            older_than = utcnow() - reclaim_stale_after
-            reclaimed = await query.reclaim_stale_processing(older_than=older_than)
+            # The window, not an instant: Postgres measures it on the database clock every
+            # relay shares, where this process's could run ahead and take a live claim. Mongo
+            # and the in-memory store still measure it on this process's clock.
+            reclaimed = await query.reclaim_stale_processing(stale_after=reclaim_stale_after)
 
         claims = await query.claim_pending(limit=limit)
 
@@ -531,12 +533,8 @@ async def _relay_pass(
         if differing:
             error = f"{error} (+{differing} more)"
 
-        await query.mark_retry(
-            ids,
-            attempts=attempts,
-            available_at=utcnow() + delay,
-            error=error,
-        )
+        # A delay, not an instant: the store counts it on the clock its claims compare.
+        await query.mark_retry(ids, attempts=attempts, available_in=delay, error=error)
 
     return OutboxRelayResult(
         claimed=len(claims),

@@ -3,6 +3,7 @@
 from .authn import AuthnPort
 from .deactivation import PrincipalDeactivationPort
 from .eligibility import PrincipalEligibilityPort
+from .factors import RecoveryCodesPort, TotpLifecyclePort, TotpVerifierPort
 from .lifecycle import (
     ApiKeyLifecyclePort,
     PasswordLifecyclePort,
@@ -42,6 +43,9 @@ __all__ = [
     "PasswordLifecyclePort",
     "PasswordResetPort",
     "ReauthenticationPort",
+    "RecoveryCodesPort",
+    "TotpLifecyclePort",
+    "TotpVerifierPort",
     "RefreshTokenReuseError",
     "TokenLifecyclePort",
     "ApiKeyLifecyclePort",

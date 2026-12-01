@@ -5,10 +5,12 @@ from .access_token import (
     SigningStats,
 )
 from .api_key import ApiKeyConfig, ApiKeyService
+from .challenge_token import ChallengeTokenConfig, ChallengeTokenService
 from .constants import MIN_SECRET_BYTES
 from .invite_token import InviteTokenConfig, InviteTokenService
 from .password import PasswordConfig, PasswordService
 from .policy_principal_epochs import PolicyPrincipalEpochHook
+from .recovery_codes import RECOVERY_CODE_COUNT, RecoveryCodeService
 from .refresh_token import RefreshTokenConfig, RefreshTokenService
 from .reset_token import ResetTokenConfig, ResetTokenService
 from .revocation_states import (
@@ -35,6 +37,7 @@ from .signing import (
     SignerPort,
     jwks_document,
 )
+from .totp import TotpConfig
 
 # ----------------------- #
 
@@ -42,6 +45,11 @@ __all__ = [
     "MIN_SECRET_BYTES",
     "ApiKeyService",
     "ApiKeyConfig",
+    "ChallengeTokenConfig",
+    "ChallengeTokenService",
+    "RECOVERY_CODE_COUNT",
+    "RecoveryCodeService",
+    "TotpConfig",
     "AccessTokenClaims",
     "AccessTokenService",
     "AccessTokenConfig",

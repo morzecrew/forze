@@ -16,6 +16,7 @@ from forze.application.contracts.authn import (
     RefreshTokenCredentials,
     RefreshTokenReuseError,
     TokenLifecyclePort,
+    TotpFactor,
 )
 from forze.application.contracts.execution import Handler
 from forze.base.exceptions import CoreException, ExceptionKind, exc
@@ -219,7 +220,8 @@ class AuthnRefreshTokens(Handler[AuthnRefreshRequestDTO, AuthnTokenResponseDTO])
 
 @attrs.define(slots=True, kw_only=True, frozen=True)
 class AuthnReauthenticate(Handler[AuthnReauthenticateRequestDTO, AuthnTokenResponseDTO]):
-    """Handler checking the password again for the caller's own session, for step-up.
+    """Handler checking the password or a TOTP code again for the caller's own session, for
+    step-up.
 
     Refuses a caller with no identity (401), a delegated one (``delegate_denied``), and one
     whose credential names no session to rotate, such as an API key or an external IdP's
@@ -251,10 +253,12 @@ class AuthnReauthenticate(Handler[AuthnReauthenticateRequestDTO, AuthnTokenRespo
                 code="reauthentication_unavailable",
             )
 
-        context = await self.reauthentication.reauthenticate(
-            identity,
-            PasswordFactor(password=args.password),
+        factor = (
+            TotpFactor(code=args.totp_code)
+            if args.totp_code is not None
+            else PasswordFactor(password=args.password or "")
         )
+        context = await self.reauthentication.reauthenticate(identity, factor)
 
         async with self.tx():
             tokens = await self.token_lifecycle.reissue_tokens(

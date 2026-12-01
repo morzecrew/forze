@@ -18,6 +18,7 @@ from forze.application.contracts.authn import (
     IssuedAccessToken,
     IssuedRefreshToken,
     IssuedTokens,
+    MfaPolicy,
     PasswordLifecycleDepKey,
     PasswordResetDepKey,
     PrincipalDeactivationDepKey,
@@ -178,7 +179,12 @@ class TestBuildAuthnRegistry:
         assert registry_has_handler(reg, ns.key(AuthnKernelOp.RESET_PASSWORD))
 
     def test_catalog_has_descriptor_for_every_op(self) -> None:
-        spec = _authn_spec()
+        # Every factor offered, so every operation registers.
+        spec = AuthnSpec(
+            name="app",
+            enabled_methods=frozenset({"password", "token"}),
+            mfa=MfaPolicy(factors=frozenset({"totp", "recovery_code"})),
+        )
         frozen = build_authn_registry(spec, admin_guards=_admin_guards()).freeze()
         catalog = frozen.catalog()
         ns = spec.default_namespace

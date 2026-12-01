@@ -465,12 +465,14 @@ def satisfies(
     index: IndexShapeInfo,
     text_columns: frozenset[str] = frozenset(),
 ) -> bool:
-    """Whether *index* is the declared index: the same keys (in order for a scan index, as a
-    set for a unique one), uniqueness and predicate, with default operator classes and
-    collations, and nulls compared as declared (distinct, as
-    Postgres has them by default, unless the index says ``NULLS NOT DISTINCT``). A unique one
-    must also be immediate, since ``ON CONFLICT`` never takes a deferrable index as its
-    arbiter.
+    """Whether *index* serves the declared index: the same keys (in order for a scan index, as
+    a set for a unique one) and predicate, with default operator classes and collations.
+
+    A unique declaration needs a unique index that compares nulls as declared (distinct, as
+    Postgres has them by default, unless the index says ``NULLS NOT DISTINCT``) and is
+    immediate, since ``ON CONFLICT`` never takes a deferrable index as its arbiter. A plain
+    declaration only speeds reads, so a unique index over the same keys in the same order
+    serves it too, whatever its nulls and deferral, which change no read.
 
     ``INCLUDE`` columns do not count against it: they add payload and change neither which
     rows the index finds nor which tuples are unique.
@@ -478,13 +480,13 @@ def satisfies(
 
     return (
         (same_key_set(declared, index) if declared.unique else same_keys(declared, index))
-        and index.unique == declared.unique
+        and (index.unique or not declared.unique)
         and same_predicate(declared, index, text_columns)
         and index.default_opclasses
         and index.default_collations
-        and index.nulls_not_distinct == declared.nulls_not_distinct
+        and (index.nulls_not_distinct == declared.nulls_not_distinct or not declared.unique)
         and not index.primary
-        and (index.immediate or not index.unique)
+        and (index.immediate or not declared.unique)
     )
 
 

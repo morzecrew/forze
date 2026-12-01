@@ -229,6 +229,41 @@ async def test_wrong_passwords_lock_the_principal(on_mock: bool) -> None:
 
 
 @STACKS
+async def test_a_code_on_a_route_without_totp_is_a_wrong_factor(on_mock: bool) -> None:
+    ctx = _context(on_mock=on_mock)
+
+    with bind_time_source(FrozenTimeSource(_T0)):
+        bound = await _bound(ctx, await _login(ctx, on_mock=on_mock))
+
+        for _ in range(5):
+            with pytest.raises(CoreException) as wrong, _bind(ctx, bound):
+                await run_operation(
+                    build_authn_registry(SPEC).freeze(),
+                    NS.key(AuthnKernelOp.REAUTHENTICATE),
+                    AuthnReauthenticateRequestDTO(totp_code="123456"),
+                    ctx,
+                )
+
+            assert wrong.value.code == "invalid_credentials"
+
+        with pytest.raises(CoreException) as locked:
+            await _reauthenticate(ctx, bound, _RIGHT)
+
+        # Counted on the principal alone: the password login keeps its budget.
+        await _login_again(ctx, _RIGHT)
+
+    assert locked.value.code == "login_locked"
+
+
+@pytest.mark.parametrize(
+    "factors", [{}, {"password": _RIGHT, "totp_code": "123456"}], ids=["neither", "both"]
+)
+def test_reauthenticate_takes_exactly_one_factor(factors: dict[str, str]) -> None:
+    with pytest.raises(ValueError, match="exactly one factor"):
+        AuthnReauthenticateRequestDTO(**factors)
+
+
+@STACKS
 async def test_failed_logins_and_wrong_rechecks_reach_the_threshold_together(
     on_mock: bool,
 ) -> None:

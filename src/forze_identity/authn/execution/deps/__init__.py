@@ -21,7 +21,9 @@ from .deps import (
     ConfigurablePolicyPrincipalEligibility,
     ConfigurablePrincipalDeactivation,
     ConfigurableReauthentication,
+    ConfigurableRecoveryCodes,
     ConfigurableTokenLifecycle,
+    ConfigurableTotpLifecycle,
 )
 from .module import AuthnDepsModule, EligibilityChoice
 
@@ -49,4 +51,6 @@ __all__ = [
     "ConfigurableReauthentication",
     "ConfigurablePrincipalDeactivation",
     "ConfigurableTokenLifecycle",
+    "ConfigurableRecoveryCodes",
+    "ConfigurableTotpLifecycle",
 ]

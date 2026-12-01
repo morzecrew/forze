@@ -1,7 +1,8 @@
 from datetime import datetime
+from typing import Self
 from uuid import UUID
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from forze.domain.models import BaseDTO
 
@@ -45,10 +46,23 @@ class AuthnChangePasswordRequestDTO(BaseDTO):
 
 
 class AuthnReauthenticateRequestDTO(BaseDTO):
-    """DTO for checking a factor again for the current session."""
+    """DTO for checking one factor again for the current session: the password or a TOTP
+    code."""
 
-    password: str
+    password: str | None = None
     """The current identity's plaintext password."""
+
+    totp_code: str | None = None
+    """A code from the current identity's authenticator app, on a route offering TOTP."""
+
+    # ....................... #
+
+    @model_validator(mode="after")
+    def _one_factor(self) -> Self:
+        if (self.password is None) == (self.totp_code is None):
+            raise ValueError("Give exactly one factor: password or totp_code")
+
+        return self
 
 
 # ....................... #
@@ -228,3 +242,55 @@ class AuthnRevokeApiKeyRequestDTO(BaseDTO):
 
     id: UUID
     """Identifier of the key to revoke (``key_id`` from issuance/listing)."""
+
+
+# ....................... #
+
+
+class AuthnTotpEnrolmentDTO(BaseDTO):
+    """A started TOTP enrolment — the **secret appears once**, like an issued API key."""
+
+    enrolment_id: str
+    """Single-use token naming the enrolment; send it back with the first code."""
+
+    secret: str
+    """The shared secret, base32 without padding, for manual entry."""
+
+    uri: str
+    """``otpauth://totp/`` URI carrying the secret, to render as a QR code."""
+
+    expires_at: datetime
+    """When the enrolment stops being confirmable."""
+
+
+# ....................... #
+
+
+class AuthnTotpConfirmRequestDTO(BaseDTO):
+    """DTO confirming a TOTP enrolment."""
+
+    enrolment_id: str
+    """The token the enrolment returned."""
+
+    code: str
+    """The code the authenticator app shows now."""
+
+
+# ....................... #
+
+
+class AuthnRecoveryCodesDTO(BaseDTO):
+    """A fresh set of recovery codes — **shown once**; the previous set stops working."""
+
+    codes: list[str]
+    """The codes, each usable once."""
+
+
+# ....................... #
+
+
+class AuthnRecoveryCodesCountDTO(BaseDTO):
+    """How many recovery codes are left."""
+
+    remaining: int
+    """Unused codes in the current set."""

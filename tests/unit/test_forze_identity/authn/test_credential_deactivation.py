@@ -205,3 +205,26 @@ async def test_a_key_page_written_under_the_deactivation_is_read_again() -> None
         [KeyedUpdate(id=minted.id, rev=minted.rev, dto=UpdateApiKeyAccountCmd(is_active=False))],
         return_new=False,
     )
+
+
+@pytest.mark.asyncio
+async def test_a_totp_credential_a_code_check_moved_is_read_again() -> None:
+    pid = uuid4()
+    credential = MagicMock(id=uuid4(), rev=1, is_active=True)
+    totp_qry = MagicMock()
+    totp_qry.find = AsyncMock(return_value=credential)
+    totp_cmd = MagicMock()
+    totp_cmd.update = AsyncMock(side_effect=[_stale(), None])
+    helper = AuthnCredentialDeactivationHelper(totp_qry=totp_qry, totp_cmd=totp_cmd)
+
+    await helper.deactivate_all(pid)
+
+    assert totp_qry.find.await_count == 2
+    assert totp_cmd.update.await_count == 2
+
+    totp_cmd.update = AsyncMock(side_effect=_stale())
+
+    with pytest.raises(CoreException):
+        await helper.deactivate_all(pid)
+
+    assert totp_cmd.update.await_count == STALE_RETRIES + 1

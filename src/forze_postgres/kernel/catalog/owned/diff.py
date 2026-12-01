@@ -357,12 +357,15 @@ def _declared_index(
             )
         ]
 
+    # An invalid unique index still enforces uniqueness on writes, so only a unique
+    # declaration drops one: a plain one adds its own index beside it.
     statements = [
         Block(
             comments=(f"{quote_ident(found.name)} is invalid, left by a failed build: dropped",),
             statement=f"DROP INDEX CONCURRENTLY {qualified(found.schema, found.name)};",
         )
         for found in invalid
+        if found.unique == index.unique
     ]
 
     if not present:
@@ -588,7 +591,8 @@ def _retired_indexes(
             if found.primary or not same_keys(shape, found):
                 continue
 
-            # An index that is also a declared shape serves forze today.
+            # An index that is also a declared shape serves forze today, so it is neither
+            # dropped nor reported, even a unique one serving a plain declaration.
             if any(satisfies(index, found, casts) for index in declared):
                 continue
 

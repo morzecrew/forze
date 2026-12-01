@@ -52,7 +52,8 @@ Authentication posture (read this before exposing the router):
   handlers also refuse a delegated caller (``delegate_denied``).
 
 Responses of ``/login`` and ``/refresh`` carry token material in the body by
-design (the OAuth2-shaped :class:`~forze_kits.aggregates.authn.AuthnTokenResponseDTO`);
+design (the OAuth2-shaped :class:`~forze_kits.aggregates.authn.AuthnTokenResponseDTO`), as
+do ``POST /totp/enrolment`` (the TOTP secret) and ``POST /recovery-codes`` (the codes);
 the stock :class:`~forze_fastapi.middlewares.LoggingMiddleware` logs only
 method/path/status/duration, never bodies — keep any custom access logging
 equally body-blind.
@@ -404,6 +405,29 @@ _AUTHN_BINDINGS: Mapping[str, RouteBinding] = {
         status_code=204,
         param_descriptions={"id": "The API key to revoke, by the `key_id` the listing returned."},
     ),
+    # Registered only for the factors the spec's ``mfa`` offers.
+    AuthnKernelOp.TOTP_ENROL: RouteBinding(
+        method="POST", path="/totp/enrolment", build=_no_body_endpoint
+    ),
+    AuthnKernelOp.TOTP_CONFIRM: RouteBinding(
+        method="POST", path="/totp/enrolment/confirm", build=body_endpoint, status_code=204
+    ),
+    AuthnKernelOp.TOTP_DISABLE: RouteBinding(
+        method="DELETE", path="/totp", build=_no_body_endpoint, status_code=204
+    ),
+    AuthnKernelOp.TOTP_RESET: RouteBinding(
+        method="DELETE",
+        path="/admin/principals/{id}/totp",
+        build=id_endpoint,
+        status_code=204,
+        param_descriptions={"id": "The principal whose TOTP credential to delete."},
+    ),
+    AuthnKernelOp.GENERATE_RECOVERY_CODES: RouteBinding(
+        method="POST", path="/recovery-codes", build=_no_body_endpoint, status_code=201
+    ),
+    AuthnKernelOp.COUNT_RECOVERY_CODES: RouteBinding(
+        method="GET", path="/recovery-codes", build=_no_body_endpoint
+    ),
 }
 """Fixed action-path bindings per authn kernel operation.
 
@@ -491,6 +515,13 @@ def attach_authn_routes(
     - ``GET /admin/principals/{id}/api-keys`` → ``list_principal_api_keys`` and
       ``DELETE /admin/api-keys/{id}`` → ``revoke_principal_api_key`` (204), only when the
       registry was built with ``admin_guards``
+    - with ``totp`` in ``AuthnSpec.mfa.factors``: ``POST /totp/enrolment`` → ``totp_enrol``
+      (the secret returned once), ``POST /totp/enrolment/confirm`` → ``totp_confirm`` (204),
+      ``DELETE /totp`` → ``totp_disable`` (204, needs a recent factor check), and
+      ``DELETE /admin/principals/{id}/totp`` → ``totp_reset`` (204) behind ``admin_guards``
+    - with ``recovery_code`` in ``AuthnSpec.mfa.factors``: ``POST /recovery-codes`` →
+      ``generate_recovery_codes`` (201, the codes returned once, needs a recent factor check)
+      and ``GET /recovery-codes`` → ``count_recovery_codes``
 
     Self-service API-key management is a real resource collection, so it uses
     resource-style verbs (the auth-flow actions stay ``POST``). All three require a

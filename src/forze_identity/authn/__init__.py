@@ -36,8 +36,11 @@ from .execution import (
     ConfigurablePasswordLifecycle,
     ConfigurablePasswordReset,
     ConfigurableReauthentication,
+    ConfigurableRecoveryCodes,
     ConfigurableTokenLifecycle,
+    ConfigurableTotpLifecycle,
     EligibilityChoice,
+    authn_challenge_purge_lifecycle_step,
     build_authn_shared_services,
 )
 from .observability import instrument_revocation_states, instrument_signing
@@ -47,7 +50,13 @@ from .resolvers import (
     JwtNativeUuidResolver,
     MappingTableResolver,
 )
-from .services import MIN_SECRET_BYTES, RevocationStates, SigningStats, StateMacKeys
+from .services import (
+    MIN_SECRET_BYTES,
+    RevocationStates,
+    SigningStats,
+    StateMacKeys,
+    TotpConfig,
+)
 from .verifiers import (
     Argon2PasswordVerifier,
     ForzeJwtTokenVerifier,
@@ -79,6 +88,10 @@ __all__ = [
     "ConfigurablePasswordReset",
     "ConfigurableReauthentication",
     "ConfigurableTokenLifecycle",
+    "ConfigurableRecoveryCodes",
+    "ConfigurableTotpLifecycle",
+    "TotpConfig",
+    "authn_challenge_purge_lifecycle_step",
     "DeterministicUuidResolver",
     "ForzeJwtTokenVerifier",
     "HmacApiKeyVerifier",

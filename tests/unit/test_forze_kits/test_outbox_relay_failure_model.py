@@ -426,12 +426,10 @@ async def test_mixed_batch_chunks_published_groups_retries_fails_per_row(
 
         ids_1, kw_1 = by_attempts[1]
         assert set(ids_1) == {r.id for r in transient_first}
-        # Rows in one group share the single jittered available_at.
-        assert (
-            transient_first[0].available_at
-            == transient_first[1].available_at
-            == kw_1["available_at"]
-        )
+        # Rows in one group share the single jittered delay, so one available_at.
+        assert "available_at" not in kw_1
+        assert transient_first[0].available_at == transient_first[1].available_at
+        assert transient_first[0].available_at is not None
         # First error kept; differing errors noted as "+N more".
         assert "broker down -1" in kw_1["error"]
         assert "(+1 more)" in kw_1["error"]
