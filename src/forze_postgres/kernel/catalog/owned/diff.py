@@ -328,9 +328,7 @@ def _declared_index(
     casts = text_columns(catalog.columns)
     matches = [found for found in catalog.indexes if satisfies(index, found, casts)]
     present = any(found.valid for found in matches)
-    # An invalid unique index still enforces uniqueness on writes, so only a unique
-    # declaration may drop one: a plain one only adds its own index beside it.
-    invalid = [found for found in matches if not found.valid and found.unique == index.unique]
+    invalid = [found for found in matches if not found.valid]
     create = Block(
         comments=(index.label,),
         statement=create_index(relation, index, concurrently=True),
@@ -359,12 +357,15 @@ def _declared_index(
             )
         ]
 
+    # An invalid unique index still enforces uniqueness on writes, so only a unique
+    # declaration drops one: a plain one adds its own index beside it.
     statements = [
         Block(
             comments=(f"{quote_ident(found.name)} is invalid, left by a failed build: dropped",),
             statement=f"DROP INDEX CONCURRENTLY {qualified(found.schema, found.name)};",
         )
         for found in invalid
+        if found.unique == index.unique
     ]
 
     if not present:

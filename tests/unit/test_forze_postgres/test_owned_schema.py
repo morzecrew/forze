@@ -896,6 +896,25 @@ class TestDiff:
             "CREATE INDEX CONCURRENTLY ON bi.durable_run (status, updated_at);",
         ]
 
+    def test_an_invalid_unique_index_during_a_build_warns_a_plain_declaration(self) -> None:
+        # The unique build may still succeed and serve it, so no plain index is printed yet.
+        relation = _run()
+        keys = ("status", "updated_at")
+        name = _index_named(relation, keys)
+        catalog = attrs.evolve(
+            _with(
+                _in_sync(relation),
+                drop=[name],
+                add=[_found(keys, name="status_updated_at_key", unique=True, valid=False)],
+            ),
+            building=True,
+        )
+
+        delta = diff_relation(relation, catalog)
+
+        assert _statements(delta) == []
+        assert len(delta.warnings) == 1
+
     def test_an_invalid_index_during_a_build_is_a_warning_and_nothing_else(self) -> None:
         relation = _run()
         keys = ("status", "updated_at")
