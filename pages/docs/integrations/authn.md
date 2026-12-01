@@ -451,10 +451,11 @@ its password alone protects it: whoever holds that password can enrol their own
 authenticator and get in. Have users enrol before you switch the mode to `required`.
 
 **Lockout.** A ticket carries the password login's lockout key, so wrong second factors count
-on the same key as wrong passwords, and enough of them lock the password login itself. Only
-the step that completes the login resets the key: a right password between wrong codes does
-not. Guesses through `reauthenticate` count on the principal's own key instead, so a caller
-holding both the password and a live session gets the threshold twice per window. Without
+on the same key as wrong passwords, and enough of them lock the password login itself. They
+also count on the principal's own key, which every login of the account shares, as
+`reauthenticate` does, so starting tickets under the username and then the email buys no more
+guesses. Only the step that completes the login resets the login key: a right password between
+wrong codes does not. The principal's key only expires with its window. Without
 `lockout` the module is refused (`mfa_lockout_missing`) unless you pass
 `acknowledge_no_lockout=True`, and so are `mfa` routes missing from `token_lifecycle`
 (`mfa_token_lifecycle_missing`).
@@ -466,7 +467,7 @@ about the account: the caller already passed the password.
 |---|---|
 | an unknown, expired or used ticket, or one whose attempts ran out | `mfa_ticket_invalid` (401): start the login again |
 | a factor the ticket did not list, or the policy no longer offers; `mfa_challenge` with nothing to start | `factor_unavailable` (400), before an attempt is spent |
-| a locked login key | `login_locked` (429) |
+| a locked login or principal key | `login_locked` (429) |
 | a wrong, spent or another principal's code, or another principal's enrolment | `invalid_credentials` (401): ask for the code again |
 | a body with neither or both of `totp_code` and `recovery_code` | validation error (422) |
 

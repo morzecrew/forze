@@ -23,6 +23,7 @@ from forze.application.contracts.authn import (
     PasswordFactor,
     RecoveryCodeFactor,
     TotpFactor,
+    principal_digest,
 )
 from forze.application.execution import ExecutionContext
 from forze.application.integrations.authn import LockoutConfig, LoginLockoutGuard
@@ -351,6 +352,36 @@ class TestVerify:
 
         assert env.sink.kinds()[-1] is AuthnEventKind.LOGIN_LOCKED
         assert env.sink.events[-1].details == {"stage": "second_factor"}
+
+
+    async def test_failures_lock_the_principal_whichever_login_started_the_ticket(self) -> None:
+        # A password account accepts its username and its email: alternating them must not buy
+        # a fresh budget of guesses.
+        env = _Env(threshold=2)
+        principal = uuid4()
+
+        with frozen_clock() as clock:
+            enrolment = await enrol(totp_adapter(env.ctx), principal, clock.instant)
+
+            for login_key in ("username-key", "email-key"):
+                pending = await env.mfa.begin(
+                    first_factor(principal, clock.instant), lockout_key=login_key
+                )
+                assert pending is not None
+                await _refused(
+                    env.mfa.verify(pending.ticket, TotpFactor(code="000000")),
+                    "invalid_credentials",
+                )
+
+            assert await env.guard.locked_until(principal_digest(principal)) is not None
+
+            third = await env.mfa.begin(first_factor(principal, clock.instant), lockout_key="x")
+            assert third is not None
+            clock.instant += timedelta(seconds=30)
+            await _refused(
+                env.mfa.verify(third.ticket, TotpFactor(code=code_for(enrolment, clock.instant))),
+                "login_locked",
+            )
 
 
 class TestEnrolmentTicket:

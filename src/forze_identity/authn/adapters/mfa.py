@@ -88,8 +88,9 @@ class MfaAdapter(MfaPort):
     attempts ran out; a locked key (``login_locked``). It then claims an attempt by a
     revision-checked write, so concurrent guesses never exceed the budget, checks the factor,
     and consumes the row the claim returned. A wrong factor counts on the ticket's key, which
-    is the first factor's, so it locks the password login too; only a completed login resets
-    that key.
+    is the first factor's, so it locks the password login too, and on the principal's key, so
+    alternating the account's logins buys no extra guesses. Only a completed login resets the
+    first; the principal's key, shared with the re-checks, only expires.
 
     On an enrolment ticket, :meth:`challenge` starts a TOTP enrolment for the ticket's
     principal, and :meth:`verify` confirms it with its ``enrolment_id`` and first code.
@@ -235,7 +236,8 @@ class MfaAdapter(MfaPort):
     ) -> AuthnResult:
         row = await self._live(ticket)
         factor = _factor_of(credentials)
-        key = await self._admit(row, factor)
+        keys = await self._admit(row, factor)
+        key = keys[0]
         claimed = await self.challenges.claim_attempt(row, budget=self.policy.ticket_attempts)
 
         if claimed is None:
@@ -250,7 +252,9 @@ class MfaAdapter(MfaPort):
             if error.code not in _WRONG_FACTOR_CODES:
                 raise
 
-            await self._refuse(principal_id, key, factor)
+            # Confirming an enrolment counts on the principal's key itself.
+            counted = keys[:1] if claimed.payload["enrol"] else keys
+            await self._refuse(principal_id, counted, factor)
 
         # The claimed row, whose revision is current: the one read first is stale by now.
         if await self.challenges.consume(claimed) is None:
@@ -312,9 +316,14 @@ class MfaAdapter(MfaPort):
 
         return row.principal_id
 
-    async def _admit(self, row: ReadAuthnChallenge, factor: SecondFactor) -> str:
+    async def _admit(self, row: ReadAuthnChallenge, factor: SecondFactor) -> list[str]:
         """Refuse what needs no attempt: an unlisted or no longer offered factor, a ticket out
-        of attempts, a locked key. Returns the ticket's lockout key."""
+        of attempts, a locked key.
+
+        :returns: The ticket's lockout keys: the first factor's, then the principal's, which
+            every login of the account shares, so starting tickets under the username and the
+            email in turn buys no extra guesses.
+        """
 
         if factor not in row.payload["factors"] or factor not in self.policy.factors:
             raise _factor_unavailable()
@@ -322,33 +331,39 @@ class MfaAdapter(MfaPort):
         if row.attempts >= self.policy.ticket_attempts:
             raise _ticket_invalid()
 
-        key: str = row.payload["lockout_key"]
-        locked_until = await self.lockout.locked_until(key) if self.lockout is not None else None
+        first: str = row.payload["lockout_key"]
+        keys = list(dict.fromkeys([first, principal_digest(self._principal(row))]))
 
-        if locked_until is not None:
+        if self.lockout is None:
+            return keys
+
+        ends = [until for k in keys if (until := await self.lockout.locked_until(k)) is not None]
+
+        if ends:
             if self.events is not None:
                 await self.events.emit(
                     AuthnEventKind.LOGIN_LOCKED,
                     principal_id=row.principal_id,
-                    login_digest=key,
+                    login_digest=first,
                     details={"stage": "second_factor"},
                 )
 
             raise exc.throttled(
-                LOCKED_LOGIN_MSG, code=LOCKED_LOGIN_CODE, details={"retry_at": locked_until}
+                LOCKED_LOGIN_MSG, code=LOCKED_LOGIN_CODE, details={"retry_at": max(ends)}
             )
 
-        return key
+        return keys
 
-    async def _refuse(self, principal_id: UUID, key: str, factor: SecondFactor) -> NoReturn:
+    async def _refuse(self, principal_id: UUID, keys: list[str], factor: SecondFactor) -> NoReturn:
         if self.lockout is not None:
-            await self.lockout.record_failure(key)
+            for k in keys:
+                await self.lockout.record_failure(k)
 
         if self.events is not None:
             await self.events.emit(
                 AuthnEventKind.LOGIN_FAILED,
                 principal_id=principal_id,
-                login_digest=key,
+                login_digest=keys[0],
                 details={"stage": "second_factor", "factor": factor},
             )
 
@@ -361,7 +376,10 @@ class MfaAdapter(MfaPort):
         *,
         amr: frozenset[str] | None = None,
     ) -> None:
-        """Reset the first factor's key and emit the login's one ``LOGIN_SUCCEEDED``."""
+        """Reset the first factor's key and emit the login's one ``LOGIN_SUCCEEDED``.
+
+        The principal's key is shared with the re-checks and only expires with its window.
+        """
 
         if self.lockout is not None:
             await self.lockout.record_success(key)
