@@ -165,9 +165,9 @@ class AuthnDepsModule(DepsModule):
         converter=_normalize_route_set,
     )
     """Authn routes that check a factor again for step-up (``reauthenticate``; requires
-    ``kernel.password``). Re-checks count on :attr:`lockout` per principal and on the account's
-    login keys, as failed logins do; without one the module refuses construction unless
-    :attr:`acknowledge_no_lockout`."""
+    ``kernel.password``, and each route in :attr:`token_lifecycle`). Re-checks count on
+    :attr:`lockout` per principal and on the account's login keys, as failed logins do; without
+    one the module refuses construction unless :attr:`acknowledge_no_lockout`."""
 
     authz_route: StrKey | None = attrs.field(default=None)
     """Authz route name for :class:`PrincipalRegistryPort`: required when deactivation is
@@ -272,6 +272,21 @@ class AuthnDepsModule(DepsModule):
                 "password unthrottled: set lockout=LockoutConfig(...), or pass "
                 "acknowledge_no_lockout=True.",
                 code="reauthentication_lockout_missing",
+            )
+
+        # The operation rotates the session through the route's token lifecycle: without one
+        # it would fail on every request instead of here.
+        stranded = sorted(
+            str.__str__(route)
+            for route in _normalize_route_set(self.reauthentication)
+            - _normalize_route_set(self.token_lifecycle)
+        )
+
+        if stranded:
+            raise exc.configuration(
+                f"reauthentication routes {stranded!r} are not token_lifecycle routes: the "
+                "session it rotates needs the route's token lifecycle.",
+                code="reauthentication_token_lifecycle_missing",
             )
 
         # Every method resolves its principal through the route's one resolver, so a

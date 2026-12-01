@@ -143,8 +143,11 @@ class PasswordLifecycleAdapter(PasswordLifecyclePort):
 
         # The login lockout counts the login string as typed, and a login accepts the
         # username or the email. Counting on every one the account accepts means this check
-        # adds no guesses beyond what logging in already allows (see ``lockout``).
-        digests = [login_digest(login) for login in (pa.username, pa.email) if login]
+        # adds no guesses beyond what logging in already allows (see ``lockout``). Each key
+        # once: a username equal to the email up to case is one login.
+        digests = list(
+            dict.fromkeys(login_digest(login) for login in (pa.username, pa.email) if login)
+        )
 
         if self.lockout is not None:
             ends = [

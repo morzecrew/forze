@@ -89,11 +89,10 @@ class ReauthenticationAdapter(ReauthenticationPort):
         active = account is not None and account.is_active
 
         # The principal's key, and the login keys of every login the account accepts: an
-        # inactive account accepts none.
-        digests = [digest]
-
-        if account is not None and active:
-            digests += [login_digest(login) for login in (account.username, account.email) if login]
+        # inactive account accepts none. Each key once: a username equal to the email up to
+        # case is one login, and charging it twice would lock it at half the threshold.
+        logins = (account.username, account.email) if account is not None and active else ()
+        digests = list(dict.fromkeys([digest, *(login_digest(login) for login in logins if login)]))
 
         if self.lockout is not None:
             ends = [
@@ -140,6 +139,9 @@ class ReauthenticationAdapter(ReauthenticationPort):
 
             raise exc.authentication("Invalid credentials", code="invalid_credentials")
 
+        # When the password matched: the resets and the event below take time of their own.
+        now = utcnow()
+
         # A success resets the password's own login keys. The principal key is shared with
         # the other factors and only expires with its window, so a right password never clears
         # another factor's guessing run.
@@ -157,6 +159,6 @@ class ReauthenticationAdapter(ReauthenticationPort):
 
         return AuthnContext(
             amr=frozenset({"pwd"}),
-            auth_time=utcnow(),
+            auth_time=now,
             session_id=identity.context.session_id if identity.context is not None else None,
         )

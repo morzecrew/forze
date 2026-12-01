@@ -10,6 +10,7 @@ session-only context, and issuing writes that context as none.
 from __future__ import annotations
 
 import secrets
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -78,11 +79,19 @@ _HASHER = PasswordService(config=PasswordConfig(time_cost=1, memory_cost=8, para
 
 
 class _Sink(AuthnEventSink):
-    def __init__(self) -> None:
+    def __init__(self, *, on_record: Callable[[], None] | None = None) -> None:
         self.events: list[AuthnEvent] = []
+        self._on_record = on_record
 
     async def record(self, event: AuthnEvent) -> None:
         self.events.append(event)
+
+        if self._on_record is not None:
+            self._on_record()
+
+
+def _advance(clock: FrozenTimeSource, by: timedelta) -> None:
+    clock.instant += by
 
 
 class _Recheck:
@@ -114,13 +123,18 @@ class _Recheck:
         )
 
     async def account(
-        self, principal_id: UUID, *, active: bool = True, email: str | None = None
+        self,
+        principal_id: UUID,
+        *,
+        active: bool = True,
+        email: str | None = None,
+        username: str | None = None,
     ) -> None:
         with bind_time_source(self.clock):
             created = await self.accounts.create(
                 CreatePasswordAccountCmd(
                     principal_id=principal_id,
-                    username=_username(principal_id),
+                    username=username or _username(principal_id),
                     email=email,
                     password_hash=self.hasher.hash_password_sync(_RIGHT),
                 )
@@ -312,6 +326,41 @@ async def test_failed_logins_and_wrong_rechecks_share_the_login_budget() -> None
         assert await recheck.guard.locked_until(login_digest(_username(principal))) is not None
 
 
+async def test_a_login_the_account_spells_twice_is_charged_once() -> None:
+    """A username equal to the email up to case is one lockout key, counted once a failure."""
+
+    recheck = _Recheck(threshold=2)
+    principal = uuid4()
+    await recheck.account(principal, username="Alice@Example.com", email="alice@example.com")
+
+    with pytest.raises(CoreException) as wrong:
+        await recheck.check(_identity(principal), _WRONG)
+
+    assert wrong.value.code == "invalid_credentials"
+
+    with bind_time_source(recheck.clock):
+        assert await recheck.guard.locked_until(login_digest("alice@example.com")) is None
+
+    await recheck.check(_identity(principal), _RIGHT)
+
+
+async def test_auth_time_is_when_the_password_matched() -> None:
+    """Time spent after the check (resets, the event) does not move ``auth_time``."""
+
+    recheck = _Recheck()
+    principal = uuid4()
+    await recheck.account(principal)
+    recheck.sink = _Sink(on_record=lambda: _advance(recheck.clock, timedelta(seconds=5)))
+    recheck.adapter = attrs.evolve(
+        recheck.adapter, events=AuthnEventEmitter(sink=recheck.sink, route="main")
+    )
+
+    context = await recheck.check(_identity(principal), _RIGHT)
+
+    assert context.auth_time == _T0
+    assert recheck.clock.instant == _T0 + timedelta(seconds=5)
+
+
 @pytest.mark.parametrize("login", ["username", "email"])
 async def test_a_locked_login_refuses_the_recheck(login: str) -> None:
     recheck = _Recheck(threshold=3)
@@ -416,19 +465,43 @@ async def test_without_a_lockout_wrong_passwords_never_lock() -> None:
 
 
 def test_the_module_refuses_reauthentication_without_a_lockout_unless_acknowledged() -> None:
+    routes = {"reauthentication": {"main"}, "token_lifecycle": {"main"}}
+
     with pytest.raises(CoreException) as refused:
-        AuthnDepsModule(kernel=AUTHN_KERNEL, reauthentication={"main"})
+        AuthnDepsModule(kernel=AUTHN_KERNEL, **routes)
 
     assert refused.value.kind.value == "configuration"
+    assert refused.value.code == "reauthentication_lockout_missing"
 
-    AuthnDepsModule(kernel=AUTHN_KERNEL, reauthentication={"main"}, acknowledge_no_lockout=True)
-    AuthnDepsModule(kernel=AUTHN_KERNEL, reauthentication={"main"}, lockout=LockoutConfig())
+    AuthnDepsModule(kernel=AUTHN_KERNEL, **routes, acknowledge_no_lockout=True)
+    AuthnDepsModule(kernel=AUTHN_KERNEL, **routes, lockout=LockoutConfig())
+
+
+@pytest.mark.parametrize("token_lifecycle", [None, {"other"}])
+def test_the_module_refuses_reauthentication_without_a_token_lifecycle(
+    token_lifecycle: set[str] | None,
+) -> None:
+    """The kit rotates the session through the route's token lifecycle: without one the
+    operation could only fail at request time."""
+
+    with pytest.raises(CoreException) as refused:
+        AuthnDepsModule(
+            kernel=AUTHN_KERNEL,
+            reauthentication={"main", "other"},
+            token_lifecycle=token_lifecycle,
+            lockout=LockoutConfig(),
+        )
+
+    assert refused.value.kind.value == "configuration"
+    assert refused.value.code == "reauthentication_token_lifecycle_missing"
+    assert "'main'" in refused.value.summary
 
 
 def test_the_module_refuses_reauthentication_without_kernel_password() -> None:
     module = AuthnDepsModule(
         kernel=attrs.evolve(AUTHN_KERNEL, password=None),
         reauthentication={"main"},
+        token_lifecycle={"main"},
         acknowledge_no_lockout=True,
     )
 
