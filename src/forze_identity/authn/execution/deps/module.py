@@ -198,8 +198,8 @@ class AuthnDepsModule(DepsModule):
     )
     """Authn routes whose login can ask for a second factor (``MfaPolicy.mode`` other than
     ``off``; requires ``kernel.challenge_token_pepper``, and each route in
-    :attr:`token_lifecycle`). The factors the route's policy offers need their own routes in
-    :attr:`totp` and :attr:`recovery_codes`. Failed second factors count on :attr:`lockout`;
+    :attr:`token_lifecycle`) and :attr:`totp`. Recovery codes the route's policy offers need
+    the route in :attr:`recovery_codes` too. Failed second factors count on :attr:`lockout`;
     without one the module refuses construction unless :attr:`acknowledge_no_lockout`."""
 
     authz_route: StrKey | None = attrs.field(default=None)
@@ -324,6 +324,20 @@ class AuthnDepsModule(DepsModule):
                 "ticket after ticket: set lockout=LockoutConfig(...), or pass "
                 "acknowledge_no_lockout=True.",
                 code="mfa_lockout_missing",
+            )
+
+        # Every policy a password login can satisfy offers TOTP: a login there asks nothing
+        # else, and enrols nothing else.
+        untotp = sorted(
+            str.__str__(route)
+            for route in _normalize_route_set(self.mfa) - _normalize_route_set(self.totp)
+        )
+
+        if untotp:
+            raise exc.configuration(
+                f"mfa routes {untotp!r} are not totp routes, but every multi-factor policy on a "
+                "password login offers TOTP: add them to totp=... with a totp_config.",
+                code="mfa_factor_unwired",
             )
 
         # Both operations issue or rotate a session through the route's token lifecycle:

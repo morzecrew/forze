@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from forze.application.contracts.authn import MfaPolicy, RecoveryCodeFactor
+from forze.application.contracts.authn import AuthnSpec, MfaPolicy, RecoveryCodeFactor
 from forze.base.exceptions import CoreException, ExceptionKind
 
 pytestmark = pytest.mark.unit
@@ -73,6 +73,11 @@ def test_an_unsatisfiable_policy_is_refused(kwargs: dict[str, Any]) -> None:
         {"ticket_ttl": timedelta(minutes=15, seconds=1)},
         {"ticket_attempts": 0},
         {"ticket_attempts": 11},
+        # Not the declared types: True is an int, and seconds are no timedelta.
+        {"ticket_attempts": True},
+        {"ticket_attempts": 3.0},
+        {"ticket_ttl": 300},
+        {"recheck_window": 300},
     ],
 )
 def test_out_of_range_values_are_refused(kwargs: dict[str, Any]) -> None:
@@ -105,3 +110,29 @@ def test_factors_given_as_a_set_are_frozen() -> None:
 def test_the_policy_refuses_what_it_cannot_offer(kwargs: dict[str, object]) -> None:
     with pytest.raises(CoreException):
         MfaPolicy(**kwargs)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    ("methods", "factors"),
+    [
+        ({"password"}, {"totp"}),
+        ({"password"}, {"password", "totp"}),
+        # No login of this route starts with a password.
+        ({"token"}, {"password"}),
+    ],
+)
+def test_a_route_whose_logins_can_be_asked_builds(methods: set[str], factors: set[str]) -> None:
+    policy = MfaPolicy(mode="optional", factors=factors)  # type: ignore[arg-type]
+
+    assert AuthnSpec(name="main", enabled_methods=methods, mfa=policy).mfa is policy  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("factors", [{"password"}, {"password", "recovery_code"}])
+def test_a_password_route_offering_only_the_password_is_refused(factors: set[str]) -> None:
+    # The password is a password login's first factor: such a policy would never ask.
+    policy = MfaPolicy(mode="optional", factors=factors)  # type: ignore[arg-type]
+
+    with pytest.raises(CoreException) as caught:
+        AuthnSpec(name="main", enabled_methods=frozenset({"password"}), mfa=policy)
+
+    assert caught.value.code == "mfa_policy_unsatisfiable"

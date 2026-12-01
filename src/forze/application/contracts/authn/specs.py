@@ -80,14 +80,25 @@ class MfaPolicy:
                 f"MfaPolicy.mode {self.mode!r} is not one of {get_args(MfaMode)}"
             )
 
-        if self.recheck_window <= timedelta(0):
-            raise exc.configuration("MfaPolicy.recheck_window must be positive")
+        # The annotations are not enforced at runtime: True is an int, and a number of seconds
+        # no timedelta.
+        if not isinstance(self.recheck_window, timedelta) or self.recheck_window <= timedelta(0):
+            raise exc.configuration("MfaPolicy.recheck_window must be a positive timedelta")
 
-        if not timedelta(0) < self.ticket_ttl <= _TICKET_TTL_MAX:
-            raise exc.configuration("MfaPolicy.ticket_ttl must be positive and at most 15 minutes")
+        if (
+            not isinstance(self.ticket_ttl, timedelta)
+            or not timedelta(0) < self.ticket_ttl <= _TICKET_TTL_MAX
+        ):
+            raise exc.configuration(
+                "MfaPolicy.ticket_ttl must be a positive timedelta of at most 15 minutes"
+            )
 
-        if not 1 <= self.ticket_attempts <= _TICKET_ATTEMPTS_MAX:
-            raise exc.configuration("MfaPolicy.ticket_attempts must be from 1 to 10")
+        if (
+            isinstance(self.ticket_attempts, bool)
+            or not isinstance(self.ticket_attempts, int)
+            or not 1 <= self.ticket_attempts <= _TICKET_ATTEMPTS_MAX
+        ):
+            raise exc.configuration("MfaPolicy.ticket_attempts must be an integer from 1 to 10")
 
         if self.mode != "off" and not self.factors & _ASKABLE:
             raise exc.configuration(
@@ -123,7 +134,8 @@ class AuthnSpec(BaseSpec):
     """Credential families enabled for this route. ``AuthnPort`` raises when invoked with a disabled method."""
 
     mfa: MfaPolicy = attrs.field(factory=MfaPolicy)
-    """Step-up and second factors offered on this route."""
+    """Step-up and second factors offered on this route. With ``password`` enabled, a mode other
+    than ``off`` needs ``totp`` among its factors (``mfa_policy_unsatisfiable``)."""
 
     # ....................... #
 
@@ -131,6 +143,19 @@ class AuthnSpec(BaseSpec):
         if not self.enabled_methods:
             raise exc.configuration(
                 "AuthnSpec.enabled_methods must contain at least one credential family",
+            )
+
+        # A password login's first factor is the password, so only TOTP is left to ask.
+        if (
+            self.mfa.mode != "off"
+            and "password" in self.enabled_methods
+            and "totp" not in self.mfa.factors
+        ):
+            raise exc.configuration(
+                f"MfaPolicy(mode={self.mfa.mode!r}) asks a password login for nothing: the "
+                "password is its first factor, and recovery codes alone never ask. Add 'totp' "
+                "to factors.",
+                code="mfa_policy_unsatisfiable",
             )
 
 

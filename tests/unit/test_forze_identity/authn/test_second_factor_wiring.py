@@ -186,6 +186,13 @@ _MFA_SPEC = AuthnSpec(
 )
 
 
+_MFA_TOTP: dict[str, Any] = {
+    "totp": {AUTHN_ROUTE},
+    "totp_config": TotpConfig(issuer="Forze", acknowledge_no_lockout=True),
+}
+"""The TOTP every multi-factor route needs."""
+
+
 class TestTheMultiFactorLogin:
     def test_an_mfa_route_checks_the_routes_totp_and_recovery_codes(self) -> None:
         ctx = identity_authn_context(second_factors=True, mfa={AUTHN_ROUTE})
@@ -202,8 +209,17 @@ class TestTheMultiFactorLogin:
 
         assert not ctx.deps.exists(MfaDepKey, route=AUTHN_ROUTE)
 
-    def test_a_policy_offering_an_unwired_factor_refuses_the_build(self) -> None:
-        ctx = identity_authn_context(mfa={AUTHN_ROUTE}, lockout=LockoutConfig())
+    def test_a_route_without_totp_refuses_the_module(self) -> None:
+        error = _refusal(
+            lambda: _module(
+                mfa={AUTHN_ROUTE}, token_lifecycle={AUTHN_ROUTE}, lockout=LockoutConfig()
+            )
+        )
+
+        assert error.code == "mfa_factor_unwired"
+
+    def test_a_policy_offering_unwired_recovery_codes_refuses_the_build(self) -> None:
+        ctx = identity_authn_context(second_factors=True, mfa={AUTHN_ROUTE}, recovery_codes=None)
 
         with pytest.raises(CoreException) as caught:
             ctx.deps.resolve_configurable(ctx, MfaDepKey, _MFA_SPEC, route=AUTHN_ROUTE)
@@ -211,7 +227,7 @@ class TestTheMultiFactorLogin:
         assert caught.value.code == "mfa_factor_unwired"
 
     def test_without_a_lockout_unless_acknowledged(self) -> None:
-        routes = {"mfa": {AUTHN_ROUTE}, "token_lifecycle": {AUTHN_ROUTE}}
+        routes = {"mfa": {AUTHN_ROUTE}, "token_lifecycle": {AUTHN_ROUTE}, **_MFA_TOTP}
 
         with pytest.raises(CoreException) as caught:
             _module(**routes)
@@ -223,7 +239,7 @@ class TestTheMultiFactorLogin:
 
     def test_a_route_without_a_token_lifecycle(self) -> None:
         with pytest.raises(CoreException) as caught:
-            _module(mfa={AUTHN_ROUTE}, lockout=LockoutConfig())
+            _module(mfa={AUTHN_ROUTE}, lockout=LockoutConfig(), **_MFA_TOTP)
 
         assert caught.value.code == "mfa_token_lifecycle_missing"
 
@@ -237,6 +253,7 @@ class TestTheMultiFactorLogin:
                 mfa={AUTHN_ROUTE},
                 token_lifecycle={AUTHN_ROUTE},
                 lockout=LockoutConfig(),
+                **_MFA_TOTP,
             )
         )
 
