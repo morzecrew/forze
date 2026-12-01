@@ -10387,3 +10387,113 @@ proposed row on 2026-12-01; each is appended to RFC 0086 as rows 54 to 61.
   hints assume it.
 - **Class:** `spec-gap`.
 - **Action:** accepted by the maintainer, 2026-12-01; row 61.
+
+# Unit 45 · RFC 0086 P4 — the multi-factor login
+
+Branch `feat/authn-mfa-login`, cut from P3's branch. P4 in full for TOTP and recovery codes:
+the ticket, `mfa_challenge` and `mfa_verify`, their routes, and the orchestrator's
+`completes_login`; the passkey rules wait for P5 and P6. The maintainer accepted every
+proposed row on 2026-12-01; each is appended to RFC 0086 as rows 62 to 70.
+
+- §5.6's `mfa_verify` shape and sample body are departed from by D-417 and D-418.
+- §5.6 steps 4, 7 and 9 are overridden by D-421, which a review of the RFC found.
+- Rows 35, 42 and 43 (`ASSUMED`) are filled in or widened by D-419, D-420 and D-422.
+
+**Drift count: 2.** Nine entries, D-415 to D-423: two `drift`, seven `spec-gap`.
+
+## D-415 — The enrolment ticket confirms the TOTP enrolment it started
+
+- **Touches:** §5.6's `mfa_challenge` and step 6.
+- **Built:** `mfa_challenge` starts a TOTP enrolment for the ticket's principal, and its
+  `enrolment_id` is that enrolment's own token. `MfaPort.verify` takes it as `enrolment_id=`,
+  and `confirm_enrolment` confirms. A foreign, expired or missing enrolment fails like a wrong
+  code. A wrong code counts on the ticket's key, and on the principal key through
+  `confirm_enrolment`'s own lockout; a locked principal key answers `login_locked`.
+- **Class:** `spec-gap`.
+- **Action:** accepted by the maintainer, 2026-12-01; row 62.
+
+## D-416 — `mfa_challenge` answers a TOTP enrolment only
+
+- **Touches:** §5.6's `mfa_challenge`.
+- **Built:** `challenge` returns a `TotpEnrolment`, and the operation reuses the TOTP
+  enrolment body. The WebAuthn options join with P6.
+- **Class:** `spec-gap`.
+- **Action:** accepted by the maintainer, 2026-12-01; row 63.
+
+## D-417 — The verify body names its factor by its field
+
+- **Touches:** §5.6's `mfa_verify(ticket, factor, …)`.
+- **Built:** the body takes `ticket` and exactly one of `totp_code` and `recovery_code`, plus
+  `enrolment_id` on an enrolment ticket, as the reauthenticate body does, not a `factor` with a
+  code. There is no `password` field, since no ticket lists `password` before P6.
+- **Class:** `drift`.
+- **Action:** accepted by the maintainer, 2026-12-01; row 64.
+
+## D-418 — A pending login's body carries `access_token_type`
+
+- **Touches:** §5.6's sample body.
+- **Found:** the login response inherits `access_token_type`, which cannot be null, so
+  `exclude_none` keeps it: a pending body shows `"access_token_type": "Bearer"` beside the four
+  fields. There is no ticket `expires_at`.
+- **Class:** `drift`.
+- **Action:** accepted by the maintainer, 2026-12-01; row 65.
+
+## D-419 — `factor_unavailable` is a 400
+
+- **Touches:** row 42 (`ASSUMED`) and §5.6's refusal codes.
+- **Built:** a `precondition` error, not `authorization`, which the non-disclosing posture
+  could render as a 404 without its code. `mfa_ticket_invalid` and `invalid_credentials` are
+  401, and `login_locked` 429.
+- **Class:** `spec-gap`.
+- **Action:** accepted by the maintainer, 2026-12-01; row 66.
+
+## D-420 — An offered factor the route does not wire refuses construction
+
+- **Touches:** row 43 (`ASSUMED`).
+- **Found:** a policy offering `totp` or `recovery_code` on a route that wires neither would
+  find no usable factor for anyone, and `optional` would let every login through on the
+  password.
+- **Built:** `MfaAdapter` raises `mfa_factor_unwired` when it is built; the module does not
+  see specs, so it cannot refuse earlier.
+- **Class:** `spec-gap`.
+- **Action:** accepted by the maintainer, 2026-12-01; row 67.
+
+## D-421 — Ticket failures count on the principal key, which no completion resets
+
+- **Touches:** §5.6 steps 4, 7 and 9 and its lockout paragraph, and rows 45 and 53.
+- **Found:** counting on the first factor's login key alone gave each login of an account its
+  own budget, and a password re-check resets the login keys (row 45). A review of the RFC on
+  #1014 raised the second; the first was found while building. With the principal key as the
+  ticket's key, as for a first factor with no login string, a completed login reset the key
+  row 53 says no success resets.
+- **Built:** a ticket's failures count on its key and on the principal key, and both are
+  checked before an attempt. A first factor with no login string keys its ticket by the
+  principal key. A completed login resets the ticket's key only, and never the principal key,
+  even when the two are one. A TOTP enrolment's confirmation counts on the principal key
+  itself, so it adds only the ticket's key.
+- **Evidence:** `test_failures_lock_the_principal_whichever_login_started_the_ticket` and
+  `test_a_login_without_a_login_key_never_resets_the_principal_key`; the second fails with the
+  reset restored.
+- **Class:** `spec-gap`.
+- **Action:** accepted by the maintainer, 2026-12-01; row 68.
+
+## D-422 — The lock and ticket events carry their stage and factors
+
+- **Touches:** row 35 (`ASSUMED`).
+- **Built:** a locked ticket key emits `LOGIN_LOCKED` with
+  `details={"stage": "second_factor"}`, and `SECOND_FACTOR_REQUIRED` carries `factors`
+  (comma-joined) and `enrol`.
+- **Class:** `spec-gap`.
+- **Action:** accepted by the maintainer, 2026-12-01; row 69.
+
+## D-423 — The passkey rules wait for P5 and P6
+
+- **Touches:** §5.6's validation, the `mfa_factor_unavailable` backstop and `begin`.
+- **Built:** none of them on this branch. The `required` validation with `webauthn` and
+  `passkey_uv_satisfies_mfa=False` is subsumed, since `required` needs `totp` here.
+  `passkey_uv_satisfies_mfa` exists and nothing reads it. `webauthn` as a factor, its ceremony
+  in `mfa_challenge`, passkey enrolment and `password` after a passkey come with P6, and
+  wiring the passkey login to `completes_login` falls to whichever of P4 and P5 merges second
+  (row 40).
+- **Class:** `spec-gap`.
+- **Action:** accepted by the maintainer, 2026-12-01; row 70.
