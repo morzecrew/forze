@@ -269,6 +269,43 @@ async def test_staging_claiming_and_publishing_stamp_the_database_clock(
         )
 
 
+_BEFORE_DST = datetime(2027, 3, 27, 12, 0, tzinfo=UTC)
+"""Noon UTC the day before Berlin moves its clocks forward an hour."""
+
+
+@pytest.mark.parametrize("operation", ["retry", "reclaim"])
+async def test_a_day_long_window_is_24_hours_across_a_dst_change(
+    pg_client: PostgresClient, postgres_container, outbox_table: str, operation: str
+) -> None:
+    # Postgres adds a day-based interval in the session's time zone, so a day there can be 23
+    # hours long; a window is elapsed time.
+    dsn = postgres_container.get_connection_url().replace("postgresql+psycopg://", "postgresql://")
+
+    async with pg_clock(
+        pg_client, dsn, start=_BEFORE_DST.isoformat(), time_zone="Europe/Berlin"
+    ) as berlin:
+        store = _store(berlin.client, outbox_table)
+        await _seed(berlin.client, outbox_table, "row", created_at=_BEFORE_DST)
+
+        async with outbox_pass_scope(store):
+            (claim,) = await store.claim_pending()
+
+        if operation == "retry":
+            await store.mark_retry([claim.id], attempts=1, available_in=timedelta(days=1))
+            available_at = await berlin.client.fetch_value(
+                sql.SQL("SELECT available_at FROM {t}").format(
+                    t=sql.Identifier("public", outbox_table)
+                )
+            )
+
+            assert available_at == _BEFORE_DST + timedelta(hours=24)
+
+        else:
+            await berlin.advance(timedelta(hours=23, minutes=30))
+
+            assert await store.reclaim_stale_processing(stale_after=timedelta(days=1)) == 0
+
+
 @pytest.mark.parametrize("storage", ["retain", "consume"])
 async def test_a_retry_ripens_on_the_database_clock(
     clock: PgClock, outbox_table: str, storage: Literal["retain", "consume"]

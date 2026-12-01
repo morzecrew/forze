@@ -40,9 +40,13 @@ from forze_postgres.kernel.relation import resolve_postgres_qname
 # ----------------------- #
 
 _RETRY_DUE = sql.SQL(
-    "COALESCE(%(available_at)s::timestamptz, statement_timestamp() + %(available_in)s::interval)"
+    "COALESCE(%(available_at)s::timestamptz, "
+    "statement_timestamp() + make_interval(secs => %(available_in)s::double precision))"
 )
-"""A retry's due time: the instant given, or the delay given on the database clock."""
+"""A retry's due time: the instant given, or the delay given on the database clock.
+
+The delay goes in as seconds: Postgres adds a day-based interval in the session's time zone,
+where a day across a DST change is 23 or 25 hours long."""
 
 # ----------------------- #
 
@@ -612,7 +616,10 @@ class PostgresOutboxStore[M: BaseModel](
         error: str | None = None,
     ) -> int:
         check_retry_due(available_at=available_at, available_in=available_in)
-        due = {"available_at": available_at, "available_in": available_in}
+        due = {
+            "available_at": available_at,
+            "available_in": None if available_in is None else available_in.total_seconds(),
+        }
 
         if self.transactional_passes:
             return await self._update_claimed(
@@ -664,12 +671,15 @@ class PostgresOutboxStore[M: BaseModel](
         tenant_id = self.require_tenant_if_aware()
 
         tenant_filter = sql.SQL("")
+        # A window goes in as seconds, so a day is 24 hours whatever the session's time zone.
         cutoff = sql.SQL(
-            "%(bound)s" if isinstance(bound, datetime) else "statement_timestamp() - %(bound)s"
+            "%(bound)s"
+            if isinstance(bound, datetime)
+            else "statement_timestamp() - make_interval(secs => %(bound)s)"
         )
         params: dict[str, Any] = {
             "route": route,
-            "bound": bound,
+            "bound": bound if isinstance(bound, datetime) else bound.total_seconds(),
             "pending": OutboxStatus.PENDING.value,
             "processing": OutboxStatus.PROCESSING.value,
         }

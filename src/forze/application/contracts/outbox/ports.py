@@ -140,7 +140,8 @@ class OutboxQueryPort(Protocol):
         Returns claimed rows to ``pending`` with the durable retry counter set
         to *attempts* and the row invisible to :meth:`claim_pending` until
         *available_at*, or for *available_in* on the store's own clock where it
-        has one. Neither leaves them claimable at once (see :func:`check_retry_due`).
+        has one. Given neither, they are claimable at once; never give both (see
+        :func:`check_retry_due`).
         """
         ...  # pragma: no cover
 
