@@ -16,10 +16,13 @@ from uuid import uuid4
 import pytest
 
 from forze.application.contracts.authn import (
+    AuthnContext,
     AuthnEventKind,
     AuthnIdentity,
     AuthnSpec,
+    PasswordFactor,
     login_digest,
+    principal_digest,
 )
 from forze.application.execution import ExecutionContext, InvocationMetadata
 from forze.application.execution.operations import run_operation
@@ -244,6 +247,48 @@ class TestEmissionMatrix:
 
         # The session leg logs the principal out, as the real cascade's does.
         assert _kinds(mod) == [AuthnEventKind.LOGOUT, AuthnEventKind.PRINCIPAL_DEACTIVATED]
+        assert {e.principal_id for e in mod.state.authn_events} == {principal_id}
+
+    async def test_reauthenticate_failure_lock_and_success(self) -> None:
+        mod, ctx, _ = _env(
+            lockout=LockoutConfig(threshold=1, window=timedelta(minutes=15)),
+        )
+        principal_id = uuid4()
+        seed_password_account(
+            mod.state, login="alice", password="pw-1", principal_id=principal_id
+        )
+        port = ctx.authn.reauthentication(AUTHN_SPEC)
+        identity = AuthnIdentity(
+            principal_id=principal_id, context=AuthnContext(session_id="sid-1")
+        )
+
+        with bind_time_source(FrozenTimeSource(T0)):
+            with pytest.raises(CoreException) as wrong:
+                await port.reauthenticate(identity, PasswordFactor(password="wrong"))
+
+            assert wrong.value.code == "invalid_credentials"
+
+            with pytest.raises(CoreException) as locked:
+                await port.reauthenticate(identity, PasswordFactor(password="pw-1"))
+
+            assert locked.value.code == "login_locked"
+
+        with bind_time_source(FrozenTimeSource(T0 + timedelta(minutes=15))):
+            context = await port.reauthenticate(identity, PasswordFactor(password="pw-1"))
+
+        assert context.amr == frozenset({"pwd"})
+        assert context.session_id == "sid-1"
+        assert _kinds(mod) == [
+            AuthnEventKind.LOGIN_FAILED,
+            AuthnEventKind.LOGIN_LOCKED,
+            AuthnEventKind.REAUTHENTICATED,
+        ]
+
+        failed, lock, reauthenticated = mod.state.authn_events
+        assert failed.details == {"stage": "reauthenticate", "factor": "password"}
+        assert lock.details == {"stage": "reauthenticate"}
+        assert reauthenticated.details == {"factor": "password"}
+        assert failed.login_digest == lock.login_digest == principal_digest(principal_id)
         assert {e.principal_id for e in mod.state.authn_events} == {principal_id}
 
     async def test_raw_login_never_reaches_the_event_stream(self) -> None:

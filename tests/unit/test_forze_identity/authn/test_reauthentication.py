@@ -12,7 +12,7 @@ from __future__ import annotations
 import secrets
 from datetime import UTC, datetime, timedelta
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 from uuid import UUID, uuid4
 
 import attrs
@@ -26,6 +26,7 @@ from forze.application.contracts.authn import (
     AuthnEventKind,
     AuthnEventSink,
     AuthnIdentity,
+    AuthnSpec,
     IssuedTokens,
     PasswordFactor,
     RefreshTokenCredentials,
@@ -34,7 +35,7 @@ from forze.application.contracts.authn import (
     principal_digest,
 )
 from forze.application.integrations.authn import LockoutConfig, LoginLockoutGuard
-from forze.base.exceptions import CoreException
+from forze.base.exceptions import CoreException, exc
 from forze.base.primitives import FrozenTimeSource, bind_time_source
 from forze_identity.authn import AuthnDepsModule
 from forze_identity.authn.adapters import ReauthenticationAdapter
@@ -47,6 +48,10 @@ from forze_identity.authn.domain.models.account import (
     UpdatePasswordAccountCmd,
 )
 from forze_identity.authn.domain.models.session import ReadSession, Session
+from forze_identity.authn.execution import (
+    ConfigurableReauthentication,
+    build_authn_shared_services,
+)
 from forze_identity.authn.services import (
     AccessTokenService,
     Hs256Signer,
@@ -388,6 +393,28 @@ def test_the_adapter_refuses_to_run_without_a_lockout_unless_acknowledged() -> N
     )
 
 
+async def test_without_a_lockout_wrong_passwords_never_lock() -> None:
+    recheck = _Recheck(threshold=1)
+    recheck.adapter = attrs.evolve(recheck.adapter, lockout=None, acknowledge_no_lockout=True)
+    principal = uuid4()
+    await recheck.account(principal)
+
+    for _ in range(3):
+        with pytest.raises(CoreException) as wrong:
+            await recheck.check(_identity(principal), _WRONG)
+
+        assert wrong.value.code == "invalid_credentials"
+
+    with bind_time_source(recheck.clock):
+        assert await recheck.guard.locked_until(principal_digest(principal)) is None
+
+    await recheck.check(_identity(principal), _RIGHT)
+
+    assert [e.kind for e in recheck.sink.events] == [AuthnEventKind.LOGIN_FAILED] * 3 + [
+        AuthnEventKind.REAUTHENTICATED
+    ]
+
+
 def test_the_module_refuses_reauthentication_without_a_lockout_unless_acknowledged() -> None:
     with pytest.raises(CoreException) as refused:
         AuthnDepsModule(kernel=AUTHN_KERNEL, reauthentication={"main"})
@@ -396,6 +423,27 @@ def test_the_module_refuses_reauthentication_without_a_lockout_unless_acknowledg
 
     AuthnDepsModule(kernel=AUTHN_KERNEL, reauthentication={"main"}, acknowledge_no_lockout=True)
     AuthnDepsModule(kernel=AUTHN_KERNEL, reauthentication={"main"}, lockout=LockoutConfig())
+
+
+def test_the_module_refuses_reauthentication_without_kernel_password() -> None:
+    module = AuthnDepsModule(
+        kernel=attrs.evolve(AUTHN_KERNEL, password=None),
+        reauthentication={"main"},
+        acknowledge_no_lockout=True,
+    )
+
+    with pytest.raises(CoreException, match=r"reauthentication routes require kernel\.password"):
+        module()
+
+
+def test_the_factory_refuses_to_build_without_a_password_service() -> None:
+    factory = ConfigurableReauthentication(
+        shared=build_authn_shared_services(attrs.evolve(AUTHN_KERNEL, password=None)),
+        acknowledge_no_lockout=True,
+    )
+
+    with pytest.raises(CoreException, match=r"Reauthentication requires kernel\.password"):
+        factory(MagicMock(), AuthnSpec(name="main"))
 
 
 # ....................... #
@@ -614,6 +662,72 @@ async def test_reissue_without_a_session_id_is_unavailable(context: AuthnContext
         await stack.reissue(AuthnIdentity(principal_id=uuid4(), context=context))
 
     assert refused.value.code == "reauthentication_unavailable"
+
+
+async def test_reissue_rechecks_the_callers_api_key_before_any_write() -> None:
+    stack = _Stack()
+    principal = uuid4()
+    issued = await stack.issue(AuthnIdentity(principal_id=principal, context=_LOGIN))
+    identity = _rechecked(await stack.bound(issued, principal), _T0)
+    key_revocation = AsyncMock()
+    key_revocation.recheck_caller.side_effect = exc.authentication(
+        "API key revoked", code="api_key_revoked"
+    )
+    stack.lifecycle = attrs.evolve(stack.lifecycle, key_revocation=key_revocation)
+
+    with pytest.raises(CoreException) as refused:
+        await stack.reissue(identity)
+
+    assert refused.value.code == "api_key_revoked"
+    key_revocation.recheck_caller.assert_awaited_once_with()
+
+    # Nothing was rotated: the old session is untouched and its access token still verifies.
+    old = await stack.session(issued)
+    assert old.rotated_at is None
+    assert old.replaced_by is None
+    await stack.bound(issued, principal)
+
+
+def _stale_conflict() -> CoreException:
+    return exc.precondition("Revision mismatch", code="revision_mismatch")
+
+
+def _backend_conflict() -> CoreException:
+    conflict = exc.concurrency("Deadlock detected")
+    conflict.__cause__ = RuntimeError("deadlock detected")
+
+    return conflict
+
+
+@pytest.mark.parametrize(
+    ("error", "stale"),
+    [(_stale_conflict, True), (_backend_conflict, False)],
+    ids=["stale", "backend-conflict"],
+)
+async def test_a_reissue_whose_rotation_write_conflicts(error: Any, stale: bool) -> None:
+    # A refresh or a revocation wrote the old session between its read and its rotation.
+    stack = _Stack()
+    principal = uuid4()
+    issued = await stack.issue(AuthnIdentity(principal_id=principal, context=_LOGIN))
+    identity = _rechecked(await stack.bound(issued, principal), _T0)
+    conflict = error()
+    session_cmd = MagicMock(wraps=stack.sessions)
+    session_cmd.spec = stack.sessions.spec
+    session_cmd.update = AsyncMock(side_effect=conflict)
+    stack.lifecycle = attrs.evolve(stack.lifecycle, session_cmd=session_cmd)
+
+    with pytest.raises(CoreException) as refused:
+        await stack.reissue(identity)
+
+    session_cmd.update.assert_awaited_once()
+
+    if stale:
+        assert refused.value.code == "session_revoked"
+        assert refused.value.__cause__ is conflict
+
+    else:
+        # The backend aborted the transaction with it: it propagates as it is.
+        assert refused.value is conflict
 
 
 # ....................... #
