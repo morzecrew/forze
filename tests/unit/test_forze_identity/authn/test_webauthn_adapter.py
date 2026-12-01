@@ -323,6 +323,32 @@ class TestAssertion:
 
         assert await _refused_at(login(adapter, device)) == "credential"
 
+    async def test_a_retried_write_keeps_the_later_use_time(self) -> None:
+        ctx = _context()
+        _, device, principal, _ = await _enrolled(ctx)
+        qry, inner = ctx.doc.query(webauthn_credential_spec), ctx.doc.command(webauthn_credential_spec)
+
+        with frozen_clock() as clock:
+            later = clock.instant + timedelta(minutes=5)
+
+            async def another_login() -> CoreException:
+                row = await qry.find(filters={"$values": {"principal_id": principal}})
+                assert row is not None
+                await inner.update(
+                    row.id,
+                    row.rev,
+                    UpdateWebAuthnCredentialCmd(last_used_at=later),
+                    return_new=False,
+                    merge=False,
+                )
+                return _stale()
+
+            await login(webauthn_adapter(ctx, cmd=_Scripted(inner, "update", another_login)), device)
+
+        stored = await qry.find(filters={"$values": {"principal_id": principal}})
+        assert stored is not None and stored.last_used_at == later
+        assert stored.sign_count == 1
+
     @pytest.mark.parametrize("before", [(), (_stale(),)])
     async def test_a_write_failing_otherwise_propagates(self, before: tuple[Any, ...]) -> None:
         ctx = _context()
@@ -778,6 +804,29 @@ class TestRegistration:
         ceremony = await adapter.begin_registration(identity)
         response = authenticator().create(ceremony.options)
         response["response"]["attestationObject"] = _b64(b"\xff\x00")
+        presented = WebAuthnRegistrationCredentials(
+            ceremony_id=ceremony.ceremony_id, credential=response
+        )
+
+        assert (
+            await _refused_at(
+                adapter.finish_registration(identity, presented),
+                code="webauthn_registration_failed",
+            )
+            == "attestation_object"
+        )
+
+    async def test_an_attestation_whose_auth_data_is_not_bytes_is_refused_before_parsing(
+        self,
+    ) -> None:
+        adapter = webauthn_adapter(_context())
+        identity = AuthnIdentity(principal_id=uuid4())
+        ceremony = await adapter.begin_registration(identity)
+        response = authenticator().create(ceremony.options)
+        # An integer the parser would take as a buffer size; 37 parses, so the guard must act.
+        response["response"]["attestationObject"] = _b64(
+            cbor_encode({"fmt": "none", "attStmt": {}, "authData": 37})
+        )
         presented = WebAuthnRegistrationCredentials(
             ceremony_id=ceremony.ceremony_id, credential=response
         )

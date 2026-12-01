@@ -510,6 +510,12 @@ class WebAuthnAdapter(WebAuthnVerifierPort, WebAuthnCeremonyPort):
         self._check_client_data(response.parts["clientDataJSON"], kind="webauthn.create", row=row)
 
         try:
+            decoded = cbor.decode(response.parts["attestationObject"])
+
+            # fido2 hands authData to a bytes constructor, which reads an integer as a size.
+            if not isinstance(decoded, dict) or not isinstance(decoded.get("authData"), bytes):
+                raise _Refused("attestation_object")
+
             attestation = AttestationObject(response.parts["attestationObject"])
 
         except _PARSE_ERRORS:
@@ -727,8 +733,13 @@ class WebAuthnAdapter(WebAuthnVerifierPort, WebAuthnCeremonyPort):
         if fresh is None or not fresh.is_active:
             raise _Refused("credential")
 
-        # Never write a count below the one the other login wrote.
+        # Never write a count below the one the other login wrote, nor an older use time.
         await self._check_counter(fresh, auth.counter)
+
+        used = dto.last_used_at
+
+        if used is not None and fresh.last_used_at is not None and fresh.last_used_at > used:
+            dto = dto.model_copy(update={"last_used_at": fresh.last_used_at})
 
         try:
             await self.cmd.update(fresh.id, fresh.rev, dto, return_new=False, merge=False)

@@ -541,7 +541,7 @@ the browser's response.
 
 | Setting | Default | Refused |
 |---|---|---|
-| `rp_id`, `rp_name` | required | an IP address; a dotless id other than `localhost`; non-ASCII (give punycode); anything but a lowercase host name |
+| `rp_id`, `rp_name` | required | an IP address, in any spelling a browser reads as one (`127.1`); a dotless id other than `localhost`; non-ASCII (give punycode); anything but a lowercase host name |
 | `origins` | required | anything but an exact `scheme://host[:port]` with a lowercase host name (no percent escapes); a scheme other than `https`, except `http://localhost`; a host that is neither `rp_id` nor under it; a default port, which the browser never sends |
 | `user_verification` | `required` | values outside `required`, `preferred`, `discouraged` |
 | `attestation` | `none` | anything else: attestation is not verified |

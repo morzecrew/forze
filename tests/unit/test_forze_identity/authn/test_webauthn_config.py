@@ -65,6 +65,10 @@ def test_localhost_over_http_is_allowed() -> None:
     [
         ("127.0.0.1", "IP address"),
         ("::1", "IP address"),
+        # Spellings a browser reads as IPv4 although Python's parser does not.
+        ("127.1", "IP address"),
+        ("0x7f.1", "IP address"),
+        ("app.example.123", "IP address"),
         ("intranet", "no dot"),
         ("", "no dot"),
         ("пример.рф", "punycode"),

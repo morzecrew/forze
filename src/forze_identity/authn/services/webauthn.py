@@ -58,6 +58,10 @@ def _check_rp_id(rp_id: str) -> None:
     else:
         _refuse(f"WebAuthnConfig.rp_id {rp_id!r} is an IP address, which browsers refuse")
 
+    # A browser reads a host whose last label is a number as an IPv4 address (127.1, 0x7f.1).
+    if re.fullmatch(r"[0-9]+|0x[0-9a-f]*", rp_id.rsplit(".", 1)[-1]):
+        _refuse(f"WebAuthnConfig.rp_id {rp_id!r} reads as an IP address, which browsers refuse")
+
     if "." not in rp_id and rp_id != "localhost":
         _refuse(f"WebAuthnConfig.rp_id {rp_id!r} has no dot, and only 'localhost' may")
 
