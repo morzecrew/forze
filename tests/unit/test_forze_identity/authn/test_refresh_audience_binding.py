@@ -237,6 +237,23 @@ async def test_a_token_carrying_a_context_is_bound_to_its_audience() -> None:
     assert await _live(sessions) == 1
 
 
+async def test_a_reissued_token_is_bound_to_its_audience() -> None:
+    sessions = _store()
+    api, admin = _lifecycle(sessions, "api"), _lifecycle(sessions, "admin")
+    principal = uuid4()
+    issued = await api.issue_tokens(AuthnIdentity(principal_id=principal))
+    sid = (await api.access_svc.verify_token(issued.access.token.token))["sid"]
+    recheck = AuthnContext(amr=frozenset({"pwd"}), auth_time=utcnow(), session_id=sid)
+
+    reissued = _refresh(
+        await api.reissue_tokens(AuthnIdentity(principal_id=principal, context=recheck))
+    )
+
+    await _refused(admin, reissued)
+    assert await _live(sessions) == 1
+    assert (await api.refresh_tokens(reissued)).refresh is not None
+
+
 async def test_a_token_crafted_from_a_bound_digest_input_finds_nothing() -> None:
     # The unbound lookup digests whatever bytes a token decodes to. A token whose bytes are
     # another token's bound digest input must not reach that token's session through it.

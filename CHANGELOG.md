@@ -51,7 +51,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Step-up for sensitive operations.** `RecentAuthRequired(max_age=..., amr=...)` refuses with `insufficient_user_authentication` unless the caller logged in recently. A login records `AuthnIdentity.context` (`amr`, `auth_time`) in its access and refresh tokens; a refresh or tenant switch copies it.
 
+- **Step-up without a new login.** With `MfaPolicy(reauthentication=True)` on the spec, `reauthenticate` (`POST /reauthenticate`) checks the password again and rotates the session, `auth_time` now. Failures count as failed logins: `AuthnDepsModule(reauthentication=...)` needs `lockout` or `acknowledge_no_lockout=True`.
+
 ### Changed
+
+- **`TokenLifecyclePort` gains `reissue_tokens(identity)`** (**Breaking**): a lifecycle implementing the port itself must add it, or raise `reauthentication_unavailable`. `AuthnKernelOp` gains `REAUTHENTICATE`, registered only with `MfaPolicy(reauthentication=True)`, so `include=set(AuthnKernelOp)` needs that policy.
 
 - **Startup refuses a database-bookkept table whose revision trigger is `UPDATE OF` some columns** (**Breaking**): an update naming none of them left `rev` as it was. Make it fire on every update, or use `forze_bump_revision`.
 

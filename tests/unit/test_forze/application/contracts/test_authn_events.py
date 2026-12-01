@@ -59,6 +59,7 @@ class TestAuthnEventKind:
             "login_succeeded",
             "login_failed",
             "login_locked",
+            "reauthenticated",
             "token_refreshed",
             "refresh_reuse_detected",
             "refresh_superseded",
