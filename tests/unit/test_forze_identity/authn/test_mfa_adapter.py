@@ -383,6 +383,24 @@ class TestVerify:
                 "login_locked",
             )
 
+    async def test_a_login_without_a_login_key_never_resets_the_principal_key(self) -> None:
+        # The ticket's key is then the principal's, which a success must leave to expire.
+        env = _Env(threshold=2)
+        principal = uuid4()
+
+        with frozen_clock() as clock:
+            enrolment = await enrol(totp_adapter(env.ctx), principal, clock.instant)
+            await env.guard.record_failure(principal_digest(principal))
+            pending = await env.mfa.begin(first_factor(principal, clock.instant), lockout_key=None)
+            assert pending is not None
+            clock.instant += timedelta(seconds=30)
+            await env.mfa.verify(
+                pending.ticket, TotpFactor(code=code_for(enrolment, clock.instant))
+            )
+            await env.guard.record_failure(principal_digest(principal))
+
+            assert await env.guard.locked_until(principal_digest(principal)) is not None
+
 
 class TestEnrolmentTicket:
     async def test_challenge_starts_an_enrolment_and_verify_confirms_it(self) -> None:

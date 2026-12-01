@@ -378,10 +378,11 @@ class MfaAdapter(MfaPort):
     ) -> None:
         """Reset the first factor's key and emit the login's one ``LOGIN_SUCCEEDED``.
 
-        The principal's key is shared with the re-checks and only expires with its window.
+        The principal's key is shared with the re-checks and only expires with its window, even
+        when it is the first factor's, as for a first factor with no login string.
         """
 
-        if self.lockout is not None:
+        if self.lockout is not None and key != principal_digest(principal_id):
             await self.lockout.record_success(key)
 
         if self.events is not None:
