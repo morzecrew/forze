@@ -28,6 +28,7 @@ from tests.support.webauthn_conformance import (
     WEBAUTHN_SPECS,
     run_concurrent_duplicate_scenario,
     run_concurrent_login_scenario,
+    run_paging_scenario,
     run_passkey_scenario,
 )
 
@@ -72,3 +73,7 @@ async def test_concurrent_logins_of_one_passkey(pg_client: PostgresClient) -> No
 
 async def test_one_credential_id_registered_twice_at_once(pg_client: PostgresClient) -> None:
     await run_concurrent_duplicate_scenario(await _context(pg_client))
+
+
+async def test_a_list_past_one_page(pg_client: PostgresClient) -> None:
+    await run_paging_scenario(await _context(pg_client))

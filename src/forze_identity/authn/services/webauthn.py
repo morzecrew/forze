@@ -231,11 +231,11 @@ def _keyed(pepper: bytes, label: str, login: str, *extra: bytes) -> bytes:
     return hmac.new(pepper, b"|".join((message, *extra)), hashlib.sha256).digest()
 
 
-def user_handle(pepper: bytes, principal_id: UUID) -> str:
-    """The principal's user handle: keyed by the pepper, so it says nothing, and derived, so
-    every registration names the same account on the authenticator."""
+def user_handle(pepper: bytes, rp_id: str, principal_id: UUID) -> str:
+    """A user handle for the principal at the relying party: an HMAC of both ids under the
+    pepper, so it says nothing and two relying parties cannot match their handles."""
 
-    return b64url(_keyed(pepper, "user-handle", str(principal_id)))
+    return b64url(_keyed(pepper, "user-handle", f"{rp_id}:{principal_id}"))
 
 
 def hinted_credential_ids(

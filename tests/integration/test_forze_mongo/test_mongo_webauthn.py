@@ -18,6 +18,7 @@ from tests.support.execution_context import context_from_deps
 from tests.support.webauthn_conformance import (
     WEBAUTHN_SPECS,
     run_concurrent_login_scenario,
+    run_paging_scenario,
     run_passkey_scenario,
 )
 
@@ -48,3 +49,7 @@ async def test_register_log_in_revoke_and_deactivate(mongo_client: MongoClient) 
 
 async def test_concurrent_logins_of_one_passkey(mongo_client: MongoClient) -> None:
     await run_concurrent_login_scenario(_context(mongo_client))
+
+
+async def test_a_list_past_one_page(mongo_client: MongoClient) -> None:
+    await run_paging_scenario(_context(mongo_client))

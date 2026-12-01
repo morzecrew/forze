@@ -28,6 +28,7 @@ from forze_identity.authn.adapters.webauthn_credentials import (
     WebAuthnCredentialLifecycleAdapter,
 )
 from forze_identity.authn.application.specs import challenge_spec, webauthn_credential_spec
+from forze_identity.authn.domain.models.webauthn import CreateWebAuthnCredentialCmd
 from forze_identity.authn.services import WebAuthnConfig
 from forze_identity.authn.testing import SoftwareAuthenticator
 from tests.support.second_factor_conformance import GatedReads, challenge_store
@@ -48,8 +49,9 @@ def webauthn_adapter(ctx: ExecutionContext, **kwargs: Any) -> WebAuthnAdapter:
     kwargs.setdefault("config", CONFIG)
     kwargs.setdefault("qry", ctx.doc.query(webauthn_credential_spec))
     kwargs.setdefault("cmd", ctx.doc.command(webauthn_credential_spec))
+    kwargs.setdefault("challenges", challenge_store(ctx))
 
-    return WebAuthnAdapter(challenges=challenge_store(ctx), **kwargs)
+    return WebAuthnAdapter(**kwargs)
 
 
 def lifecycle_adapter(ctx: ExecutionContext, **kwargs: Any) -> WebAuthnCredentialLifecycleAdapter:
@@ -216,3 +218,27 @@ async def run_concurrent_duplicate_scenario(ctx: ExecutionContext) -> None:
         "passed",
         "webauthn_registration_failed",
     ]
+
+
+async def run_paging_scenario(ctx: ExecutionContext) -> None:
+    """A principal holding more passkeys than one page reads lists every one, oldest first."""
+
+    adapter, lifecycle = webauthn_adapter(ctx), lifecycle_adapter(ctx)
+    principal = uuid4()
+    first = await register(adapter, authenticator(), principal)
+    row = await ctx.doc.query(webauthn_credential_spec).find(
+        filters={"$values": {"credential_id": first.credential_id}}
+    )
+    assert row is not None
+    template = row.model_dump(include=set(CreateWebAuthnCredentialCmd.model_fields))
+    await ctx.doc.command(webauthn_credential_spec).create_many(
+        [
+            CreateWebAuthnCredentialCmd(**template | {"credential_id": f"extra-{i:03d}"})
+            for i in range(250)
+        ]
+    )
+
+    listed = await lifecycle.list_principal(principal)
+
+    assert len(listed) == 251 and len({info.credential_id for info in listed}) == 251
+    assert listed[0].credential_id == first.credential_id

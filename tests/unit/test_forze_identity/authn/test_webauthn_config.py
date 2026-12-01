@@ -6,13 +6,18 @@ import subprocess
 import sys
 from datetime import timedelta
 from typing import Any
+from uuid import uuid4
 
 import pytest
 
 from forze.base.exceptions import CoreException
 from forze_identity.authn.adapters.webauthn import check_algorithms
 from forze_identity.authn.services import WebAuthnConfig
-from forze_identity.authn.services.webauthn import b64url_decode, hinted_credential_ids
+from forze_identity.authn.services.webauthn import (
+    b64url_decode,
+    hinted_credential_ids,
+    user_handle,
+)
 
 pytestmark = pytest.mark.unit
 
@@ -184,3 +189,11 @@ def test_a_hinted_answer_past_the_cap_still_lists_exactly_the_cap() -> None:
 
     # The oldest ten, no decoy: the same length as any other login's answer.
     assert sorted(listed) == real[:10]
+
+
+def test_a_derived_handle_differs_by_relying_party() -> None:
+    principal = uuid4()
+
+    assert user_handle(b"p" * 32, "a.example", principal) != user_handle(
+        b"p" * 32, "b.example", principal
+    )

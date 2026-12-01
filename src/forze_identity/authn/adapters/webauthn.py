@@ -267,12 +267,7 @@ class WebAuthnAdapter(WebAuthnVerifierPort, WebAuthnCeremonyPort):
             logger.info("webauthn.registration_refused", step="max_credentials")
             raise _registration_failed()
 
-        # A live passkey's handle first, so a pepper rotation leaves the account as it was.
-        handle = (
-            active[0].user_handle
-            if active
-            else user_handle(self.challenges.token_svc.pepper, principal_id)
-        )
+        handle = await self._user_handle(principal_id)
         challenge = b64url(secure_random_bytes(_RANDOM_BYTES))
         account = (
             await find_password_account_by_principal_id(self.pa_qry, principal_id)
@@ -311,6 +306,22 @@ class WebAuthnAdapter(WebAuthnVerifierPort, WebAuthnCeremonyPort):
         )
 
     # ....................... #
+
+    async def _user_handle(self, principal_id: UUID) -> str:
+        """The handle of the principal's first passkey, revoked or not, so a new passkey replaces
+        one left on the authenticator instead of naming a second account, whatever the pepper
+        has become; for a principal without one, a handle keyed from the principal."""
+
+        first = await self.qry.find_many(
+            filters={"$values": {"principal_id": principal_id}},
+            pagination={"limit": 1},
+            sorts={"id": "asc"},
+        )
+
+        if first.hits:
+            return first.hits[0].user_handle
+
+        return user_handle(self.challenges.token_svc.pepper, self.config.rp_id, principal_id)
 
     async def begin_login(self, login_hint: str | None) -> WebAuthnCeremony:
         if login_hint is not None and not self.config.login_hints:
@@ -413,9 +424,12 @@ class WebAuthnAdapter(WebAuthnVerifierPort, WebAuthnCeremonyPort):
 
         challenge = members.get("challenge")
 
-        # The issued spelling, not its bytes: a padded spelling decodes alike.
-        if not isinstance(challenge, str) or not hmac.compare_digest(
-            challenge.encode(), str(row.payload["challenge"]).encode()
+        # The issued spelling, not its bytes: a padded spelling decodes alike. The issued one is
+        # ASCII, so anything else (a lone surrogate, say) is refused before it is encoded.
+        if (
+            not isinstance(challenge, str)
+            or not challenge.isascii()
+            or not hmac.compare_digest(challenge.encode(), str(row.payload["challenge"]).encode())
         ):
             raise _Refused("challenge")
 

@@ -39,14 +39,20 @@ from forze_identity.authn.adapters.credential_deactivation import (
     AuthnCredentialDeactivationHelper,
 )
 from forze_identity.authn.adapters.webauthn import WebAuthnAdapter
+from forze_identity.authn.adapters.webauthn_credentials import principal_credentials
 from forze_identity.authn.application.specs import (
+    challenge_spec,
     password_account_spec,
     webauthn_credential_spec,
 )
 from forze_identity.authn.domain.models.account import CreatePasswordAccountCmd
-from forze_identity.authn.domain.models.webauthn import CreateWebAuthnCredentialCmd
+from forze_identity.authn.domain.models.webauthn import (
+    CreateWebAuthnCredentialCmd,
+    UpdateWebAuthnCredentialCmd,
+)
 from forze_identity.authn.services import (
     AdmittedSession,
+    ChallengeTokenService,
     FreshEpoch,
     RevocationStates,
     WebAuthnConfig,
@@ -247,6 +253,12 @@ class TestAssertion:
 
         assert await _refused_at(login(adapter, device)) == step
 
+    async def test_a_challenge_that_is_not_ascii_is_refused(self) -> None:
+        adapter, device, _, _ = await _enrolled()
+        device.client_data = {"challenge": "\ud800"}
+
+        assert await _refused_at(login(adapter, device)) == "challenge"
+
     async def test_a_padded_spelling_of_the_challenge_is_refused(self) -> None:
         adapter, device, _, _ = await _enrolled()
         ceremony = await adapter.begin_login(None)
@@ -358,7 +370,12 @@ class TestAssertion:
         adapter, _, _, _ = await _enrolled()
         stranger = authenticator()
         stranger.create(
-            {"rp": {"id": CONFIG.rp_id}, "user": {"id": _b64(b"u")}, "challenge": _b64(b"c")}
+            {
+                "rp": {"id": CONFIG.rp_id},
+                "user": {"id": _b64(b"u")},
+                "challenge": _b64(b"c"),
+                "authenticatorSelection": {"residentKey": "required"},
+            }
         )
 
         assert await _refused_at(login(adapter, stranger)) == "credential"
@@ -476,6 +493,24 @@ class TestUserHandle:
         assert len(handles) == 1
         other = await adapter.begin_registration(AuthnIdentity(principal_id=uuid4()))
         assert other.options["user"]["id"] not in handles
+
+    async def test_the_handle_holds_across_a_pepper_rotation_and_a_revocation(self) -> None:
+        ctx = _context()
+        lifecycle = lifecycle_adapter(ctx)
+        me = AuthnIdentity(principal_id=uuid4())
+        info = await register(webauthn_adapter(ctx), authenticator(), me.principal_id)
+        before = (await webauthn_adapter(ctx).begin_registration(me)).options["user"]["id"]
+        await lifecycle.revoke(me, info.credential_id)
+        rotated = AuthnChallengeStore(
+            token_svc=ChallengeTokenService(pepper=b"r" * 32),
+            qry=ctx.doc.query(challenge_spec),
+            cmd=ctx.doc.command(challenge_spec),
+        )
+
+        after = await webauthn_adapter(ctx, challenges=rotated).begin_registration(me)
+
+        # The revoked passkey may still sit on the authenticator: the new one replaces it.
+        assert after.options["user"]["id"] == before
 
 
 # ....................... #
@@ -637,6 +672,7 @@ class TestRegistration:
             ({"algorithm": -36}, {}, "algorithm"),
             ({"credential_id_length": 1024}, {}, "response"),
             ({}, {"topOrigin": ORIGIN}, "origin"),
+            ({}, {"challenge": "\ud800"}, "challenge"),
         ],
     )
     async def test_a_registration_failing_a_check_is_refused(
@@ -961,6 +997,27 @@ class TestLifecycle:
         assert sink.events[0].details["revoked_by"] == "owner"
         assert await outcome(login(adapter, device)) == "invalid_credentials"
 
+    async def test_a_passkey_revoked_between_pages_shifts_no_other(self) -> None:
+        ctx = _context()
+        _, _, principal, _ = await _enrolled(ctx)
+        qry, cmd = ctx.doc.query(webauthn_credential_spec), ctx.doc.command(webauthn_credential_spec)
+        row = await qry.find(filters={"$values": {"principal_id": principal}})
+        assert row is not None
+        template = row.model_dump(include=set(CreateWebAuthnCredentialCmd.model_fields))
+        await cmd.create_many(
+            [
+                CreateWebAuthnCredentialCmd(**template | {"credential_id": f"extra-{i:03d}"})
+                for i in range(250)
+            ]
+        )
+        reads = _RevokesAfterFirstPage(qry, cmd, row)
+
+        active = await principal_credentials(reads, principal, active=True)  # type: ignore[arg-type]
+
+        # The first page held the revoked one; the second must still start at the 201st.
+        assert len({r.credential_id for r in active}) == 251
+        assert "extra-199" in {r.credential_id for r in active}
+
     async def test_a_list_holds_every_passkey_past_one_page(self) -> None:
         ctx = _context()
         _, _, principal, _ = await _enrolled(ctx)
@@ -1099,3 +1156,28 @@ class _Scripted:
             return await getattr(self.inner, name)(*args, **kwargs)
 
         return call
+
+
+class _RevokesAfterFirstPage:
+    """Passkey reads that revoke *victim* once the first page is read, as a concurrent revocation
+    would."""
+
+    def __init__(self, inner: Any, cmd: Any, victim: Any) -> None:
+        self.inner, self.cmd, self.victim, self.pages = inner, cmd, victim, 0
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.inner, name)
+
+    async def find_many(self, *args: Any, **kwargs: Any) -> Any:
+        page = await self.inner.find_many(*args, **kwargs)
+        self.pages += 1
+
+        if self.pages == 1:
+            await self.cmd.update(
+                self.victim.id,
+                self.victim.rev,
+                UpdateWebAuthnCredentialCmd(is_active=False),
+                return_new=False,
+            )
+
+        return page

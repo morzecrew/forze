@@ -9,6 +9,7 @@ from forze.testing import context_from_deps
 from forze_mock import MockDepsModule
 from tests.support.webauthn_conformance import (
     run_concurrent_login_scenario,
+    run_paging_scenario,
     run_passkey_scenario,
 )
 
@@ -27,3 +28,7 @@ async def test_register_log_in_revoke_and_deactivate() -> None:
 
 async def test_concurrent_logins_of_one_passkey() -> None:
     await run_concurrent_login_scenario(_context())
+
+
+async def test_a_list_past_one_page() -> None:
+    await run_paging_scenario(_context())
