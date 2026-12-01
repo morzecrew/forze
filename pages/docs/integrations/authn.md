@@ -368,12 +368,14 @@ module = AuthnDepsModule(
 ```
 
 `build_authn_registry(spec)` then registers `reauthenticate` behind `AuthnRequired`, and
-`attach_authn_routes` serves it as `POST /reauthenticate` with a `{"password": ...}` body. It
-answers a token pair like login. In cookie mode it rotates both cookies behind the same CSRF
+`attach_authn_routes` serves it as `POST /reauthenticate` with a `{"password": ...}` body, or
+`{"totp_code": ...}` on a route that also offers TOTP (`MfaPolicy(factors={"totp"})` and
+`AuthnDepsModule(totp=...)`). It answers a token pair like login. In cookie mode it rotates both cookies behind the same CSRF
 gate. Without `MfaPolicy(reauthentication=True)` nothing registers, so the routes and the
 OpenAPI document stay as they were.
 
-**What changes.** The new tokens carry `amr` of `pwd` alone and an `auth_time` of now. The
+**What changes.** The new tokens carry the checked factor's `amr` alone, `pwd` or `otp`, and an
+`auth_time` of now. The
 methods are replaced, not merged: one `auth_time` cannot say which of several methods was
 recent, so a password re-check after a two-factor login does not satisfy a guard asking for
 `otp`. The old session is marked rotated, as a refresh marks it. Its access token stops
@@ -389,7 +391,9 @@ latest window ends. So failed logins and wrong re-checks reach the threshold tog
 guessing here locks the password login as well. A right password resets the login keys; the
 principal key is shared with the other factors and only expires with its window, so a right
 password never clears another factor's guessing run. A principal
-without a password account counts on its principal key alone. `AuthnDepsModule` refuses
+without a password account counts on its principal key alone, and so does a TOTP code, which
+has no login string: wrong codes lock re-checks, not the password login. A code is accepted
+once, so one already used to confirm or re-check is refused. `AuthnDepsModule` refuses
 `reauthentication` routes without `lockout` (`reauthentication_lockout_missing`) unless you pass
 `acknowledge_no_lockout=True`, and routes missing from `token_lifecycle`
 (`reauthentication_token_lifecycle_missing`).
@@ -402,6 +406,8 @@ without a password account counts on its principal key alone. `AuthnDepsModule` 
 | a delegated identity | `delegate_denied` (403) |
 | no session to rotate: an API key or an external IdP's token | `reauthentication_unavailable` (403) |
 | a wrong password, or a principal without a password account | `invalid_credentials` (401) |
+| a wrong, spent or unenrolled TOTP code, or any code on a route without TOTP | `invalid_credentials` (401) |
+| a body with neither or both of `password` and `totp_code` | validation error (422) |
 | a locked principal | `login_locked` (429) |
 | a session revoked, rotated or expired since the token was issued | `session_revoked` (401) |
 
@@ -409,9 +415,9 @@ A session issued before the context existed carries only its session id. The gua
 it, and `reauthenticate` can rotate it into a session with a full context. A tenant switch
 from it writes no `amr` claim.
 
-Events: a wrong password emits `LOGIN_FAILED` with `details` `stage="reauthenticate"` and
-`factor="password"`, and a right one `REAUTHENTICATED`. The mock module serves the operation
-over its seeded passwords and counts on its own `lockout`; without one it refuses the same way,
+Events: a wrong factor emits `LOGIN_FAILED` with `details` `stage="reauthenticate"` and
+`factor` `"password"` or `"totp"`, and a right one `REAUTHENTICATED`. The mock module serves the
+operation over its seeded passwords, refuses every TOTP code, and counts on its own `lockout`; without one it refuses the same way,
 unless `MockDepsModule(acknowledge_no_lockout=True)`.
 
 ## Check sessions and API keys from Redis

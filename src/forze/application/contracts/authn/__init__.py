@@ -117,6 +117,7 @@ from .value_objects import (
     PasswordFactor,
     RefreshTokenCredentials,
     TotpEnrolment,
+    TotpFactor,
     VerifiedAssertion,
     is_amr_method,
 )
@@ -220,6 +221,7 @@ __all__ = [
     "TokenVerifierDepPort",
     "TokenVerifierPort",
     "TotpEnrolment",
+    "TotpFactor",
     "TotpLifecycleDepKey",
     "TotpLifecycleDepPort",
     "TotpLifecyclePort",

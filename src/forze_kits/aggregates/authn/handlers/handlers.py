@@ -16,6 +16,7 @@ from forze.application.contracts.authn import (
     RefreshTokenCredentials,
     RefreshTokenReuseError,
     TokenLifecyclePort,
+    TotpFactor,
 )
 from forze.application.contracts.execution import Handler
 from forze.base.exceptions import CoreException, ExceptionKind, exc
@@ -251,10 +252,12 @@ class AuthnReauthenticate(Handler[AuthnReauthenticateRequestDTO, AuthnTokenRespo
                 code="reauthentication_unavailable",
             )
 
-        context = await self.reauthentication.reauthenticate(
-            identity,
-            PasswordFactor(password=args.password),
+        factor = (
+            TotpFactor(code=args.totp_code)
+            if args.totp_code is not None
+            else PasswordFactor(password=args.password or "")
         )
+        context = await self.reauthentication.reauthenticate(identity, factor)
 
         async with self.tx():
             tokens = await self.token_lifecycle.reissue_tokens(

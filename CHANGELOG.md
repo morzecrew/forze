@@ -51,7 +51,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Step-up for sensitive operations.** `RecentAuthRequired(max_age=..., amr=...)` refuses with `insufficient_user_authentication` unless the caller logged in recently. A login records `AuthnIdentity.context` (`amr`, `auth_time`) in its access and refresh tokens; a refresh or tenant switch copies it.
 
-- **Step-up without a new login.** With `MfaPolicy(reauthentication=True)` on the spec, `reauthenticate` (`POST /reauthenticate`) checks the password again and rotates the session, `auth_time` now. Failures count as failed logins: `AuthnDepsModule(reauthentication=...)` needs `lockout` or `acknowledge_no_lockout=True`.
+- **Step-up without a new login.** With `MfaPolicy(reauthentication=True)` on the spec, `reauthenticate` (`POST /reauthenticate`) checks the password, or a TOTP code where the route offers TOTP, again and rotates the session, `auth_time` now. Failures count as failed logins: `AuthnDepsModule(reauthentication=...)` needs `lockout` or `acknowledge_no_lockout=True`.
 
 - **Authenticator apps (TOTP).** With `AuthnSpec(mfa=MfaPolicy(factors={"totp"}))` and `AuthnDepsModule(totp=..., totp_config=TotpConfig(issuer=...))`, a user enrols at `POST /totp/enrolment`, confirms with a code, and disables at `DELETE /totp` after a recent login. Each code passes once.
 

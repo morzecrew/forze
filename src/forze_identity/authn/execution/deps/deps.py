@@ -929,6 +929,9 @@ class ConfigurableReauthentication:
     acknowledge_no_lockout: bool = attrs.field(default=False)
     """Accept re-checks without a lockout guard."""
 
+    totp: "ConfigurableTotpLifecycle | None" = attrs.field(default=None)
+    """The route's TOTP, so a code can be checked again; ``None`` refuses codes."""
+
     # ....................... #
 
     def __call__(self, ctx: ExecutionContext, spec: AuthnSpec) -> ReauthenticationPort:
@@ -948,6 +951,7 @@ class ConfigurableReauthentication:
             ),
             acknowledge_no_lockout=self.acknowledge_no_lockout,
             events=_resolve_events(ctx, spec),
+            totp=self.totp.build(ctx) if self.totp is not None else None,
         )
 
 
@@ -1130,6 +1134,11 @@ class ConfigurableTotpLifecycle:
 
     def __call__(self, ctx: ExecutionContext, spec: AuthnSpec) -> TotpLifecyclePort:
         _ = spec
+
+        return self.build(ctx)
+
+    def build(self, ctx: ExecutionContext) -> TotpAdapter:
+        """The adapter, which also verifies codes for the route's other flows."""
 
         pa_qry = (
             ctx.doc.query(password_account_spec)

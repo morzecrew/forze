@@ -609,6 +609,22 @@ class AuthnDepsModule(DepsModule):
                 ),
             )
 
+        # One factory per TOTP route, shared by its lifecycle and its code re-checks.
+        totp_factories = (
+            {
+                name: ConfigurableTotpLifecycle(
+                    route=name,
+                    shared=shared,
+                    config=self.totp_config,
+                    lockout=self.lockout,
+                    lockout_counter_route=self.lockout_counter_route,
+                )
+                for name in totp
+            }
+            if self.totp_config is not None
+            else {}
+        )
+
         if ra:
             merged = merged.merge(
                 Deps.routed(
@@ -619,6 +635,7 @@ class AuthnDepsModule(DepsModule):
                                 lockout=self.lockout,
                                 lockout_counter_route=self.lockout_counter_route,
                                 acknowledge_no_lockout=self.acknowledge_no_lockout,
+                                totp=totp_factories.get(name),
                             )
                             for name in ra
                         },
@@ -667,23 +684,8 @@ class AuthnDepsModule(DepsModule):
                 ),
             )
 
-        if totp and self.totp_config is not None:
-            merged = merged.merge(
-                Deps.routed(
-                    {
-                        TotpLifecycleDepKey: {
-                            name: ConfigurableTotpLifecycle(
-                                route=name,
-                                shared=shared,
-                                config=self.totp_config,
-                                lockout=self.lockout,
-                                lockout_counter_route=self.lockout_counter_route,
-                            )
-                            for name in totp
-                        },
-                    },
-                ),
-            )
+        if totp_factories:
+            merged = merged.merge(Deps.routed({TotpLifecycleDepKey: dict(totp_factories)}))
 
         if rc:
             merged = merged.merge(

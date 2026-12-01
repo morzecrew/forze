@@ -44,6 +44,7 @@ from forze.application.contracts.authn.value_objects.credentials import (
     ApiKeyCredentials,
     FactorCredentials,
     PasswordCredentials,
+    PasswordFactor,
     RefreshTokenCredentials,
 )
 from forze.application.contracts.authn.value_objects.identity import (
@@ -1061,7 +1062,14 @@ class MockReauthenticationPort(ReauthenticationPort):
             ]
 
         seeded = mine[0][1] if mine else None
-        digests = list(dict.fromkeys([digest, *(login_digest(login) for login, _ in mine)]))
+        # The mock holds no TOTP: a code is refused, counted on the principal key alone.
+        password = credentials.password if isinstance(credentials, PasswordFactor) else None
+        factor = "totp" if password is None else "password"
+        digests = (
+            [digest]
+            if password is None
+            else list(dict.fromkeys([digest, *(login_digest(login) for login, _ in mine)]))
+        )
 
         if self.lockout is not None:
             ends = [
@@ -1083,7 +1091,7 @@ class MockReauthenticationPort(ReauthenticationPort):
                     details={"retry_at": max(ends)},
                 )
 
-        if seeded is None or seeded != credentials.password:
+        if password is None or seeded is None or seeded != password:
             if self.lockout is not None:
                 for d in digests:
                     await self.lockout.record_failure(d)
@@ -1093,7 +1101,7 @@ class MockReauthenticationPort(ReauthenticationPort):
                     AuthnEventKind.LOGIN_FAILED,
                     principal_id=principal_id,
                     login_digest=digest,
-                    details={"stage": "reauthenticate", "factor": "password"},
+                    details={"stage": "reauthenticate", "factor": factor},
                 )
 
             raise exc.authentication("Invalid credentials", code="invalid_credentials")

@@ -1,7 +1,8 @@
 from datetime import datetime
+from typing import Self
 from uuid import UUID
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from forze.domain.models import BaseDTO
 
@@ -45,10 +46,23 @@ class AuthnChangePasswordRequestDTO(BaseDTO):
 
 
 class AuthnReauthenticateRequestDTO(BaseDTO):
-    """DTO for checking a factor again for the current session."""
+    """DTO for checking one factor again for the current session: the password or a TOTP
+    code."""
 
-    password: str
+    password: str | None = None
     """The current identity's plaintext password."""
+
+    totp_code: str | None = None
+    """A code from the current identity's authenticator app, on a route offering TOTP."""
+
+    # ....................... #
+
+    @model_validator(mode="after")
+    def _one_factor(self) -> Self:
+        if (self.password is None) == (self.totp_code is None):
+            raise ValueError("Give exactly one factor: password or totp_code")
+
+        return self
 
 
 # ....................... #
