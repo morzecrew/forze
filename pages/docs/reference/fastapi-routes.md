@@ -602,8 +602,8 @@ before then gets `refresh_superseded` again, so wait for the other refresh or re
 a short delay.
 
 Point the inbound `CookieTokenAuthn`'s `cookie_name` at the same
-`access_cookie`, and list the login, refresh and logout paths (and `/mfa/verify` with a
-multi-factor policy) in the security
+`access_cookie`, and list the login, refresh and logout paths (and `/mfa/challenge` and
+`/mfa/verify` with a multi-factor policy) in the security
 middleware's [`anonymous_paths`](../integrations/fastapi.md#bind-request-context) —
 otherwise a stale access cookie 401s the very route that would replace it. A 401'd
 logout never runs, so the session stays live and the cookies stay set.

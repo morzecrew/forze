@@ -415,7 +415,8 @@ so there is no new table or secret.
 can never ask is refused when it is built (`mfa_policy_unsatisfiable`): a mode other than
 `off` without `totp` or `password` among the factors, since recovery codes alone never ask,
 and `required` without `totp`, since a principal without a factor could then never log in.
-`password` is accepted but never asked while the first factor is a password. With `off`, the
+On a route with password logins the spec also refuses a mode other than `off` without
+`totp`: the password is their first factor, so `password` is never asked. With `off`, the
 default, nothing registers, the login's body and OpenAPI schema stay as they were, and no
 `MfaDepKey` is resolved.
 
@@ -438,7 +439,7 @@ and the tenant switch keep the plain token response under every mode.
 | Operation | Route | Body | Answers |
 |---|---|---|---|
 | `mfa_verify` | `POST /mfa/verify` | `ticket` and one of `totp_code`, `recovery_code`; plus `enrolment_id` on an enrolment ticket | the token pair; in cookie mode it sets both cookies behind the CSRF gate, like login |
-| `mfa_challenge` | `POST /mfa/challenge` | `ticket` and `factor` | on an enrolment ticket with `factor` `totp`, a TOTP enrolment: the secret, its URI and an `enrolment_id`, returned once |
+| `mfa_challenge` | `POST /mfa/challenge` | `ticket` and `factor` (`totp`) | on an enrolment ticket with `factor` `totp`, a TOTP enrolment: the secret, its URI and an `enrolment_id`, returned once |
 
 The tokens carry `amr` holding both factors and `mfa` (`pwd`, `otp` and `mfa`; a recovery code
 adds `recovery` instead of `otp`), and `auth_time` from the password. That is the older check,
@@ -460,18 +461,20 @@ guesses. Only the step that completes the login resets the login key: a right pa
 wrong codes does not. The principal's key only expires with its window. Without
 `lockout` the module is refused (`mfa_lockout_missing`) unless you pass
 `acknowledge_no_lockout=True`, and so are `mfa` routes missing from `token_lifecycle`
-(`mfa_token_lifecycle_missing`).
+(`mfa_token_lifecycle_missing`) or from `totp` (`mfa_factor_unwired`). A policy offering
+recovery codes on a route missing from `recovery_codes` is refused when the route's operations
+are built.
 
 **What it refuses.** Every check runs in this order, and none of the answers says anything
 about the account: the caller already passed the password.
 
 | Case | Error code |
 |---|---|
-| an unknown, expired or used ticket, or one whose attempts ran out | `mfa_ticket_invalid` (401): start the login again |
+| an unknown, expired or used ticket, another route's, or one whose attempts ran out | `mfa_ticket_invalid` (401): start the login again |
 | a factor the ticket did not list, or the policy no longer offers; `mfa_challenge` with nothing to start | `factor_unavailable` (400), before an attempt is spent |
 | a locked login or principal key | `login_locked` (429) |
 | a wrong, spent or another principal's code, or another principal's enrolment | `invalid_credentials` (401): ask for the code again |
-| a body with neither or both of `totp_code` and `recovery_code` | validation error (422) |
+| a body with neither or both of `totp_code` and `recovery_code`, or a blank one | validation error (422), before an attempt is spent |
 
 Each verification spends one attempt before the code is checked, so concurrent guesses never
 exceed `ticket_attempts`, and of two requests completing one ticket only one gets tokens. A
