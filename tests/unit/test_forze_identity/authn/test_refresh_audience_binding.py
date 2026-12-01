@@ -21,6 +21,7 @@ from forze.application.contracts.authn import (
     AuthnIdentity,
     IssuedTokens,
     RefreshTokenCredentials,
+    RefreshTokenReuseError,
 )
 from forze.base.exceptions import CoreException
 from forze.base.primitives import utcnow
@@ -191,6 +192,23 @@ async def test_a_legacy_session_refreshes_once_into_a_bound_one() -> None:
     assert (await api.refresh_tokens(successor)).refresh is not None
 
 
+@pytest.mark.parametrize("replayed_under", ["api", "admin"])
+async def test_a_rotated_legacy_token_replayed_is_reuse_under_any_audience(
+    replayed_under: str,
+) -> None:
+    # A legacy row's digest cannot be rebound, so its replay is reuse wherever it lands: the
+    # same family revocation its holder could cause under its own audience, and nothing minted.
+    sessions = _store()
+    lifecycles = {"api": _lifecycle(sessions, "api"), "admin": _lifecycle(sessions, "admin")}
+    legacy = await _legacy_session(lifecycles["api"], sessions)
+    _refresh(await lifecycles["api"].refresh_tokens(legacy))
+
+    with pytest.raises(RefreshTokenReuseError):
+        await lifecycles[replayed_under].refresh_tokens(legacy)
+
+    assert await _live(sessions) == 0
+
+
 async def test_logout_by_a_legacy_refresh_token_still_works() -> None:
     sessions = _store()
     api = _lifecycle(sessions, "api")
@@ -241,7 +259,7 @@ async def test_a_token_crafted_from_a_bound_digest_input_finds_nothing() -> None
 
 
 _FIXED = b"0123456789abcdef0123456789abcdef"
-_TOKEN_43 = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"
+_TOKEN_43 = base64.urlsafe_b64encode(bytes(range(32))).rstrip(b"=").decode("ascii")
 
 
 def test_bound_digest_fixed_vectors_and_unchanged_legacy_digest() -> None:

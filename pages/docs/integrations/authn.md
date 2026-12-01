@@ -506,7 +506,8 @@ issued before is then refused by its epoch, so the eligibility read has nothing 
 - **Audiences:** a refresh token refreshes, and logs out, only under the
   `AccessTokenConfig.audience` it was issued under, so kernels with different audiences can
   share one session store. Elsewhere it is an invalid refresh token, and nothing is revoked.
-  A token issued before this binding refreshes once under any audience, into a bound one.
+  A token issued before this binding refreshes once under any audience, into a bound one,
+  and replaying it after that counts as reuse under any audience.
 - **Issued API keys:** `issue_api_key` returns an `IssuedApiKey`; its raw key, shown only
   at issuance, is `issued.secret`. It stays out of `repr()` and `str()`, so logging the
   result does not log the key.
