@@ -15,6 +15,7 @@ from forze.testing import context_from_deps
 from forze_identity.authn.adapters.challenge_store import purge_expired_challenges
 from forze_identity.authn.application.specs import challenge_spec
 from forze_identity.authn.execution import authn_challenge_purge_lifecycle_step
+from forze_identity.authn.execution import lifecycle as lifecycle_module
 from forze_mock import MockDepsModule
 from tests.support.second_factor_conformance import challenge_store
 
@@ -78,3 +79,72 @@ async def test_a_purge_that_finds_its_rows_taken_ends_its_tick() -> None:
 
     with pytest.raises(CoreException):
         await purge_expired_challenges(qry, cmd, limit=10)
+
+
+async def _run_until(step: object, ctx: object, purge: AsyncMock, *, calls: int) -> None:
+    await step.startup(ctx)  # type: ignore[attr-defined]
+
+    try:
+        for _ in range(500):
+            if purge.await_count >= calls or step.startup.task.done():  # type: ignore[attr-defined]
+                break
+
+            await asyncio.sleep(0.01)
+
+    finally:
+        await step.shutdown(ctx)  # type: ignore[attr-defined]
+
+
+@pytest.mark.parametrize(
+    "error", [exc.internal("store down"), RuntimeError("driver bug")], ids=["core", "other"]
+)
+async def test_a_failing_tick_is_logged_and_the_loop_goes_on(
+    monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    purge = AsyncMock(side_effect=error)
+    monkeypatch.setattr(lifecycle_module, "purge_expired_challenges", purge)
+    step = authn_challenge_purge_lifecycle_step(interval=timedelta(milliseconds=5), jitter=0.0)
+
+    await _run_until(step, context_from_deps(MockDepsModule()()), purge, calls=2)
+
+    assert purge.await_count >= 2
+
+
+async def test_a_configuration_error_stops_the_loop(monkeypatch: pytest.MonkeyPatch) -> None:
+    purge = AsyncMock(side_effect=exc.configuration("route unwired"))
+    monkeypatch.setattr(lifecycle_module, "purge_expired_challenges", purge)
+    step = authn_challenge_purge_lifecycle_step(interval=timedelta(milliseconds=5), jitter=0.0)
+    ctx = context_from_deps(MockDepsModule()())
+
+    await step.startup(ctx)
+
+    try:
+        for _ in range(500):
+            if step.startup.task.done():  # type: ignore[attr-defined]
+                break
+
+            await asyncio.sleep(0.01)
+
+        assert step.startup.task.done()  # type: ignore[attr-defined]
+
+    finally:
+        await step.shutdown(ctx)
+
+    assert purge.await_count == 1
+
+
+async def test_a_second_startup_leaves_the_running_loop() -> None:
+    step = authn_challenge_purge_lifecycle_step(interval=timedelta(hours=1))
+    ctx = context_from_deps(MockDepsModule()())
+
+    await step.startup(ctx)
+
+    try:
+        running = step.startup.task  # type: ignore[attr-defined]
+        await step.startup(ctx)
+
+        assert step.startup.task is running  # type: ignore[attr-defined]
+        assert step.startup.loop_name == "authn_challenge_purge"  # type: ignore[attr-defined]
+
+    finally:
+        await step.shutdown(ctx)
