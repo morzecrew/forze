@@ -82,7 +82,7 @@ class _PurgeStartup(LifecycleHook):
 
         # Resolved now, so a missing or tenant-scoped route fails startup rather than each tick.
         require_tenant_global(ctx.doc.query(challenge_spec), what="Authn challenge purge")
-        ctx.doc.command(challenge_spec)
+        require_tenant_global(ctx.doc.command(challenge_spec), what="Authn challenge purge")
 
         self.control.arm()
 
@@ -107,7 +107,8 @@ class _PurgeStartup(LifecycleHook):
                 except Exception:
                     logger.exception("Authn challenge purge failed")
 
-                # Concurrent purges are safe (deletes are idempotent); jitter only spreads them.
+                # Concurrent purges are safe (one finding its rows gone ends its tick); jitter
+                # only spreads them.
                 if await self.control.sleep_or_stop(
                     self.interval.total_seconds()
                     * (
@@ -163,7 +164,8 @@ def authn_challenge_purge_lifecycle_step(
     Pending enrolments and other challenges are refused once expired, but their rows stay
     until this step deletes them. Each tick deletes up to *limit* rows at a time, until a
     batch comes back short or *max_batches_per_tick* have run, then sleeps *interval* with
-    multiplicative *jitter*. Deletes are idempotent, so run it unwrapped on every replica.
+    multiplicative *jitter*. A purge that finds another took its rows ends its tick, so run it
+    unwrapped on every replica.
     The challenge route must not be tenant-scoped; a missing or tenant-scoped route fails
     startup, and a configuration error stops the loop.
 

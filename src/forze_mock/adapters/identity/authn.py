@@ -161,11 +161,17 @@ def _sessions(store: dict[str, Any]) -> dict[str, dict[str, Any]]:
 # ....................... #
 
 
-def _find_session(store: dict[str, Any], token: str) -> dict[str, Any] | None:
-    """The session record *token* was issued for (mirrors the real digest lookup)."""
+def _find_session(store: dict[str, Any], token: str, audience: str | None) -> dict[str, Any] | None:
+    """The session record *token* was issued for under *audience* (mirrors the real digest
+    lookup): a record without an audience, as stored before the binding, matches any."""
 
     return next(
-        (session for session in _sessions(store).values() if session.get("refresh_token") == token),
+        (
+            session
+            for session in _sessions(store).values()
+            if session.get("refresh_token") == token
+            and ("audience" not in session or session["audience"] == audience)
+        ),
         None,
     )
 
@@ -489,6 +495,10 @@ class MockTokenLifecyclePort(TokenLifecyclePort):
     """Mirrors ``RefreshTokenConfig.reuse_grace``: a token rotated this recently, its
     successor unused, is refused as ``refresh_superseded`` instead of revoking the family."""
 
+    audience: str | None = None
+    """Mirrors ``AccessTokenConfig.audience``: a refresh token refreshes, and logs out, only
+    under the audience it was issued under; under another it is an invalid refresh token."""
+
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
@@ -708,7 +718,11 @@ class MockTokenLifecyclePort(TokenLifecyclePort):
         ensure_mock_tx_writable(store=f"identity:authn:{self.route}")
 
         with self.state.lock:
-            session = _find_session(_route_store(self.state, self.route), refresh_token.token)
+            session = _find_session(
+                _route_store(self.state, self.route),
+                refresh_token.token,
+                self.audience,
+            )
 
             if (
                 session is None
@@ -746,7 +760,7 @@ class MockTokenLifecyclePort(TokenLifecyclePort):
     ) -> dict[str, Any]:
         """Locate and validate the session for *token* (reuse revokes the family)."""
 
-        session = _find_session(store, token)
+        session = _find_session(store, token, self.audience)
 
         if session is None:
             raise exc.authentication("Invalid refresh token")
@@ -850,6 +864,7 @@ class MockTokenLifecyclePort(TokenLifecyclePort):
             "principal_id": principal_id,
             "tenant_id": tenant_id,
             "refresh_token": refresh_token,
+            "audience": self.audience,
             "family_id": family_id or sid,
             "expires_at": refresh_expires_at,
             "created_at": now,
@@ -1006,7 +1021,8 @@ class MockPasswordLifecyclePort(PasswordLifecyclePort):
 @final
 @attrs.define(slots=True, kw_only=True)
 class MockReauthenticationPort(ReauthenticationPort):
-    """In-memory password re-check mirroring ``ReauthenticationAdapter``.
+    """In-memory password re-check mirroring ``ReauthenticationAdapter``; a TOTP code is always
+    refused, counted on the principal's key alone.
 
     Checks the seeded password of the account whose ``principal_map`` entry resolves to the
     identity's principal. Every check counts on the principal's key (:func:`principal_digest`)

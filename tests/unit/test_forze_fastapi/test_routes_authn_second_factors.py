@@ -28,6 +28,7 @@ from forze_fastapi.security import AuthnRequirement, HeaderTokenAuthn
 from forze_identity.authn.services.totp import hotp, totp_step
 from forze_kits.aggregates.authn import build_authn_registry
 from tests.support.authn_stacks import identity_authn_context, stack_principal
+from tests.support.second_factor_conformance import wrong_code
 
 pytestmark = pytest.mark.unit
 
@@ -145,7 +146,7 @@ def test_enrol_confirm_count_generate_and_disable() -> None:
 def test_a_wrong_code_and_an_anonymous_call_are_refused() -> None:
     client, auth = _client()
     body = client.post("/auth/totp/enrolment", headers=auth).json()
-    wrong = f"{(int(_code(body['secret'])) + 1) % 10**6:06d}"
+    wrong = wrong_code(body["secret"], utcnow())
 
     refused = client.post(
         "/auth/totp/enrolment/confirm",

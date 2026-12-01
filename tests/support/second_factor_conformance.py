@@ -142,6 +142,16 @@ def code_for(enrolment: TotpEnrolment, at: datetime, *, digits: int = 6) -> str:
     return hotp(key, totp_step(at), digits=digits, algorithm="SHA1")
 
 
+def wrong_code(secret: str, at: datetime) -> str:
+    """A six-digit code *secret* shows at no step within two of *at*: refused at any window."""
+
+    key = base64.b32decode(secret + "=" * (-len(secret) % 8))
+    step = totp_step(at)
+    near = {hotp(key, step + k, digits=6, algorithm="SHA1") for k in range(-2, 3)}
+
+    return next(code for code in (f"{n:06d}" for n in range(6)) if code not in near)
+
+
 @attrs.define(slots=True)
 class GatedReads:
     """A query port whose first *parties* ``find`` calls wait for each other.

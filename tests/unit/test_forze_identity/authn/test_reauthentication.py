@@ -29,10 +29,13 @@ from forze.application.contracts.authn import (
     AuthnIdentity,
     AuthnSpec,
     IssuedTokens,
+    MfaPolicy,
     PasswordFactor,
+    ReauthenticationDepKey,
     RecoveryCodeFactor,
     RefreshTokenCredentials,
     RefreshTokenReuseError,
+    TotpFactor,
     login_digest,
     principal_digest,
 )
@@ -67,7 +70,7 @@ from forze_identity.authn.verifiers import ForzeJwtTokenVerifier
 from forze_mock import MockState
 from forze_mock.adapters.counter import MockCounterAdapter
 from forze_mock.adapters.document import MockDocumentAdapter
-from tests.support.authn_stacks import AUTHN_KERNEL
+from tests.support.authn_stacks import AUTHN_KERNEL, identity_authn_context
 
 pytestmark = pytest.mark.unit
 
@@ -98,7 +101,9 @@ def _advance(clock: FrozenTimeSource, by: timedelta) -> None:
 class _Recheck:
     """A password account store, a lockout guard over the mock counter, and the adapter."""
 
-    def __init__(self, *, threshold: int = 5, lock_for: timedelta | None = None) -> None:
+    def __init__(
+        self, *, threshold: int = 5, lock_for: timedelta | None = None, totp: Any = None
+    ) -> None:
         self.clock = FrozenTimeSource(_T0)
         state = MockState()
         self.accounts: MockDocumentAdapter[Any, Any, Any, Any] = MockDocumentAdapter(
@@ -121,6 +126,7 @@ class _Recheck:
             pa_qry=self.accounts,
             lockout=self.guard,
             events=AuthnEventEmitter(sink=self.sink, route="main"),
+            totp=totp,
         )
 
     async def account(
@@ -149,6 +155,10 @@ class _Recheck:
     async def check(self, identity: AuthnIdentity, secret: str) -> AuthnContext:
         with bind_time_source(self.clock):
             return await self.adapter.reauthenticate(identity, PasswordFactor(password=secret))
+
+    async def check_code(self, identity: AuthnIdentity, code: str) -> AuthnContext:
+        with bind_time_source(self.clock):
+            return await self.adapter.reauthenticate(identity, TotpFactor(code=code))
 
 
 def _username(principal_id: UUID) -> str:
@@ -453,6 +463,77 @@ async def test_a_recovery_code_is_never_a_recheck_factor() -> None:
         assert await recheck.guard.locked_until(login_digest("alice")) is None
 
 
+def _totp(error: CoreException | None = None) -> MagicMock:
+    """A TOTP port whose ``verify_totp`` accepts every code, or raises *error*."""
+
+    port = MagicMock()
+    port.verify_totp = AsyncMock(side_effect=error)
+
+    return port
+
+
+async def test_a_right_code_returns_otp_stamped_now_on_the_same_session() -> None:
+    totp = _totp()
+    recheck = _Recheck(totp=totp)
+    principal = uuid4()
+
+    context = await recheck.check_code(_identity(principal), "123456")
+
+    assert context == AuthnContext(amr=frozenset({"otp"}), auth_time=_T0, session_id="sid-1")
+    totp.verify_totp.assert_awaited_once_with(principal, "123456")
+    done = [e for e in recheck.sink.events if e.kind is AuthnEventKind.REAUTHENTICATED]
+    assert [e.details for e in done] == [{"factor": "totp"}]
+
+
+@pytest.mark.parametrize(
+    "totp",
+    [None, _totp(exc.authentication("Invalid credentials", code="invalid_credentials"))],
+    ids=["no-totp", "wrong-or-replayed"],
+)
+async def test_a_refused_code_counts_on_the_principal_key_alone(totp: Any) -> None:
+    recheck = _Recheck(threshold=1, totp=totp)
+    principal = uuid4()
+    await recheck.account(principal)
+
+    with pytest.raises(CoreException) as wrong:
+        await recheck.check_code(_identity(principal), "123456")
+
+    assert wrong.value.code == "invalid_credentials"
+    failed = [e for e in recheck.sink.events if e.kind is AuthnEventKind.LOGIN_FAILED]
+    assert [e.details for e in failed] == [{"stage": "reauthenticate", "factor": "totp"}]
+    assert [e.login_digest for e in failed] == [principal_digest(principal)]
+
+    with bind_time_source(recheck.clock):
+        assert await recheck.guard.locked_until(principal_digest(principal)) is not None
+        assert await recheck.guard.locked_until(login_digest(_username(principal))) is None
+
+
+async def test_a_locked_principal_refuses_a_code_before_reading_it() -> None:
+    totp = _totp()
+    recheck = _Recheck(threshold=1, totp=totp)
+    principal = uuid4()
+
+    with bind_time_source(recheck.clock):
+        await recheck.guard.record_failure(principal_digest(principal))
+
+    with pytest.raises(CoreException) as locked:
+        await recheck.check_code(_identity(principal), "123456")
+
+    assert locked.value.code == "login_locked"
+    totp.verify_totp.assert_not_awaited()
+
+
+async def test_a_code_check_failing_otherwise_propagates_uncounted() -> None:
+    recheck = _Recheck(threshold=1, totp=_totp(exc.internal("store down")))
+    principal = uuid4()
+
+    with pytest.raises(CoreException) as failed:
+        await recheck.check_code(_identity(principal), "123456")
+
+    assert failed.value.code != "invalid_credentials"
+    assert not [e for e in recheck.sink.events if e.kind is AuthnEventKind.LOGIN_FAILED]
+
+
 def test_the_adapter_refuses_to_run_without_a_lockout_unless_acknowledged() -> None:
     recheck = _Recheck()
 
@@ -541,6 +622,18 @@ def test_the_factory_refuses_to_build_without_a_password_service() -> None:
 
     with pytest.raises(CoreException, match=r"Reauthentication requires kernel\.password"):
         factory(MagicMock(), AuthnSpec(name="main"))
+
+
+@pytest.mark.parametrize(("factors", "takes_codes"), [(frozenset(), False), ({"totp"}, True)])
+def test_only_a_route_offering_totp_rechecks_codes(factors: Any, takes_codes: bool) -> None:
+    # The module wires TOTP on the route either way; the spec decides whether codes count.
+    ctx = identity_authn_context(second_factors=True, reauthentication={"main"})
+    spec = AuthnSpec(name="main", mfa=MfaPolicy(reauthentication=True, factors=factors))
+
+    adapter = ctx.deps.resolve_configurable(ctx, ReauthenticationDepKey, spec, route="main")
+
+    assert isinstance(adapter, ReauthenticationAdapter)
+    assert (adapter.totp is not None) is takes_codes
 
 
 # ....................... #
