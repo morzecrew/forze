@@ -11648,6 +11648,9 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 <p><code>InferenceHttpClient.initialize</code> and <code>HttpClient.initialize</code> close a <code>transport</code> given to a client that is already open, which keeps the one it holds. <code>HttpClient</code> also closes it when the client cannot be built.</p>
 </li>
 <li>
+<p><strong>Postgres outbox and schedule rows run on the database's clock</strong> (<strong>Breaking</strong>): claims, reclaims, retry delays given as <code>available_in</code>, publishes and due schedules use it, so a relay whose host clock runs ahead no longer reclaims a live claim and publishes it twice. A custom outbox store must accept <code>reclaim_stale_processing(stale_after=...)</code> and <code>mark_retry(available_in=...)</code>, and a custom schedule store <code>claim_due(now=None)</code>, which <code>DurableScheduler.tick</code> passes; its records may set <code>claimed_at</code>.</p>
+</li>
+<li>
 <p><strong><code>VaultTransitSigner</code> verifies the tokens it issues right after a Transit key rotation.</strong> It signed with the new key version while verifying, and publishing its <abbr title="JSON Web Key Set">JWKS</abbr>, with the cached old one, so it refused its own tokens for up to <code>public_key_ttl_seconds</code>. It now signs with the version it holds.</p>
 </li>
 </ul>

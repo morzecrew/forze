@@ -7124,13 +7124,13 @@ relay. See <a href="../../../recipes/transactional-outbox/">Transactional outbox
 </tr>
 <tr>
 <td><code>mark_retry</code></td>
-<td><code>mark_retry(ids, *, attempts, available_at, error=None)</code></td>
-<td>reschedule for a future retry with the durable attempt counter</td>
+<td><code>mark_retry(ids, *, attempts, available_at=None, available_in=None, error=None)</code></td>
+<td>reschedule for a future retry with the durable attempt counter: claimable at <code>available_at</code>, or after <code>available_in</code> by the store's clock; neither, at once</td>
 </tr>
 <tr>
 <td><code>reclaim_stale_processing</code></td>
-<td><code>reclaim_stale_processing(*, older_than)</code></td>
-<td>reset stuck rows to pending</td>
+<td><code>reclaim_stale_processing(*, older_than=None, stale_after=None)</code></td>
+<td>reset stuck rows to pending: claimed more than <code>stale_after</code> ago by the store's clock, or before <code>older_than</code>; pass one</td>
 </tr>
 <tr>
 <td><code>requeue_failed</code></td>
