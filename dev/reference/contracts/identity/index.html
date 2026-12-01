@@ -6020,6 +6020,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#second-factors" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Second factors
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#principal-state-and-events" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -6813,6 +6824,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#second-factors" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Second factors
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#principal-state-and-events" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -7009,6 +7031,12 @@ read-only (<code>QUERY</code>) operation.</p>
 <td><code>{"token"}</code></td>
 <td>credential families: <code>password</code> / <code>token</code> / <code>api_key</code>; an empty set is a configuration error, and <code>AuthnPort</code> refuses a family the route does not enable</td>
 </tr>
+<tr>
+<td><code>mfa</code></td>
+<td><code>MfaPolicy</code></td>
+<td><code>MfaPolicy()</code></td>
+<td><code>factors</code> (<code>totp</code>, <code>recovery_code</code>) the route offers, each registering its operations, and <code>recheck_window</code> (5 minutes), how recent a factor check must be to disable TOTP or generate codes</td>
+</tr>
 </tbody>
 </table>
 <h3 id="ports-and-dep-keys">Ports and dep keys<a class="headerlink" href="#ports-and-dep-keys" title="Permanent link">&para;</a></h3>
@@ -7194,7 +7222,7 @@ and then checks eligibility.</p>
 <tr>
 <td><code>ReauthenticationPort</code></td>
 <td><code>reauthenticate(identity, credentials)</code></td>
-<td>checks one factor (<code>PasswordFactor</code>) for the identity's principal and returns its <code>AuthnContext</code>: <code>amr</code> replaced by that factor's, <code>auth_time</code> now, the same <code>session_id</code>. Wrong factors raise <code>invalid_credentials</code>; the shipped adapter counts them on a lockout key per principal</td>
+<td>checks one factor (<code>PasswordFactor</code> or <code>TotpFactor</code>) for the identity's principal and returns its <code>AuthnContext</code>: <code>amr</code> replaced by that factor's, <code>auth_time</code> now, the same <code>session_id</code>. Wrong factors raise <code>invalid_credentials</code>; the shipped adapter counts them on a lockout key per principal</td>
 </tr>
 <tr>
 <td><code>PasswordLifecyclePort</code></td>
@@ -7245,6 +7273,34 @@ and then checks eligibility.</p>
 <td></td>
 <td><code>issue_password_invite(operator, principal_id)</code> · <code>accept_invite_with_password(invite_token, principal_id, credentials)</code></td>
 <td>invite flow; the first returns an <code>IssuedInvite</code></td>
+</tr>
+</tbody>
+</table>
+<h3 id="second-factors">Second factors<a class="headerlink" href="#second-factors" title="Permanent link">&para;</a></h3>
+<p>No accessor; the kit resolves them under <code>spec.name</code> for the factors <code>spec.mfa</code> offers.</p>
+<table>
+<thead>
+<tr>
+<th>Port</th>
+<th>Dep key</th>
+<th>Methods</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>TotpLifecyclePort</code></td>
+<td><code>TotpLifecycleDepKey</code></td>
+<td><code>begin_enrolment(identity, *, account=None)</code> returns a <code>TotpEnrolment</code> (secret, URI, single-use <code>enrolment_id</code>); <code>confirm_enrolment(identity, enrolment_id, code)</code>; <code>disable(identity)</code>; <code>reset(principal_id)</code>, an administrator call</td>
+</tr>
+<tr>
+<td><code>TotpVerifierPort</code></td>
+<td>—</td>
+<td><code>verify_totp(principal_id, code)</code> accepts a code once and returns a <code>VerifiedAssertion</code> with <code>amr</code> <code>otp</code>; the caller counts failures on its own lockout key</td>
+</tr>
+<tr>
+<td><code>RecoveryCodesPort</code></td>
+<td><code>RecoveryCodesDepKey</code></td>
+<td><code>generate(identity)</code> replaces the set and returns the codes once; <code>consume(principal_id, code)</code>; <code>remaining(identity)</code></td>
 </tr>
 </tbody>
 </table>

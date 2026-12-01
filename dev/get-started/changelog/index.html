@@ -11615,7 +11615,16 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 <p><strong>Step-up for sensitive operations.</strong> <code>RecentAuthRequired(max_age=..., amr=...)</code> refuses with <code>insufficient_user_authentication</code> unless the caller logged in recently. A login records <code>AuthnIdentity.context</code> (<code>amr</code>, <code>auth_time</code>) in its access and refresh tokens; a refresh or tenant switch copies it.</p>
 </li>
 <li>
-<p><strong>Step-up without a new login.</strong> With <code>MfaPolicy(reauthentication=True)</code> on the spec, <code>reauthenticate</code> (<code>POST /reauthenticate</code>) checks the password again and rotates the session, <code>auth_time</code> now. Failures count as failed logins: <code>AuthnDepsModule(reauthentication=...)</code> needs <code>lockout</code> or <code>acknowledge_no_lockout=True</code>.</p>
+<p><strong>Step-up without a new login.</strong> With <code>MfaPolicy(reauthentication=True)</code> on the spec, <code>reauthenticate</code> (<code>POST /reauthenticate</code>) checks the password, or a TOTP code where the route offers TOTP, again and rotates the session, <code>auth_time</code> now. Failures count as failed logins: <code>AuthnDepsModule(reauthentication=...)</code> needs <code>lockout</code> or <code>acknowledge_no_lockout=True</code>.</p>
+</li>
+<li>
+<p><strong>Authenticator apps (TOTP).</strong> With <code>AuthnSpec(mfa=MfaPolicy(factors={"totp"}))</code> and <code>AuthnDepsModule(totp=..., totp_config=TotpConfig(issuer=...))</code>, a user enrols at <code>POST /totp/enrolment</code>, confirms with a code, and disables at <code>DELETE /totp</code> after a recent login. Each code passes once.</p>
+</li>
+<li>
+<p><strong>Recovery codes.</strong> With <code>MfaPolicy(factors={"recovery_code"})</code>, <code>AuthnDepsModule(recovery_codes=...)</code> and <code>recovery_code_pepper</code>, <code>POST /recovery-codes</code> returns ten single-use codes shown once that replace the old set, and <code>GET /recovery-codes</code> the count left. They are stored as HMACs; using one emits <code>RECOVERY_CODE_USED</code> to the configured event sink.</p>
+</li>
+<li>
+<p><strong>TOTP secrets are sealed by the keyring</strong> and bound to their principal. Startup refuses TOTP without a keyring or <code>lockout</code> unless <code>TotpConfig</code> acknowledges it. Three new tables (<code>spec_contributions(second_factors=True)</code>); <code>authn_challenge_purge_lifecycle_step()</code> deletes expired challenges.</p>
 </li>
 </ul>
 <h3 id="changed">Changed<a class="headerlink" href="#changed" title="Permanent link">&para;</a></h3>
@@ -11646,6 +11655,9 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 </li>
 <li>
 <p><code>InferenceHttpClient.initialize</code> and <code>HttpClient.initialize</code> close a <code>transport</code> given to a client that is already open, which keeps the one it holds. <code>HttpClient</code> also closes it when the client cannot be built.</p>
+</li>
+<li>
+<p><strong><code>forze schema diff</code> no longer asks for a plain index a unique one already serves.</strong> A unique index or constraint on the same keys, in order, with the same predicate and default operator classes and collations, satisfies a plain <code>required_indexes</code> entry, unless it is the primary key; a unique declaration still needs a unique, immediate index with the declared null semantics.</p>
 </li>
 <li>
 <p><strong>Postgres outbox and schedule rows run on the database's clock</strong> (<strong>Breaking</strong>): claims, reclaims, retry delays given as <code>available_in</code>, publishes and due schedules use it, so a relay whose host clock runs ahead no longer reclaims a live claim and publishes it twice. A custom outbox store must accept <code>reclaim_stale_processing(stale_after=...)</code> and <code>mark_retry(available_in=...)</code>, and a custom schedule store <code>claim_due(now=None)</code>, which <code>DurableScheduler.tick</code> passes; its records may set <code>claimed_at</code>.</p>

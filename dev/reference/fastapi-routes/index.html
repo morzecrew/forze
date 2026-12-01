@@ -6521,6 +6521,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#totp-and-recovery-codes" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        TOTP and recovery codes
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -7045,6 +7056,17 @@
     <span class="md-ellipsis">
       <span class="md-typeset">
         API-key management
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#totp-and-recovery-codes" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        TOTP and recovery codes
       </span>
     </span>
   </a>
@@ -7878,6 +7900,14 @@ them, and may not log out or change the password: only the user manages their ow
 Nor may it act as an administrator, to list or revoke anyone's keys or deactivate a
 principal: an agent acting for an administrator is not one. Those routes answer <code>403</code> (<code>delegate_denied</code>), and so do switching and leaving a
 tenant below.</p>
+<h3 id="totp-and-recovery-codes">TOTP and recovery codes<a class="headerlink" href="#totp-and-recovery-codes" title="Permanent link">&para;</a></h3>
+<p>With <code>totp</code> in <code>AuthnSpec.mfa.factors</code>, the router also gets <code>POST /totp/enrolment</code> (the
+secret and its <code>otpauth://</code> URI, once), <code>POST /totp/enrolment/confirm</code> (204), <code>DELETE /totp</code>
+(204) and, behind <code>admin_guards</code>, <code>DELETE /admin/principals/{id}/totp</code> (204). With
+<code>recovery_code</code>, it gets <code>POST /recovery-codes</code> (201, the codes, once) and
+<code>GET /recovery-codes</code> (the count left). Disabling and generating need a recent factor
+check. Wiring and refusals are in
+<a href="../../integrations/authn/#totp-and-recovery-codes">TOTP and recovery codes</a>.</p>
 <p>Identity, invocation metadata, and error mapping stay with the middlewares and
 exception handlers from the <a href="../../integrations/fastapi/">integration setup</a> —
 generated routes only validate the input DTO and run the operation through the

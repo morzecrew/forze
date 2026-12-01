@@ -4971,6 +4971,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Authn">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#second-factors" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Second factors
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -6711,6 +6728,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Authn">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#second-factors" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Second factors
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -6863,8 +6897,9 @@ against the model (type family and nullability, exactly).</p>
 <code>forze schema sql --deps MODULE:ATTR --specs MODULE:ATTR</code> prints a table for every identity route
 the deps module binds, and <code>forze schema diff --deps MODULE:ATTR --specs MODULE:ATTR</code> prints what a
 live database lacks; see <a href="../../reference/schema-cli/"><code>forze schema</code></a>. The SQL on
-this page is that render, for the six tables most deployments bind, checked
-against it by forze's tests.</p>
+this page is that render, for the six tables most deployments bind and the three
+that <a href="../../integrations/authn/#totp-and-recovery-codes">TOTP and recovery codes</a> add,
+checked against it by forze's tests.</p>
 <p>The render picks one column type per model field. Startup validation and
 <code>forze schema diff</code> also accept the other types of its family:</p>
 <table>
@@ -7013,6 +7048,64 @@ store can keep one, so startup validation neither requires it nor reports it.</p
 <span class="w">    </span><span class="n">expires_at</span><span class="w">     </span><span class="n">timestamptz</span><span class="w"> </span><span class="k">NOT</span><span class="w"> </span><span class="k">NULL</span><span class="p">,</span>
 <span class="w">    </span><span class="k">PRIMARY</span><span class="w"> </span><span class="k">KEY</span><span class="w"> </span><span class="p">(</span><span class="n">id</span><span class="p">)</span>
 <span class="p">);</span>
+</code></pre></div>
+<h3 id="second-factors">Second factors<a class="headerlink" href="#second-factors" title="Permanent link">&para;</a></h3>
+<p>Only a deployment whose <code>AuthnDepsModule</code> wires <code>totp</code> or <code>recovery_codes</code> routes needs these
+three; catalogue them with <code>spec_contributions(second_factors=True)</code>. Keep each unique index:
+it is what makes a challenge token, a principal's TOTP credential and its recovery code set
+one row each when two requests race.</p>
+<p>Challenges (<code>challenge_spec</code>) hold short-lived single-use state, such as a pending TOTP
+enrolment. Rows past <code>expires_at</code> are refused at once and deleted by
+<code>authn_challenge_purge_lifecycle_step()</code>:</p>
+<div class="highlight"><pre><span></span><code><span class="k">CREATE</span><span class="w"> </span><span class="k">TABLE</span><span class="w"> </span><span class="n">app</span><span class="p">.</span><span class="n">authn_challenges</span><span class="w"> </span><span class="p">(</span>
+<span class="w">    </span><span class="n">id</span><span class="w">             </span><span class="n">uuid</span><span class="w">        </span><span class="k">NOT</span><span class="w"> </span><span class="k">NULL</span><span class="p">,</span>
+<span class="w">    </span><span class="n">rev</span><span class="w">            </span><span class="nb">integer</span><span class="w">     </span><span class="k">NOT</span><span class="w"> </span><span class="k">NULL</span><span class="p">,</span>
+<span class="w">    </span><span class="n">created_at</span><span class="w">     </span><span class="n">timestamptz</span><span class="w"> </span><span class="k">NOT</span><span class="w"> </span><span class="k">NULL</span><span class="p">,</span>
+<span class="w">    </span><span class="n">last_update_at</span><span class="w"> </span><span class="n">timestamptz</span><span class="w"> </span><span class="k">NOT</span><span class="w"> </span><span class="k">NULL</span><span class="p">,</span>
+<span class="w">    </span><span class="n">attempts</span><span class="w">       </span><span class="nb">integer</span><span class="w">     </span><span class="k">NOT</span><span class="w"> </span><span class="k">NULL</span><span class="w"> </span><span class="k">DEFAULT</span><span class="w"> </span><span class="mi">0</span><span class="p">,</span>
+<span class="w">    </span><span class="n">used_at</span><span class="w">        </span><span class="n">timestamptz</span><span class="p">,</span>
+<span class="w">    </span><span class="n">kind</span><span class="w">           </span><span class="nb">text</span><span class="w">        </span><span class="k">NOT</span><span class="w"> </span><span class="k">NULL</span><span class="p">,</span>
+<span class="w">    </span><span class="n">token_digest</span><span class="w">   </span><span class="nb">text</span><span class="w">        </span><span class="k">NOT</span><span class="w"> </span><span class="k">NULL</span><span class="p">,</span>
+<span class="w">    </span><span class="n">principal_id</span><span class="w">   </span><span class="n">uuid</span><span class="p">,</span>
+<span class="w">    </span><span class="n">expires_at</span><span class="w">     </span><span class="n">timestamptz</span><span class="w"> </span><span class="k">NOT</span><span class="w"> </span><span class="k">NULL</span><span class="p">,</span>
+<span class="w">    </span><span class="n">payload</span><span class="w">        </span><span class="n">jsonb</span><span class="w">       </span><span class="k">NOT</span><span class="w"> </span><span class="k">NULL</span><span class="p">,</span>
+<span class="w">    </span><span class="k">PRIMARY</span><span class="w"> </span><span class="k">KEY</span><span class="w"> </span><span class="p">(</span><span class="n">id</span><span class="p">)</span>
+<span class="p">);</span>
+<span class="c1">-- required: authn_challenges relies on it over (token_digest)</span>
+<span class="k">CREATE</span><span class="w"> </span><span class="k">UNIQUE</span><span class="w"> </span><span class="k">INDEX</span><span class="w"> </span><span class="k">ON</span><span class="w"> </span><span class="n">app</span><span class="p">.</span><span class="n">authn_challenges</span><span class="w"> </span><span class="p">(</span><span class="n">token_digest</span><span class="p">);</span>
+<span class="c1">-- recommended: authn_challenges relies on it over (expires_at)</span>
+<span class="k">CREATE</span><span class="w"> </span><span class="k">INDEX</span><span class="w"> </span><span class="k">ON</span><span class="w"> </span><span class="n">app</span><span class="p">.</span><span class="n">authn_challenges</span><span class="w"> </span><span class="p">(</span><span class="n">expires_at</span><span class="p">);</span>
+</code></pre></div>
+<p>TOTP credentials (<code>totp_credential_spec</code>):</p>
+<div class="highlight"><pre><span></span><code><span class="k">CREATE</span><span class="w"> </span><span class="k">TABLE</span><span class="w"> </span><span class="n">app</span><span class="p">.</span><span class="n">authn_totp_credentials</span><span class="w"> </span><span class="p">(</span>
+<span class="w">    </span><span class="n">id</span><span class="w">             </span><span class="n">uuid</span><span class="w">        </span><span class="k">NOT</span><span class="w"> </span><span class="k">NULL</span><span class="p">,</span>
+<span class="w">    </span><span class="n">rev</span><span class="w">            </span><span class="nb">integer</span><span class="w">     </span><span class="k">NOT</span><span class="w"> </span><span class="k">NULL</span><span class="p">,</span>
+<span class="w">    </span><span class="n">created_at</span><span class="w">     </span><span class="n">timestamptz</span><span class="w"> </span><span class="k">NOT</span><span class="w"> </span><span class="k">NULL</span><span class="p">,</span>
+<span class="w">    </span><span class="n">last_update_at</span><span class="w"> </span><span class="n">timestamptz</span><span class="w"> </span><span class="k">NOT</span><span class="w"> </span><span class="k">NULL</span><span class="p">,</span>
+<span class="w">    </span><span class="n">is_active</span><span class="w">      </span><span class="nb">boolean</span><span class="w">     </span><span class="k">NOT</span><span class="w"> </span><span class="k">NULL</span><span class="w"> </span><span class="k">DEFAULT</span><span class="w"> </span><span class="k">true</span><span class="p">,</span>
+<span class="w">    </span><span class="n">last_step</span><span class="w">      </span><span class="nb">integer</span><span class="w">     </span><span class="k">NOT</span><span class="w"> </span><span class="k">NULL</span><span class="p">,</span>
+<span class="w">    </span><span class="n">principal_id</span><span class="w">   </span><span class="n">uuid</span><span class="w">        </span><span class="k">NOT</span><span class="w"> </span><span class="k">NULL</span><span class="p">,</span>
+<span class="w">    </span><span class="n">secret</span><span class="w">         </span><span class="nb">text</span><span class="w">        </span><span class="k">NOT</span><span class="w"> </span><span class="k">NULL</span><span class="p">,</span>
+<span class="w">    </span><span class="n">algorithm</span><span class="w">      </span><span class="nb">text</span><span class="w">        </span><span class="k">NOT</span><span class="w"> </span><span class="k">NULL</span><span class="p">,</span>
+<span class="w">    </span><span class="n">digits</span><span class="w">         </span><span class="nb">integer</span><span class="w">     </span><span class="k">NOT</span><span class="w"> </span><span class="k">NULL</span><span class="p">,</span>
+<span class="w">    </span><span class="k">period</span><span class="w">         </span><span class="nb">integer</span><span class="w">     </span><span class="k">NOT</span><span class="w"> </span><span class="k">NULL</span><span class="p">,</span>
+<span class="w">    </span><span class="k">PRIMARY</span><span class="w"> </span><span class="k">KEY</span><span class="w"> </span><span class="p">(</span><span class="n">id</span><span class="p">)</span>
+<span class="p">);</span>
+<span class="c1">-- required: authn_totp_credentials relies on it over (principal_id)</span>
+<span class="k">CREATE</span><span class="w"> </span><span class="k">UNIQUE</span><span class="w"> </span><span class="k">INDEX</span><span class="w"> </span><span class="k">ON</span><span class="w"> </span><span class="n">app</span><span class="p">.</span><span class="n">authn_totp_credentials</span><span class="w"> </span><span class="p">(</span><span class="n">principal_id</span><span class="p">);</span>
+</code></pre></div>
+<p>Recovery codes (<code>recovery_code_set_spec</code>):</p>
+<div class="highlight"><pre><span></span><code><span class="k">CREATE</span><span class="w"> </span><span class="k">TABLE</span><span class="w"> </span><span class="n">app</span><span class="p">.</span><span class="n">authn_recovery_codes</span><span class="w"> </span><span class="p">(</span>
+<span class="w">    </span><span class="n">id</span><span class="w">             </span><span class="n">uuid</span><span class="w">        </span><span class="k">NOT</span><span class="w"> </span><span class="k">NULL</span><span class="p">,</span>
+<span class="w">    </span><span class="n">rev</span><span class="w">            </span><span class="nb">integer</span><span class="w">     </span><span class="k">NOT</span><span class="w"> </span><span class="k">NULL</span><span class="p">,</span>
+<span class="w">    </span><span class="n">created_at</span><span class="w">     </span><span class="n">timestamptz</span><span class="w"> </span><span class="k">NOT</span><span class="w"> </span><span class="k">NULL</span><span class="p">,</span>
+<span class="w">    </span><span class="n">last_update_at</span><span class="w"> </span><span class="n">timestamptz</span><span class="w"> </span><span class="k">NOT</span><span class="w"> </span><span class="k">NULL</span><span class="p">,</span>
+<span class="w">    </span><span class="n">codes</span><span class="w">          </span><span class="n">jsonb</span><span class="w">       </span><span class="k">NOT</span><span class="w"> </span><span class="k">NULL</span><span class="p">,</span>
+<span class="w">    </span><span class="n">principal_id</span><span class="w">   </span><span class="n">uuid</span><span class="w">        </span><span class="k">NOT</span><span class="w"> </span><span class="k">NULL</span><span class="p">,</span>
+<span class="w">    </span><span class="k">PRIMARY</span><span class="w"> </span><span class="k">KEY</span><span class="w"> </span><span class="p">(</span><span class="n">id</span><span class="p">)</span>
+<span class="p">);</span>
+<span class="c1">-- required: authn_recovery_codes relies on it over (principal_id)</span>
+<span class="k">CREATE</span><span class="w"> </span><span class="k">UNIQUE</span><span class="w"> </span><span class="k">INDEX</span><span class="w"> </span><span class="k">ON</span><span class="w"> </span><span class="n">app</span><span class="p">.</span><span class="n">authn_recovery_codes</span><span class="w"> </span><span class="p">(</span><span class="n">principal_id</span><span class="p">);</span>
 </code></pre></div>
 <h2 id="authz">Authz<a class="headerlink" href="#authz" title="Permanent link">&para;</a></h2>
 <p>Policy principals (<code>policy_principal_spec</code>) — also the one table a token-only
