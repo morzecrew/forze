@@ -32,6 +32,7 @@ from forze.application.integrations.authn import (
 from forze.base.exceptions import CoreException, exc
 
 from ..domain.models.factors import ReadAuthnChallenge
+from ..services import remember_admitted_session
 from .challenge_store import AuthnChallengeStore
 from .totp import TotpAdapter
 
@@ -284,6 +285,8 @@ class MfaAdapter(MfaPort):
             claimed.payload["amr"], datetime.fromisoformat(stamped) if stamped else None, factor
         )
         await self._complete(principal_id, key, amr=context.amr)
+        # The request now authenticates with the ticket's factors, not with any token before.
+        remember_admitted_session(None)
 
         return AuthnResult(identity=AuthnIdentity(principal_id=principal_id, context=context))
 

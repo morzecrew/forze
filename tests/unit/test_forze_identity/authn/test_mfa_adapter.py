@@ -28,12 +28,20 @@ from forze.application.contracts.authn import (
     TotpFactor,
     principal_digest,
 )
+from forze.application.contracts.authn.admission import current_authn_admission
 from forze.application.execution import ExecutionContext
 from forze.application.integrations.authn import LockoutConfig, LoginLockoutGuard
 from forze.base.exceptions import CoreException
-from forze.base.primitives import FrozenTimeSource
+from forze.base.primitives import FrozenTimeSource, monotonic
 from forze.testing import context_from_deps
 from forze_identity.authn.adapters.mfa import MfaAdapter
+from forze_identity.authn.services import (
+    AdmittedSession,
+    FreshEpoch,
+    RevocationStates,
+    admitted_just_now,
+    remember_admitted_session,
+)
 from forze_mock import MockDepsModule, MockState
 from forze_mock.adapters.counter import MockCounterAdapter
 from tests.support.second_factor_conformance import (
@@ -212,6 +220,29 @@ class TestVerify:
         assert context.auth_time == first_at
         assert env.sink.kinds()[-1] is AuthnEventKind.LOGIN_SUCCEEDED
         assert env.sink.events[-1].details == {"amr": "mfa,otp,pwd"}
+
+    async def test_a_completed_login_forgets_a_token_verified_before_it(self) -> None:
+        env = _Env()
+        principal = uuid4()
+
+        with frozen_clock() as clock:
+            enrolment = await enrol(totp_adapter(env.ctx), principal, clock.instant)
+            ticket = await env.ticket(principal, clock)
+            session = AdmittedSession(
+                principal_id=principal, session_id=uuid4(), family_id=None, epoch=1
+            )
+            states = RevocationStates(route="states", ttl=timedelta(minutes=1))
+            remember_admitted_session(
+                session,
+                fresh=FreshEpoch(principal_id=principal, states=states, until=monotonic() + 60),
+            )
+            clock.instant += timedelta(seconds=30)
+
+            await env.mfa.verify(ticket, TotpFactor(code=code_for(enrolment, clock.instant)))
+
+        # The issue that follows reads the principal and re-checks this login, not the token.
+        assert admitted_just_now(principal) is None
+        assert current_authn_admission() is None
 
     async def test_the_first_correct_try_consumes_the_row_it_claimed(self) -> None:
         env = _Env()
