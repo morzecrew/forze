@@ -17,6 +17,7 @@ from forze.application.contracts.authn import AuthnContext
 from forze.base.exceptions import exc
 from forze.base.primitives import monotonic, utcnow
 
+from ._authn_context import written_context
 from .signing import SignerPort
 
 # ----------------------- #
@@ -136,7 +137,10 @@ class AccessTokenClaims(TypedDict):
     pep: NotRequired[int]
     """The principal's epoch at issue; issued only with revocation states configured."""
     amr: NotRequired[list[str]]
-    """How the holder last authenticated, sorted; issued when the identity has a context."""
+    """How the holder last authenticated, sorted; issued when the context records a check
+    (methods or an authentication time). A session-only context issues no ``amr``; ``sid`` comes
+    from the ``session_id`` given to :meth:`AccessTokenService.issue_token`, never from the
+    context."""
     auth_time: NotRequired[int]
     """When the oldest factor of that check passed, in Unix seconds; issued when the context
     has a time."""
@@ -250,7 +254,8 @@ class AccessTokenService:
         """Sign an access token.
 
         :param context: The identity's authentication context; its methods become ``amr`` and
-            its time ``auth_time``. ``None`` issues neither.
+            its time ``auth_time``. ``None``, or a context recording no check (a session id
+            alone), issues neither.
         """
 
         now = utcnow()
@@ -275,6 +280,8 @@ class AccessTokenService:
 
         if epoch is not None:
             payload["pep"] = epoch
+
+        context = written_context(context)
 
         if context is not None:
             payload["amr"] = sorted(context.amr)

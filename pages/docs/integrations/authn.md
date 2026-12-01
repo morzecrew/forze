@@ -155,10 +155,10 @@ Its step requires the `authn.principal` capability, so it runs after `AuthnRequi
 **What it reads.** A password login records an `AuthnContext` on the identity: `amr` is `pwd`
 and `auth_time` is when the password passed (with several factors, the oldest one). The access
 token carries both as the `amr` (a sorted list) and `auth_time` (Unix seconds) claims, and the
-refresh token carries them in a second segment that its digest covers. A refresh and a tenant switch copy them, so neither
-moves `auth_time` forward. Changing the segment makes the token an invalid refresh token.
-Postgres needs no new column. The tokens stay opaque to clients. In this release the only way
-to make the context recent again is a new login.
+refresh token carries them in a second segment that its digest covers. A refresh and a tenant
+switch copy them, so neither moves `auth_time` forward. Changing the segment makes the token an
+invalid refresh token.
+Postgres needs no new column. The tokens stay opaque to clients.
 
 **What it refuses.**
 
@@ -166,7 +166,7 @@ to make the context recent again is a new login.
 |---|---|
 | no bound identity | `auth_required` |
 | a delegated identity: an agent acted, the human did not re-check | `insufficient_user_authentication` |
-| no context: an API key, an external IdP's token, or a refresh token issued before this release | `insufficient_user_authentication` |
+| no context, or no `auth_time`: an API key, an external IdP's token, or a session issued before the context existed | `insufficient_user_authentication` |
 | an `auth_time` more than 10 seconds in the future | `insufficient_user_authentication` |
 | an `auth_time` older than `max_age` | `insufficient_user_authentication` |
 | an `amr` that shares nothing with the guard's `amr` | `insufficient_user_authentication` |
@@ -181,6 +181,79 @@ every 401 would refresh, retry and fail again. Map the code to 403 with
 ids, so the context is gone and the guard refuses. A realtime connection keeps the context it
 connected with. The mock token lifecycle carries the context like the real one, so mock-backed
 tests can exercise the guard.
+
+### Reauthenticate
+
+When the guard refuses, the client asks for the password again and calls `reauthenticate`
+instead of logging in. It checks the password for the caller's own session and rotates that
+session into one whose `auth_time` is now. Turn it on in the spec and give the module a lockout:
+
+```python
+from forze.application.contracts.authn import AuthnSpec, MfaPolicy
+from forze.application.integrations.authn import LockoutConfig
+from forze_identity.authn import AuthnDepsModule
+
+spec = AuthnSpec(
+    name="main",
+    enabled_methods=frozenset({"password", "token"}),
+    mfa=MfaPolicy(reauthentication=True),
+)
+
+module = AuthnDepsModule(
+    kernel=kernel,
+    authn={"main": frozenset({"password", "token"})},
+    token_lifecycle={"main"},
+    reauthentication={"main"},
+    lockout=LockoutConfig(),
+)
+```
+
+`build_authn_registry(spec)` then registers `reauthenticate` behind `AuthnRequired`, and
+`attach_authn_routes` serves it as `POST /reauthenticate` with a `{"password": ...}` body. It
+answers a token pair like login. In cookie mode it rotates both cookies behind the same CSRF
+gate. Without `MfaPolicy(reauthentication=True)` nothing registers, so the routes and the
+OpenAPI document stay as they were.
+
+**What changes.** The new tokens carry `amr` of `pwd` alone and an `auth_time` of now. The
+methods are replaced, not merged: one `auth_time` cannot say which of several methods was
+recent, so a password re-check after a two-factor login does not satisfy a guard asking for
+`otp`. The old session is marked rotated, as a refresh marks it. Its access token stops
+verifying at once, except under `session_binding="family"`, where it verifies until it expires,
+as after a refresh. Its refresh token answers `refresh_superseded` within the reuse grace and
+counts as reuse after it. The new session stays in the same family and tenant.
+
+**Lockout.** A valid session gets no password guesses beyond what logging in already allows.
+Every wrong password counts on a lockout key for the principal and on the keys of every login
+the account accepts, its username and its email, which failed logins count on too. Once any of
+them is locked, a re-check answers 429 `login_locked`, even with the right password, until the
+latest window ends. So failed logins and wrong re-checks reach the threshold together, and
+guessing here locks the password login as well. A right password resets the login keys; the
+principal key is shared with the other factors and only expires with its window, so a right
+password never clears another factor's guessing run. A principal
+without a password account counts on its principal key alone. `AuthnDepsModule` refuses
+`reauthentication` routes without `lockout` (`reauthentication_lockout_missing`) unless you pass
+`acknowledge_no_lockout=True`, and routes missing from `token_lifecycle`
+(`reauthentication_token_lifecycle_missing`).
+
+**What it refuses.**
+
+| Caller | Error code |
+|---|---|
+| no bound identity | `auth_required` (401) |
+| a delegated identity | `delegate_denied` (403) |
+| no session to rotate: an API key or an external IdP's token | `reauthentication_unavailable` (403) |
+| a wrong password, or a principal without a password account | `invalid_credentials` (401) |
+| a locked principal | `login_locked` (429) |
+| a session revoked, rotated or expired since the token was issued | `session_revoked` (401) |
+
+A session issued before the context existed carries only its session id. The guard refuses
+it, and `reauthenticate` can rotate it into a session with a full context. A tenant switch
+from it writes no `amr` claim.
+
+Events: a wrong password emits `LOGIN_FAILED` with `details` `stage="reauthenticate"` and
+`factor="password"`, and a right one `REAUTHENTICATED`. The mock module serves the operation
+over its seeded passwords and counts on its own `lockout`; without one it refuses the same way,
+unless `MockDepsModule(acknowledge_no_lockout=True)`.
 
 ## Check sessions and API keys from Redis
 

@@ -20,6 +20,7 @@ from .deps import (
     ConfigurablePasswordReset,
     ConfigurablePolicyPrincipalEligibility,
     ConfigurablePrincipalDeactivation,
+    ConfigurableReauthentication,
     ConfigurableTokenLifecycle,
 )
 from .module import AuthnDepsModule, EligibilityChoice
@@ -45,6 +46,7 @@ __all__ = [
     "ConfigurablePasswordLifecycle",
     "ConfigurablePasswordReset",
     "ConfigurablePolicyPrincipalEligibility",
+    "ConfigurableReauthentication",
     "ConfigurablePrincipalDeactivation",
     "ConfigurableTokenLifecycle",
 ]

@@ -9,7 +9,9 @@ from forze.base.exceptions import CoreException, ExceptionKind
 from ..value_objects import (
     ApiKeyCredentials,
     ApiKeyInfo,
+    AuthnContext,
     AuthnIdentity,
+    FactorCredentials,
     IssuedApiKey,
     IssuedTokens,
     RefreshTokenCredentials,
@@ -28,6 +30,28 @@ class PasswordLifecyclePort(Protocol):  # pragma: no cover
         new_password: str,
     ) -> Awaitable[None]:
         """Change the password after re-authenticating with the current password."""
+        ...
+
+
+# ....................... #
+
+
+class ReauthenticationPort(Protocol):  # pragma: no cover
+    """Check one factor of an authenticated principal again, for step-up."""
+
+    def reauthenticate(
+        self,
+        identity: AuthnIdentity,
+        credentials: FactorCredentials,
+    ) -> Awaitable[AuthnContext]:
+        """Check *credentials* for *identity*'s principal and return the context of that check.
+
+        The returned context's ``amr`` holds only the checked factor's methods, never merged
+        with the identity's, and its ``auth_time`` is now. Its ``session_id`` is the identity's.
+
+        :raises CoreException: ``authentication`` (``invalid_credentials``) for a wrong factor,
+            ``throttled`` (``login_locked``) while the principal's re-checks are locked out.
+        """
         ...
 
 
@@ -87,6 +111,10 @@ class TokenLifecyclePort(Protocol):  # pragma: no cover
     refuses a just-rotated token, or one losing a concurrent rotation, with the
     ``refresh_superseded`` authentication error and revokes nothing: the caller refreshes
     again with the successor (in cookie mode, already in the shared cookie jar).
+
+    ``reissue_tokens`` rotates the caller's own session after a factor check, as a refresh
+    does, so it checks eligibility and holds the epoch like an issue: run it in a transaction
+    too. An implementation with no session to rotate raises ``reauthentication_unavailable``.
     """
 
     def issue_tokens(
@@ -100,6 +128,22 @@ class TokenLifecyclePort(Protocol):  # pragma: no cover
         self,
         refresh_token: RefreshTokenCredentials,
     ) -> Awaitable[IssuedTokens]: ...
+
+    def reissue_tokens(self, identity: AuthnIdentity) -> Awaitable[IssuedTokens]:
+        """Rotate the session ``identity.context.session_id`` names into a new session of the
+        same family and tenant, whose tokens carry ``identity.context``.
+
+        The old session is marked rotated, and its tokens are answered as after a refresh: its
+        access token stops verifying under session binding and, under family binding, verifies
+        until it expires; its refresh token gets ``refresh_superseded`` within the reuse grace
+        and reuse detection after it.
+
+        :raises CoreException: ``authorization`` (``reauthentication_unavailable``) for an
+            identity with no session id; ``authorization`` (``delegate_denied``) for a delegated
+            one; ``authentication`` (``session_revoked``) for a session that is missing,
+            revoked, rotated, expired or another principal's.
+        """
+        ...
 
     def revoke_tokens(
         self,

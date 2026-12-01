@@ -10,7 +10,9 @@ from .client import ClientIdentity
 from .credentials import (
     AccessTokenCredentials,
     ApiKeyCredentials,
+    FactorCredentials,
     PasswordCredentials,
+    PasswordFactor,
     RefreshTokenCredentials,
 )
 from .identity import (
@@ -44,6 +46,7 @@ __all__ = [
     "AuthnResult",
     "ClientIdentity",
     "CredentialLifetime",
+    "FactorCredentials",
     "IssuedAccessToken",
     "ApiKeyInfo",
     "IssuedApiKey",
@@ -52,6 +55,7 @@ __all__ = [
     "IssuedRefreshToken",
     "IssuedTokens",
     "PasswordCredentials",
+    "PasswordFactor",
     "RefreshTokenCredentials",
     "ACT_CLAIM",
     "VerifiedAssertion",
