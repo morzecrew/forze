@@ -134,7 +134,7 @@ class PostgresDurableScheduleStore(TenancyMixin, DurableScheduleStorePort):
     async def claim_due(
         self,
         *,
-        now: datetime,
+        now: datetime | None = None,
         limit: int,
     ) -> Sequence[DurableScheduleRecord]:
         table = await self._table()
@@ -150,8 +150,9 @@ class PostgresDurableScheduleStore(TenancyMixin, DurableScheduleStorePort):
         rows = await self.client.fetch_all(
             sql.SQL(
                 """
-                SELECT {columns} FROM {table}
-                WHERE enabled AND next_fire_at <= {now} {tenant_filter}
+                SELECT {columns}, {due_by} AS claimed_at FROM {table}
+                WHERE enabled AND next_fire_at <= {due_by}
+                  {tenant_filter}
                 ORDER BY next_fire_at
                 LIMIT {limit}
                 FOR UPDATE SKIP LOCKED
@@ -159,7 +160,9 @@ class PostgresDurableScheduleStore(TenancyMixin, DurableScheduleStorePort):
             ).format(
                 columns=sql.SQL(_COLUMNS),
                 table=table.ident(),
-                now=sql.Placeholder("now"),
+                due_by=sql.SQL("COALESCE({now}::timestamptz, statement_timestamp())").format(
+                    now=sql.Placeholder("now")
+                ),
                 tenant_filter=tenant_filter,
                 limit=sql.Placeholder("limit"),
             ),
@@ -283,4 +286,5 @@ def _record_from_row(row: dict[str, Any]) -> DurableScheduleRecord:
         input_json=row["input"],
         enabled=row["enabled"],
         tenant_id=row["tenant_id"],
+        claimed_at=row.get("claimed_at"),
     )

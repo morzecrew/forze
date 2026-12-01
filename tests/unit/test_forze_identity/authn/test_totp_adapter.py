@@ -4,15 +4,18 @@ from __future__ import annotations
 
 import asyncio
 from datetime import timedelta
+from typing import Any
+from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
+import attrs
 import pytest
 
 from forze.application.contracts.authn import AuthnIdentity, login_digest
 from forze.application.contracts.counter import CounterSpec
 from forze.application.execution import ExecutionContext
 from forze.application.integrations.authn import LockoutConfig, LoginLockoutGuard
-from forze.base.exceptions import CoreException
+from forze.base.exceptions import CoreException, exc
 from forze.testing import context_from_deps
 from forze_identity.authn.adapters.totp import TotpAdapter
 from forze_identity.authn.application.specs import password_account_spec, totp_credential_spec
@@ -31,6 +34,7 @@ from tests.support.second_factor_conformance import (
     frozen_clock,
     keyring,
     totp_adapter,
+    wrong_code,
 )
 
 pytestmark = pytest.mark.unit
@@ -322,7 +326,7 @@ class TestEnrolment:
 
         with frozen_clock() as clock:
             enrolment = await adapter.begin_enrolment(_me(principal))
-            wrong = f"{(int(code_for(enrolment, clock.instant)) + 1) % 10**6:06d}"
+            wrong = wrong_code(enrolment.secret, clock.instant)
 
             await _refused(
                 adapter.confirm_enrolment(_me(principal), enrolment.enrolment_id, wrong),
@@ -416,7 +420,7 @@ class TestLockout:
         with frozen_clock() as clock:
             enrolment = await adapter.begin_enrolment(_me(principal))
             right = code_for(enrolment, clock.instant)
-            wrong = f"{(int(right) + 1) % 10**6:06d}"
+            wrong = wrong_code(enrolment.secret, clock.instant)
 
             for _ in range(3):
                 await _refused(
@@ -438,7 +442,7 @@ class TestLockout:
         with frozen_clock() as clock:
             enrolment = await adapter.begin_enrolment(_me(locked))
 
-            wrong = f"{(int(code_for(enrolment, clock.instant)) + 1) % 10**6:06d}"
+            wrong = wrong_code(enrolment.secret, clock.instant)
 
             for _ in range(3):
                 await _refused(
@@ -460,3 +464,89 @@ class TestLockout:
                 await adapter.lockout.record_failure(login_digest(f"lockout-principal:{principal}"))
 
             await enrol(adapter, principal, clock.instant)
+
+
+# ....................... #
+
+
+class _Commands:
+    """The credential commands, with some methods replaced."""
+
+    def __init__(self, inner: Any, **replaced: Any) -> None:
+        self._inner = inner
+        self._replaced = replaced
+
+    def __getattr__(self, name: str) -> Any:
+        return self._replaced.get(name) or getattr(self._inner, name)
+
+
+class TestStoreFailures:
+    async def test_a_malformed_code_is_refused_like_a_wrong_one(self) -> None:
+        ctx, principal = _context(), uuid4()
+        adapter = totp_adapter(ctx)
+
+        with frozen_clock():
+            enrolment = await adapter.begin_enrolment(_me(principal))
+
+            await _refused(
+                adapter.confirm_enrolment(_me(principal), enrolment.enrolment_id, "12ab56"),
+                "invalid_credentials",
+            )
+
+    @pytest.mark.parametrize(
+        ("error", "enrolled"),
+        [(exc.conflict("duplicate principal"), True), (exc.internal("store down"), False)],
+        ids=["conflict", "other"],
+    )
+    async def test_a_failed_create_after_the_enrolment_is_consumed(
+        self, error: CoreException, enrolled: bool
+    ) -> None:
+        # A conflict is a concurrent confirmation that created the credential first.
+        ctx, principal = _context(), uuid4()
+        adapter = totp_adapter(ctx)
+        adapter = attrs.evolve(
+            adapter, cmd=_Commands(adapter.cmd, create=AsyncMock(side_effect=error))
+        )
+
+        with frozen_clock() as clock:
+            enrolment = await adapter.begin_enrolment(_me(principal))
+            confirm = adapter.confirm_enrolment(
+                _me(principal), enrolment.enrolment_id, code_for(enrolment, clock.instant)
+            )
+
+            with pytest.raises(CoreException) as failed:
+                await confirm
+
+        if enrolled:
+            assert failed.value.code == "totp_already_enrolled"
+        else:
+            assert failed.value is error
+
+    async def test_a_reset_of_a_row_another_call_deleted_succeeds(self) -> None:
+        ctx, principal = _context(), uuid4()
+
+        with frozen_clock() as clock:
+            await enrol(totp_adapter(ctx), principal, clock.instant)
+
+        adapter = totp_adapter(ctx)
+        gone = AsyncMock(side_effect=exc.not_found("Record not found"))
+        await attrs.evolve(adapter, cmd=_Commands(adapter.cmd, kill=gone)).reset(principal)
+
+        gone.assert_awaited_once()
+
+    async def test_a_code_check_whose_write_fails_otherwise_propagates(self) -> None:
+        ctx, principal = _context(), uuid4()
+        adapter = totp_adapter(ctx)
+
+        with frozen_clock() as clock:
+            enrolment = await enrol(adapter, principal, clock.instant)
+            clock.instant += _STEP
+            failing = attrs.evolve(
+                adapter,
+                cmd=_Commands(adapter.cmd, update=AsyncMock(side_effect=exc.internal("down"))),
+            )
+
+            with pytest.raises(CoreException) as failed:
+                await failing.verify_totp(principal, code_for(enrolment, clock.instant))
+
+        assert failed.value.code != "invalid_credentials"

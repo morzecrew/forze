@@ -161,8 +161,8 @@ class _OldSurfaceStore:
     def mark_retry(self, ids: Any, **kwargs: Any) -> Any:
         return self.inner.mark_retry(ids, **kwargs)
 
-    def reclaim_stale_processing(self, *, older_than: Any) -> Any:
-        return self.inner.reclaim_stale_processing(older_than=older_than)
+    def reclaim_stale_processing(self, **kwargs: Any) -> Any:
+        return self.inner.reclaim_stale_processing(**kwargs)
 
     def requeue_failed(self, ids: Any) -> Any:
         return self.inner.requeue_failed(ids)

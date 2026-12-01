@@ -220,7 +220,8 @@ class AuthnRefreshTokens(Handler[AuthnRefreshRequestDTO, AuthnTokenResponseDTO])
 
 @attrs.define(slots=True, kw_only=True, frozen=True)
 class AuthnReauthenticate(Handler[AuthnReauthenticateRequestDTO, AuthnTokenResponseDTO]):
-    """Handler checking the password again for the caller's own session, for step-up.
+    """Handler checking the password or a TOTP code again for the caller's own session, for
+    step-up.
 
     Refuses a caller with no identity (401), a delegated one (``delegate_denied``), and one
     whose credential names no session to rotate, such as an API key or an external IdP's

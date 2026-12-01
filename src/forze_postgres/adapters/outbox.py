@@ -25,15 +25,28 @@ from forze.application.contracts.outbox import (
     OutboxStatus,
     StagedOutboxEntry,
     TransactionalOutboxPasses,
+    check_retry_due,
+    reclaim_bound,
 )
 from forze.application.contracts.querying import QueryValueCaster
 from forze.application.contracts.tenancy import TenancyMixin
 from forze.base.exceptions import exc
-from forze.base.primitives import HlcTimestamp, advisory_lock_key, utcnow, uuid7
+from forze.base.primitives import HlcTimestamp, advisory_lock_key, uuid7
 from forze_postgres.execution.deps.configs.outbox import PostgresOutboxConfig
 from forze_postgres.kernel.client import PostgresClientPort
 from forze_postgres.kernel.gateways.base import PostgresQualifiedName
 from forze_postgres.kernel.relation import resolve_postgres_qname
+
+# ----------------------- #
+
+_RETRY_DUE = sql.SQL(
+    "COALESCE(%(available_at)s::timestamptz, "
+    "statement_timestamp() + make_interval(secs => %(available_in)s::double precision))"
+)
+"""A retry's due time: the instant given, or the delay given on the database clock.
+
+The delay goes in as seconds, so it is elapsed time: a day-based interval would be added in
+the session's time zone, where a day across a DST change is 23 or 25 hours long."""
 
 # ----------------------- #
 
@@ -77,6 +90,13 @@ class PostgresOutboxStore[M: BaseModel](
     affinity), and across a handover from one such relay to the next only with in-order
     passes, below. Within one relay's claim, rows are emitted in ``hlc``/``created_at``
     order.
+
+    **Clock.** Every instant the store writes or compares is the database's
+    ``statement_timestamp()``, so relays on hosts whose clocks disagree agree on when a claim
+    went stale and a retry fell due. It is ``now()`` for a statement on its own, and stays
+    the statement's own instant inside a caller's or a pass's transaction. Only an instant
+    the caller passes in, a retry's ``available_at`` or a reclaim's ``older_than``, comes
+    from elsewhere.
 
     **Schema.** The table and its claim index are declared once, by
     :func:`forze_postgres.adapters.store_schema.outbox_shape` for the route's config, which
@@ -222,7 +242,6 @@ class PostgresOutboxStore[M: BaseModel](
             )
 
         table = await self._table()
-        created_at = utcnow()
         hlc_ordering = self.config.hlc_ordering
         propagate_trace = self.config.propagate_trace
         cols = (
@@ -246,7 +265,12 @@ class PostgresOutboxStore[M: BaseModel](
         )
         col_idents = [sql.Identifier(c) for c in cols]
         row_template = (
-            sql.SQL("(") + sql.SQL(", ").join(sql.Placeholder() for _ in cols) + sql.SQL(")")
+            sql.SQL("(")
+            + sql.SQL(", ").join(
+                sql.SQL("statement_timestamp()") if c == "created_at" else sql.Placeholder()
+                for c in cols
+            )
+            + sql.SQL(")")
         )
         value_parts = [row_template] * len(rows)
         flat_params: list[Any] = []
@@ -266,7 +290,6 @@ class PostgresOutboxStore[M: BaseModel](
                     event.occurred_at,
                     Jsonb(entry.payload_json),
                     OutboxStatus.PENDING.value,
-                    created_at,
                     0,
                     None,
                     event.ordering_key,
@@ -307,14 +330,11 @@ class PostgresOutboxStore[M: BaseModel](
         tenant_id = self.require_tenant_if_aware()
 
         tenant_filter = sql.SQL("")
-        now = utcnow()
         params: dict[str, Any] = {
             "route": route,
             "limit": max_n,
             "pending": OutboxStatus.PENDING.value,
             "processing": OutboxStatus.PROCESSING.value,
-            "processing_at": now,
-            "now": now,
         }
 
         if tenant_id is not None:
@@ -337,11 +357,17 @@ class PostgresOutboxStore[M: BaseModel](
             else "created_at"
         )
         available = sql.SQL(
-            "" if in_order else "AND (available_at IS NULL OR available_at <= %(now)s)"
+            ""
+            if in_order
+            else "AND (available_at IS NULL OR available_at <= statement_timestamp())"
         )
         hlc_returning = sql.SQL(", t.hlc") if hlc_ordering else sql.SQL("")
         trace_returning = sql.SQL(", t.traceparent") if propagate_trace else sql.SQL("")
-        waiting_returning = sql.SQL(", t.available_at") if in_order else sql.SQL("")
+        waiting_returning = (
+            sql.SQL(", t.available_at > statement_timestamp() AS waiting")
+            if in_order
+            else sql.SQL("")
+        )
         columns = sql.SQL(
             """
                 t.id, t.outbox_route, t.event_id, t.event_type, t.payload,
@@ -399,7 +425,7 @@ class PostgresOutboxStore[M: BaseModel](
                     FROM {table}
                     WHERE outbox_route = %(route)s
                       AND status = %(pending)s
-                      AND (available_at IS NULL OR available_at <= %(now)s)
+                      AND (available_at IS NULL OR available_at <= statement_timestamp())
                       {tenant_filter}
                     ORDER BY {order_by}
                     LIMIT %(limit)s
@@ -407,7 +433,7 @@ class PostgresOutboxStore[M: BaseModel](
                 )
                 UPDATE {table} AS t
                 SET status = %(processing)s,
-                    processing_at = %(processing_at)s
+                    processing_at = statement_timestamp()
                 FROM picked
                 WHERE t.id = picked.id
                 RETURNING {columns}
@@ -440,14 +466,7 @@ class PostgresOutboxStore[M: BaseModel](
         if in_order:
             # A row still waiting out a backoff, which an ordinary relay of the route gave it,
             # holds back every row behind it.
-            waiting = next(
-                (
-                    index
-                    for index, row in enumerate(rows)
-                    if row["available_at"] is not None and row["available_at"] > now
-                ),
-                len(rows),
-            )
+            waiting = next((index for index, row in enumerate(rows) if row["waiting"]), len(rows))
             rows = rows[:waiting]
 
         return [
@@ -506,11 +525,10 @@ class PostgresOutboxStore[M: BaseModel](
                     RETURNING id, outbox_route, event_id, tenant_id
                 )
                 INSERT INTO {log} (id, outbox_route, event_id, tenant_id, published_at)
-                SELECT id, outbox_route, event_id, tenant_id, %(published_at)s
+                SELECT id, outbox_route, event_id, tenant_id, statement_timestamp()
                 FROM consumed
                 """
             ).format(delete=delete, log=log.ident())
-            params["published_at"] = utcnow()
 
         return int(await self.client.execute(delete, params, return_rowcount=True) or 0)
 
@@ -564,25 +582,26 @@ class PostgresOutboxStore[M: BaseModel](
             return 0
 
         table = await self._table()
-        now = utcnow()
         params: dict[str, Any] = {
             "ids": _as_uuids(ids),
             "status": status.value,
             "processing": OutboxStatus.PROCESSING.value,
-            "published_at": now if status == OutboxStatus.PUBLISHED else None,
             "last_error": error,
         }
+        published = sql.SQL(
+            "published_at = statement_timestamp()," if status == OutboxStatus.PUBLISHED else ""
+        )
 
         stmt = sql.SQL(
             """
             UPDATE {table}
             SET status = %(status)s,
-                published_at = COALESCE(%(published_at)s, published_at),
+                {published}
                 last_error = %(last_error)s
             WHERE id = ANY(%(ids)b::uuid[])
               AND status = %(processing)s
             """
-        ).format(table=table.ident())
+        ).format(table=table.ident(), published=published)
 
         rowcount = await self.client.execute(stmt, params, return_rowcount=True)
         return int(rowcount or 0)
@@ -592,17 +611,23 @@ class PostgresOutboxStore[M: BaseModel](
         ids: Sequence[UUID],
         *,
         attempts: int,
-        available_at: datetime | None,
+        available_at: datetime | None = None,
+        available_in: timedelta | None = None,
         error: str | None = None,
     ) -> int:
+        check_retry_due(available_at=available_at, available_in=available_in)
+        due = {
+            "available_at": available_at,
+            "available_in": None if available_in is None else available_in.total_seconds(),
+        }
+
         if self.transactional_passes:
             return await self._update_claimed(
                 ids,
                 sql.SQL(
-                    "attempts = %(attempts)s, available_at = %(available_at)s, "
-                    "last_error = %(last_error)s"
-                ),
-                {"attempts": attempts, "available_at": available_at, "last_error": error},
+                    "attempts = %(attempts)s, available_at = {due}, last_error = %(last_error)s"
+                ).format(due=_RETRY_DUE),
+                {"attempts": attempts, **due, "last_error": error},
             )
 
         if not ids:
@@ -614,7 +639,7 @@ class PostgresOutboxStore[M: BaseModel](
             "pending": OutboxStatus.PENDING.value,
             "processing": OutboxStatus.PROCESSING.value,
             "attempts": attempts,
-            "available_at": available_at,
+            **due,
             "last_error": error,
         }
 
@@ -624,12 +649,12 @@ class PostgresOutboxStore[M: BaseModel](
             SET status = %(pending)s,
                 processing_at = NULL,
                 attempts = %(attempts)s,
-                available_at = %(available_at)s,
+                available_at = {due},
                 last_error = %(last_error)s
             WHERE id = ANY(%(ids)b::uuid[])
               AND status = %(processing)s
             """
-        ).format(table=table.ident())
+        ).format(table=table.ident(), due=_RETRY_DUE)
 
         rowcount = await self.client.execute(stmt, params, return_rowcount=True)
         return int(rowcount or 0)
@@ -637,16 +662,24 @@ class PostgresOutboxStore[M: BaseModel](
     async def reclaim_stale_processing(
         self,
         *,
-        older_than: datetime,
+        older_than: datetime | None = None,
+        stale_after: timedelta | None = None,
     ) -> int:
+        bound = reclaim_bound(older_than=older_than, stale_after=stale_after)
         table = await self._table()
         route = str(self.spec.name)
         tenant_id = self.require_tenant_if_aware()
 
         tenant_filter = sql.SQL("")
+        # A window goes in as seconds, so a day is 24 hours whatever the session's time zone.
+        cutoff = sql.SQL(
+            "%(bound)s"
+            if isinstance(bound, datetime)
+            else "statement_timestamp() - make_interval(secs => %(bound)s)"
+        )
         params: dict[str, Any] = {
             "route": route,
-            "older_than": older_than,
+            "bound": bound if isinstance(bound, datetime) else bound.total_seconds(),
             "pending": OutboxStatus.PENDING.value,
             "processing": OutboxStatus.PROCESSING.value,
         }
@@ -663,10 +696,10 @@ class PostgresOutboxStore[M: BaseModel](
             WHERE outbox_route = %(route)s
               AND status = %(processing)s
               AND processing_at IS NOT NULL
-              AND processing_at < %(older_than)s
+              AND processing_at < {cutoff}
               {tenant_filter}
             """
-        ).format(table=table.ident(), tenant_filter=tenant_filter)
+        ).format(table=table.ident(), cutoff=cutoff, tenant_filter=tenant_filter)
 
         rowcount = await self.client.execute(stmt, params, return_rowcount=True)
         return int(rowcount or 0)
@@ -788,7 +821,7 @@ class PostgresOutboxStore[M: BaseModel](
         # `hlc_ordering`, so ordering by it would make this probe config-dependent.
         stmt = sql.SQL(
             """
-            SELECT min(created_at) AS oldest
+            SELECT statement_timestamp() - min(created_at) AS age
             FROM {table}
             WHERE outbox_route = %(route)s
               AND status = %(pending)s
@@ -796,6 +829,4 @@ class PostgresOutboxStore[M: BaseModel](
             """
         ).format(table=table.ident(), tenant_filter=tenant_filter)
 
-        oldest = await self.client.fetch_value(stmt, params)
-
-        return None if oldest is None else utcnow() - oldest
+        return await self.client.fetch_value(stmt, params)

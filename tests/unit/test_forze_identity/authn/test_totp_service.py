@@ -9,7 +9,7 @@ import pytest
 
 from forze.base.exceptions import CoreException
 from forze_identity.authn.domain.models.factors import TotpAlgorithm
-from forze_identity.authn.services import RecoveryCodeService, TotpConfig
+from forze_identity.authn.services import ChallengeTokenConfig, RecoveryCodeService, TotpConfig
 from forze_identity.authn.services import totp as totp_module
 from forze_identity.authn.services.totp import (
     b32_secret,
@@ -63,6 +63,12 @@ class TestTheWindow:
 
     def _code(self, step: int) -> str:
         return hotp(self._KEY, step, digits=6, algorithm="SHA1")
+
+    def test_the_window_stops_at_the_epoch(self) -> None:
+        # A counter below 0 has no HOTP value; the first step still matches.
+        assert (
+            match_step(self._KEY, self._code(0), step=0, window=2, digits=6, algorithm="SHA1") == 0
+        )
 
     @pytest.mark.parametrize("offset", [-1, 0, 1])
     def test_one_step_either_side_matches_at_the_default_window(self, offset: int) -> None:
@@ -161,6 +167,8 @@ def test_the_uri_percent_encodes_the_label_and_carries_the_parameters() -> None:
     "kwargs",
     [
         {"issuer": ""},
+        {"issuer": "  "},
+        {"issuer": None},
         {"issuer": "x", "digits": 5},
         {"issuer": "x", "digits": 9},
         {"issuer": "x", "window": 3},
@@ -198,3 +206,10 @@ class TestRecoveryCodes:
         other = RecoveryCodeService(pepper=bytes(range(1, 33)))
 
         assert other.digest("ABCDE-01111") != self._SVC.digest("ABCDE-01111")
+
+
+def test_a_challenge_token_carries_at_least_16_random_bytes() -> None:
+    assert ChallengeTokenConfig(length=16).length == 16
+
+    with pytest.raises(CoreException, match="at least 16 bytes"):
+        ChallengeTokenConfig(length=15)

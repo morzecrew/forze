@@ -164,12 +164,13 @@ gives up."""
 
 def lost_write_race(error: CoreException) -> bool:
     """Whether a revision-checked write failed because another writer moved or removed the row
-    first: a stale revision, a conflict the store reports, or a row gone."""
+    first: a stale revision the store detected (:func:`detected_stale`) or a row gone.
 
-    return error.code == "revision_mismatch" or error.kind in (
-        ExceptionKind.CONCURRENCY,
-        ExceptionKind.NOT_FOUND,
-    )
+    A conflict the backend reports, such as a serialization failure or a deadlock, is not one:
+    it aborted the transaction, so it propagates.
+    """
+
+    return error.kind is ExceptionKind.NOT_FOUND or detected_stale(error)
 
 
 def detected_stale(error: CoreException) -> bool:

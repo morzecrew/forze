@@ -15,7 +15,7 @@ from forze.application.contracts.durable.function import (
     scope_tenant_key,
 )
 from forze.application.contracts.tenancy import TenantProviderPort, effective_tenant
-from forze.base.primitives import JsonDict
+from forze.base.primitives import JsonDict, utcnow
 from forze_mock.state import MockState
 
 # ----------------------- #
@@ -68,10 +68,11 @@ class MockDurableScheduleStore(DurableScheduleStorePort):
     async def claim_due(
         self,
         *,
-        now: datetime,
+        now: datetime | None = None,
         limit: int,
     ) -> Sequence[DurableScheduleRecord]:
         bound_tenant = self._bound_tenant()
+        due_by = utcnow() if now is None else now
 
         # Scan, sort, and snapshot to records all under the lock so a concurrent put/advance
         # cannot mutate a schedule dict mid-read (matches RunStore.claim_abandoned).
@@ -81,13 +82,13 @@ class MockDurableScheduleStore(DurableScheduleStorePort):
                     data
                     for data in self.state.durable_run_schedules.values()
                     if data["enabled"]
-                    and data["next_fire_at"] <= now
+                    and data["next_fire_at"] <= due_by
                     and (bound_tenant is None or data["tenant_id"] == bound_tenant)
                 ),
                 key=lambda data: data["next_fire_at"],
             )
 
-            return [_to_record(data) for data in due[:limit]]
+            return [attrs.evolve(_to_record(data), claimed_at=due_by) for data in due[:limit]]
 
     # ....................... #
 

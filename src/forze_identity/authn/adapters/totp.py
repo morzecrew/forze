@@ -1,5 +1,4 @@
 import base64
-import hashlib
 from typing import Final, final
 from uuid import UUID
 
@@ -12,6 +11,7 @@ from forze.application.contracts.authn import (
     TotpLifecyclePort,
     TotpVerifierPort,
     VerifiedAssertion,
+    principal_digest,
 )
 from forze.application.contracts.crypto import BytesCipherPort
 from forze.application.contracts.document import DocumentCommandPort, DocumentQueryPort
@@ -58,17 +58,6 @@ TotpCommands = DocumentCommandPort[
     CreateTotpCredentialCmd,
     UpdateTotpCredentialCmd,
 ]
-
-
-def principal_lockout_key(principal_id: UUID) -> str:
-    """The lockout key of checks a principal makes for itself, past its first factor.
-
-    Outside the :func:`login_digest` namespace (``"lockout:" + login``): a login string is not
-    validated, so a key it could produce would let anyone lock a principal out by failing
-    password logins named after it.
-    """
-
-    return hashlib.sha256(f"lockout-principal:{principal_id}".encode()).hexdigest()
 
 
 def _invalid_code() -> CoreException:
@@ -268,7 +257,7 @@ class TotpAdapter(TotpLifecyclePort, TotpVerifierPort):
         code: str,
     ) -> None:
         principal_id = identity.principal_id
-        key = principal_lockout_key(principal_id)
+        key = principal_digest(principal_id)
         await self._require_unlocked(key)
 
         row = await self.challenges.find_live("totp_enrolment", enrolment_id)

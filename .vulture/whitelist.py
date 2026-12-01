@@ -341,9 +341,7 @@ _.transit_rewrap  # unused method (src/forze_vault/kernel/client/port.py:118)
 _.transit_public_key  # unused method (src/forze_vault/kernel/client/port.py:117) — public API, called by applications
 _.revoke_many_api_keys  # unused method (src/forze/application/contracts/authn/ports/lifecycle.py:84)
 _.issue_password_invite  # unused method (src/forze/application/contracts/authn/ports/provisioning.py:30)
-_.verify_totp  # unused method (src/forze/application/contracts/authn/ports/factors.py:65)
-_.verify_totp  # unused method (src/forze_identity/authn/adapters/totp.py:341)
-_.claim_attempt  # unused method (src/forze_identity/authn/adapters/challenge_store.py:123)
+_.claim_attempt  # unused method (src/forze_identity/authn/adapters/challenge_store.py:115)
 _.uv_at_registration  # unused variable (src/forze_identity/authn/domain/models/webauthn.py:47) — stored passkey record
 _.authenticate_with_webauthn  # unused method (src/forze/application/contracts/authn/ports/authn.py:48) — public port, called by applications and the passkey login operation
 _.begin_registration  # unused method (src/forze/application/contracts/authn/ports/webauthn.py:18) — public port

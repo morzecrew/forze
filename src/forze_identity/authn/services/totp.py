@@ -55,7 +55,7 @@ class TotpConfig:
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
-        if not self.issuer:
+        if not isinstance(self.issuer, str) or not self.issuer.strip():
             raise exc.configuration("TotpConfig.issuer must not be empty")
 
         if self.algorithm not in get_args(TotpAlgorithm):
@@ -109,7 +109,8 @@ def match_step(
 
     matched: int | None = None
 
-    for candidate in range(step - window, step + window + 1):
+    # No step precedes the epoch: HOTP counters are unsigned.
+    for candidate in range(max(0, step - window), step + window + 1):
         if hmac.compare_digest(hotp(key, candidate, digits=digits, algorithm=algorithm), code):
             matched = candidate
 

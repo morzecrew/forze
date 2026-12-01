@@ -1,11 +1,12 @@
-"""A Postgres ``clock_timestamp()`` the test sets, for adapters that read the database clock.
+"""A Postgres clock the test sets, for adapters that read the database clock.
 
 A lease or a counter lifetime that runs on ``clock_timestamp()`` is decided by the database
 clock, so a test that sleeps through a real lifetime asserts on the scheduler: a loaded
-runner that takes longer than the lifetime between two statements fails it. Here a function
-of that name, in a schema searched before ``pg_catalog``, shadows the built-in for the
-unqualified calls the adapters make, and reads an instant from a table. The clock stands
-still between :meth:`PgClock.advance` calls, so every lifetime check is exact.
+runner that takes longer than the lifetime between two statements fails it. Here functions
+named ``clock_timestamp()``, ``statement_timestamp()`` and ``now()``, in a schema searched
+before ``pg_catalog``, shadow the built-ins for the unqualified calls the adapters make, and
+all read one instant from a table. The clock stands still between :meth:`PgClock.advance`
+calls, so every lifetime check is exact.
 """
 
 from collections.abc import AsyncIterator
@@ -80,12 +81,13 @@ async def pg_clock(
         await admin.execute(
             sql.SQL("INSERT INTO {}.clock VALUES (%s::timestamptz)").format(ident), [start]
         )
-        await admin.execute(
-            sql.SQL(
-                "CREATE FUNCTION {schema}.clock_timestamp() RETURNS timestamptz "
-                "LANGUAGE sql AS $$ SELECT at FROM {schema}.clock $$"
-            ).format(schema=ident)
-        )
+        for name in ("clock_timestamp", "statement_timestamp", "now"):
+            await admin.execute(
+                sql.SQL(
+                    "CREATE FUNCTION {schema}.{name}() RETURNS timestamptz "
+                    "LANGUAGE sql AS $$ SELECT at FROM {schema}.clock $$"
+                ).format(schema=ident, name=sql.Identifier(name))
+            )
 
         options = f"-c search_path={schema},public,pg_catalog"
 

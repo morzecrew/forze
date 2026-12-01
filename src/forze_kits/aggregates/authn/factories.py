@@ -448,8 +448,8 @@ def build_authn_registry(
                         input_type=AuthnReauthenticateRequestDTO,
                         output_type=AuthnTokenResponseDTO,
                         description=(
-                            "Check the password again for the current session and rotate it "
-                            "into a token pair whose authentication time is now."
+                            "Check the password or a TOTP code again for the current session "
+                            "and rotate it into a token pair whose authentication time is now."
                         ),
                     ),
                 },
