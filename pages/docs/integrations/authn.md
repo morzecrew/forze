@@ -126,6 +126,62 @@ what is wired.
 | API-key verifier | `HmacApiKeyVerifier` | `ApiKeyVerifierDepKey` |
 | Principal resolver | `JwtNativeUuidResolver` | `PrincipalResolverDepKey` |
 
+## Step-up
+
+A stolen session can do everything its holder can. For the few operations that should need a
+recent login, such as deleting a workspace, guard them with `RecentAuthRequired`. It reads how
+and when the caller last proved who they are, and refuses when that was too long ago.
+
+```python
+from datetime import timedelta
+
+from forze.application.hooks.authn import AuthnRequired, RecentAuthRequired
+
+registry = (
+    registry.bind(ns.key("delete_workspace"))
+    .bind_outer()
+    .before(
+        AuthnRequired().to_step(),
+        RecentAuthRequired(max_age=timedelta(minutes=5)).to_step(),
+    )
+    .finish(deep=True)
+    .freeze()
+)
+```
+
+Its step requires the `authn.principal` capability, so it runs after `AuthnRequired`. Pass
+`amr=frozenset({...})` to also require that the check used one of those methods.
+
+**What it reads.** A password login records an `AuthnContext` on the identity: `amr` is `pwd`
+and `auth_time` is when the password passed (with several factors, the oldest one). The access
+token carries both as the `amr` (a sorted list) and `auth_time` (Unix seconds) claims, and the
+refresh token carries them in a second segment that its digest covers. A refresh and a tenant switch copy them, so neither
+moves `auth_time` forward. Changing the segment makes the token an invalid refresh token.
+Postgres needs no new column. The tokens stay opaque to clients. In this release the only way
+to make the context recent again is a new login.
+
+**What it refuses.**
+
+| Caller | Error code |
+|---|---|
+| no bound identity | `auth_required` |
+| a delegated identity: an agent acted, the human did not re-check | `insufficient_user_authentication` |
+| no context: an API key, an external IdP's token, or a refresh token issued before this release | `insufficient_user_authentication` |
+| an `auth_time` more than 10 seconds in the future | `insufficient_user_authentication` |
+| an `auth_time` older than `max_age` | `insufficient_user_authentication` |
+| an `amr` that shares nothing with the guard's `amr` | `insufficient_user_authentication` |
+
+Every refusal is an `authentication` error, so it answers 401, and the error code is the one
+[RFC 9470](https://www.rfc-editor.org/rfc/rfc9470) gives step-up. A client that refreshes on
+every 401 would refresh, retry and fail again. Map the code to 403 with
+`ErrorRendering(status_by_code={"insufficient_user_authentication": 403})`
+([error rendering](fastapi.md)).
+
+**Where it fails closed.** MCP, Temporal, Inngest and durable runs rebuild the identity from
+ids, so the context is gone and the guard refuses. A realtime connection keeps the context it
+connected with. The mock token lifecycle carries the context like the real one, so mock-backed
+tests can exercise the guard.
+
 ## Check sessions and API keys from Redis
 
 By default every token verification reads its session row, and every API-key verification
