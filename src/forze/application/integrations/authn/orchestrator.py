@@ -118,7 +118,7 @@ class AuthnOrchestrator(AuthnPort):
     events: AuthnEventEmitter | None = attrs.field(default=None)
     """Optional authn event emitter. ``None`` (default) disables emission.
 
-    The password path emits ``LOGIN_SUCCEEDED`` / ``LOGIN_FAILED`` /
+    The password and passkey paths emit ``LOGIN_SUCCEEDED`` / ``LOGIN_FAILED`` /
     ``LOGIN_LOCKED``. Emission is best-effort (the emitter never raises) and the
     failure emission happens **after** the verifier has produced the uniform
     ``invalid_credentials`` error, so the Argon2 timing parity between
@@ -138,10 +138,11 @@ class AuthnOrchestrator(AuthnPort):
     :func:`webauthn_lockout_key` of the presented credential id."""
 
     completes_login: bool = attrs.field(default=True)
-    """Whether a passed password completes the login. ``False`` under a multi-factor policy:
-    the password path then still checks the lockout and counts failures, but neither resets
-    the window nor emits ``LOGIN_SUCCEEDED``, which the step completing the login does, so a
-    right password between wrong second factors never clears their count."""
+    """Whether a passed first factor, a password or a passkey, completes the login. ``False``
+    under a multi-factor policy: either path then still checks the lockout and counts failures,
+    but neither resets the window nor emits ``LOGIN_SUCCEEDED``, which the step completing the
+    login does, so a right first factor between wrong second factors never clears their
+    count."""
 
     # ....................... #
 
@@ -359,6 +360,14 @@ class AuthnOrchestrator(AuthnPort):
 
         # The verifier knows the check it made: the key's kind, and whether it verified the user.
         identity = attrs.evolve(identity, context=assertion.context)
+
+        if not self.completes_login:
+            return AuthnResult(
+                identity=identity,
+                issuer_tenant_hint=assertion.issuer_tenant_hint,
+                expires_at=assertion.expires_at,
+            )
+
         await self._record_success(key, identity, login=None, details=details)
 
         return AuthnResult(

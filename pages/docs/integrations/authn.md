@@ -411,7 +411,7 @@ so there is no new table or secret.
 | `factors` | `frozenset()` | the second factors offered: `totp`, `recovery_code`, `password` |
 | `ticket_ttl` | 5 minutes | how long a login waits for its second factor, at most 15 minutes |
 | `ticket_attempts` | 3 | second-factor attempts one login gets, from 1 to 10 |
-| `passkey_uv_satisfies_mfa` | `True` | whether a passkey with user verification completes a login alone; nothing reads it until passkeys ship |
+| `passkey_uv_satisfies_mfa` | `True` | whether a passkey with user verification completes a login alone; nothing reads it until passkeys join the multi-factor login |
 
 `optional` is per principal, not per login: whoever enrolled is always asked. A policy that
 can never ask is refused when it is built (`mfa_policy_unsatisfiable`): a mode other than
@@ -576,7 +576,10 @@ The authenticator reports these flags itself and nothing attests them, so `hwk` 
 device-bound key as reported, not proven hardware. A login counts on the module's `lockout`,
 keyed by the credential id in a space of its own, and emits `LOGIN_SUCCEEDED`, `LOGIN_FAILED`
 and `LOGIN_LOCKED` with `method` and `credential` in their details, as passwords do. A
-deactivated principal is refused by eligibility.
+deactivated principal is refused by eligibility. Under a [multi-factor](#multi-factor-login)
+mode other than `off`, a passkey is a first factor like a password: a right one neither resets
+its lockout key nor emits `LOGIN_SUCCEEDED`, which the step completing the login does.
+Passkeys join the multi-factor login, as a first factor and as a second, in a later release.
 
 **Registration.** `begin_registration` answers creation options whose `excludeCredentials`
 lists the principal's passkeys. `finish_registration` checks the same first steps with

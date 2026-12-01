@@ -89,12 +89,12 @@ def _credentials(raw_id: object = "AAAA") -> WebAuthnAssertionCredentials:
     return WebAuthnAssertionCredentials(ceremony_id="c", credential={"rawId": raw_id})
 
 
-def _guard() -> LoginLockoutGuard:
+def _guard(threshold: int = 1) -> LoginLockoutGuard:
     ctx = context_from_deps(MockDepsModule()())
 
     return LoginLockoutGuard(
         counter=ctx.counter(CounterSpec(name="lockout")),
-        config=LockoutConfig(threshold=1, window=timedelta(minutes=15)),
+        config=LockoutConfig(threshold=threshold, window=timedelta(minutes=15)),
     )
 
 
@@ -176,6 +176,37 @@ async def test_a_response_without_a_string_id_is_keyed_alike() -> None:
         await orchestrator.authenticate_with_webauthn(_credentials(raw_id=["x"]))
 
     assert await guard.locked_until(webauthn_lockout_key("")) is not None
+
+
+async def test_a_passkey_first_factor_of_a_multi_factor_login_neither_resets_nor_emits() -> None:
+    # Under a multi-factor policy the step completing the login resets and emits, never this.
+    sink, guard = _Sink(), _guard(threshold=2)
+    common: dict[str, Any] = {
+        "lockout": guard,
+        "events": AuthnEventEmitter(sink=sink, route="main"),
+        "completes_login": False,
+    }
+    wrong = _orchestrator(
+        _Verifier(fail_with=exc.authentication("Invalid credentials", code="invalid_credentials")),
+        **common,
+    )
+    right = _orchestrator(_Verifier(), **common)
+
+    with pytest.raises(CoreException):
+        await wrong.authenticate_with_webauthn(_credentials())
+
+    result = await right.authenticate_with_webauthn(_credentials())
+
+    # The failure before the success still counts: one more locks the credential id.
+    with pytest.raises(CoreException):
+        await wrong.authenticate_with_webauthn(_credentials())
+
+    with pytest.raises(CoreException) as locked:
+        await right.authenticate_with_webauthn(_credentials())
+
+    assert result.identity.context == CONTEXT
+    assert locked.value.code == "login_locked"
+    assert AuthnEventKind.LOGIN_SUCCEEDED not in {event.kind for event in sink.events}
 
 
 # ....................... #
