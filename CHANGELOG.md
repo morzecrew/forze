@@ -61,7 +61,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Passkeys (WebAuthn).** Install `forze[webauthn]`, enable `"webauthn"` on a route and pass `AuthnDepsModule(webauthn=..., webauthn_config=WebAuthnConfig(...))`: passkeys register, log in through `authenticate_with_webauthn` with the lockout and events, and are listed and revoked. Routes come later.
 
-- **Passkey checks.** Each ceremony is a single-use challenge, and an assertion is checked in a fixed order behind one uniform error; a counter regression emits `WEBAUTHN_SIGN_COUNT_REGRESSION`. Startup refuses a relying-party config a browser would refuse. New table (`spec_contributions(webauthn=True)`).
+- **Passkey checks.** Each ceremony is single-use, and an assertion is checked in a fixed order behind one uniform error; a counter regression emits `WEBAUTHN_SIGN_COUNT_REGRESSION`. Startup refuses a relying-party config browsers refuse, bar a public-suffix `rp_id`. New table (`spec_contributions(webauthn=True)`).
 
 - `forze_identity.authn.testing.SoftwareAuthenticator` answers passkey ceremonies with the JSON a browser sends, with knobs for its flags, counter, origin and signature, so an application tests passkeys without a browser.
 

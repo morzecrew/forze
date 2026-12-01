@@ -420,23 +420,25 @@ the browser's response.
 | Setting | Default | Refused |
 |---|---|---|
 | `rp_id`, `rp_name` | required | an IP address; a dotless id other than `localhost`; non-ASCII (give punycode); anything but a lowercase host name |
-| `origins` | required | anything but an exact `scheme://host[:port]`; a scheme other than `https`, except `http://localhost`; a host that is neither `rp_id` nor under it; a default port, which the browser never sends |
+| `origins` | required | anything but an exact `scheme://host[:port]` with a lowercase host name (no percent escapes); a scheme other than `https`, except `http://localhost`; a host that is neither `rp_id` nor under it; a default port, which the browser never sends |
 | `user_verification` | `required` | values outside `required`, `preferred`, `discouraged` |
 | `attestation` | `none` | anything else: attestation is not verified |
 | `resident_key` | `preferred` | values outside the three; set `required` for usernameless-only logins |
 | `algorithms` | ES256, EdDSA, RS256 | an empty set; an algorithm the verifier cannot check |
-| `timeout`, `challenge_ttl` | 5 minutes each | non-positive, or over 15 minutes |
-| `max_credentials` | 10 | below 1 |
+| `timeout`, `challenge_ttl` | 5 minutes each | not a `timedelta`; non-positive, or over 15 minutes |
+| `max_credentials` | 10 | not an integer; below 1 |
 | `login_hints` | off | — |
-| `decoy_id_lengths` | 16, 32, 48 and 64 bytes | empty; a length outside 16 to 1023 |
+| `decoy_id_lengths` | 16, 32, 48 and 64 bytes | empty; a length that is not an integer from 16 to 1023 |
 
 A public suffix as `rp_id` (`co.uk`) is not detected; a browser refuses it anyway.
 
 **What a login checks.** The ceremony is consumed first, so it gets one try and a replay finds
 it spent. Then, in this order: the client data's `type`, its challenge (in constant time), its
-origin, by exact equality with one in `origins` and never from a cross-origin frame; the RP id
+origin, by exact equality with one in `origins` and never from a cross-origin frame nor with a
+`topOrigin`; the RP id
 hash; the user-present flag, and the user-verified flag when `user_verification` is `required`;
-the passkey, active and, for a usernameless login, with a matching user handle; the signature,
+the passkey, active, listed by a hinted login's options and, for a usernameless login, with a
+matching user handle; the signature,
 with the stored key; and last the signature counter. Every failure is the same
 `invalid_credentials` (401), and the log names the failed step with a digest of the credential
 id, never the id itself.
@@ -457,9 +459,12 @@ deactivated principal is refused by eligibility.
 **Registration.** `begin_registration` answers creation options whose `excludeCredentials`
 lists the principal's passkeys. `finish_registration` checks the same first steps with
 `webauthn.create`, then requires attestation `none`, a key algorithm from `algorithms`, a
-credential id of at most 1023 bytes, fewer than `max_credentials` passkeys, and an id no one
-has registered. Every failure is `webauthn_registration_failed`. The user handle stored on the
-authenticator is 32 random bytes shared by the principal's passkeys, never its id. A
+public key a signature can be checked with, a credential id of at most 1023 bytes, fewer than
+`max_credentials` passkeys, and an id no one has registered. Every failure is
+`webauthn_registration_failed`. The count and the insert are separate writes, so concurrent
+registrations can overrun `max_credentials`; a hinted login still lists exactly that many ids.
+The user handle stored on the authenticator is 32 bytes keyed from the principal by the
+challenge pepper, the same for each of its passkeys and never its id. A
 registration emits `FACTOR_ENROLLED`; a revocation emits `FACTOR_REMOVED`.
 
 **Hinted login is off by default.** `begin_login(None)` starts a usernameless login with a
@@ -468,7 +473,10 @@ the password accounts (the boot is refused without them) and lists the principal
 ids, padded with decoys to exactly `max_credentials`, so an unknown login, one without
 passkeys and one with several answer alike, the same way on every call. A real id whose length
 is not in `decoy_id_lengths` still shows that the login has a passkey, so set the lengths your
-authenticators produce before turning hints on. With hints off, a hint is refused
+authenticators produce before turning hints on. The decoys are keyed by the login as typed, so
+an account's username and email list the same real ids among different decoys: comparing the
+two answers singles out the real ids, whatever their lengths. Turn hints on only if that is
+acceptable. With hints off, a hint is refused
 (`webauthn_login_hint_disabled`) whatever the login.
 
 **Storage.** Passkeys live in the tenant-unaware, sensitive `authn_webauthn_credentials`
@@ -479,8 +487,9 @@ cannot be registered again, and deactivating a principal marks its passkeys inac
 `authn_challenge_purge_lifecycle_step()` deletes expired ceremonies.
 
 **Testing.** `forze_identity.authn.testing.SoftwareAuthenticator` answers creation and request
-options with the browser's JSON, with knobs for the flags, the counter, the origin, the RP id
-and a corrupted signature. It encodes CBOR on its own rather than through `fido2`, so the
+options with the browser's JSON, with knobs for the flags, the counter, the origin, the RP id,
+discoverability and a corrupted signature. Like a browser, it refuses to create a credential
+the options exclude. It encodes CBOR on its own rather than through `fido2`, so the
 verifier is checked against an independent encoder.
 
 ## Check sessions and API keys from Redis
