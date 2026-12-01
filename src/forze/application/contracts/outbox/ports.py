@@ -3,7 +3,7 @@
 import inspect
 from collections.abc import Awaitable, Sequence
 from contextlib import AbstractAsyncContextManager, nullcontext
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Protocol, cast, runtime_checkable
 from uuid import UUID
 
@@ -131,23 +131,33 @@ class OutboxQueryPort(Protocol):
         ids: Sequence[UUID],
         *,
         attempts: int,
-        available_at: datetime | None,
+        available_at: datetime | None = None,
+        available_in: timedelta | None = None,
         error: str | None = None,
     ) -> Awaitable[int]:
         """Reschedule claimed rows for a future retry; returns rows updated.
 
         Returns claimed rows to ``pending`` with the durable retry counter set
         to *attempts* and the row invisible to :meth:`claim_pending` until
-        *available_at*. ``None`` leaves them claimable at once.
+        *available_at*, or for *available_in* on the store's own clock where it
+        has one. Given neither, they are claimable at once; never give both (see
+        :func:`check_retry_due`).
         """
         ...  # pragma: no cover
 
     def reclaim_stale_processing(
         self,
         *,
-        older_than: datetime,
+        older_than: datetime | None = None,
+        stale_after: timedelta | None = None,
     ) -> Awaitable[int]:
-        """Reset stuck processing rows to pending; returns rows updated."""
+        """Reset stuck processing rows to pending; returns rows updated.
+
+        Given *stale_after*, a row is stuck once it was claimed longer ago than that, on the
+        store's own clock where it has one, so relays on hosts whose clocks disagree still
+        agree on which claims are stale. Given *older_than*, it is stuck when it was claimed
+        before that instant. Pass exactly one (see :func:`reclaim_bound`).
+        """
         ...  # pragma: no cover
 
     def requeue_failed(self, ids: Sequence[UUID]) -> Awaitable[int]:
@@ -157,6 +167,57 @@ class OutboxQueryPort(Protocol):
         schedule — operator intent is a fresh start.
         """
         ...  # pragma: no cover
+
+
+# ....................... #
+
+
+def reclaim_bound(
+    *, older_than: datetime | None, stale_after: timedelta | None
+) -> datetime | timedelta:
+    """The one bound a :meth:`OutboxQueryPort.reclaim_stale_processing` call was given.
+
+    :param older_than: The instant before which a claim is stale.
+    :param stale_after: How long ago a claim must have been made to be stale.
+    :returns: *older_than* or *stale_after*, whichever was given.
+    :raises CoreException: ``precondition`` (``outbox_reclaim_bound``) when given neither
+        or both, or a *stale_after* that is not positive.
+    """
+
+    if older_than is not None and stale_after is None:
+        return older_than
+
+    if stale_after is not None and older_than is None:
+        # A zero or negative window would take every live claim.
+        if stale_after <= timedelta(0):
+            raise exc.precondition(
+                "Reclaim stale outbox claims after a positive stale_after",
+                code="outbox_reclaim_bound",
+            )
+
+        return stale_after
+
+    raise exc.precondition(
+        "Reclaim stale outbox claims by exactly one of older_than and stale_after",
+        code="outbox_reclaim_bound",
+    )
+
+
+def check_retry_due(*, available_at: datetime | None, available_in: timedelta | None) -> None:
+    """Refuse a :meth:`OutboxQueryPort.mark_retry` due time that cannot be honoured as asked.
+
+    :param available_at: The instant the rows are claimable again.
+    :param available_in: How long they wait, on the store's clock.
+    :raises CoreException: ``validation`` when given both, or a negative *available_in*.
+    """
+
+    if available_at is not None and available_in is not None:
+        raise exc.validation(
+            "Outbox rows are retried at available_at or after available_in, not both."
+        )
+
+    if available_in is not None and available_in < timedelta(0):
+        raise exc.validation("An outbox retry's available_in must not be negative.")
 
 
 # ....................... #

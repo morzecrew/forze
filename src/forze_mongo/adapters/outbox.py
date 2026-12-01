@@ -26,6 +26,8 @@ from forze.application.contracts.outbox import (
     OutboxSpec,
     OutboxStatus,
     StagedOutboxEntry,
+    check_retry_due,
+    reclaim_bound,
 )
 from forze.application.contracts.querying import QueryValueCaster
 from forze.application.contracts.tenancy import TenancyMixin
@@ -318,11 +320,18 @@ class MongoOutboxStore[M: BaseModel](TenancyMixin, OutboxQueryPort, OutboxAdminP
         ids: Sequence[UUID],
         *,
         attempts: int,
-        available_at: datetime | None,
+        available_at: datetime | None = None,
+        available_in: timedelta | None = None,
         error: str | None = None,
     ) -> int:
+        check_retry_due(available_at=available_at, available_in=available_in)
+
         if not ids:
             return 0
+
+        if available_in is not None:
+            # On this process's clock, like the claim's ``processing_at``.
+            available_at = utcnow() + available_in
 
         coll = await self._collection()
         return await self.client.update_many(
@@ -345,8 +354,12 @@ class MongoOutboxStore[M: BaseModel](TenancyMixin, OutboxQueryPort, OutboxAdminP
     async def reclaim_stale_processing(
         self,
         *,
-        older_than: datetime,
+        older_than: datetime | None = None,
+        stale_after: timedelta | None = None,
     ) -> int:
+        # On this process's clock, like the claim's ``processing_at`` and the run store.
+        bound = reclaim_bound(older_than=older_than, stale_after=stale_after)
+        older_than = bound if isinstance(bound, datetime) else utcnow() - bound
         coll = await self._collection()
         flt = self._route_filter()
         flt["status"] = OutboxStatus.PROCESSING.value
