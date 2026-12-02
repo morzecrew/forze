@@ -359,6 +359,9 @@ The sketch needs a serialized form, so P1 adds `DDSketch.to_bins()` and
     bucket up without it.
   - Left in place, the row would fail every later compaction, and so every later `append`.
     Moved aside, it stays readable for an operator and stops blocking the store.
+  - Compaction never opens a row of the coarsest tier, since no tier rolls it up. Such a row is
+    moved aside by `reencrypt`, which opens every row (§5.8). Until then, a read over it raises
+    `row_unreadable`, and the message names `reencrypt`.
 - **Bounds.** The work is bounded by `catch_up` per tier per call. An app returning from a long
   gap catches up over its next appends, not in one call that stalls the write.
 - **Report.** `CompactReport(rolled, dropped, quarantined)` counts, per tier, the rows each
@@ -399,7 +402,7 @@ The opening and folding run on a worker thread (`asyncio.to_thread`), as the ori
 A row that does not open is never skipped. `range` raises `internal`, code
 `core.series.row_unreadable`, naming the tier and second. A chart that silently loses an hour
 hides the damage that §5.7's set-aside exists to surface. A read stays read-only: it leaves the
-row for compaction to quarantine (§5.5).
+row for compaction, or for `reencrypt` on the coarsest tier, to quarantine (§5.5).
 
 ### 5.7 Locked keys, and a store that does not open
 
@@ -441,6 +444,9 @@ key change an app makes:
   - A row deleted by compaction meanwhile counts as `skipped_missing`, as
     `reencrypt_documents` counts one.
   - Raw rows age out within `raw_keep` anyway, so most of the work is the rollups.
+  - A row that does not open is moved into the quarantine, as compaction moves one, and logged.
+    One bad row then cannot abort every pass. `reencrypt` is also how a damaged row of the
+    coarsest tier leaves the store (§5.5).
 
 ### 5.9 The SQLite adapter
 
@@ -587,13 +593,13 @@ Its extra is empty, because `sqlite3` is in the standard library.
 
 ## 10. Unresolved questions
 
-None blocks P1. Each item below is delegated to its implementation with a lean recorded, and
-P1 settles and logs it.
+None blocks P1. Each item below is delegated to its implementation with a lean recorded. P1
+settles and logs rows 11, 19 and 20. Row 21 stays demand-gated for P2.
 
 - **The caps (row 11).** *Lean:*
   - 10,000 points per round, 14 times the origin's worst case of 700;
   - keys of at most 256 characters;
-  - `max_steps=5_000`, which covers 7 days at 2-minute steps or 90 days at 30-minute steps.
+  - `max_steps=5_000`, which covers 3 days at 1-minute steps or 90 days at 30-minute steps.
 
   Raise a cap only if the conformance fixture or a real store hits it.
 - **How long a quarantined row is kept (row 19).** *Lean:* it drops with its tier's `keep`, as
@@ -626,7 +632,7 @@ P1 settles and logs it.
 | 14 | `ASSUMED` | **A store that does not open is the adapter's to handle.** SQLite renames the file aside and starts anew, never deleting it. The mock starts empty. Postgres (P3) refuses with `store_unavailable` and moves nothing. |
 | 15 | `ASSUMED` | **P1 is deployment-wide (`tenant=None`).** Tenant-scoped series come with the Postgres adapter, under AAD `v2` (§8). |
 | 16 | `ASSUMED` | **The SQLite adapter runs one connection per file on a single-thread executor owned by its lifecycle,** with one file per spec. |
-| 17 | `ASSUMED` | **Compaction never blocks `append`.** `append` commits its raw row before its compaction step. A finer row that does not open is moved into the store's quarantine, logged and counted, and the bucket rolls up without it. Any other failure of the step is logged and left for the next call. A row left in place would fail every later `append`. |
+| 17 | `ASSUMED` | **Compaction never blocks `append`.** `append` commits its raw row before its compaction step. A finer row that does not open is moved into the store's quarantine, logged and counted, and the bucket rolls up without it. Any other failure of the step is logged and left for the next call. A row left in place would fail every later `append`. A coarsest-tier row, which compaction never opens, is moved aside by `reencrypt`. |
 | 18 | `ASSUMED` | **The SQLite adapter refuses a spec name that is not a safe file name** (`[A-Za-z0-9_.-]`, at most 128 characters, not starting with `.`), since `BaseSpec.name` is not validated as a path component. |
 | 19 | `OPEN` | **How long a quarantined row is kept.** The lean is that it drops with its tier's `keep` (§10). |
 | 20 | `OPEN` | **Where a tier's coverage starts, for `step_unserved`.** The lean is the tier's oldest row, not `now - keep` (§10). |
