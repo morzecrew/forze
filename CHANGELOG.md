@@ -107,7 +107,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **`VaultTransitSigner` verifies the tokens it issues right after a Transit key rotation.** It signed with the new key version while verifying, and publishing its JWKS, with the cached old one, so it refused its own tokens for up to `public_key_ttl_seconds`. It now signs with the version it holds.
 
-- **On Postgres, an API key issued while its principal is deactivated no longer stays active.** The kit issues the key in a transaction on `tx_route` that holds the principal's row, as a login does. **Breaking**: the API-key issue needs a transaction manager on that route.
+- **On Postgres, an API key issued while its principal is deactivated no longer stays active.** The kit issues the key in a transaction on `tx_route` that holds the principal's row, as a login does. Under `eligibility="allow_all"` no row is held. **Breaking**: the API-key issue needs a transaction manager on that route, or `tx_route=None`, which issues the key without the lock.
 
 ### Security
 
