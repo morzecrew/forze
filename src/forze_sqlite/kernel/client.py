@@ -1,6 +1,7 @@
 """The SQLite client: one connection per database file, all on one worker thread."""
 
 import asyncio
+import contextvars
 import re
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -71,16 +72,20 @@ class SqliteClient:
     )
     _stores: dict[str, SqliteStore] = attrs.field(factory=dict, init=False, repr=False)
     _closed: bool = attrs.field(default=False, init=False)
+    _closing: "asyncio.Future[None] | None" = attrs.field(default=None, init=False, repr=False)
 
     # ....................... #
 
     async def run[T](self, call: Callable[[], T]) -> T:
-        """Run *call* on the worker thread."""
+        """Run *call* on the worker thread, in a copy of the caller's context, so a bound time
+        source or log field reaches it."""
 
         if self._closed:
             raise exc.unavailable("The SQLite client is closed", code="sqlite_client_closed")
 
-        return await asyncio.get_running_loop().run_in_executor(self._executor, call)
+        context = contextvars.copy_context()
+
+        return await asyncio.get_running_loop().run_in_executor(self._executor, context.run, call)
 
     # ....................... #
 
@@ -111,17 +116,26 @@ class SqliteClient:
     async def close(self) -> None:
         """Close every connection, then the worker thread."""
 
-        if self._closed:
-            return
+        if self._closing is None:
+            # Closed before the first await: a call arriving meanwhile is refused, rather than
+            # queued behind the close to reopen a file nothing would close again.
+            self._closed = True
+            self._closing = asyncio.ensure_future(self._teardown())
 
+        # Shielded, so a cancelled caller does not cancel the teardown; another close awaits it.
+        await asyncio.shield(self._closing)
+
+    # ....................... #
+
+    async def _teardown(self) -> None:
         stores = list(self._stores.values())
 
         def close_all() -> None:
             for store in stores:
                 store.close_sync()
 
-        # Closed before the first await: a call arriving meanwhile is refused, rather than
-        # queued behind the close to reopen a file nothing would close again.
-        self._closed = True
-        await asyncio.get_running_loop().run_in_executor(self._executor, close_all)
-        self._executor.shutdown(wait=True)
+        try:
+            await asyncio.get_running_loop().run_in_executor(self._executor, close_all)
+
+        finally:
+            self._executor.shutdown(wait=False)

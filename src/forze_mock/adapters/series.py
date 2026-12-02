@@ -4,7 +4,7 @@ from typing import final
 
 import attrs
 
-from forze.application.integrations.series import SeriesStoreState
+from forze.application.integrations.series import CANARY_TIER, SeriesStoreState
 from forze_mock.state import MockState
 
 # ----------------------- #
@@ -24,7 +24,13 @@ class MockSeriesRows:
     @property
     def state(self) -> SeriesStoreState:
         with self.state_store.lock:
-            return self.state_store.series_states.setdefault(self.name, SeriesStoreState())
+            state = self.state_store.series_states.states.setdefault(self.name, SeriesStoreState())
+
+            # A reset or a restore emptied the store under a probe: probe again.
+            if state.probed is not None and (CANARY_TIER, 0) not in self._rows():
+                state.forget()
+
+            return state
 
     # ....................... #
 
@@ -121,6 +127,14 @@ class MockSeriesRows:
                 del aside[key]
 
         return len(gone)
+
+    # ....................... #
+
+    async def quarantined(self, tier: int, start: int, end: int) -> list[int]:
+        with self.state_store.lock:
+            aside = self.state_store.series_quarantine.get(self.name, {})
+
+            return sorted(at for t, at in aside if t == tier and start <= at < end)
 
     # ....................... #
 

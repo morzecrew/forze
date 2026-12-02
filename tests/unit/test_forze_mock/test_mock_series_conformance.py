@@ -167,3 +167,20 @@ async def test_a_rollup_cut_short_keeps_its_loss_for_the_next_call() -> None:
 
     rollup = state.series_rows["cut"][3600, int(t0.timestamp())]
     assert decode_rollup(zlib.decompress(rollup), relative_accuracy=0.05) == (2, {})
+
+
+async def test_a_reset_keeps_each_store_lock_and_probes_again() -> None:
+    from datetime import UTC, datetime
+
+    state = MockState()
+    ctx = context_from_modules(MockDepsModule(state=state))
+    spec = SeriesSpec(name="reset", encryption="none")
+    rows = MockSeriesRows(state_store=state, name="reset")
+    await series_engine(ctx, spec, rows).append(datetime(2026, 11, 1, tzinfo=UTC), {"a": 1.0})
+    before = rows.state
+
+    state.clear()
+
+    after = rows.state
+    assert after is before and after.lock is before.lock, "an append holding it keeps it"
+    assert after.probed is None, "the emptied store is probed again"

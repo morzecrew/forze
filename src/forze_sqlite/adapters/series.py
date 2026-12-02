@@ -241,8 +241,12 @@ class SqliteSeriesFile:
 
     async def bounds(self, tier: int) -> tuple[int, int] | None:
         def call(conn: sqlite3.Connection) -> tuple[int, int] | None:
+            # Two scalar subqueries: each is one probe of the (tier, at) key, where a combined
+            # min/max would scan the whole tier.
             low, high = conn.execute(
-                "SELECT min(at), max(at) FROM series_rows WHERE tier = ?", (tier,)
+                "SELECT (SELECT min(at) FROM series_rows WHERE tier = ?), "
+                "(SELECT max(at) FROM series_rows WHERE tier = ?)",
+                (tier, tier),
             ).fetchone()
 
             return None if low is None else (int(low), int(high))
@@ -261,6 +265,19 @@ class SqliteSeriesFile:
                 conn.execute("DELETE FROM series_quarantine WHERE tier = ? AND at < ?", (tier, at))
 
             return cursor.rowcount
+
+        return await self._run(call)
+
+    # ....................... #
+
+    async def quarantined(self, tier: int, start: int, end: int) -> list[int]:
+        def call(conn: sqlite3.Connection) -> list[int]:
+            found = conn.execute(
+                "SELECT at FROM series_quarantine WHERE tier = ? AND at >= ? AND at < ? ORDER BY at",
+                (tier, start, end),
+            ).fetchall()
+
+            return [int(at) for (at,) in found]
 
         return await self._run(call)
 

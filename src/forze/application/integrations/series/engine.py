@@ -1,6 +1,7 @@
 """The series engine: every adapter's command, query and admin ports over its rows."""
 
 import math
+import zlib
 from collections.abc import Callable, Iterable, Mapping
 from datetime import UTC, datetime, timedelta
 from itertools import pairwise
@@ -202,8 +203,9 @@ class SeriesEngine(SeriesCommandPort, SeriesQueryPort, SeriesAdminPort):
                 if not unopenable(error):
                     raise
 
-                # A store written sealed, read by an unsealed spec, or the reverse, is sound.
-                if is_envelope(blob) != self.spec.seals:
+                # A store written sealed, read by an unsealed spec, or the reverse, is sound:
+                # refuse rather than set it aside, once the other encoding really is a canary.
+                if self._other_encoding_is_a_canary(blob):
                     raise exc.configuration(
                         f"Series {self.spec.name!r} was created "
                         f"{'sealed' if is_envelope(blob) else 'unsealed'}; a store keeps the "
@@ -231,6 +233,29 @@ class SeriesEngine(SeriesCommandPort, SeriesQueryPort, SeriesAdminPort):
         if blob is None:
             canary = await self._codec.seal(CANARY_TIER, 0, encode_canary(steps, accuracy))
             await self.rows.insert(CANARY_TIER, 0, canary)
+
+    # ....................... #
+
+    def _other_encoding_is_a_canary(self, blob: bytes) -> bool:
+        """Whether a canary that did not open is a sound canary of the other encoding.
+
+        A sealed one cannot be opened without the keyring, so its envelope marker decides; an
+        unsealed one is decoded. A damaged canary is neither, and its store is set aside.
+        """
+
+        if not self.spec.seals:
+            return is_envelope(blob)
+
+        if is_envelope(blob):
+            return False
+
+        try:
+            decode_canary(zlib.decompress(blob))
+
+        except (zlib.error, CoreException):
+            return False
+
+        return True
 
     # ....................... #
 
@@ -371,6 +396,9 @@ class SeriesEngine(SeriesCommandPort, SeriesQueryPort, SeriesAdminPort):
             # The rollup, with its loss, is stored before the bad rows move aside: a step cut
             # short in between leaves them in place, and the next call counts them again. A
             # bucket whose every row went aside still gets a row, so the loss travels up.
+            # Rows already moved aside, by `reencrypt` say, count too; this call's do not yet.
+            missing += len(await self.rows.quarantined(finer, bucket, bucket + tier))
+
             if summaries or unreadable or missing:
                 payload = encode_rollup(summaries, missing + len(unreadable))
                 sealed = await self._codec.seal(tier, bucket, payload)
@@ -449,40 +477,57 @@ class SeriesEngine(SeriesCommandPort, SeriesQueryPort, SeriesAdminPort):
 
         tiers = self.spec.tiers
         serving = [t for t in tiers if t == RAW_TIER or width % t == 0]
-        await self._refuse_unserved(serving, lo, hi, width)
+        fetched: list[tuple[int, int, bytes]] = []
+        lost: dict[int, int] = {}
+
+        # Planning and fetching see one state: a compaction in between could roll a bucket up
+        # and drop its raw rows after the plan sent the read to them.
+        async with self.rows.state.lock:
+            await self._refuse_unserved(serving, lo, hi, width)
+
+            for tier, seg_start, seg_end in await self._segments(serving, lo, hi):
+                fetched.extend(
+                    (tier, at, blob) for at, blob in await self.rows.rows(tier, seg_start, seg_end)
+                )
+
+                for at in await self.rows.quarantined(tier, seg_start, seg_end):
+                    lost[at - at % width] = lost.get(at - at % width, 0) + 1
+
+        opened: list[tuple[int, int, bytes]] = []
+
+        for tier, at, blob in fetched:
+            try:
+                opened.append((tier, at, await self._codec.open(tier, at, blob)))
+
+            except CoreException as error:
+                if not unopenable(error):
+                    raise
+
+                raise self._unreadable(tier, at, error) from None
+
+        return await run_cpu(self._buckets, opened, select, width, lost)
+
+    # ....................... #
+
+    async def _segments(self, serving: list[int], lo: int, hi: int) -> list[tuple[int, int, int]]:
+        """Coarse to fine: a coarser tier answers up to its watermark, finer ones the rest."""
 
         segments: list[tuple[int, int, int]] = []
-        upper = hi
-
-        # Coarse to fine: a coarser tier answers up to its watermark, finer ones the rest.
         cursor = lo
 
         for tier in reversed(serving):
-            if cursor >= upper:
+            if cursor >= hi:
                 break
 
-            watermark = upper if tier == RAW_TIER else await self._watermark(tier)
+            watermark = hi if tier == RAW_TIER else await self._watermark(tier)
 
             if watermark is None or watermark <= cursor:
                 continue
 
-            segments.append((tier, cursor, min(upper, watermark)))
-            cursor = min(upper, watermark)
+            segments.append((tier, cursor, min(hi, watermark)))
+            cursor = min(hi, watermark)
 
-        opened: list[tuple[int, int, bytes]] = []
-
-        for tier, seg_start, seg_end in segments:
-            for at, blob in await self.rows.rows(tier, seg_start, seg_end):
-                try:
-                    opened.append((tier, at, await self._codec.open(tier, at, blob)))
-
-                except CoreException as error:
-                    if not unopenable(error):
-                        raise
-
-                    raise self._unreadable(tier, at, error) from None
-
-        return await run_cpu(self._buckets, opened, select, width)
+        return segments
 
     # ....................... #
 
@@ -527,7 +572,8 @@ class SeriesEngine(SeriesCommandPort, SeriesQueryPort, SeriesAdminPort):
             return
 
         for tier, b in bounds.items():
-            if tier not in serving and b is not None and b[0] < min(reach, hi) and b[1] >= lo:
+            # A bucket covers [start, start + tier): the newest one overlaps from its end.
+            if tier not in serving and b is not None and b[0] < min(reach, hi) and b[1] + tier > lo:
                 raise exc.validation(
                     f"No tier of series {self.spec.name!r} serves a {width}s step over this "
                     "whole range: its older part is held only by a tier whose step does not "
@@ -558,10 +604,11 @@ class SeriesEngine(SeriesCommandPort, SeriesQueryPort, SeriesAdminPort):
         opened: list[tuple[int, int, bytes]],
         select: Callable[[str], str | None],
         width: int,
+        lost: dict[int, int],
     ) -> dict[str, list[Bucket]]:
         names: dict[str, str | None] = {}
         acc: dict[tuple[str, int], Summary] = {}
-        missing: dict[int, int] = {}
+        missing = dict(lost)  # rows of the read tiers already in the quarantine, per step
 
         for tier, at, payload in opened:
             bucket = at - at % width

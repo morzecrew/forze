@@ -216,3 +216,34 @@ def test_a_single_string_is_one_series_name(tmp_path: Path) -> None:
     module = SqliteDepsModule(client=SqliteClient(directory=tmp_path), series="health")
 
     assert module.series == frozenset({"health"})
+
+
+async def test_worker_calls_run_on_the_callers_clock(tmp_path: Path) -> None:
+    import sqlite3
+
+    from forze.base.primitives import FrozenTimeSource, bind_time_source
+
+    client = SqliteClient(directory=tmp_path)
+    rows = _rows(client, "clock")
+    await rows.insert(0, 1, b"blob")
+
+    with bind_time_source(FrozenTimeSource(T0)):
+        await rows.quarantine(0, 1, "core.series.row_unreadable")
+
+    with sqlite3.connect(tmp_path / "clock.db") as conn:
+        (moved_at,) = conn.execute("SELECT moved_at FROM series_quarantine").fetchone()
+
+    assert moved_at == int(T0.timestamp())
+    await client.close()
+
+
+async def test_concurrent_closes_share_one_teardown(tmp_path: Path) -> None:
+    import asyncio
+
+    client = SqliteClient(directory=tmp_path)
+    await _rows(client, "health").get(0, 0)
+
+    await asyncio.gather(client.close(), client.close())
+
+    with pytest.raises(CoreException):
+        await _rows(client, "health").get(0, 0)

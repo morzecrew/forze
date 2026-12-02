@@ -408,8 +408,29 @@ def test_bins_are_a_copy_not_the_sketch_state() -> None:
 
 @pytest.mark.parametrize(
     ("zero", "bins"),
-    [(-1, {}), (0, {3: 0}), (0, {3: -2}), (0, {3: 0.5}), (0.5, {}), (True, {}), (0, {10**9: 1})],
+    [
+        (-1, {}),
+        (0, {3: 0}),
+        (0, {3: -2}),
+        (0, {3: 0.5}),
+        (0.5, {}),
+        (True, {}),
+        (0, {10**9: 1}),
+        (0, {True: 1}),
+    ],
 )
 def test_from_bins_refuses_impossible_counts(zero: int, bins: dict[int, int]) -> None:
     with pytest.raises(CoreException):
         DDSketch.from_bins(zero, bins)
+
+
+def test_the_largest_float_is_a_bucket_a_quantile_can_answer() -> None:
+    sketch = DDSketch(relative_accuracy=0.05)
+    sketch.observe(1.7976931348623157e308)
+
+    assert sketch.quantile(0.5) == pytest.approx(1.7976931348623157e308, rel=0.05)
+
+
+def test_an_accuracy_too_small_to_represent_is_refused() -> None:
+    with pytest.raises(CoreException):
+        DDSketch(relative_accuracy=1e-17)

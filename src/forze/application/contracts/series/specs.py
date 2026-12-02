@@ -5,7 +5,8 @@ from typing import final
 
 import attrs
 
-from forze.base.exceptions import exc
+from forze.base.exceptions import CoreException, exc
+from forze.base.primitives import DDSketch
 
 from ..base import BaseSpec, EncryptionReach
 
@@ -129,10 +130,14 @@ class SeriesSpec(BaseSpec):
         if not self.quantiles or any(not 0.0 < q < 1.0 for q in self.quantiles):
             raise exc.configuration(f"SeriesSpec {self.name!r}: quantiles must lie in (0, 1)")
 
-        if not 0.0 < self.relative_accuracy < 1.0:
+        try:  # the sketch's own check, so the two can never disagree
+            DDSketch(relative_accuracy=self.relative_accuracy)
+
+        except CoreException:
             raise exc.configuration(
-                f"SeriesSpec {self.name!r}: relative_accuracy must lie in (0, 1)"
-            )
+                f"SeriesSpec {self.name!r}: relative_accuracy must lie in (0, 1), and be large "
+                "enough for the sketch to represent"
+            ) from None
 
         if any(
             isinstance(limit, bool) or not isinstance(limit, int) or limit < 1

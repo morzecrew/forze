@@ -248,6 +248,21 @@ class MockDurableRunWakes:
 
 @final
 @attrs.define(slots=True)
+class MockSeriesStates(AsyncLockTable):
+    """Each series store's engine state, which holds the lock its appends and compactions take.
+
+    A lock table, so :meth:`MockState.clear` keeps it: a reset replacing a lock an append holds
+    would let the next caller in beside it.
+    """
+
+    states: "dict[str, SeriesStoreState]" = attrs.field(factory=dict)
+
+
+# ....................... #
+
+
+@final
+@attrs.define(slots=True)
 class MockState:
     """Shared in-memory state used by all mock adapters.
 
@@ -340,8 +355,9 @@ class MockState:
         list[tuple[str, dict[tuple[int, int], bytes], dict[tuple[int, int], tuple[bytes, str]]]],
     ] = attrs.field(factory=dict)
     """Series name → each store set aside: ``(reason, rows, quarantine)``, kept, never deleted."""
-    series_states: "dict[str, SeriesStoreState]" = attrs.field(factory=dict)
-    """Series name → the engine's per-store state (probe flag, append lock)."""
+    series_states: "MockSeriesStates" = attrs.field(factory=lambda: MockSeriesStates())
+    """Series name → the engine's per-store state (probe flag, append lock). Machinery: a reset
+    or restore keeps it, and a store whose canary has gone probes again."""
     cache_kv: dict[str, dict[str, Any]] = attrs.field(factory=dict)
     cache_pointers: dict[str, dict[str, str]] = attrs.field(factory=dict)
     cache_bodies: dict[str, dict[tuple[str, str], Any]] = attrs.field(factory=dict)

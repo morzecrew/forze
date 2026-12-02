@@ -273,6 +273,16 @@ async def check_a_read_refuses_what_it_cannot_answer_whole(h: SeriesHarness) -> 
     served = await series.range(_all, T0, T0 + 6 * HOUR, 2 * HOUR)
     assert sum(b.n for b in served["a"]) == 6
 
+    # An hourly bucket starting before the range still covers its start: refused, not empty.
+    straddle = h.engine(h.spec("straddle", raw_keep=timedelta(hours=2), rollups=short.rollups))
+    for hour in range(4):
+        await straddle.append(T0 + hour * HOUR + 45 * MINUTE, {"a": 1.0})
+    await straddle.append(T0 + 6 * HOUR, {"a": 1.0})  # rolls 03:00 and drops its raw round
+
+    half = timedelta(minutes=30)
+    covered = await _refused(straddle.range(_all, T0 + 3 * HOUR + half, T0 + 4 * HOUR, half))
+    assert covered.code == SERIES_STEP_UNSERVED_CODE
+
 
 async def check_a_bad_round_is_refused_before_it_is_stored(h: SeriesHarness) -> None:
     series = h.engine(h.spec("badround"))
@@ -492,6 +502,38 @@ async def check_a_future_round_cannot_advance_retention(h: SeriesHarness) -> Non
     assert len(await rows.rows(RAW_TIER, 0, 2**62)) == 4
 
 
+async def check_a_row_already_quarantined_counts_once(h: SeriesHarness) -> None:
+    series = h.engine(h.spec("counted"))
+    rows = h.rows(series.spec)
+    await series.append(T0, {"a": 1.0})
+    await rows.insert(RAW_TIER, int((T0 + MINUTE).timestamp()), b"damaged")
+    await rows.quarantine(RAW_TIER, int((T0 + MINUTE).timestamp()), "core.series.row_unreadable")
+
+    (raw,) = (await series.range(_all, T0, T0 + HOUR, HOUR))["a"]
+    assert (raw.n, raw.missing) == (1, 1), "read from raw rows, the quarantined one counts"
+
+    await series.compact(T0 + HOUR)
+    (rolled,) = (await series.range(_all, T0, T0 + HOUR, HOUR))["a"]
+    assert (rolled.n, rolled.missing) == (1, 1), "read from the rollup, it counts once"
+
+
+async def check_a_damaged_canary_sets_the_store_aside(h: SeriesHarness) -> None:
+    if h.kms is None:
+        pytest.skip("an unsealed canary has no envelope to damage")
+
+    series = h.engine(h.spec("canary"))
+    rows = h.rows(series.spec)
+    await series.append(T0, {"a": 1.0})
+    await rows.replace(-1, 0, b"not an envelope, not a canary")
+
+    h.kms.lock()
+    h.kms.unlock(dict(MASTER))  # the next call probes again
+
+    await series.append(T0 + MINUTE, {"a": 2.0})
+    out = await series.range(_all, T0, T0 + HOUR, HOUR)
+    assert [(b.n, b.max) for b in out["a"]] == [(1, 2.0)], "set aside and started anew"
+
+
 SERIES_BATTERY: tuple[Check, ...] = (
     check_a_round_reads_back_as_step_summaries,
     check_rolled_and_raw_hours_give_the_same_buckets,
@@ -508,5 +550,7 @@ SERIES_BATTERY: tuple[Check, ...] = (
     check_a_coarser_tier_waits_for_the_finer_one,
     check_a_lost_row_is_reported_not_hidden,
     check_a_future_round_cannot_advance_retention,
+    check_a_row_already_quarantined_counts_once,
+    check_a_damaged_canary_sets_the_store_aside,
 )
 """Every check; each leg runs them sealed and unsealed."""

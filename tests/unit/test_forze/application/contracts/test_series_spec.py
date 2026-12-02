@@ -50,6 +50,7 @@ def test_several_tiers_and_an_unsealed_spec_are_legal() -> None:
         {"quantiles": ()},
         {"quantiles": (0.5, 1.0)},
         {"relative_accuracy": 0.0},
+        {"relative_accuracy": 1e-17},  # rounds 1 ± alpha to 1
         {"max_steps": 0},
         {"catch_up": 0},
         {"catch_up": 1.5},

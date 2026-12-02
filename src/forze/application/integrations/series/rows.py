@@ -105,6 +105,11 @@ class SeriesRowStore(Protocol):
 
         ...  # pragma: no cover
 
+    async def quarantined(self, tier: int, start: int, end: int) -> list[int]:
+        """The seconds of *tier*'s quarantined rows with ``start <= at < end``, oldest first."""
+
+        ...  # pragma: no cover
+
     async def quarantine(self, tier: int, at: int, code: str) -> bool:
         """Move a row, unchanged, into the store's quarantine with *code*; ``False`` when it
         does not exist."""

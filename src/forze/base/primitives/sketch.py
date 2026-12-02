@@ -22,6 +22,7 @@ that matters for latency keeps full accuracy under unbounded dynamic range.
 from __future__ import annotations
 
 import math
+import sys
 from collections import deque
 from collections.abc import Mapping
 
@@ -76,6 +77,11 @@ class DDSketch:
             raise exc.configuration("DDSketch max_bins must be >= 1")
 
         self._gamma = (1.0 + self.relative_accuracy) / (1.0 - self.relative_accuracy)
+
+        # Below about 1e-16, 1 ± alpha rounds to 1 and the log of gamma to zero.
+        if self._gamma <= 1.0:
+            raise exc.configuration("DDSketch relative_accuracy is too small to represent")
+
         self._multiplier = 1.0 / math.log(self._gamma)
 
     # ....................... #
@@ -161,7 +167,11 @@ class DDSketch:
         across the full key range.
         """
 
-        return 2.0 * math.exp(key / self._multiplier) / (self._gamma + 1.0)
+        try:
+            return 2.0 * math.exp(key / self._multiplier) / (self._gamma + 1.0)
+
+        except OverflowError:  # the bucket holding the largest floats
+            return sys.float_info.max
 
     # ....................... #
 
@@ -271,7 +281,10 @@ class DDSketch:
             return isinstance(count, int) and not isinstance(count, bool) and count >= least
 
         if not count_ok(zero_count, least=0) or not all(
-            isinstance(key, int) and lowest <= key <= highest and count_ok(count, least=1)
+            isinstance(key, int)
+            and not isinstance(key, bool)
+            and lowest <= key <= highest
+            and count_ok(count, least=1)
             for key, count in bins.items()
         ):
             raise exc.validation(

@@ -137,6 +137,7 @@ _LIVE_FIELDS: Final = frozenset(
         "write_serialization",
         "row_locks",
         "reference_checks",  # bound methods of this process's adapters
+        "series_states",  # append locks; a store whose canary is gone probes again
     }
 )
 """The state's machinery rather than its data: a re-entrant lock, the strict-transaction
@@ -156,7 +157,6 @@ RESET_FIELDS: Final = _LIVE_FIELDS | frozenset(
         "mvcc_active",  # in-flight transaction ids that nothing will ever end
         "mvcc_commit_log",  # snapshot bookkeeping, only meaningful against the active set
         "mvcc_version",
-        "series_states",  # append locks and probe flags: a restored store probes again
     }
 )
 """Restored to a fresh value rather than to the saved one.
