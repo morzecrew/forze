@@ -102,14 +102,20 @@ class AuthnWebAuthnRegisterFinish(Handler[AuthnWebAuthnResponseDTO, AuthnWebAuth
     ceremonies: WebAuthnCeremonyPort
     """Passkey ceremonies port."""
 
+    tx: TxScope = nullcontext
+    """Opens the transaction the passkey is stored in, which holds the principal's row lock
+    until the passkey commits."""
+
     async def __call__(self, args: AuthnWebAuthnResponseDTO) -> AuthnWebAuthnCredentialDTO:
         identity = require_own_identity(self.resolver)
-        info = await self.ceremonies.finish_registration(
-            identity,
-            WebAuthnRegistrationCredentials(
-                ceremony_id=args.ceremony_id, credential=args.credential
-            ),
-        )
+
+        async with self.tx():
+            info = await self.ceremonies.finish_registration(
+                identity,
+                WebAuthnRegistrationCredentials(
+                    ceremony_id=args.ceremony_id, credential=args.credential
+                ),
+            )
 
         return _credential(info)
 

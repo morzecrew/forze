@@ -228,3 +228,45 @@ async def test_a_totp_credential_a_code_check_moved_is_read_again() -> None:
         await helper.deactivate_all(pid)
 
     assert totp_cmd.update.await_count == STALE_RETRIES + 1
+
+
+class _Principals:
+    """The policy principals' query port, logging each read and whether it locked."""
+
+    def __init__(self, calls: list[str], *, enlisted: bool) -> None:
+        self.calls, self.enlisted = calls, enlisted
+
+    def is_transactionally_enlisted(self) -> bool:
+        return self.enlisted
+
+    async def find(self, *, filters: object, for_update: bool = False) -> None:
+        self.calls.append("principal-locked" if for_update else "principal")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("enlisted", [True, False], ids=["enlisted", "elsewhere"])
+async def test_the_principal_is_locked_after_its_password_account_and_before_its_keys(
+    enlisted: bool,
+) -> None:
+    # A password change takes the account and then the principal; a creation takes the principal
+    # and then writes a key or a passkey. A lock where the transaction holds no reads lasts
+    # nothing, so none is taken there.
+    pid = uuid4()
+    calls: list[str] = []
+    pa_qry = MagicMock()
+    pa_qry.find = AsyncMock(side_effect=lambda **_: calls.append("account"))
+    ak_qry = MagicMock()
+    ak_qry.find_many = AsyncMock(
+        side_effect=lambda **_: calls.append("keys") or CountlessPage(hits=[], page=1, size=10)
+    )
+    helper = AuthnCredentialDeactivationHelper(
+        pa_qry=pa_qry,
+        pa_cmd=MagicMock(),
+        ak_qry=ak_qry,
+        ak_cmd=MagicMock(),
+        principals=_Principals(calls, enlisted=enlisted),  # type: ignore[arg-type]
+    )
+
+    await helper.deactivate_all(pid)
+
+    assert calls == (["account", "principal-locked", "keys"] if enlisted else ["account", "keys"])

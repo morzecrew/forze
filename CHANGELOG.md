@@ -113,6 +113,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **An API-key list holds every key.** Rotated and revoked keys stay as rows, so once a principal had more than 200, `list_api_keys` and `list_principal_api_keys` raised a server error. They now read a page at a time.
 
+- **On Postgres, an API key issued while its principal is deactivated no longer stays active.** The kit issues it in a transaction on `tx_route` that holds the principal's row, unless `eligibility="allow_all"`. **Breaking**: that route needs a transaction manager, or `tx_route=None` to issue without the lock.
+
 ### Security
 
 - **A cancelled operation is no longer audited as allowed.** Its `finally_` hooks get a `Failure` carrying a `timeout` error, code `operation_cancelled` (or `deadline_exceeded` past the deadline), instead of a success. `on_failure` does not run, and the cancellation still propagates.
