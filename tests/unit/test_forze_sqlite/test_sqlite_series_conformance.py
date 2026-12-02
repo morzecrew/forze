@@ -16,7 +16,8 @@ from forze.testing import context_from_modules
 from forze_kms.local import LockableKeyManagement
 from forze_mock import MockDepsModule
 from forze_sqlite import SqliteClient, SqliteSeriesFile
-from tests.support.series_conformance import MASTER, SERIES_BATTERY, Check, SeriesHarness
+from forze.base.primitives import FrozenTimeSource, bind_time_source
+from tests.support.series_conformance import CLOCK, MASTER, SERIES_BATTERY, Check, SeriesHarness
 
 # ----------------------- #
 
@@ -51,4 +52,5 @@ async def harness(request: pytest.FixtureRequest, tmp_path: Path) -> AsyncIterat
 @pytest.mark.conformance(plane="series", engine="sqlite")
 @pytest.mark.parametrize("check", SERIES_BATTERY, ids=lambda check: check.__name__)
 async def test_series_battery(check: Check, harness: SeriesHarness) -> None:
-    await check(harness)
+    with bind_time_source(FrozenTimeSource(CLOCK)):
+        await check(harness)

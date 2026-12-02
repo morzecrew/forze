@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import stat
+from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -147,7 +148,7 @@ async def test_a_quarantined_row_is_kept_until_its_tier_drops_it(tmp_path: Path)
     assert report.quarantined == {0: 1}
 
     def aside() -> list[tuple[int, int, str]]:
-        with sqlite3.connect(tmp_path / "health.db") as conn:
+        with closing(sqlite3.connect(tmp_path / "health.db")) as conn:
             return conn.execute("SELECT tier, at, code FROM series_quarantine").fetchall()
 
     assert aside() == [(0, int(T0.timestamp()) + 60, "core.series.row_unreadable")]
@@ -230,7 +231,7 @@ async def test_worker_calls_run_on_the_callers_clock(tmp_path: Path) -> None:
     with bind_time_source(FrozenTimeSource(T0)):
         await rows.quarantine(0, 1, "core.series.row_unreadable")
 
-    with sqlite3.connect(tmp_path / "clock.db") as conn:
+    with closing(sqlite3.connect(tmp_path / "clock.db")) as conn:
         (moved_at,) = conn.execute("SELECT moved_at FROM series_quarantine").fetchone()
 
     assert moved_at == int(T0.timestamp())
@@ -247,3 +248,59 @@ async def test_concurrent_closes_share_one_teardown(tmp_path: Path) -> None:
 
     with pytest.raises(CoreException):
         await _rows(client, "health").get(0, 0)
+
+
+async def test_a_store_path_that_is_not_a_regular_file_is_refused(tmp_path: Path) -> None:
+    import os
+
+    os.mkfifo(tmp_path / "pipe.db")
+    client = SqliteClient(directory=tmp_path)
+
+    with pytest.raises(CoreException) as refused:
+        await _rows(client, "pipe").verify()
+
+    assert refused.value.code == "sqlite_store_not_a_file"
+    await client.close()
+
+
+async def test_a_row_call_on_an_unreachable_directory_is_an_infrastructure_error(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "blocked").write_text("a file where the directory should be")
+    client = SqliteClient(directory=tmp_path / "blocked")
+
+    with pytest.raises(CoreException) as refused:
+        await _rows(client, "health").get(0, 0)
+
+    assert refused.value.kind is ExceptionKind.INFRASTRUCTURE
+    await client.close()
+
+
+async def test_a_store_that_cannot_be_set_aside_is_unavailable(tmp_path: Path) -> None:
+    import stat as st
+
+    client = SqliteClient(directory=tmp_path / "history")
+    rows = _rows(client, "health")
+    await rows.get(0, 0)  # the file exists
+    (tmp_path / "history").chmod(st.S_IRUSR | st.S_IXUSR)  # no rename inside it
+
+    try:
+        with pytest.raises(CoreException) as refused:
+            await rows.set_aside("test")
+
+        assert refused.value.code == "core.series.store_unavailable"
+
+    finally:
+        (tmp_path / "history").chmod(st.S_IRWXU)
+        await client.close()
+
+
+async def test_setting_aside_a_store_with_no_file_yet_starts_one(tmp_path: Path) -> None:
+    client = SqliteClient(directory=tmp_path)
+    rows = _rows(client, "fresh")
+
+    await rows.set_aside("test")
+
+    assert (tmp_path / "fresh.db").exists()
+    assert list(tmp_path.glob("fresh.db.unreadable-*")) == []
+    await client.close()

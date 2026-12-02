@@ -138,4 +138,4 @@ class SqliteClient:
             await asyncio.get_running_loop().run_in_executor(self._executor, close_all)
 
         finally:
-            self._executor.shutdown(wait=False)
+            self._executor.shutdown(wait=True)  # idle by now: returns once the thread exits
