@@ -817,6 +817,7 @@ class ConfigurablePrincipalDeactivation:
             wa_qry=wa_qry,
             wa_cmd=wa_cmd,
             key_revocation=_api_key_revocation(ctx, self.shared) if ak_qry is not None else None,
+            principals=_principals_to_lock(ctx, spec),
         )
         revocation = _session_revocation(ctx, spec, self.shared, raises=False)
         stores = (
@@ -1363,6 +1364,7 @@ class ConfigurableWebAuthn:
             cmd=ctx.doc.command(webauthn_credential_spec),
             pa_qry=pa_qry,
             events=_resolve_events(ctx, spec),
+            eligibility=_resolve_eligibility(ctx, spec),
         )
 
 

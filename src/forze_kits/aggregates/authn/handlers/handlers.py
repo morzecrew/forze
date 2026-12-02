@@ -334,16 +334,21 @@ class AuthnIssueApiKey(Handler[AuthnIssueApiKeyRequestDTO, AuthnIssuedApiKeyDTO]
     api_key_lifecycle: ApiKeyLifecyclePort
     """API key lifecycle port."""
 
+    tx: TxScope = nullcontext
+    """Opens the transaction the key is issued in, which holds the principal's row lock until
+    the key commits."""
+
     # ....................... #
 
     async def __call__(self, args: AuthnIssueApiKeyRequestDTO) -> AuthnIssuedApiKeyDTO:
         identity = require_own_identity(self.resolver)
 
-        issued = await self.api_key_lifecycle.issue_api_key(
-            identity,
-            actor_principal_id=args.actor_principal_id,
-            label=args.label,
-        )
+        async with self.tx():
+            issued = await self.api_key_lifecycle.issue_api_key(
+                identity,
+                actor_principal_id=args.actor_principal_id,
+                label=args.label,
+            )
 
         return AuthnIssuedApiKeyDTO(
             api_key=issued.key.key,

@@ -569,7 +569,9 @@ class TestApiKeyPrefixConfig:
 def _eligible_except(*refused: object) -> AsyncMock:
     """An eligibility gate refusing *refused*, as the policy-principal gate does."""
 
-    async def _check(principal_id: object) -> None:
+    async def _check(principal_id: object, *, for_update: bool = False) -> None:
+        del for_update
+
         if principal_id in refused:
             raise exc.authentication("Principal not found")
 
@@ -619,7 +621,7 @@ class TestTheDelegationActorIsValidated:
         pid, agent = uuid4(), uuid4()
         adapter = _adapter()
 
-        async def _check(principal_id: object) -> None:
+        async def _check(principal_id: object, *, for_update: bool = False) -> None:
             if principal_id == agent:
                 raise exc.infrastructure("policy store down")
 

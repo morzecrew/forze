@@ -168,9 +168,11 @@ def build_authn_registry(
         its keys; the app then answers for ``admin_guards`` admitting only administrators.
     :param tx_route: Transaction route the session-issuing and revoking operations run their
         writes on: login, refresh, reauthentication, logout, password change and reset, and
-        deactivation. Each then commits or rolls back whole, and an issue's eligibility check
-        holds its lock until the session commits. Login and reauthentication check the password
-        before the transaction opens. The deps module must register a transaction manager on
+        deactivation; and the API-key issue and passkey registration. Each then commits or rolls
+        back whole, and an issue's eligibility check holds its lock until the session (or the
+        key, or the passkey) commits. Login and reauthentication check the password before the
+        transaction opens; a passkey registration checks its response inside it, so a refused
+        one leaves its ceremony unspent until it expires. The deps module must register a transaction manager on
         this route; ``None`` runs the writes without a transaction, so a failure part-way can
         leave a principal deactivated with live sessions.
 
@@ -357,6 +359,7 @@ def build_authn_registry(
         return AuthnIssueApiKey(
             resolver=ctx.inv_ctx.get_authn,
             api_key_lifecycle=_api_key_lifecycle(ctx),
+            tx=tx_scope(ctx, tx_route),
         )
 
     def _list_api_keys(ctx: ExecutionContext) -> AuthnListApiKeys:
@@ -780,7 +783,7 @@ def _register_passkeys(
             resolver=ctx.inv_ctx.get_authn, ceremonies=_ceremonies(ctx)
         ),
         AuthnKernelOp.WEBAUTHN_REGISTER_FINISH: lambda ctx: AuthnWebAuthnRegisterFinish(
-            resolver=ctx.inv_ctx.get_authn, ceremonies=_ceremonies(ctx)
+            resolver=ctx.inv_ctx.get_authn, ceremonies=_ceremonies(ctx), tx=tx_scope(ctx, tx_route)
         ),
         AuthnKernelOp.LIST_WEBAUTHN_CREDENTIALS: lambda ctx: AuthnListWebAuthnCredentials(
             resolver=ctx.inv_ctx.get_authn, lifecycle=_lifecycle(ctx)

@@ -10,6 +10,7 @@ from forze.application.contracts.document import (
     KeyedUpdate,
 )
 from forze.base.exceptions import CoreException, exc
+from forze_identity._transaction import enlisted
 
 from ..domain.models.account import (
     ApiKeyAccount,
@@ -103,6 +104,15 @@ class AuthnCredentialDeactivationHelper:
     """When set, every key of the principal, deactivated now or before, has ``revoked`` written
     to the revocation states once the deactivation commits."""
 
+    principals: DocumentQueryPort[Any] | None = None
+    """The policy principals, on Postgres: when the open transaction holds their reads, the
+    principal's row is read ``for_update`` after its password account and before its other
+    credentials. An API-key issue and a passkey registration lock that row before they write,
+    so one that took it first has committed before the API keys and passkeys are read here, and
+    one that comes later finds the principal deactivated. ``None`` where no creation locks a
+    principal (``eligibility="allow_all"``), and on a backend whose locking read excludes nothing
+    (Mongo, the mock): there a credential created during the deactivation can stay active."""
+
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
@@ -122,6 +132,12 @@ class AuthnCredentialDeactivationHelper:
 
     async def deactivate_all(self, principal_id: UUID) -> None:
         await self._deactivate_password_account(principal_id)
+
+        if self.principals is not None and enlisted(self.principals):
+            # After the account, the order a password change takes the two in, and before the
+            # keys, the order an issue an API key authenticated takes the two in (principals).
+            await self.principals.find(filters={"$values": {"id": principal_id}}, for_update=True)
+
         await self._deactivate_api_keys(principal_id)
         await self._deactivate_totp(principal_id)
 

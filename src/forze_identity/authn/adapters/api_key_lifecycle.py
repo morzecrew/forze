@@ -137,7 +137,12 @@ class ApiKeyLifecycleAdapter(ApiKeyLifecyclePort):
                 code="delegate_denied",
             )
 
-        await self.eligibility.require_authentication_allowed(identity.principal_id)
+        # Locked inside a transaction until the key commits, as an issue locks it, so a
+        # deactivation of the principal either closes the new key or refuses it.
+        await self.eligibility.require_authentication_allowed(
+            identity.principal_id,
+            for_update=True,
+        )
         await self._require_valid_actor(identity.principal_id, actor_principal_id)
 
         # The credential before the epoch, the order every revocation takes them in.

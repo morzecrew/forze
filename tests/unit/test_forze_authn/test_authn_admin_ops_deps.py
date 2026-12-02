@@ -136,7 +136,8 @@ async def test_a_listing_is_read_only_whichever_operation_builds_the_adapter(fir
         eligibility="allow_all",
     )().merge(Deps.routed({DocumentQueryDepKey: dict(routes), DocumentCommandDepKey: dict(routes)}))
     ctx = context_from_deps(deps)
-    registry = build_authn_registry(SPEC).freeze()
+    # No transaction manager is wired: the issue runs without one.
+    registry = build_authn_registry(SPEC, tx_route=None).freeze()
     ns = SPEC.default_namespace
     list_op, issue_op = ns.key(AuthnKernelOp.LIST_API_KEYS), ns.key(AuthnKernelOp.ISSUE_API_KEY)
 

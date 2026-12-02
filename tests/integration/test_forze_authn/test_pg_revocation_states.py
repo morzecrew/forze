@@ -56,6 +56,7 @@ from forze_identity.authn.services import (
     ApiKeyService,
     PasswordConfig,
 )
+from forze_identity.authz.application.specs import policy_principal_spec
 from forze_postgres.adapters.store_schema import principal_epoch_shape
 from forze_postgres.execution.deps import postgres_txmanager
 from forze_postgres.execution.deps.configs import PostgresPrincipalEpochConfig
@@ -642,8 +643,9 @@ async def test_an_api_key_mint_and_a_logout_of_one_principal_never_deadlock(
     redis_client: RedisClient,
     first: str,
 ) -> None:
-    # Both lock the epoch and then the caller's session: one waits for the other. The mint is
-    # refused because the logout revoked its caller, never aborted as a deadlock victim.
+    # Both lock the principal's row, then the epoch and the caller's session: one waits for the
+    # other, and neither is aborted as a deadlock victim. A mint that took the row first stands
+    # and the logout after it revokes the caller; a mint after the logout is refused.
     gates: dict[str, _Gate] = {}
     stack, _, principals, _ = await _stacks(pg_client, redis_client, gates=gates)
     principal = uuid4()
@@ -671,9 +673,8 @@ async def test_an_api_key_mint_and_a_logout_of_one_principal_never_deadlock(
         other = asyncio.create_task(logout() if first == "mint" else mint())
         await asyncio.sleep(BLOCKED_FOR)
 
-        if first == "logout":
-            # The mint waits on the epoch the logout's raise holds, before any session row.
-            assert not other.done()
+        # The second waits on the principal's row the first holds, before any epoch or session.
+        assert not other.done()
 
         gate.release.set()
 
@@ -682,7 +683,13 @@ async def test_an_api_key_mint_and_a_logout_of_one_principal_never_deadlock(
     minted, logged_out = results if first == "mint" else results[::-1]
 
     assert not isinstance(logged_out, BaseException), logged_out
-    assert isinstance(minted, CoreException) and minted.code == "session_revoked", minted
+
+    if first == "mint":
+        assert not isinstance(minted, BaseException), minted
+
+    else:
+        assert isinstance(minted, CoreException) and minted.code == "session_revoked", minted
+
     assert await stack.live_sessions(principal) == []
 
 
@@ -916,13 +923,17 @@ async def test_a_revoke_racing_a_key_mint_is_ordered_after_it(
     assert await authenticate(minted.key) == principal
 
 
+@pytest.mark.parametrize("held_after", ["principal", "key"])
 async def test_a_key_switch_and_a_deactivation_of_its_principal_never_deadlock(
     pg_client: PostgresClient,
     redis_client: RedisClient,
     monkeypatch: pytest.MonkeyPatch,
+    held_after: str,
 ) -> None:
-    # A deactivation locks the principal's keys and then its row; a tenant switch an API key of
-    # that principal authenticated takes the key's row too, so it must take the two in that order.
+    # A deactivation locks the principal's row and then its keys; a tenant switch an API key of
+    # that principal authenticated takes the key's row too, so it must take the two in that
+    # order. The switch is held after either lock: after the first, a deactivation taking the
+    # two the other way round would take the second and deadlock with it.
     stack, _, principals, _ = await _stacks(pg_client, redis_client)
     principal = uuid4()
     await insert_policy_principal_row(pg_client, table=principals, principal_id=principal)
@@ -931,8 +942,9 @@ async def test_a_key_switch_and_a_deactivation_of_its_principal_never_deadlock(
     issued = await stack.in_tx(lambda: keys.issue_api_key(identity))
     locked, release = asyncio.Event(), asyncio.Event()
     allowed = PolicyPrincipalEligibilityAdapter.require_authentication_allowed
+    recheck = ApiKeyRevocation.recheck_caller
 
-    async def held(self: Any, principal_id: UUID, *, for_update: bool = False) -> None:
+    async def held_principal(self: Any, principal_id: UUID, *, for_update: bool = False) -> None:
         await allowed(self, principal_id, for_update=for_update)
 
         if for_update:
@@ -940,7 +952,19 @@ async def test_a_key_switch_and_a_deactivation_of_its_principal_never_deadlock(
             locked.set()
             await release.wait()
 
-    monkeypatch.setattr(PolicyPrincipalEligibilityAdapter, "require_authentication_allowed", held)
+    async def held_key(self: ApiKeyRevocation) -> None:
+        await recheck(self)
+        # The switch holds the key's row from here.
+        locked.set()
+        await release.wait()
+
+    if held_after == "principal":
+        monkeypatch.setattr(
+            PolicyPrincipalEligibilityAdapter, "require_authentication_allowed", held_principal
+        )
+
+    else:
+        monkeypatch.setattr(ApiKeyRevocation, "recheck_caller", held_key)
 
     async def switch() -> Any:
         with stack.ctx.inv_ctx.bind(metadata=_invocation_metadata()):
@@ -954,6 +978,7 @@ async def test_a_key_switch_and_a_deactivation_of_its_principal_never_deadlock(
             helper = AuthnCredentialDeactivationHelper(
                 ak_qry=stack.ctx.document.query(api_key_account_spec),
                 ak_cmd=stack.ctx.document.command(api_key_account_spec),
+                principals=stack.ctx.document.query(policy_principal_spec),
             )
 
             async with stack.ctx.tx_ctx.scope(TX):

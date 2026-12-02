@@ -21,6 +21,7 @@ from forze.application.contracts.authn import (
     AuthnEventEmitter,
     AuthnEventKind,
     AuthnIdentity,
+    PrincipalEligibilityPort,
     VerifiedAssertion,
     WebAuthnAssertionCredentials,
     WebAuthnCeremony,
@@ -236,6 +237,14 @@ class WebAuthnAdapter(WebAuthnVerifierPort, WebAuthnCeremonyPort):
     events: AuthnEventEmitter | None = None
     """Emits ``FACTOR_ENROLLED`` and ``WEBAUTHN_SIGN_COUNT_REGRESSION``; ``None`` disables
     emission."""
+
+    eligibility: PrincipalEligibilityPort | None = None
+    """Read before a passkey is stored, which it refuses for an inactive principal. Inside a
+    transaction on Postgres it locks the principal's row until the passkey commits, so two
+    registrations of one principal count one after the other, and a deactivation, which takes
+    that row before it closes the principal's passkeys, either closes the new one or refuses it.
+    Outside a transaction, and where a locking read excludes nothing (Mongo, the mock), the
+    count and the insert are separate writes and both races remain. ``None`` skips the read."""
 
     # ....................... #
 
@@ -630,8 +639,15 @@ class WebAuthnAdapter(WebAuthnVerifierPort, WebAuthnCeremonyPort):
         )
 
     async def _store(self, create: CreateWebAuthnCredentialCmd) -> ReadWebAuthnCredential:
-        """The principal's passkey count, the id's uniqueness across every principal, and the
-        insert, whose unique index decides a race the read could not see."""
+        """The principal's eligibility, under its row's lock (:attr:`eligibility`), its passkey
+        count, the id's uniqueness across every principal, and the insert, whose unique index
+        decides a race the read could not see."""
+
+        if self.eligibility is not None:
+            await self.eligibility.require_authentication_allowed(
+                create.principal_id,
+                for_update=True,
+            )
 
         active = await principal_credentials(self.qry, create.principal_id, active=True)
 
