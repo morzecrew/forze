@@ -17,9 +17,12 @@ from forze.application.contracts.authn import (
     AuthnIdentity,
 )
 from forze.base.exceptions import CoreException, ExceptionKind, exc
+from forze.testing import context_from_deps
 from forze_identity.authn.adapters.api_key_lifecycle import ApiKeyLifecycleAdapter
-from forze_identity.authn.domain.models.account import ReadApiKeyAccount
+from forze_identity.authn.application.specs import api_key_account_spec
+from forze_identity.authn.domain.models.account import CreateApiKeyAccountCmd, ReadApiKeyAccount
 from forze_identity.authn.services import ApiKeyConfig, ApiKeyService
+from forze_mock import MockDepsModule
 
 pytestmark = pytest.mark.unit
 
@@ -418,6 +421,24 @@ class TestApiKeyLifecycleAdapterList:
 
         # The rotated key keeps acting for the same agent.
         assert ak_cmd.create.await_args.args[0].actor_principal_id == agent
+
+
+class TestAListHoldsEveryKey:
+    @pytest.mark.asyncio
+    async def test_past_one_page_of_rotated_keys(self) -> None:
+        # Rotated and revoked keys stay as rows, so a principal passes any page size in time.
+        ctx = context_from_deps(MockDepsModule()())
+        qry, cmd = ctx.doc.query(api_key_account_spec), ctx.doc.command(api_key_account_spec)
+        pid = uuid4()
+        await cmd.create_many(
+            [CreateApiKeyAccountCmd(principal_id=pid, key_hash=f"digest-{i}") for i in range(250)]
+        )
+        await cmd.create(CreateApiKeyAccountCmd(principal_id=uuid4(), key_hash="other"))
+
+        adapter = _adapter(ak_qry=qry, ak_cmd=cmd)
+        infos = await adapter.list_principal_api_keys(pid)
+
+        assert len({i.key_id for i in infos}) == 250
 
 
 class TestApiKeyLifecycleAdapterRefresh:

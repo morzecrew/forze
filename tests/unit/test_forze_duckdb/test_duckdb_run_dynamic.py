@@ -185,7 +185,8 @@ async def test_anything_but_one_statement_is_refused(
         ("SET threads=1", "SET"),
         ("ATTACH ':memory:' AS other", "ATTACH"),
         ("COPY (SELECT 1) TO 'x.csv'", "COPY"),
-        (f"CREATE SECRET s ({_S3_SECRET})", "CREATE"),
+        # Named, since the secret is random and every xdist worker must collect one id.
+        pytest.param(f"CREATE SECRET s ({_S3_SECRET})", "CREATE", id="create-secret"),
         ("EXPLAIN SELECT 1", "EXPLAIN"),
     ],
 )

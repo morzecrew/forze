@@ -22,6 +22,7 @@ from forze_postgres.kernel.catalog.introspect import PostgresIntrospector
 from forze_postgres.kernel.client import PostgresClientPort
 from forze_postgres.kernel.gateways.base import PostgresQualifiedName
 from forze_postgres.kernel.relation import resolve_postgres_qname
+from forze_postgres.kernel.sql import elapsed, seconds
 
 from ._logger import logger
 
@@ -385,7 +386,7 @@ class PostgresIdempotencyStore(TenancyMixin, ClaimOwnerMixin, ClaimPrincipalMixi
             op=sql.Placeholder("op"),
             key=sql.Placeholder("key"),
             hash=sql.Placeholder("hash"),
-            ttl=sql.Placeholder("ttl"),
+            ttl=elapsed("ttl"),
             owner_column=owner_column,
             owner_value=owner_value,
             owner_update=owner_update,
@@ -397,7 +398,7 @@ class PostgresIdempotencyStore(TenancyMixin, ClaimOwnerMixin, ClaimPrincipalMixi
                 "op": op,
                 "key": key,
                 "hash": payload_hash,
-                "ttl": self.spec.ttl,
+                "ttl": seconds(self.spec.ttl),
                 # Ignored by the legacy statement, which names no owner placeholder.
                 "owner": self.claim_owner(),
             },
@@ -447,7 +448,7 @@ class PostgresIdempotencyStore(TenancyMixin, ClaimOwnerMixin, ClaimPrincipalMixi
         ).format(
             table=table.ident(),
             result=sql.Placeholder(),
-            ttl=sql.Placeholder(),
+            ttl=elapsed(),
             op=sql.Placeholder(),
             key=sql.Placeholder(),
             hash=sql.Placeholder(),
@@ -456,7 +457,7 @@ class PostgresIdempotencyStore(TenancyMixin, ClaimOwnerMixin, ClaimPrincipalMixi
 
         rowcount = await self.client.execute(
             stmt,
-            [record.result, self.spec.ttl, op, key, payload_hash, *owner_params],
+            [record.result, seconds(self.spec.ttl), op, key, payload_hash, *owner_params],
             return_rowcount=True,
         )
 

@@ -4,7 +4,7 @@ import attrs
 
 from forze.base.exceptions import exc
 
-from ._hmac_token import HmacTokenService, TokenConfigLike
+from ._hmac_token import HmacTokenService, TokenConfigLike, check_token_length
 
 # ----------------------- #
 
@@ -14,7 +14,7 @@ class InviteTokenConfig(TokenConfigLike):
     """Password invite token configuration."""
 
     length: int = 32  # type: ignore[override]
-    """Length of the random token material."""
+    """Bytes of random token material, at least 16."""
 
     expires_in: timedelta = timedelta(days=7)
     """Time until issued invites expire."""
@@ -22,6 +22,8 @@ class InviteTokenConfig(TokenConfigLike):
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
+        check_token_length("InviteTokenConfig", self.length)
+
         if self.expires_in.total_seconds() <= 0:
             raise exc.configuration("Expires in must be positive")
 
