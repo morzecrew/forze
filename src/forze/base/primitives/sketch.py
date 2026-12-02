@@ -257,15 +257,27 @@ class DDSketch:
     ) -> DDSketch:
         """Rebuild a sketch from :meth:`to_bins`.
 
-        :raises CoreException: ``validation`` when a count is negative, or a bucket
-            count is zero.
+        :raises CoreException: ``validation`` when a count is not an integer, the zero count
+            is negative, a bucket count is not positive, or a bucket index lies outside what
+            :meth:`index` can produce for a finite positive float.
         """
 
-        if zero_count < 0 or any(count <= 0 for count in bins.values()):
-            raise exc.validation("DDSketch bins hold positive counts and a non-negative zero count")
-
         out = cls(relative_accuracy=relative_accuracy, max_bins=max_bins)
-        out._bins = {int(key): int(count) for key, count in bins.items()}
+        lowest, highest = out.index(5e-324), out.index(1.7976931348623157e308)
+
+        def count_ok(count: object, *, least: int) -> bool:
+            return isinstance(count, int) and not isinstance(count, bool) and count >= least
+
+        if not count_ok(zero_count, least=0) or not all(
+            isinstance(key, int) and lowest <= key <= highest and count_ok(count, least=1)
+            for key, count in bins.items()
+        ):
+            raise exc.validation(
+                "DDSketch bins hold positive integer counts at reachable indexes, and a "
+                "non-negative integer zero count"
+            )
+
+        out._bins = dict(bins)
         out._zero_count = zero_count
         out._count = zero_count + sum(out._bins.values())
 

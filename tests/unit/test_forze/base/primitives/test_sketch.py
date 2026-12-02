@@ -406,7 +406,10 @@ def test_bins_are_a_copy_not_the_sketch_state() -> None:
     assert sketch.to_bins()[1] != {}
 
 
-@pytest.mark.parametrize(("zero", "bins"), [(-1, {}), (0, {3: 0}), (0, {3: -2})])
+@pytest.mark.parametrize(
+    ("zero", "bins"),
+    [(-1, {}), (0, {3: 0}), (0, {3: -2}), (0, {3: 0.5}), (0.5, {}), (True, {}), (0, {10**9: 1})],
+)
 def test_from_bins_refuses_impossible_counts(zero: int, bins: dict[int, int]) -> None:
     with pytest.raises(CoreException):
         DDSketch.from_bins(zero, bins)

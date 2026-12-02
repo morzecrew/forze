@@ -51,6 +51,8 @@ def test_several_tiers_and_an_unsealed_spec_are_legal() -> None:
         {"relative_accuracy": 0.0},
         {"max_steps": 0},
         {"catch_up": 0},
+        {"catch_up": 1.5},
+        {"max_steps": float("inf")},
     ],
     ids=lambda overrides: next(iter(overrides)),
 )

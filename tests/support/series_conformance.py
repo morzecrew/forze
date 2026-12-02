@@ -86,11 +86,9 @@ class SeriesHarness:
     # ....................... #
 
     def spec(self, label: str, **overrides: Any) -> SeriesSpec:
-        return SeriesSpec(
-            name=self.name(label),
-            encryption="at_rest" if self.kms is not None else "none",
-            **overrides,
-        )
+        params: dict[str, Any] = {"encryption": "at_rest" if self.kms is not None else "none"}
+
+        return SeriesSpec(name=self.name(label), **(params | overrides))
 
 
 Check = Callable[[SeriesHarness], Awaitable[None]]
@@ -268,6 +266,9 @@ async def check_a_read_refuses_what_it_cannot_answer_whole(h: SeriesHarness) -> 
     step = timedelta(minutes=90)
     unserved = await _refused(series.range(_all, T0, T0 + 6 * step, step))
     assert unserved.code == SERIES_STEP_UNSERVED_CODE
+    assert await series.range(_all, T0 - 16 * step, T0 - 8 * step, step) == {}, (
+        "a range before every row touches no tier, so nothing refuses it"
+    )
 
     served = await series.range(_all, T0, T0 + 6 * HOUR, 2 * HOUR)
     assert sum(b.n for b in served["a"]) == 6
@@ -277,6 +278,8 @@ async def check_a_bad_round_is_refused_before_it_is_stored(h: SeriesHarness) -> 
     series = h.engine(h.spec("badround"))
 
     for points in (
+        {},
+        {"a": 10**400},
         {"a": -1.0},
         {"a": float("nan")},
         {"a": float("inf")},
@@ -405,6 +408,10 @@ async def check_a_store_keeps_its_shape(h: SeriesHarness) -> None:
         other = h.engine(h.spec(label, **overrides))
         changed = await _refused(other.range(_all, T0, T0 + 2 * HOUR, 2 * HOUR))
         assert changed.code == SERIES_SHAPE_CHANGED_CODE
+
+    if h.kms is not None:
+        unsealed = await _refused(h.engine(h.spec(label, encryption="none")).range(_all, T0, T0 + HOUR, HOUR))
+        assert unsealed.code == SERIES_SHAPE_CHANGED_CODE, "a sealed store read unsealed is not damaged"
 
     # The rows are untouched, and the store's own spec still reads them.
     same = h.engine(h.spec(label, raw_keep=timedelta(days=30)))

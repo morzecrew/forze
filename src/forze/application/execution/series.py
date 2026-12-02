@@ -19,16 +19,19 @@ def series_engine(ctx: ExecutionContext, spec: SeriesSpec, rows: SeriesRowStore)
     """The command, query and admin ports of *spec* over *rows*.
 
     :raises CoreException: ``configuration`` when the spec seals and no keyring is wired
-        (``core.crypto.payload_cipher_missing``), or its reach is below the deployment's
+        (``core.crypto.payload_cipher_missing``), or it is unsealed under a deployment
         ``required_reach`` floor (``core.series.reach_floor``).
     """
 
-    validate_required_reach(
-        integration=f"series {spec.name!r}",
-        declared=spec.encryption,
-        required=resolve_required_reach(ctx.deps),
-        code="core.series.reach_floor",
-    )
+    # The floor is the messaging reach ladder. A series has no consumer past its store, so
+    # sealing at rest meets any floor; only an unsealed series falls below one.
+    if spec.encryption == "none" and resolve_required_reach(ctx.deps) is not None:
+        validate_required_reach(
+            integration=f"series {spec.name!r}",
+            declared=spec.encryption,
+            required=resolve_required_reach(ctx.deps),
+            code="core.series.reach_floor",
+        )
 
     deps = ctx.deps
     cipher = deps.provide(KeyringDepKey) if spec.seals and deps.exists(KeyringDepKey) else None

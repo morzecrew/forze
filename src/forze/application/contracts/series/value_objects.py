@@ -28,7 +28,8 @@ class Bucket:
 
     quantiles: Mapping[float, float]
     """The spec's quantiles, each within its ``relative_accuracy`` of the true one and never
-    above :attr:`max`."""
+    above :attr:`max`. The bound holds while a key's sketch spans at most 2,048 distinct
+    buckets (see :attr:`SeriesSpec.relative_accuracy`); past that only low quantiles lose it."""
 
     missing: int = 0
     """Rows of this step moved into the store's quarantine because they did not open, from

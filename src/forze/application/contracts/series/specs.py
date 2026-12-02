@@ -75,7 +75,9 @@ class SeriesSpec(BaseSpec):
 
     relative_accuracy: float = 0.05
     """The sketch's relative error bound: a reported quantile is within this fraction of
-    the true one."""
+    the true one. It holds while a key's sketch spans at most 2,048 distinct buckets, that is
+    values whose smallest and largest differ by a ratio under about 10^89 at 0.05; past that
+    the lowest buckets collapse and only the low quantiles lose the bound."""
 
     encryption: EncryptionReach = "at_rest"
     """``"at_rest"`` seals every row through the keyring; ``"none"`` stores rows unsealed.
@@ -131,9 +133,12 @@ class SeriesSpec(BaseSpec):
                 f"SeriesSpec {self.name!r}: relative_accuracy must lie in (0, 1)"
             )
 
-        if self.max_steps < 1 or self.catch_up < 1:
+        if any(
+            isinstance(limit, bool) or not isinstance(limit, int) or limit < 1
+            for limit in (self.max_steps, self.catch_up)
+        ):
             raise exc.configuration(
-                f"SeriesSpec {self.name!r}: max_steps and catch_up must be at least 1"
+                f"SeriesSpec {self.name!r}: max_steps and catch_up must be integers, at least 1"
             )
 
     # ....................... #

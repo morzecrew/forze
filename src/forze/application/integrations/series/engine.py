@@ -8,7 +8,11 @@ from typing import Final, final
 
 import attrs
 
-from forze.application.contracts.crypto import BytesCipherPort, LockableKeyManagementPort
+from forze.application.contracts.crypto import (
+    BytesCipherPort,
+    LockableKeyManagementPort,
+    is_envelope,
+)
 from forze.application.contracts.series import (
     RAW_TIER,
     SERIES_POINT_EXISTS_CODE,
@@ -39,6 +43,7 @@ from .codec import (
     encode_canary,
     encode_rollup,
     encode_round,
+    series_value,
     unopenable,
 )
 from .rows import CANARY_TIER, SeriesRowStore
@@ -72,9 +77,10 @@ def _seconds(at: datetime, what: str, code: str = SERIES_RANGE_INVALID_CODE) -> 
 
 
 def _check_points(points: Mapping[str, float]) -> None:
-    if len(points) > MAX_POINTS:
+    # An empty round would roll up to nothing, so no rollup row would advance past it.
+    if not 0 < len(points) <= MAX_POINTS:
         raise exc.validation(
-            f"A series round holds at most {MAX_POINTS} points",
+            f"A series round holds 1 to {MAX_POINTS} points",
             code=SERIES_POINTS_INVALID_CODE,
             details={"points": len(points)},
         )
@@ -87,17 +93,15 @@ def _check_points(points: Mapping[str, float]) -> None:
                 details={"key": str(key)[:MAX_KEY_LENGTH]},
             )
 
-        if (
-            isinstance(value, bool)
-            or not isinstance(value, (int, float))
-            or not math.isfinite(value)
-            or value < 0
-        ):
+        try:
+            series_value(value)
+
+        except (TypeError, ValueError, OverflowError):
             raise exc.validation(
                 "A series value is a finite, non-negative number",
                 code=SERIES_POINTS_INVALID_CODE,
                 details={"key": key},
-            )
+            ) from None
 
 
 # ....................... #
@@ -107,7 +111,7 @@ def _bucket(at: int, s: Summary, quantiles: Iterable[float], missing: int) -> Bu
     return Bucket(
         at=datetime.fromtimestamp(at, UTC),
         n=s.n,
-        mean=s.total / s.n,
+        mean=s.mean,
         max=s.max,
         quantiles={q: min(s.sketch.quantile(q) or 0.0, s.max) for q in quantiles},
         missing=missing,
@@ -162,7 +166,7 @@ class SeriesEngine(SeriesCommandPort, SeriesQueryPort, SeriesAdminPort):
         """Open the canary once per unlock; set the store aside when it does not open."""
 
         state = self.rows.state
-        shape = (self.spec.tiers[1:], self.spec.relative_accuracy)
+        shape = (self.spec.tiers[1:], self.spec.relative_accuracy, self.spec.seals)
 
         if state.probed == shape:
             return
@@ -197,6 +201,16 @@ class SeriesEngine(SeriesCommandPort, SeriesQueryPort, SeriesAdminPort):
             except CoreException as error:
                 if not unopenable(error):
                     raise
+
+                # A store written sealed, read by an unsealed spec, or the reverse, is sound.
+                if is_envelope(blob) != self.spec.seals:
+                    raise exc.configuration(
+                        f"Series {self.spec.name!r} was created "
+                        f"{'sealed' if is_envelope(blob) else 'unsealed'}; a store keeps the "
+                        "encryption it was created with",
+                        code=SERIES_SHAPE_CHANGED_CODE,
+                        details={"spec_encryption": self.spec.encryption},
+                    ) from None
 
                 await self._set_aside(error.code)
                 blob = None
@@ -430,7 +444,7 @@ class SeriesEngine(SeriesCommandPort, SeriesQueryPort, SeriesAdminPort):
 
         tiers = self.spec.tiers
         serving = [t for t in tiers if t == RAW_TIER or width % t == 0]
-        await self._refuse_unserved(serving, lo, width)
+        await self._refuse_unserved(serving, lo, hi, width)
 
         segments: list[tuple[int, int, int]] = []
         upper = hi
@@ -497,7 +511,7 @@ class SeriesEngine(SeriesCommandPort, SeriesQueryPort, SeriesAdminPort):
 
     # ....................... #
 
-    async def _refuse_unserved(self, serving: list[int], lo: int, width: int) -> None:
+    async def _refuse_unserved(self, serving: list[int], lo: int, hi: int, width: int) -> None:
         """Refuse a range reaching past every serving tier into rows another tier holds."""
 
         bounds = {t: await self.rows.bounds(t) for t in self.spec.tiers}
@@ -508,7 +522,7 @@ class SeriesEngine(SeriesCommandPort, SeriesQueryPort, SeriesAdminPort):
             return
 
         for tier, b in bounds.items():
-            if tier not in serving and b is not None and b[0] < reach and b[1] >= lo:
+            if tier not in serving and b is not None and b[0] < min(reach, hi) and b[1] >= lo:
                 raise exc.validation(
                     f"No tier of series {self.spec.name!r} serves a {width}s step over this "
                     "whole range: its older part is held only by a tier whose step does not "

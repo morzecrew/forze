@@ -30,14 +30,26 @@ def series_aad(name: str, tier: int, at: int) -> bytes:
 # ....................... #
 
 
+_KEY_GONE_CODES: Final = frozenset({"core.crypto.master_key_unknown"})
+"""``not_found`` codes that say the key itself is gone, not that a backend is unreachable."""
+
+# ....................... #
+
+
 def unopenable(error: BaseException) -> bool:
     """Whether *error* says a row does not open: tampered, damaged, or sealed under a key
-    that is gone. Other failures, such as locked keys or an unreachable backend, are not."""
+    that is gone.
 
-    return isinstance(error, CoreException) and error.kind in (
-        ExceptionKind.VALIDATION,
-        ExceptionKind.NOT_FOUND,
-    )
+    That is a ``validation`` failure (an envelope that does not authenticate, a misplaced or
+    malformed row), or the local KMS's ``core.crypto.master_key_unknown``. Every other failure,
+    including locked keys and a backend's ``not_found`` or ``infrastructure`` for an
+    unreachable key, is not: it propagates and moves nothing.
+    """
+
+    if not isinstance(error, CoreException):
+        return False
+
+    return error.kind is ExceptionKind.VALIDATION or error.code in _KEY_GONE_CODES
 
 
 # ....................... #
@@ -103,10 +115,37 @@ def encode_round(points: Mapping[str, float]) -> bytes:
 def decode_round(payload: bytes) -> dict[str, float]:
     data = _loads(payload)
 
-    if not all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in data.values()):
-        raise _undecodable("a round holds a value that is not a number")
+    try:
+        values = {str(k): series_value(v) for k, v in data.items()}
 
-    return {str(k): float(v) for k, v in data.items()}
+    except (TypeError, ValueError, OverflowError):
+        raise _undecodable(
+            "a round holds a value that is not a finite, non-negative number"
+        ) from None
+
+    return values
+
+
+# ....................... #
+
+
+def series_value(raw: object) -> float:
+    """*raw* as a value a series holds: a finite, non-negative float.
+
+    :raises TypeError: not a number (a ``bool`` is not one).
+    :raises ValueError: not finite, or negative.
+    :raises OverflowError: an integer past the float range.
+    """
+
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        raise TypeError(raw)
+
+    value = float(raw)  # OverflowError for an integer past the float range
+
+    if not math.isfinite(value) or value < 0:
+        raise ValueError(raw)
+
+    return value
 
 
 # ....................... #
@@ -131,10 +170,14 @@ def _loads(payload: bytes) -> dict[str, Any]:
 @final
 @attrs.define(slots=True, kw_only=True, eq=False)
 class Summary:
-    """One key's values in one bucket: count, sum, max and a sketch."""
+    """One key's values in one bucket: count, mean, max and a sketch.
+
+    The mean is kept rather than the sum: values are non-negative, so a weighted merge of two
+    means never overflows, where a sum of large values can.
+    """
 
     n: int
-    total: float
+    mean: float
     max: float
     sketch: DDSketch
 
@@ -145,13 +188,14 @@ class Summary:
         sketch = DDSketch(relative_accuracy=relative_accuracy)
         sketch.observe(value)
 
-        return cls(n=1, total=value, max=value, sketch=sketch)
+        return cls(n=1, mean=value, max=value, sketch=sketch)
 
     # ....................... #
 
     def merge(self, other: "Summary") -> None:
-        self.n += other.n
-        self.total += other.total
+        n = self.n + other.n
+        self.mean += (other.mean - self.mean) * (other.n / n)
+        self.n = n
         self.max = max(self.max, other.max)
         self.sketch.merge(other.sketch)
 
@@ -198,7 +242,7 @@ def encode_rollup(summaries: Mapping[str, Summary], missing: int = 0) -> bytes:
 
     for key, s in summaries.items():
         zero, bins = s.sketch.to_bins()
-        out[key] = [s.n, s.total, s.max, zero, {str(b): c for b, c in bins.items()}]
+        out[key] = [s.n, s.mean, s.max, zero, {str(b): c for b, c in bins.items()}]
 
     return json.dumps({"m": missing, "s": out}, separators=(",", ":"), allow_nan=False).encode()
 
@@ -222,18 +266,23 @@ def decode_rollup(payload: bytes, *, relative_accuracy: float) -> tuple[int, dic
 
     for key, item in entries.items():
         try:
-            n, total, top, zero, bins = item
+            n, mean, top, zero, bins = item
             sketch = DDSketch.from_bins(
-                int(zero),
-                {int(b): int(c) for b, c in bins.items()},
+                zero,
+                {int(b): c for b, c in bins.items()},
                 relative_accuracy=relative_accuracy,
             )
-            summary = Summary(n=int(n), total=float(total), max=float(top), sketch=sketch)
+            summary = Summary(n=n, mean=series_value(mean), max=series_value(top), sketch=sketch)
 
-        except (TypeError, ValueError, AttributeError, CoreException):
+        except (TypeError, ValueError, AttributeError, OverflowError, CoreException):
             raise _undecodable(f"a rollup entry for {key!r} is malformed") from None
 
-        if summary.n != sketch.count or not math.isfinite(summary.total):
+        if (
+            isinstance(summary.n, bool)
+            or not isinstance(summary.n, int)
+            or summary.n <= 0
+            or summary.n != sketch.count
+        ):
             raise _undecodable(f"a rollup entry for {key!r} is inconsistent")
 
         out[str(key)] = summary
