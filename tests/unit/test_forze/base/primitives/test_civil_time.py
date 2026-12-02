@@ -140,12 +140,12 @@ class TestDaysAndMonths:
         assert start.astimezone(toronto.zone()).strftime("%H:%M") == "00:30"
 
     def test_a_repeated_midnight_starts_the_day_at_its_first_occurrence(self) -> None:
-        # Havana repeats 00:00-00:59 on 1 Nov: the day starts at the first midnight, not the
-        # second, and is 25 hours long.
+        # Havana repeated 00:00-00:59 on 2 Nov 2025: the day starts at the first midnight, not
+        # the second, and is 25 hours long. A past transition, since tzdata rewrites future ones.
         havana = CivilZone("America/Havana")
-        bounds = local_day_bounds(havana, date(2026, 11, 1))
+        bounds = local_day_bounds(havana, date(2025, 11, 2))
 
-        assert bounds.start == datetime(2026, 11, 1, 4, 0, tzinfo=UTC)
+        assert bounds.start == datetime(2025, 11, 2, 4, 0, tzinfo=UTC)
         assert bounds.end is not None and bounds.end - bounds.start == timedelta(hours=25)
 
     def test_consecutive_days_tile(self) -> None:
