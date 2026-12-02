@@ -424,11 +424,12 @@ def test_from_bins_refuses_impossible_counts(zero: int, bins: dict[int, int]) ->
         DDSketch.from_bins(zero, bins)
 
 
-def test_the_largest_float_is_a_bucket_a_quantile_can_answer() -> None:
+@pytest.mark.parametrize("value", [1.65e308, 1.7e308, 1.7976931348623157e308])
+def test_a_value_in_the_top_buckets_is_answered_within_the_bound(value: float) -> None:
     sketch = DDSketch(relative_accuracy=0.05)
-    sketch.observe(1.7976931348623157e308)
+    sketch.observe(value)
 
-    assert sketch.quantile(0.5) == pytest.approx(1.7976931348623157e308, rel=0.05)
+    assert sketch.quantile(0.5) == pytest.approx(value, rel=0.05)
 
 
 def test_an_accuracy_too_small_to_represent_is_refused() -> None:

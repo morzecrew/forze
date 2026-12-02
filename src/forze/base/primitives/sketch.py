@@ -169,10 +169,10 @@ class DDSketch:
         across the full key range.
         """
 
-        # The factor is applied first: it is under 1, so the product never overflows where the
-        # exponential alone does not.
+        # The factor goes inside the exponent: it is under 1, so the top bucket stays finite
+        # where the exponential alone would overflow and saturate past the error bound.
         try:
-            return (2.0 / (self._gamma + 1.0)) * math.exp(key / self._multiplier)
+            return math.exp(key / self._multiplier + math.log(2.0 / (self._gamma + 1.0)))
 
         except OverflowError:  # the bucket holding the largest floats
             return sys.float_info.max
