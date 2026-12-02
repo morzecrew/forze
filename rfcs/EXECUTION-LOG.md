@@ -10961,7 +10961,8 @@ rows 81 to 83.
 # Unit 50 · RFC 0086 follow-up — a passkey enrolled at login in a transaction (#1031)
 
 Branch `fix/authn-mfa-enrolment-tx`, PR #1031. Rows 81 and 83, as #1025 left them, hold only on
-`webauthn_register_finish`; this unit extends them to a registration at `mfa_verify`.
+`webauthn_register_finish`; this unit extends them to a registration at `mfa_verify`. The
+maintainer accepted the proposed row on 2026-12-03; it is appended to RFC 0086 as row 84.
 
 **Drift count: 0.** One entry, D-445: one `discovery`.
 
@@ -10996,4 +10997,10 @@ Branch `fix/authn-mfa-enrolment-tx`, PR #1031. Rows 81 and 83, as #1025 left the
   outside it. So rows 81 and 83 hold at `mfa_verify` as on `webauthn_register_finish`, and
   there a store failing after the spend leaves the ticket live; row 82's spent ticket remains
   only under `tx_route=None`. It widens rows 81 and 83 and narrows row 82.
-- **Action:** proposed.
+- **Action:** accepted by the maintainer, 2026-12-03; row 84.
+
+## Decision-row outcomes — 2026-12-03 (RFC 0086 follow-up, #1031)
+
+| RFC | Row | Outcome | Grade | Decision | From |
+|---|---|---|---|---|---|
+| 0086 | 84 | Accepted | `ASSUMED` | A passkey enrolled at login registers in the kit's transaction too | D-445 |
