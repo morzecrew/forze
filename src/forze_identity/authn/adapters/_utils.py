@@ -10,6 +10,7 @@ from forze.application.contracts.document import (
 )
 from forze.base.exceptions import CoreException, ExceptionKind, exc
 from forze.base.primitives import utcnow
+from forze.domain.models import ReadDocument
 from forze_identity._transaction import enlisted
 
 from ..domain.models.account import ReadApiKeyAccount, ReadPasswordAccount
@@ -122,33 +123,44 @@ async def find_api_key_account_by_id(
 
 # ....................... #
 
-_API_KEY_LIST_LIMIT = 200
-"""Cap on keys returned by a principal's key list (self-service management — a
-principal accumulating more than this is pathological; the page is bounded, not
-silently truncated mid-feature)."""
+_PAGE = 200
+"""Rows read per round trip by :func:`find_every_page`."""
+
+
+async def find_every_page[R: ReadDocument](
+    qry: DocumentQueryPort[R],
+    values: Mapping[str, Any],
+) -> list[R]:
+    """Every row matching *values*, oldest first (ids are time-ordered), a page at a time.
+
+    Inactive rows stay and pile up past any page, so no cap holds. Each page starts after the
+    last id read, so a row changed meanwhile shifts none.
+    """
+
+    rows: list[R] = []
+    page_values = dict(values)
+
+    while True:
+        if rows:
+            page_values["id"] = {"$gt": rows[-1].id}
+
+        filters: Any = {"$values": page_values}
+        page = await qry.find_many(
+            filters=filters, pagination={"limit": _PAGE}, sorts={"id": "asc"}
+        )
+        rows.extend(page.hits)
+
+        if len(page.hits) < _PAGE:
+            return rows
 
 
 async def find_api_key_accounts_by_principal(
     qry: DocumentQueryPort[ReadApiKeyAccount],
     principal_id: UUID,
 ) -> list[ReadApiKeyAccount]:
-    # Fetch one past the cap so an overflow is detected rather than silently truncated.
-    page = await qry.find_many(
-        filters={
-            "$values": {
-                "principal_id": principal_id,
-            },
-        },
-        pagination={"limit": _API_KEY_LIST_LIMIT + 1},
-    )
+    """The principal's API keys, revoked and rotated ones included, oldest first."""
 
-    if len(page.hits) > _API_KEY_LIST_LIMIT:
-        raise exc.internal(
-            f"Principal {principal_id} has more than {_API_KEY_LIST_LIMIT} API keys; "
-            "refusing to return a silently-truncated list.",
-        )
-
-    return list(page.hits)
+    return await find_every_page(qry, {"principal_id": principal_id})
 
 
 # ....................... #
