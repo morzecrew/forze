@@ -118,6 +118,10 @@ class SqliteSeriesFile:
                         code="sqlite_store_not_a_file",
                     )
 
+                # The mode applies only to a file this call creates: narrow one made wider.
+                if stat.S_IMODE(opened.st_mode) & 0o077:
+                    os.fchmod(fd, 0o600)
+
                 conn = sqlite3.connect(self.path, isolation_level=None)
 
                 try:

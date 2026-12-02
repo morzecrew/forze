@@ -486,3 +486,14 @@ async def test_close_reaches_every_store_when_one_fails(tmp_path: Path) -> None:
         await client.close()
 
     assert closed == ["first", "second"]
+
+
+async def test_an_existing_store_file_with_a_wider_mode_is_narrowed(tmp_path: Path) -> None:
+    (tmp_path / "health.db").write_bytes(b"")
+    (tmp_path / "health.db").chmod(0o644)
+    client = SqliteClient(directory=tmp_path)
+
+    await _rows(client, "health").verify()
+
+    assert stat.S_IMODE((tmp_path / "health.db").stat().st_mode) == 0o600
+    await client.close()

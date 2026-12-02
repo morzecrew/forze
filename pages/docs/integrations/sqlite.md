@@ -22,7 +22,7 @@ uv add 'forze[sqlite]'
 ## Wiring
 
 One client holds every series file under a directory. Each series route the module names is
-one file, `<directory>/<name>.db`, created `0600`:
+one file, `<directory>/<name>.db`, created `0600`, or narrowed to `0600` if it exists:
 
 ```python
 from datetime import timedelta
