@@ -78,7 +78,9 @@ class DDSketch:
 
         self._gamma = (1.0 + self.relative_accuracy) / (1.0 - self.relative_accuracy)
 
-        # Below about 1e-16, 1 ± alpha rounds to 1 and the log of gamma to zero.
+        # Below about 1e-16, 1 ± alpha rounds to 1 and the log of gamma to zero. Small values
+        # above that are legal but narrow what max_bins buckets span: about gamma ** max_bins,
+        # past which the lowest buckets collapse and only the low quantiles lose the bound.
         if self._gamma <= 1.0:
             raise exc.configuration("DDSketch relative_accuracy is too small to represent")
 

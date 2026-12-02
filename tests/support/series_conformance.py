@@ -58,6 +58,10 @@ from forze_kms.local import LockableKeyManagement
 T0 = datetime(2026, 11, 1, tzinfo=UTC)
 """Midnight, so every hour and day boundary below is a whole number of steps from it."""
 
+CLOCK = T0 + timedelta(days=365)
+"""The process clock the battery runs on: after every round it appends, whatever the wall
+clock says, since an append compacts with the earlier of its round's time and the clock."""
+
 HOUR = timedelta(hours=1)
 MINUTE = timedelta(minutes=1)
 MASTER = {"k1": bytes(range(32))}
@@ -242,6 +246,9 @@ async def check_a_read_refuses_what_it_cannot_answer_whole(h: SeriesHarness) -> 
 
     unaligned = await _refused(series.range(_all, T0 + 30 * MINUTE, T0 + 2 * HOUR, HOUR))
     assert unaligned.code == SERIES_RANGE_INVALID_CODE
+
+    fractional = await _refused(series.range(_all, T0, T0 + HOUR, timedelta(milliseconds=1500)))
+    assert fractional.code == SERIES_RANGE_INVALID_CODE
 
     too_many = await _refused(series.range(_all, T0, T0 + 101 * MINUTE, MINUTE))
     assert too_many.code == SERIES_RANGE_INVALID_CODE
@@ -534,6 +541,36 @@ async def check_a_damaged_canary_sets_the_store_aside(h: SeriesHarness) -> None:
     assert [(b.n, b.max) for b in out["a"]] == [(1, 2.0)], "set aside and started anew"
 
 
+async def check_the_rows_answer_absent_rows(h: SeriesHarness) -> None:
+    rows = h.rows(h.spec("absent"))
+
+    assert await rows.get(RAW_TIER, 1) is None
+    assert await rows.replace(RAW_TIER, 1, b"x") is False
+    assert await rows.quarantine(RAW_TIER, 1, "core.series.row_unreadable") is False
+    assert await rows.insert(RAW_TIER, 1, b"a") is True
+    assert await rows.insert(RAW_TIER, 1, b"b") is False, "a taken second is refused"
+    assert await rows.get(RAW_TIER, 1) == b"a"
+
+    assert await rows.quarantine(RAW_TIER, 1, "core.series.row_unreadable") is True
+    assert await rows.quarantined(RAW_TIER, 0, 10) == [1]
+    assert await rows.delete_before(RAW_TIER, 2) == 0, "no row left, only its quarantine"
+    assert await rows.quarantined(RAW_TIER, 0, 10) == [], "a drop takes the quarantine too"
+
+
+async def check_a_bucket_of_losses_alone_still_rolls_up(h: SeriesHarness) -> None:
+    series = h.engine(h.spec("losses"))
+    rows = h.rows(series.spec)
+
+    # The first hour holds one round, moved aside before its hour rolled up.
+    await rows.insert(RAW_TIER, int(T0.timestamp()), b"damaged")
+    await rows.quarantine(RAW_TIER, int(T0.timestamp()), "core.series.row_unreadable")
+    await series.append(T0 + HOUR, {"a": 1.0})
+    await series.compact(T0 + 3 * HOUR)
+
+    (two_hours,) = (await series.range(_all, T0, T0 + 2 * HOUR, 2 * HOUR))["a"]
+    assert (two_hours.n, two_hours.missing) == (1, 1), "the first hour's loss is not skipped"
+
+
 SERIES_BATTERY: tuple[Check, ...] = (
     check_a_round_reads_back_as_step_summaries,
     check_rolled_and_raw_hours_give_the_same_buckets,
@@ -552,5 +589,7 @@ SERIES_BATTERY: tuple[Check, ...] = (
     check_a_future_round_cannot_advance_retention,
     check_a_row_already_quarantined_counts_once,
     check_a_damaged_canary_sets_the_store_aside,
+    check_the_rows_answer_absent_rows,
+    check_a_bucket_of_losses_alone_still_rolls_up,
 )
 """Every check; each leg runs them sealed and unsealed."""

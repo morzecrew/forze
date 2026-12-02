@@ -15,7 +15,8 @@ from forze_kms.local import LockableKeyManagement
 from forze_mock import MockDepsModule
 from forze_mock.adapters.series import MockSeriesRows
 from forze_mock.state import MockState
-from tests.support.series_conformance import MASTER, SERIES_BATTERY, Check, SeriesHarness
+from forze.base.primitives import FrozenTimeSource, bind_time_source
+from tests.support.series_conformance import CLOCK, MASTER, SERIES_BATTERY, Check, SeriesHarness
 
 # ----------------------- #
 
@@ -48,7 +49,8 @@ def harness(request: pytest.FixtureRequest) -> SeriesHarness:
 @pytest.mark.conformance(plane="series", engine="mock")
 @pytest.mark.parametrize("check", SERIES_BATTERY, ids=lambda check: check.__name__)
 async def test_series_battery(check: Check, harness: SeriesHarness) -> None:
-    await check(harness)
+    with bind_time_source(FrozenTimeSource(CLOCK)):
+        await check(harness)
 
 
 async def test_an_append_whose_compaction_fails_still_stores_its_round() -> None:

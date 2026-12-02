@@ -8,6 +8,7 @@ import pytest
 
 from forze.application.integrations.series.codec import (
     Summary,
+    decode_canary,
     decode_rollup,
     decode_round,
     encode_rollup,
@@ -69,3 +70,37 @@ def test_only_a_lost_key_or_a_bad_row_counts_as_unopenable() -> None:
     assert not unopenable(exc.not_found("backend could not resolve the key"))
     assert not unopenable(exc.unavailable("locked", code="core.crypto.locked"))
     assert not unopenable(exc.infrastructure("down"))
+
+
+@pytest.mark.parametrize("payload", [b"not json", b"[1, 2]"])
+def test_a_payload_that_is_not_a_json_object_is_unreadable(payload: bytes) -> None:
+    with pytest.raises(CoreException) as refused:
+        decode_round(payload)
+
+    assert unopenable(refused.value)
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [b'{"m": -1, "s": {}}', b'{"m": true, "s": {}}', b'{"m": 0, "s": []}', b'{"s": {}}'],
+)
+def test_a_rollup_with_a_malformed_frame_is_unreadable(payload: bytes) -> None:
+    with pytest.raises(CoreException):
+        decode_rollup(payload, relative_accuracy=0.05)
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        b'{"v": "other", "steps": [3600], "relative_accuracy": 0.05}',
+        b'{"v": "forze-series-v1", "steps": ["3600"], "relative_accuracy": 0.05}',
+        b'{"v": "forze-series-v1", "steps": [3600], "relative_accuracy": "0.05"}',
+    ],
+)
+def test_a_payload_that_is_not_a_canary_is_refused(payload: bytes) -> None:
+    with pytest.raises(CoreException):
+        decode_canary(payload)
+
+
+def test_anything_but_a_core_exception_is_not_a_row_that_does_not_open() -> None:
+    assert not unopenable(ValueError("not ours"))

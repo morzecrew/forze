@@ -368,12 +368,20 @@ class SeriesEngine(SeriesCommandPort, SeriesQueryPort, SeriesAdminPort):
         done = 0
 
         while done < self.spec.catch_up:
-            first = await self.rows.rows(finer, start, _FOREVER, limit=1)
+            # The next bucket holding a row, live or already quarantined: a bucket of losses
+            # alone still gets its rollup, or a later bucket's would carry the watermark past it.
+            live = await self.rows.rows(finer, start, _FOREVER, limit=1)
+            lost = await self.rows.quarantined(finer, start, _FOREVER)
+            seconds = [
+                at
+                for at in (live[0][0] if live else None, lost[0] if lost else None)
+                if at is not None
+            ]
 
-            if not first:
+            if not seconds:
                 break
 
-            bucket = first[0][0] - first[0][0] % tier
+            bucket = min(seconds) - min(seconds) % tier
 
             if bucket + tier > limit:
                 break

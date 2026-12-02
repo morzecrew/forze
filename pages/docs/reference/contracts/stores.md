@@ -194,7 +194,7 @@ created: a spec of another shape is refused (`core.series.shape_changed`), while
 keeps and the caps may change. A `Bucket` carries `at`, `n`, `mean`, `max`, the spec's
 `quantiles`, and `missing`, the rows of its step moved into the quarantine. Every
 quantile comes from a mergeable sketch, so it stays within `relative_accuracy` (default
-0.05) when hours, tiers or grouped keys merge. The bound fails only for the lowest quantiles
+0.05, at least 0.01) when hours, tiers or grouped keys merge. The bound fails only for the lowest quantiles
 of a bucket whose values span a ratio of about 10^89.
 
 Sealing is declared: `encryption="at_rest"`, the default, seals every row through the

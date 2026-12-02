@@ -51,6 +51,7 @@ def test_several_tiers_and_an_unsealed_spec_are_legal() -> None:
         {"quantiles": (0.5, 1.0)},
         {"relative_accuracy": 0.0},
         {"relative_accuracy": 1e-17},  # rounds 1 ± alpha to 1
+        {"relative_accuracy": 0.005},  # 2,048 buckets would span too narrow a range
         {"max_steps": 0},
         {"catch_up": 0},
         {"catch_up": 1.5},
@@ -63,3 +64,10 @@ def test_a_spec_that_cannot_hold_is_refused(overrides: dict[str, Any]) -> None:
         SeriesSpec(name="bad", **overrides)
 
     assert refused.value.kind is ExceptionKind.CONFIGURATION
+
+
+def test_a_tier_the_spec_does_not_have_has_no_keep() -> None:
+    with pytest.raises(CoreException) as refused:
+        SeriesSpec(name="health").keep_of(7200)
+
+    assert refused.value.kind is ExceptionKind.INTERNAL

@@ -5,8 +5,7 @@ from typing import final
 
 import attrs
 
-from forze.base.exceptions import CoreException, exc
-from forze.base.primitives import DDSketch
+from forze.base.exceptions import exc
 
 from ..base import BaseSpec, EncryptionReach
 
@@ -16,6 +15,9 @@ RAW_TIER = 0
 """Tier id of the raw rows, one per round. A rollup tier's id is its step in seconds."""
 
 _SECOND = timedelta(seconds=1)
+
+MIN_RELATIVE_ACCURACY = 0.01
+"""The finest accuracy a series takes: 2,048 sketch buckets then span a ratio of about 10^17."""
 
 # ....................... #
 
@@ -76,9 +78,10 @@ class SeriesSpec(BaseSpec):
 
     relative_accuracy: float = 0.05
     """The sketch's relative error bound: a reported quantile is within this fraction of
-    the true one. It holds while a key's sketch spans at most 2,048 distinct buckets, that is
-    values whose smallest and largest differ by a ratio under about 10^89 at 0.05; past that
-    the lowest buckets collapse and only the low quantiles lose the bound."""
+    the true one, at least 0.01. It holds while a key's sketch spans at most 2,048 distinct
+    buckets, that is values whose smallest and largest differ by a ratio under about 10^89 at
+    0.05 (10^17 at 0.01); past that the lowest buckets collapse and only the low quantiles lose
+    the bound."""
 
     encryption: EncryptionReach = "at_rest"
     """``"at_rest"`` seals every row through the keyring; ``"none"`` stores rows unsealed.
@@ -130,14 +133,13 @@ class SeriesSpec(BaseSpec):
         if not self.quantiles or any(not 0.0 < q < 1.0 for q in self.quantiles):
             raise exc.configuration(f"SeriesSpec {self.name!r}: quantiles must lie in (0, 1)")
 
-        try:  # the sketch's own check, so the two can never disagree
-            DDSketch(relative_accuracy=self.relative_accuracy)
-
-        except CoreException:
+        # Below 0.01 the sketch's 2,048 buckets span a ratio under 10^17, and realistic values
+        # start collapsing the low quantiles; 0.01 is also the sketch's own default.
+        if not MIN_RELATIVE_ACCURACY <= self.relative_accuracy < 1.0:
             raise exc.configuration(
-                f"SeriesSpec {self.name!r}: relative_accuracy must lie in (0, 1), and be large "
-                "enough for the sketch to represent"
-            ) from None
+                f"SeriesSpec {self.name!r}: relative_accuracy must lie in "
+                f"[{MIN_RELATIVE_ACCURACY}, 1)"
+            )
 
         if any(
             isinstance(limit, bool) or not isinstance(limit, int) or limit < 1

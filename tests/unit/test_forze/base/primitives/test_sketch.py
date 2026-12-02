@@ -434,3 +434,10 @@ def test_the_largest_float_is_a_bucket_a_quantile_can_answer() -> None:
 def test_an_accuracy_too_small_to_represent_is_refused() -> None:
     with pytest.raises(CoreException):
         DDSketch(relative_accuracy=1e-17)
+
+
+def test_from_bins_past_max_bins_collapses_the_lowest_and_keeps_the_count() -> None:
+    sketch = DDSketch.from_bins(0, {key: 1 for key in range(10)}, max_bins=4)
+
+    assert sketch.count == 10
+    assert sorted(sketch.to_bins()[1]) == [6, 7, 8, 9]
