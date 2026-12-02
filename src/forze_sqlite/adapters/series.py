@@ -42,6 +42,26 @@ _SCHEMA: Final = (
 # ....................... #
 
 
+def _refuse_a_shared_directory(directory: Path) -> None:
+    """Refuse a directory another user could write to: they could swap a store file for a
+    symlink between its check and SQLite's open."""
+
+    info = os.stat(directory)
+    owner = getattr(os, "getuid", None)
+
+    if info.st_mode & (stat.S_IWGRP | stat.S_IWOTH) or (
+        owner is not None and info.st_uid != owner()
+    ):
+        raise exc.configuration(
+            f"SQLite store directory {directory} is writable by another user; use a directory "
+            "only this process's user can write to",
+            code="sqlite_directory_not_private",
+        )
+
+
+# ....................... #
+
+
 def _failed(error: sqlite3.Error | OSError) -> Exception:
     return exc.infrastructure(
         f"SQLite series store failed: {error}",
@@ -74,21 +94,35 @@ class SqliteSeriesFile:
     def _connection(self) -> sqlite3.Connection:
         if self._conn is None:
             self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            _refuse_a_shared_directory(self.path.parent)
             # Created 0600 before SQLite opens it, so the file is never readable by others, and
             # never through a symlink, which could point the series' writes at another file.
             fd = os.open(self.path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
 
             try:
-                if not stat.S_ISREG(os.fstat(fd).st_mode):
+                opened = os.fstat(fd)
+
+                if not stat.S_ISREG(opened.st_mode):
                     raise exc.configuration(
                         f"SQLite store {self.path} is not a regular file",
                         code="sqlite_store_not_a_file",
                     )
 
+                conn = sqlite3.connect(self.path, isolation_level=None)
+
+                # The path must still name the file checked above. In a private directory
+                # nobody else can swap it; this catches a swap the directory check missed.
+                now = os.lstat(self.path)
+
+                if (now.st_dev, now.st_ino) != (opened.st_dev, opened.st_ino):
+                    conn.close()
+                    raise exc.configuration(
+                        f"SQLite store {self.path} changed while it was opened",
+                        code="sqlite_store_swapped",
+                    )
+
             finally:
                 os.close(fd)
-
-            conn = sqlite3.connect(self.path, isolation_level=None)
 
             try:
                 with conn:
@@ -270,11 +304,19 @@ class SqliteSeriesFile:
 
     # ....................... #
 
-    async def quarantined(self, tier: int, start: int, end: int) -> list[int]:
+    async def quarantined(
+        self,
+        tier: int,
+        start: int,
+        end: int,
+        *,
+        limit: int | None = None,
+    ) -> list[int]:
         def call(conn: sqlite3.Connection) -> list[int]:
             found = conn.execute(
-                "SELECT at FROM series_quarantine WHERE tier = ? AND at >= ? AND at < ? ORDER BY at",
-                (tier, start, end),
+                "SELECT at FROM series_quarantine WHERE tier = ? AND at >= ? AND at < ? "
+                "ORDER BY at LIMIT ?",
+                (tier, start, end, -1 if limit is None else limit),
             ).fetchall()
 
             return [int(at) for (at,) in found]

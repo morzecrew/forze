@@ -52,7 +52,8 @@ lifecycle = LifecyclePlan.from_steps(sqlite_lifecycle_step())
 A route name must be a safe file name, using 1–128 characters from `[A-Za-z0-9_.-]` and not
 starting with a `.`, and no two may differ only in case. The module refuses any other name,
 so none reaches outside the directory or shares a file on a case-insensitive filesystem. A
-store file that is a symlink is refused. The lifecycle step closes the files on shutdown; they open on first use.
+store file that is a symlink is refused, and so is a directory another user can write to: they
+could swap a store file between its check and SQLite's open. The lifecycle step closes the files on shutdown; they open on first use.
 
 Every statement runs on one worker thread that the client owns, which keeps `sqlite3`'s
 same-thread rule and keeps blocking I/O off the event loop. One process writes a store.

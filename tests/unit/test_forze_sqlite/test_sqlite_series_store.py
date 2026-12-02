@@ -304,3 +304,43 @@ async def test_setting_aside_a_store_with_no_file_yet_starts_one(tmp_path: Path)
     assert (tmp_path / "fresh.db").exists()
     assert list(tmp_path.glob("fresh.db.unreadable-*")) == []
     await client.close()
+
+
+async def test_a_directory_another_user_can_write_is_refused(tmp_path: Path) -> None:
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    shared.chmod(0o777)
+    client = SqliteClient(directory=shared)
+
+    with pytest.raises(CoreException) as refused:
+        await _rows(client, "health").verify()
+
+    assert refused.value.code == "sqlite_directory_not_private"
+    await client.close()
+
+
+async def test_a_store_file_swapped_while_it_opens_is_refused(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import os
+    import sqlite3
+
+    from forze_sqlite.adapters import series as adapter
+
+    real_connect = sqlite3.connect
+
+    def swapping_connect(path: object, **kwargs: object) -> sqlite3.Connection:
+        os.replace(tmp_path / "health.db", tmp_path / "moved.db")
+        (tmp_path / "health.db").write_bytes(b"")  # another file now holds the name
+
+        return real_connect(path, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(adapter.sqlite3, "connect", swapping_connect)
+    client = SqliteClient(directory=tmp_path)
+
+    with pytest.raises(CoreException) as refused:
+        await _rows(client, "health").verify()
+
+    assert refused.value.code == "sqlite_store_swapped"
+    await client.close()
