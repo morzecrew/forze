@@ -488,6 +488,24 @@ async def test_close_reaches_every_store_when_one_fails(tmp_path: Path) -> None:
     assert closed == ["first", "second"]
 
 
+async def test_close_raises_every_failure_together(tmp_path: Path) -> None:
+    class Failing:
+        def __init__(self, name: str) -> None:
+            self.name = name
+
+        def close_sync(self) -> None:
+            raise RuntimeError(f"{self.name} failed to close")
+
+    client = SqliteClient(directory=tmp_path)
+    client.store("first", Failing, lambda path: Failing("first"))
+    client.store("second", Failing, lambda path: Failing("second"))
+
+    with pytest.raises(ExceptionGroup) as failed:
+        await client.close()
+
+    assert sorted(str(e) for e in failed.value.exceptions) == ["first failed to close", "second failed to close"]
+
+
 async def test_an_existing_store_file_with_a_wider_mode_is_narrowed(tmp_path: Path) -> None:
     (tmp_path / "health.db").write_bytes(b"")
     (tmp_path / "health.db").chmod(0o644)

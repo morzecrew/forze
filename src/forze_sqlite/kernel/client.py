@@ -142,7 +142,7 @@ class SqliteClient:
         stores = list(self._stores.values())
 
         def close_all() -> None:
-            # Every store gets its close, whichever fails; the first failure is raised after.
+            # Every store gets its close, whichever fails; then every failure is raised.
             failures: list[Exception] = []
 
             for store in stores:
@@ -152,8 +152,11 @@ class SqliteClient:
                 except Exception as error:
                     failures.append(error)
 
-            if failures:
+            if len(failures) == 1:
                 raise failures[0]
+
+            if failures:
+                raise ExceptionGroup("SQLite client close failed", failures) from failures[0]
 
         try:
             await asyncio.get_running_loop().run_in_executor(self._executor, close_all)
