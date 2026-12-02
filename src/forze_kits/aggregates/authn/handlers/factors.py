@@ -238,7 +238,9 @@ class AuthnMfaVerify(Handler[AuthnMfaVerifyRequestDTO, AuthnLoginResponseDTO]):
     """Anonymous: complete a pending login with its second factor and issue a token pair.
 
     The factor is checked outside the transaction, so a failure's lockout count is never rolled
-    back; the tokens are issued inside it, as at login.
+    back; the tokens are issued inside it, as at login. A passkey registered on an enrolment
+    ticket is checked and stored in a transaction of its own, which holds the principal's row
+    lock until the passkey commits and rolls back a refused registration's ceremony.
     """
 
     mfa: MfaPort
@@ -248,7 +250,7 @@ class AuthnMfaVerify(Handler[AuthnMfaVerifyRequestDTO, AuthnLoginResponseDTO]):
     """Token lifecycle port."""
 
     tx: TxScope = nullcontext
-    """Opens the transaction the tokens are issued in."""
+    """Opens the transactions the tokens are issued in and a passkey is registered in."""
 
     async def __call__(self, args: AuthnMfaVerifyRequestDTO) -> AuthnLoginResponseDTO:
         credentials: FactorCredentials | WebAuthnRegistrationCredentials
@@ -265,7 +267,12 @@ class AuthnMfaVerify(Handler[AuthnMfaVerifyRequestDTO, AuthnLoginResponseDTO]):
         else:
             credentials = _passkey(args.ceremony_id or "", args.credential or {})
 
-        result = await self.mfa.verify(args.ticket, credentials, enrolment_id=args.enrolment_id)
+        result = await self.mfa.verify(
+            args.ticket,
+            credentials,
+            enrolment_id=args.enrolment_id,
+            registration_tx=self.tx,
+        )
 
         async with self.tx():
             tokens = await self.token_lifecycle.issue_tokens(result.identity)

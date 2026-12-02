@@ -81,7 +81,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **`TokenLifecyclePort` gains `reissue_tokens(identity)`** (**Breaking**): a lifecycle implementing the port itself must add it, or raise `reauthentication_unavailable`. `AuthnKernelOp` gains `REAUTHENTICATE`, registered only with `MfaPolicy(reauthentication=True)`, so `include=set(AuthnKernelOp)` needs that policy.
 
-- **`ReauthenticationPort` gains `begin_reauthentication(identity)`** (**Breaking** for implementers): raise `precondition` (`factor_unavailable`) where passkeys are not checked. `FactorCredentials` gains `WebAuthnAssertionCredentials`, and `MfaPort` passkey ceremonies and registrations; an exhaustive match needs a case.
+- **`ReauthenticationPort` gains `begin_reauthentication(identity)`** (**Breaking** for implementers): raise `precondition` (`factor_unavailable`) where passkeys are not checked. `FactorCredentials` gains `WebAuthnAssertionCredentials`, and `MfaPort` passkey ceremonies and registrations, with `verify(registration_tx=...)`; an exhaustive match needs a case.
 
 - **`AuthnPort` gains `authenticate_with_webauthn`** (**Breaking** for implementers): add it, raising `authentication` with code `method_disabled` where passkeys are not served. `AuthnMethod` gains `"webauthn"`; an exhaustive match on it needs a case.
 

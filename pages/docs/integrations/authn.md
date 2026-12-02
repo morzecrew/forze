@@ -473,9 +473,12 @@ the enrolment and completes the login. For a passkey, `mfa_challenge` answers cr
 options, and `mfa_verify` stores the passkey the browser created and completes the login; a
 registration begun on `/webauthn/register/options` does not answer the ticket, nor the
 ticket's on `/webauthn/register`. The ticket is spent just before the passkey is stored, so of
-two `mfa_verify` calls racing on one ticket only the one that gets tokens stores a passkey; a
-store failing after that, on a credential id registered meanwhile, needs a new login. This
-registration runs outside a transaction, so it takes no lock on the principal. A
+two `mfa_verify` calls racing on one ticket only the one that gets tokens stores a passkey.
+The kit checks and stores it in a transaction on `tx_route`, as on `/webauthn/register`: the
+principal's row lock lasts until the passkey commits, and a refused registration rolls back
+its ceremony and the ticket's spend, while the ticket's attempt and the failure still count.
+With `tx_route=None` a refused registration spends its ceremony, and a store failing after the
+spend, on a credential id registered meanwhile, needs a new login. A
 passkey that did not verify its user, on a route whose passkeys need not, with nothing but
 another passkey to enrol, is refused with `mfa_factor_unavailable` rather than handed a ticket
 that could never complete. Until a principal enrols, its first factor alone protects it:
@@ -646,7 +649,7 @@ public key a signature can be checked with, a credential id of at most 1023 byte
 `max_credentials` passkeys, and an id no one has registered. Every failure is
 `webauthn_registration_failed`. Before it counts, it reads the principal's eligibility, which
 refuses an inactive principal as a login does; inside a transaction on Postgres, as the kit runs
-it on `tx_route`, under a row lock that lasts until the passkey commits, so registrations of one
+it on `tx_route` on `/webauthn/register` and at `mfa_verify`, under a row lock that lasts until the passkey commits, so registrations of one
 principal count one after the other and a concurrent deactivation closes the new passkey or
 refuses it. That needs read committed, the Postgres default: at repeatable read or serializable
 the count reads a snapshot taken before the lock's wait. Outside a transaction, or on Mongo, the count

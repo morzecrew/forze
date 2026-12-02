@@ -1,4 +1,5 @@
-from collections.abc import Awaitable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
+from contextlib import AbstractAsyncContextManager
 from typing import Protocol
 from uuid import UUID
 
@@ -154,9 +155,15 @@ class MfaPort(Protocol):  # pragma: no cover
         credentials: FactorCredentials | WebAuthnRegistrationCredentials,
         *,
         enrolment_id: str | None = None,
+        registration_tx: Callable[[], AbstractAsyncContextManager[object]] | None = None,
     ) -> Awaitable[AuthnResult]:
         """Check the second factor, or on an enrolment ticket confirm the TOTP enrolment
         *enrolment_id* names or register the passkey, and consume the ticket.
+
+        :param registration_tx: Opens the transaction a passkey registration on an enrolment
+            ticket is checked and stored in, with the ticket's spend: a refused one keeps its
+            ceremony, and the principal's row lock lasts until the passkey commits. The
+            ticket's attempt and a failure are counted outside it, so neither rolls back.
 
         :returns: The completed login, whose identity's context holds both factors' methods
             and ``mfa``, and the first factor's ``auth_time``.

@@ -15,6 +15,7 @@ from tests.support.webauthn_conformance import (
     run_enrolment_race_scenario,
     run_paging_scenario,
     run_passkey_scenario,
+    run_refused_enrolment_registration_scenario,
 )
 
 pytestmark = pytest.mark.unit
@@ -44,3 +45,7 @@ async def test_a_bound_check_after_a_first_factor() -> None:
 
 async def test_one_enrolment_ticket_verified_twice_at_once_stores_one_passkey() -> None:
     await run_enrolment_race_scenario(_context())
+
+
+async def test_a_refused_enrolment_registration_keeps_its_ceremony_in_a_transaction() -> None:
+    await run_refused_enrolment_registration_scenario(_context(), "default")

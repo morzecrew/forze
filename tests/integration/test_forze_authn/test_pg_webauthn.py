@@ -14,9 +14,10 @@ from psycopg import sql
 
 from forze.application.contracts.document import DocumentCommandDepKey, DocumentQueryDepKey
 from forze.application.contracts.inventory import SpecRegistry, SpecSource
+from forze.application.contracts.transaction import TransactionManagerDepKey
 from forze.application.execution import Deps, ExecutionContext
 from forze_postgres import PostgresDepsModule, owned_relations
-from forze_postgres.execution.deps import ConfigurablePostgresDocument
+from forze_postgres.execution.deps import ConfigurablePostgresDocument, postgres_txmanager
 from forze_postgres.execution.deps.keys import PostgresClientDepKey, PostgresIntrospectorDepKey
 from forze_postgres.kernel.catalog.introspect import PostgresIntrospector
 from forze_postgres.kernel.catalog.owned import render_sql
@@ -32,9 +33,12 @@ from tests.support.webauthn_conformance import (
     run_enrolment_race_scenario,
     run_paging_scenario,
     run_passkey_scenario,
+    run_refused_enrolment_registration_scenario,
 )
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
+
+TX = "default"
 
 # ----------------------- #
 
@@ -61,7 +65,9 @@ async def _context(pg_client: PostgresClient) -> ExecutionContext:
                 PostgresClientDepKey: pg_client,
                 PostgresIntrospectorDepKey: PostgresIntrospector(client=pg_client),
             }
-        ).merge(Deps.routed({DocumentQueryDepKey: routes, DocumentCommandDepKey: routes}))
+        )
+        .merge(Deps.routed({DocumentQueryDepKey: routes, DocumentCommandDepKey: routes}))
+        .merge(Deps.routed({TransactionManagerDepKey: {TX: postgres_txmanager}}))
     )
 
 
@@ -89,3 +95,9 @@ async def test_one_enrolment_ticket_verified_twice_at_once_stores_one_passkey(
     pg_client: PostgresClient,
 ) -> None:
     await run_enrolment_race_scenario(await _context(pg_client))
+
+
+async def test_a_refused_enrolment_registration_keeps_its_ceremony_in_a_transaction(
+    pg_client: PostgresClient,
+) -> None:
+    await run_refused_enrolment_registration_scenario(await _context(pg_client), TX)

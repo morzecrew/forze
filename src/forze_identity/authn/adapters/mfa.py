@@ -1,6 +1,7 @@
 """The second step of a multi-factor login: tickets, their factors, and enrolment at login."""
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
+from contextlib import AbstractAsyncContextManager, nullcontext
 from datetime import datetime
 from typing import TYPE_CHECKING, Final, NoReturn, final
 from uuid import UUID
@@ -378,6 +379,7 @@ class MfaAdapter(MfaPort):
         credentials: FactorCredentials | WebAuthnRegistrationCredentials,
         *,
         enrolment_id: str | None = None,
+        registration_tx: Callable[[], AbstractAsyncContextManager[object]] | None = None,
     ) -> AuthnResult:
         row = await self._live(ticket)
         factor = _factor_of(credentials)
@@ -402,7 +404,7 @@ class MfaAdapter(MfaPort):
             raise _ticket_invalid()
 
         try:
-            added = await self._check(claimed, credentials, enrolment_id, account)
+            added = await self._check(claimed, credentials, enrolment_id, account, registration_tx)
 
         except CoreException as error:
             if error.code not in _WRONG_FACTOR_CODES:
@@ -430,6 +432,7 @@ class MfaAdapter(MfaPort):
         credentials: FactorCredentials | WebAuthnRegistrationCredentials,
         enrolment_id: str | None,
         account: ReadPasswordAccount | None,
+        registration_tx: Callable[[], AbstractAsyncContextManager[object]] | None = None,
     ) -> frozenset[str]:
         """Check the factor for the ticket's principal.
 
@@ -472,14 +475,17 @@ class MfaAdapter(MfaPort):
             if not enrol:
                 raise _wrong_factor()
 
-            info = await self.webauthn.finish_registration(
-                AuthnIdentity(principal_id=principal_id),
-                credentials,
-                binding=_binding(row),
-                # Spent before the passkey is stored: of two verifications racing on the ticket,
-                # only the one that completes the login stores its passkey.
-                before_store=lambda: self._spend(row),
-            )
+            # The ceremony's consumption, the principal's row lock, the ticket's spend and the
+            # passkey commit together; a refusal rolls them back and is counted after (verify).
+            async with (registration_tx or nullcontext)():
+                info = await self.webauthn.finish_registration(
+                    AuthnIdentity(principal_id=principal_id),
+                    credentials,
+                    binding=_binding(row),
+                    # Spent before the passkey is stored: of two verifications racing on the
+                    # ticket, only the one that completes the login stores its passkey.
+                    before_store=lambda: self._spend(row),
+                )
 
             return frozenset({"swk" if info.backup_eligible else "hwk"})
 
