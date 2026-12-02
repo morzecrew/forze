@@ -33,7 +33,7 @@
     
     
       
-        <title>Cache, counter & storage - Forze</title>
+        <title>Cache, counter, series & storage - Forze</title>
       
     
     
@@ -151,7 +151,7 @@
         <div class="md-header__topic" data-md-component="header-topic">
           <span class="md-ellipsis">
             
-              Cache, counter & storage
+              Cache, counter, series & storage
             
           </span>
         </div>
@@ -3497,6 +3497,35 @@
 
                 
               
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../integrations/sqlite/" class="md-nav__link">
+        
+  
+  
+    <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-hard-drive" viewBox="0 0 24 24"><path d="M10 16h.01M2.212 11.577a2 2 0 0 0-.212.896V18a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-5.527a2 2 0 0 0-.212-.896L18.55 5.11A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11zM21.946 12.013H2.054M6 16h.01"/></svg>
+  
+  <span class="md-ellipsis">
+    
+  
+  SQLite
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
             </ul>
           </nav>
         
@@ -5787,7 +5816,7 @@
   <span class="md-ellipsis">
     
   
-  Cache, counter & storage
+  Cache, counter, series & storage
 
     
   </span>
@@ -5806,7 +5835,7 @@
   <span class="md-ellipsis">
     
   
-  Cache, counter & storage
+  Cache, counter, series & storage
 
     
   </span>
@@ -5879,6 +5908,34 @@
     <span class="md-ellipsis">
       <span class="md-typeset">
         Enumerating counters (admin)
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#series" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Series
+      </span>
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Series">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#what-every-backend-guarantees_1" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        What every backend guarantees
       </span>
     </span>
   </a>
@@ -6801,6 +6858,34 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#series" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Series
+      </span>
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Series">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#what-every-backend-guarantees_1" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        What every backend guarantees
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#storage" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -6917,11 +7002,12 @@
   
 
 
-  <h1>Cache, counter & storage</h1>
+  <h1>Cache, counter, series & storage</h1>
 
-<p>Three small key-addressed contracts. The <strong>cache</strong> is read-through key/value with TTLs
+<p>Four small contracts. The <strong>cache</strong> is read-through key/value with TTLs
 (<a href="../../../data-events/caching/">Caching</a>); the <strong>counter</strong> is an atomic monotonic
-sequence; <strong>object storage</strong> holds blobs by key. The ports-and-adapters model behind them
+sequence; a <strong>series</strong> is an app's own numbers over time, sealed and rolled up;
+<strong>object storage</strong> holds blobs by key. The ports-and-adapters model behind them
 is in <a href="../../../core-concepts/contracts/">Contracts</a>.</p>
 <h2 id="cache">Cache<a class="headerlink" href="#cache" title="Permanent link">&para;</a></h2>
 <p><code>ctx.cache(spec)</code> returns a combined read/write <code>CachePort</code>. Keys are strings
@@ -7219,6 +7305,86 @@ unless you <code>reset</code> it with one. Enumerate a counter you intend to car
 when nothing is allocating from it (a stopped fleet) — a value read while the source is live
 is stale the moment it is read. The whole set is returned at once, so a spec partitioned into
 millions of suffixes is not yet in scope.</p>
+<h2 id="series">Series<a class="headerlink" href="#series" title="Permanent link">&para;</a></h2>
+<p>A series holds rounds of numbers, <code>{key: value}</code> at a second, and reads them back as one
+summary per step. Three ports: <code>ctx.series.command(spec)</code> appends,
+<code>ctx.series.query(spec)</code> reads, <code>ctx.series.admin(spec)</code> compacts and re-encrypts. The
+command and admin ports refuse use in a read-only (<code>QUERY</code>) operation.</p>
+<table>
+<thead>
+<tr>
+<th>Port</th>
+<th>Method</th>
+<th>Signature</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>command</td>
+<td><code>append</code></td>
+<td><code>append(at, points)</code></td>
+<td>store one round at <code>at</code> (aware, truncated to the second), then roll up finished buckets, at most <code>catch_up</code> per tier</td>
+</tr>
+<tr>
+<td>query</td>
+<td><code>range</code></td>
+<td><code>range(select, start, end, step)</code></td>
+<td><code>{name: [Bucket, …]}</code>; <code>select</code> maps each key to a series name or <code>None</code></td>
+</tr>
+<tr>
+<td>admin</td>
+<td><code>compact</code></td>
+<td><code>compact(now)</code></td>
+<td>roll up what is finished by <code>now</code>, drop what is past each tier's keep</td>
+</tr>
+<tr>
+<td>admin</td>
+<td><code>reencrypt</code></td>
+<td><code>reencrypt(*, chunk_size=500)</code></td>
+<td>re-seal every row under the keyring's current key</td>
+</tr>
+</tbody>
+</table>
+<p><code>SeriesSpec</code> sets the retention: <code>raw_keep</code> for raw rounds, then <code>rollups</code>, coarser tiers
+such as one hour kept 90 days. Each rollup step is a whole multiple of the one before, at
+least twice it. The steps, <code>relative_accuracy</code> and <code>encryption</code> are the store's <strong>shape</strong>, fixed when it is
+created: a spec of another shape is refused (<code>core.series.shape_changed</code>), while <code>raw_keep</code>, the
+keeps and the caps may change. A <code>Bucket</code> carries <code>at</code>, <code>n</code>, <code>mean</code>, <code>max</code>, the spec's
+<code>quantiles</code>, and <code>missing</code>, the rows of its step moved into the quarantine. Every
+quantile comes from a mergeable sketch, so it stays within <code>relative_accuracy</code> (default
+0.05, at least 0.01) when hours, tiers or grouped keys merge. The bound fails only for the lowest quantiles
+of a bucket whose values span a ratio of about 10^89.</p>
+<p>Sealing is declared: <code>encryption="at_rest"</code>, the default, seals every row through the
+keyring under associated data naming the series, tier and second. A port built for a sealing
+spec with no keyring wired is refused (<code>core.crypto.payload_cipher_missing</code>).
+<code>encryption="none"</code> is the explicit opt-out.</p>
+<h3 id="what-every-backend-guarantees_1">What every backend guarantees<a class="headerlink" href="#what-every-backend-guarantees_1" title="Permanent link">&para;</a></h3>
+<p>One shared conformance battery asserts these against the mock and SQLite:</p>
+<ul>
+<li>a round's keys are non-empty strings of at most 256 characters, its values finite and
+  non-negative, and it holds at most 10,000 points; anything else is refused before it is
+  stored (<code>core.series.points_invalid</code>);</li>
+<li>a second holds one round (<code>conflict</code>, <code>core.series.point_exists</code>), and a round in a bucket
+  already rolled up is refused (<code>core.series.point_late</code>);</li>
+<li>a stored round is kept even when the compaction after it fails: that failure is logged and
+  left for the next call. An append compacts with the earlier of its round's time and the
+  process clock, so a round stamped in the future cannot advance retention;</li>
+<li>a coarser bucket rolls up only once the finer tier has rolled all of it;</li>
+<li>a raw row past <code>raw_keep</code> is dropped only once the next tier has rolled it up; the coarsest
+  tier drops by its own keep;</li>
+<li>a read's <code>start</code> and <code>end</code> are multiples of its <code>step</code>, it spans at most <code>max_steps</code>
+  steps (<code>core.series.range_invalid</code>), and a step that no tier serves over the whole range
+  is refused (<code>core.series.step_unserved</code>) rather than answered in part. Buckets with no
+  values are left out;</li>
+<li>a row that does not open is never skipped: a read raises <code>core.series.row_unreadable</code>.
+  Compaction moves such a row into the store's quarantine, and so does <code>reencrypt</code> for the
+  coarsest tier, which compaction never opens. The step's rollup counts it, and every read of
+  that step reports the count in <code>Bucket.missing</code>; a step whose every row was lost reads as a
+  gap;</li>
+<li>with sealing on, every call refuses with <code>core.crypto.locked</code> while the keys are locked, and
+  a store that does not open under the unlocked keys is set aside and started anew.</li>
+</ul>
 <h2 id="storage">Storage<a class="headerlink" href="#storage" title="Permanent link">&para;</a></h2>
 <p>Object storage splits into query and command ports —
 <code>ctx.storage.query(spec)</code> / <code>ctx.storage.command(spec)</code>. <code>StorageSpec</code> carries a name and
@@ -7358,13 +7524,18 @@ sliced and refuses with <code>core.storage.range_whole_payload_unsupported</code
 <td><a href="../../../integrations/redis/">Redis</a> · <a href="../../../integrations/postgres/">Postgres</a> · <a href="../../../integrations/mongo/">Mongo</a> · <a href="../../../integrations/firestore/">Firestore</a></td>
 </tr>
 <tr>
+<td>Series</td>
+<td>SQLite</td>
+<td><a href="../../../integrations/sqlite/">SQLite</a></td>
+</tr>
+<tr>
 <td>Object storage</td>
 <td>S3, GCS</td>
 <td><a href="../../../integrations/s3/">S3</a> · <a href="../../../integrations/gcs/">GCS</a></td>
 </tr>
 </tbody>
 </table>
-<p>The in-memory mock implements all three for tests.</p>
+<p>The in-memory mock implements all four for tests.</p>
 
 
 

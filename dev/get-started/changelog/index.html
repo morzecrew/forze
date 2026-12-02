@@ -5961,6 +5961,35 @@
 
                 
               
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../integrations/sqlite/" class="md-nav__link">
+        
+  
+  
+    <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-hard-drive" viewBox="0 0 24 24"><path d="M10 16h.01M2.212 11.577a2 2 0 0 0-.212.896V18a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-5.527a2 2 0 0 0-.212-.896L18.55 5.11A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11zM21.946 12.013H2.054M6 16h.01"/></svg>
+  
+  <span class="md-ellipsis">
+    
+  
+  SQLite
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
             </ul>
           </nav>
         
@@ -8234,7 +8263,7 @@
   <span class="md-ellipsis">
     
   
-  Cache, counter & storage
+  Cache, counter, series & storage
 
     
   </span>
@@ -11551,6 +11580,9 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 <h2 id="unreleased"><a href="https://github.com/morzecrew/forze/compare/v0.25.0...HEAD">Unreleased</a><a class="headerlink" href="#unreleased" title="Permanent link">&para;</a></h2>
 <h3 id="added">Added<a class="headerlink" href="#added" title="Permanent link">&para;</a></h3>
 <ul>
+<li>
+<p><strong>An app can keep its own history sealed beside its state.</strong> <code>ctx.series</code> appends rounds of numbers and reads them back as per-step count, mean, max and quantiles, sealed per row by the keyring, with raw and rollup tiers that expire. <code>forze[sqlite]</code> stores each series in a local file and needs no dependency.</p>
+</li>
 <li>
 <p><strong>The local <abbr title="Key Management Service">KMS</abbr> can keep its master key off the disk.</strong> <code>PassphraseKeyFile</code> seals master keys under a passphrase (Argon2id with a parameter floor, AES-256-GCM) and <code>LockableKeyManagement</code> boots locked: encrypted calls fail with <code>core.crypto.locked</code> (503) until <code>unlock()</code>, and <code>lock()</code> drops the keys again.</p>
 </li>

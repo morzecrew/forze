@@ -208,6 +208,9 @@
         <loc>https://morzecrew.github.io/forze/dev/integrations/socketio/</loc>
       </url>
       <url>
+        <loc>https://morzecrew.github.io/forze/dev/integrations/sqlite/</loc>
+      </url>
+      <url>
         <loc>https://morzecrew.github.io/forze/dev/integrations/sqs/</loc>
       </url>
       <url>

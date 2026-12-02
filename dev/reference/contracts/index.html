@@ -3497,6 +3497,35 @@
 
                 
               
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../integrations/sqlite/" class="md-nav__link">
+        
+  
+  
+    <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-hard-drive" viewBox="0 0 24 24"><path d="M10 16h.01M2.212 11.577a2 2 0 0 0-.212.896V18a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-5.527a2 2 0 0 0-.212-.896L18.55 5.11A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11zM21.946 12.013H2.054M6 16h.01"/></svg>
+  
+  <span class="md-ellipsis">
+    
+  
+  SQLite
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
             </ul>
           </nav>
         
@@ -5902,7 +5931,7 @@
   <span class="md-ellipsis">
     
   
-  Cache, counter & storage
+  Cache, counter, series & storage
 
     
   </span>
@@ -6943,6 +6972,12 @@ the name a resolution error prints. Handlers should keep to the accessor.</p>
 <td><code>CounterSpec</code></td>
 <td><code>ctx.counter(spec)</code></td>
 <td><code>CounterDepKey</code> (+ <code>CounterAdminDepKey</code> for reset / drop)</td>
+</tr>
+<tr>
+<td><a href="../contracts/stores/#series">Series</a></td>
+<td><code>SeriesSpec</code></td>
+<td><code>ctx.series.query(spec)</code> / <code>ctx.series.command(spec)</code></td>
+<td><code>SeriesQueryDepKey</code> / <code>SeriesCommandDepKey</code> (+ <code>SeriesAdminDepKey</code> for compact / reencrypt)</td>
 </tr>
 <tr>
 <td><a href="../contracts/stores/#storage">Object storage</a></td>
