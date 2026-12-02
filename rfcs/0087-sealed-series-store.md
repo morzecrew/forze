@@ -260,7 +260,8 @@ compacts is refused, as a document write is.
 
 - **`append`:**
   - It takes `at` as an aware datetime, truncated to the second, and refuses a naive one.
-  - It writes one raw row, then runs one bounded compaction step with `now=at` (§5.5).
+  - It writes one raw row, then runs one bounded compaction step with the earlier of `at` and
+    the process clock as `now` (§5.5).
   - It refuses with `conflict`, code `core.series.point_exists`, when the series already holds a
     raw row at that second. Two rounds never silently become one.
   - It refuses with code `core.series.point_late` when `at` falls in a bucket already rolled up,
@@ -311,7 +312,9 @@ Either is encoded as compact JSON and compressed with `zlib`, then sealed.
 like any other. §5.7 opens it to tell a store that opens from one that does not, even when the
 store holds no data yet.
 
-The canary also records the store's **shape**: its rollup steps and its `relative_accuracy`.
+The canary also records the store's **shape**: its rollup steps, its `relative_accuracy` and
+whether it is sealed. A store sealed under the keyring and read by an unsealed spec, or the
+reverse, is sound and would otherwise look unreadable.
 A spec whose shape differs is refused with `configuration`, code `core.series.shape_changed`.
 The store is not set aside, because its rows are sound. A stored sketch's bins mean nothing
 under another accuracy, so reading them would give wrong quantiles without an error. The
@@ -358,9 +361,11 @@ The sketch needs a serialized form, so P1 adds `DDSketch.to_bins()` and
 - **Readiness.** A raw bucket is finished when its end is at or before `now`. A coarser bucket
   is rolled only once the finer tier's watermark covers all of it. After a backlog, the daily
   tier then never rolls a day whose hours are still being caught up.
-- **Watermark.** Each tier's watermark is the end of its newest row. A rollup tier never rolls a
-  bucket below its own watermark, and `append` refuses `at` below the first rollup tier's
-  watermark (`point_late`).
+- **Watermark.** Each tier's watermark is the end of its newest row. Compaction rolls each tier
+  oldest bucket first, never rolls a bucket below the tier's own watermark, and `append`
+  refuses `at` below the first rollup tier's watermark (`point_late`). Nothing older than a
+  watermark can therefore arrive or be skipped, so a watermark is the end of the tier's
+  contiguous coverage.
 - **Drop.** A row past `keep` is deleted only once the next tier's watermark is past it. A store
   offline longer than `raw_keep` then loses no hour the rollup has not taken. The coarsest tier
   has no next tier, and drops by its own `keep` alone.
@@ -376,7 +381,10 @@ The sketch needs a serialized form, so P1 adds `DDSketch.to_bins()` and
     partial summary is never silent.
   - A bucket whose every row went aside still gets a rollup row, holding no keys and its
     `missing` count, so the loss travels up the tiers. A read then shows that step as a gap,
-    not as a wrong number.
+    not as a wrong number. That gap looks the same as a step that held no data: the loss is
+    visible in the quarantine, the warning and `CompactReport`, not in the read.
+  - A row that `reencrypt` moves aside (§5.8) leaves no `missing` count either, because no
+    rollup is rewritten for it. Its loss is visible in the same three places.
   - Compaction never opens a row of the coarsest tier, since no tier rolls it up. Such a row is
     moved aside by `reencrypt`, which opens every row (§5.8). Until then, a read over it raises
     `row_unreadable`, and the message names `reencrypt`.
@@ -672,7 +680,7 @@ settles and logs rows 11, 19 and 20. Row 21 stays demand-gated for P2.
 | 20 | `OPEN` | **Where a tier's coverage starts, for `step_unserved`.** The lean is the tier's oldest row, not `now - keep` (§10). |
 | 21 | `OPEN` | **A `settle` delay before a bucket rolls up (P2).** The lean is none until `point_late` is seen after a clock step, then one minute by default (§10). |
 | 22 | `ASSUMED` | **Rollup steps grow strictly**: each is a whole multiple of the one before, at least twice it. The step is the tier's id in every row and in the AAD, so two tiers with one step would share rows. |
-| 23 | `ASSUMED` | **A store's shape is fixed at creation.** The canary records the rollup steps and `relative_accuracy`, and a spec that differs is refused (`core.series.shape_changed`), not set aside. Stored bins mean nothing under another accuracy, and a dropped tier's rows would never expire. |
+| 23 | `ASSUMED` | **A store's shape is fixed at creation.** The canary records the rollup steps, `relative_accuracy` and whether the store is sealed, and a spec that differs is refused (`core.series.shape_changed`), not set aside. Stored bins mean nothing under another accuracy, and a dropped tier's rows would never expire. |
 | 24 | `ASSUMED` | **A coarser bucket rolls only once the finer tier's watermark covers it.** A backlog can then never roll a day from half its hours. |
 | 25 | `ASSUMED` | **A rollup carries `missing`**, the rows of its bucket moved into the quarantine, summed up the tiers and reported per step in `Bucket.missing`. A bucket whose every row went aside still gets a keyless rollup row. |
 | 26 | `ASSUMED` | **`append` compacts with the earlier of its round's time and `utcnow()`.** A future-stamped round cannot advance retention. |
