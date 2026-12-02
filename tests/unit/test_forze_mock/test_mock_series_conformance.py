@@ -49,3 +49,36 @@ def harness(request: pytest.FixtureRequest) -> SeriesHarness:
 @pytest.mark.parametrize("check", SERIES_BATTERY, ids=lambda check: check.__name__)
 async def test_series_battery(check: Check, harness: SeriesHarness) -> None:
     await check(harness)
+
+
+async def test_an_append_whose_compaction_fails_still_stores_its_round() -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from forze.base.exceptions import CoreException, exc
+
+    class FailingDrops:
+        """The mock's rows, except that every drop fails."""
+
+        def __init__(self, inner: MockSeriesRows) -> None:
+            self.inner = inner
+
+        def __getattr__(self, name: str) -> object:
+            return getattr(self.inner, name)
+
+        async def delete_before(self, tier: int, at: int) -> int:
+            raise exc.infrastructure("disk went away")
+
+    state = MockState()
+    ctx = context_from_modules(MockDepsModule(state=state))
+    spec = SeriesSpec(name="flaky", encryption="none")
+    rows = FailingDrops(MockSeriesRows(state_store=state, name="flaky"))
+    series = series_engine(ctx, spec, rows)  # type: ignore[arg-type]
+    t0 = datetime(2026, 11, 1, tzinfo=UTC)
+
+    await series.append(t0, {"a": 1.0})  # the compaction after it fails, and is only logged
+
+    out = await series.range(lambda key: key, t0, t0 + timedelta(hours=1), timedelta(hours=1))
+    assert out["a"][0].n == 1
+
+    with pytest.raises(CoreException):
+        await series.compact(t0 + timedelta(hours=1))  # asked for directly, it raises

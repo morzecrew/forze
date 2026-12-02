@@ -10726,3 +10726,87 @@ review round added.
 | 0086 | 78 | Accepted | `ASSUMED` | A password after a passkey counts on the account's login keys | D-431 |
 | 0086 | 79 | Accepted | `ASSUMED` | The shapes of passkeys in the multi-factor login | D-432 |
 | 0086 | 80 | Accepted | `ASSUMED` | P6 is breaking for port implementers | D-433 |
+
+---
+
+# Unit 48 · RFC 0087 P1 — the series contract and the SQLite store
+
+Branch `feat/sealed-series`. This unit covers all of RFC 0087 P1:
+
+- the contract and `ctx.series`;
+- the shared engine;
+- `DDSketch.to_bins` and `from_bins`;
+- the mock rows and `forze_sqlite`;
+- the conformance battery on both, run sealed and unsealed;
+- the docs page and the recipe.
+
+Rows 11, 19 and 20 are settled as leaned.
+
+**Drift count: 0.** Four entries, D-434 to D-437: one `discovery`, three `spec-gap`.
+
+## D-434 — `reencrypt` returns its own report
+
+- **Touches:** row 12's "returning `ReencryptReport`"; §5.8.
+- **Built:** `SeriesAdminPort.reencrypt` returns `SeriesReencryptReport`. It carries
+  `rewritten`, `skipped_missing` and `quarantined`, and lives in the contract layer.
+- **Because:** `ReencryptReport` lives in `forze.application.integrations.crypto`, and the
+  import-linter layers forbid a contract from importing an integration. It also has no field
+  for the rows `reencrypt` moves into the quarantine.
+- **Class:** `spec-gap`.
+- **Proposed row (`ASSUMED`):** `reencrypt` returns `SeriesReencryptReport`, which adds
+  `quarantined` to `ReencryptReport`'s two counts. It overrides row 12's return type only.
+
+## D-435 — No transaction spans a compaction step
+
+- **Touches:** §5.5's "runs the compaction step in a transaction of its own"; §5.9's
+  transactions bullet.
+- **Built:**
+  - Each row operation of a store is one statement and one transaction. A quarantine's move
+    is the only one that takes two statements, and it runs them in one transaction.
+  - `append` commits its raw row before its compaction step starts.
+  - A rollup's insert ignores a duplicate, and a drop is bounded by the next tier's watermark.
+    So a step cut short is redone by the next call.
+  - An in-process lock per store serializes appends and compactions. Without it, a round could
+    land in a bucket being rolled up.
+- **Because:** the engine opens and seals rows through the async keyring between its reads
+  and its writes. A SQLite transaction held across those awaits on the one shared connection
+  would take in every other caller's statements.
+- **Evidence:** the battery's bounded catch-up check and its retention check.
+- **Class:** `discovery`: the keyring's awaits between the statements only showed up once the
+  code existed.
+- **Proposed row (`ASSUMED`):** each row operation is its own transaction. Compaction steps
+  are idempotent and serialized in process, so none spans a transaction.
+
+## D-436 — Which failures set a store aside, or move a row into the quarantine
+
+- **Touches:** §5.7's "a store whose canary fails authentication", §5.5's "a finer row that
+  does not open", row 14.
+- **Built:**
+  - A canary or row does not open when opening it raises `validation` (tampered, misplaced,
+    malformed, or sealed under another key) or `not_found` (an unknown master key).
+  - Any other failure propagates and moves nothing: `core.crypto.locked`, an unreachable key
+    backend, or SQLite's `OperationalError`, such as a locked file.
+  - Only damage reported by `PRAGMA quick_check`, or a file that is not a database, counts
+    against the file itself.
+- **Because:** an outage raising `infrastructure` must not set a sound store aside.
+- **Evidence:** the battery's locked-keys check refuses with `core.crypto.locked` on an empty
+  store and on a used one, and sets the used one aside only once other keys unlock it. The
+  SQLite tests cover a garbage file and a store sealed under a recreated key.
+- **Class:** `spec-gap`.
+- **Proposed row (`ASSUMED`):** a store is set aside, and a row quarantined, only when opening
+  it raises `validation` or `not_found`, or when SQLite reports the file damaged or not a
+  database. Every other failure propagates.
+
+## D-437 — The caps, the quarantine's lifetime and a tier's coverage, as leaned
+
+- **Touches:** rows 11, 19 and 20.
+- **Built:**
+  - **Caps:** at most 10,000 points per round, keys of at most 256 characters, and a default
+    `max_steps` of 5,000.
+  - **Quarantine:** a quarantined row is deleted with its tier's rows past `keep`.
+  - **`step_unserved`:** a tier's coverage starts at its oldest row.
+  - **Error codes:** a bad round, or a naive append time, raises
+    `core.series.points_invalid`. A naive or unaligned bound, a bad step or too many steps
+    raises `core.series.range_invalid`.
+- **Class:** `spec-gap`. These are the OPEN rows, settled as their leans said.
+- **Proposed rows:** rows 11, 19 and 20 become `ASSUMED` as leaned.
