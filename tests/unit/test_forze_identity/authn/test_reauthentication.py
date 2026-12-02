@@ -372,6 +372,21 @@ async def test_auth_time_is_when_the_password_matched() -> None:
     assert recheck.clock.instant == _T0 + timedelta(seconds=5)
 
 
+async def test_auth_time_is_when_the_code_matched() -> None:
+    """Time the event takes does not move ``auth_time``."""
+
+    recheck = _Recheck(totp=_totp())
+    recheck.sink = _Sink(on_record=lambda: _advance(recheck.clock, timedelta(seconds=5)))
+    recheck.adapter = attrs.evolve(
+        recheck.adapter, events=AuthnEventEmitter(sink=recheck.sink, route="main")
+    )
+
+    context = await recheck.check_code(_identity(uuid4()), "123456")
+
+    assert context.auth_time == _T0
+    assert recheck.clock.instant == _T0 + timedelta(seconds=5)
+
+
 @pytest.mark.parametrize("login", ["username", "email"])
 async def test_a_locked_login_refuses_the_recheck(login: str) -> None:
     recheck = _Recheck(threshold=3)

@@ -27,6 +27,7 @@ from tests.support.sql_statements import split_sql
 from tests.support.webauthn_conformance import (
     WEBAUTHN_SPECS,
     run_concurrent_duplicate_scenario,
+    run_bound_assertion_scenario,
     run_concurrent_login_scenario,
     run_paging_scenario,
     run_passkey_scenario,
@@ -77,3 +78,7 @@ async def test_one_credential_id_registered_twice_at_once(pg_client: PostgresCli
 
 async def test_a_list_past_one_page(pg_client: PostgresClient) -> None:
     await run_paging_scenario(await _context(pg_client))
+
+
+async def test_a_bound_check_after_a_first_factor(pg_client: PostgresClient) -> None:
+    await run_bound_assertion_scenario(await _context(pg_client))

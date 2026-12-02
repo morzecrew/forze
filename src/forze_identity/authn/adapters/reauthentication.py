@@ -1,4 +1,4 @@
-from typing import NoReturn, final
+from typing import TYPE_CHECKING, NoReturn, final
 from uuid import UUID
 
 import attrs
@@ -14,6 +14,8 @@ from forze.application.contracts.authn import (
     RecoveryCodeFactor,
     TotpFactor,
     TotpVerifierPort,
+    WebAuthnAssertionCredentials,
+    WebAuthnCeremony,
     login_digest,
     principal_digest,
 )
@@ -31,13 +33,22 @@ from ..domain.models.account import ReadPasswordAccount
 from ..services import PasswordService
 from ._utils import find_password_account_by_principal_id
 
+if TYPE_CHECKING:
+    from .webauthn import WebAuthnAdapter  # fido2, behind the webauthn extra
+
 # ----------------------- #
+
+
+def _binding(session_id: str | None) -> str:
+    """What a passkey re-check begun for the session *session_id* is bound to."""
+
+    return f"reauthenticate:{session_id}"
 
 
 @final
 @attrs.define(slots=True, kw_only=True, frozen=True)
 class ReauthenticationAdapter(ReauthenticationPort):
-    """Check an authenticated principal's password or TOTP code again, for step-up.
+    """Check an authenticated principal's password, TOTP code or passkey again, for step-up.
 
     Every check counts on one lockout key per principal (:func:`principal_digest`), which no
     login string shares. A password check also counts on the login keys of every login the
@@ -51,8 +62,10 @@ class ReauthenticationAdapter(ReauthenticationPort):
     code, which is never a re-check factor, counted on the principal key alone. A right password
     resets the login keys (the principal key, shared with the other factors, only expires with
     its window), emits ``REAUTHENTICATED`` and returns ``amr={"pwd"}`` stamped now; a right
-    code returns ``amr={"otp"}``. The methods are replaced, not merged, since one ``auth_time``
-    cannot say which of several methods was recent.
+    code returns ``amr={"otp"}``. A passkey answers a ceremony :meth:`begin_reauthentication`
+    bound to the session, counts on the principal key alone, and returns ``hwk`` or ``swk``,
+    with ``mfa`` when it verified its user. The methods are replaced, not merged, since one
+    ``auth_time`` cannot say which of several methods was recent.
     """
 
     password_svc: PasswordService
@@ -73,6 +86,9 @@ class ReauthenticationAdapter(ReauthenticationPort):
 
     totp: TotpVerifierPort | None = None
     """The route's TOTP, for a code re-check; ``None`` refuses every code."""
+
+    webauthn: "WebAuthnAdapter | None" = None
+    """The route's passkeys, for a passkey re-check; ``None`` refuses every passkey."""
 
     # ....................... #
 
@@ -100,6 +116,9 @@ class ReauthenticationAdapter(ReauthenticationPort):
         if isinstance(credentials, TotpFactor):
             return await self._recheck_totp(principal_id, credentials.code, session_id)
 
+        if isinstance(credentials, WebAuthnAssertionCredentials):
+            return await self._recheck_passkey(principal_id, credentials, session_id)
+
         if isinstance(credentials, RecoveryCodeFactor):
             # Codes replace a lost device at login; spending them on re-checks would empty
             # the set.
@@ -108,6 +127,25 @@ class ReauthenticationAdapter(ReauthenticationPort):
             await self._refuse(principal_id, digests, "recovery_code")
 
         return await self._recheck_password(principal_id, credentials, session_id)
+
+    async def begin_reauthentication(self, identity: AuthnIdentity) -> WebAuthnCeremony:
+        if self.webauthn is None:
+            raise exc.precondition(
+                "This factor is not available for this login", code="factor_unavailable"
+            )
+
+        session_id = identity.context.session_id if identity.context is not None else None
+
+        # The ceremony is bound to the session it rotates; without one it would bind to none.
+        if session_id is None:
+            raise exc.authorization(
+                "This credential has no session to reauthenticate",
+                code="reauthentication_unavailable",
+            )
+
+        return await self.webauthn.begin_assertion(
+            identity.principal_id, binding=_binding(session_id)
+        )
 
     # ....................... #
 
@@ -170,6 +208,9 @@ class ReauthenticationAdapter(ReauthenticationPort):
 
             await self._refuse(principal_id, digests, "totp")
 
+        # When the code matched: the event takes time of its own.
+        now = utcnow()
+
         if self.events is not None:
             await self.events.emit(
                 AuthnEventKind.REAUTHENTICATED,
@@ -177,7 +218,44 @@ class ReauthenticationAdapter(ReauthenticationPort):
                 details={"factor": "totp"},
             )
 
-        return AuthnContext(amr=frozenset({"otp"}), auth_time=utcnow(), session_id=session_id)
+        return AuthnContext(amr=frozenset({"otp"}), auth_time=now, session_id=session_id)
+
+    async def _recheck_passkey(
+        self,
+        principal_id: UUID,
+        credentials: WebAuthnAssertionCredentials,
+        session_id: str | None,
+    ) -> AuthnContext:
+        # A passkey has no login string either: its re-checks count on the principal's key.
+        digests = [principal_digest(principal_id)]
+        await self._refuse_if_locked(principal_id, digests)
+
+        if self.webauthn is None:
+            await self._refuse(principal_id, digests, "webauthn")
+
+        try:
+            assertion = await self.webauthn.verify_assertion(
+                principal_id, credentials, binding=_binding(session_id)
+            )
+
+        except CoreException as error:
+            if error.code != "invalid_credentials":
+                raise
+
+            await self._refuse(principal_id, digests, "webauthn")
+
+        now = utcnow()
+
+        if self.events is not None:
+            await self.events.emit(
+                AuthnEventKind.REAUTHENTICATED,
+                principal_id=principal_id,
+                details={"factor": "webauthn"},
+            )
+
+        amr = assertion.context.amr if assertion.context is not None else frozenset()
+
+        return AuthnContext(amr=amr, auth_time=now, session_id=session_id)
 
     async def _recheck_password(
         self, principal_id: UUID, credentials: PasswordFactor, session_id: str | None

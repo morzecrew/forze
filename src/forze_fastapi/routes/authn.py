@@ -35,6 +35,15 @@ Authentication posture (read this before exposing the router):
   second factor is due (``mfa_required``), and sets no cookie in cookie mode; ``/mfa/verify``
   answers the token pair, and in cookie mode sets both cookies behind the access cookie's CSRF
   gate, like login.
+- The passkey routes exist when the spec enables ``webauthn`` or offers it in
+  ``MfaPolicy.factors``. ``/webauthn/login/options`` and ``/webauthn/login`` (only where the
+  method is enabled) are anonymous like ``/login``: list them in ``anonymous_paths``, and
+  rate-limit the options route at the edge, since each call writes a ceremony row before any
+  factor passes, as each ``/mfa/challenge`` for a passkey does for the life of its ticket. In cookie mode ``/webauthn/login`` sets both cookies behind the access
+  cookie's CSRF gate. Registration (``/webauthn/register/options``, ``/webauthn/register``),
+  ``GET /webauthn/credentials`` and ``PATCH``/``DELETE /webauthn/credentials/{id}`` need a bound
+  identity; registering and revoking also need a recent factor check.
+  ``/reauthenticate/options`` starts a passkey re-check for ``/reauthenticate``.
 - ``/reauthenticate`` exists only when the spec sets ``mfa=MfaPolicy(reauthentication=True)``.
   It needs a bound identity whose token names a session (``AuthnRequired``), checks the
   password again and answers a fresh token pair for that session; in cookie mode it rotates
@@ -79,7 +88,7 @@ from typing import Annotated, Any
 
 import attrs
 from fastapi import APIRouter, Request, Response
-from pydantic import BaseModel, BeforeValidator
+from pydantic import BaseModel, BeforeValidator, create_model
 
 from forze.application.execution.context import ExecutionContextFactory
 from forze.application.execution.operations import FrozenOperationRegistry
@@ -96,11 +105,15 @@ from ._attach import (
     OperationRunner,
     RouteBinding,
     _operation_runner,
+    _param,
+    _signed,
+    _single_value,
     attach_operation_routes,
     body_endpoint,
     id_endpoint,
     require_input_type,
     resolve_namespace,
+    validate_payload,
 )
 
 # ----------------------- #
@@ -119,6 +132,38 @@ def _no_body_endpoint(
         return await runner(None)
 
     return endpoint
+
+
+def _id_body_endpoint(
+    runner: OperationRunner,
+    input_type: type[BaseModel] | None,
+    op: str,
+) -> Callable[..., Awaitable[Any]]:
+    """Endpoint assembling the input DTO from ``id`` in the path and its other fields from the
+    body, as a rename names its passkey in the path and its label in the body."""
+
+    dto_type = require_input_type(input_type, op)
+    body_type = create_model(
+        f"{dto_type.__name__.removesuffix('DTO')}BodyDTO",
+        __base__=BaseModel,
+        **{  # type: ignore[call-overload]
+            name: (field.annotation, field)
+            for name, field in dto_type.model_fields.items()
+            if name != "id"
+        },
+    )
+
+    async def endpoint(id: Any, payload: Any) -> Any:
+        data = {"id": id, **payload.model_dump(exclude_unset=True)}
+
+        return await runner(validate_payload(dto_type, data, op))
+
+    _signed(endpoint, _single_value(dto_type, "id", op, str), _param("payload", body_type))
+
+    return endpoint
+
+
+setattr(_id_body_endpoint, PATH_PARAMS_ATTR, frozenset({"id"}))
 
 
 # ....................... #
@@ -341,8 +386,9 @@ def _cookie_bindings(
     cookies: AuthnCookieCarrier,
     logout_by_refresh_token: OperationRunner,
 ) -> Mapping[str, RouteBinding]:
-    """The action bindings with login/refresh/reauthenticate/MFA verify/logout swapped to
-    cookie mode, and the MFA challenge marked anonymous."""
+    """The action bindings with the password and passkey logins, refresh, reauthenticate, MFA
+    verify and logout swapped to cookie mode, and the MFA challenge and passkey login options
+    marked anonymous."""
 
     bindings = dict(_AUTHN_BINDINGS)
     bindings[AuthnKernelOp.PASSWORD_LOGIN] = attrs.evolve(
@@ -360,6 +406,13 @@ def _cookie_bindings(
     )
     bindings[AuthnKernelOp.MFA_VERIFY] = attrs.evolve(
         bindings[AuthnKernelOp.MFA_VERIFY],
+        build=_cookie_token_endpoint(cookies, anonymous=True),
+    )
+    bindings[AuthnKernelOp.WEBAUTHN_LOGIN_BEGIN] = attrs.evolve(
+        bindings[AuthnKernelOp.WEBAUTHN_LOGIN_BEGIN], build=_anonymous_endpoint(body_endpoint)
+    )
+    bindings[AuthnKernelOp.WEBAUTHN_LOGIN_FINISH] = attrs.evolve(
+        bindings[AuthnKernelOp.WEBAUTHN_LOGIN_FINISH],
         build=_cookie_token_endpoint(cookies, anonymous=True),
     )
     bindings[AuthnKernelOp.LOGOUT] = attrs.evolve(
@@ -466,6 +519,52 @@ _AUTHN_BINDINGS: Mapping[str, RouteBinding] = {
         method="POST", path="/mfa/challenge", build=body_endpoint
     ),
     AuthnKernelOp.MFA_VERIFY: RouteBinding(method="POST", path="/mfa/verify", build=body_endpoint),
+    AuthnKernelOp.REAUTHENTICATE_BEGIN: RouteBinding(
+        method="POST", path="/reauthenticate/options", build=_no_body_endpoint
+    ),
+    # Registered on a route that enables or offers passkeys; the login, only where enabled.
+    AuthnKernelOp.WEBAUTHN_REGISTER_BEGIN: RouteBinding(
+        method="POST", path="/webauthn/register/options", build=body_endpoint
+    ),
+    AuthnKernelOp.WEBAUTHN_REGISTER_FINISH: RouteBinding(
+        method="POST", path="/webauthn/register", build=body_endpoint, status_code=201
+    ),
+    AuthnKernelOp.WEBAUTHN_LOGIN_BEGIN: RouteBinding(
+        method="POST", path="/webauthn/login/options", build=body_endpoint
+    ),
+    AuthnKernelOp.WEBAUTHN_LOGIN_FINISH: RouteBinding(
+        method="POST", path="/webauthn/login", build=body_endpoint
+    ),
+    AuthnKernelOp.LIST_WEBAUTHN_CREDENTIALS: RouteBinding(
+        method="GET", path="/webauthn/credentials", build=_no_body_endpoint
+    ),
+    AuthnKernelOp.RENAME_WEBAUTHN_CREDENTIAL: RouteBinding(
+        method="PATCH",
+        path="/webauthn/credentials/{id}",
+        build=_id_body_endpoint,
+        status_code=204,
+        param_descriptions={"id": "One of your passkeys, by the `credential_id` listing it."},
+    ),
+    AuthnKernelOp.REVOKE_WEBAUTHN_CREDENTIAL: RouteBinding(
+        method="DELETE",
+        path="/webauthn/credentials/{id}",
+        build=id_endpoint,
+        status_code=204,
+        param_descriptions={"id": "One of your passkeys, by the `credential_id` listing it."},
+    ),
+    AuthnKernelOp.LIST_PRINCIPAL_WEBAUTHN_CREDENTIALS: RouteBinding(
+        method="GET",
+        path="/admin/principals/{id}/webauthn-credentials",
+        build=id_endpoint,
+        param_descriptions={"id": "The principal whose passkeys to list."},
+    ),
+    AuthnKernelOp.REVOKE_PRINCIPAL_WEBAUTHN_CREDENTIAL: RouteBinding(
+        method="DELETE",
+        path="/admin/webauthn-credentials/{id}",
+        build=id_endpoint,
+        status_code=204,
+        param_descriptions={"id": "The passkey to revoke, by the `credential_id` listing it."},
+    ),
 }
 """Fixed action-path bindings per authn kernel operation.
 
@@ -561,9 +660,17 @@ def attach_authn_routes(
       ``generate_recovery_codes`` (201, the codes returned once, needs a recent factor check)
       and ``GET /recovery-codes`` → ``count_recovery_codes``
     - with ``AuthnSpec.mfa.mode`` other than ``off``: ``POST /mfa/challenge`` →
-      ``mfa_challenge`` (an enrolment ticket's TOTP enrolment) and ``POST /mfa/verify`` →
-      ``mfa_verify`` (200, token response DTO), both anonymous; ``/login`` then answers a
-      ticket and no tokens while a second factor is due
+      ``mfa_challenge`` (a passkey ceremony, or an enrolment ticket's TOTP enrolment or passkey
+      registration) and ``POST /mfa/verify`` → ``mfa_verify`` (200, token response DTO), both
+      anonymous; ``/login`` then answers a ticket and no tokens while a second factor is due
+    - with ``webauthn`` enabled or offered: ``POST /webauthn/register/options`` and
+      ``POST /webauthn/register`` (201), ``GET /webauthn/credentials``,
+      ``PATCH /webauthn/credentials/{id}`` and ``DELETE /webauthn/credentials/{id}`` (204),
+      ``POST /reauthenticate/options`` with reauthentication, the admin
+      ``GET /admin/principals/{id}/webauthn-credentials`` and
+      ``DELETE /admin/webauthn-credentials/{id}`` behind ``admin_guards``; where it is enabled,
+      the anonymous ``POST /webauthn/login/options`` and ``POST /webauthn/login`` (200, token
+      response DTO)
 
     Self-service API-key management is a real resource collection, so it uses
     resource-style verbs (the auth-flow actions stay ``POST``). All three require a

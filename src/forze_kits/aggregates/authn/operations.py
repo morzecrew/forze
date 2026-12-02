@@ -27,6 +27,10 @@ class AuthnKernelOp(StrEnum):
     """Check a factor again for the current session and rotate it with a fresh ``auth_time``
     (registered only with ``AuthnSpec.mfa.reauthentication``)."""
 
+    REAUTHENTICATE_BEGIN = "reauthenticate_begin"
+    """Start a passkey check of the current session's principal for :attr:`REAUTHENTICATE`
+    (registered with ``AuthnSpec.mfa.reauthentication`` on a route with passkeys)."""
+
     CHANGE_PASSWORD = "change_password"  # nosec B105 # skipcq: SCT-A000
     """Change the password of the currently authenticated identity."""
 
@@ -74,9 +78,39 @@ class AuthnKernelOp(StrEnum):
     """Count the current identity's unused recovery codes."""
 
     MFA_CHALLENGE = "mfa_challenge"
-    """Start what a pending login needs before its second factor: on an enrolment ticket, a TOTP
-    enrolment (registered only with ``AuthnSpec.mfa.mode`` other than ``off``)."""
+    """Start what a pending login needs before its second factor: a passkey assertion, or on an
+    enrolment ticket a TOTP enrolment or a passkey registration (registered only with
+    ``AuthnSpec.mfa.mode`` other than ``off``)."""
 
     MFA_VERIFY = "mfa_verify"
     """Complete a pending login with its second factor and issue a token pair (registered only
     with ``AuthnSpec.mfa.mode`` other than ``off``)."""
+
+    WEBAUTHN_REGISTER_BEGIN = "webauthn_register_begin"
+    """Start registering a passkey for the current identity (registered on a route that enables
+    or offers ``webauthn``)."""
+
+    WEBAUTHN_REGISTER_FINISH = "webauthn_register_finish"
+    """Store the passkey the current identity's registration ceremony created."""
+
+    WEBAUTHN_LOGIN_BEGIN = "webauthn_login_begin"
+    """Start a passkey login (registered on a route that enables ``webauthn``)."""
+
+    WEBAUTHN_LOGIN_FINISH = "webauthn_login_finish"
+    """Authenticate with a passkey assertion and issue a token pair, or a ticket for a second
+    factor."""
+
+    LIST_WEBAUTHN_CREDENTIALS = "list_webauthn_credentials"
+    """List the current identity's passkeys (non-secret descriptors)."""
+
+    RENAME_WEBAUTHN_CREDENTIAL = "rename_webauthn_credential"
+    """Set the label of one of the current identity's passkeys."""
+
+    REVOKE_WEBAUTHN_CREDENTIAL = "revoke_webauthn_credential"
+    """Revoke one of the current identity's passkeys (needs a recent factor check)."""
+
+    LIST_PRINCIPAL_WEBAUTHN_CREDENTIALS = "list_principal_webauthn_credentials"
+    """List any principal's passkeys (admin; registered only behind the app's guards)."""
+
+    REVOKE_PRINCIPAL_WEBAUTHN_CREDENTIAL = "revoke_principal_webauthn_credential"
+    """Revoke any principal's passkey (admin; registered only behind the app's guards)."""

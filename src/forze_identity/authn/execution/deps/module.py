@@ -218,9 +218,14 @@ class AuthnDepsModule(DepsModule):
     )
     """Authn routes whose login can ask for a second factor (``MfaPolicy.mode`` other than
     ``off``; requires ``kernel.challenge_token_pepper``, and each route in
-    :attr:`token_lifecycle`) and :attr:`totp`. Recovery codes the route's policy offers need
-    the route in :attr:`recovery_codes` too. Failed second factors count on :attr:`lockout`;
-    without one the module refuses construction unless :attr:`acknowledge_no_lockout`."""
+    :attr:`token_lifecycle`, and in :attr:`totp` or :attr:`webauthn` or enabling the
+    ``webauthn`` method). Each factor the route's policy offers needs its own wiring: the route
+    in :attr:`totp`, :attr:`webauthn` or :attr:`recovery_codes`, and ``kernel.password`` for
+    ``password``. The module does not see policies, so a factor offered without its wiring, such
+    as ``webauthn`` on a route that only enables the method, is refused
+    (``mfa_factor_unwired``) when the route's operations are built. Failed second factors
+    count on :attr:`lockout`; without one the module refuses construction unless
+    :attr:`acknowledge_no_lockout`."""
 
     authz_route: StrKey | None = attrs.field(default=None)
     """Authz route name for :class:`PrincipalRegistryPort`: required when deactivation is
@@ -346,17 +351,20 @@ class AuthnDepsModule(DepsModule):
                 code="mfa_lockout_missing",
             )
 
-        # Every policy a password login can satisfy offers TOTP: a login there asks nothing
-        # else, and enrols nothing else.
-        untotp = sorted(
+        # A password login asks and enrols only TOTP or a passkey; a route that verifies
+        # passkeys may instead ask its passkey logins for the password alone.
+        unwired = sorted(
             str.__str__(route)
-            for route in _normalize_route_set(self.mfa) - _normalize_route_set(self.totp)
+            for route in _normalize_route_set(self.mfa)
+            - _normalize_route_set(self.totp)
+            - self._passkey_routes()
         )
 
-        if untotp:
+        if unwired:
             raise exc.configuration(
-                f"mfa routes {untotp!r} are not totp routes, but every multi-factor policy on a "
-                "password login offers TOTP: add them to totp=... with a totp_config.",
+                f"mfa routes {unwired!r} neither offer TOTP nor verify passkeys, but a "
+                "password login asks for nothing else: add them to totp=... with a "
+                "totp_config, or to webauthn=... with a webauthn_config.",
                 code="mfa_factor_unwired",
             )
 
@@ -730,6 +738,13 @@ class AuthnDepsModule(DepsModule):
             else {}
         )
 
+        # One factory for every passkey route: its ceremonies, its second factor and re-checks.
+        passkeys = (
+            ConfigurableWebAuthn(shared=shared, config=self.webauthn_config)
+            if wa and self.webauthn_config is not None
+            else None
+        )
+
         if ra:
             merged = merged.merge(
                 Deps.routed(
@@ -741,6 +756,7 @@ class AuthnDepsModule(DepsModule):
                                 lockout_counter_route=self.lockout_counter_route,
                                 acknowledge_no_lockout=self.acknowledge_no_lockout,
                                 totp=totp_factories.get(name),
+                                webauthn=passkeys if name in wa else None,
                             )
                             for name in ra
                         },
@@ -809,6 +825,7 @@ class AuthnDepsModule(DepsModule):
                                 acknowledge_no_lockout=self.acknowledge_no_lockout,
                                 totp=totp_factories.get(name),
                                 recovery_codes=recovery_factories.get(name),
+                                webauthn=passkeys if name in wa else None,
                             )
                             for name in mfa
                         },
@@ -816,12 +833,11 @@ class AuthnDepsModule(DepsModule):
                 ),
             )
 
-        if wa and self.webauthn_config is not None:
-            ceremonies = ConfigurableWebAuthn(shared=shared, config=self.webauthn_config)
+        if passkeys is not None:
             merged = merged.merge(
                 Deps.routed(
                     {
-                        WebAuthnCeremonyDepKey: dict.fromkeys(wa, ceremonies),
+                        WebAuthnCeremonyDepKey: dict.fromkeys(wa, passkeys),
                         WebAuthnCredentialLifecycleDepKey: dict.fromkeys(
                             wa, ConfigurableWebAuthnCredentialLifecycle()
                         ),

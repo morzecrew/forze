@@ -242,3 +242,39 @@ async def run_paging_scenario(ctx: ExecutionContext) -> None:
 
     assert len(listed) == 251 and len({info.credential_id for info in listed}) == 251
     assert listed[0].credential_id == first.credential_id
+
+
+async def run_bound_assertion_scenario(ctx: ExecutionContext) -> None:
+    """A passkey check after a first factor: bound to what began it and answered once, listing
+    the principal's active passkeys alone, and with none to list, never begun."""
+
+    adapter, lifecycle = webauthn_adapter(ctx), lifecycle_adapter(ctx)
+    principal = uuid4()
+    phone = authenticator()
+    first = await register(adapter, phone, principal)
+    await register(adapter, authenticator(), uuid4())
+
+    assert await adapter.enrolled(principal)
+
+    async def answer(binding: str) -> WebAuthnAssertionCredentials:
+        ceremony = await adapter.begin_assertion(principal, binding=binding)
+        assert [item["id"] for item in ceremony.options["allowCredentials"]] == [
+            first.credential_id
+        ]
+
+        return WebAuthnAssertionCredentials(
+            ceremony_id=ceremony.ceremony_id, credential=phone.get(ceremony.options)
+        )
+
+    presented = await answer("mfa:one")
+    wrong = adapter.verify_assertion(principal, presented, binding="mfa:two")
+    assert await outcome(wrong) == "invalid_credentials"
+    again = adapter.verify_assertion(principal, presented, binding="mfa:one")
+    assert await outcome(again) == "invalid_credentials"
+
+    verified = await adapter.verify_assertion(principal, await answer("mfa:one"), binding="mfa:one")
+    assert verified.context is not None and verified.context.amr == frozenset({"hwk", "mfa"})
+
+    await lifecycle.revoke(AuthnIdentity(principal_id=principal), first.credential_id)
+    assert not await adapter.enrolled(principal)
+    assert await outcome(adapter.begin_assertion(principal, binding="b")) == "factor_unavailable"

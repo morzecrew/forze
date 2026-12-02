@@ -14,16 +14,16 @@ AuthnMethod = Literal["password", "token", "api_key", "webauthn"]
 
 # ....................... #
 
-SecondFactor = Literal["totp", "recovery_code", "password"]
+SecondFactor = Literal["totp", "webauthn", "recovery_code", "password"]
 """Second factors a route can offer."""
 
 MfaMode = Literal["off", "optional", "required"]
 """Whether a login asks for a second factor: never, of whoever enrolled one, or of everyone."""
 
-_ASKABLE: frozenset[SecondFactor] = frozenset({"totp", "password"})
+_ASKABLE: frozenset[SecondFactor] = frozenset({"totp", "webauthn", "password"})
 """Factors a login can ask a principal for; recovery codes only stand in for one."""
 
-_ENROLLABLE: frozenset[SecondFactor] = frozenset({"totp"})
+_ENROLLABLE: frozenset[SecondFactor] = frozenset({"totp", "webauthn"})
 """Factors a principal can enrol while logging in."""
 
 _TICKET_TTL_MAX = timedelta(minutes=15)
@@ -38,9 +38,9 @@ class MfaPolicy:
     them. The default registers nothing new.
 
     A mode other than ``off`` refuses construction (``mfa_policy_unsatisfiable``) when
-    ``factors`` hold nothing a login can ask for (``totp`` or ``password``: recovery codes
-    alone never ask), and ``required`` also when they hold nothing a principal can enrol at
-    login (``totp``).
+    ``factors`` hold nothing a login can ask for (``totp``, ``webauthn`` or ``password``:
+    recovery codes alone never ask), and ``required`` also when they hold nothing a principal
+    can enrol at login (``totp`` or ``webauthn``).
     """
 
     mode: MfaMode = "off"
@@ -102,15 +102,16 @@ class MfaPolicy:
 
         if self.mode != "off" and not self.factors & _ASKABLE:
             raise exc.configuration(
-                f"MfaPolicy(mode={self.mode!r}) offers nothing a login can ask for: add 'totp' "
-                "or 'password' to factors; recovery codes alone never ask.",
+                f"MfaPolicy(mode={self.mode!r}) offers nothing a login can ask for: add 'totp', "
+                "'webauthn' or 'password' to factors; recovery codes alone never ask.",
                 code="mfa_policy_unsatisfiable",
             )
 
         if self.mode == "required" and not self.factors & _ENROLLABLE:
             raise exc.configuration(
                 "MfaPolicy(mode='required') offers nothing a principal can enrol at login: add "
-                "'totp' to factors, or a principal without a factor could never log in.",
+                "'totp' or 'webauthn' to factors, or a principal without a factor could never "
+                "log in.",
                 code="mfa_policy_unsatisfiable",
             )
 
@@ -135,7 +136,9 @@ class AuthnSpec(BaseSpec):
 
     mfa: MfaPolicy = attrs.field(factory=MfaPolicy)
     """Step-up and second factors offered on this route. With ``password`` enabled, a mode other
-    than ``off`` needs ``totp`` among its factors (``mfa_policy_unsatisfiable``)."""
+    than ``off`` needs ``totp`` or ``webauthn`` among its factors; with ``webauthn`` enabled,
+    ``required`` needs ``totp`` unless a passkey verifying its user completes a login alone
+    (``mfa_policy_unsatisfiable``)."""
 
     # ....................... #
 
@@ -145,16 +148,32 @@ class AuthnSpec(BaseSpec):
                 "AuthnSpec.enabled_methods must contain at least one credential family",
             )
 
-        # A password login's first factor is the password, so only TOTP is left to ask.
+        # A password login's first factor is the password, so only TOTP or a passkey is left
+        # to ask.
         if (
             self.mfa.mode != "off"
             and "password" in self.enabled_methods
-            and "totp" not in self.mfa.factors
+            and not self.mfa.factors & {"totp", "webauthn"}
         ):
             raise exc.configuration(
                 f"MfaPolicy(mode={self.mfa.mode!r}) asks a password login for nothing: the "
                 "password is its first factor, and recovery codes alone never ask. Add 'totp' "
-                "to factors.",
+                "or 'webauthn' to factors.",
+                code="mfa_policy_unsatisfiable",
+            )
+
+        # Every passkey login then needs a second factor, and a principal holding none but its
+        # passkeys could enrol only another passkey, which is the first factor's family.
+        if (
+            self.mfa.mode == "required"
+            and "webauthn" in self.enabled_methods
+            and not self.mfa.passkey_uv_satisfies_mfa
+            and "totp" not in self.mfa.factors
+        ):
+            raise exc.configuration(
+                "MfaPolicy(mode='required', passkey_uv_satisfies_mfa=False) leaves a passkey "
+                "login nothing to enrol but another passkey: add 'totp' to factors, or let a "
+                "passkey verifying its user complete a login.",
                 code="mfa_policy_unsatisfiable",
             )
 

@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Literal, Self
+from typing import Any, Literal, Self
 from uuid import UUID
 
 from pydantic import Field, model_validator
@@ -47,8 +47,8 @@ class AuthnChangePasswordRequestDTO(BaseDTO):
 
 
 class AuthnReauthenticateRequestDTO(BaseDTO):
-    """DTO for checking one factor again for the current session: the password or a TOTP
-    code."""
+    """DTO for checking one factor again for the current session: the password, a TOTP code or
+    a passkey."""
 
     password: str | None = None
     """The current identity's plaintext password."""
@@ -56,12 +56,27 @@ class AuthnReauthenticateRequestDTO(BaseDTO):
     totp_code: str | None = None
     """A code from the current identity's authenticator app, on a route offering TOTP."""
 
+    ceremony_id: str | None = None
+    """The ceremony ``reauthenticate_begin`` started, with :attr:`credential`."""
+
+    credential: dict[str, Any] | None = None
+    """The browser's answer to that ceremony's options (``AuthenticationResponseJSON``)."""
+
     # ....................... #
 
     @model_validator(mode="after")
     def _one_factor(self) -> Self:
-        if (self.password is None) == (self.totp_code is None):
-            raise ValueError("Give exactly one factor: password or totp_code")
+        given = [f for f in (self.password, self.totp_code, self.credential) if f is not None]
+
+        if len(given) != 1:
+            raise ValueError("Give exactly one factor: password, totp_code or credential")
+
+        # A blank secret is a malformed request, never a wrong guess to count.
+        if any(isinstance(f, str) and not f.strip() for f in given):
+            raise ValueError("Give a non-blank password or totp_code")
+
+        if (self.credential is None) != (self.ceremony_id is None):
+            raise ValueError("A passkey's credential and ceremony_id go together")
 
         return self
 
@@ -167,8 +182,37 @@ class AuthnMfaChallengeRequestDTO(BaseDTO):
     ticket: str
     """The pending login's ticket."""
 
-    factor: Literal["totp"]
-    """The factor to prepare: on an enrolment ticket, ``totp`` starts its enrolment."""
+    factor: Literal["totp", "webauthn"]
+    """The factor to prepare: ``webauthn`` starts a passkey assertion, or on an enrolment ticket
+    a passkey registration; on an enrolment ticket, ``totp`` starts a TOTP enrolment."""
+
+
+# ....................... #
+
+
+class AuthnMfaChallengeDTO(BaseDTO):
+    """What a pending login needs before it verifies a factor: a TOTP enrolment, whose **secret
+    appears once**, or a passkey ceremony. Declared by ``mfa_challenge`` on a route offering
+    passkeys; a route dropping ``None`` fields renders only the one it started."""
+
+    enrolment_id: str | None = None
+    """A TOTP enrolment's token; send it back with the first code."""
+
+    secret: str | None = None
+    """A TOTP enrolment's shared secret, base32 without padding."""
+
+    uri: str | None = None
+    """A TOTP enrolment's ``otpauth://totp/`` URI."""
+
+    expires_at: datetime | None = None
+    """When a TOTP enrolment stops being confirmable."""
+
+    ceremony_id: str | None = None
+    """A passkey ceremony's token; send it back with the browser's answer."""
+
+    options: dict[str, Any] | None = None
+    """A passkey ceremony's options for ``navigator.credentials.get()``, or ``.create()`` on an
+    enrolment ticket."""
 
 
 # ....................... #
@@ -186,19 +230,36 @@ class AuthnMfaVerifyRequestDTO(BaseDTO):
     recovery_code: str | None = None
     """One of the principal's recovery codes."""
 
+    password: str | None = None
+    """The principal's password, after a passkey first factor."""
+
+    ceremony_id: str | None = None
+    """The passkey ceremony ``mfa_challenge`` started, with :attr:`credential`."""
+
+    credential: dict[str, Any] | None = None
+    """The browser's answer to that ceremony's options: an assertion, or on an enrolment ticket
+    the new passkey."""
+
     enrolment_id: str | None = None
-    """On an enrolment ticket, the enrolment ``mfa_challenge`` started; ``totp_code`` is then
-    its first code."""
+    """On an enrolment ticket, the TOTP enrolment ``mfa_challenge`` started; ``totp_code`` is
+    then its first code."""
 
     # ....................... #
 
     @model_validator(mode="after")
     def _one_factor(self) -> Self:
-        given = [code for code in (self.totp_code, self.recovery_code) if code is not None]
+        codes = [c for c in (self.totp_code, self.recovery_code, self.password) if c is not None]
+        given = len(codes) + (self.credential is not None)
 
         # A blank code is a malformed request, never a wrong guess to count.
-        if len(given) != 1 or not given[0].strip():
-            raise ValueError("Give exactly one non-blank factor: totp_code or recovery_code")
+        if given != 1 or any(not code.strip() for code in codes):
+            raise ValueError(
+                "Give exactly one non-blank factor: totp_code, recovery_code, password or "
+                "credential"
+            )
+
+        if (self.credential is None) != (self.ceremony_id is None):
+            raise ValueError("A passkey's credential and ceremony_id go together")
 
         return self
 
@@ -365,3 +426,116 @@ class AuthnRecoveryCodesCountDTO(BaseDTO):
 
     remaining: int
     """Unused codes in the current set."""
+
+
+# ....................... #
+
+
+class AuthnWebAuthnRegistrationRequestDTO(BaseDTO):
+    """DTO starting a passkey registration for the current identity."""
+
+    label: str | None = None
+    """Optional human label stored with the passkey (e.g. "Work laptop")."""
+
+
+# ....................... #
+
+
+class AuthnWebAuthnLoginRequestDTO(BaseDTO):
+    """DTO starting a passkey login."""
+
+    login_hint: str | None = None
+    """The login whose passkeys the options list, on a route allowing hints; ``None`` for a
+    usernameless login with a discoverable passkey."""
+
+
+# ....................... #
+
+
+class AuthnWebAuthnCeremonyDTO(BaseDTO):
+    """A started passkey ceremony: pass :attr:`options` to the browser, and send its answer back
+    with :attr:`ceremony_id`."""
+
+    ceremony_id: str
+    """Single-use token naming the ceremony."""
+
+    options: dict[str, Any]
+    """Options for ``navigator.credentials.create()`` or ``.get()``."""
+
+
+# ....................... #
+
+
+class AuthnWebAuthnResponseDTO(BaseDTO):
+    """The browser's answer to a passkey ceremony."""
+
+    ceremony_id: str
+    """The token of the ceremony it answers."""
+
+    credential: dict[str, Any]
+    """The browser's ``PublicKeyCredential`` JSON."""
+
+
+# ....................... #
+
+
+class AuthnWebAuthnCredentialDTO(BaseDTO):
+    """One passkey's non-secret descriptor."""
+
+    credential_id: str
+    """The credential id, base64url; names the passkey to rename or revoke it."""
+
+    label: str | None = None
+    """Optional human label."""
+
+    created_at: datetime
+    """When the passkey was registered."""
+
+    last_used_at: datetime | None = None
+    """When it last passed a check, or ``None``."""
+
+    backup_eligible: bool
+    """Whether the authenticator reported a key that can be synced."""
+
+    backup_state: bool
+    """Whether the authenticator last reported the key as synced."""
+
+    transports: list[str] = Field(default_factory=list)
+    """Transports the browser reported at registration."""
+
+    is_active: bool
+    """Whether the passkey is still usable."""
+
+
+# ....................... #
+
+
+class AuthnWebAuthnCredentialListDTO(BaseDTO):
+    """A principal's passkeys, revoked ones included."""
+
+    credentials: list[AuthnWebAuthnCredentialDTO] = Field(default_factory=list)
+    """The passkeys, oldest first."""
+
+
+# ....................... #
+
+
+class AuthnWebAuthnCredentialRefDTO(BaseDTO):
+    """DTO naming a passkey: one of the current identity's, or any for an administrator."""
+
+    id: str
+    """The passkey's ``credential_id``."""
+
+
+# ....................... #
+
+
+class AuthnRenameWebAuthnCredentialDTO(BaseDTO):
+    """DTO setting the label of one of the current identity's passkeys."""
+
+    id: str
+    """The passkey's ``credential_id``."""
+
+    label: str | None
+    """The new label; ``None`` clears it. Required, so a request that omits it changes
+    nothing."""

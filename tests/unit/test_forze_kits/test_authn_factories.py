@@ -183,11 +183,11 @@ class TestBuildAuthnRegistry:
         # registers.
         spec = AuthnSpec(
             name="app",
-            enabled_methods=frozenset({"password", "token"}),
+            enabled_methods=frozenset({"password", "token", "webauthn"}),
             mfa=MfaPolicy(
                 mode="optional",
                 reauthentication=True,
-                factors=frozenset({"totp", "recovery_code"}),
+                factors=frozenset({"totp", "recovery_code", "webauthn", "password"}),
             ),
         )
         frozen = build_authn_registry(spec, admin_guards=_admin_guards()).freeze()

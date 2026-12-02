@@ -5,12 +5,19 @@ from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager, nullcontext
 from typing import overload
 
-from forze.application.contracts.authn import AuthnIdentity, CredentialLifetime, IssuedTokens
+from forze.application.contracts.authn import (
+    AuthnIdentity,
+    AuthnResult,
+    CredentialLifetime,
+    IssuedTokens,
+    MfaPort,
+    TokenLifecyclePort,
+)
 from forze.application.execution import ExecutionContext
 from forze.base.exceptions import exc
 from forze.base.primitives import StrKey
 
-from ..dto import AuthnTokenResponseDTO
+from ..dto import AuthnLoginResponseDTO, AuthnTokenResponseDTO
 
 # ----------------------- #
 
@@ -152,3 +159,59 @@ def require_admin_identity(
         )
 
     return identity
+
+
+def require_session_identity(
+    resolver: Callable[[], AuthnIdentity | None],
+) -> AuthnIdentity:
+    """Pull the bound, undelegated identity, refusing one whose credential names no session to
+    rotate, such as an API key or an external IdP's token (``reauthentication_unavailable``)."""
+
+    identity = require_own_identity(resolver)
+
+    if identity.context is None or identity.context.session_id is None:
+        raise exc.authorization(
+            "This credential has no session to reauthenticate",
+            code="reauthentication_unavailable",
+        )
+
+    return identity
+
+
+# ....................... #
+
+
+async def complete_login(
+    authn: AuthnResult,
+    *,
+    lockout_key: str,
+    mfa: MfaPort | None,
+    token_lifecycle: TokenLifecyclePort,
+    tx: TxScope,
+) -> AuthnTokenResponseDTO:
+    """Finish a login whose first factor passed: a pending login when *mfa* still asks for a
+    second factor, the token pair otherwise, issued inside *tx*.
+
+    :param lockout_key: The first factor's lockout key, which the second factor's failures
+        count on.
+    :returns: An :class:`AuthnLoginResponseDTO` with *mfa*, the plain token response without.
+    """
+
+    if mfa is not None:
+        pending = await mfa.begin(authn, lockout_key=lockout_key)
+
+        if pending is not None:
+            return AuthnLoginResponseDTO(
+                mfa_required=True,
+                ticket=pending.ticket,
+                factors=list(pending.factors),
+                enrolment_required=pending.enrolment_required,
+            )
+
+    async with tx():
+        tokens: IssuedTokens = await token_lifecycle.issue_tokens(authn.identity)
+
+    if mfa is not None:
+        return token_response_from_issued_tokens(tokens, AuthnLoginResponseDTO)
+
+    return token_response_from_issued_tokens(tokens)

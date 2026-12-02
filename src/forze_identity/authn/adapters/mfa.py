@@ -2,7 +2,7 @@
 
 from collections.abc import Iterable, Mapping
 from datetime import datetime
-from typing import Final, NoReturn, final
+from typing import TYPE_CHECKING, Final, NoReturn, final
 from uuid import UUID
 
 import attrs
@@ -17,24 +17,36 @@ from forze.application.contracts.authn import (
     MfaPending,
     MfaPolicy,
     MfaPort,
+    PasswordFactor,
     RecoveryCodeFactor,
     RecoveryCodesPort,
     SecondFactor,
     TotpEnrolment,
     TotpFactor,
+    WebAuthnAssertionCredentials,
+    WebAuthnCeremony,
+    WebAuthnRegistrationCredentials,
+    login_digest,
     principal_digest,
 )
+from forze.application.contracts.document import DocumentQueryPort
 from forze.application.integrations.authn import (
     LOCKED_LOGIN_CODE,
     LOCKED_LOGIN_MSG,
     LoginLockoutGuard,
 )
 from forze.base.exceptions import CoreException, exc
+from forze_identity._secure_spec import forbid_cache_and_history
 
+from ..domain.models.account import ReadPasswordAccount
 from ..domain.models.factors import ReadAuthnChallenge
-from ..services import remember_admitted_session
+from ..services import PasswordService, remember_admitted_session
+from ._utils import find_password_account_by_principal_id
 from .challenge_store import AuthnChallengeStore
 from .totp import TotpAdapter
+
+if TYPE_CHECKING:
+    from .webauthn import WebAuthnAdapter  # fido2, behind the webauthn extra
 
 # ----------------------- #
 
@@ -43,14 +55,22 @@ _AMR: Final[Mapping[SecondFactor, str]] = {
     "recovery_code": "recovery",
     "password": "pwd",  # nosec B105 - an amr method name, not a secret
 }
-"""The method each second factor adds to the login's ``amr``."""
+"""The method each second factor adds to the login's ``amr``; a passkey adds what its check
+reports (``hwk`` or ``swk``)."""
 
-_ENROLLABLE: Final[tuple[SecondFactor, ...]] = ("totp",)
+_ORDER: Final[tuple[SecondFactor, ...]] = ("totp", "webauthn", "password", "recovery_code")
+"""The order a ticket lists its factors in."""
+
+_ENROLLABLE: Final[tuple[SecondFactor, ...]] = ("totp", "webauthn")
 """Factors a principal can enrol while logging in, in the order a ticket lists them."""
 
-_WRONG_FACTOR_CODES: Final = frozenset({"invalid_credentials", "totp_enrolment_invalid"})
+_PASSKEY_AMR: Final = frozenset({"hwk", "swk"})
+
+_WRONG_FACTOR_CODES: Final = frozenset(
+    {"invalid_credentials", "totp_enrolment_invalid", "webauthn_registration_failed"}
+)
 """Refusals of a check that mean a wrong credential: an enrolment of another principal, an
-expired one or none at all fails like a wrong code."""
+expired one or none at all fails like a wrong code, and so does a passkey registration."""
 
 
 def _ticket_invalid() -> CoreException:
@@ -63,25 +83,52 @@ def _factor_unavailable() -> CoreException:
     )
 
 
-def _factor_of(credentials: FactorCredentials) -> SecondFactor:
+def _wrong_factor() -> CoreException:
+    return exc.authentication("Invalid credentials", code="invalid_credentials")
+
+
+def _factor_of(credentials: FactorCredentials | WebAuthnRegistrationCredentials) -> SecondFactor:
     if isinstance(credentials, TotpFactor):
         return "totp"
 
     if isinstance(credentials, RecoveryCodeFactor):
         return "recovery_code"
 
+    if isinstance(credentials, WebAuthnAssertionCredentials | WebAuthnRegistrationCredentials):
+        return "webauthn"
+
     return "password"
 
 
+def _first_factor(amr: Iterable[str]) -> SecondFactor | None:
+    """The family of the factor that began the login, read from its ``amr``."""
+
+    methods = frozenset(amr)
+
+    if "pwd" in methods:
+        return "password"
+
+    if methods & _PASSKEY_AMR:
+        return "webauthn"
+
+    return None
+
+
 def _completed(
-    amr: Iterable[str], auth_time: datetime | None, factor: SecondFactor
+    amr: Iterable[str], auth_time: datetime | None, added: Iterable[str]
 ) -> AuthnContext:
-    """The context of a login the first factor began and *factor* completed.
+    """The context of a login the first factor began and a second, adding *added*, completed.
 
     The first factor's ``auth_time``: the older check, so neither looks fresher than it is.
     """
 
-    return AuthnContext(amr=frozenset(amr) | {_AMR[factor], "mfa"}, auth_time=auth_time)
+    return AuthnContext(amr=frozenset(amr) | frozenset(added) | {"mfa"}, auth_time=auth_time)
+
+
+def _binding(row: ReadAuthnChallenge) -> str:
+    """What a passkey ceremony begun for the ticket *row* is bound to."""
+
+    return f"mfa:{row.id}"
 
 
 # ....................... #
@@ -90,23 +137,28 @@ def _completed(
 @final
 @attrs.define(slots=True, kw_only=True, frozen=True)
 class MfaAdapter(MfaPort):
-    """A pending login as an ``mfa_ticket`` challenge row, checked against the route's TOTP and
-    recovery codes.
+    """A pending login as an ``mfa_ticket`` challenge row, checked against the route's TOTP,
+    passkeys, password and recovery codes.
 
     The ticket holds the first factor's ``amr`` and ``auth_time``, its lockout key, the factors
-    it lists, whether it is an enrolment ticket and the route that issued it. A verification
-    refuses, in this order: a ticket that is not live or another route's
-    (``mfa_ticket_invalid``); a factor the ticket does not list or the
-    policy no longer offers (``factor_unavailable``, before anything is claimed); a ticket whose
-    attempts ran out; a locked key (``login_locked``). It then claims an attempt by a
+    it lists, whether it is an enrolment ticket and the route that issued it. A factor of the
+    first factor's family (a password after a password, a passkey after a passkey) is never
+    listed, and a passkey that verified its user completes the login alone unless
+    ``passkey_uv_satisfies_mfa`` is off. A verification refuses, in this order: a ticket that is
+    not live or another route's (``mfa_ticket_invalid``); a factor the ticket does not list or
+    the policy no longer offers (``factor_unavailable``, before anything is claimed); a ticket
+    whose attempts ran out; a locked key (``login_locked``). It then claims an attempt by a
     revision-checked write, so concurrent guesses never exceed the budget, checks the factor,
     and consumes the row the claim returned. A wrong factor counts on the ticket's key, which
-    is the first factor's, so it locks the password login too, and on the principal's key, so
-    alternating the account's logins buys no extra guesses. Only a completed login resets the
+    is the first factor's, so it locks that login too, and on the principal's key, so
+    alternating the account's logins buys no extra guesses; a wrong password also counts on the
+    login keys of the account, as a failed login does. Only a completed login resets the
     first; the principal's key, shared with the re-checks, only expires.
 
-    On an enrolment ticket, :meth:`challenge` starts a TOTP enrolment for the ticket's
-    principal, and :meth:`verify` confirms it with its ``enrolment_id`` and first code.
+    For ``webauthn``, :meth:`challenge` starts a passkey assertion bound to the ticket. On an
+    enrolment ticket, it starts a TOTP enrolment or a passkey registration for the ticket's
+    principal, and :meth:`verify` confirms the first with its ``enrolment_id`` and first code,
+    or stores the passkey.
     """
 
     route: str
@@ -124,6 +176,16 @@ class MfaAdapter(MfaPort):
     recovery_codes: RecoveryCodesPort | None = None
     """The route's recovery codes; required when the policy offers ``recovery_code``."""
 
+    webauthn: "WebAuthnAdapter | None" = None
+    """The route's passkeys; required when the policy offers ``webauthn``."""
+
+    password_svc: PasswordService | None = None
+    """Password hashing; required, with :attr:`pa_qry`, when the policy offers ``password``."""
+
+    pa_qry: DocumentQueryPort[ReadPasswordAccount] | None = None
+    """Password accounts; required, with :attr:`password_svc`, when the policy offers
+    ``password``."""
+
     lockout: LoginLockoutGuard | None = None
     """Lockout the second factors count on; required unless :attr:`acknowledge_no_lockout`."""
 
@@ -137,6 +199,9 @@ class MfaAdapter(MfaPort):
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
+        if self.pa_qry is not None:
+            forbid_cache_and_history(self.pa_qry.spec, label="Password account")
+
         if self.lockout is None and not self.acknowledge_no_lockout:
             raise exc.configuration(
                 "A multi-factor login without a lockout guard lets a password holder guess "
@@ -145,20 +210,29 @@ class MfaAdapter(MfaPort):
                 code="mfa_lockout_missing",
             )
 
-        ports: tuple[tuple[SecondFactor, object], ...] = (
-            ("totp", self.totp),
-            ("recovery_code", self.recovery_codes),
-        )
         unwired = [
-            factor for factor, port in ports if factor in self.policy.factors and port is None
+            factor for factor in _ORDER if factor in self.policy.factors and not self._wired(factor)
         ]
 
         if unwired:
             raise exc.configuration(
                 f"MfaPolicy offers {unwired!r}, but the route wires nothing to check them: add "
-                "the route to AuthnDepsModule(totp=..., recovery_codes=...).",
+                "the route to AuthnDepsModule(totp=..., recovery_codes=..., webauthn=...), and "
+                "kernel.password for 'password'.",
                 code="mfa_factor_unwired",
             )
+
+    def _wired(self, factor: SecondFactor) -> bool:
+        if factor == "totp":
+            return self.totp is not None
+
+        if factor == "recovery_code":
+            return self.recovery_codes is not None
+
+        if factor == "webauthn":
+            return self.webauthn is not None
+
+        return self.password_svc is not None and self.pa_qry is not None
 
     # ....................... #
 
@@ -166,7 +240,23 @@ class MfaAdapter(MfaPort):
         identity = result.identity
         principal_id = identity.principal_id
         key = lockout_key or principal_digest(principal_id)
-        usable = await self._usable(principal_id)
+        context = identity.context or AuthnContext()
+        first = _first_factor(context.amr)
+
+        # Without the first factor's family, the same factor could answer the ticket again.
+        if first is None:
+            raise exc.internal(
+                "The first factor's context names neither a password (pwd) nor a passkey (hwk, "
+                "swk), so a second factor cannot be told apart from it"
+            )
+
+        # A passkey that verified its user is two factors in one check.
+        if first == "webauthn" and "mfa" in context.amr and self.policy.passkey_uv_satisfies_mfa:
+            await self._complete(principal_id, key, amr=context.amr)
+
+            return None
+
+        usable = await self._usable(principal_id, first)
         asked = [factor for factor in usable if factor != "recovery_code"]
 
         # Recovery codes alone stand in for nothing: they never ask.
@@ -177,13 +267,22 @@ class MfaAdapter(MfaPort):
 
         enrol = not asked
         factors = (
-            tuple(f for f in _ENROLLABLE if f in self.policy.factors) if enrol else tuple(usable)
+            tuple(f for f in _ENROLLABLE if f in self.policy.factors and f != first)
+            if enrol
+            else tuple(usable)
         )
-        context = identity.context or AuthnContext()
+
+        # Only a passkey that did not verify its user, on a route whose passkeys need not, with
+        # nothing but another passkey to enrol, gets here: no ticket could complete.
+        if not factors:
+            raise exc.precondition(
+                "This login cannot be completed with the factors this route offers",
+                code="mfa_factor_unavailable",
+            )
 
         # Refused here, before a ticket exists, rather than once its factor is spent.
         for factor in factors:
-            _completed(context.amr, context.auth_time, factor)
+            _completed(context.amr, context.auth_time, {_AMR.get(factor, "hwk")})
 
         token, row = await self.challenges.issue(
             "mfa_ticket",
@@ -214,18 +313,28 @@ class MfaAdapter(MfaPort):
             expires_at=row.expires_at,
         )
 
-    async def _usable(self, principal_id: UUID) -> list[SecondFactor]:
-        """The offered factors the principal holds, in the order a ticket lists them.
+    async def _usable(self, principal_id: UUID, first: SecondFactor) -> list[SecondFactor]:
+        """The offered factors the principal holds, other than the first factor's family, in
+        the order a ticket lists them."""
 
-        ``password`` is the first factor's family as long as a login starts with a password,
-        so it is never one of them.
-        """
-
-        offered = self.policy.factors
+        offered = self.policy.factors - {first}
         usable: list[SecondFactor] = []
 
         if "totp" in offered and self.totp is not None and await self.totp.enrolled(principal_id):
             usable.append("totp")
+
+        if (
+            "webauthn" in offered
+            and self.webauthn is not None
+            and await self.webauthn.enrolled(principal_id)
+        ):
+            usable.append("webauthn")
+
+        if "password" in offered and self.pa_qry is not None:
+            account = await find_password_account_by_principal_id(self.pa_qry, principal_id)
+
+            if account is not None and account.is_active:
+                usable.append("password")
 
         if (
             "recovery_code" in offered
@@ -238,37 +347,58 @@ class MfaAdapter(MfaPort):
 
     # ....................... #
 
-    async def challenge(self, ticket: str, factor: SecondFactor) -> TotpEnrolment:
+    async def challenge(
+        self, ticket: str, factor: SecondFactor
+    ) -> TotpEnrolment | WebAuthnCeremony:
         row = await self._live(ticket)
         await self._admit(row, factor)
+        identity = AuthnIdentity(principal_id=self._principal(row))
 
-        if not row.payload["enrol"] or factor != "totp" or self.totp is None:
-            raise _factor_unavailable()
+        if row.payload["enrol"]:
+            if factor == "totp" and self.totp is not None:
+                return await self.totp.begin_enrolment(identity)
 
-        return await self.totp.begin_enrolment(AuthnIdentity(principal_id=self._principal(row)))
+            if factor == "webauthn" and self.webauthn is not None:
+                return await self.webauthn.begin_registration(identity, binding=_binding(row))
+
+        elif factor == "webauthn" and self.webauthn is not None:
+            return await self.webauthn.begin_assertion(identity.principal_id, binding=_binding(row))
+
+        raise _factor_unavailable()
 
     # ....................... #
 
     async def verify(
         self,
         ticket: str,
-        credentials: FactorCredentials,
+        credentials: FactorCredentials | WebAuthnRegistrationCredentials,
         *,
         enrolment_id: str | None = None,
     ) -> AuthnResult:
         row = await self._live(ticket)
         factor = _factor_of(credentials)
-        keys = await self._admit(row, factor)
+        principal_id = self._principal(row)
+        account = (
+            await find_password_account_by_principal_id(self.pa_qry, principal_id)
+            if factor == "password" and self.pa_qry is not None
+            else None
+        )
+        # A password also counts on the logins its account accepts, as a failed login does; an
+        # inactive account accepts none. Each once: a username equal to the email is one login.
+        logins = (
+            [login_digest(login) for login in (account.username, account.email) if login]
+            if account is not None and account.is_active
+            else []
+        )
+        keys = await self._admit(row, factor, logins)
         key = keys[0]
         claimed = await self.challenges.claim_attempt(row, budget=self.policy.ticket_attempts)
 
         if claimed is None:
             raise _ticket_invalid()
 
-        principal_id = self._principal(claimed)
-
         try:
-            await self._check(claimed, credentials, enrolment_id)
+            added = await self._check(claimed, credentials, enrolment_id, account)
 
         except CoreException as error:
             if error.code not in _WRONG_FACTOR_CODES:
@@ -282,9 +412,9 @@ class MfaAdapter(MfaPort):
 
         stamped = claimed.payload["auth_time"]
         context = _completed(
-            claimed.payload["amr"], datetime.fromisoformat(stamped) if stamped else None, factor
+            claimed.payload["amr"], datetime.fromisoformat(stamped) if stamped else None, added
         )
-        await self._complete(principal_id, key, amr=context.amr)
+        await self._complete(principal_id, key, amr=context.amr, also=logins)
         # The request now authenticates with the ticket's factors, not with any token before.
         remember_admitted_session(None)
 
@@ -293,13 +423,20 @@ class MfaAdapter(MfaPort):
     async def _check(
         self,
         row: ReadAuthnChallenge,
-        credentials: FactorCredentials,
+        credentials: FactorCredentials | WebAuthnRegistrationCredentials,
         enrolment_id: str | None,
-    ) -> None:
+        account: ReadPasswordAccount | None,
+    ) -> frozenset[str]:
+        """Check the factor for the ticket's principal.
+
+        :returns: The methods it adds to the login's ``amr``.
+        """
+
         principal_id = self._principal(row)
+        enrol: bool = row.payload["enrol"]
 
         if isinstance(credentials, TotpFactor) and self.totp is not None:
-            if row.payload["enrol"]:
+            if enrol:
                 # Refuses an enrolment of another principal, an expired or a used one; the
                 # ticket's keys count a failure, the principal's among them.
                 await self.totp.complete_enrolment(
@@ -309,16 +446,63 @@ class MfaAdapter(MfaPort):
             else:
                 await self.totp.verify_totp(principal_id, credentials.code)
 
-            return
+            return frozenset({_AMR["totp"]})
 
         if isinstance(credentials, RecoveryCodeFactor) and self.recovery_codes is not None:
             await self.recovery_codes.consume(principal_id, credentials.code)
 
-            return
+            return frozenset({_AMR["recovery_code"]})
+
+        if isinstance(credentials, WebAuthnAssertionCredentials) and self.webauthn is not None:
+            # An enrolment ticket registers a passkey; an assertion answers nothing there.
+            if enrol:
+                raise _wrong_factor()
+
+            assertion = await self.webauthn.verify_assertion(
+                principal_id, credentials, binding=_binding(row)
+            )
+
+            return frozenset(assertion.context.amr if assertion.context is not None else ())
+
+        if isinstance(credentials, WebAuthnRegistrationCredentials) and self.webauthn is not None:
+            if not enrol:
+                raise _wrong_factor()
+
+            info = await self.webauthn.finish_registration(
+                AuthnIdentity(principal_id=principal_id), credentials, binding=_binding(row)
+            )
+
+            return frozenset({"swk" if info.backup_eligible else "hwk"})
+
+        if isinstance(credentials, PasswordFactor) and self.password_svc is not None:
+            await self._check_password(account, credentials.password)
+
+            return frozenset({_AMR["password"]})
 
         # Admission lets through only a listed factor the policy offers, which construction
-        # requires a check for; a password is never listed while it is the first factor.
+        # requires a check for.
         raise exc.internal("No check is wired for this second factor")
+
+    async def _check_password(self, account: ReadPasswordAccount | None, password: str) -> None:
+        """Verify *password* against the active account, or against the timing dummy hash
+        without one, as an unknown login is."""
+
+        if self.password_svc is None:  # pragma: no cover - checked by the caller
+            raise exc.internal("No check is wired for this second factor")
+
+        active = account is not None and account.is_active
+        password_hash = (
+            account.password_hash
+            if account is not None and active
+            else await self.password_svc.timing_dummy_hash()
+        )
+
+        verified = await self.password_svc.verify_password(
+            password_hash=password_hash, password=password
+        )
+
+        if not verified or not active:
+            raise _wrong_factor()
 
     # ....................... #
 
@@ -338,13 +522,19 @@ class MfaAdapter(MfaPort):
 
         return row.principal_id
 
-    async def _admit(self, row: ReadAuthnChallenge, factor: SecondFactor) -> list[str]:
+    async def _admit(
+        self,
+        row: ReadAuthnChallenge,
+        factor: SecondFactor,
+        also: Iterable[str] = (),
+    ) -> list[str]:
         """Refuse what needs no attempt: an unlisted or no longer offered factor, a ticket out
         of attempts, a locked key.
 
+        :param also: Further keys the factor counts on: a password's login keys.
         :returns: The ticket's lockout keys: the first factor's, then the principal's, which
             every login of the account shares, so starting tickets under the username and the
-            email in turn buys no extra guesses.
+            email in turn buys no extra guesses; then *also*.
         """
 
         if factor not in row.payload["factors"] or factor not in self.policy.factors:
@@ -354,7 +544,7 @@ class MfaAdapter(MfaPort):
             raise _ticket_invalid()
 
         first: str = row.payload["lockout_key"]
-        keys = list(dict.fromkeys([first, principal_digest(self._principal(row))]))
+        keys = list(dict.fromkeys([first, principal_digest(self._principal(row)), *also]))
 
         if self.lockout is None:
             return keys
@@ -389,7 +579,7 @@ class MfaAdapter(MfaPort):
                 details={"stage": "second_factor", "factor": factor},
             )
 
-        raise exc.authentication("Invalid credentials", code="invalid_credentials")
+        raise _wrong_factor()
 
     async def _complete(
         self,
@@ -397,15 +587,19 @@ class MfaAdapter(MfaPort):
         key: str,
         *,
         amr: frozenset[str] | None = None,
+        also: Iterable[str] = (),
     ) -> None:
-        """Reset the first factor's key and emit the login's one ``LOGIN_SUCCEEDED``.
+        """Reset the first factor's key, and the keys of *also*, and emit the login's one
+        ``LOGIN_SUCCEEDED``.
 
         The principal's key is shared with the re-checks and only expires with its window, even
         when it is the first factor's, as for a first factor with no login string.
         """
 
-        if self.lockout is not None and key != principal_digest(principal_id):
-            await self.lockout.record_success(key)
+        if self.lockout is not None:
+            for k in dict.fromkeys([key, *also]):
+                if k != principal_digest(principal_id):
+                    await self.lockout.record_success(k)
 
         if self.events is not None:
             await self.events.emit(

@@ -29,6 +29,18 @@ from .password_reset import (
     AuthnRequestPasswordReset,
     AuthnResetPassword,
 )
+from .webauthn import (
+    AuthnListPrincipalWebAuthnCredentials,
+    AuthnListWebAuthnCredentials,
+    AuthnReauthenticateBegin,
+    AuthnRenameWebAuthnCredential,
+    AuthnRevokePrincipalWebAuthnCredential,
+    AuthnRevokeWebAuthnCredential,
+    AuthnWebAuthnLogin,
+    AuthnWebAuthnLoginBegin,
+    AuthnWebAuthnRegisterBegin,
+    AuthnWebAuthnRegisterFinish,
+)
 
 # ----------------------- #
 
@@ -56,4 +68,14 @@ __all__ = [
     "AuthnResetPassword",
     "DeactivatePrincipalHandler",
     "DeactivatePrincipalRequestDTO",
+    "AuthnListPrincipalWebAuthnCredentials",
+    "AuthnListWebAuthnCredentials",
+    "AuthnReauthenticateBegin",
+    "AuthnRenameWebAuthnCredential",
+    "AuthnRevokePrincipalWebAuthnCredential",
+    "AuthnRevokeWebAuthnCredential",
+    "AuthnWebAuthnLogin",
+    "AuthnWebAuthnLoginBegin",
+    "AuthnWebAuthnRegisterBegin",
+    "AuthnWebAuthnRegisterFinish",
 ]

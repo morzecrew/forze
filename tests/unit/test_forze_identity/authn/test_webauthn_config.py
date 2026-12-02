@@ -10,6 +10,8 @@ from uuid import uuid4
 
 import pytest
 
+pytest.importorskip("fido2")
+
 from forze.base.exceptions import CoreException
 from forze_identity.authn.adapters.webauthn import check_algorithms
 from forze_identity.authn.services import WebAuthnConfig

@@ -15,6 +15,7 @@ from ..value_objects import (
     IssuedApiKey,
     IssuedTokens,
     RefreshTokenCredentials,
+    WebAuthnCeremony,
 )
 
 # ----------------------- #
@@ -51,6 +52,17 @@ class ReauthenticationPort(Protocol):  # pragma: no cover
 
         :raises CoreException: ``authentication`` (``invalid_credentials``) for a wrong factor,
             ``throttled`` (``login_locked``) while the principal's re-checks are locked out.
+        """
+        ...
+
+    def begin_reauthentication(self, identity: AuthnIdentity) -> Awaitable[WebAuthnCeremony]:
+        """Start a passkey check of *identity*'s principal, bound to its session: request
+        options listing the principal's passkeys, answered to :meth:`reauthenticate` with
+        :class:`WebAuthnAssertionCredentials`.
+
+        :raises CoreException: ``precondition`` (``factor_unavailable``) when the route checks
+            no passkeys or the principal holds none; ``authorization``
+            (``reauthentication_unavailable``) when *identity* names no session.
         """
         ...
 

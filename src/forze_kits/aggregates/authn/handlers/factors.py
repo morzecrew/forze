@@ -1,7 +1,8 @@
 """Self-service and admin handlers for TOTP and recovery codes, and the multi-factor login."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from contextlib import nullcontext
+from typing import Any
 
 import attrs
 
@@ -9,16 +10,21 @@ from forze.application.contracts.authn import (
     AuthnIdentity,
     FactorCredentials,
     MfaPort,
+    PasswordFactor,
     RecoveryCodeFactor,
     RecoveryCodesPort,
     TokenLifecyclePort,
     TotpFactor,
     TotpLifecyclePort,
+    WebAuthnAssertionCredentials,
+    WebAuthnCeremony,
+    WebAuthnRegistrationCredentials,
 )
 from forze.application.contracts.execution import Handler
 
 from ..dto import (
     AuthnLoginResponseDTO,
+    AuthnMfaChallengeDTO,
     AuthnMfaChallengeRequestDTO,
     AuthnMfaVerifyRequestDTO,
     AuthnPrincipalRefDTO,
@@ -36,6 +42,20 @@ from ._utils import (
 )
 
 # ----------------------- #
+
+
+def _passkey(
+    ceremony_id: str, credential: Mapping[str, Any]
+) -> WebAuthnAssertionCredentials | WebAuthnRegistrationCredentials:
+    """The browser's answer as a registration when it carries an attestation, an assertion
+    otherwise; the ticket decides which one it may be."""
+
+    response = credential.get("response")
+
+    if isinstance(response, Mapping) and "attestationObject" in response:
+        return WebAuthnRegistrationCredentials(ceremony_id=ceremony_id, credential=credential)
+
+    return WebAuthnAssertionCredentials(ceremony_id=ceremony_id, credential=credential)
 
 
 @attrs.define(slots=True, kw_only=True, frozen=True)
@@ -167,21 +187,46 @@ class AuthnCountRecoveryCodes(Handler[None, AuthnRecoveryCodesCountDTO]):
 
 
 @attrs.define(slots=True, kw_only=True, frozen=True)
-class AuthnMfaChallenge(Handler[AuthnMfaChallengeRequestDTO, AuthnTotpEnrolmentDTO]):
-    """Anonymous: start what a pending login needs before its second factor. On an enrolment
-    ticket that is a TOTP enrolment, whose secret is in the body this once."""
+class AuthnMfaChallenge(
+    Handler[AuthnMfaChallengeRequestDTO, AuthnTotpEnrolmentDTO | AuthnMfaChallengeDTO]
+):
+    """Anonymous: start what a pending login needs before its second factor: a passkey
+    ceremony, or on an enrolment ticket a TOTP enrolment, whose secret is in the body this
+    once, or a passkey registration.
+
+    A route offering passkeys answers :class:`AuthnMfaChallengeDTO`, any other the TOTP
+    enrolment's own body.
+    """
 
     mfa: MfaPort
     """Multi-factor login port."""
 
-    async def __call__(self, args: AuthnMfaChallengeRequestDTO) -> AuthnTotpEnrolmentDTO:
-        enrolment = await self.mfa.challenge(args.ticket, args.factor)
+    passkeys: bool = False
+    """Whether the route offers passkeys, and so answers :class:`AuthnMfaChallengeDTO`."""
+
+    async def __call__(
+        self, args: AuthnMfaChallengeRequestDTO
+    ) -> AuthnTotpEnrolmentDTO | AuthnMfaChallengeDTO:
+        started = await self.mfa.challenge(args.ticket, args.factor)
+
+        if isinstance(started, WebAuthnCeremony):
+            return AuthnMfaChallengeDTO(
+                ceremony_id=started.ceremony_id, options=dict(started.options)
+            )
+
+        if self.passkeys:
+            return AuthnMfaChallengeDTO(
+                enrolment_id=started.enrolment_id,
+                secret=started.secret,
+                uri=started.uri,
+                expires_at=started.expires_at,
+            )
 
         return AuthnTotpEnrolmentDTO(
-            enrolment_id=enrolment.enrolment_id,
-            secret=enrolment.secret,
-            uri=enrolment.uri,
-            expires_at=enrolment.expires_at,
+            enrolment_id=started.enrolment_id,
+            secret=started.secret,
+            uri=started.uri,
+            expires_at=started.expires_at,
         )
 
 
@@ -206,11 +251,20 @@ class AuthnMfaVerify(Handler[AuthnMfaVerifyRequestDTO, AuthnLoginResponseDTO]):
     """Opens the transaction the tokens are issued in."""
 
     async def __call__(self, args: AuthnMfaVerifyRequestDTO) -> AuthnLoginResponseDTO:
-        credentials: FactorCredentials = (
-            TotpFactor(code=args.totp_code)
-            if args.totp_code is not None
-            else RecoveryCodeFactor(code=args.recovery_code or "")
-        )
+        credentials: FactorCredentials | WebAuthnRegistrationCredentials
+
+        if args.totp_code is not None:
+            credentials = TotpFactor(code=args.totp_code)
+
+        elif args.recovery_code is not None:
+            credentials = RecoveryCodeFactor(code=args.recovery_code)
+
+        elif args.password is not None:
+            credentials = PasswordFactor(password=args.password)
+
+        else:
+            credentials = _passkey(args.ceremony_id or "", args.credential or {})
+
         result = await self.mfa.verify(args.ticket, credentials, enrolment_id=args.enrolment_id)
 
         async with self.tx():
