@@ -189,7 +189,7 @@ command and admin ports refuse use in a read-only (`QUERY`) operation.
 
 `SeriesSpec` sets the retention: `raw_keep` for raw rounds, then `rollups`, coarser tiers
 such as one hour kept 90 days. Each rollup step is a whole multiple of the one before, at
-least twice it. The steps and `relative_accuracy` are the store's **shape**, fixed when it is
+least twice it. The steps, `relative_accuracy` and `encryption` are the store's **shape**, fixed when it is
 created: a spec of another shape is refused (`core.series.shape_changed`), while `raw_keep`, the
 keeps and the caps may change. A `Bucket` carries `at`, `n`, `mean`, `max`, the spec's
 `quantiles`, and `missing`, the rows of its step moved into the quarantine. Every

@@ -37,15 +37,23 @@ async def unlock(passphrase: str) -> None:
     kms.unlock(await run_cpu(key_file.unlock, passphrase))
 ```
 
-History kept beside that sealed state goes in a series: `forze_sqlite` stores one file per series, sealed per row by the same keyring. While the keys are locked, every series call fails with `core.crypto.locked`. A file that no longer opens under the unlocked keys is renamed aside, never deleted, and a new one starts:
+History kept beside that sealed state goes in a series: `forze_sqlite` stores one file per series, sealed per row by the same keyring. While the keys are locked, every series call fails with `core.crypto.locked`. A file that no longer opens under the unlocked keys is renamed aside under a unique name, never deleted, and a new one starts:
 
 ```python
+from forze.application.contracts.crypto import KeyRef, StaticKeyDirectory
 from forze.application.contracts.series import SeriesSpec
+from forze.application.execution import CryptoDepsModule, DepsRegistry, LifecyclePlan
+from forze_kms.local import LockableKeyManagement
 from forze_sqlite import SqliteClient, SqliteDepsModule, sqlite_lifecycle_step
 
 HEALTH = SeriesSpec(name="health")  # raw rounds 7 days, hourly rollups 90 days, sealed
-series_deps = SqliteDepsModule(client=SqliteClient(directory="/var/lib/app/history"), series=["health"])
-series_step = sqlite_lifecycle_step()  # closes the files on shutdown
+
+kms = LockableKeyManagement()
+deps = DepsRegistry.from_modules(
+    CryptoDepsModule(kms=kms, directory=StaticKeyDirectory(KeyRef(key_id="k1"))),  # seals it
+    SqliteDepsModule(client=SqliteClient(directory="/var/lib/app/history"), series=["health"]),
+)
+lifecycle = LifecyclePlan.from_steps(sqlite_lifecycle_step())  # closes the files on shutdown
 # in a handler: await ctx.series.command(HEALTH).append(datetime.now(UTC), {"api.latency_ms": 41.0})
 ```
 

@@ -50,8 +50,9 @@ lifecycle = LifecyclePlan.from_steps(sqlite_lifecycle_step())
 ```
 
 A route name must be a safe file name, using 1–128 characters from `[A-Za-z0-9_.-]` and not
-starting with a `.`. The module refuses any other name, so none reaches outside the
-directory. The lifecycle step closes the files on shutdown; they open on first use.
+starting with a `.`, and no two may differ only in case. The module refuses any other name,
+so none reaches outside the directory or shares a file on a case-insensitive filesystem. A
+store file that is a symlink is refused. The lifecycle step closes the files on shutdown; they open on first use.
 
 Every statement runs on one worker thread that the client owns, which keeps `sqlite3`'s
 same-thread rule and keeps blocking I/O off the event loop. One process writes a store.
@@ -85,8 +86,9 @@ Each `append` stores one round, then rolls up any finished hours, a bounded numb
 quantiles and `missing`, the rows of its step that were damaged and moved aside. A read's
 bounds are multiples of its step.
 
-A store keeps the rollup steps and `relative_accuracy` it was created with. A spec that
-changes either is refused with `core.series.shape_changed`; to change them, start a new series.
+A store keeps the rollup steps, `relative_accuracy` and encryption it was created with. A spec
+that changes any of them is refused with `core.series.shape_changed`; to change them, start a
+new series.
 The keeps may change at any time.
 
 ## Locked keys
@@ -96,8 +98,9 @@ With the default `encryption="at_rest"` every row is sealed by the keyring. Over
 operator unlocks the keys, and again after a lock, even on a store that holds nothing yet.
 
 When the keys are unlocked, the store opens a sealed canary row. A store that does not open
-is **set aside**: the file is renamed `<name>.db.unreadable-<unix time>`, a warning names both
-files, and a new store starts. That happens when the file is damaged, is not a database, or was
+is **set aside**: the file, and any journal beside it, is renamed to a unique
+`<name>.db.unreadable-<unix time>-<random>`, a warning names both files, and a new store
+starts. That happens when the file is damaged, is not a database, or was
 sealed under keys that no longer exist, such as a key file recreated after a lost passphrase.
 Unlock never blocks on history.
 
