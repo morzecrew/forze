@@ -10754,6 +10754,8 @@ rows 81 to 83.
     snapshot taken before the lock's wait.
   - Mongo and the mock store lock nothing, and neither do `eligibility="allow_all"`,
     `tx_route=None` or a custom gate that ignores `for_update`.
+  - A passkey registered while enrolling in the multi-factor login is stored by `mfa_verify`
+    before its transaction opens, so its lock lasts only its own statement.
 - **Evidence:** `test_pg_principal_serialization.py`, 13 tests: two registrations stopping at
   the cap, and a passkey, an API-key issue or a rotation racing a deactivation, both ways
   round. Each fails without the change, except a rotation the deactivation waits for.
@@ -10773,13 +10775,17 @@ rows 81 to 83.
 - **Class:** `spec-gap`.
 - **Action:** accepted by the maintainer, 2026-12-02; row 82.
 
-## D-444 — The kit checks a passkey registration inside its transaction
+## D-444 — The kit checks a standalone passkey registration inside its transaction
 
-- **Touches:** row 28's "each ceremony is consumed before verification", for the kit's
-  registrations.
-- **Built:** the response is checked inside the kit's transaction, so a refused registration
-  rolls back the ceremony's consumption, and the ceremony stays usable until it expires. With
-  `tx_route=None` there is no transaction, and a refused registration spends its ceremony.
+- **Touches:** row 28's "each ceremony is consumed before verification", for
+  `webauthn_register_finish`.
+- **Built:** that route checks the response inside the kit's transaction, so a refused
+  registration rolls back the ceremony's consumption, and the ceremony stays usable until it
+  expires. With `tx_route=None` there is no transaction, and a refused registration spends its
+  ceremony.
+- **Limits:** a registration while enrolling in the multi-factor login is checked by
+  `mfa_verify` before its transaction opens, as every factor is, so a refused one spends its
+  ceremony.
 - **Class:** `spec-gap`.
 - **Action:** accepted by the maintainer, 2026-12-02; row 83.
 
@@ -10789,4 +10795,4 @@ rows 81 to 83.
 |---|---|---|---|---|---|
 | 0086 | 81 | Accepted | `ASSUMED` | Creating a credential locks its principal's row | D-442 |
 | 0086 | 82 | Accepted | `ASSUMED` | An enrolment ticket is spent right before its passkey is stored | D-443 |
-| 0086 | 83 | Accepted | `ASSUMED` | The kit checks a passkey registration inside its transaction | D-444 |
+| 0086 | 83 | Accepted | `ASSUMED` | The kit checks a standalone passkey registration inside its transaction | D-444 |
