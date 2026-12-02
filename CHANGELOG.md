@@ -71,7 +71,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Authenticator apps (TOTP).** With `AuthnSpec(mfa=MfaPolicy(factors={"totp"}))` and `AuthnDepsModule(totp=..., totp_config=TotpConfig(issuer=...))`, a user enrols at `POST /totp/enrolment`, confirms with a code, and disables at `DELETE /totp` after a recent login. Each code passes once.
 
-- **Recovery codes.** With `MfaPolicy(factors={"recovery_code"})`, `AuthnDepsModule(recovery_codes=...)` and `recovery_code_pepper`, `POST /recovery-codes` returns ten single-use codes, shown once, replacing the old set; `GET /recovery-codes` counts those left. Stored as HMACs; each use emits `RECOVERY_CODE_USED`.
+- **Recovery codes.** With `MfaPolicy(factors={"recovery_code"})`, `AuthnDepsModule(recovery_codes=...)` and `recovery_code_pepper`, `POST /recovery-codes` returns a new set of ten single-use codes, shown once; `GET /recovery-codes` counts the rest. Stored as HMACs; with an event sink, a use emits `RECOVERY_CODE_USED`.
 
 - **TOTP secrets are sealed by the keyring** and bound to their principal. Startup refuses TOTP without a keyring or `lockout` unless `TotpConfig` acknowledges it. Three new tables (`spec_contributions(second_factors=True)`); `authn_challenge_purge_lifecycle_step()` deletes expired challenges.
 
@@ -85,7 +85,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Passkey routes.** A spec enabling `"webauthn"`, or offering it in `MfaPolicy.factors`, registers passkey registration, listing, renaming and revocation, with admin routes behind `admin_guards`; enabling it adds `POST /webauthn/login/options` and `POST /webauthn/login`. Registering or revoking needs a recent check.
 
-- **Passkeys in the multi-factor login.** `MfaPolicy(mode="optional", factors={"webauthn"})` asks a password login for the principal's passkey; `mode="required"` enrols one when needed. A passkey login is asked for the password or a code; one that verified its user completes alone unless `passkey_uv_satisfies_mfa=False`.
+- **Passkeys in the multi-factor login.** `MfaPolicy(mode="optional", factors={"webauthn"})` asks a password login for a passkey, if one exists; `mode="required"` enrols one if missing. A passkey login needs the password or a code; one that verified its user completes alone unless `passkey_uv_satisfies_mfa=False`.
 
 - **Passkey re-checks.** `POST /reauthenticate/options` starts a passkey check bound to the caller's session, and `reauthenticate` takes the browser's answer, recording `hwk` or `swk` with `mfa` when the user was verified.
 
@@ -121,7 +121,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **`forze schema diff` no longer asks for a plain index a unique one already serves.** A unique index or constraint matching the keys in order, predicate, operator classes and collations satisfies a plain `required_indexes` entry, except the primary key.
 
-- **Postgres outbox and schedule rows run on the database's clock** (**Breaking**): every claim, reclaim, retry, publish and due schedule uses it, so a fast host clock never reclaims a live claim. Custom stores accept `reclaim_stale_processing(stale_after=...)`, `mark_retry(available_in=...)` and `claim_due(now=None)`.
+- **Postgres outbox and schedule rows use the database's clock** (**Breaking**): a skewed host clock no longer reclaims a live claim or moves a retry or schedule. Custom outbox stores take `reclaim_stale_processing(stale_after=...)` and `mark_retry(available_in=...)`; schedule stores, `claim_due(now=None)`.
 
 - **`VaultTransitSigner` verifies the tokens it issues right after a Transit key rotation.** It signed with the new key version while verifying, and publishing its JWKS, with the cached old one, so it refused its own tokens for up to `public_key_ttl_seconds`. It now signs with the version it holds.
 
