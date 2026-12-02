@@ -219,7 +219,8 @@ class SeriesSpec(BaseSpec):
 `__attrs_post_init__` refuses, with `configuration`:
 
 - a rollup step under one second, or not a whole number of seconds;
-- each step not a whole multiple of the one before it;
+- a rollup step that is not a whole multiple of the one before it, at least twice it: the step is
+  the tier's id in every row (§5.4), so two tiers with one step would share their rows;
 - keeps that do not grow tier by tier, and a `raw_keep` shorter than the first rollup step;
 - quantiles outside `(0, 1)`, and `relative_accuracy` outside `(0, 1)`;
 - `encryption="end_to_end"`: no consumer exists past the store, so the reach would be a
@@ -268,8 +269,11 @@ compacts is refused, as a document write is.
   - `select` maps each stored key to the name of the series it belongs to, or `None` to leave it
     out. An exact key, a prefix and a grouping are all one lambda.
   - Keys mapped to one name merge their distributions, which the sketch keeps sound (§5.4).
-  - It refuses a range of more than `max_steps` steps, an `end` not after `start`, and a step not
-    a whole number of seconds.
+  - It refuses a range of more than `max_steps` steps, an `end` not after `start`, a step not a
+    whole number of seconds, and a `start` or `end` that is not a multiple of `step` since the
+    epoch. A rollup row cannot be clipped, so an unaligned bound would take in observations
+    outside the range, or leave some out.
+  - It refuses a step no tier can serve over the whole range (`step_unserved`, §5.6).
   - Buckets with no data are left out, never filled with zeros.
 - **`compact` and `reencrypt`:** §5.5 and §5.8.
 
@@ -322,8 +326,12 @@ counts):
 At 40 rounds an hour, raw rows of 2.5 KB come to about 17 MB per 7 days. Ninety days of hourly
 rollups are about 33 MB with sketches at 0.05, against about 12 MB with five-number summaries.
 The default is 0.05: a reported p90 of 100 ms means 95–105 ms, which a chart cannot show
-anyway. The sketch's `max_bins` stays at its default. Collapsing drops the lowest bins, so the
-tail keeps its accuracy.
+anyway.
+
+The sketch's `max_bins` stays at its default, 2048. Past it, the sketch folds its lowest bins
+together, and the low quantiles lose their bound while the tail keeps it. At 0.05, 2048 bins span
+a ratio of about 10^89 between a bucket's smallest and largest positive values, so no measured
+quantity reaches it. The docs state the condition anyway.
 
 The sketch needs a serialized form, so P1 adds `DDSketch.to_bins()` and
 `DDSketch.from_bins(...)` beside `merge`.
@@ -342,14 +350,27 @@ The sketch needs a serialized form, so P1 adds `DDSketch.to_bins()` and
   bucket below its own watermark, and `append` refuses `at` below the first rollup tier's
   watermark (`point_late`).
 - **Drop.** A row past `keep` is deleted only once the next tier's watermark is past it. A store
-  offline longer than `raw_keep` then loses no hour the rollup has not taken.
+  offline longer than `raw_keep` then loses no hour the rollup has not taken. The coarsest tier
+  has no next tier, and drops by its own `keep` alone.
+- **A finer row that does not open.**
+  - Compaction moves it, unchanged, into the store's quarantine: a `series_quarantine` table in
+    SQLite, holding the row with the error code and the time it was moved.
+  - It logs a warning naming the tier and second, counts the row in the report, and rolls the
+    bucket up without it.
+  - Left in place, the row would fail every later compaction, and so every later `append`.
+    Moved aside, it stays readable for an operator and stops blocking the store.
 - **Bounds.** The work is bounded by `catch_up` per tier per call. An app returning from a long
   gap catches up over its next appends, not in one call that stalls the write.
-- **Report.** `CompactReport(rolled: Mapping[int, int], dropped: Mapping[int, int])` counts the
-  rows each tier gained and lost.
+- **Report.** `CompactReport(rolled, dropped, quarantined)` counts, per tier, the rows each
+  gained, lost and moved aside.
 
 `append` runs `compact(now=at)` itself, which is all a single-process app needs. An app that
 writes rarely, or wants retention applied on a schedule, calls `compact` through the admin port.
+
+`append` commits its raw row first, and runs the compaction step in a transaction of its own
+after it. If that step fails for any other reason, such as the keys locking mid-step or an I/O
+error, it is logged and left for the next call, and `append` still returns: its row is stored,
+and a raised error would tell the caller otherwise.
 
 ### 5.6 Reads
 
@@ -364,12 +385,21 @@ writes rarely, or wants retention applied on a schedule, calls `compact` through
 4. Return `{name: [Bucket, …]}`, sorted by `at`.
 
 Buckets align to multiples of `step` since the Unix epoch, in UTC. A range older than a tier's
-`keep` returns what the coarser tiers still hold, and nothing finer is invented. The opening and
-folding run on a worker thread (`asyncio.to_thread`), as the origin's does.
+`keep` returns what the coarser serving tiers still hold, and nothing finer is invented.
+
+Only a tier whose step divides `step` can serve a read. Take a 90-minute step over 30 days with a
+1-hour tier: only raw rows serve it, and they reach back `raw_keep`. Such a read is refused with
+`validation`, code `core.series.step_unserved`, naming the steps that would serve the whole range.
+It is refused when `start` is older than every serving tier's oldest row while another tier holds
+rows there. Answering from raw rows alone would leave the older buckets out without a word. Data
+older than every tier's oldest row is simply gone, and the read returns what remains.
+
+The opening and folding run on a worker thread (`asyncio.to_thread`), as the origin's does.
 
 A row that does not open is never skipped. `range` raises `internal`, code
 `core.series.row_unreadable`, naming the tier and second. A chart that silently loses an hour
-hides the damage that §5.7's set-aside exists to surface.
+hides the damage that §5.7's set-aside exists to surface. A read stays read-only: it leaves the
+row for compaction to quarantine (§5.5).
 
 ### 5.7 Locked keys, and a store that does not open
 
@@ -420,6 +450,10 @@ Its extra is empty, because `sqlite3` is in the standard library.
 
 - **Files.** One file per spec, `<directory>/<spec.name>.db`, so setting one series aside leaves
   the others. The file is created `0600` before SQLite opens it.
+  - `BaseSpec.name` is not validated as a path component.
+  - The adapter therefore refuses, with `configuration`, a name with a character outside
+    `[A-Za-z0-9_.-]`, one longer than 128 characters, and one starting with `.`.
+  - No name then reaches outside `<directory>`, or names another series' file.
   ```sql
   CREATE TABLE IF NOT EXISTS series_rows (
       tier INTEGER NOT NULL,
@@ -433,7 +467,8 @@ Its extra is empty, because `sqlite3` is in the standard library.
 - **Threading.** One connection per file runs on a single-thread executor that the deps
   lifecycle owns. That keeps `sqlite3`'s same-thread rule and forze's single-connection rule, and
   every blocking call stays off the event loop.
-- **Transactions.** `append` and its compaction step run in one transaction each.
+- **Transactions.** `append` commits its raw row, then runs its compaction step in a second
+  transaction (§5.5).
 
 ### 5.10 Alternatives considered
 
@@ -491,6 +526,16 @@ Its extra is empty, because `sqlite3` is in the standard library.
     values, on hours with very different distributions. The same case fails against the
     count-weighted merge.
 - **Re-encryption:** after `add_key` and `reencrypt`, every row opens with the old key removed.
+- **Damaged rows:**
+  - A raw row whose blob is altered makes `range` raise `row_unreadable`.
+  - The next compaction moves that row into quarantine, and the report counts it.
+  - `append` keeps succeeding throughout.
+- **Read bounds:**
+  - An unaligned `start` or `end` is refused.
+  - A 90-minute step over a range older than `raw_keep` is refused with `step_unserved`.
+  - The coarsest tier drops by its own `keep`.
+- **File names:** a spec name containing `/`, `..` or a leading `.` is refused by the SQLite
+  adapter.
 - **Unit:** the spec's validation table, and the read plan (which tier serves which part of a
   range) as a pure function.
 
@@ -542,10 +587,24 @@ Its extra is empty, because `sqlite3` is in the standard library.
 
 ## 10. Unresolved questions
 
-- **Where `forze_sqlite` lives (row 3).** A new integration package is the default, and it is
-  the owner's call to accept before P1.
-- **The 10,000-point cap per round and the 256-character key cap.** Implementation may settle
-  both from the conformance fixture (row 11).
+None blocks P1. Each item below is delegated to its implementation with a lean recorded, and
+P1 settles and logs it.
+
+- **The caps (row 11).** *Lean:*
+  - 10,000 points per round, 14 times the origin's worst case of 700;
+  - keys of at most 256 characters;
+  - `max_steps=5_000`, which covers 7 days at 2-minute steps or 90 days at 30-minute steps.
+
+  Raise a cap only if the conformance fixture or a real store hits it.
+- **How long a quarantined row is kept (row 19).** *Lean:* it drops with its tier's `keep`, as
+  the row itself would have. The warning and the report count are how an operator learns of
+  it, and by then nothing would read it.
+- **Where a tier's coverage starts, for `step_unserved` (row 20).** *Lean:* at the tier's oldest
+  row, which the adapter reports beside its newest. Wall-clock `now - keep` is not used: a store
+  that was offline past `keep` still holds what it holds.
+- **A `settle` delay before a bucket rolls up (row 21, P2).** *Lean:* none until `point_late`
+  shows up after a clock step. Then add a spec `settle`, defaulting to one minute, which covers
+  an NTP step without delaying charts noticeably.
 
 ## 11. Decisions
 
@@ -553,20 +612,26 @@ Its extra is empty, because `sqlite3` is in the standard library.
 | --- | --- | --- |
 | 1 | `LOCKED` | **`series` is a core contract** (`forze.application.contracts.series`, `ctx.series`), not a kit and not part of `analytics`. It has backends, which is what a contract is for. Folding it into `analytics` later would mean a breaking move of both. |
 | 2 | `LOCKED` | **Sealing is declared and fails closed.** `SeriesSpec.encryption: EncryptionReach = "at_rest"`. A sealing spec with no keyring is refused when its port is built (`core.crypto.payload_cipher_missing`), it is checked against `validate_required_reach`, and `"none"` is the explicit opt-out. Sealing that follows whether a keyring happens to be wired was rejected: unwiring crypto would turn history into plaintext silently. Changing the default later is breaking. |
-| 3 | `ASSUMED` | **The SQLite adapter lives in a new `forze_sqlite` integration package with an empty extra**, shaped like the others, not inside core or `forze_kits`. Owner to confirm (§10). |
+| 3 | `LOCKED` | **The SQLite adapter lives in a new `forze_sqlite` integration package with an empty extra**, shaped like the others, not inside core or `forze_kits`. Owner's decision, 2026-12-02. |
 | 4 | `ASSUMED` | **One row per round per tier, `(tier, at, blob)`, with only times in clear.** Per-key rows would multiply rows and expose key names (§5.10). |
 | 5 | `LOCKED` | **The AAD is `forze/series/v1/{spec.name}/{tier}/{at}`, plus a sealed canary row.** Every stored row depends on this layout. A change needs `v2` and a read path for `v1`. |
 | 6 | `ASSUMED` | **Every quantile comes from a `DDSketch`, raw reads included, at `relative_accuracy=0.05` by default.** Merges stay within the bound across hours, tiers and grouped keys, at about 2.6 times the size of a five-number summary at 40 rounds an hour (§5.4). P1 adds `to_bins` and `from_bins`. |
 | 7 | `ASSUMED` | **Values are finite and non-negative**, from `DDSketch.observe`. A negative store is added when a signed series appears (§8). |
 | 8 | `ASSUMED` | **`append` refuses a second round in the same second (`point_exists`) and a round in an already-rolled bucket (`point_late`).** Neither is merged silently. |
-| 9 | `ASSUMED` | **Compaction runs bounded inside `append` (`catch_up` buckets per tier) and on demand through `SeriesAdminPort.compact`, with no flag.** A row past `keep` is dropped only once the next tier has rolled it up. |
-| 10 | `ASSUMED` | **`range` takes a `select` callable mapping each key to a series name or `None`,** reads coarse to fine, leaves empty buckets out, and raises `row_unreadable` rather than skipping a row. |
-| 11 | `OPEN` | **The caps:** points per round, key length, and `max_steps`'s default. Settle them from the conformance fixture and the §5.4 workload, and log the numbers. |
+| 9 | `ASSUMED` | **Compaction runs bounded inside `append` (`catch_up` buckets per tier) and on demand through `SeriesAdminPort.compact`, with no flag.** A row past `keep` is dropped only once the next tier has rolled it up. The coarsest tier drops by its own `keep`. |
+| 10 | `ASSUMED` | **`range` takes a `select` callable mapping each key to a series name or `None`,** reads coarse to fine, leaves empty buckets out, and raises `row_unreadable` rather than skipping a row. It refuses a `start` or `end` not aligned to `step`, and a step no tier serves over the whole range (`step_unserved`). It never answers part of a range and drops the rest without saying so. |
+| 11 | `OPEN` | **The caps:** points per round, key length, and `max_steps`'s default. Settle them from the conformance fixture and the §5.4 workload, and log the numbers. The lean is 10,000 points, 256 characters and 5,000 steps (§10). |
 | 12 | `LOCKED` | **No `rekey` and no rewrap.** A passphrase change and a backend rotation need nothing, and retiring a key is `SeriesAdminPort.reencrypt` returning `ReencryptReport`. It follows `KeyManagementPort`'s two-method rule. Adding a rewrap here would reopen that rule for every store. |
 | 13 | `ASSUMED` | **Locked keys surface as the keyring's own `core.crypto.locked`, through a canary probe re-armed by `on_lock`.** No new locked error and no unlock callback on the KMS. |
 | 14 | `ASSUMED` | **A store that does not open is the adapter's to handle.** SQLite renames the file aside and starts anew, never deleting it. The mock starts empty. Postgres (P3) refuses with `store_unavailable` and moves nothing. |
 | 15 | `ASSUMED` | **P1 is deployment-wide (`tenant=None`).** Tenant-scoped series come with the Postgres adapter, under AAD `v2` (§8). |
 | 16 | `ASSUMED` | **The SQLite adapter runs one connection per file on a single-thread executor owned by its lifecycle,** with one file per spec. |
+| 17 | `ASSUMED` | **Compaction never blocks `append`.** `append` commits its raw row before its compaction step. A finer row that does not open is moved into the store's quarantine, logged and counted, and the bucket rolls up without it. Any other failure of the step is logged and left for the next call. A row left in place would fail every later `append`. |
+| 18 | `ASSUMED` | **The SQLite adapter refuses a spec name that is not a safe file name** (`[A-Za-z0-9_.-]`, at most 128 characters, not starting with `.`), since `BaseSpec.name` is not validated as a path component. |
+| 19 | `OPEN` | **How long a quarantined row is kept.** The lean is that it drops with its tier's `keep` (§10). |
+| 20 | `OPEN` | **Where a tier's coverage starts, for `step_unserved`.** The lean is the tier's oldest row, not `now - keep` (§10). |
+| 21 | `OPEN` | **A `settle` delay before a bucket rolls up (P2).** The lean is none until `point_late` is seen after a clock step, then one minute by default (§10). |
+| 22 | `ASSUMED` | **Rollup steps grow strictly**: each is a whole multiple of the one before, at least twice it. The step is the tier's id in every row and in the AAD, so two tiers with one step would share rows. |
 
 ## 12. Phasing
 
@@ -576,7 +641,7 @@ Its extra is empty, because `sqlite3` is in the standard library.
   - `DDSketch.to_bins` and `from_bins`;
   - the mock adapter, `forze_sqlite`, the conformance battery, docs and the example.
 
-  Rows 3 and 11 are settled in it.
+  Rows 11, 19 and 20 are settled in it.
 - **P2, demand-gated:** a `settle` delay before rolling a bucket. It ships only if `point_late`
   shows up after clock steps (§9).
 - **P3, demand-gated:**
