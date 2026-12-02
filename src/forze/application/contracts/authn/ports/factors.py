@@ -161,9 +161,10 @@ class MfaPort(Protocol):  # pragma: no cover
         *enrolment_id* names or register the passkey, and consume the ticket.
 
         :param registration_tx: Opens the transaction a passkey registration on an enrolment
-            ticket is checked and stored in, with the ticket's spend: a refused one keeps its
-            ceremony, and the principal's row lock lasts until the passkey commits. The
-            ticket's attempt and a failure are counted outside it, so neither rolls back.
+            ticket is checked and stored in, with the ticket's spend. On a store that rolls back,
+            a refused one keeps its ceremony; on one that locks the principal's row, as Postgres
+            does, the lock lasts until the passkey commits. The ticket's attempt and a failure
+            are counted outside it, so neither rolls back.
 
         :returns: The completed login, whose identity's context holds both factors' methods
             and ``mfa``, and the first factor's ``auth_time``.

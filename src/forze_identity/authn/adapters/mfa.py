@@ -161,9 +161,12 @@ class MfaAdapter(MfaPort):
     principal, and :meth:`verify` confirms the first with its ``enrolment_id`` and first code,
     or stores the passkey. The ticket is consumed before the passkey is stored, so of two
     verifications racing on it, each with a registration of its own, only the one that
-    completes the login stores a passkey; a store failing after that leaves the ticket spent.
-    The registration runs outside any transaction, so its count and its insert take no lock
-    on the principal (:attr:`WebAuthnAdapter.eligibility`).
+    completes the login stores a passkey. The registration, with the ticket's spend, runs in
+    the ``registration_tx`` :meth:`verify` is given, which the kit sets to its ``tx_route``
+    transaction: a refusal there rolls back the ceremony's consumption and the spend, and on
+    Postgres the principal's row lock (:attr:`WebAuthnAdapter.eligibility`) lasts until the
+    passkey commits. Without one, a refused registration spends its ceremony, a store failing
+    after the spend leaves the ticket spent, and the lock lasts one statement.
     """
 
     route: str
