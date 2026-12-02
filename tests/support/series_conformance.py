@@ -48,7 +48,7 @@ from forze.application.contracts.series import (
     SeriesSpec,
     SeriesTier,
 )
-from forze.application.integrations.series import SeriesEngine, SeriesRowStore
+from forze.application.integrations.series import CANARY_TIER, SeriesEngine, SeriesRowStore
 from forze.base.exceptions import CoreException
 from forze.base.primitives import FrozenTimeSource, bind_time_source
 from forze_kms.local import LockableKeyManagement
@@ -474,6 +474,7 @@ async def check_a_lost_row_is_reported_not_hidden(h: SeriesHarness) -> None:
     rows = h.rows(spec)
 
     # The whole first hour is unreadable; the second holds one good round.
+    await series.compact(T0)  # the store is probed before its rows are damaged
     await rows.insert(RAW_TIER, int(T0.timestamp()), b"damaged")
     await rows.insert(RAW_TIER, int((T0 + MINUTE).timestamp()), b"damaged")
 
@@ -569,6 +570,7 @@ async def check_a_bucket_of_losses_alone_still_rolls_up(h: SeriesHarness) -> Non
     rows = h.rows(series.spec)
 
     # The first hour holds one round, moved aside before its hour rolled up.
+    await series.compact(T0)  # the store is probed before its rows are damaged
     await rows.insert(RAW_TIER, int(T0.timestamp()), b"damaged")
     await rows.quarantine(RAW_TIER, int(T0.timestamp()), "core.series.row_unreadable")
     await series.append(T0 + HOUR, {"a": 1.0})
@@ -608,6 +610,20 @@ async def check_a_rollup_moved_aside_keeps_its_tier_reach(h: SeriesHarness) -> N
     assert (await series.compact(T0 + 2 * HOUR)).rolled == {3600: 0}, "its hour is not rolled again"
 
 
+async def check_rows_without_a_canary_are_set_aside(h: SeriesHarness) -> None:
+    series = h.engine(h.spec("orphan"))
+    rows = h.rows(series.spec)
+    await series.append(T0, {"a": 1.0})
+    assert await rows.quarantine(CANARY_TIER, 0, "core.series.row_unreadable")
+    rows.state.forget()  # as after a restart: the next call probes again
+
+    other = h.engine(h.spec("orphan", relative_accuracy=0.02))
+    await other.append(T0 + 3 * HOUR, {"a": 2.0})
+
+    assert await rows.get(RAW_TIER, int(T0.timestamp())) is None, "rows of no known shape go aside"
+    assert (await other.range(_all, T0, T0 + 4 * HOUR, HOUR))["a"][0].n == 1
+
+
 SERIES_BATTERY: tuple[Check, ...] = (
     check_a_round_reads_back_as_step_summaries,
     check_rolled_and_raw_hours_give_the_same_buckets,
@@ -630,5 +646,6 @@ SERIES_BATTERY: tuple[Check, ...] = (
     check_a_bucket_of_losses_alone_still_rolls_up,
     check_a_row_compaction_passed_is_swept_by_reencrypt,
     check_a_rollup_moved_aside_keeps_its_tier_reach,
+    check_rows_without_a_canary_are_set_aside,
 )
 """Every check; each leg runs them sealed and unsealed."""

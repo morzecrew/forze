@@ -2,10 +2,11 @@
 
 import math
 import zlib
+from collections import Counter
 from collections.abc import Callable, Iterable, Mapping
 from datetime import UTC, datetime, timedelta
 from itertools import batched, pairwise
-from typing import Final, final
+from typing import Final, Literal, final
 
 import attrs
 
@@ -213,6 +214,11 @@ class SeriesEngine(SeriesCommandPort, SeriesQueryPort, SeriesAdminPort):
         accuracy = self.spec.relative_accuracy
         blob = await self.rows.get(CANARY_TIER, 0)
 
+        # Rows without a canary have no recorded shape; a spec of another one would misread
+        # them, so they go aside as under a canary that does not open.
+        if blob is None and await self._holds_rows():
+            await self._set_aside("the store holds rows but no canary")
+
         if blob is not None:
             try:
                 shape = decode_canary(await self._codec.open(CANARY_TIER, 0, blob))
@@ -251,6 +257,15 @@ class SeriesEngine(SeriesCommandPort, SeriesQueryPort, SeriesAdminPort):
         if blob is None:
             canary = await self._codec.seal(CANARY_TIER, 0, encode_canary(steps, accuracy))
             await self.rows.insert(CANARY_TIER, 0, canary)
+
+    # ....................... #
+
+    async def _holds_rows(self) -> bool:
+        for tier in self.spec.tiers:
+            if await self.rows.bounds(tier) is not None:
+                return True
+
+        return False
 
     # ....................... #
 
@@ -697,7 +712,7 @@ class SeriesEngine(SeriesCommandPort, SeriesQueryPort, SeriesAdminPort):
 
         await self._ready()
 
-        rewritten = skipped = 0
+        outcomes: Counter[str] = Counter()
         quarantined: dict[int, int] = {}
 
         # Every row is opened and decoded, sealed or not, so this is also the sweep that moves
@@ -708,43 +723,61 @@ class SeriesEngine(SeriesCommandPort, SeriesQueryPort, SeriesAdminPort):
 
             while batch := await self.rows.rows(tier, after, _FOREVER, limit=chunk_size):
                 for at, blob in batch:
-                    try:
-                        payload = await self._codec.open(tier, at, blob)
-                        self._check_payload(tier, payload)
-
-                    except CoreException as error:
-                        if not unopenable(error):
-                            raise
-
-                        # Under the lock, and only the row this sweep opened: a compaction in
-                        # between may have moved it already, or a new round taken its second.
-                        async with self.rows.state.lock:
-                            if await self.rows.get(tier, at) == blob:
-                                await self._quarantine(tier, at, error, quarantined)
-
-                        continue
-
-                    if not self.spec.seals:
-                        continue
-
-                    sealed = await self._codec.seal(tier, at, payload)
-
-                    async with self.rows.state.lock:
-                        if await self.rows.get(tier, at) == blob and await self.rows.replace(
-                            tier, at, sealed
-                        ):
-                            rewritten += 1
-
-                        else:
-                            skipped += 1
+                    outcomes[await self._reseal(tier, at, blob, quarantined)] += 1
 
                 after = batch[-1][0] + 1
 
         return SeriesReencryptReport(
-            rewritten=rewritten,
-            skipped_missing=skipped,
+            rewritten=outcomes["rewritten"],
+            skipped_missing=outcomes["skipped"],
             quarantined=sum(quarantined.values()),
         )
+
+    # ....................... #
+
+    async def _reseal(
+        self,
+        tier: int,
+        at: int,
+        blob: bytes,
+        quarantined: dict[int, int],
+    ) -> Literal["rewritten", "skipped", "kept"]:
+        """Open one row; move it aside when it does not open, else seal it anew if sealed.
+
+        Each change is made under the lock, and only while the row still holds the blob opened
+        here: a compaction in between may have moved it already, or a new round taken its
+        second.
+        """
+
+        try:
+            payload = await self._codec.open(tier, at, blob)
+            self._check_payload(tier, payload)
+
+        except CoreException as error:
+            if not unopenable(error):
+                raise
+
+            async with self.rows.state.lock:
+                if await self.rows.get(tier, at) == blob:
+                    await self._quarantine(tier, at, error, quarantined)
+
+                    if tier == CANARY_TIER:
+                        self.rows.state.forget()  # the next call probes, and sets the store aside
+
+            return "kept"
+
+        if not self.spec.seals:
+            return "kept"
+
+        sealed = await self._codec.seal(tier, at, payload)
+
+        async with self.rows.state.lock:
+            if await self.rows.get(tier, at) != blob or not await self.rows.replace(
+                tier, at, sealed
+            ):
+                return "skipped"
+
+        return "rewritten"
 
 
 # ....................... #

@@ -515,3 +515,20 @@ async def test_an_existing_store_file_with_a_wider_mode_is_narrowed(tmp_path: Pa
 
     assert stat.S_IMODE((tmp_path / "health.db").stat().st_mode) == 0o600
     await client.close()
+
+
+async def test_reencrypt_moving_the_canary_aside_makes_the_next_call_probe(tmp_path: Path) -> None:
+    import zlib
+
+    client = SqliteClient(directory=tmp_path)
+    rows = _rows(client, "canary")
+    spec = SeriesSpec(name="canary", encryption="none")
+    series = series_engine(context_from_modules(MockDepsModule()), spec, rows)
+    await series.append(T0, {"a": 1.0})
+    await rows.replace(-1, 0, zlib.compress(b"not a canary"))
+
+    report = await series.reencrypt()
+
+    assert report.quarantined == 1
+    assert rows.state.probed is None, "the next call finds rows without a canary and sets them aside"
+    await client.close()

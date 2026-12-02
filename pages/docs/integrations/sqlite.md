@@ -102,8 +102,9 @@ operator unlocks the keys, and again after a lock, even on a store that holds no
 When the keys are unlocked, the store opens a sealed canary row. A store that does not open
 is **set aside**: the file, and any journal beside it, is renamed to a unique
 `<name>.db.unreadable-<unix time>-<random>`, a warning names both files, and a new store
-starts. That happens when the file is damaged, is not a database, or was
-sealed under keys that no longer exist, such as a key file recreated after a lost passphrase.
+starts. That happens when the file is damaged, is not a database, holds rows without its
+canary, or was sealed under keys that no longer exist, such as a key file recreated after a
+lost passphrase.
 Unlock never blocks on history.
 
 The renamed file is kept, never deleted, so removing it is the operator's call. Restoring the

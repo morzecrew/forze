@@ -153,6 +153,7 @@ async def test_a_rollup_cut_short_keeps_its_loss_for_the_next_call() -> None:
     spec = SeriesSpec(name="cut", encryption="none")
     series = series_engine(context_from_modules(MockDepsModule(state=state)), spec, rows)  # type: ignore[arg-type]
     t0 = datetime(2026, 11, 1, tzinfo=UTC)
+    await series.compact(t0)  # the store is probed before its rows are damaged
     await rows.insert(0, int(t0.timestamp()), b"damaged")
     await rows.insert(0, int(t0.timestamp()) + 60, b"also damaged")
 
