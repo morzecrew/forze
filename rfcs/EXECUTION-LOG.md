@@ -10742,7 +10742,7 @@ Branch `feat/sealed-series`. This unit covers all of RFC 0087 P1:
 
 Rows 11, 19 and 20 are settled as leaned.
 
-**Drift count: 0.** Six entries, D-434 to D-439: one `discovery`, five `spec-gap`.
+**Drift count: 0.** Seven entries, D-434 to D-440: one `discovery`, six `spec-gap`.
 
 ## D-434 — `reencrypt` returns its own report
 
@@ -10838,3 +10838,21 @@ Rows 11, 19 and 20 are settled as leaned.
 - **Class:** `spec-gap`.
 - **Proposed row (`ASSUMED`):** a series meets any `required_reach` floor by sealing at rest,
   and only an unsealed series falls below one.
+
+## D-440 — A row already in the quarantine is counted, by rollups and by reads
+
+- **Touches:** §5.5's "a row that `reencrypt` moves aside leaves no `missing` count", row 25.
+- **Built:**
+  - The row store lists a tier's quarantined seconds in a range (`quarantined`).
+  - A rollup adds the finer tier's quarantined rows in its bucket to `missing`.
+  - A read adds the quarantined rows of the tiers it reads to each step's `Bucket.missing`.
+  - Compaction writes its own losses into the rollup before it quarantines those rows, so none
+    is counted twice.
+- **Because:** found in review. A row `reencrypt` moved aside before its bucket rolled up would
+  otherwise leave that bucket reading as complete, and so would a rollup insert that failed
+  after its rows had moved.
+- **Evidence:** a battery check reads a step from raw rows and then from its rollup, and gets
+  `missing == 1` both times. Dropping either count is caught.
+- **Class:** `spec-gap`.
+- **Proposed row (`ASSUMED`):** quarantined rows count toward `missing` wherever their step is
+  read or rolled up, once. This overrides §5.5's sentence on rows `reencrypt` moves aside.
