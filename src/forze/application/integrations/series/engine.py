@@ -355,6 +355,7 @@ class SeriesEngine(SeriesCommandPort, SeriesQueryPort, SeriesAdminPort):
 
             summaries: dict[str, Summary] = {}
             missing = 0
+            unreadable: list[tuple[int, CoreException]] = []
 
             for at, blob in await self.rows.rows(finer, bucket, bucket + tier):
                 try:
@@ -365,15 +366,19 @@ class SeriesEngine(SeriesCommandPort, SeriesQueryPort, SeriesAdminPort):
                     if not unopenable(error):
                         raise
 
-                    if await self._quarantine(finer, at, error, quarantined):
-                        missing += 1
+                    unreadable.append((at, error))
 
-            # A bucket whose every row went aside still gets a row, so the loss travels up.
-            if summaries or missing:
-                payload = encode_rollup(summaries, missing)
+            # The rollup, with its loss, is stored before the bad rows move aside: a step cut
+            # short in between leaves them in place, and the next call counts them again. A
+            # bucket whose every row went aside still gets a row, so the loss travels up.
+            if summaries or unreadable or missing:
+                payload = encode_rollup(summaries, missing + len(unreadable))
                 sealed = await self._codec.seal(tier, bucket, payload)
                 await self.rows.insert(tier, bucket, sealed)  # a duplicate is the same row
                 done += 1
+
+            for at, failure in unreadable:
+                await self._quarantine(finer, at, failure, quarantined)
 
             start = bucket + tier
 

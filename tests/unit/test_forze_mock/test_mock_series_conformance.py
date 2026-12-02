@@ -122,3 +122,48 @@ async def test_an_unreachable_key_backend_sets_nothing_aside() -> None:
     assert refused.value.code == "core.crypto.kms_unreachable"
     assert "outage" not in state.series_set_aside
     assert await rows.get(-1, 0) == b"FZEv-a-sealed-canary"
+
+
+async def test_a_rollup_cut_short_keeps_its_loss_for_the_next_call() -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from forze.base.exceptions import CoreException, exc
+
+    class FirstRollupFails:
+        """The mock's rows, except that the first rollup insert fails."""
+
+        def __init__(self, inner: MockSeriesRows) -> None:
+            self.inner = inner
+            self.failed = False
+
+        def __getattr__(self, name: str) -> object:
+            return getattr(self.inner, name)
+
+        async def insert(self, tier: int, at: int, blob: bytes) -> bool:
+            if tier > 0 and not self.failed:
+                self.failed = True
+                raise exc.infrastructure("disk full")
+
+            return await self.inner.insert(tier, at, blob)
+
+    state = MockState()
+    rows = FirstRollupFails(MockSeriesRows(state_store=state, name="cut"))
+    spec = SeriesSpec(name="cut", encryption="none")
+    series = series_engine(context_from_modules(MockDepsModule(state=state)), spec, rows)  # type: ignore[arg-type]
+    t0 = datetime(2026, 11, 1, tzinfo=UTC)
+    await rows.insert(0, int(t0.timestamp()), b"damaged")
+    await rows.insert(0, int(t0.timestamp()) + 60, b"also damaged")
+
+    with pytest.raises(CoreException):
+        await series.compact(t0 + timedelta(hours=1))
+
+    assert await rows.get(0, int(t0.timestamp())) == b"damaged", "nothing moved before the rollup"
+
+    report = await series.compact(t0 + timedelta(hours=1))
+    assert report.quarantined == {0: 2}
+    import zlib
+
+    from forze.application.integrations.series.codec import decode_rollup
+
+    rollup = state.series_rows["cut"][3600, int(t0.timestamp())]
+    assert decode_rollup(zlib.decompress(rollup), relative_accuracy=0.05) == (2, {})
