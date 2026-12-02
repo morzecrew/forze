@@ -67,7 +67,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Step-up for sensitive operations.** `RecentAuthRequired(max_age=..., amr=...)` refuses with `insufficient_user_authentication` unless the caller logged in recently. A login records `AuthnIdentity.context` (`amr`, `auth_time`) in its access and refresh tokens; a refresh or tenant switch copies it.
 
-- **Step-up without a new login.** With `MfaPolicy(reauthentication=True)`, `reauthenticate` (`POST /reauthenticate`) re-checks the password, or a TOTP code where offered, and rotates the session. Failures count as failed logins: `AuthnDepsModule(reauthentication=...)` needs `lockout` or `acknowledge_no_lockout=True`.
+- **Step-up without a new login.** With `MfaPolicy(reauthentication=True)`, `reauthenticate` re-checks the password, or a TOTP code where offered, and rotates the session, `auth_time` now. Failures count as failed logins: `AuthnDepsModule(reauthentication=...)` needs `lockout` or `acknowledge_no_lockout=True`.
 
 - **Authenticator apps (TOTP).** With `AuthnSpec(mfa=MfaPolicy(factors={"totp"}))` and `AuthnDepsModule(totp=..., totp_config=TotpConfig(issuer=...))`, a user enrols at `POST /totp/enrolment`, confirms with a code, and disables at `DELETE /totp` after a recent login. Each code passes once.
 
@@ -119,7 +119,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `InferenceHttpClient.initialize` and `HttpClient.initialize` close a `transport` given to a client that is already open, which keeps the one it holds. `HttpClient` also closes it when the client cannot be built.
 
-- **`forze schema diff` no longer asks for a plain index a unique one already serves.** A unique index or constraint matching the keys in order, predicate, operator classes and collations satisfies a plain `required_indexes` entry, except the primary key.
+- **`forze schema diff` no longer asks for a plain index a unique one already serves.** A unique index or constraint on the same keys in order, with the same predicate and default operator classes and collations, satisfies a plain `required_indexes` entry, unless it is the primary key.
 
 - **Postgres outbox and schedule rows use the database's clock** (**Breaking**): a skewed host clock no longer reclaims a live claim or moves a retry or schedule. Custom outbox stores take `reclaim_stale_processing(stale_after=...)` and `mark_retry(available_in=...)`; schedule stores, `claim_due(now=None)`.
 
