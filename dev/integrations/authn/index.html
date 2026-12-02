@@ -7741,7 +7741,10 @@ the QR code, and sends the first code with the <code>enrolment_id</code> to <cod
 the enrolment and completes the login. For a passkey, <code>mfa_challenge</code> answers creation
 options, and <code>mfa_verify</code> stores the passkey the browser created and completes the login; a
 registration begun on <code>/webauthn/register/options</code> does not answer the ticket, nor the
-ticket's on <code>/webauthn/register</code>. A
+ticket's on <code>/webauthn/register</code>. The ticket is spent just before the passkey is stored, so of
+two <code>mfa_verify</code> calls racing on one ticket only the one that gets tokens stores a passkey; a
+store failing after that, on a credential id registered meanwhile, needs a new login. This
+registration runs outside a transaction, so it takes no lock on the principal. A
 passkey that did not verify its user, on a route whose passkeys need not, with nothing but
 another passkey to enrol, is refused with <code>mfa_factor_unavailable</code> rather than handed a ticket
 that could never complete. Until a principal enrols, its first factor alone protects it:
@@ -8007,8 +8010,15 @@ lists the principal's passkeys. <code>finish_registration</code> checks the same
 <code>webauthn.create</code>, then requires attestation <code>none</code>, a key algorithm from <code>algorithms</code>, a
 public key a signature can be checked with, a credential id of at most 1023 bytes, fewer than
 <code>max_credentials</code> passkeys, and an id no one has registered. Every failure is
-<code>webauthn_registration_failed</code>. The count and the insert are separate writes, so concurrent
-registrations can overrun <code>max_credentials</code>; a hinted login still lists exactly that many ids.
+<code>webauthn_registration_failed</code>. Before it counts, it reads the principal's eligibility, which
+refuses an inactive principal as a login does; inside a transaction on Postgres, as the kit runs
+it on <code>tx_route</code>, under a row lock that lasts until the passkey commits, so registrations of one
+principal count one after the other and a concurrent deactivation closes the new passkey or
+refuses it. That needs read committed, the Postgres default: at repeatable read or serializable
+the count reads a snapshot taken before the lock's wait. Outside a transaction, or on Mongo, the count
+and the insert are separate writes and concurrent registrations can overrun <code>max_credentials</code>.
+A hinted login lists exactly that many ids. A refused registration in the kit's transaction
+leaves its ceremony unspent until it expires.
 The user handle stored on the authenticator is the same for each of the principal's passkeys
 and never its id: its first passkey's, revoked or not, so a new passkey replaces one left on the
 authenticator, or for its first an HMAC of <code>rp_id</code> and the principal id under the challenge
@@ -8101,9 +8111,9 @@ delete its rows.</p>
   Postgres, a raise of the epoch (a logout everywhere, a password change or reset) first locks
   the policy principal's row, as an issue does before it holds the epoch, so a deactivation of
   that row later in the same transaction, through SQL or its document port, waits for a
-  concurrent login instead of deadlocking with it. The authn deactivation takes the
-  credentials first and ends with <code>revoke_tokens</code> itself, so do not call <code>revoke_tokens</code> before
-  it. Revoking an API key needs no transaction: its state is written once the key's row has
+  concurrent login instead of deadlocking with it. The authn deactivation takes the password
+  account, then the principal's row, then the other credentials, and ends with <code>revoke_tokens</code>
+  itself, so do not call <code>revoke_tokens</code> before it. Revoking an API key needs no transaction: its state is written once the key's row has
   committed, whichever way it runs.</li>
 <li><strong><code>session_binding</code>.</strong> <code>"session"</code> (the default) refuses a token once a refresh replaced its
   session, as without the fast path; <code>"family"</code> admits it until its own <code>exp</code> while the
@@ -8315,14 +8325,16 @@ issued before is then refused by its epoch, so the eligibility read has nothing 
 <li><strong>Document-backed:</strong> wire the account / session / identity-mapping specs to a
   document store (Postgres, Mongo, …). <code>kernel</code> is required only when a route
   mints first-party tokens.</li>
-<li><strong>Transactions:</strong> the kit's login, refresh, logout, password change and reset, and
-  deactivation run their writes in a transaction on <code>build_authn_registry(..., tx_route=...)</code>,
+<li><strong>Transactions:</strong> the kit's login, refresh, logout, password change and reset, deactivation,
+  API-key issue and passkey registration run their writes in a transaction on
+  <code>build_authn_registry(..., tx_route=...)</code>,
   and the tenant switch on <code>build_tenancy_registry(..., tx_route=...)</code>; both default to
   <code>"default"</code>. Register a transaction manager on each route you use, for the database
   holding the session and principal documents, e.g. <code>PostgresDepsModule(..., tx={"default"})</code>. A deactivation then commits
   whole. On Postgres an issue also reads the principal with a row lock that lasts until its
   session commits, so a concurrent deactivation either revokes the new session or refuses
-  the issue; Mongo's locking read takes no lock, so there the race remains. A password change,
+  the issue; an API-key issue and a passkey registration lock it the same way before they
+  write. Mongo's locking read takes no lock, so there the race remains. A password change,
   a reset and a deactivation likewise read the password account with a row lock on Postgres,
   right before they write it, and hash before they take it: of a change or reset and a
   deactivation, the second waits, so the deactivation closes the changed account, or the

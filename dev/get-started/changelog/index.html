@@ -11671,6 +11671,9 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 <li>
 <p><strong>Startup refuses a Postgres column that changes what forze writes</strong> (<strong>Breaking</strong>): a <code>char(n)</code>, which pads it, a time column with fewer fractional digits, such as <code>timestamptz(0)</code>, or a <code>numeric</code> with a smaller scale. <code>forze schema diff</code> refuses them too. Alter the column to forze's declared type.</p>
 </li>
+<li>
+<p><strong>Token and API-key configs refuse fewer than 16 random bytes</strong> (<strong>Breaking</strong>): <code>ApiKeyConfig</code>, <code>InviteTokenConfig</code>, <code>RefreshTokenConfig</code> and <code>ResetTokenConfig</code> refuse a <code>length</code> under 16, or one that is not an integer, as <code>ChallengeTokenConfig</code> does. A shorter token could be guessed.</p>
+</li>
 </ul>
 <h3 id="fixed">Fixed<a class="headerlink" href="#fixed" title="Permanent link">&para;</a></h3>
 <ul>
@@ -11697,6 +11700,15 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 </li>
 <li>
 <p><strong><code>VaultTransitSigner</code> verifies the tokens it issues right after a Transit key rotation.</strong> It signed with the new key version while verifying, and publishing its <abbr title="JSON Web Key Set">JWKS</abbr>, with the cached old one, so it refused its own tokens for up to <code>public_key_ttl_seconds</code>. It now signs with the version it holds.</p>
+</li>
+<li>
+<p><strong>A day-long Postgres lifetime is 24 hours across a <abbr title="Deterministic Simulation Testing">DST</abbr> change.</strong> Counter and idempotency <code>ttl</code>, and a durable run's <code>available_in</code>, lease, hold and purge window, went in as day-based intervals, which Postgres adds in the session's time zone. They now go in as seconds, as the outbox's delays do.</p>
+</li>
+<li>
+<p><strong>An API-key list holds every key.</strong> Rotated and revoked keys stay as rows, so once a principal had more than 200, <code>list_api_keys</code> and <code>list_principal_api_keys</code> raised a server error. They now read a page at a time.</p>
+</li>
+<li>
+<p><strong>On Postgres, an API key issued while its principal is deactivated no longer stays active.</strong> The kit issues it in a transaction on <code>tx_route</code> that holds the principal's row, unless <code>eligibility="allow_all"</code>. <strong>Breaking</strong>: that route needs a transaction manager, or <code>tx_route=None</code> to issue without the lock.</p>
 </li>
 </ul>
 <h3 id="security">Security<a class="headerlink" href="#security" title="Permanent link">&para;</a></h3>
