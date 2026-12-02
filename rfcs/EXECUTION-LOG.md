@@ -10742,7 +10742,7 @@ Branch `feat/sealed-series`. This unit covers all of RFC 0087 P1:
 
 Rows 11, 19 and 20 are settled as leaned.
 
-**Drift count: 0.** Seven entries, D-434 to D-440: one `discovery`, six `spec-gap`.
+**Drift count: 0.** Eight entries, D-434 to D-441: one `discovery`, seven `spec-gap`.
 
 ## D-434 — `reencrypt` returns its own report
 
@@ -10856,3 +10856,14 @@ Rows 11, 19 and 20 are settled as leaned.
 - **Class:** `spec-gap`.
 - **Proposed row (`ASSUMED`):** quarantined rows count toward `missing` wherever their step is
   read or rolled up, once. This overrides §5.5's sentence on rows `reencrypt` moves aside.
+
+## D-441 — `relative_accuracy` is at least 0.01
+
+- **Touches:** §5.2's "`relative_accuracy` outside `(0, 1)`" refusal; row 6.
+- **Built:** `SeriesSpec` refuses `relative_accuracy` below 0.01, with `configuration`.
+  `DDSketch` itself refuses only an accuracy whose `gamma` rounds to 1.
+- **Because:** found in review. A sketch's 2,048 buckets span about `gamma ** 2048`. That is
+  10^17 at 0.01, but only about 60 times at 0.001, so realistic values would collapse the low
+  quantiles past the bound the spec promises. The sketch's own default is 0.01.
+- **Class:** `spec-gap`.
+- **Proposed row (`ASSUMED`):** `relative_accuracy` lies in `[0.01, 1)`.
