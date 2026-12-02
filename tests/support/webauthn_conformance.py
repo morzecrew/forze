@@ -354,3 +354,43 @@ async def run_enrolment_race_scenario(ctx: ExecutionContext) -> None:
         ctx.doc.query(webauthn_credential_spec), principal, active=True
     )
     assert len(active) == 1
+
+
+async def run_refused_enrolment_registration_scenario(ctx: ExecutionContext, tx_route: str) -> None:
+    """A registration on an enrolment ticket refused inside its transaction keeps its ceremony,
+    so the right answer to it still completes the login; without one, the refusal spends it."""
+
+    mfa = MfaAdapter(
+        route=MFA_ROUTE,
+        policy=MfaPolicy(mode="required", factors=frozenset({"webauthn"})),
+        challenges=challenge_store(ctx),
+        webauthn=webauthn_adapter(ctx),
+        acknowledge_no_lockout=True,
+    )
+
+    def scope() -> Any:
+        return ctx.tx_ctx.scope(tx_route)
+
+    for registration_tx, after in ((scope, "passed"), (None, "invalid_credentials")):
+        pending = await mfa.begin(first_factor(uuid4(), utcnow()), lockout_key="k")
+
+        if pending is None or not pending.enrolment_required:
+            raise AssertionError("a principal holding no factor gets an enrolment ticket")
+
+        kept = await mfa.challenge(pending.ticket, "webauthn")
+        other = await mfa.challenge(pending.ticket, "webauthn")
+        device = authenticator()
+
+        def answer(options: Any) -> WebAuthnRegistrationCredentials:
+            return WebAuthnRegistrationCredentials(
+                ceremony_id=kept.ceremony_id,  # type: ignore[union-attr]  # noqa: B023
+                credential=device.create(options),  # noqa: B023
+            )
+
+        # The answer to another ceremony's challenge is refused, as a wrong factor.
+        wrong = answer(other.options)  # type: ignore[union-attr]
+        refused = mfa.verify(pending.ticket, wrong, registration_tx=registration_tx)
+        assert await outcome(refused) == "invalid_credentials"
+
+        right = answer(kept.options)  # type: ignore[union-attr]
+        assert await outcome(mfa.verify(pending.ticket, right, registration_tx=registration_tx)) == after

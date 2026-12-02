@@ -15,7 +15,8 @@ with them the credentials are closed first.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from datetime import timedelta
 from typing import Any
 from uuid import UUID, uuid4
@@ -30,6 +31,7 @@ pytest.importorskip("redis")
 from forze.application.contracts.authn import (
     AuthnIdentity,
     AuthnSpec,
+    MfaPolicy,
     PrincipalEpochDepKey,
     WebAuthnCeremonyDepKey,
     WebAuthnRegistrationCredentials,
@@ -39,12 +41,14 @@ from forze.application.contracts.inventory import SpecRegistry, SpecSource
 from forze.application.contracts.transaction import TransactionManagerDepKey
 from forze.application.execution import Deps, ExecutionContext
 from forze.base.exceptions import CoreException, ExceptionKind
+from forze.base.primitives import utcnow
 from forze_identity.authn import (
     AuthnDepsModule,
     AuthnKernelConfig,
     RevocationStates,
     StateMacKeys,
 )
+from forze_identity.authn.adapters.mfa import MfaAdapter
 from forze_identity.authn.application.specs import api_key_account_spec, webauthn_credential_spec
 from forze_identity.authn.services import PasswordConfig, WebAuthnConfig
 from forze_identity.authz import AuthzDepsModule, AuthzKernelConfig
@@ -64,6 +68,7 @@ from tests.support.authn_pg_fixtures import create_authn_tables, insert_policy_p
 from tests.support.execution_context import context_from_deps
 from tests.support.framework_documents import document_config
 from tests.support.owned_schema import UNUSED_RELATION, create_owned_table
+from tests.support.second_factor_conformance import challenge_store, first_factor
 from tests.support.sql_statements import split_sql
 from tests.support.webauthn_conformance import ORIGIN, WEBAUTHN_SPECS, authenticator
 
@@ -360,3 +365,57 @@ async def test_a_creation_waits_for_a_deactivation_and_is_refused(
 
     assert caught.value.kind is ExceptionKind.AUTHENTICATION
     assert await stack.active(credential, principal) == 0
+
+
+async def test_a_deactivation_waits_for_a_passkey_enrolled_at_login(
+    pg_client: PostgresClient,
+    redis_client: RedisClient,
+) -> None:
+    stack, principal = await _stack(pg_client, redis_client, revocation=False)
+    mfa = MfaAdapter(
+        route=ROUTE,
+        policy=MfaPolicy(mode="required", factors=frozenset({"webauthn"})),
+        challenges=challenge_store(stack.ctx),
+        webauthn=stack.passkeys,
+        acknowledge_no_lockout=True,
+    )
+
+    with stack.ctx.inv_ctx.bind(metadata=_invocation_metadata()):
+        pending = await mfa.begin(first_factor(principal, utcnow()), lockout_key="k")
+        assert pending is not None and pending.enrolment_required
+        ceremony = await mfa.challenge(pending.ticket, "webauthn")
+
+    credentials = WebAuthnRegistrationCredentials(
+        ceremony_id=ceremony.ceremony_id,  # type: ignore[union-attr]
+        credential=authenticator().create(ceremony.options),  # type: ignore[union-attr]
+    )
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    @asynccontextmanager
+    async def held() -> AsyncIterator[None]:
+        """The registration's transaction, kept open until *release*."""
+
+        async with stack.ctx.tx_ctx.scope(TX):
+            yield
+            entered.set()
+            await release.wait()
+
+    async def enrol() -> Any:
+        with stack.ctx.inv_ctx.bind(metadata=_invocation_metadata()):
+            return await mfa.verify(pending.ticket, credentials, registration_tx=held)
+
+    async with asyncio.timeout(10):
+        enrolling = asyncio.create_task(enrol())
+        await entered.wait()
+
+        deactivating = asyncio.create_task(stack.in_tx(stack.deactivate(principal)))
+        await asyncio.sleep(BLOCKED_FOR)
+
+        # The enrolment holds the principal's row until its passkey commits.
+        assert not deactivating.done()
+
+        release.set()
+        await enrolling
+        await deactivating
+
+    assert await stack.active("passkey", principal) == 0

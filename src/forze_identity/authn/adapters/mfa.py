@@ -1,6 +1,7 @@
 """The second step of a multi-factor login: tickets, their factors, and enrolment at login."""
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
+from contextlib import AbstractAsyncContextManager, nullcontext
 from datetime import datetime
 from typing import TYPE_CHECKING, Final, NoReturn, final
 from uuid import UUID
@@ -160,9 +161,12 @@ class MfaAdapter(MfaPort):
     principal, and :meth:`verify` confirms the first with its ``enrolment_id`` and first code,
     or stores the passkey. The ticket is consumed before the passkey is stored, so of two
     verifications racing on it, each with a registration of its own, only the one that
-    completes the login stores a passkey; a store failing after that leaves the ticket spent.
-    The registration runs outside any transaction, so its count and its insert take no lock
-    on the principal (:attr:`WebAuthnAdapter.eligibility`).
+    completes the login stores a passkey. The registration, with the ticket's spend, runs in
+    the ``registration_tx`` :meth:`verify` is given, which the kit sets to its ``tx_route``
+    transaction: a refusal there rolls back the ceremony's consumption and the spend, and on
+    Postgres the principal's row lock (:attr:`WebAuthnAdapter.eligibility`) lasts until the
+    passkey commits. Without one, a refused registration spends its ceremony, a store failing
+    after the spend leaves the ticket spent, and the lock lasts one statement.
     """
 
     route: str
@@ -378,6 +382,7 @@ class MfaAdapter(MfaPort):
         credentials: FactorCredentials | WebAuthnRegistrationCredentials,
         *,
         enrolment_id: str | None = None,
+        registration_tx: Callable[[], AbstractAsyncContextManager[object]] | None = None,
     ) -> AuthnResult:
         row = await self._live(ticket)
         factor = _factor_of(credentials)
@@ -402,7 +407,7 @@ class MfaAdapter(MfaPort):
             raise _ticket_invalid()
 
         try:
-            added = await self._check(claimed, credentials, enrolment_id, account)
+            added = await self._check(claimed, credentials, enrolment_id, account, registration_tx)
 
         except CoreException as error:
             if error.code not in _WRONG_FACTOR_CODES:
@@ -430,6 +435,7 @@ class MfaAdapter(MfaPort):
         credentials: FactorCredentials | WebAuthnRegistrationCredentials,
         enrolment_id: str | None,
         account: ReadPasswordAccount | None,
+        registration_tx: Callable[[], AbstractAsyncContextManager[object]] | None = None,
     ) -> frozenset[str]:
         """Check the factor for the ticket's principal.
 
@@ -472,14 +478,17 @@ class MfaAdapter(MfaPort):
             if not enrol:
                 raise _wrong_factor()
 
-            info = await self.webauthn.finish_registration(
-                AuthnIdentity(principal_id=principal_id),
-                credentials,
-                binding=_binding(row),
-                # Spent before the passkey is stored: of two verifications racing on the ticket,
-                # only the one that completes the login stores its passkey.
-                before_store=lambda: self._spend(row),
-            )
+            # The ceremony's consumption, the principal's row lock, the ticket's spend and the
+            # passkey commit together; a refusal rolls them back and is counted after (verify).
+            async with (registration_tx or nullcontext)():
+                info = await self.webauthn.finish_registration(
+                    AuthnIdentity(principal_id=principal_id),
+                    credentials,
+                    binding=_binding(row),
+                    # Spent before the passkey is stored: of two verifications racing on the
+                    # ticket, only the one that completes the login stores its passkey.
+                    before_store=lambda: self._spend(row),
+                )
 
             return frozenset({"swk" if info.backup_eligible else "hwk"})
 

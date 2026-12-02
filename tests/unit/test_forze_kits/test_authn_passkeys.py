@@ -696,6 +696,47 @@ async def test_required_enrols_a_passkey_at_login() -> None:
     assert again.enrolment_required is False and again.factors == ["webauthn"]
 
 
+async def test_a_passkey_enrolled_at_login_is_checked_and_stored_inside_a_transaction(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # As on /webauthn/register: the principal's row lock lasts until the passkey commits, and a
+    # refused registration rolls back its ceremony's consumption.
+    spec = AuthnSpec(
+        name=AUTHN_ROUTE,
+        enabled_methods=_METHODS,
+        mfa=MfaPolicy(mode="required", factors=frozenset({"webauthn"})),
+    )
+    ctx = _context()
+    depths: list[int] = []
+    original = WebAuthnAdapter.finish_registration
+
+    async def spy(self: Any, *args: Any, **kwargs: Any) -> Any:
+        depths.append(ctx.tx_ctx.depth())
+        return await original(self, *args, **kwargs)
+
+    monkeypatch.setattr(WebAuthnAdapter, "finish_registration", spy)
+    await _account(ctx)
+    pending = await _password_login(ctx, spec)
+    creation = await _run(
+        ctx,
+        spec,
+        AuthnKernelOp.MFA_CHALLENGE,
+        AuthnMfaChallengeRequestDTO(ticket=pending.ticket, factor="webauthn"),
+    )
+    await _run(
+        ctx,
+        spec,
+        AuthnKernelOp.MFA_VERIFY,
+        AuthnMfaVerifyRequestDTO(
+            ticket=pending.ticket,
+            ceremony_id=creation.ceremony_id,
+            credential=_device().create(creation.options),
+        ),
+    )
+
+    assert depths == [1]
+
+
 async def test_a_route_offering_passkeys_answers_a_totp_enrolment_in_the_shared_body() -> None:
     ctx = _context()
 
