@@ -41,6 +41,7 @@ def test_several_tiers_and_an_unsealed_spec_are_legal() -> None:
         {"encryption": "end_to_end"},
         {"raw_keep": timedelta(seconds=1.5)},
         {"rollups": (SeriesTier(step=timedelta(milliseconds=500), keep=D),)},
+        {"rollups": (SeriesTier(step=timedelta(seconds=1), keep=D),)},  # rounds are a second apart
         # the step is the tier's id: two tiers with one step would share their rows
         {"rollups": (SeriesTier(step=H, keep=10 * D), SeriesTier(step=H, keep=90 * D))},
         {"rollups": (SeriesTier(step=H, keep=10 * D), SeriesTier(step=90 * timedelta(minutes=1), keep=90 * D))},

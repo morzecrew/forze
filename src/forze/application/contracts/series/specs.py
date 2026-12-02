@@ -99,13 +99,14 @@ class SeriesSpec(BaseSpec):
             )
 
         raw_keep = _whole_seconds(self.raw_keep, "raw_keep")
-        previous_step, previous_keep = 0, raw_keep
+        # Raw rounds are a second apart at the finest, so a first rollup step starts at two.
+        previous_step, previous_keep = 1, raw_keep
 
         for tier in self.rollups:
             step = _whole_seconds(tier.step, "rollup step")
             keep = _whole_seconds(tier.keep, "rollup keep")
 
-            if previous_step and (step < 2 * previous_step or step % previous_step):
+            if step < 2 * previous_step or step % previous_step:
                 raise exc.configuration(
                     f"SeriesSpec {self.name!r}: each rollup step must be a whole multiple of "
                     "the one before, at least twice it; the step is the tier's id",

@@ -10742,7 +10742,7 @@ Branch `feat/sealed-series`. This unit covers all of RFC 0087 P1:
 
 Rows 11, 19 and 20 are settled as leaned.
 
-**Drift count: 0.** Four entries, D-434 to D-437: one `discovery`, three `spec-gap`.
+**Drift count: 0.** Six entries, D-434 to D-439: one `discovery`, five `spec-gap`.
 
 ## D-434 — `reencrypt` returns its own report
 
@@ -10761,8 +10761,9 @@ Rows 11, 19 and 20 are settled as leaned.
 - **Touches:** §5.5's "runs the compaction step in a transaction of its own"; §5.9's
   transactions bullet.
 - **Built:**
-  - Each row operation of a store is one statement and one transaction. A quarantine's move
-    is the only one that takes two statements, and it runs them in one transaction.
+  - Each row operation of a store is one transaction. Most are one statement; a quarantine's
+    move reads, inserts and deletes, and a drop deletes rows and their quarantined
+    counterparts, each in one transaction.
   - `append` commits its raw row before its compaction step starts.
   - A rollup's insert ignores a duplicate, and a drop is bounded by the next tier's watermark.
     So a step cut short is redone by the next call.

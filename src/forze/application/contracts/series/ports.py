@@ -11,8 +11,8 @@
   over the whole range is refused (``core.series.step_unserved``) rather than answered in
   part; buckets with no values are left out;
 - a stored row that does not open is never skipped: a read raises ``internal``
-  (``core.series.row_unreadable``), and compaction, or :meth:`SeriesAdminPort.reencrypt`
-  for the coarsest tier, moves it into the store's quarantine;
+  (``core.series.row_unreadable``), and compaction or :meth:`SeriesAdminPort.reencrypt`
+  moves it into the store's quarantine (only ``reencrypt`` reaches the coarsest tier's rows);
 - with sealing on, every call refuses with the keyring's ``core.crypto.locked`` while the
   keys are locked.
 """

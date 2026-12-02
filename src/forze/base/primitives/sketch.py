@@ -255,7 +255,9 @@ class DDSketch:
         relative_accuracy: float = _DEFAULT_RELATIVE_ACCURACY,
         max_bins: int = _DEFAULT_MAX_BINS,
     ) -> DDSketch:
-        """Rebuild a sketch from :meth:`to_bins`.
+        """Rebuild a sketch from :meth:`to_bins`: identical when *bins* holds at most
+        ``max_bins`` buckets. Past that the lowest buckets are collapsed, as :meth:`observe`
+        collapses them, and only the low quantiles lose the ``relative_accuracy`` bound.
 
         :raises CoreException: ``validation`` when a count is not an integer, the zero count
             is negative, a bucket count is not positive, or a bucket index lies outside what
