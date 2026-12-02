@@ -130,11 +130,19 @@ class MockSeriesRows:
 
     # ....................... #
 
-    async def quarantined(self, tier: int, start: int, end: int) -> list[int]:
+    async def quarantined(
+        self,
+        tier: int,
+        start: int,
+        end: int,
+        *,
+        limit: int | None = None,
+    ) -> list[int]:
         with self.state_store.lock:
             aside = self.state_store.series_quarantine.get(self.name, {})
+            found = sorted(at for t, at in aside if t == tier and start <= at < end)
 
-            return sorted(at for t, at in aside if t == tier and start <= at < end)
+        return found if limit is None else found[:limit]
 
     # ....................... #
 

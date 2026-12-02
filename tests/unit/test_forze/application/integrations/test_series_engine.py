@@ -166,3 +166,17 @@ async def test_reencrypt_moves_aside_a_row_that_opens_but_does_not_decode() -> N
 
     assert (report.rewritten, report.quarantined) == (0, 1), "unsealed: swept, not rewritten"
     assert await rows.get(0, int(T0.timestamp()) + 60) is None
+
+
+async def test_reencrypt_moves_aside_an_empty_stored_round() -> None:
+    state = MockState()
+    rows = MockSeriesRows(state_store=state, name="empty")
+    ctx = context_from_modules(MockDepsModule(state=state))
+    series = series_engine(ctx, SeriesSpec(name="empty", encryption="none"), rows)
+    await series.append(T0, {"a": 1.0})
+    await series.compact(T0 + 2 * HOUR)
+    await rows.insert(0, int(T0.timestamp()) + 60, zlib.compress(b"{}"))
+
+    report = await series.reencrypt()
+
+    assert report.quarantined == 1, "an empty round would never roll up"

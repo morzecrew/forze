@@ -457,12 +457,12 @@ class MockStatePersistence:
             for name in RESET_FIELDS - _LIVE_FIELDS:
                 self._set_field(state, name, _fresh_default(state, _FIELDS[name].default))
 
+            # The series stores hold other rows, maybe of another shape: each probes again.
+            for series_state in state.series_states.states.values():
+                series_state.forget()
+
         # The cache now holds other values: a push subscriber keeping copies must drop them.
         state.cache_push.reset()
-
-        # The series stores hold other rows, maybe of another shape: each probes again.
-        for series_state in state.series_states.states.values():
-            series_state.forget()
 
         log.info("restored mock state from a snapshot", path=str(self.path))
 

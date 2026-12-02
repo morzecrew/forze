@@ -553,6 +553,13 @@ async def check_the_rows_answer_absent_rows(h: SeriesHarness) -> None:
 
     assert await rows.quarantine(RAW_TIER, 1, "core.series.row_unreadable") is True
     assert await rows.quarantined(RAW_TIER, 0, 10) == [1]
+    await rows.insert(RAW_TIER, 2, b"c")
+    await rows.quarantine(RAW_TIER, 2, "core.series.row_unreadable")
+    assert await rows.quarantined(RAW_TIER, 0, 10, limit=1) == [1]
+    await rows.delete_before(RAW_TIER, 3)
+    assert await rows.quarantined(RAW_TIER, 0, 10) == []
+    await rows.insert(RAW_TIER, 1, b"a")
+    await rows.quarantine(RAW_TIER, 1, "core.series.row_unreadable")
     assert await rows.delete_before(RAW_TIER, 2) == 0, "no row left, only its quarantine"
     assert await rows.quarantined(RAW_TIER, 0, 10) == [], "a drop takes the quarantine too"
 

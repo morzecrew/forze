@@ -371,7 +371,7 @@ class SeriesEngine(SeriesCommandPort, SeriesQueryPort, SeriesAdminPort):
             # The next bucket holding a row, live or already quarantined: a bucket of losses
             # alone still gets its rollup, or a later bucket's would carry the watermark past it.
             live = await self.rows.rows(finer, start, _FOREVER, limit=1)
-            lost = await self.rows.quarantined(finer, start, _FOREVER)
+            lost = await self.rows.quarantined(finer, start, _FOREVER, limit=1)
             seconds = [
                 at
                 for at in (live[0][0] if live else None, lost[0] if lost else None)
@@ -528,7 +528,9 @@ class SeriesEngine(SeriesCommandPort, SeriesQueryPort, SeriesAdminPort):
         if index + 1 == len(tiers):
             return _FOREVER  # nothing rolls the coarsest tier up
 
-        return await self._watermark(tiers[index + 1]) or -_FOREVER
+        watermark = await self._watermark(tiers[index + 1])
+
+        return -_FOREVER if watermark is None else watermark
 
     # ....................... #
 
@@ -681,6 +683,9 @@ class SeriesEngine(SeriesCommandPort, SeriesQueryPort, SeriesAdminPort):
 
         if tier == CANARY_TIER:
             decode_canary(payload)
+
+        elif tier == RAW_TIER:
+            _check_points(decode_round(payload))  # an empty round never rolls up
 
         else:
             self._fold_row(tier, payload, {})

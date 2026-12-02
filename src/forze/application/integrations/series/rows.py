@@ -105,8 +105,16 @@ class SeriesRowStore(Protocol):
 
         ...  # pragma: no cover
 
-    async def quarantined(self, tier: int, start: int, end: int) -> list[int]:
-        """The seconds of *tier*'s quarantined rows with ``start <= at < end``, oldest first."""
+    async def quarantined(
+        self,
+        tier: int,
+        start: int,
+        end: int,
+        *,
+        limit: int | None = None,
+    ) -> list[int]:
+        """The seconds of *tier*'s quarantined rows with ``start <= at < end``, oldest first,
+        at most *limit*."""
 
         ...  # pragma: no cover
 
