@@ -1,12 +1,13 @@
 ---
-title: Cache, counter & storage
+title: Cache, counter, series & storage
 icon: lucide/database
-summary: The cache, counter, and object-storage contracts — their specs and methods
+summary: The cache, counter, series and object-storage contracts — their specs and methods
 ---
 
-Three small key-addressed contracts. The **cache** is read-through key/value with TTLs
+Four small contracts. The **cache** is read-through key/value with TTLs
 ([Caching](../../data-events/caching.md)); the **counter** is an atomic monotonic
-sequence; **object storage** holds blobs by key. The ports-and-adapters model behind them
+sequence; a **series** is an app's own numbers over time, sealed and rolled up;
+**object storage** holds blobs by key. The ports-and-adapters model behind them
 is in [Contracts](../../core-concepts/contracts.md).
 
 ## Cache
@@ -172,6 +173,62 @@ when nothing is allocating from it (a stopped fleet) — a value read while the 
 is stale the moment it is read. The whole set is returned at once, so a spec partitioned into
 millions of suffixes is not yet in scope.
 
+## Series
+
+A series holds rounds of numbers, `{key: value}` at a second, and reads them back as one
+summary per step. Three ports: `ctx.series.command(spec)` appends,
+`ctx.series.query(spec)` reads, `ctx.series.admin(spec)` compacts and re-encrypts. The
+command and admin ports refuse use in a read-only (`QUERY`) operation.
+
+| Port | Method | Signature | Notes |
+|------|--------|-----------|-------|
+| command | `append` | `append(at, points)` | store one round at `at` (aware, truncated to the second), then roll up finished buckets, at most `catch_up` per tier |
+| query | `range` | `range(select, start, end, step)` | `{name: [Bucket, …]}`; `select` maps each key to a series name or `None` |
+| admin | `compact` | `compact(now)` | roll up what is finished by `now`, drop what is past each tier's keep |
+| admin | `reencrypt` | `reencrypt(*, chunk_size=500)` | re-seal every row under the keyring's current key |
+
+`SeriesSpec` sets the retention: `raw_keep` for raw rounds, then `rollups`, coarser tiers
+such as one hour kept 90 days. Each rollup step is a whole multiple of the one before, at
+least twice it. The steps, `relative_accuracy` and `encryption` are the store's **shape**, fixed when it is
+created: a spec of another shape is refused (`core.series.shape_changed`), while `raw_keep`, the
+keeps and the caps may change. A `Bucket` carries `at`, `n`, `mean`, `max`, the spec's
+`quantiles`, and `missing`, the rows of its step moved into the quarantine. Every
+quantile comes from a mergeable sketch, so it stays within `relative_accuracy` (default
+0.05, at least 0.01) when hours, tiers or grouped keys merge. The bound fails only for the lowest quantiles
+of a bucket whose values span a ratio of about 10^89.
+
+Sealing is declared: `encryption="at_rest"`, the default, seals every row through the
+keyring under associated data naming the series, tier and second. A port built for a sealing
+spec with no keyring wired is refused (`core.crypto.payload_cipher_missing`).
+`encryption="none"` is the explicit opt-out.
+
+### What every backend guarantees
+
+One shared conformance battery asserts these against the mock and SQLite:
+
+- a round's keys are non-empty strings of at most 256 characters, its values finite and
+  non-negative, and it holds at most 10,000 points; anything else is refused before it is
+  stored (`core.series.points_invalid`);
+- a second holds one round (`conflict`, `core.series.point_exists`), and a round in a bucket
+  already rolled up is refused (`core.series.point_late`);
+- a stored round is kept even when the compaction after it fails: that failure is logged and
+  left for the next call. An append compacts with the earlier of its round's time and the
+  process clock, so a round stamped in the future cannot advance retention;
+- a coarser bucket rolls up only once the finer tier has rolled all of it;
+- a raw row past `raw_keep` is dropped only once the next tier has rolled it up; the coarsest
+  tier drops by its own keep;
+- a read's `start` and `end` are multiples of its `step`, it spans at most `max_steps`
+  steps (`core.series.range_invalid`), and a step that no tier serves over the whole range
+  is refused (`core.series.step_unserved`) rather than answered in part. Buckets with no
+  values are left out;
+- a row that does not open is never skipped: a read raises `core.series.row_unreadable`.
+  Compaction moves such a row into the store's quarantine, and so does `reencrypt` for the
+  coarsest tier, which compaction never opens. The step's rollup counts it, and every read of
+  that step reports the count in `Bucket.missing`; a step whose every row was lost reads as a
+  gap;
+- with sealing on, every call refuses with `core.crypto.locked` while the keys are locked, and
+  a store that does not open under the unlocked keys is set aside and started anew.
+
 ## Storage
 
 Object storage splits into query and command ports —
@@ -221,6 +278,7 @@ sliced and refuses with `core.storage.range_whole_payload_unsupported`.
 |----------|---------|-------------|
 | Cache | Redis | [Redis](../../integrations/redis.md) |
 | Counter | Redis, Postgres, Mongo, Firestore | [Redis](../../integrations/redis.md) · [Postgres](../../integrations/postgres.md) · [Mongo](../../integrations/mongo.md) · [Firestore](../../integrations/firestore.md) |
+| Series | SQLite | [SQLite](../../integrations/sqlite.md) |
 | Object storage | S3, GCS | [S3](../../integrations/s3.md) · [GCS](../../integrations/gcs.md) |
 
-The in-memory mock implements all three for tests.
+The in-memory mock implements all four for tests.

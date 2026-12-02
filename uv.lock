@@ -1633,7 +1633,7 @@ requires-dist = [
     { name = "yarl", marker = "extra == 'rabbitmq'", specifier = ">=1.24.5" },
     { name = "zstandard", marker = "extra == 'zstd'", specifier = ">=0.23.0" },
 ]
-provides-extras = ["authn", "bigquery", "cli", "clickhouse", "dst", "duckdb", "fastapi", "firestore", "gcs", "http", "inference-http", "inference-sagemaker", "inngest", "kafka", "kms-aws", "kms-gcp", "kms-yc", "load", "mcp", "meilisearch", "mock-server", "mongo", "neo4j", "observability", "oidc", "postgres", "rabbitmq", "redis", "s3", "sandbox-container", "socketio", "sqs", "temporal", "vault", "webauthn", "zstd"]
+provides-extras = ["authn", "bigquery", "cli", "clickhouse", "dst", "duckdb", "fastapi", "firestore", "gcs", "http", "inference-http", "inference-sagemaker", "inngest", "kafka", "kms-aws", "kms-gcp", "kms-yc", "load", "mcp", "meilisearch", "mock-server", "mongo", "neo4j", "observability", "oidc", "postgres", "rabbitmq", "redis", "s3", "sandbox-container", "socketio", "sqlite", "sqs", "temporal", "vault", "webauthn", "zstd"]
 
 [package.metadata.requires-dev]
 dev = [

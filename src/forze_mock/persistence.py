@@ -82,6 +82,9 @@ PERSIST_FIELDS: Final = frozenset(
         "document_references",  # without it, restored rows miss their parent's cascade
         "counters",
         "counter_expiry",
+        "series_rows",
+        "series_quarantine",
+        "series_set_aside",
         "cache_kv",
         "cache_pointers",
         "cache_bodies",
@@ -134,6 +137,7 @@ _LIVE_FIELDS: Final = frozenset(
         "write_serialization",
         "row_locks",
         "reference_checks",  # bound methods of this process's adapters
+        "series_states",  # append locks; a store whose canary is gone probes again
     }
 )
 """The state's machinery rather than its data: a re-entrant lock, the strict-transaction
@@ -452,6 +456,10 @@ class MockStatePersistence:
             # used before loading does not carry its own stale holders past the boundary.
             for name in RESET_FIELDS - _LIVE_FIELDS:
                 self._set_field(state, name, _fresh_default(state, _FIELDS[name].default))
+
+            # The series stores hold other rows, maybe of another shape: each probes again.
+            for series_state in state.series_states.states.values():
+                series_state.forget()
 
         # The cache now holds other values: a push subscriber keeping copies must drop them.
         state.cache_push.reset()

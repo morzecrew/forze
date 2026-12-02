@@ -1,7 +1,6 @@
 # RFC 0087 — Sealed series: an embedded time-series store with retention tiers and rollups
 
-- **Status:** 📝 Draft — proposed 2026-12-02, not scheduled. P1 is one PR; P2 and P3 are
-  demand-gated (§12).
+- **Status:** 🚧 In progress — P1 shipped (#1029). P2 and P3 are demand-gated (§12).
 - **Scope:** A new `series` contract in core, for numbers over time that an app keeps beside its
   own state: latencies, ratios and counts, read back as per-step summaries for charts and trend
   checks.
@@ -659,7 +658,7 @@ settles and logs rows 11, 19 and 20. Row 21 stays demand-gated for P2.
 | # | Grade | Decision |
 | --- | --- | --- |
 | 1 | `LOCKED` | **`series` is a core contract** (`forze.application.contracts.series`, `ctx.series`), not a kit and not part of `analytics`. It has backends, which is what a contract is for. Folding it into `analytics` later would mean a breaking move of both. |
-| 2 | `LOCKED` | **Sealing is declared and fails closed.** `SeriesSpec.encryption: EncryptionReach = "at_rest"`. A sealing spec with no keyring is refused when its port is built (`core.crypto.payload_cipher_missing`), it is checked against `validate_required_reach`, and `"none"` is the explicit opt-out. Sealing that follows whether a keyring happens to be wired was rejected: unwiring crypto would turn history into plaintext silently. Changing the default later is breaking. |
+| 2 | `LOCKED` | **Sealing is declared and fails closed.** `SeriesSpec.encryption: EncryptionReach = "at_rest"`. A sealing spec with no keyring is refused when its port is built (`core.crypto.payload_cipher_missing`), it is checked against `validate_required_reach`, and `"none"` is the explicit opt-out. Sealing that follows whether a keyring happens to be wired was rejected: unwiring crypto would turn history into plaintext silently. Changing the default later is breaking. **Narrowed by row 31** for the reach floor. |
 | 3 | `LOCKED` | **The SQLite adapter lives in a new `forze_sqlite` integration package with an empty extra**, shaped like the others, not inside core or `forze_kits`. Owner's decision, 2026-12-02. |
 | 4 | `ASSUMED` | **One row per round per tier, `(tier, at, blob)`, with only times in clear.** Per-key rows would multiply rows and expose key names (§5.10). |
 | 5 | `LOCKED` | **The AAD is `forze/series/v1/{spec.name}/{tier}/{at}`, plus a sealed canary row.** Every stored row depends on this layout. A change needs `v2` and a read path for `v1`. |
@@ -668,22 +667,29 @@ settles and logs rows 11, 19 and 20. Row 21 stays demand-gated for P2.
 | 8 | `ASSUMED` | **`append` refuses a second round in the same second (`point_exists`) and a round in an already-rolled bucket (`point_late`).** Neither is merged silently. |
 | 9 | `ASSUMED` | **Compaction runs bounded inside `append` (`catch_up` buckets per tier) and on demand through `SeriesAdminPort.compact`, with no flag.** A row past `keep` is dropped only once the next tier has rolled it up. The coarsest tier drops by its own `keep`. |
 | 10 | `ASSUMED` | **`range` takes a `select` callable mapping each key to a series name or `None`,** reads coarse to fine, leaves empty buckets out, and raises `row_unreadable` rather than skipping a row. It refuses a `start` or `end` not aligned to `step`, and a step no tier serves over the whole range (`step_unserved`). It never answers part of a range and drops the rest without saying so. |
-| 11 | `OPEN` | **The caps:** points per round, key length, and `max_steps`'s default. Settle them from the conformance fixture and the §5.4 workload, and log the numbers. The lean is 10,000 points, 256 characters and 5,000 steps (§10). |
-| 12 | `LOCKED` | **No `rekey` and no rewrap.** A passphrase change and a backend rotation need nothing, and retiring a key is `SeriesAdminPort.reencrypt` returning `ReencryptReport`. It follows `KeyManagementPort`'s two-method rule. Adding a rewrap here would reopen that rule for every store. |
+| 11 | `OPEN` | **The caps:** points per round, key length, and `max_steps`'s default. Settle them from the conformance fixture and the §5.4 workload, and log the numbers. The lean is 10,000 points, 256 characters and 5,000 steps (§10). **Superseded by row 30.** |
+| 12 | `LOCKED` | **No `rekey` and no rewrap.** A passphrase change and a backend rotation need nothing, and retiring a key is `SeriesAdminPort.reencrypt` returning `ReencryptReport`. It follows `KeyManagementPort`'s two-method rule. Adding a rewrap here would reopen that rule for every store. **Row 27 overrides its return type.** |
 | 13 | `ASSUMED` | **Locked keys surface as the keyring's own `core.crypto.locked`, through a canary probe re-armed by `on_lock`.** No new locked error and no unlock callback on the KMS. |
-| 14 | `ASSUMED` | **A store that does not open is the adapter's to handle.** SQLite renames the file aside and starts anew, never deleting it. The mock starts empty. Postgres (P3) refuses with `store_unavailable` and moves nothing. |
+| 14 | `ASSUMED` | **A store that does not open is the adapter's to handle.** SQLite renames the file aside and starts anew, never deleting it. The mock starts empty. Postgres (P3) refuses with `store_unavailable` and moves nothing. **Filled in by row 29.** |
 | 15 | `ASSUMED` | **P1 is deployment-wide (`tenant=None`).** Tenant-scoped series come with the Postgres adapter, under AAD `v2` (§8). |
 | 16 | `ASSUMED` | **The SQLite adapter runs one connection per file on a single-thread executor owned by its lifecycle,** with one file per spec. |
 | 17 | `ASSUMED` | **Compaction never blocks `append`.** `append` commits its raw row before its compaction step. A finer row that does not open is moved into the store's quarantine, logged and counted, and the bucket rolls up without it. Any other failure of the step is logged and left for the next call. A row left in place would fail every later `append`. A coarsest-tier row, which compaction never opens, is moved aside by `reencrypt`. |
 | 18 | `ASSUMED` | **The SQLite adapter refuses a spec name that is not a safe file name** (`[A-Za-z0-9_.-]`, at most 128 characters, not starting with `.`), since `BaseSpec.name` is not validated as a path component. |
-| 19 | `OPEN` | **How long a quarantined row is kept.** The lean is that it drops with its tier's `keep` (§10). |
-| 20 | `OPEN` | **Where a tier's coverage starts, for `step_unserved`.** The lean is the tier's oldest row, not `now - keep` (§10). |
+| 19 | `OPEN` | **How long a quarantined row is kept.** The lean is that it drops with its tier's `keep` (§10). **Superseded by row 30.** |
+| 20 | `OPEN` | **Where a tier's coverage starts, for `step_unserved`.** The lean is the tier's oldest row, not `now - keep` (§10). **Superseded by row 30.** |
 | 21 | `OPEN` | **A `settle` delay before a bucket rolls up (P2).** The lean is none until `point_late` is seen after a clock step, then one minute by default (§10). |
 | 22 | `ASSUMED` | **Rollup steps grow strictly**: each is a whole multiple of the one before, at least twice it. The step is the tier's id in every row and in the AAD, so two tiers with one step would share rows. |
 | 23 | `ASSUMED` | **A store's shape is fixed at creation.** The canary records the rollup steps, `relative_accuracy` and whether the store is sealed, and a spec that differs is refused (`core.series.shape_changed`), not set aside. Stored bins mean nothing under another accuracy, and a dropped tier's rows would never expire. |
 | 24 | `ASSUMED` | **A coarser bucket rolls only once the finer tier's watermark covers it.** A backlog can then never roll a day from half its hours. |
 | 25 | `ASSUMED` | **A rollup carries `missing`**, the rows of its bucket moved into the quarantine, summed up the tiers and reported per step in `Bucket.missing`. A bucket whose every row went aside still gets a keyless rollup row. |
 | 26 | `ASSUMED` | **`append` compacts with the earlier of its round's time and `utcnow()`.** A future-stamped round cannot advance retention. |
+| 27 | `ASSUMED` | **`reencrypt` returns `SeriesReencryptReport`**, which adds `quarantined` to `ReencryptReport`'s two counts. A contract cannot import the integrations-layer type, which also has no field for the rows `reencrypt` moves aside. Overrides row 12's return type only. Accepted by the maintainer on 2026-12-02. (D-434) |
+| 28 | `ASSUMED` | **Each row operation is its own transaction, and none spans a compaction step.** Rollup inserts ignore a duplicate and drops are bounded by the next tier's watermark, so a step cut short is redone by the next call. An in-process lock per store serializes appends, compactions and a read's planning and fetching. Overrides §5.5's and §5.9's transaction wording. Accepted by the maintainer on 2026-12-02. (D-435) |
+| 29 | `ASSUMED` | **A store is set aside, and a row quarantined, only when opening it raises `validation`, the local KMS's `core.crypto.master_key_unknown`, or SQLite reports the file damaged or not a database.** Every other failure, locked keys and a backend's own `not_found` included, propagates and moves nothing. Fills in §5.7 and row 14. Accepted by the maintainer on 2026-12-02. (D-436, narrowed by D-438) |
+| 30 | `ASSUMED` | **The open rows, settled as leaned**: at most 10,000 points per round, keys of at most 256 characters, a default `max_steps` of 5,000, a quarantined row expiring with its tier's rows, and a tier's coverage starting at its oldest row. A bad round raises `core.series.points_invalid`, and a bad read `core.series.range_invalid`. Supersedes rows 11, 19 and 20. Accepted by the maintainer on 2026-12-02. (D-437) |
+| 31 | `ASSUMED` | **The `required_reach` floor refuses only an unsealed series.** Sealing at rest meets any floor, since a series has no consumer past its store. Narrows row 2. Accepted by the maintainer on 2026-12-02. (D-439) |
+| 32 | `ASSUMED` | **A row in the quarantine counts toward `missing` once, wherever its step is read or rolled up**, and a bucket holding only quarantined rows still rolls up. `reencrypt` opens and decodes every row, sealed or not, and moves any that fails aside, so it sweeps the rows compaction has passed. Overrides §5.5's sentence on rows `reencrypt` moves aside. Accepted by the maintainer on 2026-12-02. (D-440) |
+| 33 | `ASSUMED` | **`relative_accuracy` lies in `[0.01, 1)`**: below 0.01, 2,048 sketch buckets span too narrow a range for realistic values. Narrows §5.2 and row 6. Accepted by the maintainer on 2026-12-02. (D-441) |
 
 ## 12. Phasing
 
