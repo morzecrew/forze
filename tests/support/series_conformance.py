@@ -121,6 +121,9 @@ def _all(key: str) -> str:
     return key
 
 
+_FAR = int((T0 + timedelta(days=3650)).timestamp())
+
+
 # ....................... #
 
 
@@ -614,14 +617,17 @@ async def check_rows_without_a_canary_are_set_aside(h: SeriesHarness) -> None:
     series = h.engine(h.spec("orphan"))
     rows = h.rows(series.spec)
     await series.append(T0, {"a": 1.0})
+    await series.compact(T0 + 2 * HOUR)
+    await rows.delete_before(RAW_TIER, _FAR)  # only the hourly rollup is left
     assert await rows.quarantine(CANARY_TIER, 0, "core.series.row_unreadable")
     rows.state.forget()  # as after a restart: the next call probes again
 
-    other = h.engine(h.spec("orphan", relative_accuracy=0.02))
+    # A spec without the hourly tier would never look there: the store still holds rows.
+    other = h.engine(h.spec("orphan", rollups=(SeriesTier(step=2 * HOUR, keep=timedelta(days=90)),)))
     await other.append(T0 + 3 * HOUR, {"a": 2.0})
 
-    assert await rows.get(RAW_TIER, int(T0.timestamp())) is None, "rows of no known shape go aside"
-    assert (await other.range(_all, T0, T0 + 4 * HOUR, HOUR))["a"][0].n == 1
+    assert await rows.get(3600, int(T0.timestamp())) is None, "rows of no known shape go aside"
+    assert (await other.range(_all, T0, T0 + 4 * HOUR, 2 * HOUR))["a"][0].n == 1
 
 
 SERIES_BATTERY: tuple[Check, ...] = (

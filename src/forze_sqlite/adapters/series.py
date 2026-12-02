@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Final, final
 import attrs
 
 from forze.application.contracts.series import SERIES_STORE_UNAVAILABLE_CODE
-from forze.application.integrations.series import SeriesStoreState
+from forze.application.integrations.series import CANARY_TIER, SeriesStoreState
 from forze.base.exceptions import exc
 from forze.base.logging import Logger
 from forze.base.primitives import utcnow, uuid4
@@ -330,6 +330,20 @@ class SqliteSeriesFile:
             ).fetchone()
 
             return None if low is None else (int(low), int(high))
+
+        return await self._run(call)
+
+    # ....................... #
+
+    async def holds_rows(self) -> bool:
+        def call(conn: sqlite3.Connection) -> bool:
+            (held,) = conn.execute(
+                "SELECT EXISTS (SELECT 1 FROM series_rows WHERE tier != :c) "
+                "OR EXISTS (SELECT 1 FROM series_quarantine WHERE tier != :c)",
+                {"c": CANARY_TIER},
+            ).fetchone()
+
+            return bool(held)
 
         return await self._run(call)
 

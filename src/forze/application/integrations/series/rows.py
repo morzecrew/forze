@@ -104,6 +104,11 @@ class SeriesRowStore(Protocol):
 
         ...  # pragma: no cover
 
+    async def holds_rows(self) -> bool:
+        """Whether the store holds any row besides the canary, live or quarantined."""
+
+        ...  # pragma: no cover
+
     async def delete_before(self, tier: int, at: int) -> int:
         """Delete the rows of *tier* older than *at*, and its quarantined rows older than *at*
         with them; return how many rows (not quarantined ones) went."""

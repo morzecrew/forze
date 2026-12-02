@@ -216,7 +216,7 @@ class SeriesEngine(SeriesCommandPort, SeriesQueryPort, SeriesAdminPort):
 
         # Rows without a canary have no recorded shape; a spec of another one would misread
         # them, so they go aside as under a canary that does not open.
-        if blob is None and await self._holds_rows():
+        if blob is None and await self.rows.holds_rows():
             await self._set_aside("the store holds rows but no canary")
 
         if blob is not None:
@@ -257,15 +257,6 @@ class SeriesEngine(SeriesCommandPort, SeriesQueryPort, SeriesAdminPort):
         if blob is None:
             canary = await self._codec.seal(CANARY_TIER, 0, encode_canary(steps, accuracy))
             await self.rows.insert(CANARY_TIER, 0, canary)
-
-    # ....................... #
-
-    async def _holds_rows(self) -> bool:
-        for tier in self.spec.tiers:
-            if await self.rows.bounds(tier) is not None:
-                return True
-
-        return False
 
     # ....................... #
 

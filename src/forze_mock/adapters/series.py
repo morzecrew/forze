@@ -115,6 +115,14 @@ class MockSeriesRows:
 
     # ....................... #
 
+    async def holds_rows(self) -> bool:
+        with self.state_store.lock:
+            aside = self.state_store.series_quarantine.get(self.name, {})
+
+            return any(t != CANARY_TIER for t, _ in (*self._rows(), *aside))
+
+    # ....................... #
+
     async def delete_before(self, tier: int, at: int) -> int:
         with self.state_store.lock:
             rows = self._rows()
