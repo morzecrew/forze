@@ -10810,3 +10810,30 @@ Rows 11, 19 and 20 are settled as leaned.
     raises `core.series.range_invalid`.
 - **Class:** `spec-gap`. These are the OPEN rows, settled as their leans said.
 - **Proposed rows:** rows 11, 19 and 20 become `ASSUMED` as leaned.
+
+## D-438 — Only a lost master key counts as `not_found`; the proposal in D-436 narrows
+
+- **Touches:** D-436's proposed row; §5.7; row 14.
+- **Built:** a row or canary does not open when opening it raises `validation`, or
+  `not_found` with the code `core.crypto.master_key_unknown`. Any other `not_found` propagates
+  and moves nothing.
+- **Because:** found in review. The KMS port documents `not_found` for an unreachable or
+  unresolvable key too, and a cloud backend outage must not set a sound store aside.
+- **Evidence:** a keyring stub answering `not_found` with another code leaves the store, and
+  its canary, untouched. Widening the classification back is caught.
+- **Class:** `spec-gap`.
+- **Proposed row (`ASSUMED`):** it supersedes D-436's proposal. A store is set aside, and a row
+  quarantined, only on `validation`, the local KMS's `core.crypto.master_key_unknown`, or SQLite
+  reporting the file damaged or not a database.
+
+## D-439 — The `required_reach` floor refuses only an unsealed series
+
+- **Touches:** row 2's "it is checked against `validate_required_reach`".
+- **Built:** with a floor wired, an `encryption="none"` series is refused
+  (`core.series.reach_floor`). A sealed series meets any floor.
+- **Because:** found in review. The floor is the messaging reach ladder. Applied as written,
+  an `end_to_end` floor, meant for brokers, would refuse every series, which has no consumer
+  past its store and so no `end_to_end` level.
+- **Class:** `spec-gap`.
+- **Proposed row (`ASSUMED`):** a series meets any `required_reach` floor by sealing at rest,
+  and only an unsealed series falls below one.
