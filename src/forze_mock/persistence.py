@@ -82,6 +82,8 @@ PERSIST_FIELDS: Final = frozenset(
         "document_references",  # without it, restored rows miss their parent's cascade
         "counters",
         "counter_expiry",
+        "series_rows",
+        "series_quarantine",
         "cache_kv",
         "cache_pointers",
         "cache_bodies",
@@ -134,6 +136,7 @@ _LIVE_FIELDS: Final = frozenset(
         "write_serialization",
         "row_locks",
         "reference_checks",  # bound methods of this process's adapters
+        "series_states",  # append locks and probe flags; the next call probes again
     }
 )
 """The state's machinery rather than its data: a re-entrant lock, the strict-transaction

@@ -21,6 +21,7 @@ from forze.base.primitives import AsyncLockTable, PerOwnerAsyncLocks, StripedAsy
 if TYPE_CHECKING:
     from forze.application.contracts.authn import AuthnEvent
     from forze.application.contracts.fleet import MemberState
+    from forze.application.integrations.series import SeriesStoreState
 
 # ----------------------- #
 
@@ -287,6 +288,8 @@ class MockState:
     - ``cache_kv`` / ``cache_pointers`` / ``cache_bodies`` — cache (Redis)
     - ``counters`` / ``counter_expiry``, ``dlocks`` / ``dlock_fences``, ``fleets``,
       ``revocation_states`` — Redis-backed
+    - ``series_rows`` / ``series_quarantine`` / ``series_states`` — an embedded store
+      outside the database transaction
     - ``search_snapshots`` / ``search_snapshot_chunks`` — search engine
       (Meilisearch); search reads in mock project off ``documents`` anyway
     - ``analytics_query_hits`` / ``analytics_ingest_log`` — warehouses
@@ -325,6 +328,14 @@ class MockState:
     counters: dict[tuple[str, str | None], int] = attrs.field(factory=dict)
     counter_expiry: dict[tuple[str, str | None], datetime] = attrs.field(factory=dict)
     """When each counter written with a ``ttl`` lapses, keyed like :attr:`counters`."""
+    series_rows: dict[str, dict[tuple[int, int], bytes]] = attrs.field(factory=dict)
+    """Series name → ``(tier, at)`` → blob: the rows a series engine stores."""
+    series_quarantine: dict[str, dict[tuple[int, int], tuple[bytes, str]]] = attrs.field(
+        factory=dict
+    )
+    """Series name → ``(tier, at)`` → ``(blob, error code)``: rows moved aside unopened."""
+    series_states: "dict[str, SeriesStoreState]" = attrs.field(factory=dict)
+    """Series name → the engine's per-store state (probe flag, append lock)."""
     cache_kv: dict[str, dict[str, Any]] = attrs.field(factory=dict)
     cache_pointers: dict[str, dict[str, str]] = attrs.field(factory=dict)
     cache_bodies: dict[str, dict[tuple[str, str], Any]] = attrs.field(factory=dict)

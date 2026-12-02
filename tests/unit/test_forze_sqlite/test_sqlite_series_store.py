@@ -1,0 +1,157 @@
+"""The SQLite series store's own guarantees: file modes, safe names, the set-aside, wiring."""
+
+from __future__ import annotations
+
+import stat
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+from forze.application.contracts.crypto import KeyRef, StaticKeyDirectory
+from forze.application.contracts.series import SeriesSpec
+from forze.application.execution import CryptoDepsModule, LifecyclePlan
+from forze.application.execution.series import series_engine
+from forze.base.exceptions import CoreException, ExceptionKind
+from forze.testing import context_from_modules
+from forze_kms.local import LockableKeyManagement
+from forze_mock import MockDepsModule
+from forze_sqlite import SqliteClient, SqliteDepsModule, SqliteSeriesFile, sqlite_lifecycle_step
+
+# ----------------------- #
+
+T0 = datetime(2026, 11, 1, tzinfo=UTC)
+HOUR = timedelta(hours=1)
+
+
+def _rows(client: SqliteClient, name: str) -> SqliteSeriesFile:
+    return client.store(name, lambda path: SqliteSeriesFile(client=client, path=path))
+
+
+def _all(key: str) -> str:
+    return key
+
+
+async def test_files_are_created_private(tmp_path: Path) -> None:
+    client = SqliteClient(directory=tmp_path / "history")
+    spec = SeriesSpec(name="health", encryption="none")
+    series = series_engine(context_from_modules(MockDepsModule()), spec, _rows(client, "health"))
+
+    await series.append(T0, {"a": 1.0})
+
+    assert stat.S_IMODE((tmp_path / "history").stat().st_mode) == 0o700
+    assert stat.S_IMODE((tmp_path / "history" / "health.db").stat().st_mode) == 0o600
+    await client.close()
+
+
+@pytest.mark.parametrize("name", ["../escape", "a/b", ".hidden", "x" * 129, "", "sp ace"])
+def test_a_name_that_is_not_a_safe_file_name_is_refused(tmp_path: Path, name: str) -> None:
+    client = SqliteClient(directory=tmp_path)
+
+    with pytest.raises(CoreException) as refused:
+        _rows(client, name)
+
+    assert refused.value.kind is ExceptionKind.CONFIGURATION
+
+    with pytest.raises(CoreException):
+        SqliteDepsModule(client=client, series=[name])
+
+
+async def test_a_file_that_is_not_a_database_is_set_aside_and_kept(tmp_path: Path) -> None:
+    garbage = b"not a database at all, " * 100
+    (tmp_path / "health.db").write_bytes(garbage)
+    client = SqliteClient(directory=tmp_path)
+    spec = SeriesSpec(name="health", encryption="none")
+    series = series_engine(context_from_modules(MockDepsModule()), spec, _rows(client, "health"))
+
+    await series.append(T0, {"a": 2.0})
+
+    (aside,) = tmp_path.glob("health.db.unreadable-*")
+    assert aside.read_bytes() == garbage
+    assert (await series.range(_all, T0, T0 + HOUR, HOUR))["a"][0].max == 2.0
+    await client.close()
+
+
+async def test_a_store_sealed_under_keys_that_are_gone_is_set_aside_unchanged(tmp_path: Path) -> None:
+    def ctx(master: bytes) -> object:
+        kms = LockableKeyManagement()
+        kms.unlock({"k1": master})
+        return context_from_modules(
+            MockDepsModule(),
+            CryptoDepsModule(kms=kms, directory=StaticKeyDirectory(KeyRef(key_id="k1"))),
+        )
+
+    spec = SeriesSpec(name="health")
+    first = SqliteClient(directory=tmp_path)
+    await series_engine(ctx(bytes(32)), spec, _rows(first, "health")).append(T0, {"a": 1.0})  # type: ignore[arg-type]
+    await first.close()
+    sealed = (tmp_path / "health.db").read_bytes()
+
+    # A recreated key file: same key id, other key. The history is set aside, not lost.
+    second = SqliteClient(directory=tmp_path)
+    series = series_engine(ctx(bytes(range(32))), spec, _rows(second, "health"))  # type: ignore[arg-type]
+    assert await series.range(_all, T0, T0 + HOUR, HOUR) == {}
+
+    (aside,) = tmp_path.glob("health.db.unreadable-*")
+    assert aside.read_bytes() == sealed
+    await second.close()
+
+
+async def test_the_deps_module_serves_its_routes_and_the_step_closes_the_client(
+    tmp_path: Path,
+) -> None:
+    client = SqliteClient(directory=tmp_path)
+    spec = SeriesSpec(name="health", encryption="none")
+    ctx = context_from_modules(SqliteDepsModule(client=client, series=["health"]))
+
+    await ctx.series.command(spec).append(T0, {"a": 3.0})
+    out = await ctx.series.query(spec).range(_all, T0, T0 + HOUR, HOUR)
+    report = await ctx.series.admin(spec).compact(T0 + HOUR)
+
+    assert out["a"][0].max == 3.0
+    assert report.rolled == {3600: 1}
+
+    plan = LifecyclePlan.from_steps(sqlite_lifecycle_step()).freeze()
+    await plan.startup(ctx)
+    await plan.shutdown(ctx)
+
+    with pytest.raises(CoreException) as closed:
+        await ctx.series.query(spec).range(_all, T0, T0 + HOUR, HOUR)
+
+    assert closed.value.kind is ExceptionKind.UNAVAILABLE
+
+
+def test_a_sealing_spec_without_a_keyring_is_refused_when_its_port_is_built(
+    tmp_path: Path,
+) -> None:
+    client = SqliteClient(directory=tmp_path)
+    ctx = context_from_modules(SqliteDepsModule(client=client, series=["health"]))
+
+    with pytest.raises(CoreException) as refused:
+        ctx.series.query(SeriesSpec(name="health"))
+
+    assert refused.value.code == "core.crypto.payload_cipher_missing"
+
+
+async def test_a_quarantined_row_is_kept_until_its_tier_drops_it(tmp_path: Path) -> None:
+    import sqlite3
+
+    client = SqliteClient(directory=tmp_path)
+    spec = SeriesSpec(name="health", encryption="none")
+    rows = _rows(client, "health")
+    series = series_engine(context_from_modules(MockDepsModule()), spec, rows)
+    await series.append(T0, {"a": 1.0})
+    await rows.insert(0, int((T0 + timedelta(minutes=1)).timestamp()), b"not zlib")
+
+    report = await series.compact(T0 + HOUR)
+    assert report.quarantined == {0: 1}
+
+    def aside() -> list[tuple[int, int, str]]:
+        with sqlite3.connect(tmp_path / "health.db") as conn:
+            return conn.execute("SELECT tier, at, code FROM series_quarantine").fetchall()
+
+    assert aside() == [(0, int(T0.timestamp()) + 60, "core.series.row_unreadable")]
+
+    await series.compact(T0 + timedelta(days=8))  # past raw_keep, and the hour is rolled up
+    assert aside() == []
+    await client.close()

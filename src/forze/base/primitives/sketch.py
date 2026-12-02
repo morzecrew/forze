@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import math
 from collections import deque
+from collections.abc import Mapping
 
 import attrs
 
@@ -229,6 +230,47 @@ class DDSketch:
 
         for sketch in rest:
             out.merge(sketch)
+
+        return out
+
+    # ....................... #
+
+    def to_bins(self) -> tuple[int, dict[int, int]]:
+        """The sketch's state as ``(zero_count, {bucket index: count})``, for storage.
+
+        :meth:`from_bins` rebuilds an identical sketch from it, given the same
+        ``relative_accuracy`` and ``max_bins``: the indexes mean nothing under another.
+        """
+
+        return self._zero_count, dict(self._bins)
+
+    # ....................... #
+
+    @classmethod
+    def from_bins(
+        cls,
+        zero_count: int,
+        bins: Mapping[int, int],
+        *,
+        relative_accuracy: float = _DEFAULT_RELATIVE_ACCURACY,
+        max_bins: int = _DEFAULT_MAX_BINS,
+    ) -> DDSketch:
+        """Rebuild a sketch from :meth:`to_bins`.
+
+        :raises CoreException: ``validation`` when a count is negative, or a bucket
+            count is zero.
+        """
+
+        if zero_count < 0 or any(count <= 0 for count in bins.values()):
+            raise exc.validation("DDSketch bins hold positive counts and a non-negative zero count")
+
+        out = cls(relative_accuracy=relative_accuracy, max_bins=max_bins)
+        out._bins = {int(key): int(count) for key, count in bins.items()}
+        out._zero_count = zero_count
+        out._count = zero_count + sum(out._bins.values())
+
+        if len(out._bins) > out.max_bins:
+            out._collapse_lowest()
 
         return out
 

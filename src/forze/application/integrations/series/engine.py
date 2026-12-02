@@ -1,0 +1,589 @@
+"""The series engine: every adapter's command, query and admin ports over its rows."""
+
+import math
+from collections.abc import Callable, Iterable, Mapping
+from datetime import UTC, datetime, timedelta
+from itertools import pairwise
+from typing import Final, final
+
+import attrs
+
+from forze.application.contracts.crypto import BytesCipherPort, LockableKeyManagementPort
+from forze.application.contracts.series import (
+    RAW_TIER,
+    SERIES_POINT_EXISTS_CODE,
+    SERIES_POINT_LATE_CODE,
+    SERIES_POINTS_INVALID_CODE,
+    SERIES_RANGE_INVALID_CODE,
+    SERIES_ROW_UNREADABLE_CODE,
+    SERIES_STEP_UNSERVED_CODE,
+    Bucket,
+    CompactReport,
+    SeriesAdminPort,
+    SeriesCommandPort,
+    SeriesQueryPort,
+    SeriesReencryptReport,
+    SeriesSpec,
+)
+from forze.base.exceptions import CoreException, exc
+from forze.base.logging import Logger
+from forze.base.primitives import run_cpu
+
+from .codec import (
+    CANARY,
+    SeriesCodec,
+    Summary,
+    decode_rollup,
+    decode_round,
+    encode_rollup,
+    encode_round,
+    unopenable,
+)
+from .rows import CANARY_TIER, SeriesRowStore
+
+# ----------------------- #
+
+_logger = Logger("integrations.series")
+
+MAX_POINTS: Final = 10_000
+"""The most points one round may hold."""
+
+MAX_KEY_LENGTH: Final = 256
+"""The longest key a point may have."""
+
+_FOREVER: Final = 2**62
+"""An ``at`` past every stored row."""
+
+_SECOND = timedelta(seconds=1)
+
+# ....................... #
+
+
+def _seconds(at: datetime, what: str, code: str = SERIES_RANGE_INVALID_CODE) -> int:
+    if at.tzinfo is None or at.utcoffset() is None:
+        raise exc.validation(f"Series {what} must be an aware datetime", code=code)
+
+    return math.floor(at.timestamp())
+
+
+# ....................... #
+
+
+def _check_points(points: Mapping[str, float]) -> None:
+    if len(points) > MAX_POINTS:
+        raise exc.validation(
+            f"A series round holds at most {MAX_POINTS} points",
+            code=SERIES_POINTS_INVALID_CODE,
+            details={"points": len(points)},
+        )
+
+    for key, value in points.items():
+        if not isinstance(key, str) or not 0 < len(key) <= MAX_KEY_LENGTH:
+            raise exc.validation(
+                f"A series key is a non-empty string of at most {MAX_KEY_LENGTH} characters",
+                code=SERIES_POINTS_INVALID_CODE,
+                details={"key": str(key)[:MAX_KEY_LENGTH]},
+            )
+
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, (int, float))
+            or not math.isfinite(value)
+            or value < 0
+        ):
+            raise exc.validation(
+                "A series value is a finite, non-negative number",
+                code=SERIES_POINTS_INVALID_CODE,
+                details={"key": key},
+            )
+
+
+# ....................... #
+
+
+def _bucket(at: int, s: Summary, quantiles: Iterable[float]) -> Bucket:
+    return Bucket(
+        at=datetime.fromtimestamp(at, UTC),
+        n=s.n,
+        mean=s.total / s.n,
+        max=s.max,
+        quantiles={q: min(s.sketch.quantile(q) or 0.0, s.max) for q in quantiles},
+    )
+
+
+# ....................... #
+
+
+@final
+@attrs.define(slots=True, frozen=True, kw_only=True)
+class SeriesEngine(SeriesCommandPort, SeriesQueryPort, SeriesAdminPort):
+    """A series over *rows*: sealing, rollup, retention and reads, the same for every adapter.
+
+    Built per resolve and cheap; the state that must outlive a resolve (the probe, the lock)
+    is the store's :class:`~.rows.SeriesStoreState`.
+    """
+
+    spec: SeriesSpec
+    rows: SeriesRowStore
+    cipher: BytesCipherPort | None
+    """The keyring; ``None`` only for a spec that does not seal."""
+
+    lockable: LockableKeyManagementPort | None = None
+    """The key backend, when it can lock: a lock makes the next call probe again."""
+
+    _codec: SeriesCodec = attrs.field(
+        init=False,
+        default=attrs.Factory(
+            lambda self: SeriesCodec(
+                name=str(self.spec.name),
+                cipher=self.cipher if self.spec.seals else None,
+            ),
+            takes_self=True,
+        ),
+    )
+
+    # ....................... #
+
+    def __attrs_post_init__(self) -> None:
+        if self.spec.seals and self.cipher is None:
+            raise exc.configuration(
+                f"Series {self.spec.name!r} seals its rows (encryption="
+                f"{self.spec.encryption!r}) but no keyring is wired. Register a "
+                "CryptoDepsModule, or declare encryption='none'.",
+                code="core.crypto.payload_cipher_missing",
+            )
+
+    # ....................... #
+
+    async def _ready(self) -> None:
+        """Open the canary once per unlock; set the store aside when it does not open."""
+
+        state = self.rows.state
+
+        if state.probed:
+            return
+
+        async with state.lock:
+            if not state.probed:
+                await self._probe()
+
+    # ....................... #
+
+    async def _probe(self) -> None:
+        state = self.rows.state
+
+        if self.lockable is not None and not state.hooked:
+            self.lockable.on_lock(state.forget)
+            state.hooked = True
+
+        damage = await self.rows.verify()
+
+        if damage is not None:
+            await self._set_aside(damage)
+
+        blob = await self.rows.get(CANARY_TIER, 0)
+
+        if blob is not None:
+            try:
+                opened = await self._codec.open(CANARY_TIER, 0, blob)
+
+            except CoreException as error:
+                if not unopenable(error):
+                    raise
+
+                await self._set_aside(error.code)
+                blob = None
+
+            else:
+                if opened != CANARY:
+                    await self._set_aside("canary mismatch")
+                    blob = None
+
+        if blob is None:
+            await self.rows.insert(CANARY_TIER, 0, await self._codec.seal(CANARY_TIER, 0, CANARY))
+
+        state.probed = True
+
+    # ....................... #
+
+    async def _set_aside(self, reason: str) -> None:
+        _logger.warning(
+            "Series store does not open; setting it aside and starting anew",
+            series=str(self.spec.name),
+            reason=reason,
+        )
+        await self.rows.set_aside(reason)
+
+    # ....................... #
+
+    async def _watermark(self, tier: int) -> int | None:
+        """The end of *tier*'s newest bucket, or ``None`` when it holds nothing."""
+
+        bounds = await self.rows.bounds(tier)
+
+        return None if bounds is None else bounds[1] + tier
+
+    # ....................... #
+
+    async def append(self, at: datetime, points: Mapping[str, float]) -> None:
+        second = _seconds(at, "append time", SERIES_POINTS_INVALID_CODE)
+        _check_points(points)
+        await self._ready()
+
+        async with self.rows.state.lock:
+            tiers = self.spec.tiers
+
+            if len(tiers) > 1:
+                watermark = await self._watermark(tiers[1])
+
+                if watermark is not None and second < watermark:
+                    raise exc.conflict(
+                        "This second falls in a bucket already rolled up",
+                        code=SERIES_POINT_LATE_CODE,
+                        details={"series": str(self.spec.name), "at": second},
+                    )
+
+            blob = await self._codec.seal(RAW_TIER, second, encode_round(points))
+
+            if not await self.rows.insert(RAW_TIER, second, blob):
+                raise exc.conflict(
+                    "The series already holds a round at this second",
+                    code=SERIES_POINT_EXISTS_CODE,
+                    details={"series": str(self.spec.name), "at": second},
+                )
+
+        # The round is stored: a failing compaction must not tell the caller otherwise.
+        try:
+            await self._compact(second)
+
+        except Exception as error:
+            _logger.warning(
+                "Series compaction failed after an append; the next call retries it",
+                series=str(self.spec.name),
+                reason=repr(error),
+            )
+
+    # ....................... #
+
+    async def compact(self, now: datetime) -> CompactReport:
+        second = _seconds(now, "compaction time")
+        await self._ready()
+
+        return await self._compact(second)
+
+    # ....................... #
+
+    async def _compact(self, now: int) -> CompactReport:
+        rolled: dict[int, int] = {}
+        dropped: dict[int, int] = {}
+        quarantined: dict[int, int] = {}
+        tiers = self.spec.tiers
+
+        async with self.rows.state.lock:
+            for finer, tier in pairwise(tiers):
+                # A coarser bucket is finished once the finer tier has rolled all of it.
+                ready = None if finer == RAW_TIER else await self._watermark(finer)
+                limit = (
+                    now if finer == RAW_TIER else -_FOREVER if ready is None else min(now, ready)
+                )
+                rolled[tier] = await self._roll(finer, tier, limit, quarantined)
+
+            for index, tier in enumerate(tiers):
+                cutoff = now - self.spec.keep_of(tier)
+
+                if index + 1 < len(tiers):
+                    # Never drop what the next tier has not taken.
+                    watermark = await self._watermark(tiers[index + 1])
+
+                    if watermark is None:
+                        continue
+
+                    cutoff = min(cutoff, watermark)
+
+                dropped[tier] = await self.rows.delete_before(tier, cutoff)
+
+        return CompactReport(rolled=rolled, dropped=dropped, quarantined=quarantined)
+
+    # ....................... #
+
+    async def _roll(self, finer: int, tier: int, limit: int, quarantined: dict[int, int]) -> int:
+        """Roll *finer*'s finished buckets into *tier*, at most ``catch_up``."""
+
+        watermark = await self._watermark(tier)
+        start = -_FOREVER if watermark is None else watermark
+        done = 0
+
+        while done < self.spec.catch_up:
+            first = await self.rows.rows(finer, start, _FOREVER, limit=1)
+
+            if not first:
+                break
+
+            bucket = first[0][0] - first[0][0] % tier
+
+            if bucket + tier > limit:
+                break
+
+            summaries: dict[str, Summary] = {}
+
+            for at, blob in await self.rows.rows(finer, bucket, bucket + tier):
+                try:
+                    opened = await self._codec.open(finer, at, blob)
+                    self._fold_row(finer, opened, summaries)
+
+                except CoreException as error:
+                    if not unopenable(error):
+                        raise
+
+                    await self._quarantine(finer, at, error, quarantined)
+
+            if summaries:
+                sealed = await self._codec.seal(tier, bucket, encode_rollup(summaries))
+                await self.rows.insert(tier, bucket, sealed)  # a duplicate is the same row
+                done += 1
+
+            start = bucket + tier
+
+        return done
+
+    # ....................... #
+
+    def _fold_row(self, tier: int, payload: bytes, into: dict[str, Summary]) -> None:
+        """Fold one opened row into *into*, per key."""
+
+        accuracy = self.spec.relative_accuracy
+
+        if tier == RAW_TIER:
+            parts = {
+                key: Summary.of(value, relative_accuracy=accuracy)
+                for key, value in decode_round(payload).items()
+            }
+
+        else:
+            parts = decode_rollup(payload, relative_accuracy=accuracy)
+
+        for key, part in parts.items():
+            if (current := into.get(key)) is None:
+                into[key] = part
+
+            else:
+                current.merge(part)
+
+    # ....................... #
+
+    async def _quarantine(
+        self,
+        tier: int,
+        at: int,
+        error: CoreException,
+        counts: dict[int, int],
+    ) -> None:
+        if await self.rows.quarantine(tier, at, error.code):
+            counts[tier] = counts.get(tier, 0) + 1
+            _logger.warning(
+                "Series row does not open; moved into the quarantine",
+                series=str(self.spec.name),
+                tier=tier,
+                at=at,
+                reason=error.code,
+            )
+
+    # ....................... #
+
+    async def range(
+        self,
+        select: Callable[[str], str | None],
+        start: datetime,
+        end: datetime,
+        step: timedelta,
+    ) -> dict[str, list[Bucket]]:
+        lo, hi, width = self._check_range(start, end, step)
+        await self._ready()
+
+        tiers = self.spec.tiers
+        serving = [t for t in tiers if t == RAW_TIER or width % t == 0]
+        await self._refuse_unserved(serving, lo, width)
+
+        segments: list[tuple[int, int, int]] = []
+        upper = hi
+
+        # Coarse to fine: a coarser tier answers up to its watermark, finer ones the rest.
+        cursor = lo
+
+        for tier in reversed(serving):
+            if cursor >= upper:
+                break
+
+            watermark = upper if tier == RAW_TIER else await self._watermark(tier)
+
+            if watermark is None or watermark <= cursor:
+                continue
+
+            segments.append((tier, cursor, min(upper, watermark)))
+            cursor = min(upper, watermark)
+
+        opened: list[tuple[int, int, bytes]] = []
+
+        for tier, seg_start, seg_end in segments:
+            for at, blob in await self.rows.rows(tier, seg_start, seg_end):
+                try:
+                    opened.append((tier, at, await self._codec.open(tier, at, blob)))
+
+                except CoreException as error:
+                    if not unopenable(error):
+                        raise
+
+                    raise self._unreadable(tier, at, error) from None
+
+        return await run_cpu(self._buckets, opened, select, width)
+
+    # ....................... #
+
+    def _check_range(self, start: datetime, end: datetime, step: timedelta) -> tuple[int, int, int]:
+        lo = _seconds(start, "range start")
+        hi = _seconds(end, "range end")
+
+        if step < _SECOND or step % _SECOND:
+            raise exc.validation(
+                "A series step is a whole number of seconds, at least one",
+                code=SERIES_RANGE_INVALID_CODE,
+            )
+
+        width = step // _SECOND
+
+        if hi <= lo or lo % width or hi % width or start.microsecond or end.microsecond:
+            raise exc.validation(
+                "A series range ends after it starts, and both ends are multiples of the step",
+                code=SERIES_RANGE_INVALID_CODE,
+                details={"start": lo, "end": hi, "step": width},
+            )
+
+        if (hi - lo) // width > self.spec.max_steps:
+            raise exc.validation(
+                f"A series range spans at most {self.spec.max_steps} steps",
+                code=SERIES_RANGE_INVALID_CODE,
+                details={"steps": (hi - lo) // width},
+            )
+
+        return lo, hi, width
+
+    # ....................... #
+
+    async def _refuse_unserved(self, serving: list[int], lo: int, width: int) -> None:
+        """Refuse a range reaching past every serving tier into rows another tier holds."""
+
+        bounds = {t: await self.rows.bounds(t) for t in self.spec.tiers}
+        held = [b[0] for t, b in bounds.items() if t in serving and b is not None]
+        reach = min(held) if held else _FOREVER
+
+        if lo >= reach:
+            return
+
+        for tier, b in bounds.items():
+            if tier not in serving and b is not None and b[0] < reach and b[1] >= lo:
+                raise exc.validation(
+                    f"No tier of series {self.spec.name!r} serves a {width}s step over this "
+                    "whole range: its older part is held only by a tier whose step does not "
+                    "divide it. Use a step that is a multiple of that tier's step.",
+                    code=SERIES_STEP_UNSERVED_CODE,
+                    details={"step": width, "tier_steps": [t for t in self.spec.tiers if t]},
+                )
+
+    # ....................... #
+
+    def _unreadable(self, tier: int, at: int, error: CoreException) -> CoreException:
+        hint = (
+            " Run the admin port's reencrypt to move it into the quarantine."
+            if tier == self.spec.tiers[-1]
+            else " The next compaction moves it into the quarantine."
+        )
+
+        return exc.internal(
+            f"A row of series {self.spec.name!r} does not open.{hint}",
+            code=SERIES_ROW_UNREADABLE_CODE,
+            details={"tier": tier, "at": at, "reason": error.code},
+        )
+
+    # ....................... #
+
+    def _buckets(
+        self,
+        opened: list[tuple[int, int, bytes]],
+        select: Callable[[str], str | None],
+        width: int,
+    ) -> dict[str, list[Bucket]]:
+        names: dict[str, str | None] = {}
+        acc: dict[tuple[str, int], Summary] = {}
+
+        for tier, at, payload in opened:
+            bucket = at - at % width
+            parts: dict[str, Summary] = {}
+
+            try:
+                self._fold_row(tier, payload, parts)
+
+            except CoreException as error:
+                raise self._unreadable(tier, at, error) from None
+
+            for key, part in parts.items():
+                if key not in names:
+                    names[key] = select(key)
+
+                if (name := names[key]) is None:
+                    continue
+
+                if (current := acc.get((name, bucket))) is None:
+                    acc[name, bucket] = part
+
+                else:
+                    current.merge(part)
+
+        out: dict[str, list[Bucket]] = {}
+
+        for (name, bucket), summary in sorted(acc.items(), key=lambda item: item[0][1]):
+            out.setdefault(name, []).append(_bucket(bucket, summary, self.spec.quantiles))
+
+        return out
+
+    # ....................... #
+
+    async def reencrypt(self, *, chunk_size: int = 500) -> SeriesReencryptReport:
+        if chunk_size < 1:
+            raise exc.validation("reencrypt chunk_size must be at least 1")
+
+        await self._ready()
+
+        rewritten = skipped = 0
+        quarantined: dict[int, int] = {}
+
+        if not self.spec.seals:
+            return SeriesReencryptReport(rewritten=0, skipped_missing=0, quarantined=0)
+
+        for tier in (CANARY_TIER, *self.spec.tiers):
+            after = -_FOREVER
+
+            while batch := await self.rows.rows(tier, after, _FOREVER, limit=chunk_size):
+                for at, blob in batch:
+                    try:
+                        payload = await self._codec.open(tier, at, blob)
+
+                    except CoreException as error:
+                        if not unopenable(error):
+                            raise
+
+                        await self._quarantine(tier, at, error, quarantined)
+                        continue
+
+                    if await self.rows.replace(tier, at, await self._codec.seal(tier, at, payload)):
+                        rewritten += 1
+
+                    else:
+                        skipped += 1
+
+                after = batch[-1][0] + 1
+
+        return SeriesReencryptReport(
+            rewritten=rewritten,
+            skipped_missing=skipped,
+            quarantined=sum(quarantined.values()),
+        )

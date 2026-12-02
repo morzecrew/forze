@@ -25,6 +25,7 @@ from forze.application.contracts.procedure import ProcedureDeps
 from forze.application.contracts.resilience import ResilienceDeps
 from forze.application.contracts.sandbox import SandboxDeps
 from forze.application.contracts.search import SearchDeps
+from forze.application.contracts.series import SeriesDeps
 from forze.application.contracts.storage import StorageDeps
 from forze.application.contracts.stream import StreamDeps
 from forze.application.contracts.tenancy import TenancyDeps
@@ -232,6 +233,9 @@ class ExecutionContext:
     counter: CounterDeps = attrs.field(factory=CounterDeps, init=False)
     """Counter dependencies."""
 
+    series: SeriesDeps = attrs.field(factory=SeriesDeps, init=False)
+    """Series dependencies (an app's own numbers over time)."""
+
     storage: StorageDeps = attrs.field(factory=StorageDeps, init=False)
     """Storage dependencies."""
 
@@ -420,6 +424,7 @@ class ExecutionContext:
         self.dynamic_read.lock(self)
         self.cache.lock(self)
         self.counter.lock(self)
+        self.series.lock(self)
         self.storage.lock(self)
         self.graph.lock(self)
         self.embeddings.lock(self)

@@ -19,7 +19,7 @@ extras in `pyproject.toml`; each `forze[<name>]` maps to the `<name>` extra.
 
 | Area | Extras |
 |------|--------|
-| **Data** | `postgres` · `mongo` · `firestore` · `neo4j` · `redis` · `s3` · `gcs` · `meilisearch` · `bigquery` · `clickhouse` · `duckdb` |
+| **Data** | `postgres` · `mongo` · `firestore` · `neo4j` · `redis` · `s3` · `gcs` · `meilisearch` · `bigquery` · `clickhouse` · `duckdb` · `sqlite` |
 | **Messaging** | `kafka` · `rabbitmq` · `sqs` |
 | **Workflows** | `temporal` · `inngest` |
 | **Inbound** | `fastapi` · `socketio` · `mcp` |
@@ -104,9 +104,9 @@ actually differs.
 lists of `bootstrap_logging` and `bootstrap_telemetry`. See
 [Grafana stack](../running-in-prod/grafana-stack.md).
 
-Two packages ship no settings model, for the same reason both times: they are *inbound*,
-so there is no connection to configure. `fastapi` and `mcp` serve requests; where they bind
-is the deployment's uvicorn or transport concern, not the integration's.
+Three packages ship no settings model. `fastapi` and `mcp` are *inbound*, so there is no
+connection to configure: where they bind is the deployment's uvicorn or transport concern, not
+the integration's. `sqlite` has nothing to connect to: its client takes one directory.
 
 Everything else has one, including the ones that are barely a connection at all: `duckdb`
 is in-process, so `DuckDbSettings` carries the database path and the two resource limits

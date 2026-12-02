@@ -1,0 +1,117 @@
+"""The SQLite client: one connection per database file, all on one worker thread."""
+
+import asyncio
+import re
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from typing import Final, Protocol, final
+
+import attrs
+
+from forze.base.exceptions import exc
+
+# ----------------------- #
+
+_SAFE_NAME: Final = re.compile(r"[A-Za-z0-9_.-]{1,128}")
+
+# ....................... #
+
+
+def safe_file_stem(name: str) -> str:
+    """*name* as a file name under the client's directory, or a ``configuration`` error.
+
+    A spec name is not validated as a path component, so one with a ``/``, a leading ``.``
+    or another character outside ``[A-Za-z0-9_.-]`` could reach outside the directory or
+    name another store's file.
+    """
+
+    if not _SAFE_NAME.fullmatch(name) or name.startswith("."):
+        raise exc.configuration(
+            f"SQLite store name {name!r} is not a safe file name: use 1-128 characters from "
+            "[A-Za-z0-9_.-], not starting with '.'",
+            code="sqlite_store_name_unsafe",
+        )
+
+    return name
+
+
+# ....................... #
+
+
+class SqliteStore(Protocol):
+    """A store the client keeps: one database file, closed with the client."""
+
+    def close_sync(self) -> None:
+        """Close the file's connection; called on the worker thread."""
+
+        ...  # pragma: no cover
+
+
+# ....................... #
+
+
+@final
+@attrs.define(slots=True, kw_only=True, eq=False)
+class SqliteClient:
+    """Database files under :attr:`directory`, opened on first use.
+
+    ``sqlite3`` connections may only be used on the thread that opened them, and forze keeps
+    one connection per database: every statement runs on this client's single worker thread,
+    off the event loop.
+    """
+
+    directory: Path = attrs.field(converter=Path)
+    """Where the database files live; created ``0700`` on first use when missing."""
+
+    _executor: ThreadPoolExecutor = attrs.field(
+        factory=lambda: ThreadPoolExecutor(max_workers=1, thread_name_prefix="forze-sqlite"),
+        init=False,
+        repr=False,
+    )
+    _stores: dict[str, SqliteStore] = attrs.field(factory=dict, init=False, repr=False)
+    _closed: bool = attrs.field(default=False, init=False)
+
+    # ....................... #
+
+    async def run[T](self, call: Callable[[], T]) -> T:
+        """Run *call* on the worker thread."""
+
+        if self._closed:
+            raise exc.unavailable("The SQLite client is closed", code="sqlite_client_closed")
+
+        return await asyncio.get_running_loop().run_in_executor(self._executor, call)
+
+    # ....................... #
+
+    def store[S: SqliteStore](self, name: str, build: Callable[[Path], S]) -> S:
+        """The store named *name*, built from its file's path on first use and kept for the
+        client's lifetime, so its state outlives any one resolve.
+
+        :raises CoreException: ``configuration`` for a name that is not a safe file name.
+        """
+
+        stem = safe_file_stem(name)
+
+        if (store := self._stores.get(stem)) is None:
+            store = self._stores[stem] = build(self.directory / f"{stem}.db")
+
+        return store  # type: ignore[return-value]
+
+    # ....................... #
+
+    async def close(self) -> None:
+        """Close every connection, then the worker thread."""
+
+        if self._closed:
+            return
+
+        stores = list(self._stores.values())
+
+        def close_all() -> None:
+            for store in stores:
+                store.close_sync()
+
+        await self.run(close_all)
+        self._closed = True
+        self._executor.shutdown(wait=True)

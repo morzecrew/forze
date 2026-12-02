@@ -375,3 +375,38 @@ def test_index_rejects_non_positive() -> None:
 
     with pytest.raises(CoreException):
         sketch.index(0.0)
+
+
+# ....................... #
+
+
+@given(st.lists(st.floats(min_value=0.0, max_value=1e9, allow_nan=False), max_size=300))
+def test_bins_round_trip_to_an_identical_sketch(values: list[float]) -> None:
+    sketch = DDSketch(relative_accuracy=0.05)
+
+    for value in values:
+        sketch.observe(value)
+
+    zero, bins = sketch.to_bins()
+    rebuilt = DDSketch.from_bins(zero, bins, relative_accuracy=0.05)
+
+    assert rebuilt.count == sketch.count
+    assert rebuilt.to_bins() == (zero, bins)
+    for q in (0.0, 0.5, 0.9, 1.0):
+        assert rebuilt.quantile(q) == sketch.quantile(q)
+
+
+def test_bins_are_a_copy_not_the_sketch_state() -> None:
+    sketch = DDSketch()
+    sketch.observe(3.0)
+    _, bins = sketch.to_bins()
+    bins.clear()
+
+    assert sketch.count == 1
+    assert sketch.to_bins()[1] != {}
+
+
+@pytest.mark.parametrize(("zero", "bins"), [(-1, {}), (0, {3: 0}), (0, {3: -2})])
+def test_from_bins_refuses_impossible_counts(zero: int, bins: dict[int, int]) -> None:
+    with pytest.raises(CoreException):
+        DDSketch.from_bins(zero, bins)

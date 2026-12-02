@@ -59,6 +59,7 @@ from forze.application.contracts.search import (
     SearchResultSnapshotSpec,
     SearchSpec,
 )
+from forze.application.contracts.series import SeriesSpec
 from forze.application.contracts.storage import (
     StorageCommandPort,
     StorageQueryPort,
@@ -73,6 +74,7 @@ from forze.application.execution import ExecutionContext
 from forze.application.execution.crypto import enforce_required_reach
 from forze.application.execution.domain import domain_dispatcher_provider
 from forze.application.execution.outbox import build_staging_outbox_command_for_store
+from forze.application.execution.series import series_engine
 from forze.application.integrations.analytics import resolve_analytics_codecs_spec
 from forze.application.integrations.authn import (
     LOCKOUT_COUNTER_ROUTE,
@@ -92,6 +94,7 @@ from forze.application.integrations.search import (
     resolve_snapshot_cipher,
     search_spec_encrypts,
 )
+from forze.application.integrations.series import SeriesEngine
 from forze.application.integrations.stream import encrypting_stream_command
 from forze.base.exceptions import exc
 from forze.base.primitives import StrKey
@@ -158,6 +161,7 @@ from forze_mock.adapters.identity import (
 )
 from forze_mock.adapters.outbox import MockOutboxStore
 from forze_mock.adapters.revocation import MockRevocationStates
+from forze_mock.adapters.series import MockSeriesRows
 from forze_mock.tenancy import partition_namespace, resolve_mock_namespace_sync
 
 from .configs import MockRouteConfig
@@ -792,6 +796,15 @@ class ConfigurableMockCounterAdmin(_MockFactoryBase):
             tenant_aware=cfg.tenant_aware if cfg else False,
             tenant_provider=_tenant_provider(context),
         )
+
+
+@final
+@attrs.define(slots=True, kw_only=True)
+class ConfigurableMockSeries(_MockFactoryBase):
+    def __call__(self, context: ExecutionContext, spec: SeriesSpec) -> SeriesEngine:
+        rows = MockSeriesRows(state_store=self._state(context), name=str(spec.name))
+
+        return series_engine(context, spec, rows)
 
 
 @final

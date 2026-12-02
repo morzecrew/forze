@@ -58,6 +58,8 @@ dir  # unused variable (src/forze/application/contracts/querying/expressions.py:
 Element  # unused variable (src/forze/application/contracts/querying/types.py:119)
 Hierarchy  # unused variable (src/forze/application/contracts/querying/types.py:123)
 model_config  # unused variable (src/forze/application/contracts/realtime/signal.py:30)
+_.compact  # unused method (src/forze/application/contracts/series/ports.py:83) — a port method apps call
+_.reencrypt  # unused method (src/forze/application/contracts/series/ports.py:90) — a port method apps call
 forced_open  # unused variable (src/forze/application/contracts/resilience/admin.py:47)
 concurrency_limit  # unused variable (src/forze/application/contracts/resilience/admin.py:50)
 hedge_delay  # unused variable (src/forze/application/contracts/resilience/admin.py:60)

@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **An app can keep its own history sealed beside its state.** `ctx.series` appends rounds of numbers and reads them back as per-step count, mean, max and quantiles, sealed per row by the keyring, with raw and rollup tiers that expire. `forze[sqlite]` stores each series in a local file and needs no dependency.
+
 - **The local KMS can keep its master key off the disk.** `PassphraseKeyFile` seals master keys under a passphrase (Argon2id with a parameter floor, AES-256-GCM) and `LockableKeyManagement` boots locked: encrypted calls fail with `core.crypto.locked` (503) until `unlock()`, and `lock()` drops the keys again.
 
 - **`Keyring.purge()` drops every cached data key**, and a keyring purges itself whenever a backend implementing `LockableKeyManagementPort` locks, so no unwrapped data key outlives the master keys.

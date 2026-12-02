@@ -78,6 +78,7 @@ names = [
   "redis",
   "s3",
   "socketio",
+  "sqlite",
   "sqs",
   "temporal",
   "vault",
@@ -147,6 +148,7 @@ names = ["observability", "webauthn", "zstd"]
 "forze_kafka" = { doctrine = "D1" }
 "forze_mcp" = { doctrine = "D1" }
 "forze_duckdb" = { doctrine = "D2" }
+"forze_sqlite" = { doctrine = "D1" }
 
 # Sub-units the extras rule makes visible.
 "forze_identity.authn" = { doctrine = "D1" }

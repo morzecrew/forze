@@ -37,6 +37,18 @@ async def unlock(passphrase: str) -> None:
     kms.unlock(await run_cpu(key_file.unlock, passphrase))
 ```
 
+History kept beside that sealed state goes in a series: `forze_sqlite` stores one file per series, sealed per row by the same keyring. While the keys are locked, every series call fails with `core.crypto.locked`. A file that no longer opens under the unlocked keys is renamed aside, never deleted, and a new one starts:
+
+```python
+from forze.application.contracts.series import SeriesSpec
+from forze_sqlite import SqliteClient, SqliteDepsModule, sqlite_lifecycle_step
+
+HEALTH = SeriesSpec(name="health")  # raw rounds 7 days, hourly rollups 90 days, sealed
+series_deps = SqliteDepsModule(client=SqliteClient(directory="/var/lib/app/history"), series=["health"])
+series_step = sqlite_lifecycle_step()  # closes the files on shutdown
+# in a handler: await ctx.series.command(HEALTH).append(datetime.now(UTC), {"api.latency_ms": 41.0})
+```
+
 All implement the same `KeyManagementPort`, so swapping backends is a one-line change in `CryptoDepsModule`. Each cloud backend ships a client + deps module + lifecycle step; credentials default to the platform's ambient chain (botocore chain / application-default credentials / instance metadata):
 
 ```python
