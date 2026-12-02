@@ -247,17 +247,24 @@ async def _stack(
 
 
 async def _creation(stack: _Stack, credential: str, principal: UUID) -> Callable[[], Awaitable[Any]]:
-    """The creation under test: a passkey registration begun beforehand, or an API-key issue."""
+    """The creation under test: a passkey registration begun beforehand, an API-key issue, or
+    a rotation of a key issued beforehand."""
 
     if credential == "passkey":
         return await stack.ceremony(principal)
 
     identity = AuthnIdentity(principal_id=principal)
+    keys = stack.ctx.authn.api_key_lifecycle(SPEC)
 
-    return lambda: stack.ctx.authn.api_key_lifecycle(SPEC).issue_api_key(identity)
+    if credential == "api_key":
+        return lambda: keys.issue_api_key(identity)
+
+    issued = await stack.in_tx(lambda: keys.issue_api_key(identity))
+
+    return lambda: keys.refresh_api_key(issued.key)
 
 
-CREDENTIALS = pytest.mark.parametrize("credential", ["passkey", "api_key"])
+CREDENTIALS = pytest.mark.parametrize("credential", ["passkey", "api_key", "api_key_rotation"])
 
 # ----------------------- #
 
