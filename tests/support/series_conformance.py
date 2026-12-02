@@ -571,6 +571,24 @@ async def check_a_bucket_of_losses_alone_still_rolls_up(h: SeriesHarness) -> Non
     assert (two_hours.n, two_hours.missing) == (1, 1), "the first hour's loss is not skipped"
 
 
+async def check_a_row_compaction_passed_is_swept_by_reencrypt(h: SeriesHarness) -> None:
+    series = h.engine(h.spec("passed"))
+    rows = h.rows(series.spec)
+    await series.append(T0, {"a": 1.0})
+    await series.compact(T0 + 2 * HOUR)  # the first hour is rolled up and passed
+
+    damaged = int((T0 + 2 * MINUTE).timestamp())
+    await rows.insert(RAW_TIER, damaged, b"damaged")
+
+    unreadable = await _refused(series.range(_all, T0, T0 + 5 * MINUTE, MINUTE))
+    assert unreadable.code == SERIES_ROW_UNREADABLE_CODE
+    assert "reencrypt" in unreadable.summary, "compaction never opens a row it has passed"
+
+    report = await series.reencrypt()
+    assert report.quarantined == 1
+    assert await rows.get(RAW_TIER, damaged) is None
+
+
 SERIES_BATTERY: tuple[Check, ...] = (
     check_a_round_reads_back_as_step_summaries,
     check_rolled_and_raw_hours_give_the_same_buckets,
@@ -591,5 +609,6 @@ SERIES_BATTERY: tuple[Check, ...] = (
     check_a_damaged_canary_sets_the_store_aside,
     check_the_rows_answer_absent_rows,
     check_a_bucket_of_losses_alone_still_rolls_up,
+    check_a_row_compaction_passed_is_swept_by_reencrypt,
 )
 """Every check; each leg runs them sealed and unsealed."""

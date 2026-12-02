@@ -487,6 +487,7 @@ class SeriesEngine(SeriesCommandPort, SeriesQueryPort, SeriesAdminPort):
         serving = [t for t in tiers if t == RAW_TIER or width % t == 0]
         fetched: list[tuple[int, int, bytes]] = []
         lost: dict[int, int] = {}
+        passed: dict[int, int] = {}  # each read tier: how far the next tier has rolled it up
 
         # Planning and fetching see one state: a compaction in between could roll a bucket up
         # and drop its raw rows after the plan sent the read to them.
@@ -494,6 +495,7 @@ class SeriesEngine(SeriesCommandPort, SeriesQueryPort, SeriesAdminPort):
             await self._refuse_unserved(serving, lo, hi, width)
 
             for tier, seg_start, seg_end in await self._segments(serving, lo, hi):
+                passed[tier] = await self._rolled_past(tier)
                 fetched.extend(
                     (tier, at, blob) for at, blob in await self.rows.rows(tier, seg_start, seg_end)
                 )
@@ -511,9 +513,22 @@ class SeriesEngine(SeriesCommandPort, SeriesQueryPort, SeriesAdminPort):
                 if not unopenable(error):
                     raise
 
-                raise self._unreadable(tier, at, error) from None
+                raise self._unreadable(tier, at, error, passed) from None
 
-        return await run_cpu(self._buckets, opened, select, width, lost)
+        return await run_cpu(self._buckets, opened, select, width, lost, passed)
+
+    # ....................... #
+
+    async def _rolled_past(self, tier: int) -> int:
+        """How far the next tier has rolled *tier* up: compaction never revisits rows below."""
+
+        tiers = self.spec.tiers
+        index = tiers.index(tier)
+
+        if index + 1 == len(tiers):
+            return _FOREVER  # nothing rolls the coarsest tier up
+
+        return await self._watermark(tiers[index + 1]) or -_FOREVER
 
     # ....................... #
 
@@ -592,10 +607,18 @@ class SeriesEngine(SeriesCommandPort, SeriesQueryPort, SeriesAdminPort):
 
     # ....................... #
 
-    def _unreadable(self, tier: int, at: int, error: CoreException) -> CoreException:
+    def _unreadable(
+        self,
+        tier: int,
+        at: int,
+        error: CoreException,
+        passed: dict[int, int],
+    ) -> CoreException:
+        # Compaction only opens rows it has not rolled past: the coarsest tier's never, and a
+        # finer row whose move failed after its rollup was stored. `reencrypt` opens them all.
         hint = (
             " Run the admin port's reencrypt to move it into the quarantine."
-            if tier == self.spec.tiers[-1]
+            if at < passed.get(tier, -_FOREVER)
             else " The next compaction moves it into the quarantine."
         )
 
@@ -613,6 +636,7 @@ class SeriesEngine(SeriesCommandPort, SeriesQueryPort, SeriesAdminPort):
         select: Callable[[str], str | None],
         width: int,
         lost: dict[int, int],
+        passed: dict[int, int],
     ) -> dict[str, list[Bucket]]:
         names: dict[str, str | None] = {}
         acc: dict[tuple[str, int], Summary] = {}
@@ -626,7 +650,7 @@ class SeriesEngine(SeriesCommandPort, SeriesQueryPort, SeriesAdminPort):
                 missing[bucket] = missing.get(bucket, 0) + self._fold_row(tier, payload, parts)
 
             except CoreException as error:
-                raise self._unreadable(tier, at, error) from None
+                raise self._unreadable(tier, at, error, passed) from None
 
             for key, part in parts.items():
                 if key not in names:
@@ -652,6 +676,17 @@ class SeriesEngine(SeriesCommandPort, SeriesQueryPort, SeriesAdminPort):
 
     # ....................... #
 
+    def _check_payload(self, tier: int, payload: bytes) -> None:
+        """Decode an opened row as its tier holds it; ``validation`` when it does not."""
+
+        if tier == CANARY_TIER:
+            decode_canary(payload)
+
+        else:
+            self._fold_row(tier, payload, {})
+
+    # ....................... #
+
     async def reencrypt(self, *, chunk_size: int = 500) -> SeriesReencryptReport:
         if chunk_size < 1:
             raise exc.validation("reencrypt chunk_size must be at least 1")
@@ -661,9 +696,9 @@ class SeriesEngine(SeriesCommandPort, SeriesQueryPort, SeriesAdminPort):
         rewritten = skipped = 0
         quarantined: dict[int, int] = {}
 
-        if not self.spec.seals:
-            return SeriesReencryptReport(rewritten=0, skipped_missing=0, quarantined=0)
-
+        # Every row is opened and decoded, sealed or not, so this is also the sweep that moves
+        # aside a row compaction will never open again: the coarsest tier's, or one whose move
+        # failed after its rollup was stored. Only a sealed series rewrites what it opened.
         for tier in (CANARY_TIER, *self.spec.tiers):
             after = -_FOREVER
 
@@ -671,12 +706,16 @@ class SeriesEngine(SeriesCommandPort, SeriesQueryPort, SeriesAdminPort):
                 for at, blob in batch:
                     try:
                         payload = await self._codec.open(tier, at, blob)
+                        self._check_payload(tier, payload)
 
                     except CoreException as error:
                         if not unopenable(error):
                             raise
 
                         await self._quarantine(tier, at, error, quarantined)
+                        continue
+
+                    if not self.spec.seals:
                         continue
 
                     if await self.rows.replace(tier, at, await self._codec.seal(tier, at, payload)):

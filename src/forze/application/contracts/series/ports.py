@@ -88,8 +88,9 @@ class SeriesAdminPort(Protocol):
         ...  # pragma: no cover
 
     def reencrypt(self, *, chunk_size: int = 500) -> Awaitable[SeriesReencryptReport]:
-        """Re-seal every row under the keyring's current key; a row that does not open is
-        moved into the quarantine instead. Unsealed series rewrite nothing.
+        """Re-seal every row under the keyring's current key; a row that does not open or
+        decode is moved into the quarantine instead. An unsealed series rewrites nothing but is
+        swept the same way, so this is how any row compaction will not open again leaves.
         """
 
         ...  # pragma: no cover

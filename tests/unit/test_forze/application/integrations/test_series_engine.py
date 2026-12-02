@@ -151,3 +151,18 @@ async def test_reencrypt_counts_a_row_deleted_under_it_as_skipped() -> None:
         await series.reencrypt(chunk_size=0)
 
     assert refused.value.kind is ExceptionKind.VALIDATION
+
+
+async def test_reencrypt_moves_aside_a_row_that_opens_but_does_not_decode() -> None:
+    state = MockState()
+    rows = MockSeriesRows(state_store=state, name="sweep")
+    ctx = context_from_modules(MockDepsModule(state=state))
+    series = series_engine(ctx, SeriesSpec(name="sweep", encryption="none"), rows)
+    await series.append(T0, {"a": 1.0})
+    await series.compact(T0 + 2 * HOUR)
+    await rows.insert(0, int(T0.timestamp()) + 60, zlib.compress(b"not json"))
+
+    report = await series.reencrypt()
+
+    assert (report.rewritten, report.quarantined) == (0, 1), "unsealed: swept, not rewritten"
+    assert await rows.get(0, int(T0.timestamp()) + 60) is None
