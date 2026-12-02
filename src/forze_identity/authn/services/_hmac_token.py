@@ -7,11 +7,29 @@ from typing import Protocol
 
 import attrs
 
+from forze.base.exceptions import exc
 from forze.base.primitives import secure_random_bytes
 
 from .constants import MIN_SECRET_BYTES
 
 # ----------------------- #
+
+
+MIN_TOKEN_BYTES = 16
+"""Fewest random bytes a minted token or key may carry: 128 bits, past guessing."""
+
+
+def check_token_length(config: str, length: int) -> None:
+    """Refuse a token length under :data:`MIN_TOKEN_BYTES`, or one that is not an integer.
+
+    :raises CoreException: ``configuration``.
+    """
+
+    if type(length) is not int or length < MIN_TOKEN_BYTES:
+        raise exc.configuration(f"{config}.length must be at least {MIN_TOKEN_BYTES} bytes")
+
+
+# ....................... #
 
 
 class TokenConfigLike(Protocol):

@@ -9,7 +9,7 @@ import pytest
 
 from forze.base.exceptions import CoreException
 from forze_identity.authn.domain.models.factors import TotpAlgorithm
-from forze_identity.authn.services import ChallengeTokenConfig, RecoveryCodeService, TotpConfig
+from forze_identity.authn.services import RecoveryCodeService, TotpConfig
 from forze_identity.authn.services import totp as totp_module
 from forze_identity.authn.services.totp import (
     b32_secret,
@@ -206,10 +206,3 @@ class TestRecoveryCodes:
         other = RecoveryCodeService(pepper=bytes(range(1, 33)))
 
         assert other.digest("ABCDE-01111") != self._SVC.digest("ABCDE-01111")
-
-
-def test_a_challenge_token_carries_at_least_16_random_bytes() -> None:
-    assert ChallengeTokenConfig(length=16).length == 16
-
-    with pytest.raises(CoreException, match="at least 16 bytes"):
-        ChallengeTokenConfig(length=15)

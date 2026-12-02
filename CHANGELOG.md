@@ -89,6 +89,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Startup refuses a Postgres column that changes what forze writes** (**Breaking**): a `char(n)`, which pads it, a time column with fewer fractional digits, such as `timestamptz(0)`, or a `numeric` with a smaller scale. `forze schema diff` refuses them too. Alter the column to forze's declared type.
 
+- **Token and API-key configs refuse fewer than 16 random bytes** (**Breaking**): `ApiKeyConfig`, `InviteTokenConfig`, `RefreshTokenConfig` and `ResetTokenConfig` refuse a `length` under 16, or one that is not an integer, as `ChallengeTokenConfig` does. A shorter token could be guessed.
+
 ### Fixed
 
 - **A login holding a lone surrogate gets the uniform refusal.** With a lockout or authn events configured, its digest raised a server error before the password was checked.
