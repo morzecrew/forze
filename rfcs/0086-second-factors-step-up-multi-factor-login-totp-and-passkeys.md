@@ -1,8 +1,8 @@
 # RFC 0086 — Second factors: step-up, multi-factor login, TOTP and passkeys
 
-- **Status:** 🚧 In progress — P1 shipped (#1005), P2 shipped (#1009), P3 shipped (#1013),
-  P4 shipped (#1015), P5 shipped (#1016), P6 in review (#1018). Six phases, one PR each; P4
-  and P5 can run in parallel (§12).
+- **Status:** ✅ Complete — P1 shipped (#1005), P2 shipped (#1009), P3 shipped (#1013),
+  P4 shipped (#1015), P5 shipped (#1016), P6 shipped (#1018). Six phases, one PR each (§12).
+  What stays out is in §8.
 - **Scope:** One design for three issues that share their plumbing.
   - **An authentication context** (P1): how and when a session's holder last proved who they
     are, as RFC 8176 `amr` values and an `auth_time`. It rides on `AuthnIdentity`, the access

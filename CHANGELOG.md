@@ -89,6 +89,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Startup refuses a Postgres column that changes what forze writes** (**Breaking**): a `char(n)`, which pads it, a time column with fewer fractional digits, such as `timestamptz(0)`, or a `numeric` with a smaller scale. `forze schema diff` refuses them too. Alter the column to forze's declared type.
 
+- **Token and API-key configs refuse fewer than 16 random bytes** (**Breaking**): `ApiKeyConfig`, `InviteTokenConfig`, `RefreshTokenConfig` and `ResetTokenConfig` refuse a `length` under 16, or one that is not an integer, as `ChallengeTokenConfig` does. A shorter token could be guessed.
+
 ### Fixed
 
 - **A login holding a lone surrogate gets the uniform refusal.** With a lockout or authn events configured, its digest raised a server error before the password was checked.
@@ -108,6 +110,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`VaultTransitSigner` verifies the tokens it issues right after a Transit key rotation.** It signed with the new key version while verifying, and publishing its JWKS, with the cached old one, so it refused its own tokens for up to `public_key_ttl_seconds`. It now signs with the version it holds.
 
 - **A day-long Postgres lifetime is 24 hours across a DST change.** Counter and idempotency `ttl`, and a durable run's `available_in`, lease, hold and purge window, went in as day-based intervals, which Postgres adds in the session's time zone. They now go in as seconds, as the outbox's delays do.
+
+- **An API-key list holds every key.** Rotated and revoked keys stay as rows, so once a principal had more than 200, `list_api_keys` and `list_principal_api_keys` raised a server error. They now read a page at a time.
 
 ### Security
 

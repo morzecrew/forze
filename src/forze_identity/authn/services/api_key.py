@@ -8,6 +8,7 @@ import attrs
 from forze.base.exceptions import exc
 from forze.base.primitives import secure_random_bytes
 
+from ._hmac_token import check_token_length
 from .constants import MIN_SECRET_BYTES
 
 # ----------------------- #
@@ -38,7 +39,7 @@ class ApiKeyConfig:
     """Optional API key prefix (e.g. ``"sk"``); validated non-empty, no whitespace."""
 
     length: int = 32
-    """Length of the random key material."""
+    """Bytes of random key material, at least 16."""
 
     expires_in: timedelta | None = attrs.field(default=None)
     """Time until issued API keys expire, if applicable."""
@@ -46,6 +47,8 @@ class ApiKeyConfig:
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
+        check_token_length("ApiKeyConfig", self.length)
+
         if self.expires_in is not None and self.expires_in.total_seconds() <= 0:
             raise exc.configuration("Expires in must be positive")
 
