@@ -10848,6 +10848,9 @@ Rows 11, 19 and 20 are settled as leaned.
   - A read adds the quarantined rows of the tiers it reads to each step's `Bucket.missing`.
   - Compaction writes its own losses into the rollup before it quarantines those rows, so none
     is counted twice.
+  - A bucket holding only quarantined rows still rolls up. `reencrypt` opens and decodes every
+    row, sealed or not, and moves any that fails aside, so it sweeps the rows compaction has
+    passed, such as one whose move failed after its rollup was stored.
 - **Because:** found in review. A row `reencrypt` moved aside before its bucket rolled up would
   otherwise leave that bucket reading as complete, and so would a rollup insert that failed
   after its rows had moved.
@@ -10867,3 +10870,18 @@ Rows 11, 19 and 20 are settled as leaned.
   quantiles past the bound the spec promises. The sketch's own default is 0.01.
 - **Class:** `spec-gap`.
 - **Proposed row (`ASSUMED`):** `relative_accuracy` lies in `[0.01, 1)`.
+
+## Decision-row outcomes — 2026-12-02 (RFC 0087 P1)
+
+The maintainer accepted every row proposed by Unit 48. D-436's proposal was narrowed by D-438
+before acceptance, and the two became one row.
+
+| RFC | Row | Outcome | Grade | Decision | From |
+|---|---|---|---|---|---|
+| 0087 | 27 | Accepted | `ASSUMED` | `reencrypt` returns `SeriesReencryptReport` | D-434 |
+| 0087 | 28 | Accepted | `ASSUMED` | No transaction spans a compaction step | D-435 |
+| 0087 | 29 | Accepted | `ASSUMED` | Which failures set a store aside or quarantine a row | D-436, D-438 |
+| 0087 | 30 | Accepted | `ASSUMED` | The caps, the quarantine's lifetime and a tier's coverage, as leaned | D-437 |
+| 0087 | 31 | Accepted | `ASSUMED` | The `required_reach` floor refuses only an unsealed series | D-439 |
+| 0087 | 32 | Accepted | `ASSUMED` | Quarantined rows count toward `missing` once; `reencrypt` sweeps | D-440 |
+| 0087 | 33 | Accepted | `ASSUMED` | `relative_accuracy` is at least 0.01 | D-441 |
