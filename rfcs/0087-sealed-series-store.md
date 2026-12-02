@@ -196,6 +196,7 @@ class Bucket:
     mean: float
     max: float
     quantiles: Mapping[float, float]  # the spec's quantiles, each within relative_accuracy
+    missing: int = 0                  # rows of this step moved into the quarantine (§5.5)
 
 @final
 @attrs.define(slots=True, frozen=True, kw_only=True)
@@ -283,7 +284,8 @@ compacts is refused, as a document write is.
 seconds.
 
 - **Raw blob:** the round, `{key: value}`.
-- **Rollup blob:** one bucket, `{key: [n, sum, max, zero_count, {bin: count}]}`.
+- **Rollup blob:** one bucket, `{"m": missing, "s": {key: [n, sum, max, zero_count, {bin: count}]}}`,
+  where `missing` counts the rows of the bucket moved into the quarantine (§5.5).
 
 Either is encoded as compact JSON and compressed with `zlib`, then sealed.
 
@@ -308,6 +310,13 @@ Either is encoded as compact JSON and compressed with `zlib`, then sealed.
 **Canary.** Each store holds one canary row, tier `-1` at `0`, written on creation and sealed
 like any other. §5.7 opens it to tell a store that opens from one that does not, even when the
 store holds no data yet.
+
+The canary also records the store's **shape**: its rollup steps and its `relative_accuracy`.
+A spec whose shape differs is refused with `configuration`, code `core.series.shape_changed`.
+The store is not set aside, because its rows are sound. A stored sketch's bins mean nothing
+under another accuracy, so reading them would give wrong quantiles without an error. The
+rows of a dropped tier would never be read or expire. `raw_keep`, the keeps and the caps may
+change freely.
 
 **Sketches and sizes.** Every quantile in a `Bucket` comes from a `DDSketch` at the spec's
 `relative_accuracy`. A rollup bucket loads its sketch, and raw values in a bucket still open
@@ -346,6 +355,9 @@ The sketch needs a serialized form, so P1 adds `DDSketch.to_bins()` and
   `n`, `sum`, `max` and a merged sketch, and writes one sealed row. A rollup of the same bucket is
   deterministic, so a second compactor writes the same row, and the adapter's insert ignores the
   duplicate.
+- **Readiness.** A raw bucket is finished when its end is at or before `now`. A coarser bucket
+  is rolled only once the finer tier's watermark covers all of it. After a backlog, the daily
+  tier then never rolls a day whose hours are still being caught up.
 - **Watermark.** Each tier's watermark is the end of its newest row. A rollup tier never rolls a
   bucket below its own watermark, and `append` refuses `at` below the first rollup tier's
   watermark (`point_late`).
@@ -359,6 +371,12 @@ The sketch needs a serialized form, so P1 adds `DDSketch.to_bins()` and
     bucket up without it.
   - Left in place, the row would fail every later compaction, and so every later `append`.
     Moved aside, it stays readable for an operator and stops blocking the store.
+  - The rollup records how many rows went aside as its `missing`. The count is summed into
+    every coarser rollup, and every read of that step reports it in `Bucket.missing`, so a
+    partial summary is never silent.
+  - A bucket whose every row went aside still gets a rollup row, holding no keys and its
+    `missing` count, so the loss travels up the tiers. A read then shows that step as a gap,
+    not as a wrong number.
   - Compaction never opens a row of the coarsest tier, since no tier rolls it up. Such a row is
     moved aside by `reencrypt`, which opens every row (§5.8). Until then, a read over it raises
     `row_unreadable`, and the message names `reencrypt`.
@@ -369,6 +387,16 @@ The sketch needs a serialized form, so P1 adds `DDSketch.to_bins()` and
 
 `append` runs `compact(now=at)` itself, which is all a single-process app needs. An app that
 writes rarely, or wants retention applied on a schedule, calls `compact` through the admin port.
+
+**The clock.** `append` compacts with the earlier of its round's time and the process clock
+(`utcnow()`). A round stamped in the future then cannot advance retention and delete
+history that is still within `keep`. Explicit `compact(now)` calls take the caller's `now`.
+
+**Cost.** One call reads at most `catch_up` buckets per tier. A raw bucket holds one row per
+round, so a call reads at most `catch_up × first step ÷ round interval` raw rows. With
+per-second rounds and an hourly first tier, that is up to 86,400 rows. The spec author
+chooses `catch_up` and the first step against the round rate. Drops are one indexed
+range delete per tier.
 
 `append` commits its raw row first, and runs the compaction step in a transaction of its own
 after it. If that step fails for any other reason, such as the keys locking mid-step or an I/O
@@ -444,9 +472,11 @@ key change an app makes:
   - A row deleted by compaction meanwhile counts as `skipped_missing`, as
     `reencrypt_documents` counts one.
   - Raw rows age out within `raw_keep` anyway, so most of the work is the rollups.
-  - A row that does not open is moved into the quarantine, as compaction moves one, and logged.
-    One bad row then cannot abort every pass. `reencrypt` is also how a damaged row of the
-    coarsest tier leaves the store (§5.5).
+  - A row that fails to authenticate or is damaged is moved into the quarantine, as compaction
+    moves one, and logged. One bad row then cannot abort every pass. `reencrypt` is also how a
+    damaged row of the coarsest tier leaves the store (§5.5).
+  - Locked keys (`core.crypto.locked`) or an unreachable key backend stop the pass. They are
+    never read as a row that does not open.
 
 ### 5.9 The SQLite adapter
 
@@ -585,6 +615,10 @@ Its extra is empty, because `sqlite3` is in the standard library.
 - **Sketch size at high frequency.** At 720 rounds an hour, an hourly rollup is about 33 KB
   (§5.4), and raw rows dominate anyway, at about 300 MB per 7 days. The spec's `raw_keep` and
   round rate are the knobs. The docs carry the table, so the cost is chosen, not found.
+- **A large bucket stalls one append.** Rolling a bucket reads all of its rows (§5.5), and
+  `catch_up` bounds buckets, not rows. A spec with a coarse first step over frequent rounds
+  makes the append that finishes a bucket pay for all of it. A row budget per call, with a
+  partial fold carried across calls, waits for demand (P2).
 - **Read as an encrypted database.** Per-row sealing protects values at rest and binds rows to
   their place. It does not hide row counts, sizes or times, and the docs say so.
 - **A set-aside that hides a recoverable store.** A wrong key file installed by mistake sets
@@ -638,6 +672,10 @@ settles and logs rows 11, 19 and 20. Row 21 stays demand-gated for P2.
 | 20 | `OPEN` | **Where a tier's coverage starts, for `step_unserved`.** The lean is the tier's oldest row, not `now - keep` (§10). |
 | 21 | `OPEN` | **A `settle` delay before a bucket rolls up (P2).** The lean is none until `point_late` is seen after a clock step, then one minute by default (§10). |
 | 22 | `ASSUMED` | **Rollup steps grow strictly**: each is a whole multiple of the one before, at least twice it. The step is the tier's id in every row and in the AAD, so two tiers with one step would share rows. |
+| 23 | `ASSUMED` | **A store's shape is fixed at creation.** The canary records the rollup steps and `relative_accuracy`, and a spec that differs is refused (`core.series.shape_changed`), not set aside. Stored bins mean nothing under another accuracy, and a dropped tier's rows would never expire. |
+| 24 | `ASSUMED` | **A coarser bucket rolls only once the finer tier's watermark covers it.** A backlog can then never roll a day from half its hours. |
+| 25 | `ASSUMED` | **A rollup carries `missing`**, the rows of its bucket moved into the quarantine, summed up the tiers and reported per step in `Bucket.missing`. A bucket whose every row went aside still gets a keyless rollup row. |
+| 26 | `ASSUMED` | **`append` compacts with the earlier of its round's time and `utcnow()`.** A future-stamped round cannot advance retention. |
 
 ## 12. Phasing
 
@@ -648,8 +686,9 @@ settles and logs rows 11, 19 and 20. Row 21 stays demand-gated for P2.
   - the mock adapter, `forze_sqlite`, the conformance battery, docs and the example.
 
   Rows 11, 19 and 20 are settled in it.
-- **P2, demand-gated:** a `settle` delay before rolling a bucket. It ships only if `point_late`
-  shows up after clock steps (§9).
+- **P2, demand-gated:**
+  - a `settle` delay before rolling a bucket, if `point_late` shows up after clock steps (§9);
+  - a row budget per compaction call, if a store's buckets make one append stall (§9).
 - **P3, demand-gated:**
   - the Postgres adapter, with tenant-scoped series and AAD `v2`;
   - its migration through `forze schema sql`;
