@@ -648,7 +648,8 @@ public key a signature can be checked with, a credential id of at most 1023 byte
 refuses an inactive principal as a login does; inside a transaction on Postgres, as the kit runs
 it on `tx_route`, under a row lock that lasts until the passkey commits, so registrations of one
 principal count one after the other and a concurrent deactivation closes the new passkey or
-refuses it. Outside a transaction, or on Mongo, the count
+refuses it. That needs read committed, the Postgres default: at repeatable read or serializable
+the count reads a snapshot taken before the lock's wait. Outside a transaction, or on Mongo, the count
 and the insert are separate writes and concurrent registrations can overrun `max_credentials`.
 A hinted login lists exactly that many ids. A refused registration in the kit's transaction
 leaves its ceremony unspent until it expires.

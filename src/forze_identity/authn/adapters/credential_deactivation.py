@@ -109,7 +109,8 @@ class AuthnCredentialDeactivationHelper:
     principal's row is read ``for_update`` after its password account and before its other
     credentials. An API-key issue and a passkey registration lock that row before they write,
     so one that took it first has committed before the API keys and passkeys are read here, and
-    one that comes later finds the principal deactivated. ``None`` where no creation locks a
+    one that comes later finds the principal deactivated, at read committed (above it, the reads
+    here see the snapshot taken before the lock's wait). ``None`` where no creation locks a
     principal (``eligibility="allow_all"``), and on a backend whose locking read excludes nothing
     (Mongo, the mock): there a credential created during the deactivation can stay active."""
 

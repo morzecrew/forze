@@ -243,8 +243,10 @@ class WebAuthnAdapter(WebAuthnVerifierPort, WebAuthnCeremonyPort):
     transaction on Postgres it locks the principal's row until the passkey commits, so two
     registrations of one principal count one after the other, and a deactivation, which takes
     that row before it closes the principal's passkeys, either closes the new one or refuses it.
-    Outside a transaction, and where a locking read excludes nothing (Mongo, the mock), the
-    count and the insert are separate writes and both races remain. ``None`` skips the read."""
+    That holds at read committed, the Postgres default: above it the count reads the snapshot
+    taken before the lock's wait, and misses a passkey committed during it. Outside a
+    transaction, and where a locking read excludes nothing (Mongo, the mock), the count and the
+    insert are separate writes and both races remain. ``None`` skips the read."""
 
     # ....................... #
 
