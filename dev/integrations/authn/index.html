@@ -7404,11 +7404,15 @@ session into one whose <code>auth_time</code> is now. Turn it on in the spec and
 <p><code>build_authn_registry(spec)</code> then registers <code>reauthenticate</code> behind <code>AuthnRequired</code>, and
 <code>attach_authn_routes</code> serves it as <code>POST /reauthenticate</code> with a <code>{"password": ...}</code> body, or
 <code>{"totp_code": ...}</code> on a route that also offers TOTP (<code>MfaPolicy(factors={"totp"})</code> and
-<code>AuthnDepsModule(totp=...)</code>). It answers a token pair like login. In cookie mode it rotates
+<code>AuthnDepsModule(totp=...)</code>). On a route with <a href="#passkeys">passkeys</a>, <code>reauthenticate_begin</code>
+(<code>POST /reauthenticate/options</code>) answers request options listing the principal's passkeys and
+a <code>ceremony_id</code>, bound to the caller's session; the browser's answer goes to
+<code>POST /reauthenticate</code> as <code>{"ceremony_id": ..., "credential": ...}</code>. It answers a token pair
+like login. In cookie mode it rotates
 both cookies behind the same CSRF gate. Without <code>MfaPolicy(reauthentication=True)</code> nothing registers, so the routes and the
 OpenAPI document stay as they were.</p>
-<p><strong>What changes.</strong> The new tokens carry the checked factor's <code>amr</code> alone, <code>pwd</code> or <code>otp</code>, and an
-<code>auth_time</code> of now. The methods are replaced, not merged: one <code>auth_time</code> cannot say which of several methods was
+<p><strong>What changes.</strong> The new tokens carry the checked factor's <code>amr</code> alone, <code>pwd</code>, <code>otp</code>, or a
+passkey's <code>hwk</code> or <code>swk</code> (with <code>mfa</code> when it verified the user), and an <code>auth_time</code> of now. The methods are replaced, not merged: one <code>auth_time</code> cannot say which of several methods was
 recent, so a password re-check after a two-factor login does not satisfy a guard asking for
 <code>otp</code>. The old session is marked rotated, as a refresh marks it. Its access token stops
 verifying at once, except under <code>session_binding="family"</code>, where it verifies until it expires,
@@ -7422,8 +7426,8 @@ latest window ends. So failed logins and wrong re-checks reach the threshold tog
 guessing here locks the password login as well. A right password resets the login keys; the
 principal key is shared with the other factors and only expires with its window, so a right
 password never clears another factor's guessing run. A principal
-without a password account counts on its principal key alone, and so does a TOTP code, which
-has no login string: wrong codes lock re-checks, not the password login. A code is accepted
+without a password account counts on its principal key alone, and so do a TOTP code and a
+passkey, which have no login string: wrong ones lock re-checks, not the password login. A code is accepted
 once, so one already used to confirm or re-check is refused. <code>AuthnDepsModule</code> refuses
 <code>reauthentication</code> routes without <code>lockout</code> (<code>reauthentication_lockout_missing</code>) unless you pass
 <code>acknowledge_no_lockout=True</code>, and routes missing from <code>token_lifecycle</code>
@@ -7458,7 +7462,15 @@ once, so one already used to confirm or re-check is refused. <code>AuthnDepsModu
 <td><code>invalid_credentials</code> (401)</td>
 </tr>
 <tr>
-<td>a body with neither or both of <code>password</code> and <code>totp_code</code></td>
+<td>a passkey that fails, answers another session's ceremony, or any passkey on a route without them</td>
+<td><code>invalid_credentials</code> (401)</td>
+</tr>
+<tr>
+<td><code>reauthenticate_begin</code> for a principal without a passkey</td>
+<td><code>factor_unavailable</code> (400)</td>
+</tr>
+<tr>
+<td>a body without exactly one of <code>password</code>, <code>totp_code</code> and <code>credential</code>, or a <code>credential</code> without its <code>ceremony_id</code></td>
 <td>validation error (422)</td>
 </tr>
 <tr>
@@ -7475,8 +7487,9 @@ once, so one already used to confirm or re-check is refused. <code>AuthnDepsModu
 it, and <code>reauthenticate</code> can rotate it into a session with a full context. A tenant switch
 from it writes no <code>amr</code> claim.</p>
 <p>Events: a wrong factor emits <code>LOGIN_FAILED</code> with <code>details</code> <code>stage="reauthenticate"</code> and
-<code>factor</code> <code>"password"</code> or <code>"totp"</code>, and a right one <code>REAUTHENTICATED</code>. The mock module serves the
-operation over its seeded passwords, refuses every TOTP code, and counts on its own <code>lockout</code>;
+<code>factor</code> <code>"password"</code>, <code>"totp"</code> or <code>"webauthn"</code>, and a right one <code>REAUTHENTICATED</code>. The mock
+module serves the operation over its seeded passwords, refuses every TOTP code and passkey,
+starts no passkey check, and counts on its own <code>lockout</code>;
 without one it refuses the same way,
 unless <code>MockDepsModule(acknowledge_no_lockout=True)</code>.</p>
 <h2 id="totp-and-recovery-codes">TOTP and recovery codes<a class="headerlink" href="#totp-and-recovery-codes" title="Permanent link">&para;</a></h2>
@@ -7602,9 +7615,11 @@ by <code>authn_challenge_purge_lifecycle_step()</code> on an interval. Disabling
 deletes the row, and deactivating a principal marks its credential inactive.</p>
 <h2 id="multi-factor-login">Multi-factor login<a class="headerlink" href="#multi-factor-login" title="Permanent link">&para;</a></h2>
 <p>A password alone lets in anyone who learned it. A multi-factor login asks a principal that
-enrolled TOTP for a code after the password, and can require every principal to enrol one.
-Until the second factor passes, the login issues no tokens and sets no cookie.</p>
-<p>Set a mode on the policy, and add the route to <code>mfa</code> beside its TOTP and recovery-code routes:</p>
+enrolled TOTP or a passkey for it after the password, asks a passkey login for the password
+or a code, and can require every principal to enrol a factor. Until the second factor passes,
+the login issues no tokens and sets no cookie.</p>
+<p>Set a mode on the policy, and add the route to <code>mfa</code> beside its TOTP, passkey and
+recovery-code routes:</p>
 <div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">forze.application.contracts.authn</span><span class="w"> </span><span class="kn">import</span> <span class="n">AuthnSpec</span><span class="p">,</span> <span class="n">MfaPolicy</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">forze_identity.authn</span><span class="w"> </span><span class="kn">import</span> <span class="n">AuthnDepsModule</span><span class="p">,</span> <span class="n">LockoutConfig</span><span class="p">,</span> <span class="n">TotpConfig</span>
 
@@ -7640,12 +7655,12 @@ so there is no new table or secret.</p>
 <tr>
 <td><code>mode</code></td>
 <td><code>"off"</code></td>
-<td><code>off</code>: never ask. <code>optional</code>: ask a principal that holds an offered factor; one that holds none, or only recovery codes, logs in with its password. <code>required</code>: ask everyone, and have a principal without a factor enrol TOTP while logging in</td>
+<td><code>off</code>: never ask. <code>optional</code>: ask a principal that holds an offered factor; one that holds none, or only recovery codes, logs in with its first factor. <code>required</code>: ask everyone, and have a principal without a factor enrol TOTP or a passkey while logging in</td>
 </tr>
 <tr>
 <td><code>factors</code></td>
 <td><code>frozenset()</code></td>
-<td>the second factors offered: <code>totp</code>, <code>recovery_code</code>, <code>password</code></td>
+<td>the second factors offered: <code>totp</code>, <code>webauthn</code>, <code>recovery_code</code>, <code>password</code></td>
 </tr>
 <tr>
 <td><code>ticket_ttl</code></td>
@@ -7660,26 +7675,32 @@ so there is no new table or secret.</p>
 <tr>
 <td><code>passkey_uv_satisfies_mfa</code></td>
 <td><code>True</code></td>
-<td>whether a passkey with user verification completes a login alone; nothing reads it until passkeys join the multi-factor login</td>
+<td>whether a passkey that verified its user completes a login alone, as two factors in one check</td>
 </tr>
 </tbody>
 </table>
-<p><code>optional</code> is per principal, not per login: whoever enrolled is always asked. A policy that
-can never ask is refused when it is built (<code>mfa_policy_unsatisfiable</code>): a mode other than
-<code>off</code> without <code>totp</code> or <code>password</code> among the factors, since recovery codes alone never ask,
-and <code>required</code> without <code>totp</code>, since a principal without a factor could then never log in.
-On a route with password logins the spec also refuses a mode other than <code>off</code> without
-<code>totp</code>: the password is their first factor, so <code>password</code> is never asked. With <code>off</code>, the
+<p><code>optional</code> is per principal, not per login: whoever enrolled is always asked. A factor of the
+first factor's own family is never asked: a password login is not asked for the password, nor
+a passkey login for a passkey. A policy that can never ask is refused when it is built
+(<code>mfa_policy_unsatisfiable</code>): a mode other than <code>off</code> without <code>totp</code>, <code>webauthn</code> or
+<code>password</code> among the factors, since recovery codes alone never ask, and <code>required</code> without
+<code>totp</code> or <code>webauthn</code>, since a principal without a factor could then never log in. The spec
+also refuses a mode other than <code>off</code> on a route with password logins without <code>totp</code> or
+<code>webauthn</code>, and <code>required</code> on a route with passkey logins, <code>passkey_uv_satisfies_mfa=False</code>
+and no <code>totp</code>: such a passkey login could enrol nothing but another passkey. With <code>off</code>, the
 default, nothing registers, the login's body and OpenAPI schema stay as they were, and no
 <code>MfaDepKey</code> is resolved.</p>
-<p><strong>The login.</strong> With a mode other than <code>off</code>, <code>password_login</code> declares
-<code>AuthnLoginResponseDTO</code>, the token response plus four optional fields. When a second factor is
-due it answers them and no tokens:</p>
+<p><strong>The login.</strong> With a mode other than <code>off</code>, <code>password_login</code> and <code>webauthn_login_finish</code>
+declare <code>AuthnLoginResponseDTO</code>, the token response plus four optional fields. When a second
+factor is due they answer them and no tokens:</p>
 <div class="highlight"><pre><span></span><code><span class="p">{</span><span class="nt">"mfa_required"</span><span class="p">:</span><span class="w"> </span><span class="kc">true</span><span class="p">,</span><span class="w"> </span><span class="nt">"ticket"</span><span class="p">:</span><span class="w"> </span><span class="s2">"…"</span><span class="p">,</span><span class="w"> </span><span class="nt">"factors"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="s2">"totp"</span><span class="p">,</span><span class="w"> </span><span class="s2">"recovery_code"</span><span class="p">],</span>
 <span class="w"> </span><span class="nt">"enrolment_required"</span><span class="p">:</span><span class="w"> </span><span class="kc">false</span><span class="p">,</span><span class="w"> </span><span class="nt">"access_token_type"</span><span class="p">:</span><span class="w"> </span><span class="s2">"Bearer"</span><span class="p">}</span>
 </code></pre></div>
-<p><code>factors</code> lists what the principal can use: TOTP when it holds one, and recovery codes when
-some are left. When the login needs nothing more, it answers tokens as before. <code>refresh_tokens</code>
+<p><code>factors</code> lists what the principal can use: TOTP when it holds one, a passkey when it holds
+an active one, the password after a passkey when the principal has a password account, and
+recovery codes when some are left. A passkey that verified its user completes the login
+alone, unless <code>passkey_uv_satisfies_mfa=False</code>. When the login needs nothing more, it answers
+tokens as before. <code>refresh_tokens</code>
 and the tenant switch keep the plain token response under every mode.</p>
 <p><strong>Completing it.</strong> Two anonymous operations take the ticket in the body, so list both paths in
 <code>anonymous_paths</code>, like <code>/login</code>:</p>
@@ -7696,40 +7717,53 @@ and the tenant switch keep the plain token response under every mode.</p>
 <tr>
 <td><code>mfa_verify</code></td>
 <td><code>POST /mfa/verify</code></td>
-<td><code>ticket</code> and one of <code>totp_code</code>, <code>recovery_code</code>; plus <code>enrolment_id</code> on an enrolment ticket</td>
+<td><code>ticket</code> and one of <code>totp_code</code>, <code>recovery_code</code>, <code>password</code>, or <code>ceremony_id</code> with <code>credential</code>; plus <code>enrolment_id</code> for a TOTP enrolment</td>
 <td>the token pair; in cookie mode it sets both cookies behind the CSRF gate, like login</td>
 </tr>
 <tr>
 <td><code>mfa_challenge</code></td>
 <td><code>POST /mfa/challenge</code></td>
-<td><code>ticket</code> and <code>factor</code> (<code>totp</code>)</td>
-<td>on an enrolment ticket with <code>factor</code> <code>totp</code>, a TOTP enrolment: the secret, its URI and an <code>enrolment_id</code>, returned once</td>
+<td><code>ticket</code> and <code>factor</code> (<code>totp</code> or <code>webauthn</code>)</td>
+<td>for <code>webauthn</code>, request options listing the principal's passkeys and a <code>ceremony_id</code>, bound to the ticket; on an enrolment ticket, creation options for <code>webauthn</code>, or for <code>totp</code> a TOTP enrolment: the secret, its URI and an <code>enrolment_id</code>, returned once</td>
 </tr>
 </tbody>
 </table>
-<p>The tokens carry <code>amr</code> holding both factors and <code>mfa</code> (<code>pwd</code>, <code>otp</code> and <code>mfa</code>; a recovery code
-adds <code>recovery</code> instead of <code>otp</code>), and <code>auth_time</code> from the password. That is the older check,
-so a <a href="#step-up">step-up</a> guard shorter than the gap between the two factors refuses right
-after the login, and the user re-checks once.</p>
-<p><strong>Enrolment under <code>required</code>.</strong> A principal with no TOTP gets an enrolment ticket
-(<code>enrolment_required</code> is true, <code>factors</code> is <code>["totp"]</code>). The client calls <code>mfa_challenge</code> for
-the secret, shows the QR code, and sends the first code with the <code>enrolment_id</code> to
-<code>mfa_verify</code>, which confirms the enrolment and completes the login. Until a principal enrols,
-its password alone protects it: whoever holds that password can enrol their own
-authenticator and get in. Have users enrol before you switch the mode to <code>required</code>.</p>
-<p><strong>Lockout.</strong> A ticket carries the password login's lockout key, so wrong second factors count
-on the same key as wrong passwords, and enough of them lock the password login itself. They
+<p>On a route offering passkeys, <code>mfa_challenge</code> declares <code>AuthnMfaChallengeDTO</code>, which holds
+either answer, and the route drops the fields of the other; any other route keeps the TOTP
+enrolment's own body. The tokens carry <code>amr</code> holding both factors and <code>mfa</code>: <code>pwd</code> and <code>otp</code>,
+<code>hwk</code> or <code>swk</code> for a passkey, <code>recovery</code> for a recovery code. <code>auth_time</code> is the first
+factor's. That is the older check, so a <a href="#step-up">step-up</a> guard shorter than the gap between
+the two factors refuses right after the login, and the user re-checks once.</p>
+<p><strong>Enrolment under <code>required</code>.</strong> A principal with no factor to ask gets an enrolment ticket
+(<code>enrolment_required</code> is true, and <code>factors</code> lists the offered <code>totp</code> and <code>webauthn</code>, never
+the first factor's family). For TOTP, the client calls <code>mfa_challenge</code> for the secret, shows
+the QR code, and sends the first code with the <code>enrolment_id</code> to <code>mfa_verify</code>, which confirms
+the enrolment and completes the login. For a passkey, <code>mfa_challenge</code> answers creation
+options, and <code>mfa_verify</code> stores the passkey the browser created and completes the login; a
+registration begun on <code>/webauthn/register/options</code> does not answer the ticket, nor the
+ticket's on <code>/webauthn/register</code>. A
+passkey that did not verify its user, on a route whose passkeys need not, with nothing but
+another passkey to enrol, is refused with <code>mfa_factor_unavailable</code> rather than handed a ticket
+that could never complete. Until a principal enrols, its first factor alone protects it:
+whoever holds that password can enrol their own authenticator and get in. Have users enrol
+before you switch the mode to <code>required</code>.</p>
+<p><strong>Lockout.</strong> A ticket carries the first factor's lockout key, the password login's or the
+passkey's, so wrong second factors count on the same key as wrong first factors, and enough
+of them lock that login itself. A wrong password after a passkey also counts on the keys of
+the account's logins, as a failed login does. They
 also count on the principal's own key, which every login of the account shares, as
 <code>reauthenticate</code> does, so starting tickets under the username and then the email buys no more
 guesses. Only the step that completes the login resets the login key: a right password between
 wrong codes does not. The principal's key only expires with its window. Without
 <code>lockout</code> the module is refused (<code>mfa_lockout_missing</code>) unless you pass
 <code>acknowledge_no_lockout=True</code>, and so are <code>mfa</code> routes missing from <code>token_lifecycle</code>
-(<code>mfa_token_lifecycle_missing</code>) or from <code>totp</code> (<code>mfa_factor_unwired</code>). A policy offering
-recovery codes on a route missing from <code>recovery_codes</code> is refused when the route's operations
-are built.</p>
+(<code>mfa_token_lifecycle_missing</code>) or from both <code>totp</code> and <code>webauthn</code> without enabling the
+<code>webauthn</code> method (<code>mfa_factor_unwired</code>). A policy offering a factor the route does not wire
+(recovery codes on a route missing from <code>recovery_codes</code>, say, passkeys on a route that only
+enables the method, or <code>password</code> without <code>kernel.password</code>) is refused when the route's
+operations are built.</p>
 <p><strong>What it refuses.</strong> Every check runs in this order, and none of the answers says anything
-about the account: the caller already passed the password.</p>
+about the account: the caller already passed the first factor.</p>
 <table>
 <thead>
 <tr>
@@ -7751,11 +7785,11 @@ about the account: the caller already passed the password.</p>
 <td><code>login_locked</code> (429)</td>
 </tr>
 <tr>
-<td>a wrong, spent or another principal's code, or another principal's enrolment</td>
-<td><code>invalid_credentials</code> (401): ask for the code again</td>
+<td>a wrong, spent or another principal's code, another principal's enrolment, a wrong password, a passkey that fails or answers another ticket's ceremony, a failed passkey registration</td>
+<td><code>invalid_credentials</code> (401): ask for the factor again</td>
 </tr>
 <tr>
-<td>a body with neither or both of <code>totp_code</code> and <code>recovery_code</code>, or a blank one</td>
+<td>a body without exactly one factor, a blank code or password, or a <code>credential</code> without its <code>ceremony_id</code></td>
 <td>validation error (422), before an attempt is spent</td>
 </tr>
 </tbody>
@@ -7771,9 +7805,9 @@ locked one <code>LOGIN_LOCKED</code>. <code>LOGIN_SUCCEEDED</code> fires once, w
 implement the multi-factor login.</p>
 <h2 id="passkeys">Passkeys<a class="headerlink" href="#passkeys" title="Permanent link">&para;</a></h2>
 <p>A passkey is a key pair held by the user's device or security key: the browser signs a
-server-chosen challenge with it, so there is no shared secret to phish or leak. In this release
-the identity plane verifies passkeys and runs their ceremonies; the kit operations and routes
-that expose them come in a later release.</p>
+server-chosen challenge with it, so there is no shared secret to phish or leak. A passkey logs
+a principal in alone, completes a <a href="#multi-factor-login">multi-factor login</a> as either factor,
+and serves as a <a href="#reauthenticate">re-check</a>.</p>
 <p>Install the extra beside <code>authn</code>. It brings Yubico's <code>fido2</code>, whose parsers forze uses:</p>
 <div class="highlight"><pre><span></span><code>uv<span class="w"> </span>add<span class="w"> </span><span class="s1">'forze[authn,webauthn]'</span>
 </code></pre></div>
@@ -7808,6 +7842,79 @@ management (<code>WebAuthnCredentialLifecycleDepKey</code>: list, rename and rev
 administrator). A ceremony answers the options JSON the browser passes to
 <code>navigator.credentials.create()</code> or <code>.get()</code>, and a single-use <code>ceremony_id</code> to send back with
 the browser's response.</p>
+<p><strong>Operations and routes.</strong> <code>build_authn_registry(spec)</code> registers the passkey operations for a
+spec that enables <code>webauthn</code> or offers it in <code>MfaPolicy.factors</code>; the login only where it is
+enabled, and the admin operations only with <code>admin_guards</code>. <code>attach_authn_routes</code> serves them:</p>
+<table>
+<thead>
+<tr>
+<th>Operation</th>
+<th>Route</th>
+<th>Guard</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>webauthn_register_begin</code></td>
+<td><code>POST /webauthn/register/options</code></td>
+<td><code>AuthnRequired</code>, and a factor check within <code>recheck_window</code></td>
+</tr>
+<tr>
+<td><code>webauthn_register_finish</code></td>
+<td><code>POST /webauthn/register</code> (201)</td>
+<td><code>AuthnRequired</code>, and a factor check within <code>recheck_window</code></td>
+</tr>
+<tr>
+<td><code>webauthn_login_begin</code></td>
+<td><code>POST /webauthn/login/options</code></td>
+<td>anonymous</td>
+</tr>
+<tr>
+<td><code>webauthn_login_finish</code></td>
+<td><code>POST /webauthn/login</code></td>
+<td>anonymous; in cookie mode it sets both cookies behind the CSRF gate, like login</td>
+</tr>
+<tr>
+<td><code>list_webauthn_credentials</code></td>
+<td><code>GET /webauthn/credentials</code></td>
+<td><code>AuthnRequired</code></td>
+</tr>
+<tr>
+<td><code>rename_webauthn_credential</code></td>
+<td><code>PATCH /webauthn/credentials/{id}</code> (204)</td>
+<td><code>AuthnRequired</code></td>
+</tr>
+<tr>
+<td><code>revoke_webauthn_credential</code></td>
+<td><code>DELETE /webauthn/credentials/{id}</code> (204)</td>
+<td><code>AuthnRequired</code>, and a factor check within <code>recheck_window</code></td>
+</tr>
+<tr>
+<td><code>list_principal_webauthn_credentials</code></td>
+<td><code>GET /admin/principals/{id}/webauthn-credentials</code></td>
+<td><code>admin_guards</code></td>
+</tr>
+<tr>
+<td><code>revoke_principal_webauthn_credential</code></td>
+<td><code>DELETE /admin/webauthn-credentials/{id}</code> (204)</td>
+<td><code>admin_guards</code></td>
+</tr>
+<tr>
+<td><code>reauthenticate_begin</code></td>
+<td><code>POST /reauthenticate/options</code></td>
+<td><code>AuthnRequired</code>; with <code>MfaPolicy(reauthentication=True)</code></td>
+</tr>
+</tbody>
+</table>
+<p>A passkey logs in alone, so adding one asks for a recent factor check, as removing one does:
+a stolen session cannot plant its own. The finish is checked as it starts too, so a check
+that lapsed after the begin stores nothing. <code>{id}</code> is the <code>credential_id</code> the listing answers.
+The login completes as <code>password_login</code> does: the assertion is checked outside the
+transaction, the <a href="#multi-factor-login">multi-factor</a> step runs under a mode other than <code>off</code>,
+and the tokens are issued inside it. List both login paths in <code>anonymous_paths</code>. Each call to
+<code>/webauthn/login/options</code> writes a ceremony row before any factor passes, so rate-limit it at
+the edge, as <code>/password-reset/request</code>; so does each <code>/mfa/challenge</code> for a passkey, for the
+life of its ticket.</p>
 <p><strong>Configuration.</strong> <code>WebAuthnConfig</code> refuses at startup what a browser could never accept:</p>
 <table>
 <thead>
@@ -7893,8 +8000,8 @@ keyed by the credential id in a space of its own, and emits <code>LOGIN_SUCCEEDE
 and <code>LOGIN_LOCKED</code> with <code>method</code> and <code>credential</code> in their details, as passwords do. A
 deactivated principal is refused by eligibility. Under a <a href="#multi-factor-login">multi-factor</a>
 mode other than <code>off</code>, a passkey is a first factor like a password: a right one neither resets
-its lockout key nor emits <code>LOGIN_SUCCEEDED</code>, which the step completing the login does.
-Passkeys join the multi-factor login, as a first factor and as a second, in a later release.</p>
+its lockout key nor emits <code>LOGIN_SUCCEEDED</code>, which the step completing the login does, unless
+it verified the user and completes the login alone.</p>
 <p><strong>Registration.</strong> <code>begin_registration</code> answers creation options whose <code>excludeCredentials</code>
 lists the principal's passkeys. <code>finish_registration</code> checks the same first steps with
 <code>webauthn.create</code>, then requires attestation <code>none</code>, a key algorithm from <code>algorithms</code>, a

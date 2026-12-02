@@ -11633,10 +11633,19 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 <p><strong>Factor events.</strong> TOTP enrolment and removal, and passkey registration and revocation, emit <code>FACTOR_ENROLLED</code> and <code>FACTOR_REMOVED</code>; generating recovery codes emits <code>RECOVERY_CODES_GENERATED</code>.</p>
 </li>
 <li>
-<p><strong>Passkeys (WebAuthn).</strong> Install <code>forze[webauthn]</code>, enable <code>"webauthn"</code> on a route and pass <code>AuthnDepsModule(webauthn=..., webauthn_config=WebAuthnConfig(...))</code>: passkeys register, log in through <code>authenticate_with_webauthn</code> with the lockout and events, and are listed and revoked. Routes come later.</p>
+<p><strong>Passkeys (WebAuthn).</strong> Install <code>forze[webauthn]</code>, enable <code>"webauthn"</code> on a route and pass <code>AuthnDepsModule(webauthn=..., webauthn_config=WebAuthnConfig(...))</code>: passkeys register, log in through <code>authenticate_with_webauthn</code> with the lockout and events, and are listed and revoked.</p>
 </li>
 <li>
 <p><strong>Passkey checks.</strong> Each ceremony is single-use, and an assertion is checked in a fixed order behind one uniform error; a counter regression emits <code>WEBAUTHN_SIGN_COUNT_REGRESSION</code>. Startup refuses a relying-party config browsers refuse, bar a public-suffix <code>rp_id</code>. New table (<code>spec_contributions(webauthn=True)</code>).</p>
+</li>
+<li>
+<p><strong>Passkey routes.</strong> A spec enabling <code>"webauthn"</code> or offering it in <code>MfaPolicy.factors</code> registers passkey registration, listing, renaming and revocation, and admin ones behind <code>admin_guards</code>; one enabling it also registers the login (<code>POST /webauthn/login/options</code>, <code>POST /webauthn/login</code>). Registering or revoking one needs a recent check.</p>
+</li>
+<li>
+<p><strong>Passkeys in the multi-factor login.</strong> <code>MfaPolicy(mode="optional", factors={"webauthn"})</code> asks a password login for a passkey when the principal has one; <code>mode="required"</code> enrols one when needed. A passkey login is asked for the password or a code; one that verified its user completes alone unless <code>passkey_uv_satisfies_mfa=False</code>.</p>
+</li>
+<li>
+<p><strong>Passkey re-checks.</strong> <code>POST /reauthenticate/options</code> starts a passkey check bound to the caller's session, and <code>reauthenticate</code> takes the browser's answer, recording <code>hwk</code> or <code>swk</code> with <code>mfa</code> when the user was verified.</p>
 </li>
 <li>
 <p><code>forze_identity.authn.testing.SoftwareAuthenticator</code> answers passkey ceremonies with the JSON a browser sends, with knobs for its flags, counter, origin and signature, so an application tests passkeys without a browser.</p>
@@ -11646,6 +11655,9 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 <ul>
 <li>
 <p><strong><code>TokenLifecyclePort</code> gains <code>reissue_tokens(identity)</code></strong> (<strong>Breaking</strong>): a lifecycle implementing the port itself must add it, or raise <code>reauthentication_unavailable</code>. <code>AuthnKernelOp</code> gains <code>REAUTHENTICATE</code>, registered only with <code>MfaPolicy(reauthentication=True)</code>, so <code>include=set(AuthnKernelOp)</code> needs that policy.</p>
+</li>
+<li>
+<p><strong><code>ReauthenticationPort</code> gains <code>begin_reauthentication(identity)</code></strong> (<strong>Breaking</strong> for implementers): raise <code>precondition</code> (<code>factor_unavailable</code>) where passkeys are not checked. <code>FactorCredentials</code> gains <code>WebAuthnAssertionCredentials</code>, and <code>MfaPort</code> passkey ceremonies and registrations; an exhaustive match needs a case.</p>
 </li>
 <li>
 <p><strong><code>AuthnPort</code> gains <code>authenticate_with_webauthn</code></strong> (<strong>Breaking</strong> for implementers): add it, raising <code>authentication</code> with code <code>method_disabled</code> where passkeys are not served. <code>AuthnMethod</code> gains <code>"webauthn"</code>; an exhaustive match on it needs a case.</p>
