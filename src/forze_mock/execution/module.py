@@ -124,6 +124,11 @@ from forze.application.contracts.secrets import (
     SecretsDepKey,
     SecretsLeaseDepKey,
 )
+from forze.application.contracts.series import (
+    SeriesAdminDepKey,
+    SeriesCommandDepKey,
+    SeriesQueryDepKey,
+)
 from forze.application.contracts.storage import (
     StorageCommandDepKey,
     StorageQueryDepKey,
@@ -248,6 +253,7 @@ from forze_mock.execution.factories import (
     ConfigurableMockSearchCommand,
     ConfigurableMockSearchManagement,
     ConfigurableMockSearchSnapshot,
+    ConfigurableMockSeries,
     ConfigurableMockStorageCommand,
     ConfigurableMockStorageQuery,
     ConfigurableMockStorageUploads,
@@ -537,6 +543,9 @@ class MockDepsModule(DepsModule):
             SandboxDepKey: ConfigurableMockSandbox(module=self),
             CounterDepKey: ConfigurableMockCounter(module=self),
             CounterAdminDepKey: ConfigurableMockCounterAdmin(module=self),
+            SeriesCommandDepKey: ConfigurableMockSeries(module=self),
+            SeriesQueryDepKey: ConfigurableMockSeries(module=self),
+            SeriesAdminDepKey: ConfigurableMockSeries(module=self),
             CacheDepKey: ConfigurableMockCache(module=self),
             IdempotencyDepKey: ConfigurableMockIdempotency(module=self),
             InboxDepKey: ConfigurableMockInbox(module=self),

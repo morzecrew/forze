@@ -150,6 +150,7 @@ gcs = ["aiohttp>=3.11.0", "gcloud-aio-storage>=9.6.0", "python-magic>=0.4.27"]
 bigquery = ["aiohttp>=3.11.0", "gcloud-aio-bigquery>=7.1.0"]
 clickhouse = ["clickhouse-connect[async]>=1.0.0"]
 duckdb = ["duckdb>=1.5.6,<3", "pyarrow>=17.0.0", "pyarrow-stubs>=20.0.0.20260625"]
+sqlite = []  # standard library sqlite3; the extra names the integration
 rabbitmq = ["aio-pika>=9.6.1", "yarl>=1.24.5"]
 kafka = ["aiokafka>=0.14.0"]
 socketio = [
@@ -255,6 +256,7 @@ packages = [
     "src/forze_bigquery",
     "src/forze_clickhouse",
     "src/forze_duckdb",
+    "src/forze_sqlite",
     "src/forze_identity",
     "src/forze_socketio",
     "src/forze_sqs",
@@ -469,6 +471,11 @@ mlflow = { package = "forze_inference" }
 scenario = "forze_dst.conformance.counters:run_counter_allocation"
 dep_keys = ["counter", "counter_admin"]
 engines = ["mock", "postgres", "redis", "mongo", "firestore"]
+
+[tool.conformance_manifest.planes.series]
+scenario = "tests.support.series_conformance:SERIES_BATTERY"
+dep_keys = ["series_command", "series_query", "series_admin"]
+engines = ["mock", "sqlite"]
 
 [tool.conformance_manifest.planes.storage]
 scenario = "forze_dst.conformance.storage:run_container_probes"
@@ -978,6 +985,7 @@ root_packages = [
     "forze_bigquery",
     "forze_clickhouse",
     "forze_duckdb",
+    "forze_sqlite",
     "forze_socketio",
     "forze_temporal",
     "forze_inngest",
@@ -1102,6 +1110,7 @@ protected_modules = [
     "forze_bigquery",
     "forze_clickhouse",
     "forze_duckdb",
+    "forze_sqlite",
     "forze_socketio",
     "forze_temporal",
     "forze_inngest",
@@ -1159,6 +1168,7 @@ paths = [
     "src/forze_bigquery",
     "src/forze_clickhouse",
     "src/forze_duckdb",
+    "src/forze_sqlite",
     "src/forze_socketio",
     "src/forze_temporal",
     "src/forze_inngest",
@@ -1207,6 +1217,7 @@ known_first_party = [
     "forze_bigquery",
     "forze_clickhouse",
     "forze_duckdb",
+    "forze_sqlite",
     "forze_socketio",
     "forze_temporal",
     "forze_inngest",

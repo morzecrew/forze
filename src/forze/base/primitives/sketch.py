@@ -22,7 +22,9 @@ that matters for latency keeps full accuracy under unbounded dynamic range.
 from __future__ import annotations
 
 import math
+import sys
 from collections import deque
+from collections.abc import Mapping
 
 import attrs
 
@@ -75,6 +77,13 @@ class DDSketch:
             raise exc.configuration("DDSketch max_bins must be >= 1")
 
         self._gamma = (1.0 + self.relative_accuracy) / (1.0 - self.relative_accuracy)
+
+        # Below about 1e-16, 1 ± alpha rounds to 1 and the log of gamma to zero. Small values
+        # above that are legal but narrow what max_bins buckets span: about gamma ** max_bins,
+        # past which the lowest buckets collapse and only the low quantiles lose the bound.
+        if self._gamma <= 1.0:
+            raise exc.configuration("DDSketch relative_accuracy is too small to represent")
+
         self._multiplier = 1.0 / math.log(self._gamma)
 
     # ....................... #
@@ -160,7 +169,13 @@ class DDSketch:
         across the full key range.
         """
 
-        return 2.0 * math.exp(key / self._multiplier) / (self._gamma + 1.0)
+        # The factor goes inside the exponent: it is under 1, so the top bucket stays finite
+        # where the exponential alone would overflow and saturate past the error bound.
+        try:
+            return math.exp(key / self._multiplier + math.log(2.0 / (self._gamma + 1.0)))
+
+        except OverflowError:  # the bucket holding the largest floats
+            return sys.float_info.max
 
     # ....................... #
 
@@ -229,6 +244,64 @@ class DDSketch:
 
         for sketch in rest:
             out.merge(sketch)
+
+        return out
+
+    # ....................... #
+
+    def to_bins(self) -> tuple[int, dict[int, int]]:
+        """The sketch's state as ``(zero_count, {bucket index: count})``, for storage.
+
+        :meth:`from_bins` rebuilds an identical sketch from it, given the same
+        ``relative_accuracy`` and ``max_bins``: the indexes mean nothing under another.
+        """
+
+        return self._zero_count, dict(self._bins)
+
+    # ....................... #
+
+    @classmethod
+    def from_bins(
+        cls,
+        zero_count: int,
+        bins: Mapping[int, int],
+        *,
+        relative_accuracy: float = _DEFAULT_RELATIVE_ACCURACY,
+        max_bins: int = _DEFAULT_MAX_BINS,
+    ) -> DDSketch:
+        """Rebuild a sketch from :meth:`to_bins`: identical when *bins* holds at most
+        ``max_bins`` buckets. Past that the lowest buckets are collapsed, as :meth:`observe`
+        collapses them, and only the low quantiles lose the ``relative_accuracy`` bound.
+
+        :raises CoreException: ``validation`` when a count is not an integer, the zero count
+            is negative, a bucket count is not positive, or a bucket index lies outside what
+            :meth:`index` can produce for a finite positive float.
+        """
+
+        out = cls(relative_accuracy=relative_accuracy, max_bins=max_bins)
+        lowest, highest = out.index(5e-324), out.index(1.7976931348623157e308)
+
+        def count_ok(count: object, *, least: int) -> bool:
+            return isinstance(count, int) and not isinstance(count, bool) and count >= least
+
+        if not count_ok(zero_count, least=0) or not all(
+            isinstance(key, int)
+            and not isinstance(key, bool)
+            and lowest <= key <= highest
+            and count_ok(count, least=1)
+            for key, count in bins.items()
+        ):
+            raise exc.validation(
+                "DDSketch bins hold positive integer counts at reachable indexes, and a "
+                "non-negative integer zero count"
+            )
+
+        out._bins = dict(bins)
+        out._zero_count = zero_count
+        out._count = zero_count + sum(out._bins.values())
+
+        if len(out._bins) > out.max_bins:
+            out._collapse_lowest()
 
         return out
 

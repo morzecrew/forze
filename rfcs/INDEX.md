@@ -97,7 +97,7 @@ only in the code, which is the failure this log exists to prevent.
 | [0084](0084-load-and-soak-kit.md) | Load and soak kit for apps built on forze | ✅ Complete | A load and soak kit that drives a live forze app over HTTP: several principals, a step ramp and its knee, realtime storms, gauge drift, and JSONL compared against a baseline |
 | [0085](0085-assistant-kit.md) | Assistant kit: a usage budget, streamed operations and a conversation store | 📝 Draft | A per-day usage budget and operations whose streamed body stays inside the operation, then an opt-in kit that stores assistant conversations and rebuilds their history without running the loop. |
 | [0086](0086-second-factors-step-up-multi-factor-login-totp-and-passkeys.md) | Second factors: step-up, multi-factor login, TOTP and passkeys | ✅ Complete | An authentication context with a step-up guard, TOTP with recovery codes, a ticketed multi-factor login, and passkeys as a fourth credential family. |
-| [0087](0087-sealed-series-store.md) | Sealed series: an embedded time-series store with retention tiers and rollups | 📝 Draft | A `series` contract for an app's own history beside its sealed state: rounds of numbers sealed per row by the keyring, rolled up into tiers with mergeable quantile sketches, on SQLite first. |
+| [0087](0087-sealed-series-store.md) | Sealed series: an embedded time-series store with retention tiers and rollups | 🚧 In progress | A `series` contract for an app's own history beside its sealed state: rounds of numbers sealed per row by the keyring, rolled up into tiers with mergeable quantile sketches, on SQLite first. |
 
 ## Status legend
 

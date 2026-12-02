@@ -375,3 +375,81 @@ def test_index_rejects_non_positive() -> None:
 
     with pytest.raises(CoreException):
         sketch.index(0.0)
+
+
+# ....................... #
+
+
+@given(st.lists(st.floats(min_value=0.0, max_value=1e9, allow_nan=False), max_size=300))
+def test_bins_round_trip_to_an_identical_sketch(values: list[float]) -> None:
+    sketch = DDSketch(relative_accuracy=0.05)
+
+    for value in values:
+        sketch.observe(value)
+
+    zero, bins = sketch.to_bins()
+    rebuilt = DDSketch.from_bins(zero, bins, relative_accuracy=0.05)
+
+    assert rebuilt.count == sketch.count
+    assert rebuilt.to_bins() == (zero, bins)
+    for q in (0.0, 0.5, 0.9, 1.0):
+        assert rebuilt.quantile(q) == sketch.quantile(q)
+
+
+def test_bins_are_a_copy_not_the_sketch_state() -> None:
+    sketch = DDSketch()
+    sketch.observe(3.0)
+    _, bins = sketch.to_bins()
+    bins.clear()
+
+    assert sketch.count == 1
+    assert sketch.to_bins()[1] != {}
+
+
+@pytest.mark.parametrize(
+    ("zero", "bins"),
+    [
+        (-1, {}),
+        (0, {3: 0}),
+        (0, {3: -2}),
+        (0, {3: 0.5}),
+        (0.5, {}),
+        (True, {}),
+        (0, {10**9: 1}),
+        (0, {True: 1}),
+    ],
+)
+def test_from_bins_refuses_impossible_counts(zero: int, bins: dict[int, int]) -> None:
+    with pytest.raises(CoreException):
+        DDSketch.from_bins(zero, bins)
+
+
+@pytest.mark.parametrize("value", [1.65e308, 1.7e308, 1.7976931348623157e308])
+def test_a_value_in_the_top_buckets_is_answered_within_the_bound(value: float) -> None:
+    sketch = DDSketch(relative_accuracy=0.05)
+    sketch.observe(value)
+
+    assert sketch.quantile(0.5) == pytest.approx(value, rel=0.05)
+
+
+def test_an_accuracy_too_small_to_represent_is_refused() -> None:
+    with pytest.raises(CoreException):
+        DDSketch(relative_accuracy=1e-17)
+
+
+def test_from_bins_past_max_bins_collapses_the_lowest_and_keeps_the_count() -> None:
+    sketch = DDSketch.from_bins(0, {key: 1 for key in range(10)}, max_bins=4)
+
+    assert sketch.count == 10
+    assert sorted(sketch.to_bins()[1]) == [6, 7, 8, 9]
+
+
+def test_the_median_of_the_largest_floats_stays_finite_and_in_bound() -> None:
+    sketch = DDSketch(relative_accuracy=0.05)
+    sketch.observe(1e308)
+    sketch.observe(1.7e308)
+
+    median = sketch.quantile(0.5)
+
+    assert median is not None and math.isfinite(median)
+    assert median == pytest.approx(1e308, rel=0.05)
