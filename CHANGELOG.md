@@ -107,6 +107,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **`VaultTransitSigner` verifies the tokens it issues right after a Transit key rotation.** It signed with the new key version while verifying, and publishing its JWKS, with the cached old one, so it refused its own tokens for up to `public_key_ttl_seconds`. It now signs with the version it holds.
 
+- **An API-key list holds every key.** Rotated and revoked keys stay as rows, so once a principal had more than 200, `list_api_keys` and `list_principal_api_keys` raised a server error. They now read a page at a time.
+
 ### Security
 
 - **A cancelled operation is no longer audited as allowed.** Its `finally_` hooks get a `Failure` carrying a `timeout` error, code `operation_cancelled` (or `deadline_exceeded` past the deadline), instead of a success. `on_failure` does not run, and the cancellation still propagates.

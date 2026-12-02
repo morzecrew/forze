@@ -24,7 +24,7 @@ from ..domain.models.webauthn import (
     UpdateWebAuthnCredentialCmd,
     WebAuthnCredential,
 )
-from ._utils import STALE_RETRIES, lost_write_race
+from ._utils import STALE_RETRIES, find_every_page, lost_write_race
 
 # ----------------------- #
 
@@ -34,9 +34,6 @@ WebAuthnCommands = DocumentCommandPort[
     CreateWebAuthnCredentialCmd,
     UpdateWebAuthnCredentialCmd,
 ]
-
-_PAGE: Final = 200
-"""Passkeys read per round trip."""
 
 MAX_LABEL_LENGTH: Final = 256
 """The longest label a passkey may carry."""
@@ -67,34 +64,14 @@ async def principal_credentials(
     *,
     active: bool = False,
 ) -> list[ReadWebAuthnCredential]:
-    """The principal's passkeys, oldest first (ids are time-ordered); only the active ones with
-    *active*.
-
-    Read a page at a time, since revoked passkeys stay as rows and pile up past any page. Each
-    page starts after the last id read, so a passkey revoked meanwhile shifts none.
-    """
+    """The principal's passkeys, oldest first; only the active ones with *active*."""
 
     values: dict[str, Any] = {"principal_id": principal_id}
 
     if active:
         values["is_active"] = True
 
-    rows: list[ReadWebAuthnCredential] = []
-
-    while True:
-        if rows:
-            values["id"] = {"$gt": rows[-1].id}
-
-        filters: Any = {"$values": values}
-        page = await qry.find_many(
-            filters=filters,
-            pagination={"limit": _PAGE},
-            sorts={"id": "asc"},
-        )
-        rows.extend(page.hits)
-
-        if len(page.hits) < _PAGE:
-            return rows
+    return await find_every_page(qry, values)
 
 
 def credential_info(row: ReadWebAuthnCredential) -> WebAuthnCredentialInfo:
