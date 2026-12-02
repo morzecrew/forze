@@ -506,9 +506,10 @@ async def test_close_raises_every_failure_together(tmp_path: Path) -> None:
     assert sorted(str(e) for e in failed.value.exceptions) == ["first failed to close", "second failed to close"]
 
 
-async def test_an_existing_store_file_with_a_wider_mode_is_narrowed(tmp_path: Path) -> None:
+@pytest.mark.parametrize("mode", [0o644, 0o700], ids=["readable", "executable"])
+async def test_an_existing_store_file_with_another_mode_is_narrowed(tmp_path: Path, mode: int) -> None:
     (tmp_path / "health.db").write_bytes(b"")
-    (tmp_path / "health.db").chmod(0o644)
+    (tmp_path / "health.db").chmod(mode)
     client = SqliteClient(directory=tmp_path)
 
     await _rows(client, "health").verify()
