@@ -10885,3 +10885,122 @@ before acceptance, and the two became one row.
 | 0087 | 31 | Accepted | `ASSUMED` | The `required_reach` floor refuses only an unsealed series | D-439 |
 | 0087 | 32 | Accepted | `ASSUMED` | Quarantined rows count toward `missing` once; `reencrypt` sweeps | D-440 |
 | 0087 | 33 | Accepted | `ASSUMED` | `relative_accuracy` is at least 0.01 | D-441 |
+
+---
+
+# Unit 49 · RFC 0086 follow-up — the principal lock (#1025)
+
+Branch `fix/authn-principal-serialization`, PR #1025, merged 2026-12-02. It fulfils row 74's
+deferred atomic enforcement and closes the enrolment-ticket race left open by Unit 47. The
+maintainer accepted the three proposed rows on 2026-12-02; they are appended to RFC 0086 as
+rows 81 to 83.
+
+**Drift count: 0.** Three entries, D-442 to D-444: one `discovery`, two `spec-gap`.
+
+## D-442 — Creating a credential locks its principal's row
+
+- **Touches:** row 74's "atomic enforcement waits for a per-principal lock".
+- **Built:**
+  - A passkey registration, and an API-key issue or rotation, read the principal's policy row
+    with `require_authentication_allowed(..., for_update=True)` before they write.
+  - A deactivation takes that row right after the password account, and before the API keys,
+    TOTP and passkeys.
+  - A session issue takes it before its caller's API key, to match.
+  - The kit runs `webauthn_register_finish` and `issue_api_key` in a transaction on
+    `tx_route`, so the lock lasts until the credential commits.
+- **Limits:**
+  - It serializes on Postgres at read committed, the default. Above that, the count reads the
+    snapshot taken before the lock's wait.
+  - Mongo and the mock store lock nothing, and neither do `eligibility="allow_all"`,
+    `tx_route=None` or a custom gate that ignores `for_update`.
+  - A passkey registered while enrolling in the multi-factor login is stored by `mfa_verify`
+    before its transaction opens, so its lock lasts only its own statement.
+- **Evidence:** `test_pg_principal_serialization.py`, 13 tests: two registrations stopping at
+  the cap, and a passkey, an API-key issue or a rotation racing a deactivation, both ways
+  round. Each fails without the change, except a rotation the deactivation waits for.
+- **Class:** `discovery`: the per-principal lock row 74 waited for already existed, as the row
+  a session issue locks.
+- **Action:** accepted by the maintainer, 2026-12-02; row 81.
+
+## D-443 — An enrolment ticket is spent right before its passkey is stored
+
+- **Touches:** the race Unit 47 left open: two verifications on one enrolment ticket, each
+  with its own registration, could both store a passkey.
+- **Built:** the verification spends the ticket right before it stores the passkey. The spend
+  is revision-checked, so the one that loses stores nothing, on every store. If the store
+  fails after that, the ticket stays spent.
+- **Evidence:** `test_one_enrolment_ticket_verified_twice_at_once_stores_one_passkey` in the
+  passkey conformance battery fails on the mock, Postgres and Mongo without the change.
+- **Class:** `spec-gap`.
+- **Action:** accepted by the maintainer, 2026-12-02; row 82.
+
+## D-444 — The kit checks a standalone passkey registration inside its transaction
+
+- **Touches:** row 28's "each ceremony is consumed before verification", for
+  `webauthn_register_finish`.
+- **Built:** that route checks the response inside the kit's transaction, so a refused
+  registration rolls back the ceremony's consumption, and the ceremony stays usable until it
+  expires. With `tx_route=None` there is no transaction, and a refused registration spends its
+  ceremony.
+- **Limits:** a registration while enrolling in the multi-factor login is checked by
+  `mfa_verify` before its transaction opens, as every factor is, so a refused one spends its
+  ceremony.
+- **Class:** `spec-gap`.
+- **Action:** accepted by the maintainer, 2026-12-02; row 83.
+
+## Decision-row outcomes — 2026-12-02 (RFC 0086 follow-up, #1025)
+
+| RFC | Row | Outcome | Grade | Decision | From |
+|---|---|---|---|---|---|
+| 0086 | 81 | Accepted | `ASSUMED` | Creating a credential locks its principal's row | D-442 |
+| 0086 | 82 | Accepted | `ASSUMED` | An enrolment ticket is spent right before its passkey is stored | D-443 |
+| 0086 | 83 | Accepted | `ASSUMED` | The kit checks a standalone passkey registration inside its transaction | D-444 |
+
+---
+
+# Unit 50 · RFC 0086 follow-up — a passkey enrolled at login in a transaction (#1031)
+
+Branch `fix/authn-mfa-enrolment-tx`, PR #1031. Rows 81 and 83, as #1025 left them, hold only on
+`webauthn_register_finish`; this unit extends them to a registration at `mfa_verify`. The
+maintainer accepted the proposed row on 2026-12-03; it is appended to RFC 0086 as row 84.
+
+**Drift count: 0.** One entry, D-445: one `discovery`.
+
+## D-445 — A passkey enrolled at login registers in the kit's transaction
+
+- **Touches:** rows 81 and 83, narrowed to `webauthn_register_finish`, and row 82's "if the
+  store then fails, the ticket stays spent".
+- **Built:**
+  - `MfaPort.verify` takes `registration_tx`, the scope a passkey registration on an enrolment
+    ticket runs in, and `AuthnMfaVerify` passes its `tx_route` transaction.
+  - The ceremony's consumption, the checks, the principal's row lock, the ticket's spend and
+    the insert commit or roll back together.
+  - The ticket's attempt is claimed before the scope opens, and a failure is counted after it
+    closes, so neither rolls back.
+- **Limits:** with `tx_route=None` a refused registration spends its ceremony, and a store
+  failing after the spend leaves the ticket spent, as before.
+- **Evidence:**
+  - `run_refused_enrolment_registration_scenario` in the passkey conformance battery, on the
+    mock and Postgres: refused inside the transaction, the ceremony stays usable and the right
+    answer to it completes the login; without one, the refusal spends it.
+  - `test_a_deactivation_waits_for_a_passkey_enrolled_at_login` in
+    `test_pg_principal_serialization.py`.
+  - `test_a_passkey_enrolled_at_login_is_checked_and_stored_inside_a_transaction` in the kit's
+    passkey tests.
+  - Each fails with the scope removed from the adapter.
+- **Class:** `discovery`: found reviewing rows 81 and 83, which first claimed the transaction
+  for every registration the kit runs.
+- **Proposed row (`ASSUMED`):** a passkey enrolled at login registers in the kit's transaction
+  too. `MfaPort.verify` takes `registration_tx`, which the kit sets to its `tx_route`
+  transaction. The ceremony's consumption, the principal's row lock, the ticket's spend and the
+  passkey commit or roll back together, and the ticket's attempt and a failure are counted
+  outside it. So rows 81 and 83 hold at `mfa_verify` as on `webauthn_register_finish`, and
+  there a store failing after the spend leaves the ticket live; row 82's spent ticket remains
+  only under `tx_route=None`. It widens rows 81 and 83 and narrows row 82.
+- **Action:** accepted by the maintainer, 2026-12-03; row 84.
+
+## Decision-row outcomes — 2026-12-03 (RFC 0086 follow-up, #1031)
+
+| RFC | Row | Outcome | Grade | Decision | From |
+|---|---|---|---|---|---|
+| 0086 | 84 | Accepted | `ASSUMED` | A passkey enrolled at login registers in the kit's transaction too | D-445 |
