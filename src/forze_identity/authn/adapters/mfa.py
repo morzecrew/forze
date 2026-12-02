@@ -158,7 +158,11 @@ class MfaAdapter(MfaPort):
     For ``webauthn``, :meth:`challenge` starts a passkey assertion bound to the ticket. On an
     enrolment ticket, it starts a TOTP enrolment or a passkey registration for the ticket's
     principal, and :meth:`verify` confirms the first with its ``enrolment_id`` and first code,
-    or stores the passkey.
+    or stores the passkey. The ticket is consumed before the passkey is stored, so of two
+    verifications racing on it, each with a registration of its own, only the one that
+    completes the login stores a passkey; a store failing after that leaves the ticket spent.
+    The registration runs outside any transaction, so its count and its insert take no lock
+    on the principal (:attr:`WebAuthnAdapter.eligibility`).
     """
 
     route: str
@@ -406,9 +410,9 @@ class MfaAdapter(MfaPort):
 
             await self._refuse(principal_id, keys, factor)
 
-        # The claimed row, whose revision is current: the one read first is stale by now.
-        if await self.challenges.consume(claimed) is None:
-            raise _ticket_invalid()
+        # A registration spent the ticket before it stored its passkey (_check).
+        if not isinstance(credentials, WebAuthnRegistrationCredentials):
+            await self._spend(claimed)
 
         stamped = claimed.payload["auth_time"]
         context = _completed(
@@ -469,7 +473,12 @@ class MfaAdapter(MfaPort):
                 raise _wrong_factor()
 
             info = await self.webauthn.finish_registration(
-                AuthnIdentity(principal_id=principal_id), credentials, binding=_binding(row)
+                AuthnIdentity(principal_id=principal_id),
+                credentials,
+                binding=_binding(row),
+                # Spent before the passkey is stored: of two verifications racing on the ticket,
+                # only the one that completes the login stores its passkey.
+                before_store=lambda: self._spend(row),
             )
 
             return frozenset({"swk" if info.backup_eligible else "hwk"})
@@ -514,6 +523,16 @@ class MfaAdapter(MfaPort):
             raise _ticket_invalid()
 
         return row
+
+    async def _spend(self, row: ReadAuthnChallenge) -> None:
+        """Consume the ticket *row*, the row its claim returned, whose revision is current.
+
+        :raises CoreException: ``mfa_ticket_invalid`` when a concurrent verification spent the
+            ticket, or claimed an attempt on it, first.
+        """
+
+        if await self.challenges.consume(row) is None:
+            raise _ticket_invalid()
 
     @staticmethod
     def _principal(row: ReadAuthnChallenge) -> UUID:

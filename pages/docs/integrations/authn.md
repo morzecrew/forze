@@ -472,7 +472,10 @@ the QR code, and sends the first code with the `enrolment_id` to `mfa_verify`, w
 the enrolment and completes the login. For a passkey, `mfa_challenge` answers creation
 options, and `mfa_verify` stores the passkey the browser created and completes the login; a
 registration begun on `/webauthn/register/options` does not answer the ticket, nor the
-ticket's on `/webauthn/register`. A
+ticket's on `/webauthn/register`. The ticket is spent just before the passkey is stored, so of
+two `mfa_verify` calls racing on one ticket only the one that gets tokens stores a passkey; a
+store failing after that, on a credential id registered meanwhile, needs a new login. This
+registration runs outside a transaction, so it takes no lock on the principal. A
 passkey that did not verify its user, on a route whose passkeys need not, with nothing but
 another passkey to enrol, is refused with `mfa_factor_unavailable` rather than handed a ticket
 that could never complete. Until a principal enrols, its first factor alone protects it:

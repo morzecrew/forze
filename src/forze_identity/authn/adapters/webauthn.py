@@ -9,7 +9,7 @@ import hashlib
 import hmac
 import json
 import struct
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from typing import Any, Final, cast, final
 from uuid import UUID
 
@@ -543,7 +543,17 @@ class WebAuthnAdapter(WebAuthnVerifierPort, WebAuthnCeremonyPort):
         credentials: WebAuthnRegistrationCredentials,
         *,
         binding: str | None = None,
+        before_store: Callable[[], Awaitable[None]] | None = None,
     ) -> WebAuthnCredentialInfo:
+        """Check the response to a registration ceremony and store its passkey.
+
+        :param binding: What the ceremony was begun for (:meth:`begin_registration`).
+        :param before_store: Runs once every check passed, right before the insert; what it
+            raises stores nothing.
+        :raises CoreException: ``validation`` (``webauthn_registration_failed``) for every
+            failed check; ``authentication`` for an inactive principal (:attr:`eligibility`).
+        """
+
         try:
             row = await self._consume(
                 "webauthn_registration", credentials.ceremony_id, identity.principal_id
@@ -554,7 +564,7 @@ class WebAuthnAdapter(WebAuthnVerifierPort, WebAuthnCeremonyPort):
                 raise _Refused("binding")
 
             create = self._attest(row, credentials, identity.principal_id)
-            created = await self._store(create)
+            created = await self._store(create, before_store)
 
         except _Refused as refused:
             logger.info(
@@ -638,10 +648,14 @@ class WebAuthnAdapter(WebAuthnVerifierPort, WebAuthnCeremonyPort):
             label=row.payload.get("label"),
         )
 
-    async def _store(self, create: CreateWebAuthnCredentialCmd) -> ReadWebAuthnCredential:
+    async def _store(
+        self,
+        create: CreateWebAuthnCredentialCmd,
+        before_store: Callable[[], Awaitable[None]] | None = None,
+    ) -> ReadWebAuthnCredential:
         """The principal's eligibility, under its row's lock (:attr:`eligibility`), its passkey
-        count, the id's uniqueness across every principal, and the insert, whose unique index
-        decides a race the read could not see."""
+        count, the id's uniqueness across every principal, *before_store*, and the insert, whose
+        unique index decides a race the read could not see."""
 
         if self.eligibility is not None:
             await self.eligibility.require_authentication_allowed(
@@ -656,6 +670,9 @@ class WebAuthnAdapter(WebAuthnVerifierPort, WebAuthnCeremonyPort):
 
         if await find_credential(self.qry, create.credential_id) is not None:
             raise _Refused("duplicate")
+
+        if before_store is not None:
+            await before_store()
 
         try:
             return await self.cmd.create(create)
