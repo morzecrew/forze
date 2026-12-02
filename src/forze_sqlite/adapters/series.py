@@ -62,6 +62,15 @@ def _refuse_a_shared_directory(directory: Path) -> None:
 # ....................... #
 
 
+def _blob(cell: object) -> bytes:
+    # A cell is a BLOB as this adapter writes it; anything else, in a damaged or edited file,
+    # becomes bytes that do not open, so the row takes the damage path rather than a TypeError.
+    return cell if isinstance(cell, bytes) else b""
+
+
+# ....................... #
+
+
 def _failed(error: sqlite3.Error | OSError) -> Exception:
     return exc.infrastructure(
         f"SQLite series store failed: {error}",
@@ -95,6 +104,7 @@ class SqliteSeriesFile:
         if self._conn is None:
             self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             _refuse_a_shared_directory(self.path.parent)
+            self._refuse_a_case_alias()
             # Created 0600 before SQLite opens it, so the file is never readable by others, and
             # never through a symlink, which could point the series' writes at another file.
             fd = os.open(self.path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
@@ -110,16 +120,20 @@ class SqliteSeriesFile:
 
                 conn = sqlite3.connect(self.path, isolation_level=None)
 
-                # The path must still name the file checked above. In a private directory
-                # nobody else can swap it; this catches a swap the directory check missed.
-                now = os.lstat(self.path)
+                try:
+                    # The path must still name the file checked above. In a private directory
+                    # nobody else can swap it; this catches a swap the directory check missed.
+                    now = os.lstat(self.path)
 
-                if (now.st_dev, now.st_ino) != (opened.st_dev, opened.st_ino):
+                    if (now.st_dev, now.st_ino) != (opened.st_dev, opened.st_ino):
+                        raise exc.configuration(
+                            f"SQLite store {self.path} changed while it was opened",
+                            code="sqlite_store_swapped",
+                        )
+
+                except BaseException:
                     conn.close()
-                    raise exc.configuration(
-                        f"SQLite store {self.path} changed while it was opened",
-                        code="sqlite_store_swapped",
-                    )
+                    raise
 
             finally:
                 os.close(fd)
@@ -136,6 +150,21 @@ class SqliteSeriesFile:
             self._conn = conn
 
         return self._conn
+
+    # ....................... #
+
+    def _refuse_a_case_alias(self) -> None:
+        # Another client, or a run before this one, may have created the store under another
+        # spelling: on a case-insensitive filesystem both names open that one file.
+        name = self.path.name
+
+        for entry in os.listdir(self.path.parent):
+            if entry != name and entry.casefold() == name.casefold():
+                raise exc.configuration(
+                    f"SQLite store {name!r} differs only in case from {entry!r} in "
+                    f"{self.path.parent}; on a case-insensitive filesystem both are one file",
+                    code="sqlite_store_name_case_clash",
+                )
 
     # ....................... #
 
@@ -186,12 +215,22 @@ class SqliteSeriesFile:
             journal = self.path.with_name(f"{self.path.name}-journal")
 
             try:
-                if self.path.exists():
+                moved = self.path.exists()
+
+                if moved:
                     self.path.rename(aside)
 
-                # A hot journal may hold the pages that recover the file: it goes with it.
-                if journal.exists():
-                    journal.rename(aside.with_name(f"{aside.name}-journal"))
+                # A hot journal may hold the pages that recover the file: it goes with it, or
+                # the file comes back, so a retry finds the pair where it left them.
+                try:
+                    if journal.exists():
+                        journal.rename(aside.with_name(f"{aside.name}-journal"))
+
+                except OSError:
+                    if moved:
+                        aside.rename(self.path)
+
+                    raise
 
                 self._connection()
 
@@ -220,7 +259,7 @@ class SqliteSeriesFile:
                 "SELECT blob FROM series_rows WHERE tier = ? AND at = ?", (tier, at)
             ).fetchone()
 
-            return None if row is None else bytes(row[0])
+            return None if row is None else _blob(row[0])
 
         return await self._run(call)
 
@@ -267,7 +306,7 @@ class SqliteSeriesFile:
                 (tier, start, end, -1 if limit is None else limit),
             ).fetchall()
 
-            return [(int(at), bytes(blob)) for at, blob in found]
+            return [(int(at), _blob(blob)) for at, blob in found]
 
         return await self._run(call)
 
@@ -275,12 +314,15 @@ class SqliteSeriesFile:
 
     async def bounds(self, tier: int) -> tuple[int, int] | None:
         def call(conn: sqlite3.Connection) -> tuple[int, int] | None:
-            # Two scalar subqueries: each is one probe of the (tier, at) key, where a combined
-            # min/max would scan the whole tier.
+            # Scalar subqueries: each is one probe of a (tier, at) key, where a combined min/max
+            # would scan the whole tier. Quarantined rows count: they mark how far it reached.
             low, high = conn.execute(
-                "SELECT (SELECT min(at) FROM series_rows WHERE tier = ?), "
-                "(SELECT max(at) FROM series_rows WHERE tier = ?)",
-                (tier, tier),
+                "SELECT min(lo), max(hi) FROM ("
+                "SELECT (SELECT min(at) FROM series_rows WHERE tier = :t) AS lo, "
+                "(SELECT max(at) FROM series_rows WHERE tier = :t) AS hi "
+                "UNION ALL SELECT (SELECT min(at) FROM series_quarantine WHERE tier = :t), "
+                "(SELECT max(at) FROM series_quarantine WHERE tier = :t))",
+                {"t": tier},
             ).fetchone()
 
             return None if low is None else (int(low), int(high))

@@ -89,16 +89,21 @@ class SqliteClient:
 
     # ....................... #
 
-    def store[S: SqliteStore](self, name: str, build: Callable[[Path], S]) -> S:
-        """The store named *name*, built from its file's path on first use and kept for the
-        client's lifetime, so its state outlives any one resolve.
+    def store[S: SqliteStore](self, name: str, kind: type[S], build: Callable[[Path], S]) -> S:
+        """The store named *name*, a *kind*, built from its file's path on first use and kept
+        for the client's lifetime, so its state outlives any one resolve.
 
-        :raises CoreException: ``configuration`` for a name that is not a safe file name.
+        :raises CoreException: ``configuration`` for a name that is not a safe file name, or
+            one already kept as another kind; ``unavailable`` once the client is closing.
         """
 
         stem = safe_file_stem(name)
 
         if (store := self._stores.get(stem)) is None:
+            # A store built now would miss the teardown's snapshot and never be closed.
+            if self._closed:
+                raise exc.unavailable("The SQLite client is closed", code="sqlite_client_closed")
+
             # Names differing only in case are one file on a case-insensitive filesystem.
             if any(other.casefold() == stem.casefold() for other in self._stores):
                 raise exc.configuration(
@@ -109,7 +114,13 @@ class SqliteClient:
 
             store = self._stores[stem] = build(self.directory / f"{stem}.db")
 
-        return store  # type: ignore[return-value]
+        if not isinstance(store, kind):
+            raise exc.configuration(
+                f"SQLite store {name!r} is a {type(store).__name__}, not a {kind.__name__}",
+                code="sqlite_store_kind_clash",
+            )
+
+        return store
 
     # ....................... #
 
@@ -131,8 +142,18 @@ class SqliteClient:
         stores = list(self._stores.values())
 
         def close_all() -> None:
+            # Every store gets its close, whichever fails; the first failure is raised after.
+            failures: list[Exception] = []
+
             for store in stores:
-                store.close_sync()
+                try:
+                    store.close_sync()
+
+                except Exception as error:
+                    failures.append(error)
+
+            if failures:
+                raise failures[0]
 
         try:
             await asyncio.get_running_loop().run_in_executor(self._executor, close_all)

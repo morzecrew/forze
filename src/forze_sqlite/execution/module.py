@@ -43,6 +43,7 @@ class ConfigurableSqliteSeries:
         client = self.client
         rows = client.store(
             str(spec.name),
+            SqliteSeriesFile,
             lambda path: SqliteSeriesFile(client=client, path=path),
         )
 

@@ -26,7 +26,7 @@ HOUR = timedelta(hours=1)
 
 
 def _rows(client: SqliteClient, name: str) -> SqliteSeriesFile:
-    return client.store(name, lambda path: SqliteSeriesFile(client=client, path=path))
+    return client.store(name, SqliteSeriesFile, lambda path: SqliteSeriesFile(client=client, path=path))
 
 
 def _all(key: str) -> str:
@@ -344,3 +344,145 @@ async def test_a_store_file_swapped_while_it_opens_is_refused(
 
     assert refused.value.code == "sqlite_store_swapped"
     await client.close()
+
+
+async def test_a_failed_check_after_connecting_closes_the_connection(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import os
+    import sqlite3
+
+    from forze_sqlite.adapters import series as adapter
+
+    closed: list[bool] = []
+
+    class Tracked(sqlite3.Connection):
+        def close(self) -> None:
+            closed.append(True)
+            super().close()
+
+    real_connect, real_lstat = sqlite3.connect, os.lstat
+    store = tmp_path / "health.db"
+
+    def failing_lstat(path: object, *args: object, **kwargs: object) -> os.stat_result:
+        if Path(path) == store:  # type: ignore[arg-type]
+            raise OSError("the disk went away")
+
+        return real_lstat(path, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(adapter.sqlite3, "connect", lambda path, **kw: real_connect(path, factory=Tracked, **kw))
+    monkeypatch.setattr(adapter.os, "lstat", failing_lstat)
+    client = SqliteClient(directory=tmp_path)
+
+    with pytest.raises(CoreException) as failed:
+        await _rows(client, "health").verify()
+
+    assert failed.value.kind is ExceptionKind.INFRASTRUCTURE
+    assert closed == [True]
+    await client.close()
+
+
+async def test_a_journal_that_cannot_move_brings_the_file_back(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = SqliteClient(directory=tmp_path)
+    rows = _rows(client, "health")
+    (tmp_path / "health.db").write_bytes(b"garbage")
+    (tmp_path / "health.db-journal").write_bytes(b"journal")
+    real_rename = Path.rename
+
+    def rename(self: Path, target: Path) -> Path:
+        if self.name.endswith("-journal"):
+            raise OSError("cannot move the journal")
+
+        return real_rename(self, target)
+
+    monkeypatch.setattr(Path, "rename", rename)
+
+    with pytest.raises(CoreException) as refused:
+        await rows.set_aside("test")
+
+    assert refused.value.code == "core.series.store_unavailable"
+    assert (tmp_path / "health.db").read_bytes() == b"garbage", "the pair stays together for a retry"
+    assert list(tmp_path.glob("health.db.unreadable-*")) == []
+    await client.close()
+
+
+async def test_a_cell_that_is_not_a_blob_is_an_unreadable_row(tmp_path: Path) -> None:
+    import sqlite3
+
+    client = SqliteClient(directory=tmp_path)
+    spec = SeriesSpec(name="health", encryption="none")
+    series = series_engine(context_from_modules(MockDepsModule()), spec, _rows(client, "health"))
+    await series.append(T0, {"a": 1.0})
+
+    with closing(sqlite3.connect(tmp_path / "health.db", isolation_level=None)) as conn:
+        conn.execute("INSERT INTO series_rows VALUES (0, ?, 'text, not a blob')", (int(T0.timestamp()) + 60,))
+
+    with pytest.raises(CoreException) as refused:
+        await series.range(_all, T0, T0 + HOUR, HOUR)
+
+    assert refused.value.code == "core.series.row_unreadable"
+    await client.close()
+
+
+async def test_a_store_on_disk_under_another_case_is_refused(tmp_path: Path) -> None:
+    (tmp_path / "Health.db").write_bytes(b"")  # made by an earlier run, under another spelling
+    client = SqliteClient(directory=tmp_path)
+
+    with pytest.raises(CoreException) as refused:
+        await _rows(client, "health").verify()
+
+    assert refused.value.code == "sqlite_store_name_case_clash"
+    await client.close()
+
+
+async def test_a_closed_client_builds_no_store(tmp_path: Path) -> None:
+    client = SqliteClient(directory=tmp_path)
+    await client.close()
+    built: list[Path] = []
+
+    with pytest.raises(CoreException) as refused:
+        client.store("late", SqliteSeriesFile, lambda path: built.append(path))  # type: ignore[arg-type,func-returntype]
+
+    assert refused.value.code == "sqlite_client_closed"
+    assert built == []
+
+
+def test_a_store_kept_as_another_kind_is_refused(tmp_path: Path) -> None:
+    class Other:
+        def close_sync(self) -> None:
+            pass
+
+    client = SqliteClient(directory=tmp_path)
+    client.store("health", Other, lambda path: Other())
+
+    with pytest.raises(CoreException) as refused:
+        _rows(client, "health")
+
+    assert refused.value.code == "sqlite_store_kind_clash"
+
+
+async def test_close_reaches_every_store_when_one_fails(tmp_path: Path) -> None:
+    closed: list[str] = []
+
+    class Store:
+        def __init__(self, name: str) -> None:
+            self.name = name
+
+        def close_sync(self) -> None:
+            closed.append(self.name)
+
+            if self.name == "first":
+                raise RuntimeError("first store failed to close")
+
+    client = SqliteClient(directory=tmp_path)
+    client.store("first", Store, lambda path: Store("first"))
+    client.store("second", Store, lambda path: Store("second"))
+
+    with pytest.raises(RuntimeError, match="first store"):
+        await client.close()
+
+    assert closed == ["first", "second"]

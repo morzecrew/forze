@@ -37,7 +37,7 @@ async def harness(request: pytest.FixtureRequest, tmp_path: Path) -> AsyncIterat
     ctx = context_from_modules(*modules)  # type: ignore[arg-type]
 
     def rows(spec: SeriesSpec) -> SqliteSeriesFile:
-        return client.store(str(spec.name), lambda path: SqliteSeriesFile(client=client, path=path))
+        return client.store(str(spec.name), SqliteSeriesFile, lambda path: SqliteSeriesFile(client=client, path=path))
 
     yield SeriesHarness(
         engine=lambda spec: series_engine(ctx, spec, rows(spec)),
