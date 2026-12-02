@@ -56,6 +56,7 @@ from forze_postgres.execution.deps.configs.durable import (
 from forze_postgres.kernel.client import PostgresClientPort
 from forze_postgres.kernel.gateways.base import PostgresQualifiedName
 from forze_postgres.kernel.relation import resolve_postgres_qname
+from forze_postgres.kernel.sql import elapsed, seconds
 
 # ----------------------- #
 
@@ -270,7 +271,7 @@ class PostgresDurableRunStore(
                 ({run_id}, {name}, 'pending', {key}, {input}, {tenant_id},
                  0, NULL,
                  COALESCE({available_at}::timestamptz,
-                          clock_timestamp() + {available_in}::interval),
+                          clock_timestamp() + {available_in}),
                  {now}, {now})
             {conflict}
             RETURNING {returning}
@@ -284,7 +285,7 @@ class PostgresDurableRunStore(
             input=sql.Placeholder("input"),
             tenant_id=sql.Placeholder("tenant_id"),
             available_at=sql.Placeholder("available_at"),
-            available_in=sql.Placeholder("available_in"),
+            available_in=elapsed("available_in"),
             now=sql.Placeholder("now"),
             conflict=conflict,
             returning=returning,
@@ -315,7 +316,7 @@ class PostgresDurableRunStore(
                 "input": None if stored_input is None else Jsonb(stored_input),
                 "tenant_id": tenant_id,
                 "available_at": available_at,
-                "available_in": available_in,
+                "available_in": seconds(available_in),
                 "now": now,
             },
         )
@@ -381,11 +382,11 @@ class PostgresDurableRunStore(
             ).format(
                 table=table.ident(),
                 run_id=sql.Placeholder("run_id"),
-                lease=sql.Placeholder("lease"),
+                lease=elapsed("lease"),
                 columns=sql.SQL(_T_COLUMNS),
                 scope=scope_clause,
             ),
-            {"run_id": run_id, "lease": lease_for, **scope_params},
+            {"run_id": run_id, "lease": seconds(lease_for), **scope_params},
         )
 
         if row is None:
@@ -422,12 +423,12 @@ class PostgresDurableRunStore(
                 """
             ).format(
                 table=table.ident(),
-                lease=sql.Placeholder("lease"),
+                lease=elapsed("lease"),
                 run_id=sql.Placeholder("run_id"),
                 fence=sql.Placeholder("fence"),
                 scope=scope_clause,
             ),
-            {"lease": lease_for, "run_id": run_id, "fence": fence, **scope_params},
+            {"lease": seconds(lease_for), "run_id": run_id, "fence": fence, **scope_params},
         )
 
         if row is None:
@@ -446,7 +447,7 @@ class PostgresDurableRunStore(
     ) -> Sequence[DurableRunRecord]:
         table = await self._table()
         filters, params = self._scan_filters(functions)
-        params |= {"limit": limit, "lease": lease_for}
+        params |= {"limit": limit, "lease": seconds(lease_for)}
 
         rows = await self.client.fetch_all(
             sql.SQL(
@@ -476,7 +477,7 @@ class PostgresDurableRunStore(
                 filters=filters,
                 table=table.ident(),
                 limit=sql.Placeholder("limit"),
-                lease=sql.Placeholder("lease"),
+                lease=elapsed("lease"),
                 columns=sql.SQL(_T_COLUMNS),
             ),
             params,
@@ -589,11 +590,11 @@ class PostgresDurableRunStore(
                         """
                     ).format(
                         table=(await self._table()).ident(),
-                        hold=sql.Placeholder("hold"),
+                        hold=elapsed("hold"),
                         run_id=sql.Placeholder("run_id"),
                         fence=sql.Placeholder("fence"),
                     ),
-                    {"hold": hold, "run_id": row["run_id"], "fence": row["attempts"]},
+                    {"hold": seconds(hold), "run_id": row["run_id"], "fence": row["attempts"]},
                 )
 
         return records
@@ -916,14 +917,14 @@ class PostgresDurableRunStore(
         table = await self._table()
         params: dict[str, object] = {
             "statuses": [str(status) for status in statuses],
-            "older_than": older_than,
+            "older_than": seconds(older_than),
             "limit": limit,
         }
         # ``updated_at`` is the landing: every terminal write sets it from the database
         # clock, so the window starts when the run finished, not when it was submitted.
         clauses: list[sql.Composable] = [
             sql.SQL("status = ANY(%(statuses)s)"),
-            sql.SQL("updated_at < now() - %(older_than)s"),
+            sql.SQL("updated_at < now() - {}").format(elapsed("older_than")),
         ]
 
         # Scoped like ``list_runs``.
