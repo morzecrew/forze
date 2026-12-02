@@ -4,7 +4,7 @@ import math
 import zlib
 from collections.abc import Callable, Iterable, Mapping
 from datetime import UTC, datetime, timedelta
-from itertools import pairwise
+from itertools import batched, pairwise
 from typing import Final, final
 
 import attrs
@@ -64,6 +64,11 @@ _FOREVER: Final = 2**62
 
 _SECOND = timedelta(seconds=1)
 
+_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+
+_FOLD_CHUNK: Final = 256
+"""Rows a read opens before folding them in: its decoded working set stays this small."""
+
 # ....................... #
 
 
@@ -71,7 +76,16 @@ def _seconds(at: datetime, what: str, code: str = SERIES_RANGE_INVALID_CODE) -> 
     if at.tzinfo is None or at.utcoffset() is None:
         raise exc.validation(f"Series {what} must be an aware datetime", code=code)
 
-    return math.floor(at.timestamp())
+    # Exact: a float timestamp, or a fixed offset with a fraction of a second, would shift
+    # the second an instant falls in.
+    return (at - _EPOCH) // _SECOND
+
+
+# ....................... #
+
+
+def _whole_second(at: datetime) -> bool:
+    return not (at - _EPOCH) % _SECOND
 
 
 # ....................... #
@@ -174,8 +188,12 @@ class SeriesEngine(SeriesCommandPort, SeriesQueryPort, SeriesAdminPort):
 
         async with state.lock:
             if state.probed != shape:
+                epoch = state.epoch
                 await self._probe()
-                state.probed = shape
+
+                # Keys locked while the probe ran: what it found may not hold, so probe again.
+                if state.epoch == epoch:
+                    state.probed = shape
 
     # ....................... #
 
@@ -280,6 +298,7 @@ class SeriesEngine(SeriesCommandPort, SeriesQueryPort, SeriesAdminPort):
 
     async def append(self, at: datetime, points: Mapping[str, float]) -> None:
         second = _seconds(at, "append time", SERIES_POINTS_INVALID_CODE)
+        points = dict(points)  # the round validated is the round stored, whatever the caller does
         _check_points(points)
         await self._ready()
 
@@ -429,9 +448,10 @@ class SeriesEngine(SeriesCommandPort, SeriesQueryPort, SeriesAdminPort):
         missing = 0
 
         if tier == RAW_TIER:
+            points = decode_round(payload)
+            _check_points(points)  # an empty round never rolls up: it is damage, not silence
             parts = {
-                key: Summary.of(value, relative_accuracy=accuracy)
-                for key, value in decode_round(payload).items()
+                key: Summary.of(value, relative_accuracy=accuracy) for key, value in points.items()
             }
 
         else:
@@ -486,8 +506,7 @@ class SeriesEngine(SeriesCommandPort, SeriesQueryPort, SeriesAdminPort):
         tiers = self.spec.tiers
         serving = [t for t in tiers if t == RAW_TIER or width % t == 0]
         fetched: list[tuple[int, int, bytes]] = []
-        lost: dict[int, int] = {}
-        passed: dict[int, int] = {}  # each read tier: how far the next tier has rolled it up
+        fold = _Fold()
 
         # Planning and fetching see one state: a compaction in between could roll a bucket up
         # and drop its raw rows after the plan sent the read to them.
@@ -495,42 +514,30 @@ class SeriesEngine(SeriesCommandPort, SeriesQueryPort, SeriesAdminPort):
             await self._refuse_unserved(serving, lo, hi, width)
 
             for tier, seg_start, seg_end in await self._segments(serving, lo, hi):
-                passed[tier] = await self._rolled_past(tier)
                 fetched.extend(
                     (tier, at, blob) for at, blob in await self.rows.rows(tier, seg_start, seg_end)
                 )
 
                 for at in await self.rows.quarantined(tier, seg_start, seg_end):
-                    lost[at - at % width] = lost.get(at - at % width, 0) + 1
+                    fold.missing[at - at % width] = fold.missing.get(at - at % width, 0) + 1
 
-        opened: list[tuple[int, int, bytes]] = []
+        # Opened and folded a chunk at a time, so the decoded rows never all sit in memory.
+        for chunk in batched(fetched, _FOLD_CHUNK, strict=False):
+            opened: list[tuple[int, int, bytes]] = []
 
-        for tier, at, blob in fetched:
-            try:
-                opened.append((tier, at, await self._codec.open(tier, at, blob)))
+            for tier, at, blob in chunk:
+                try:
+                    opened.append((tier, at, await self._codec.open(tier, at, blob)))
 
-            except CoreException as error:
-                if not unopenable(error):
-                    raise
+                except CoreException as error:
+                    if not unopenable(error):
+                        raise
 
-                raise self._unreadable(tier, at, error, passed) from None
+                    raise self._unreadable(tier, at, error) from None
 
-        return await run_cpu(self._buckets, opened, select, width, lost, passed)
+            fold = await run_cpu(self._fold, opened, select, width, fold)
 
-    # ....................... #
-
-    async def _rolled_past(self, tier: int) -> int:
-        """How far the next tier has rolled *tier* up: compaction never revisits rows below."""
-
-        tiers = self.spec.tiers
-        index = tiers.index(tier)
-
-        if index + 1 == len(tiers):
-            return _FOREVER  # nothing rolls the coarsest tier up
-
-        watermark = await self._watermark(tiers[index + 1])
-
-        return -_FOREVER if watermark is None else watermark
+        return await run_cpu(self._buckets, fold)
 
     # ....................... #
 
@@ -568,7 +575,12 @@ class SeriesEngine(SeriesCommandPort, SeriesQueryPort, SeriesAdminPort):
 
         width = step // _SECOND
 
-        if hi <= lo or lo % width or hi % width or start.microsecond or end.microsecond:
+        if (
+            hi <= lo
+            or lo % width
+            or hi % width
+            or not (_whole_second(start) and _whole_second(end))
+        ):
             raise exc.validation(
                 "A series range ends after it starts, and both ends are multiples of the step",
                 code=SERIES_RANGE_INVALID_CODE,
@@ -609,69 +621,59 @@ class SeriesEngine(SeriesCommandPort, SeriesQueryPort, SeriesAdminPort):
 
     # ....................... #
 
-    def _unreadable(
-        self,
-        tier: int,
-        at: int,
-        error: CoreException,
-        passed: dict[int, int],
-    ) -> CoreException:
-        # Compaction only opens rows it has not rolled past: the coarsest tier's never, and a
-        # finer row whose move failed after its rollup was stored. `reencrypt` opens them all.
-        hint = (
-            " Run the admin port's reencrypt to move it into the quarantine."
-            if at < passed.get(tier, -_FOREVER)
-            else " The next compaction moves it into the quarantine."
-        )
-
+    def _unreadable(self, tier: int, at: int, error: CoreException) -> CoreException:
+        # Compaction opens only the rows it has not rolled past yet; `reencrypt` opens them all.
         return exc.internal(
-            f"A row of series {self.spec.name!r} does not open.{hint}",
+            f"A row of series {self.spec.name!r} does not open. Run the admin port's reencrypt "
+            "to move it into the quarantine.",
             code=SERIES_ROW_UNREADABLE_CODE,
             details={"tier": tier, "at": at, "reason": error.code},
         )
 
     # ....................... #
 
-    def _buckets(
+    def _fold(
         self,
         opened: list[tuple[int, int, bytes]],
         select: Callable[[str], str | None],
         width: int,
-        lost: dict[int, int],
-        passed: dict[int, int],
-    ) -> dict[str, list[Bucket]]:
-        names: dict[str, str | None] = {}
-        acc: dict[tuple[str, int], Summary] = {}
-        missing = dict(lost)  # rows of the read tiers already in the quarantine, per step
-
+        fold: "_Fold",
+    ) -> "_Fold":
         for tier, at, payload in opened:
             bucket = at - at % width
             parts: dict[str, Summary] = {}
 
             try:
-                missing[bucket] = missing.get(bucket, 0) + self._fold_row(tier, payload, parts)
+                lost = self._fold_row(tier, payload, parts)
 
             except CoreException as error:
-                raise self._unreadable(tier, at, error, passed) from None
+                raise self._unreadable(tier, at, error) from None
+
+            fold.missing[bucket] = fold.missing.get(bucket, 0) + lost
 
             for key, part in parts.items():
-                if key not in names:
-                    names[key] = select(key)
+                if key not in fold.names:
+                    fold.names[key] = select(key)
 
-                if (name := names[key]) is None:
+                if (name := fold.names[key]) is None:
                     continue
 
-                if (current := acc.get((name, bucket))) is None:
-                    acc[name, bucket] = part
+                if (current := fold.acc.get((name, bucket))) is None:
+                    fold.acc[name, bucket] = part
 
                 else:
                     current.merge(part)
 
+        return fold
+
+    # ....................... #
+
+    def _buckets(self, fold: "_Fold") -> dict[str, list[Bucket]]:
         out: dict[str, list[Bucket]] = {}
 
-        for (name, bucket), summary in sorted(acc.items(), key=lambda item: item[0][1]):
+        for (name, bucket), summary in sorted(fold.acc.items(), key=lambda item: item[0][1]):
             out.setdefault(name, []).append(
-                _bucket(bucket, summary, self.spec.quantiles, missing.get(bucket, 0))
+                _bucket(bucket, summary, self.spec.quantiles, fold.missing.get(bucket, 0))
             )
 
         return out
@@ -683,9 +685,6 @@ class SeriesEngine(SeriesCommandPort, SeriesQueryPort, SeriesAdminPort):
 
         if tier == CANARY_TIER:
             decode_canary(payload)
-
-        elif tier == RAW_TIER:
-            _check_points(decode_round(payload))  # an empty round never rolls up
 
         else:
             self._fold_row(tier, payload, {})
@@ -717,17 +716,27 @@ class SeriesEngine(SeriesCommandPort, SeriesQueryPort, SeriesAdminPort):
                         if not unopenable(error):
                             raise
 
-                        await self._quarantine(tier, at, error, quarantined)
+                        # Under the lock, and only the row this sweep opened: a compaction in
+                        # between may have moved it already, or a new round taken its second.
+                        async with self.rows.state.lock:
+                            if await self.rows.get(tier, at) == blob:
+                                await self._quarantine(tier, at, error, quarantined)
+
                         continue
 
                     if not self.spec.seals:
                         continue
 
-                    if await self.rows.replace(tier, at, await self._codec.seal(tier, at, payload)):
-                        rewritten += 1
+                    sealed = await self._codec.seal(tier, at, payload)
 
-                    else:
-                        skipped += 1
+                    async with self.rows.state.lock:
+                        if await self.rows.get(tier, at) == blob and await self.rows.replace(
+                            tier, at, sealed
+                        ):
+                            rewritten += 1
+
+                        else:
+                            skipped += 1
 
                 after = batch[-1][0] + 1
 
@@ -736,3 +745,17 @@ class SeriesEngine(SeriesCommandPort, SeriesQueryPort, SeriesAdminPort):
             skipped_missing=skipped,
             quarantined=sum(quarantined.values()),
         )
+
+
+# ....................... #
+
+
+@attrs.define(slots=True, kw_only=True)
+class _Fold:
+    """A read's running fold: per selected name and step, and the losses per step."""
+
+    names: dict[str, str | None] = attrs.field(factory=dict)
+    """Each key seen, with the name ``select`` gave it."""
+
+    acc: dict[tuple[str, int], Summary] = attrs.field(factory=dict)
+    missing: dict[int, int] = attrs.field(factory=dict)

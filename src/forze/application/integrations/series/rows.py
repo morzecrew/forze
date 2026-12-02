@@ -33,12 +33,16 @@ class SeriesStoreState:
     hooked: bool = False
     """Whether :meth:`forget` is registered with a lockable key backend."""
 
+    epoch: int = 0
+    """How many times :meth:`forget` has run: a probe that saw it change does not count."""
+
     # ....................... #
 
     def forget(self) -> None:
         """Probe again before the next call: the keys locked, and may come back different."""
 
         self.probed = None
+        self.epoch += 1
 
 
 # ....................... #
@@ -95,7 +99,8 @@ class SeriesRowStore(Protocol):
         ...  # pragma: no cover
 
     async def bounds(self, tier: int) -> tuple[int, int] | None:
-        """``(oldest at, newest at)`` of *tier*, or ``None`` when it holds no row."""
+        """``(oldest at, newest at)`` of *tier*'s rows, quarantined ones included, or ``None``
+        when it holds neither: a row moved aside still marks how far the tier has reached."""
 
         ...  # pragma: no cover
 

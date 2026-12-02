@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import zlib
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from typing import Any
 
 import pytest
@@ -180,3 +180,144 @@ async def test_reencrypt_moves_aside_an_empty_stored_round() -> None:
     report = await series.reencrypt()
 
     assert report.quarantined == 1, "an empty round would never roll up"
+
+
+class _Wrapped:
+    """Mock rows with one method overridden by a test."""
+
+    def __init__(self, inner: MockSeriesRows) -> None:
+        self.inner = inner
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(self.inner, name)
+
+
+def _plain(state: MockState, name: str, rows: object, **spec: Any) -> SeriesEngine:
+    ctx = context_from_modules(MockDepsModule(state=state))
+
+    return series_engine(ctx, SeriesSpec(name=name, encryption="none", **spec), rows)  # type: ignore[arg-type]
+
+
+async def test_keys_locked_during_the_first_probe_leave_it_unproven() -> None:
+    inner = MockSeriesRows(state_store=MockState(), name="relock")
+
+    class LockingMidProbe(_Wrapped):
+        async def insert(self, tier: int, at: int, blob: bytes) -> bool:
+            if tier == -1:
+                inner.state.forget()  # the backend locks while the canary is written
+
+            return await inner.insert(tier, at, blob)
+
+    await _plain(MockState(), "relock", LockingMidProbe(inner)).append(T0, {"a": 1.0})
+
+    assert inner.state.probed is None, "the next call opens the canary again"
+
+
+async def test_the_round_validated_is_the_round_stored() -> None:
+    state = MockState()
+    inner = MockSeriesRows(state_store=state, name="snapshot")
+    points = {"x": 1.0}
+
+    class Mutating(_Wrapped):
+        async def bounds(self, tier: int) -> tuple[int, int] | None:
+            points["x"] = -1.0  # the caller changes its mapping while the append waits
+
+            return await inner.bounds(tier)
+
+    series = _plain(state, "snapshot", Mutating(inner))
+    await series.append(T0, points)
+
+    (bucket,) = (await series.range(_all, T0, T0 + HOUR, HOUR))["x"]
+    assert bucket.max == 1.0
+
+
+async def test_reencrypt_leaves_a_row_that_changed_under_it() -> None:
+    state = MockState()
+    inner = MockSeriesRows(state_store=state, name="stale")
+    second = int(T0.timestamp())
+    armed: list[bool] = []
+
+    class Changing(_Wrapped):
+        async def rows(self, tier: int, start: int, end: int, *, limit: int | None = None) -> list[tuple[int, bytes]]:
+            found = await inner.rows(tier, start, end, limit=limit)
+
+            if armed and tier == 0 and found:
+                state.series_rows["stale"][0, second] = b"newer"  # a new round took the second
+
+            return found
+
+    ctx = context_from_modules(MockDepsModule(state=state), _crypto())
+    series = series_engine(ctx, SeriesSpec(name="stale"), Changing(inner))  # type: ignore[arg-type]
+    await series.append(T0, {"a": 1.0})
+    armed.append(True)
+
+    report = await series.reencrypt()
+
+    assert report.skipped_missing == 1
+    assert await inner.get(0, second) == b"newer", "the sweep's stale copy does not replace it"
+
+
+async def test_reencrypt_does_not_move_aside_a_sound_row_it_read_stale() -> None:
+    state = MockState()
+    inner = MockSeriesRows(state_store=state, name="stale-damage")
+
+    armed: list[bool] = []
+
+    class StaleRead(_Wrapped):
+        async def rows(self, tier: int, start: int, end: int, *, limit: int | None = None) -> list[tuple[int, bytes]]:
+            found = await inner.rows(tier, start, end, limit=limit)
+
+            return [(at, b"damaged") for at, _ in found] if armed and tier == 0 else found
+
+    series = _plain(state, "stale-damage", StaleRead(inner))
+    await series.append(T0, {"a": 1.0})
+    armed.append(True)
+
+    report = await series.reencrypt()
+
+    assert report.quarantined == 0
+    assert await inner.get(0, int(T0.timestamp())) is not None
+
+
+async def test_an_empty_stored_round_is_a_loss_in_reads_and_rollups() -> None:
+    state = MockState()
+    rows = MockSeriesRows(state_store=state, name="empty-read")
+    series = _plain(state, "empty-read", rows)
+    await series.append(T0, {"a": 1.0})
+    await rows.insert(0, int(T0.timestamp()) + 60, zlib.compress(b"{}"))
+
+    with pytest.raises(CoreException) as refused:
+        await series.range(_all, T0, T0 + HOUR, HOUR)
+
+    assert refused.value.code == SERIES_ROW_UNREADABLE_CODE
+
+    await series.compact(T0 + 2 * HOUR)
+    (bucket,) = (await series.range(_all, T0, T0 + HOUR, HOUR))["a"]
+    assert (bucket.n, bucket.missing) == (1, 1)
+
+
+async def test_a_read_folds_rows_past_one_chunk_into_one_bucket() -> None:
+    state = MockState()
+    series = _plain(state, "chunks", MockSeriesRows(state_store=state, name="chunks"), rollups=())
+
+    for i in range(600):
+        await series.append(T0 + timedelta(seconds=i), {"a": float(i)})
+
+    (bucket,) = (await series.range(_all, T0, T0 + timedelta(seconds=600), timedelta(seconds=600)))["a"]
+    assert (bucket.n, bucket.max) == (600, 599.0)
+
+
+async def test_range_bounds_are_aligned_as_instants_not_as_local_times() -> None:
+    state = MockState()
+    series = _plain(state, "offset", MockSeriesRows(state_store=state, name="offset"))
+    await series.append(T0, {"a": 1.0})
+    half = timezone(timedelta(microseconds=500_000))
+
+    with pytest.raises(CoreException) as refused:
+        # Local 00:00:01 at +0.5s is 00:00:00.5 UTC: not a whole second.
+        await series.range(_all, datetime(2026, 11, 1, 0, 0, 1, tzinfo=half), T0 + HOUR, HOUR)
+
+    assert refused.value.kind is ExceptionKind.VALIDATION
+
+    out = await series.range(_all, T0.astimezone(half), (T0 + HOUR).astimezone(half), HOUR)
+    assert out["a"][0].n == 1, "an aligned instant is aligned however it is written"

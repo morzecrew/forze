@@ -1,5 +1,6 @@
 """In-memory rows of a series."""
 
+import heapq
 from typing import final
 
 import attrs
@@ -95,19 +96,20 @@ class MockSeriesRows:
         limit: int | None = None,
     ) -> list[tuple[int, bytes]]:
         with self.state_store.lock:
-            found = sorted(
+            matches = [
                 (at, blob)
                 for (t, at), blob in self._rows().items()
                 if t == tier and start <= at < end
-            )
+            ]
 
-        return found if limit is None else found[:limit]
+        return sorted(matches) if limit is None else heapq.nsmallest(limit, matches)
 
     # ....................... #
 
     async def bounds(self, tier: int) -> tuple[int, int] | None:
         with self.state_store.lock:
-            ats = [at for t, at in self._rows() if t == tier]
+            aside = self.state_store.series_quarantine.get(self.name, {})
+            ats = [at for t, at in (*self._rows(), *aside) if t == tier]
 
         return (min(ats), max(ats)) if ats else None
 
@@ -140,9 +142,9 @@ class MockSeriesRows:
     ) -> list[int]:
         with self.state_store.lock:
             aside = self.state_store.series_quarantine.get(self.name, {})
-            found = sorted(at for t, at in aside if t == tier and start <= at < end)
+            matches = [at for t, at in aside if t == tier and start <= at < end]
 
-        return found if limit is None else found[:limit]
+        return sorted(matches) if limit is None else heapq.nsmallest(limit, matches)
 
     # ....................... #
 

@@ -596,6 +596,18 @@ async def check_a_row_compaction_passed_is_swept_by_reencrypt(h: SeriesHarness) 
     assert await rows.get(RAW_TIER, damaged) is None
 
 
+async def check_a_rollup_moved_aside_keeps_its_tier_reach(h: SeriesHarness) -> None:
+    series = h.engine(h.spec("reach"))
+    rows = h.rows(series.spec)
+    await series.append(T0, {"a": 1.0})
+    await series.compact(T0 + 2 * HOUR)
+    assert await rows.quarantine(3600, int(T0.timestamp()), "core.series.row_unreadable")
+
+    late = await _refused(series.append(T0 + MINUTE, {"a": 2.0}))
+    assert late.code == SERIES_POINT_LATE_CODE, "a rollup moved aside still marks its tier's reach"
+    assert (await series.compact(T0 + 2 * HOUR)).rolled == {3600: 0}, "its hour is not rolled again"
+
+
 SERIES_BATTERY: tuple[Check, ...] = (
     check_a_round_reads_back_as_step_summaries,
     check_rolled_and_raw_hours_give_the_same_buckets,
@@ -617,5 +629,6 @@ SERIES_BATTERY: tuple[Check, ...] = (
     check_the_rows_answer_absent_rows,
     check_a_bucket_of_losses_alone_still_rolls_up,
     check_a_row_compaction_passed_is_swept_by_reencrypt,
+    check_a_rollup_moved_aside_keeps_its_tier_reach,
 )
 """Every check; each leg runs them sealed and unsealed."""
