@@ -186,3 +186,24 @@ async def test_a_reset_keeps_each_store_lock_and_probes_again() -> None:
     after = rows.state
     assert after is before and after.lock is before.lock, "an append holding it keeps it"
     assert after.probed is None, "the emptied store is probed again"
+
+
+async def test_a_restore_makes_every_store_probe_again(tmp_path: object) -> None:
+    from datetime import UTC, datetime
+    from pathlib import Path
+
+    from forze_mock.persistence import MockStatePersistence
+
+    state = MockState()
+    rows = MockSeriesRows(state_store=state, name="restored")
+    spec = SeriesSpec(name="restored", encryption="none")
+    await series_engine(context_from_modules(MockDepsModule(state=state)), spec, rows).append(
+        datetime(2026, 11, 1, tzinfo=UTC), {"a": 1.0}
+    )
+    persistence = MockStatePersistence(path=Path(str(tmp_path)) / "series.state")
+    persistence.save(state)
+    assert rows.state.probed is not None
+
+    assert persistence.load(state)
+
+    assert rows.state.probed is None, "the restored rows may be of another shape"

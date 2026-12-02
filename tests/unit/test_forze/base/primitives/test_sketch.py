@@ -441,3 +441,14 @@ def test_from_bins_past_max_bins_collapses_the_lowest_and_keeps_the_count() -> N
 
     assert sketch.count == 10
     assert sorted(sketch.to_bins()[1]) == [6, 7, 8, 9]
+
+
+def test_the_median_of_the_largest_floats_stays_finite_and_in_bound() -> None:
+    sketch = DDSketch(relative_accuracy=0.05)
+    sketch.observe(1e308)
+    sketch.observe(1.7e308)
+
+    median = sketch.quantile(0.5)
+
+    assert median is not None and math.isfinite(median)
+    assert median == pytest.approx(1e308, rel=0.05)
