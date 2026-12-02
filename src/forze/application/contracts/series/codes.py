@@ -24,3 +24,6 @@ SERIES_POINTS_INVALID_CODE: Final = "core.series.points_invalid"
 
 SERIES_RANGE_INVALID_CODE: Final = "core.series.range_invalid"
 """A read with naive or unaligned bounds, a bad step, or too many steps."""
+
+SERIES_SHAPE_CHANGED_CODE: Final = "core.series.shape_changed"
+"""A spec whose rollup steps or relative accuracy differ from the store's."""

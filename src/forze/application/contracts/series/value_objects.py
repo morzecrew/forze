@@ -30,6 +30,10 @@ class Bucket:
     """The spec's quantiles, each within its ``relative_accuracy`` of the true one and never
     above :attr:`max`."""
 
+    missing: int = 0
+    """Rows of this step moved into the store's quarantine because they did not open, from
+    any key: ``0`` means the summary covers every row stored for the step."""
+
 
 # ....................... #
 

@@ -3,7 +3,7 @@
 import json
 import math
 import zlib
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any, Final, final
 
 import attrs
@@ -15,8 +15,8 @@ from forze.base.primitives import DDSketch
 
 # ----------------------- #
 
-CANARY: Final = b"forze-series-v1"
-"""What the canary row holds."""
+CANARY_MARKER: Final = "forze-series-v1"
+"""What marks a payload as a series store's canary."""
 
 # ....................... #
 
@@ -159,23 +159,68 @@ class Summary:
 # ....................... #
 
 
-def encode_rollup(summaries: Mapping[str, Summary]) -> bytes:
+def encode_canary(steps: Sequence[int], relative_accuracy: float) -> bytes:
+    """The canary's payload: the marker and the store's shape."""
+
+    shape = {"v": CANARY_MARKER, "steps": list(steps), "relative_accuracy": relative_accuracy}
+
+    return json.dumps(shape, separators=(",", ":")).encode()
+
+
+# ....................... #
+
+
+def decode_canary(payload: bytes) -> tuple[list[int], float]:
+    """The store's shape from its canary: ``(rollup steps, relative accuracy)``.
+
+    :raises CoreException: ``validation`` when the payload is not a canary.
+    """
+
+    data = _loads(payload)
+    steps, accuracy = data.get("steps"), data.get("relative_accuracy")
+
+    if (
+        data.get("v") != CANARY_MARKER
+        or not isinstance(steps, list)
+        or not all(isinstance(step, int) for step in steps)
+        or not isinstance(accuracy, float)
+    ):
+        raise _undecodable("not a series canary")
+
+    return steps, accuracy
+
+
+# ....................... #
+
+
+def encode_rollup(summaries: Mapping[str, Summary], missing: int = 0) -> bytes:
     out: dict[str, list[Any]] = {}
 
     for key, s in summaries.items():
         zero, bins = s.sketch.to_bins()
         out[key] = [s.n, s.total, s.max, zero, {str(b): c for b, c in bins.items()}]
 
-    return json.dumps(out, separators=(",", ":"), allow_nan=False).encode()
+    return json.dumps({"m": missing, "s": out}, separators=(",", ":"), allow_nan=False).encode()
 
 
 # ....................... #
 
 
-def decode_rollup(payload: bytes, *, relative_accuracy: float) -> dict[str, Summary]:
+def decode_rollup(payload: bytes, *, relative_accuracy: float) -> tuple[int, dict[str, Summary]]:
+    """A rollup's ``(missing, summaries)``: rows of its bucket moved aside, and each key's summary."""
+
+    data = _loads(payload)
+    missing, entries = data.get("m"), data.get("s")
+
+    if not isinstance(missing, int) or isinstance(missing, bool) or missing < 0:
+        raise _undecodable("a rollup's missing count is malformed")
+
+    if not isinstance(entries, dict):
+        raise _undecodable("a rollup's summaries are malformed")
+
     out: dict[str, Summary] = {}
 
-    for key, item in _loads(payload).items():
+    for key, item in entries.items():
         try:
             n, total, top, zero, bins = item
             sketch = DDSketch.from_bins(
@@ -193,4 +238,4 @@ def decode_rollup(payload: bytes, *, relative_accuracy: float) -> dict[str, Summ
 
         out[str(key)] = summary
 
-    return out
+    return missing, out

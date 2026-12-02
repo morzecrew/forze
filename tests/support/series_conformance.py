@@ -19,7 +19,12 @@ The claims, in the order a reader should meet them:
    a read raises ``row_unreadable``, compaction moves it aside, and appends go on;
 10. **locked keys refuse every call**, on an empty store too, and a store sealed under keys
     that are gone is set aside and started anew;
-11. **``reencrypt``** re-seals every row and moves a damaged coarsest-tier row aside.
+11. **``reencrypt``** re-seals every row and moves a damaged coarsest-tier row aside;
+12. **a store keeps its shape**: a spec with other steps or another accuracy is refused;
+13. **a coarser tier waits for the finer one**: a backlog never rolls a day from half its hours;
+14. **a lost row is reported**: a quarantined row's step says how many rows went aside, up
+    the tiers, even when the whole hour was lost;
+15. **a future-stamped round cannot advance retention**: the process clock caps it.
 """
 
 from __future__ import annotations
@@ -38,12 +43,14 @@ from forze.application.contracts.series import (
     SERIES_POINTS_INVALID_CODE,
     SERIES_RANGE_INVALID_CODE,
     SERIES_ROW_UNREADABLE_CODE,
+    SERIES_SHAPE_CHANGED_CODE,
     SERIES_STEP_UNSERVED_CODE,
     SeriesSpec,
     SeriesTier,
 )
 from forze.application.integrations.series import SeriesEngine, SeriesRowStore
 from forze.base.exceptions import CoreException
+from forze.base.primitives import FrozenTimeSource, bind_time_source
 from forze_kms.local import LockableKeyManagement
 
 # ----------------------- #
@@ -311,6 +318,9 @@ async def check_a_moved_sealed_row_does_not_open(h: SeriesHarness) -> None:
     assert await rows.get(RAW_TIER, moved_to) is None
     await series.append(T0 + HOUR, {"a": 2.0})
 
+    (rolled,) = (await series.range(_all, T0, T0 + HOUR, HOUR))["a"]
+    assert (rolled.n, rolled.missing) == (1, 1), "the hour says a row went aside"
+
     hourly = await series.range(_all, T0, T0 + 2 * HOUR, HOUR)
     assert [b.n for b in hourly["a"]] == [1, 1]
 
@@ -383,6 +393,98 @@ async def check_reencrypt_reseals_every_row(h: SeriesHarness) -> None:
     assert await rows.get(3600, hour) is None
 
 
+async def check_a_store_keeps_its_shape(h: SeriesHarness) -> None:
+    label = "shape"
+    series = h.engine(h.spec(label))
+    await series.append(T0, {"a": 1.0})
+
+    for overrides in (
+        {"relative_accuracy": 0.02},
+        {"rollups": (SeriesTier(step=2 * HOUR, keep=timedelta(days=90)),)},
+    ):
+        other = h.engine(h.spec(label, **overrides))
+        changed = await _refused(other.range(_all, T0, T0 + 2 * HOUR, 2 * HOUR))
+        assert changed.code == SERIES_SHAPE_CHANGED_CODE
+
+    # The rows are untouched, and the store's own spec still reads them.
+    same = h.engine(h.spec(label, raw_keep=timedelta(days=30)))
+    assert (await same.range(_all, T0, T0 + HOUR, HOUR))["a"][0].n == 1
+
+
+async def check_a_coarser_tier_waits_for_the_finer_one(h: SeriesHarness) -> None:
+    spec = h.spec(
+        "tiers",
+        rollups=(
+            SeriesTier(step=HOUR, keep=timedelta(days=30)),
+            SeriesTier(step=timedelta(days=1), keep=timedelta(days=365)),
+        ),
+        catch_up=6,
+    )
+    series = h.engine(spec)
+    rows = h.rows(spec)
+
+    for hour in reversed(range(48)):  # newest first, so no append rolls anything
+        await series.append(T0 + hour * HOUR, {"a": 1.0})
+
+    later = T0 + timedelta(days=3)
+    await series.compact(later)
+    assert await rows.bounds(86400) is None, "six hours rolled; no day is ready"
+
+    for _ in range(8):
+        await series.compact(later)
+
+    daily = await series.range(_all, T0, T0 + timedelta(days=2), timedelta(days=1))
+    assert [b.n for b in daily["a"]] == [24, 24]
+    assert (await rows.bounds(86400)) == (int(T0.timestamp()), int(T0.timestamp()) + 86400)
+
+
+async def check_a_lost_row_is_reported_not_hidden(h: SeriesHarness) -> None:
+    spec = h.spec(
+        "lost",
+        rollups=(
+            SeriesTier(step=HOUR, keep=timedelta(days=30)),
+            SeriesTier(step=timedelta(days=1), keep=timedelta(days=365)),
+        ),
+    )
+    series = h.engine(spec)
+    rows = h.rows(spec)
+
+    # The whole first hour is unreadable; the second holds one good round.
+    await rows.insert(RAW_TIER, int(T0.timestamp()), b"damaged")
+    await rows.insert(RAW_TIER, int((T0 + MINUTE).timestamp()), b"damaged")
+
+    report = await series.compact(T0 + HOUR)
+    assert report.quarantined == {RAW_TIER: 2}
+    assert report.rolled[3600] == 1, "a keyless row carries the loss"
+
+    await series.append(T0 + HOUR, {"a": 5.0})
+    await series.append(T0 + timedelta(days=1, hours=1), {"a": 6.0})  # the next day's hours
+    await series.compact(T0 + timedelta(days=3))
+
+    # Up the tiers, the day carries both losses next to the one round that survived.
+    (day,) = (await series.range(_all, T0, T0 + timedelta(days=1), timedelta(days=1)))["a"]
+    assert (day.n, day.max, day.missing) == (1, 5.0, 2)
+
+    # Read hourly, the lost hour is a gap, not a zero.
+    hourly = await series.range(_all, T0, T0 + 2 * HOUR, HOUR)
+    assert [(b.at, b.missing) for b in hourly["a"]] == [(T0 + HOUR, 0)]
+
+
+async def check_a_future_round_cannot_advance_retention(h: SeriesHarness) -> None:
+    spec = h.spec("future")
+    series = h.engine(spec)
+    rows = h.rows(spec)
+
+    with bind_time_source(FrozenTimeSource(T0 + 3 * HOUR)):
+        for hour in range(3):
+            await series.append(T0 + hour * HOUR, {"a": float(hour)})
+
+        await series.append(T0 + timedelta(days=3650), {"a": 9.0})
+
+    assert await rows.bounds(3600) is not None, "the hours are still there"
+    assert len(await rows.rows(RAW_TIER, 0, 2**62)) == 4
+
+
 SERIES_BATTERY: tuple[Check, ...] = (
     check_a_round_reads_back_as_step_summaries,
     check_rolled_and_raw_hours_give_the_same_buckets,
@@ -395,5 +497,9 @@ SERIES_BATTERY: tuple[Check, ...] = (
     check_a_moved_sealed_row_does_not_open,
     check_locked_keys_refuse_every_call,
     check_reencrypt_reseals_every_row,
+    check_a_store_keeps_its_shape,
+    check_a_coarser_tier_waits_for_the_finer_one,
+    check_a_lost_row_is_reported_not_hidden,
+    check_a_future_round_cannot_advance_retention,
 )
 """Every check; each leg runs them sealed and unsealed."""

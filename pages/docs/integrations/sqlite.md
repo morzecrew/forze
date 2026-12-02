@@ -81,8 +81,13 @@ async def last_day(ctx) -> dict:
 ```
 
 Each `append` stores one round, then rolls up any finished hours, a bounded number per call.
-`range` returns `{name: [Bucket, …]}`, each bucket carrying `n`, `mean`, `max` and the spec's
-quantiles. A read's bounds are multiples of its step.
+`range` returns `{name: [Bucket, …]}`, each bucket carrying `n`, `mean`, `max`, the spec's
+quantiles and `missing`, the rows of its step that were damaged and moved aside. A read's
+bounds are multiples of its step.
+
+A store keeps the rollup steps and `relative_accuracy` it was created with. A spec that
+changes either is refused with `core.series.shape_changed`; to change them, start a new series.
+The keeps may change at any time.
 
 ## Locked keys
 

@@ -189,7 +189,10 @@ command and admin ports refuse use in a read-only (`QUERY`) operation.
 
 `SeriesSpec` sets the retention: `raw_keep` for raw rounds, then `rollups`, coarser tiers
 such as one hour kept 90 days. Each rollup step is a whole multiple of the one before, at
-least twice it. A `Bucket` carries `at`, `n`, `mean`, `max` and the spec's `quantiles`. Every
+least twice it. The steps and `relative_accuracy` are the store's **shape**, fixed when it is
+created: a spec of another shape is refused (`core.series.shape_changed`), while `raw_keep`, the
+keeps and the caps may change. A `Bucket` carries `at`, `n`, `mean`, `max`, the spec's
+`quantiles`, and `missing`, the rows of its step moved into the quarantine. Every
 quantile comes from a mergeable sketch, so it stays within `relative_accuracy` (default
 0.05) when hours, tiers or grouped keys merge. The bound fails only for the lowest quantiles
 of a bucket whose values span a ratio of about 10^89.
@@ -209,7 +212,9 @@ One shared conformance battery asserts these against the mock and SQLite:
 - a second holds one round (`conflict`, `core.series.point_exists`), and a round in a bucket
   already rolled up is refused (`core.series.point_late`);
 - a stored round is kept even when the compaction after it fails: that failure is logged and
-  left for the next call;
+  left for the next call. An append compacts with the earlier of its round's time and the
+  process clock, so a round stamped in the future cannot advance retention;
+- a coarser bucket rolls up only once the finer tier has rolled all of it;
 - a raw row past `raw_keep` is dropped only once the next tier has rolled it up; the coarsest
   tier drops by its own keep;
 - a read's `start` and `end` are multiples of its `step`, it spans at most `max_steps`
@@ -218,7 +223,9 @@ One shared conformance battery asserts these against the mock and SQLite:
   values are left out;
 - a row that does not open is never skipped: a read raises `core.series.row_unreadable`.
   Compaction moves such a row into the store's quarantine, and so does `reencrypt` for the
-  coarsest tier, which compaction never opens;
+  coarsest tier, which compaction never opens. The step's rollup counts it, and every read of
+  that step reports the count in `Bucket.missing`; a step whose every row was lost reads as a
+  gap;
 - with sealing on, every call refuses with `core.crypto.locked` while the keys are locked, and
   a store that does not open under the unlocked keys is set aside and started anew.
 

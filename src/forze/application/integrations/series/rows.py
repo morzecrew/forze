@@ -26,8 +26,9 @@ class SeriesStoreState:
     lock: asyncio.Lock = attrs.field(factory=asyncio.Lock)
     """Serializes appends and compactions, so no round lands in a bucket being rolled up."""
 
-    probed: bool = False
-    """Whether the canary opened since the last lock of the keys."""
+    probed: object | None = None
+    """The shape the canary was last found to match, since the last lock of the keys; a spec
+    of another shape probes again, and is refused."""
 
     hooked: bool = False
     """Whether :meth:`forget` is registered with a lockable key backend."""
@@ -37,7 +38,7 @@ class SeriesStoreState:
     def forget(self) -> None:
         """Probe again before the next call: the keys locked, and may come back different."""
 
-        self.probed = False
+        self.probed = None
 
 
 # ....................... #

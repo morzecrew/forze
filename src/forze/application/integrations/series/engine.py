@@ -16,6 +16,7 @@ from forze.application.contracts.series import (
     SERIES_POINTS_INVALID_CODE,
     SERIES_RANGE_INVALID_CODE,
     SERIES_ROW_UNREADABLE_CODE,
+    SERIES_SHAPE_CHANGED_CODE,
     SERIES_STEP_UNSERVED_CODE,
     Bucket,
     CompactReport,
@@ -27,14 +28,15 @@ from forze.application.contracts.series import (
 )
 from forze.base.exceptions import CoreException, exc
 from forze.base.logging import Logger
-from forze.base.primitives import run_cpu
+from forze.base.primitives import run_cpu, utcnow
 
 from .codec import (
-    CANARY,
     SeriesCodec,
     Summary,
+    decode_canary,
     decode_rollup,
     decode_round,
+    encode_canary,
     encode_rollup,
     encode_round,
     unopenable,
@@ -101,13 +103,14 @@ def _check_points(points: Mapping[str, float]) -> None:
 # ....................... #
 
 
-def _bucket(at: int, s: Summary, quantiles: Iterable[float]) -> Bucket:
+def _bucket(at: int, s: Summary, quantiles: Iterable[float], missing: int) -> Bucket:
     return Bucket(
         at=datetime.fromtimestamp(at, UTC),
         n=s.n,
         mean=s.total / s.n,
         max=s.max,
         quantiles={q: min(s.sketch.quantile(q) or 0.0, s.max) for q in quantiles},
+        missing=missing,
     )
 
 
@@ -159,13 +162,15 @@ class SeriesEngine(SeriesCommandPort, SeriesQueryPort, SeriesAdminPort):
         """Open the canary once per unlock; set the store aside when it does not open."""
 
         state = self.rows.state
+        shape = (self.spec.tiers[1:], self.spec.relative_accuracy)
 
-        if state.probed:
+        if state.probed == shape:
             return
 
         async with state.lock:
-            if not state.probed:
+            if state.probed != shape:
                 await self._probe()
+                state.probed = shape
 
     # ....................... #
 
@@ -181,11 +186,13 @@ class SeriesEngine(SeriesCommandPort, SeriesQueryPort, SeriesAdminPort):
         if damage is not None:
             await self._set_aside(damage)
 
+        steps = list(self.spec.tiers[1:])
+        accuracy = self.spec.relative_accuracy
         blob = await self.rows.get(CANARY_TIER, 0)
 
         if blob is not None:
             try:
-                opened = await self._codec.open(CANARY_TIER, 0, blob)
+                shape = decode_canary(await self._codec.open(CANARY_TIER, 0, blob))
 
             except CoreException as error:
                 if not unopenable(error):
@@ -195,14 +202,21 @@ class SeriesEngine(SeriesCommandPort, SeriesQueryPort, SeriesAdminPort):
                 blob = None
 
             else:
-                if opened != CANARY:
-                    await self._set_aside("canary mismatch")
-                    blob = None
+                # The rows are sound; a spec of another shape would misread them, so refuse.
+                if shape != (steps, accuracy):
+                    raise exc.configuration(
+                        f"Series {self.spec.name!r} was created with other rollup steps or "
+                        "another relative_accuracy; a store keeps the shape it was created with",
+                        code=SERIES_SHAPE_CHANGED_CODE,
+                        details={
+                            "stored": {"steps": shape[0], "relative_accuracy": shape[1]},
+                            "spec": {"steps": steps, "relative_accuracy": accuracy},
+                        },
+                    )
 
         if blob is None:
-            await self.rows.insert(CANARY_TIER, 0, await self._codec.seal(CANARY_TIER, 0, CANARY))
-
-        state.probed = True
+            canary = await self._codec.seal(CANARY_TIER, 0, encode_canary(steps, accuracy))
+            await self.rows.insert(CANARY_TIER, 0, canary)
 
     # ....................... #
 
@@ -252,9 +266,10 @@ class SeriesEngine(SeriesCommandPort, SeriesQueryPort, SeriesAdminPort):
                     details={"series": str(self.spec.name), "at": second},
                 )
 
-        # The round is stored: a failing compaction must not tell the caller otherwise.
+        # The round is stored: a failing compaction must not tell the caller otherwise. A
+        # round stamped in the future must not advance retention, so the clock caps `now`.
         try:
-            await self._compact(second)
+            await self._compact(min(second, math.floor(utcnow().timestamp())))
 
         except Exception as error:
             _logger.warning(
@@ -325,20 +340,24 @@ class SeriesEngine(SeriesCommandPort, SeriesQueryPort, SeriesAdminPort):
                 break
 
             summaries: dict[str, Summary] = {}
+            missing = 0
 
             for at, blob in await self.rows.rows(finer, bucket, bucket + tier):
                 try:
                     opened = await self._codec.open(finer, at, blob)
-                    self._fold_row(finer, opened, summaries)
+                    missing += self._fold_row(finer, opened, summaries)
 
                 except CoreException as error:
                     if not unopenable(error):
                         raise
 
-                    await self._quarantine(finer, at, error, quarantined)
+                    if await self._quarantine(finer, at, error, quarantined):
+                        missing += 1
 
-            if summaries:
-                sealed = await self._codec.seal(tier, bucket, encode_rollup(summaries))
+            # A bucket whose every row went aside still gets a row, so the loss travels up.
+            if summaries or missing:
+                payload = encode_rollup(summaries, missing)
+                sealed = await self._codec.seal(tier, bucket, payload)
                 await self.rows.insert(tier, bucket, sealed)  # a duplicate is the same row
                 done += 1
 
@@ -348,10 +367,11 @@ class SeriesEngine(SeriesCommandPort, SeriesQueryPort, SeriesAdminPort):
 
     # ....................... #
 
-    def _fold_row(self, tier: int, payload: bytes, into: dict[str, Summary]) -> None:
-        """Fold one opened row into *into*, per key."""
+    def _fold_row(self, tier: int, payload: bytes, into: dict[str, Summary]) -> int:
+        """Fold one opened row into *into*, per key; return the rows it says went aside."""
 
         accuracy = self.spec.relative_accuracy
+        missing = 0
 
         if tier == RAW_TIER:
             parts = {
@@ -360,7 +380,7 @@ class SeriesEngine(SeriesCommandPort, SeriesQueryPort, SeriesAdminPort):
             }
 
         else:
-            parts = decode_rollup(payload, relative_accuracy=accuracy)
+            missing, parts = decode_rollup(payload, relative_accuracy=accuracy)
 
         for key, part in parts.items():
             if (current := into.get(key)) is None:
@@ -368,6 +388,8 @@ class SeriesEngine(SeriesCommandPort, SeriesQueryPort, SeriesAdminPort):
 
             else:
                 current.merge(part)
+
+        return missing
 
     # ....................... #
 
@@ -377,16 +399,22 @@ class SeriesEngine(SeriesCommandPort, SeriesQueryPort, SeriesAdminPort):
         at: int,
         error: CoreException,
         counts: dict[int, int],
-    ) -> None:
-        if await self.rows.quarantine(tier, at, error.code):
-            counts[tier] = counts.get(tier, 0) + 1
-            _logger.warning(
-                "Series row does not open; moved into the quarantine",
-                series=str(self.spec.name),
-                tier=tier,
-                at=at,
-                reason=error.code,
-            )
+    ) -> bool:
+        """Move a row that does not open aside; whether it was still there to move."""
+
+        if not await self.rows.quarantine(tier, at, error.code):
+            return False
+
+        counts[tier] = counts.get(tier, 0) + 1
+        _logger.warning(
+            "Series row does not open; moved into the quarantine",
+            series=str(self.spec.name),
+            tier=tier,
+            at=at,
+            reason=error.code,
+        )
+
+        return True
 
     # ....................... #
 
@@ -514,13 +542,14 @@ class SeriesEngine(SeriesCommandPort, SeriesQueryPort, SeriesAdminPort):
     ) -> dict[str, list[Bucket]]:
         names: dict[str, str | None] = {}
         acc: dict[tuple[str, int], Summary] = {}
+        missing: dict[int, int] = {}
 
         for tier, at, payload in opened:
             bucket = at - at % width
             parts: dict[str, Summary] = {}
 
             try:
-                self._fold_row(tier, payload, parts)
+                missing[bucket] = missing.get(bucket, 0) + self._fold_row(tier, payload, parts)
 
             except CoreException as error:
                 raise self._unreadable(tier, at, error) from None
@@ -541,7 +570,9 @@ class SeriesEngine(SeriesCommandPort, SeriesQueryPort, SeriesAdminPort):
         out: dict[str, list[Bucket]] = {}
 
         for (name, bucket), summary in sorted(acc.items(), key=lambda item: item[0][1]):
-            out.setdefault(name, []).append(_bucket(bucket, summary, self.spec.quantiles))
+            out.setdefault(name, []).append(
+                _bucket(bucket, summary, self.spec.quantiles, missing.get(bucket, 0))
+            )
 
         return out
 
