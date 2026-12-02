@@ -107,6 +107,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **`VaultTransitSigner` verifies the tokens it issues right after a Transit key rotation.** It signed with the new key version while verifying, and publishing its JWKS, with the cached old one, so it refused its own tokens for up to `public_key_ttl_seconds`. It now signs with the version it holds.
 
+- **A day-long Postgres lifetime is 24 hours across a DST change.** A counter's `ttl`, an idempotency record's `ttl`, and a durable run's `available_in`, lease and purge window went in as day-based intervals, which Postgres adds in the session's time zone, where a day can be 23 or 25 hours. They now go in as seconds, as the outbox's delays do.
+
 ### Security
 
 - **A cancelled operation is no longer audited as allowed.** Its `finally_` hooks get a `Failure` carrying a `timeout` error, code `operation_cancelled` (or `deadline_exceeded` past the deadline), instead of a success. `on_failure` does not run, and the cancellation still propagates.

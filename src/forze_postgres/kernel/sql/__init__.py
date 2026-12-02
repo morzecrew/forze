@@ -9,6 +9,7 @@ from forze.application.contracts.querying import (
 
 from .analytics import apply_limit_offset, build_count_sql, parameters_from_model
 from .conflict_target import resolve_write_conflict_target
+from .elapsed import elapsed, seconds
 from .query import PsycopgQueryRenderer
 from .query.nested import sort_key_expr
 from .query.utils import PsycopgPositionalBinder
@@ -28,6 +29,8 @@ from .type_cast import (
 __all__ = [
     "apply_limit_offset",
     "build_count_sql",
+    "elapsed",
+    "seconds",
     "parameters_from_model",
     "Nav",
     "PsycopgPositionalBinder",

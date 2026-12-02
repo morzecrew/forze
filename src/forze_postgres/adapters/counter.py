@@ -27,6 +27,7 @@ from forze_postgres.kernel.catalog.introspect import PostgresIntrospector
 from forze_postgres.kernel.client import PostgresClientPort
 from forze_postgres.kernel.gateways.base import PostgresQualifiedName
 from forze_postgres.kernel.relation import is_static_relation, resolve_postgres_qname
+from forze_postgres.kernel.sql import elapsed, seconds
 
 from ._logger import logger
 
@@ -341,11 +342,11 @@ class PostgresCounterAdapter(_PostgresCounterBase, CounterPort):
                 "VALUES ({tenant}, {suffix}, "
                 "  COALESCE("
                 "    (SELECT value FROM {table} WHERE tenant_id = {tenant} AND suffix = {legacy}), 0"
-                "  ) + {by}, clock_timestamp() + {ttl}::interval) "
+                "  ) + {by}, clock_timestamp() + {ttl}) "
                 "ON CONFLICT (tenant_id, suffix) DO UPDATE SET (value, expires_at) = ("
                 "  SELECT CASE WHEN {table}.expires_at <= clock.at THEN {by} "
                 "    ELSE {table}.value + {by} END, "
-                "  CASE WHEN {table}.expires_at <= clock.at THEN clock.at + {ttl}::interval "
+                "  CASE WHEN {table}.expires_at <= clock.at THEN clock.at + {ttl} "
                 "    ELSE {table}.expires_at END "
                 "  FROM (SELECT clock_timestamp() AS at) AS clock"
                 ") "
@@ -369,13 +370,13 @@ class PostgresCounterAdapter(_PostgresCounterBase, CounterPort):
             suffix=sql.Placeholder("suffix"),
             legacy=sql.Placeholder("legacy"),
             by=sql.Placeholder("by"),
-            ttl=sql.Placeholder("ttl"),
+            ttl=elapsed("ttl"),
         )
 
         async with self.client.detached():
             row = await self.client.fetch_one(
                 stmt,
-                {**self._keys(suffix), "by": by, "ttl": ttl},
+                {**self._keys(suffix), "by": by, "ttl": seconds(ttl)},
                 row_factory="tuple",
             )
 
@@ -455,9 +456,9 @@ class PostgresCounterAdapter(_PostgresCounterBase, CounterPort):
         if expiry:
             upsert = (
                 "INSERT INTO {table} (tenant_id, suffix, value, expires_at) "
-                "VALUES ({tenant}, {suffix}, {value}, clock_timestamp() + {ttl}::interval) "
+                "VALUES ({tenant}, {suffix}, {value}, clock_timestamp() + {ttl}) "
                 "ON CONFLICT (tenant_id, suffix) DO UPDATE "
-                "SET value = EXCLUDED.value, expires_at = clock_timestamp() + {ttl}::interval "
+                "SET value = EXCLUDED.value, expires_at = clock_timestamp() + {ttl} "
                 "RETURNING value"
             )
         else:
@@ -473,7 +474,7 @@ class PostgresCounterAdapter(_PostgresCounterBase, CounterPort):
             tenant=sql.Placeholder("tenant"),
             suffix=sql.Placeholder("suffix"),
             value=sql.Placeholder("value"),
-            ttl=sql.Placeholder("ttl"),
+            ttl=elapsed("ttl"),
         )
 
         async with self.client.detached():
@@ -483,7 +484,7 @@ class PostgresCounterAdapter(_PostgresCounterBase, CounterPort):
                     "tenant": self._tenant_value(),
                     "suffix": _encode_suffix(self.route, suffix),
                     "value": value,
-                    "ttl": ttl,
+                    "ttl": seconds(ttl),
                 },
                 row_factory="tuple",
             )
