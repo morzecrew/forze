@@ -137,7 +137,12 @@ class ApiKeyLifecycleAdapter(ApiKeyLifecyclePort):
                 code="delegate_denied",
             )
 
-        await self.eligibility.require_authentication_allowed(identity.principal_id)
+        # Locked inside a transaction until the key commits, as an issue locks it, so a
+        # deactivation of the principal either closes the new key or refuses it.
+        await self.eligibility.require_authentication_allowed(
+            identity.principal_id,
+            for_update=True,
+        )
         await self._require_valid_actor(identity.principal_id, actor_principal_id)
 
         # The credential before the epoch, the order every revocation takes them in.
@@ -228,8 +233,9 @@ class ApiKeyLifecycleAdapter(ApiKeyLifecyclePort):
         """Rotate the presented API key: mint a fresh key, then retire the old one.
 
         Two writes (create the new key, then deactivate the presented one). Run this
-        within a transaction scope so both commit or roll back together — the document
-        gateways join the ambient transaction when one is open. The order is
+        within a transaction scope so both commit or roll back together, and so the lock on
+        the principal's row lasts until they do — the document gateways join the ambient
+        transaction when one is open. The order is
         recovery-safe even without a transaction: a failed retire leaves the old key
         briefly valid alongside the new one rather than losing access, and the retire is
         rev-conditional (optimistic concurrency) against concurrent rotation.
@@ -250,7 +256,12 @@ class ApiKeyLifecycleAdapter(ApiKeyLifecyclePort):
         ):
             raise exc.authentication("Invalid API key")
 
-        await self.eligibility.require_authentication_allowed(account.principal_id)
+        # The principal's row, as an issue takes it: a deactivation racing the rotation then
+        # waits for it or refuses it, rather than tripping on the retire below.
+        await self.eligibility.require_authentication_allowed(
+            account.principal_id,
+            for_update=True,
+        )
         # An agent deactivated since issue would leave the rotated key unusable too.
         await self._require_valid_actor(account.principal_id, account.actor_principal_id)
 

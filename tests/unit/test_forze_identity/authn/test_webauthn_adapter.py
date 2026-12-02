@@ -33,7 +33,7 @@ from forze.application.contracts.authn import (
 )
 from forze.application.contracts.authn.admission import current_authn_admission
 from forze.application.execution import ExecutionContext
-from forze.base.exceptions import CoreException, exc
+from forze.base.exceptions import CoreException, ExceptionKind, exc
 from forze.base.primitives import monotonic
 from forze.testing import context_from_deps
 from forze_identity.authn.adapters._utils import STALE_RETRIES
@@ -755,6 +755,37 @@ class TestRegistration:
             )
             == "max_credentials"
         )
+
+    async def test_the_principal_is_read_under_its_lock_and_an_inactive_one_stores_nothing(
+        self,
+    ) -> None:
+        checked: list[tuple[UUID, bool]] = []
+        inactive: set[UUID] = set()
+
+        @attrs.define
+        class _Eligibility:
+            async def require_authentication_allowed(
+                self, principal_id: UUID, *, for_update: bool = False
+            ) -> None:
+                checked.append((principal_id, for_update))
+
+                if principal_id in inactive:
+                    raise exc.authentication("Principal not found")
+
+        ctx = _context()
+        adapter = webauthn_adapter(ctx, eligibility=_Eligibility())
+        principal = uuid4()
+        await register(adapter, authenticator(), principal)
+
+        assert checked == [(principal, True)]
+
+        inactive.add(principal)
+
+        with pytest.raises(CoreException) as caught:
+            await register(adapter, authenticator(), principal)
+
+        assert caught.value.kind is ExceptionKind.AUTHENTICATION
+        assert len(await principal_credentials(adapter.qry, principal, active=True)) == 1
 
     async def test_another_principals_ceremony_is_refused_and_left_live(self) -> None:
         adapter = webauthn_adapter(_context())
