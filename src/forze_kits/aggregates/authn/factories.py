@@ -170,14 +170,15 @@ def build_authn_registry(
         writes on: login, refresh, reauthentication, logout, password change and reset, and
         deactivation; and the API-key issue and passkey registration. Each then commits or rolls
         back whole. On Postgres, an issue's eligibility check also holds a lock on the
-        principal's row until the session (or the key, or the passkey) commits; Mongo and the
-        mock store take no such lock, and neither does ``eligibility="allow_all"``, so there a
-        concurrent deactivation is not serialized against the issue. Login and
-        reauthentication check the password before the transaction opens; a passkey
-        registration checks its response inside it, so a refused one leaves its ceremony
-        unspent until it expires. The deps module must register a transaction manager on this
-        route; ``None`` runs the writes without a transaction or lock, so a failure part-way can
-        leave a principal deactivated with live sessions.
+        principal's row until the session (or the key, or the passkey) commits, where the gate
+        honors ``for_update`` as the built-in policy gate does; Mongo and the mock store take
+        no such lock, and neither does ``eligibility="allow_all"``, so there a concurrent
+        deactivation is not serialized against the issue. Login and reauthentication check the
+        password before the transaction opens; a passkey registration checks its response
+        inside it, so a refused one leaves its ceremony unspent until it expires. The deps
+        module must register a transaction manager on this route; ``None`` runs the writes
+        without a transaction or lock, so a failure part-way can leave a principal deactivated
+        with live sessions, and a refused passkey registration spends its ceremony.
 
     With ``spec.mfa.reauthentication``, ``reauthenticate`` is registered too, behind
     ``AuthnRequired``: it checks the password again for the caller's own session and rotates
