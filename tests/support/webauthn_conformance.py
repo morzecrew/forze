@@ -11,8 +11,11 @@ import asyncio
 from typing import Any
 from uuid import UUID, uuid4
 
+import attrs
+
 from forze.application.contracts.authn import (
     AuthnIdentity,
+    MfaPolicy,
     VerifiedAssertion,
     WebAuthnAssertionCredentials,
     WebAuthnCredentialInfo,
@@ -20,18 +23,26 @@ from forze.application.contracts.authn import (
 )
 from forze.application.execution import ExecutionContext
 from forze.base.exceptions import CoreException
+from forze.base.primitives import utcnow
 from forze_identity.authn.adapters.credential_deactivation import (
     AuthnCredentialDeactivationHelper,
 )
+from forze_identity.authn.adapters.mfa import MfaAdapter
 from forze_identity.authn.adapters.webauthn import WebAuthnAdapter
 from forze_identity.authn.adapters.webauthn_credentials import (
     WebAuthnCredentialLifecycleAdapter,
+    principal_credentials,
 )
 from forze_identity.authn.application.specs import challenge_spec, webauthn_credential_spec
 from forze_identity.authn.domain.models.webauthn import CreateWebAuthnCredentialCmd
 from forze_identity.authn.services import WebAuthnConfig
 from forze_identity.authn.testing import SoftwareAuthenticator
-from tests.support.second_factor_conformance import GatedReads, challenge_store
+from tests.support.second_factor_conformance import (
+    MFA_ROUTE,
+    GatedReads,
+    challenge_store,
+    first_factor,
+)
 
 # ----------------------- #
 
@@ -278,3 +289,68 @@ async def run_bound_assertion_scenario(ctx: ExecutionContext) -> None:
     await lifecycle.revoke(AuthnIdentity(principal_id=principal), first.credential_id)
     assert not await adapter.enrolled(principal)
     assert await outcome(adapter.begin_assertion(principal, binding="b")) == "factor_unavailable"
+
+
+@attrs.define(slots=True)
+class _HeldFirstFind:
+    """A query port whose first ``find`` waits for :attr:`release` once it set :attr:`reached`."""
+
+    inner: Any
+    reached: asyncio.Event = attrs.field(factory=asyncio.Event)
+    release: asyncio.Event = attrs.field(factory=asyncio.Event)
+    _held: bool = attrs.field(default=False, init=False)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.inner, name)
+
+    async def find(self, *args: Any, **kwargs: Any) -> Any:
+        if not self._held:
+            self._held = True
+            self.reached.set()
+            await asyncio.wait_for(self.release.wait(), timeout=10)
+
+        return await self.inner.find(*args, **kwargs)
+
+
+async def run_enrolment_race_scenario(ctx: ExecutionContext) -> None:
+    """Two verifications of one enrolment ticket, each with a registration of its own, store one
+    passkey: the one whose verification completes the login."""
+
+    principal = uuid4()
+    held = _HeldFirstFind(ctx.doc.query(webauthn_credential_spec))
+    mfa = MfaAdapter(
+        route=MFA_ROUTE,
+        policy=MfaPolicy(mode="required", factors=frozenset({"webauthn"})),
+        challenges=challenge_store(ctx),
+        webauthn=webauthn_adapter(ctx, qry=held),
+        acknowledge_no_lockout=True,
+    )
+    pending = await mfa.begin(first_factor(principal, utcnow()), lockout_key="k")
+
+    if pending is None or not pending.enrolment_required:
+        raise AssertionError("a principal holding no factor gets an enrolment ticket")
+
+    answers: list[WebAuthnRegistrationCredentials] = []
+
+    for _ in range(2):
+        ceremony = await mfa.challenge(pending.ticket, "webauthn")
+        options = ceremony.options  # type: ignore[union-attr]
+        answers.append(
+            WebAuthnRegistrationCredentials(
+                ceremony_id=ceremony.ceremony_id,  # type: ignore[union-attr]
+                credential=authenticator().create(options),
+            )
+        )
+
+    # The first passes every check and is held before its passkey's id is looked up; the second
+    # claims an attempt after the first's and runs to the end.
+    first = asyncio.create_task(outcome(mfa.verify(pending.ticket, answers[0])))
+    await asyncio.wait_for(held.reached.wait(), timeout=10)
+    second = await outcome(mfa.verify(pending.ticket, answers[1]))
+    held.release.set()
+
+    assert sorted([await first, second]) == ["mfa_ticket_invalid", "passed"]
+    active = await principal_credentials(
+        ctx.doc.query(webauthn_credential_spec), principal, active=True
+    )
+    assert len(active) == 1

@@ -30,9 +30,12 @@ from forze.application.execution.operations import FrozenOperationRegistry, run_
 from forze.application.hooks.authn import RecentAuthRequired
 from forze.base.exceptions import CoreException
 from forze.base.primitives import FrozenTimeSource, bind_time_source
+from forze_identity.authn.adapters import ApiKeyLifecycleAdapter
+from forze_identity.authn.adapters.webauthn import WebAuthnAdapter
 from forze_identity.authn.services.webauthn import b64url_decode
 from forze_identity.authn.testing import SoftwareAuthenticator
 from forze_kits.aggregates.authn import (
+    AuthnIssueApiKeyRequestDTO,
     AuthnKernelOp,
     AuthnLoginRequestDTO,
     AuthnLoginResponseDTO,
@@ -338,6 +341,34 @@ async def test_two_passkeys_each_log_in_and_a_revoked_one_is_refused() -> None:
     assert after[second.credential_id].label == "Laptop"
     assert sink.kinds().count(AuthnEventKind.FACTOR_ENROLLED) == 2
     assert sink.kinds().count(AuthnEventKind.FACTOR_REMOVED) == 1
+
+
+async def test_a_passkey_registration_and_an_api_key_issue_write_inside_a_transaction(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Each locks the principal's row before it writes, and only a transaction holds the lock
+    # until the write commits, so a deactivation or a second registration waits for it.
+    ctx = _context(api_key_lifecycle={AUTHN_ROUTE})
+    depths: list[int] = []
+
+    for owner, name in (
+        (WebAuthnAdapter, "finish_registration"),
+        (ApiKeyLifecycleAdapter, "issue_api_key"),
+    ):
+        original = getattr(owner, name)
+
+        async def spy(self: Any, *args: Any, _original: Any = original, **kwargs: Any) -> Any:
+            depths.append(ctx.tx_ctx.depth())
+            return await _original(self, *args, **kwargs)
+
+        monkeypatch.setattr(owner, name, spy)
+
+    await _account(ctx)
+    identity = await _signed_in(ctx)
+    await _register(ctx, identity, _device())
+    await _run(ctx, OFF, AuthnKernelOp.ISSUE_API_KEY, AuthnIssueApiKeyRequestDTO(), as_=identity)
+
+    assert depths == [1, 1]
 
 
 async def test_registering_a_passkey_needs_a_recent_check() -> None:
