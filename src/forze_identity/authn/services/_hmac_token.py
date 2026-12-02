@@ -25,7 +25,10 @@ def check_token_length(config: str, length: int) -> None:
     :raises CoreException: ``configuration``.
     """
 
-    if type(length) is not int or length < MIN_TOKEN_BYTES:
+    if type(length) is not int:
+        raise exc.configuration(f"{config}.length must be an integer")
+
+    if length < MIN_TOKEN_BYTES:
         raise exc.configuration(f"{config}.length must be at least {MIN_TOKEN_BYTES} bytes")
 
 
