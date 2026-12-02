@@ -288,7 +288,8 @@ class MockState:
     - ``cache_kv`` / ``cache_pointers`` / ``cache_bodies`` — cache (Redis)
     - ``counters`` / ``counter_expiry``, ``dlocks`` / ``dlock_fences``, ``fleets``,
       ``revocation_states`` — Redis-backed
-    - ``series_rows`` / ``series_quarantine`` / ``series_states`` — an embedded store
+    - ``series_rows`` / ``series_quarantine`` / ``series_set_aside`` / ``series_states`` — an
+      embedded store
       outside the database transaction
     - ``search_snapshots`` / ``search_snapshot_chunks`` — search engine
       (Meilisearch); search reads in mock project off ``documents`` anyway
@@ -334,6 +335,11 @@ class MockState:
         factory=dict
     )
     """Series name → ``(tier, at)`` → ``(blob, error code)``: rows moved aside unopened."""
+    series_set_aside: dict[
+        str,
+        list[tuple[str, dict[tuple[int, int], bytes], dict[tuple[int, int], tuple[bytes, str]]]],
+    ] = attrs.field(factory=dict)
+    """Series name → each store set aside: ``(reason, rows, quarantine)``, kept, never deleted."""
     series_states: "dict[str, SeriesStoreState]" = attrs.field(factory=dict)
     """Series name → the engine's per-store state (probe flag, append lock)."""
     cache_kv: dict[str, dict[str, Any]] = attrs.field(factory=dict)

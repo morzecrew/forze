@@ -2,6 +2,7 @@
 
 import os
 import sqlite3
+import stat
 from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, final
@@ -12,7 +13,7 @@ from forze.application.contracts.series import SERIES_STORE_UNAVAILABLE_CODE
 from forze.application.integrations.series import SeriesStoreState
 from forze.base.exceptions import exc
 from forze.base.logging import Logger
-from forze.base.primitives import utcnow
+from forze.base.primitives import utcnow, uuid4
 
 if TYPE_CHECKING:
     from ..kernel.client import SqliteClient
@@ -41,7 +42,7 @@ _SCHEMA: Final = (
 # ....................... #
 
 
-def _failed(error: sqlite3.Error) -> Exception:
+def _failed(error: sqlite3.Error | OSError) -> Exception:
     return exc.infrastructure(
         f"SQLite series store failed: {error}",
         code="sqlite_series_failed",
@@ -58,8 +59,8 @@ class SqliteSeriesFile:
 
     Every method runs its statements on the client's worker thread, each in a transaction of
     its own. A file that is not a database, or fails ``PRAGMA quick_check``, is reported by
-    :meth:`verify`, and :meth:`set_aside` renames it ``<name>.db.unreadable-<unix time>``,
-    never deleting it.
+    :meth:`verify`, and :meth:`set_aside` renames it, and any journal with it, to a unique
+    ``<name>.db.unreadable-<unix time>-<random>``, never deleting either.
     """
 
     client: "SqliteClient"
@@ -73,8 +74,20 @@ class SqliteSeriesFile:
     def _connection(self) -> sqlite3.Connection:
         if self._conn is None:
             self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            # Created 0600 before SQLite opens it, so the file is never readable by others.
-            os.close(os.open(self.path, os.O_RDWR | os.O_CREAT, 0o600))
+            # Created 0600 before SQLite opens it, so the file is never readable by others, and
+            # never through a symlink, which could point the series' writes at another file.
+            fd = os.open(self.path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+
+            try:
+                if not stat.S_ISREG(os.fstat(fd).st_mode):
+                    raise exc.configuration(
+                        f"SQLite store {self.path} is not a regular file",
+                        code="sqlite_store_not_a_file",
+                    )
+
+            finally:
+                os.close(fd)
+
             conn = sqlite3.connect(self.path, isolation_level=None)
 
             try:
@@ -97,7 +110,7 @@ class SqliteSeriesFile:
             try:
                 return call(self._connection())
 
-            except sqlite3.Error as error:
+            except (sqlite3.Error, OSError) as error:
                 raise _failed(error) from error
 
         return await self.client.run(guarded)
@@ -117,7 +130,7 @@ class SqliteSeriesFile:
                 conn = self._connection()
                 result = conn.execute("PRAGMA quick_check").fetchone()[0]
 
-            except sqlite3.OperationalError as error:  # locked or unreachable: not damage
+            except (sqlite3.OperationalError, OSError) as error:  # locked or unreachable
                 raise _failed(error) from error
 
             except sqlite3.DatabaseError as error:  # not a database, or malformed
@@ -133,13 +146,19 @@ class SqliteSeriesFile:
     async def set_aside(self, reason: str) -> None:
         def move() -> None:
             self.close_sync()
-            aside = self.path.with_name(f"{self.path.name}.unreadable-{int(utcnow().timestamp())}")
+            # Unique, so a second set-aside never replaces the first one's file.
+            stamp = f"{int(utcnow().timestamp())}-{uuid4().hex[:12]}"
+            aside = self.path.with_name(f"{self.path.name}.unreadable-{stamp}")
+            journal = self.path.with_name(f"{self.path.name}-journal")
 
             try:
                 if self.path.exists():
-                    self.path.replace(aside)
+                    self.path.rename(aside)
 
-                self.path.with_name(f"{self.path.name}-journal").unlink(missing_ok=True)
+                # A hot journal may hold the pages that recover the file: it goes with it.
+                if journal.exists():
+                    journal.rename(aside.with_name(f"{aside.name}-journal"))
+
                 self._connection()
 
             except (OSError, sqlite3.Error) as error:

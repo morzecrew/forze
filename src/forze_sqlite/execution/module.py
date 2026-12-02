@@ -1,5 +1,6 @@
 """SQLite dependency module and lifecycle step."""
 
+from collections.abc import Iterable
 from typing import Any, final
 
 import attrs
@@ -16,6 +17,7 @@ from forze.application.execution import ExecutionContext
 from forze.application.execution.lifecycle.builtin import ClientShutdownHook
 from forze.application.execution.series import series_engine
 from forze.application.integrations.series import SeriesEngine
+from forze.base.exceptions import exc
 
 from ..adapters.series import SqliteSeriesFile
 from ..kernel.client import SqliteClient, safe_file_stem
@@ -50,6 +52,15 @@ class ConfigurableSqliteSeries:
 # ....................... #
 
 
+def _names(value: str | Iterable[str]) -> frozenset[str]:
+    """Route names, taking a single string as one name rather than as its characters."""
+
+    return frozenset({value}) if isinstance(value, str) else frozenset(value)
+
+
+# ....................... #
+
+
 @final
 @attrs.define(slots=True, frozen=True, kw_only=True)
 class SqliteDepsModule(DepsModule):
@@ -62,14 +73,23 @@ class SqliteDepsModule(DepsModule):
     client: SqliteClient
     """The client; close it with :func:`sqlite_lifecycle_step`."""
 
-    series: frozenset[str] = attrs.field(default=frozenset(), converter=frozenset)
-    """Names of the series routes stored here; each must be a safe file name."""
+    series: frozenset[str] = attrs.field(default=frozenset(), converter=_names)
+    """Names of the series routes stored here; each must be a safe file name, and no two may
+    differ only in case. A single string is one name."""
 
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
-        for name in self.series:
-            safe_file_stem(name)
+        folded: set[str] = set()
+
+        for name in sorted(self.series):
+            if safe_file_stem(name).casefold() in folded:
+                raise exc.configuration(
+                    f"SQLite series names differ only in case: {name!r}",
+                    code="sqlite_store_name_case_clash",
+                )
+
+            folded.add(name.casefold())
 
     # ....................... #
 

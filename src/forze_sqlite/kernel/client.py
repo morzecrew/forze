@@ -94,6 +94,14 @@ class SqliteClient:
         stem = safe_file_stem(name)
 
         if (store := self._stores.get(stem)) is None:
+            # Names differing only in case are one file on a case-insensitive filesystem.
+            if any(other.casefold() == stem.casefold() for other in self._stores):
+                raise exc.configuration(
+                    f"SQLite store name {name!r} differs from another only in case; both would "
+                    "be one file on a case-insensitive filesystem",
+                    code="sqlite_store_name_case_clash",
+                )
+
             store = self._stores[stem] = build(self.directory / f"{stem}.db")
 
         return store  # type: ignore[return-value]
@@ -112,6 +120,8 @@ class SqliteClient:
             for store in stores:
                 store.close_sync()
 
-        await self.run(close_all)
+        # Closed before the first await: a call arriving meanwhile is refused, rather than
+        # queued behind the close to reopen a file nothing would close again.
         self._closed = True
+        await asyncio.get_running_loop().run_in_executor(self._executor, close_all)
         self._executor.shutdown(wait=True)

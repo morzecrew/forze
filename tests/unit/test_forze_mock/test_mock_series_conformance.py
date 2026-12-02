@@ -82,3 +82,43 @@ async def test_an_append_whose_compaction_fails_still_stores_its_round() -> None
 
     with pytest.raises(CoreException):
         await series.compact(t0 + timedelta(hours=1))  # asked for directly, it raises
+
+
+async def test_a_store_set_aside_keeps_its_rows() -> None:
+    state = MockState()
+    rows = MockSeriesRows(state_store=state, name="kept")
+    await rows.insert(0, 1, b"blob")
+
+    await rows.set_aside("canary mismatch")
+
+    assert await rows.get(0, 1) is None
+    assert state.series_set_aside["kept"] == [("canary mismatch", {(0, 1): b"blob"}, {})]
+
+
+async def test_an_unreachable_key_backend_sets_nothing_aside() -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from forze.application.integrations.series import SeriesEngine
+    from forze.base.exceptions import CoreException, exc
+
+    class Unreachable:
+        """A keyring whose backend answers ``not_found`` for a reason other than a lost key."""
+
+        async def encrypt(self, plaintext: bytes, *, tenant: object, aad: bytes = b"") -> bytes:
+            return b"FZEv" + plaintext
+
+        async def decrypt(self, blob: bytes, *, aad: bytes = b"", tenant: object = None) -> bytes:
+            raise exc.not_found("KMS key could not be resolved", code="core.crypto.kms_unreachable")
+
+    state = MockState()
+    rows = MockSeriesRows(state_store=state, name="outage")
+    await rows.insert(-1, 0, b"FZEv-a-sealed-canary")
+    engine = SeriesEngine(spec=SeriesSpec(name="outage"), rows=rows, cipher=Unreachable())  # type: ignore[arg-type]
+    t0 = datetime(2026, 11, 1, tzinfo=UTC)
+
+    with pytest.raises(CoreException) as refused:
+        await engine.range(lambda key: key, t0, t0 + timedelta(hours=1), timedelta(hours=1))
+
+    assert refused.value.code == "core.crypto.kms_unreachable"
+    assert "outage" not in state.series_set_aside
+    assert await rows.get(-1, 0) == b"FZEv-a-sealed-canary"

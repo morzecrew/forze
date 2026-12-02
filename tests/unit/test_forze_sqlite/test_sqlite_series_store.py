@@ -155,3 +155,64 @@ async def test_a_quarantined_row_is_kept_until_its_tier_drops_it(tmp_path: Path)
     await series.compact(T0 + timedelta(days=8))  # past raw_keep, and the hour is rolled up
     assert aside() == []
     await client.close()
+
+
+async def test_a_symlinked_store_file_is_refused(tmp_path: Path) -> None:
+    (tmp_path / "elsewhere.db").write_bytes(b"")
+    (tmp_path / "health.db").symlink_to(tmp_path / "elsewhere.db")
+    client = SqliteClient(directory=tmp_path)
+    spec = SeriesSpec(name="health", encryption="none")
+    series = series_engine(context_from_modules(MockDepsModule()), spec, _rows(client, "health"))
+
+    with pytest.raises(CoreException) as refused:
+        await series.append(T0, {"a": 1.0})
+
+    assert refused.value.kind is ExceptionKind.INFRASTRUCTURE
+    assert (tmp_path / "elsewhere.db").read_bytes() == b""
+    await client.close()
+
+
+async def test_every_set_aside_keeps_its_file_and_journal(tmp_path: Path) -> None:
+    client = SqliteClient(directory=tmp_path)
+    rows = _rows(client, "health")
+
+    for round_ in range(2):
+        (tmp_path / "health.db").write_bytes(b"garbage %d" % round_)
+        (tmp_path / "health.db-journal").write_bytes(b"journal %d" % round_)
+        await rows.set_aside("test")
+
+    kept = sorted(p.read_bytes() for p in tmp_path.glob("health.db.unreadable-*") if not p.name.endswith("-journal"))
+    journals = sorted(p.read_bytes() for p in tmp_path.glob("health.db.unreadable-*-journal"))
+    assert kept == [b"garbage 0", b"garbage 1"]
+    assert journals == [b"journal 0", b"journal 1"]
+    await client.close()
+
+
+async def test_a_filesystem_failure_is_an_infrastructure_error(tmp_path: Path) -> None:
+    (tmp_path / "blocked").write_text("a file where the directory should be")
+    client = SqliteClient(directory=tmp_path / "blocked")
+    spec = SeriesSpec(name="health", encryption="none")
+    series = series_engine(context_from_modules(MockDepsModule()), spec, _rows(client, "health"))
+
+    with pytest.raises(CoreException) as refused:
+        await series.append(T0, {"a": 1.0})
+
+    assert refused.value.kind is ExceptionKind.INFRASTRUCTURE
+    await client.close()
+
+
+def test_names_that_differ_only_in_case_are_refused(tmp_path: Path) -> None:
+    client = SqliteClient(directory=tmp_path)
+    _rows(client, "Health")
+
+    with pytest.raises(CoreException):
+        _rows(client, "health")
+
+    with pytest.raises(CoreException):
+        SqliteDepsModule(client=client, series=["Health", "health"])
+
+
+def test_a_single_string_is_one_series_name(tmp_path: Path) -> None:
+    module = SqliteDepsModule(client=SqliteClient(directory=tmp_path), series="health")
+
+    assert module.series == frozenset({"health"})

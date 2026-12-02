@@ -13,7 +13,8 @@ from forze_mock.state import MockState
 @final
 @attrs.define(slots=True, kw_only=True, frozen=True)
 class MockSeriesRows:
-    """One series' rows in :class:`MockState`; setting the store aside empties it."""
+    """One series' rows in :class:`MockState`; setting the store aside keeps them in
+    ``series_set_aside`` and starts empty."""
 
     state_store: MockState
     name: str
@@ -39,8 +40,11 @@ class MockSeriesRows:
 
     async def set_aside(self, reason: str) -> None:
         with self.state_store.lock:
-            self.state_store.series_rows.pop(self.name, None)
-            self.state_store.series_quarantine.pop(self.name, None)
+            rows = self.state_store.series_rows.pop(self.name, {})
+            aside = self.state_store.series_quarantine.pop(self.name, {})
+            self.state_store.series_set_aside.setdefault(self.name, []).append(
+                (reason, rows, aside)
+            )
 
     # ....................... #
 
