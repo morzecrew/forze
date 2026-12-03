@@ -26,14 +26,17 @@ PASSKEY = UUID("5f1c2a3e-0000-4000-8000-00000000c0de")
 SESSION = UUID("5f1c2a3e-0000-4000-8000-00000000beef")
 SUFFIX = "authn_lockout:login-digest-visible:0"
 
-# The child commits a passkey, a session and a lockout counter, then, in "open" mode, writes
-# another session inside a transaction it never ends. It says where it is and waits.
+# The child commits a passkey, a session and a lockout counter. In "open" mode it also commits
+# 200 more sessions and, once told to go on, deletes every session inside a transaction it
+# never ends, with a page cache small enough that the pages it changed spill into the file
+# over the committed ones. It says where it is and waits.
 CHILD = f"""
 import asyncio, sys
 from pathlib import Path
 from uuid import UUID
 from forze_identity.authn.application.specs import session_spec, webauthn_credential_spec
 from tests.support.sqlite_formats import AT, COUNTER
+from forze_sqlite.execution.deps.module import documents_file
 from tests.support.sqlite_store import TX, sqlite_store
 
 async def main(directory, mode):
@@ -60,15 +63,26 @@ async def main(directory, mode):
         id=UUID("{SESSION}"),
     )
     await store.ctx.counter(COUNTER).incr(suffix="{SUFFIX}")
+
+    if mode == "open":
+        bulk = await sessions.create_many(
+            [
+                session_spec.write["create_cmd"](
+                    principal_id=UUID(int=2), refresh_digest=f"bulk-{{index}}", expires_at=AT
+                )
+                for index in range(200)
+            ]
+        )
+
     print("committed", flush=True)
 
     if mode == "open":
+        sys.stdin.readline()
+        file = documents_file(store.client, "state")
+        await file.run(lambda conn: conn.execute("PRAGMA cache_size = 10"))
+
         async with store.ctx.tx_ctx.scope(TX):
-            await sessions.create(
-                session_spec.write["create_cmd"](
-                    principal_id=UUID(int=2), refresh_digest="never-committed", expires_at=AT
-                )
-            )
+            await sessions.kill_many([UUID("{SESSION}"), *(row.id for row in bulk)])
             print("inside", flush=True)
             await asyncio.sleep(3600)
 
@@ -78,34 +92,44 @@ asyncio.run(main(sys.argv[1], sys.argv[2]))
 """
 
 
-def _kill_after(directory: Path, mode: str, line: str) -> None:
-    """Run the child until it prints *line*, then kill its process group with SIGKILL."""
+def _kill_after(directory: Path, mode: str, line: str) -> dict[str, bytes]:
+    """Run the child until it prints *line*, then kill its process group with SIGKILL.
+
+    Returns the documents file's bytes as each line arrived; on ``committed`` the child is
+    then told to go on.
+    """
 
     child = subprocess.Popen(
         [sys.executable, "-c", CHILD, str(directory), mode],
         cwd=ROOT,
+        stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         text=True,
         start_new_session=True,
     )
+    snapshots: dict[str, bytes] = {}
 
     try:
-        seen: list[str] = []
-
-        while line not in seen:
+        while line not in snapshots:
             ready, _, _ = select.select([child.stdout], [], [], 60)
-            out = child.stdout.readline() if ready else ""  # type: ignore[union-attr]
+            out = child.stdout.readline().strip() if ready else ""  # type: ignore[union-attr]
 
             if not out:
-                pytest.fail(f"the child stopped or stalled before {line!r}, after {seen}")
+                pytest.fail(f"the child stopped or stalled before {line!r}, after {snapshots}")
 
-            seen.append(out.strip())
+            snapshots[out] = (directory / "state.db").read_bytes()
+
+            if out == "committed" and line != out:
+                child.stdin.write("go\n")  # type: ignore[union-attr]
+                child.stdin.flush()  # type: ignore[union-attr]
 
     finally:
         os.killpg(child.pid, signal.SIGKILL)
         child.wait(timeout=30)
 
     assert child.returncode == -signal.SIGKILL, "the child died of the kill, not on its own"
+
+    return snapshots
 
 
 def _open(directory: Path) -> Any:
@@ -116,7 +140,9 @@ def _open(directory: Path) -> Any:
     )
 
 
-async def test_a_commit_outlives_a_kill_and_a_new_process_reads_it(tmp_path: Path) -> None:
+async def test_a_commit_is_read_by_a_new_process_after_a_kill(tmp_path: Path) -> None:
+    # SIGKILL keeps the OS page cache, so this cannot tell a synced commit from an unsynced
+    # one; test_the_connection_syncs_every_commit_and_holds_the_file pins the sync.
     _kill_after(tmp_path, "committed", "committed")
     store = _open(tmp_path)
 
@@ -131,11 +157,15 @@ async def test_a_commit_outlives_a_kill_and_a_new_process_reads_it(tmp_path: Pat
 
 
 async def test_a_transaction_cut_by_a_kill_leaves_nothing(tmp_path: Path) -> None:
-    _kill_after(tmp_path, "open", "inside")
+    snapshots = _kill_after(tmp_path, "open", "inside")
+
+    # The cut transaction reached the file, so only the journal can take it back out.
+    assert snapshots["inside"] != snapshots["committed"]
     store = _open(tmp_path)
     sessions = await store.ctx.document.query(session_spec).find_many()
 
-    assert [row.id for row in sessions.hits] == [SESSION]
+    assert len(sessions.hits) == 201
+    assert SESSION in {row.id for row in sessions.hits}
     await store.close()
 
 

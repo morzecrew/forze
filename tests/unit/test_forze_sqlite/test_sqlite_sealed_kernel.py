@@ -635,3 +635,15 @@ async def test_a_second_task_writing_inside_one_transaction_is_refused(tmp_path:
     assert refused.value.code == "sqlite_transaction_concurrent_write"
     assert [k for k, _ in await _rows(file)] == ["first"]
     await client.close()
+
+
+async def test_the_connection_syncs_every_commit_and_holds_the_file(tmp_path: Path) -> None:
+    client = SqliteClient(directory=tmp_path)
+    file = _file(client)
+    await file.ready(*_keys()[::-1])
+
+    assert await file.run(lambda conn: conn.execute("PRAGMA synchronous").fetchone()) == (2,)
+    assert await file.run(lambda conn: conn.execute("PRAGMA locking_mode").fetchone()) == (
+        "exclusive",
+    )
+    await client.close()
