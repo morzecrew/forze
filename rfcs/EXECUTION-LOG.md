@@ -11187,7 +11187,7 @@ give-back push a counter-store bucket below zero, so the source gets one extra a
 clients translated into one NAT64 /96 share one /64 source. An `AuthnOrchestrator` built by hand
 with a limiter and no `client_address` limits nothing, without a warning.
 
-**Drift count: 0.** Sixteen entries, D-486 to D-501: ten `discovery`, five `spec-gap`, one
+**Drift count: 0.** Eighteen entries, D-486 to D-503: twelve `discovery`, five `spec-gap`, one
 `irreducible`.
 
 ## D-486 — Under a multi-factor policy a passed first factor makes its pair familiar; the ticket keeps the bare key
@@ -11390,4 +11390,27 @@ with a limiter and no `client_address` limits nothing, without a warning.
 - **Evidence:** `test_authn_source_limit.py::TestSources::test_given_back_attempts_hold_no_slot_in_the_in_process_store`
   failed before the change.
 - **Class:** `discovery`, from an independent review.
+- **Proposed row:** none.
+
+## D-502 — A familiar mark holds the instant it lapses
+
+- **Touches:** row 22's `familiar_for`.
+- **Built:** `mark_familiar` stores the instant the mark lapses, in epoch seconds, and
+  `is_familiar` compares it with the clock. A counter that cannot expire keys, such as a Postgres
+  counter table without `expires_at`, gets the mark without a `ttl`, so a mark that only counted
+  as present would have kept its pair familiar forever. The `ttl` now only reclaims storage.
+- **Evidence:** `test_authn_source_limit.py::TestPairKeys::test_familiarity_lapses_on_a_counter_that_cannot_expire_keys`
+  failed before the change.
+- **Class:** `discovery`, from a review of the PR.
+- **Proposed row:** none.
+
+## D-503 — A module with only a source limit registers the limiter
+
+- **Touches:** §5.6, `SourceLimitDepKey` for apps.
+- **Built:** `AuthnDepsModule(source_limit=...)` with no authn route used to return an empty
+  registration before reaching the limiter. It now registers `SourceLimitDepKey` alone, so an app
+  that limits only its own checks, such as a key unlock, can resolve it.
+- **Evidence:** `test_source_limit_wiring.py::test_a_module_with_only_a_source_limit_registers_the_limiter`
+  failed before the change.
+- **Class:** `discovery`, from a review of the PR.
 - **Proposed row:** none.
