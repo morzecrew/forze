@@ -817,3 +817,32 @@ async def test_a_transaction_sqlite_rolled_back_on_its_own_refuses_what_follows(
 
     assert [k for k, _ in await _rows(file)] == ["later"]
     await client.close()
+
+
+async def test_a_task_outliving_its_transaction_probes_the_keys_like_any_other_call(
+    tmp_path: Path,
+) -> None:
+    kms, cipher = _keys()
+    client = SqliteClient(directory=tmp_path)
+    file = _file(client)
+    await file.ready(cipher, kms)
+    ended = asyncio.Event()
+
+    async def child() -> None:
+        await ended.wait()
+        await file.ready(cipher, kms)
+
+        async with file.transaction():
+            await file.run(_put("child"))
+
+    async with file.transaction():
+        task = asyncio.create_task(child())
+
+    # Locking drops the cached key, so the child's next call probes the file again.
+    kms.lock()
+    kms.unlock(dict(MASTER))
+    ended.set()
+    await task
+
+    assert [k for k, _ in await _rows(file)] == ["child"]
+    await client.close()

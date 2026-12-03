@@ -349,14 +349,15 @@ class SealedFile:
     # ....................... #
 
     async def _probe(self, cipher: BytesCipherPort) -> bytes:
-        sealed = await self.run(self._read_format)
+        # File-level, not the caller's: a transaction the caller outlived must not refuse it.
+        sealed = await self._run(self._read_format, None)
         aad = self.aad("token_key")
 
         if sealed is None:
             # A new file: the tables, the sealed key and the version land in one transaction.
             key = secure_random_bytes(TOKEN_KEY_SIZE)
             blob = await cipher.encrypt(key, tenant=None, aad=aad)
-            await self.run(lambda conn: self._create(conn, blob))
+            await self._run(lambda conn: self._create(conn, blob), None)
 
             return key
 
