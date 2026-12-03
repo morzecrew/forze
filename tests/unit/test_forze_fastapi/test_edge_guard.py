@@ -533,6 +533,23 @@ class TestTheDocsPage:
 
         assert policy.endswith("connect-src 'self' https://specs.example")
 
+    def test_the_apps_api_servers_are_allowed_to_connect(self) -> None:
+        app = FastAPI(
+            docs_url=None,
+            redoc_url=None,
+            servers=[
+                {"url": "https://api.example/v1"},
+                {"url": "/relative"},
+                {"url": "https://{region}.example"},
+                {"url": "https://bad.example; script-src *"},
+            ],
+        )
+        register_scalar_docs(app)
+
+        policy = _client(app).get("/docs").headers["content-security-policy"]
+
+        assert policy.endswith("connect-src 'self' https://api.example")
+
 
 # ....................... #
 

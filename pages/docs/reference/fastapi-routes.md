@@ -966,5 +966,7 @@ from the schema.
 `FastAPI(openapi_url="/v1/openapi.json")` needs nothing extra. Pass `openapi_url=` for a
 document another route serves; an app with `openapi_url=None` must pass one. The page sends
 its own `Content-Security-Policy`, which allows Scalar's CDN and fonts, its inline script by
-hash, and the origin of an absolute `openapi_url`, so an app's stricter policy does not blank
-it.
+hash, the origin of an absolute `openapi_url`, and the origins of the app's `servers`, which
+Scalar's requests go to, so an app's stricter policy does not blank it. A server URL with a
+template variable, such as `https://{region}.example.com`, is left out, so the page's requests
+cannot reach it.

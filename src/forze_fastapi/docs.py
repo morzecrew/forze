@@ -7,6 +7,7 @@ require_fastapi()
 import base64
 import hashlib
 import re
+from collections.abc import Iterable
 from typing import Literal
 from urllib.parse import quote, urlsplit
 
@@ -36,6 +37,9 @@ CUSTOM_CSS = f"""
 # Length-bounded per label (<=63) and TLD, matching DNS limits — accepts every valid
 # hostname while keeping backtracking strictly linear (no nested-quantifier ReDoS).
 _DNS_PATTERN = re.compile(r"^(?:[a-zA-Z0-9-]{1,63}\.)+[a-zA-Z]{2,63}$")
+
+# A host and optional port, as a CSP source may name them; nothing that could end the source.
+_CSP_HOST = re.compile(r"[A-Za-z0-9.-]+(:[0-9]{1,5})?|\[[0-9A-Fa-f:.]+\](:[0-9]{1,5})?")
 
 # Hashes the page's inline scripts for its CSP; any case, and a closing tag with trailing text.
 _INLINE_SCRIPT = re.compile(
@@ -118,9 +122,22 @@ def _document_url(openapi_url: str, root_path: str) -> str:
 # ....................... #
 
 
-def _content_security_policy(html: str, document_url: str) -> str:
+def _origin(url: str) -> str | None:
+    """*url*'s origin for a CSP source list, or ``None`` for a relative or templated URL, or
+    one whose host is not a plain host and port."""
+
+    parts = urlsplit(url)
+
+    if parts.scheme not in ("http", "https") or not _CSP_HOST.fullmatch(parts.netloc):
+        return None
+
+    return f"{parts.scheme}://{parts.netloc}"
+
+
+def _content_security_policy(html: str, document_url: str, servers: Iterable[str] = ()) -> str:
     """The page's own ``Content-Security-Policy``: Scalar from its CDN, the page's inline
-    blocks by hash, Scalar's fonts, and the document from this origin or the one it names.
+    blocks by hash, Scalar's fonts, and connections to this origin, the document's, and the
+    app's API servers, which the page's requests go to.
 
     The page sets it itself, so an app's stricter policy, which an edge guard adds only to a
     response without one, does not break it.
@@ -132,7 +149,9 @@ def _content_security_policy(html: str, document_url: str) -> str:
     )
     parts = urlsplit(document_url)
     source = f"{parts.scheme}://{parts.netloc}" if parts.scheme else parts.netloc
-    document_origin = f" {source}" if parts.netloc else ""
+    origins = [source] if parts.netloc else []
+    origins += [origin for url in servers if (origin := _origin(url)) and origin not in origins]
+    connect = "".join(f" {origin}" for origin in origins)
 
     return (
         "default-src 'self'; "
@@ -140,7 +159,7 @@ def _content_security_policy(html: str, document_url: str) -> str:
         "style-src 'self' 'unsafe-inline'; "
         "img-src 'self' data: https:; "
         "font-src 'self' data: https://fonts.scalar.com; "
-        f"connect-src 'self'{document_origin}"
+        f"connect-src 'self'{connect}"
     )
 
 
@@ -220,8 +239,9 @@ def scalar_docs(
         custom_css=custom_css or CUSTOM_CSS,
         agent=AgentScalarConfig(disabled=True),
     )
+    api_servers = [str(server.get("url", "")) for server in getattr(request.app, "servers", [])]
     res.headers["Content-Security-Policy"] = _content_security_policy(
-        bytes(res.body).decode(), document_url
+        bytes(res.body).decode(), document_url, api_servers
     )
 
     return res
