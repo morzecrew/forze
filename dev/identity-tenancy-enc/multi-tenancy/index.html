@@ -7074,6 +7074,10 @@ the bound tenant — a <code>tenant_id</code> column on Postgres or Mongo, a pro
 node, a key or path prefix on Redis or object storage. Correctness rests on the
 marker: a forgotten predicate leaks. Combining it with a stronger cut is redundant
 — acceptable as defense-in-depth, and startup warns when it spots the overlap.</p>
+<p>On Postgres, the database can apply the predicate itself: a document route with <code>rls=True</code>
+sets the tenant and principal on every statement for the table's policies to read. The tier
+stays <code>tagged</code>, because what isolates the rows is the policies the application writes. See
+<a href="../../integrations/postgres/#row-level-security">Row-level security</a>.</p>
 <h3 id="per-tenant-containers-namespace">Per-tenant containers (<code>namespace</code>)<a class="headerlink" href="#per-tenant-containers-namespace" title="Permanent link">&para;</a></h3>
 <p>A container per tenant — a name boundary a query can't cross. Point a route's
 relation — or its named resource, a bucket / dataset / index / namespace — at a

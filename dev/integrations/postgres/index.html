@@ -3326,6 +3326,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#row-level-security" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Row-level security
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -6867,6 +6878,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#row-level-security" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Row-level security
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -7188,6 +7210,66 @@ holding the key exclusively waits out, and then excludes, many short readers sha
   another client between statements. Point the client at Postgres, or at a session-mode pool.</li>
 <li>A key is a signed 64-bit <code>int</code>. <code>advisory_lock_key</code> derives one that is the same in every
   process. Anything else is refused with <code>advisory_key_out_of_range</code>.</li>
+</ul>
+<h3 id="row-level-security">Row-level security<a class="headerlink" href="#row-level-security" title="Permanent link">&para;</a></h3>
+<p>Postgres can filter rows itself: a policy on the table compares each row with a setting the
+transaction carries. Declare which settings forze sets, and mark the routes whose tables have
+policies with <code>rls=True</code>:</p>
+<div class="highlight"><pre><span></span><code><span class="n">pg_deps</span> <span class="o">=</span> <span class="n">PostgresDepsModule</span><span class="p">(</span>
+    <span class="n">client</span><span class="o">=</span><span class="n">pg</span><span class="p">,</span>
+    <span class="n">session_settings</span><span class="o">=</span><span class="p">{</span><span class="s2">"app.tenant_id"</span><span class="p">:</span> <span class="s2">"tenant_id"</span><span class="p">,</span> <span class="s2">"app.user_id"</span><span class="p">:</span> <span class="s2">"principal_id"</span><span class="p">},</span>
+    <span class="n">rw_documents</span><span class="o">=</span><span class="p">{</span>
+        <span class="s2">"records"</span><span class="p">:</span> <span class="n">PostgresDocumentConfig</span><span class="p">(</span>
+            <span class="n">read</span><span class="o">=</span><span class="p">(</span><span class="s2">"app"</span><span class="p">,</span> <span class="s2">"records"</span><span class="p">),</span>
+            <span class="n">write</span><span class="o">=</span><span class="p">(</span><span class="s2">"app"</span><span class="p">,</span> <span class="s2">"records"</span><span class="p">),</span>
+            <span class="n">bookkeeping_strategy</span><span class="o">=</span><span class="s2">"application"</span><span class="p">,</span>
+            <span class="n">rls</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
+        <span class="p">),</span>
+    <span class="p">},</span>
+    <span class="n">tx</span><span class="o">=</span><span class="p">{</span><span class="s2">"main"</span><span class="p">},</span>
+<span class="p">)</span>
+</code></pre></div>
+<div class="highlight"><pre><span></span><code><span class="k">ALTER</span><span class="w"> </span><span class="k">TABLE</span><span class="w"> </span><span class="n">app</span><span class="p">.</span><span class="n">records</span><span class="w"> </span><span class="n">ENABLE</span><span class="w"> </span><span class="k">ROW</span><span class="w"> </span><span class="k">LEVEL</span><span class="w"> </span><span class="k">SECURITY</span><span class="p">;</span>
+<span class="k">CREATE</span><span class="w"> </span><span class="n">POLICY</span><span class="w"> </span><span class="n">by_tenant</span><span class="w"> </span><span class="k">ON</span><span class="w"> </span><span class="n">app</span><span class="p">.</span><span class="n">records</span>
+<span class="w">    </span><span class="k">USING</span><span class="w"> </span><span class="p">(</span><span class="n">tenant_id</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">NULLIF</span><span class="p">(</span><span class="n">current_setting</span><span class="p">(</span><span class="s1">'app.tenant_id'</span><span class="p">,</span><span class="w"> </span><span class="k">true</span><span class="p">),</span><span class="w"> </span><span class="s1">''</span><span class="p">)::</span><span class="n">uuid</span><span class="p">);</span>
+</code></pre></div>
+<p>A source is <code>"tenant_id"</code>, <code>"principal_id"</code>, or a callable of the execution context that returns
+text or <code>None</code>. On a route with <code>rls=True</code>:</p>
+<ul>
+<li>Every statement runs in a transaction, with the settings set by <code>set_config(name, value, true)</code>
+  just before it on its connection. A read that was one autocommit statement gets a short
+  transaction. The settings end with the transaction, so a pooled connection passes nothing to
+  its next caller.</li>
+<li>A call with a value missing is refused before any statement, with <code>authentication</code>, code
+  <code>postgres_session_value_missing</code>.</li>
+<li>One transaction runs as one identity. A statement that asks for another value of a setting the
+  transaction already set is refused with <code>postgres_session_settings_changed</code>.</li>
+<li>A transaction opened on a <code>tx</code> route sets every value it can resolve when it starts, so raw SQL
+  in it sees them.</li>
+<li>Before the first statement on a table, forze checks that row-level security is on. The
+  relation must be a table with RLS enabled and at least one policy, and RLS must be forced when
+  the connecting role owns it. The role must be neither a superuser nor <code>BYPASSRLS</code>. A failed
+  check is a <code>configuration</code> error, code <code>postgres_rls_inactive</code>. Each table a route resolves
+  to is checked, and the result is kept for as long as the client that checked it: a routed
+  tenant's client rebuilt after a credential change is checked again. A change to the table
+  after that is not seen. The check does not read the policies: <code>USING (true)</code> passes.</li>
+<li>A document cache on the route is refused (<code>postgres_rls_cache_refused</code>). A cache hit returns a
+  row without a statement, so no policy checks it.</li>
+</ul>
+<p>Write policies with <code>current_setting(name, true)</code> and <code>NULLIF(…, '')</code>: a connection that once
+set a setting reads it as <code>''</code>, not <code>NULL</code>, and an unset setting should match no row. Connect as
+a role that does not own the tables, or force RLS on them.</p>
+<ul>
+<li><code>rls=True</code> applies to every relation the route names, history included.</li>
+<li>A setting name is a custom <code>&lt;prefix&gt;.&lt;name&gt;</code>, case-insensitive, outside every route's
+  <code>param_namespace</code>.</li>
+<li>Only document routes carry the settings. Search, analytics, dynamic reads and procedures send
+  none, so a policy like the one above returns them no rows.</li>
+<li>A <code>tenant_aware</code> route keeps its <code>tenant_id</code> filter, and its tier stays <code>tagged</code>.</li>
+<li>An autocommit read becomes four round trips: <code>BEGIN</code>, the settings, the read and <code>COMMIT</code>. In
+  a transaction, each statement adds one.</li>
+<li>A mock route with <code>rls=True</code> refuses the same missing values, but does not evaluate policies.
+  Test policies against Postgres.</li>
 </ul>
 <h2 id="what-it-provides">What it provides<a class="headerlink" href="#what-it-provides" title="Permanent link">&para;</a></h2>
 <table>
