@@ -12,7 +12,7 @@ retires.
 
 ## Allocating a number
 
-The next free number is **0092**. Before creating an RFC, glance at the table below
+The next free number is **0098**. Before creating an RFC, glance at the table below
 (or `ls rfcs/`) and take the next unused integer — numbers collide when minted in
 parallel. Update this table in the same change.
 
@@ -102,6 +102,7 @@ only in the code, which is the failure this log exists to prevent.
 | [0089](0089-embeddings-and-rerank-over-http.md) | Embeddings and rerank over HTTP | 📝 Draft | An OpenAI-compatible `/v1/embeddings` provider for the existing embeddings port, and a new rerank port with a Cohere-style HTTP provider, both on the inference HTTP plane. |
 | [0090](0090-durable-run-admin-routes.md) | Durable run admin routes | 📝 Draft | HTTP routes over the durable run admin port for listing, inspecting, cancelling and requeueing runs, guarded by required authorization, with run payloads redacted by default. |
 | [0091](0091-startup-schema-checks-by-default.md) | Startup schema checks by default | 📝 Draft | Postgres document tables checked at startup without wiring: forze's own tables always, and a production-posture refusal for application routes left unvalidated. |
+| [0096](0096-edge-guard.md) | Edge guard: Host allowlist, Origin on every unsafe request, body caps and secure headers | 📝 Draft | An edge guard for a browser-facing app: a Host allowlist, Origin on every unsafe request, per-route body caps and secure headers, each refusal rendered with its own code. |
 
 ## Status legend
 
