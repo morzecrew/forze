@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import gc
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
 import pytest
@@ -25,8 +28,10 @@ from forze_postgres.execution.deps.configs import (
     PostgresReadOnlyDocumentConfig,
 )
 from forze_postgres.execution.deps.keys import PostgresSessionSettingsDepKey
-from forze_postgres.kernel.catalog.rls import _rls_inactive_rule
-from forze_postgres.kernel.client import PostgresClient
+from forze_postgres.execution.deps.session_settings import PostgresSessionSettings
+from forze_postgres.kernel.catalog.rls import PostgresRlsCheck, _rls_inactive_rule
+from forze_postgres.kernel.client import PostgresClient, RoutedPostgresClient
+from forze_postgres.kernel.gateways.base import PostgresQualifiedName
 
 pytestmark = pytest.mark.unit
 
@@ -202,6 +207,47 @@ class TestRlsActiveRules:
 
     def test_a_missing_table(self) -> None:
         assert _rls_inactive_rule(None) == "it does not exist"
+
+
+def _client(cls: type = PostgresClient) -> Any:
+    client = MagicMock(spec=cls)
+    client.fetch_one = AsyncMock(return_value=_ACTIVE)
+    return client
+
+
+class TestRlsCheckResults:
+    async def test_a_result_belongs_to_the_client_that_proved_it(self) -> None:
+        check, first, second = PostgresRlsCheck(), _client(), _client()
+
+        await check.ensure(first, "public", "t")
+        await check.ensure(first, "public", "t")
+        await check.ensure(second, "public", "t")
+
+        assert (first.fetch_one.await_count, second.fetch_one.await_count) == (1, 1)
+
+    async def test_a_client_gone_takes_its_results_with_it(self) -> None:
+        check, client = PostgresRlsCheck(), _client()
+        await check.ensure(client, "public", "t")
+
+        del client
+        gc.collect()
+
+        assert check._passed == {}
+
+    async def test_a_routed_client_is_checked_through_its_tenant_client(self) -> None:
+        inner, routed = _client(), _client(RoutedPostgresClient)
+
+        @asynccontextmanager
+        async def scope() -> AsyncIterator[Any]:
+            yield inner
+
+        routed.client_scope = scope
+        settings = PostgresSessionSettings({"app.t": "tenant_id"})
+
+        await settings.table_check(routed)(PostgresQualifiedName("public", "t"))
+
+        inner.fetch_one.assert_awaited_once()
+        routed.fetch_one.assert_not_awaited()
 
 
 # ....................... #

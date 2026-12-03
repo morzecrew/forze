@@ -486,6 +486,36 @@ class TestClientScope:
 
 
 class TestRefusals:
+    async def test_each_table_a_statement_resolves_is_checked(self, app_role: Any) -> None:
+        client, table = app_role
+        guarded, plain = await table(), await table(rls=False)
+        names = iter([guarded])
+
+        # A dynamic relation resolves again for each statement: the first answer passes the
+        # check, and the statements then read a table without RLS.
+        def relation(_tenant: UUID | None) -> tuple[str, str]:
+            return ("public", next(names, plain))
+
+        ctx = context_from_modules(
+            PostgresDepsModule(
+                client=client,
+                session_settings=_SETTINGS,
+                rw_documents={
+                    "notes": PostgresDocumentConfig(
+                        read=relation,
+                        write=relation,
+                        bookkeeping_strategy="application",
+                        rls=True,
+                    )
+                },
+            )
+        )
+
+        with _as(ctx, uuid4()), pytest.raises(CoreException) as refused:
+            await _titles(ctx)
+
+        assert refused.value.code == "postgres_rls_inactive"
+
     async def test_a_missing_value_is_refused_before_any_statement(
         self, app_role: Any, pg_client: PostgresClient
     ) -> None:

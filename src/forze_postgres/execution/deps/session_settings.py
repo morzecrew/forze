@@ -164,19 +164,16 @@ class PostgresSessionSettings:
     # ....................... #
 
     def table_check(
-        self, ctx: "ExecutionContext", client: PostgresClientPort
+        self, client: PostgresClientPort
     ) -> Callable[[PostgresQualifiedName], Awaitable[None]]:
         """The check a gateway runs on the table its relation resolves to."""
 
-        routed = isinstance(client, RoutedPostgresClient)
-
         async def check(table: PostgresQualifiedName) -> None:
-            tenant = ctx.inv_ctx.get_tenant() if routed else None
-            await self.rls_check.ensure(
-                client,
-                table.schema,
-                table.name,
-                partition=None if tenant is None else str(tenant.tenant_id),
-            )
+            if isinstance(client, RoutedPostgresClient):
+                async with client.client_scope() as inner:
+                    await self.rls_check.ensure(inner, table.schema, table.name)
+
+            else:
+                await self.rls_check.ensure(client, table.schema, table.name)
 
         return check

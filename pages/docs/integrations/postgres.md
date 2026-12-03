@@ -291,8 +291,10 @@ text or `None`. On a route with `rls=True`:
 - Before the first statement on a table, forze checks that row-level security is on. The
   relation must be a table with RLS enabled and at least one policy, and RLS must be forced when
   the connecting role owns it. The role must be neither a superuser nor `BYPASSRLS`. A failed
-  check is a `configuration` error, code `postgres_rls_inactive`. The result is kept until the
-  process restarts. The check does not read the policies: `USING (true)` passes.
+  check is a `configuration` error, code `postgres_rls_inactive`. Each table a route resolves
+  to is checked, and the result is kept for as long as the client that checked it: a routed
+  tenant's client rebuilt after a credential change is checked again. A change to the table
+  after that is not seen. The check does not read the policies: `USING (true)` passes.
 - A document cache on the route is refused (`postgres_rls_cache_refused`). A cache hit returns a
   row without a statement, so no policy checks it.
 

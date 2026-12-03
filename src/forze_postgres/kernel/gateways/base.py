@@ -272,9 +272,7 @@ class PostgresGateway[M: BaseModel](
             return None
 
         values = self.session_values()
-
-        if self.rls_check is not None:
-            await self.rls_check(await self._qname())
+        await self._qname()  # proves RLS active on the table before any statement runs
 
         return values
 
@@ -313,10 +311,17 @@ class PostgresGateway[M: BaseModel](
                 self._tenant_id_for_resolve(),
             )
 
-        return await self._qname_cell.resolve(
+        table = await self._qname_cell.resolve(
             _factory,
             cache=is_static_relation(self.relation),
         )
+
+        # Every resolution is checked, not one per call: a dynamic relation resolves again for
+        # each statement, and the table a statement reads is the one that must have RLS active.
+        if self.rls_check is not None:
+            await self.rls_check(table)
+
+        return table
 
     # ....................... #
     # Tenancy/schema compatibility (tenant column present, uuid, NOT NULL) is

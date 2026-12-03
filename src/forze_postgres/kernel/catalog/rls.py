@@ -1,5 +1,6 @@
 """Whether row-level security is active on a table, for the connecting role."""
 
+import weakref
 from typing import Any, final
 
 import attrs
@@ -67,10 +68,14 @@ class PostgresRlsCheck:
     Active means: the relation is a table, RLS is enabled, ``FORCE`` is set when the
     connecting role owns it, at least one policy exists, and the role is neither superuser
     nor ``BYPASSRLS``. Policy content is not read: this proves the mechanism is on, not that
-    the policies isolate anything. A result is kept until the process restarts.
+    the policies isolate anything. A result is kept for as long as the client that proved it
+    lives: a routed tenant's client rebuilt after a credential change, perhaps for another
+    database, is checked again, and a client the pool drops takes its results with it.
     """
 
-    _passed: set[tuple[str | None, str, str]] = attrs.field(factory=set, init=False)
+    _passed: dict[int, tuple[weakref.ref[PostgresClientPort], set[tuple[str, str]]]] = attrs.field(
+        factory=dict, init=False
+    )
 
     # ....................... #
 
@@ -79,19 +84,19 @@ class PostgresRlsCheck:
         client: PostgresClientPort,
         schema: str,
         name: str,
-        *,
-        partition: str | None = None,
     ) -> None:
         """Refuse unless RLS is active on ``schema.name`` for the role *client* connects as.
 
-        :param partition: Which database the client reaches, when it routes per tenant: the
-            same table name in two databases is two tables.
+        *client* is the one that reaches the database, not a routing facade: the same table
+        name in two databases is two tables.
+
         :raises CoreException: ``configuration``, code ``postgres_rls_inactive``.
         """
 
-        key = (partition, schema, name)
+        entry = self._passed.get(id(client))
 
-        if key in self._passed:
+        # An id is reused only once its object is gone, which removed the entry first.
+        if entry is not None and (schema, name) in entry[1]:
             return
 
         row = await client.fetch_one(_CHECK, {"schema": schema, "name": name})
@@ -102,4 +107,9 @@ class PostgresRlsCheck:
                 code=RLS_INACTIVE_CODE,
             )
 
-        self._passed.add(key)
+        if entry is None:
+            key = id(client)
+            entry = (weakref.ref(client, lambda _gone: self._passed.pop(key, None)), set())
+            self._passed[key] = entry
+
+        entry[1].add((schema, name))

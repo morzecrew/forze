@@ -45,7 +45,7 @@ def rls_wiring(ctx: ExecutionContext, *, rls: bool) -> RlsWiring:
     settings = ctx.deps.provide(PostgresSessionSettingsDepKey)
     client = ctx.deps.provide(PostgresClientDepKey)
 
-    return (lambda: settings.resolve(ctx)), settings.table_check(ctx, client)
+    return (lambda: settings.resolve(ctx)), settings.table_check(client)
 
 
 # ....................... #
