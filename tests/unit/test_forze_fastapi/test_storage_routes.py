@@ -33,6 +33,8 @@ from forze_fastapi.routes import (
     attach_storage_routes,
     read_upload_capped,
 )
+from forze_fastapi.routes._attach import _over_router_class
+from forze_fastapi.routes.storage import _CappedReceive, _CappedUploadRoute
 from forze_kits.aggregates.storage import (
     PresignDownloadRequestDTO,
     PresignedUrlDTO,
@@ -714,6 +716,46 @@ class TestStorageUploadCap:
 
         assert (status, code) == (422, "upload_too_large")
         assert spooled and all(part.closed for part in spooled)
+
+
+    def test_a_malformed_body_under_the_cap_keeps_its_own_error(self) -> None:
+        client = TestClient(_build_app("rest", max_upload_size=1000))
+
+        refused = client.post(
+            "/files",
+            content=b"--b\r\nnot a part",
+            headers={"Content-Type": "multipart/form-data; boundary=b"},
+        )
+
+        assert refused.status_code == 400
+        assert refused.headers.get(ERROR_CODE_HEADER) != "upload_too_large"
+
+    async def test_a_disconnect_passes_through_the_capped_receive(self) -> None:
+        async def receive() -> dict[str, Any]:
+            return {"type": "http.disconnect"}
+
+        capped = _CappedReceive(receive, 10)
+
+        assert (await capped(), capped.passed) == ({"type": "http.disconnect"}, False)
+
+    @pytest.mark.parametrize(
+        ("router_class", "expected"),
+        [
+            pytest.param("plain", "binding", id="plain-router"),
+            pytest.param("binding", "binding", id="router-already-capped"),
+            pytest.param("tagging", "composed", id="router-with-its-own"),
+        ],
+    )
+    def test_a_binding_route_class_sits_over_the_routers(
+        self, router_class: str, expected: str
+    ) -> None:
+        base = {"plain": APIRoute, "binding": _CappedUploadRoute, "tagging": _TaggingRoute}
+        composed = _over_router_class(_CappedUploadRoute, base[router_class])
+
+        if expected == "binding":
+            assert composed is _CappedUploadRoute
+        else:
+            assert composed.__mro__[1:3] == (_CappedUploadRoute, _TaggingRoute)
 
 
 class _TaggingRoute(APIRoute):
