@@ -342,6 +342,9 @@ class SealedFile:
         # new file, and a higher one is refused before anything is read.
         (version,) = conn.execute("PRAGMA user_version").fetchone()
 
+        if version < 0:
+            raise self._unopenable(f"its format version {version} is not one forze writes")
+
         if version > FORMAT:
             raise exc.configuration(
                 f"SQLite store {self.path} was written by a newer forze (format {version}; "

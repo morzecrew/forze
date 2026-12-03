@@ -506,3 +506,22 @@ async def test_a_driver_error_is_an_infrastructure_error(tmp_path: Path) -> None
     assert failed.value.kind is ExceptionKind.INFRASTRUCTURE
     assert failed.value.code == "sqlite_store_failed"
     await client.close()
+
+
+async def test_a_negative_format_version_is_refused_untouched(tmp_path: Path) -> None:
+    path = tmp_path / "state.db"
+    tmp_path.chmod(0o700)
+
+    with sqlite3.connect(path) as conn:
+        conn.execute("PRAGMA user_version = -1")
+    conn.close()
+    path.chmod(0o600)
+    before = path.read_bytes()
+    client = SqliteClient(directory=tmp_path)
+
+    with pytest.raises(CoreException) as refused:
+        await _file(client).ready(*_keys()[::-1])
+
+    assert refused.value.code == "sqlite_store_unopenable"
+    await client.close()
+    assert path.read_bytes() == before
