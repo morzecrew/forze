@@ -11022,12 +11022,15 @@ its own PR (#1035) before that merged, so it has no entry here.
 - **Built:** no container test. The provider's 32 unit tests run over a fake transport that
   answers in the `/v1/embeddings` wire shape: body and index order, grouping, prefixes and
   per-kind fields, metering, eight reply refusals and the config refusals.
-- **Evidence:** TEI and Ollama both download model weights when they start, so a CI job that
-  depends on a served model fails whenever that download does.
+- **Evidence:** TEI and Ollama, run from their published images as the RFC's test would, download
+  model weights from the hub when they start, so a CI job that depends on them fails whenever
+  that download does. Serving a model from a local directory avoids the download, but needs its
+  weights baked into an image or cached in CI, which this unit did not set up.
 - **Class:** `discovery`: what runs reliably in CI could only be learned by trying.
-- **Proposed row:** `ASSUMED` — **No served embeddings model runs in CI**: the provider is tested
-  over a fake transport speaking the wire shape, because every server that serves a model
-  downloads its weights at start. Supersedes row 13. Awaiting the maintainer.
+- **Proposed row:** `ASSUMED` — **No served embeddings model runs in CI, for now**: the provider
+  is tested over a fake transport speaking the wire shape, because the published server images
+  download their weights at start. A model served from weights baked into an image or cached in
+  CI would lift this. Supersedes row 13. Awaiting the maintainer.
 
 ---
 
@@ -11081,8 +11084,8 @@ decision on an `OPEN` row with a measurement behind it, classed `discovery`.
 ## D-449 — The RLS check runs at a table's first use only, for now
 
 - **Touches:** row 9 (`OPEN`) and §5.6's startup run.
-- **Built:** the check runs at each table's first use. No startup run: the lifecycle has no list
-  of a deps module's routes today. RFC 0091's startup checks give it one, and the startup run
+- **Built:** the check runs at each table's first use. No startup run, which the Scope line, §1
+  and §5.6 describe: the lifecycle has no list of a deps module's routes today. RFC 0091's startup checks give it one, and the startup run
   waits for that.
 - **Evidence:** `test_each_table_a_statement_resolves_is_checked` (integration).
 - **Class:** `discovery`: how the lifecycle could learn the routes was settled by finding that it
@@ -11103,8 +11106,8 @@ decision on an `OPEN` row with a measurement behind it, classed `discovery`.
 
 ## D-451 — No route is marked "enforced by the database"
 
-- **Touches:** row 13 (`LOCKED`), its "the wiring report marks it enforced by the database", and
-  §5.8.
+- **Touches:** row 13 (`LOCKED`), its "the wiring report marks it enforced by the database", the
+  Scope line's "reported as enforced by the database", and §5.8.
 - **Built:** no mark. No surface reports a route's tenancy today, so there is nothing to mark.
   An RLS route derives `tagged`, and the docs say that RLS is on, never that isolation is
   verified. Row 13's own decision, no new tier, stands.
