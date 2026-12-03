@@ -34,16 +34,16 @@ from forze.application.integrations.document import DocumentCache
 from forze.application.integrations.series import SeriesEngine
 from forze.base.exceptions import exc
 
-from ..adapters.counters import SqliteCounter, SqliteCountersFile
-from ..adapters.documents import (
+from ...adapters.counters import SqliteCounter, SqliteCountersFile
+from ...adapters.documents import (
     SqliteDocumentAdapter,
     SqliteDocumentsFile,
     SqliteReadGateway,
     SqliteWriteGateway,
 )
-from ..adapters.series import SqliteSeriesFile
-from ..adapters.txmanager import SqliteTxManager
-from ..kernel.client import SqliteClient, safe_file_stem
+from ...adapters.series import SqliteSeriesFile
+from ...adapters.txmanager import SqliteTxManager
+from ...kernel.client import SqliteClient, safe_file_stem
 
 # ----------------------- #
 

@@ -1,4 +1,4 @@
-from .module import (
+from .deps import (
     ConfigurableSqliteCounter,
     ConfigurableSqliteDocument,
     ConfigurableSqliteSeries,

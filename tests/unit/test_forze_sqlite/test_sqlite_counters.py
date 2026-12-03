@@ -53,7 +53,9 @@ def harness(store: SqliteStoreHarness, clock: FrozenTimeSource) -> CounterHarnes
 
 @pytest.mark.conformance(plane="counter", engine="sqlite")
 @pytest.mark.parametrize("check", COUNTER_BATTERY, ids=lambda check: check.__name__)
-async def test_counter_battery(check: Check, harness: CounterHarness, clock: FrozenTimeSource) -> None:
+async def test_counter_battery(
+    check: Check, harness: CounterHarness, clock: FrozenTimeSource
+) -> None:
     with bind_time_source(clock):
         await check(harness)
 
@@ -76,7 +78,9 @@ async def test_an_allocation_survives_the_callers_rollback(store: SqliteStoreHar
     assert await counter.incr(suffix="s") == 2
 
 
-async def test_specs_and_suffixes_are_apart_and_none_is_not_empty(store: SqliteStoreHarness) -> None:
+async def test_specs_and_suffixes_are_apart_and_none_is_not_empty(
+    store: SqliteStoreHarness,
+) -> None:
     lockout, other = store.ctx.counter(SPEC), store.ctx.counter(CounterSpec(name="other"))
 
     await lockout.incr(by=5)
