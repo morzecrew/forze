@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable, Mapping
 from datetime import timedelta
+from functools import partial
 from typing import TYPE_CHECKING, Any, final
 from uuid import UUID
 
@@ -234,6 +235,37 @@ def _statically_namespaced(cfg: MockRouteConfig) -> bool:
 
 def _tenant_provider(ctx: ExecutionContext) -> TenantProviderPort:
     return ctx.inv_ctx.get_tenant
+
+
+# ....................... #
+
+
+def _require_session_values(
+    ctx: ExecutionContext, settings: Mapping[str, str | Callable[..., str | None]]
+) -> None:
+    """Refuse as a Postgres route with row-level security does when a value is missing."""
+
+    for name, source in settings.items():
+        value: object
+        if source == "tenant_id":
+            value = ctx.inv_ctx.get_tenant()
+        elif source == "principal_id":
+            value = ctx.inv_ctx.get_authn()
+        else:
+            value = source(ctx)  # type: ignore[operator]
+
+            if value is not None and not isinstance(value, str):
+                raise exc.configuration(
+                    f"A session setting source returned {type(value).__name__}; it must return "
+                    "text or None."
+                )
+
+        if value is None:
+            raise exc.authentication(
+                f"Session setting {name!r} has no value for this call, so a route with row "
+                "level security cannot run it.",
+                code="postgres_session_value_missing",
+            )
 
 
 # ....................... #
@@ -472,6 +504,11 @@ class ConfigurableMockDocument(_MockFactoryBase):
                 scope_for=lambda name: self._document_scope(context, name),
             ),
             block_rows=self.module.row_locks == "block",
+            require_session=(
+                partial(_require_session_values, context, self.module.session_settings)
+                if cfg is not None and cfg.rls
+                else None
+            ),
         )
 
 
