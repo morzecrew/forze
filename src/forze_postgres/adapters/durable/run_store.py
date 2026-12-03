@@ -137,7 +137,7 @@ class PostgresDurableRunStore(
 
     What a bound caller reaches splits by verb. ``begin``, ``renew``, ``load``, ``mark_retry``
     and every terminal write reach that tenant's runs and untagged ones (see
-    :meth:`_worker_scope`); ``claim_abandoned``, ``list_runs``, ``request_cancel``,
+    :meth:`_worker_scope`); ``claim_abandoned``, ``list_runs``, ``get_run``, ``request_cancel``,
     ``requeue_quarantined``, ``requeue_failed``, ``purge_finished`` and ``refuse_cancel``
     match the tenant exactly. ``enqueue`` resolves one effective tenant for the table, the tag and the scoped
     key together, and refuses an explicit tenant that contradicts the binding.
@@ -1066,13 +1066,13 @@ class PostgresDurableRunStore(
     # ....................... #
 
     async def get_run(self, run_id: str) -> DurableRunRecord | None:
-        table = await self._table()
+        # One effective tenant for the relation and the predicate, read once.
+        tenant_id = self._tenant_id_for_resolve()
+        table = await resolve_postgres_qname(self.config.relation, tenant_id)
         params: dict[str, object] = {"run_id": run_id}
         clauses: list[sql.Composable] = [sql.SQL("run_id = %(run_id)s")]
 
         # Scoped as list_runs is: a bound tenant sees only its own runs.
-        tenant_id = self._tenant_id_for_resolve()
-
         if tenant_id is not None:
             clauses.append(sql.SQL("tenant_id = %(tenant_id)s"))
             params["tenant_id"] = tenant_id

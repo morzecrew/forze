@@ -122,7 +122,7 @@ class MongoDurableRunStore(
 
     What a bound caller reaches splits by verb. :meth:`begin`, :meth:`renew`, :meth:`load`,
     :meth:`mark_retry` and every terminal write reach that tenant's runs and untagged ones (see
-    :meth:`_worker_scope`); :meth:`claim_abandoned`, :meth:`list_runs`,
+    :meth:`_worker_scope`); :meth:`claim_abandoned`, :meth:`list_runs`, :meth:`get_run`,
     :meth:`request_cancel`, :meth:`requeue_quarantined`, :meth:`requeue_failed`,
     :meth:`purge_finished` and :meth:`refuse_cancel` match the tenant exactly.
     :meth:`enqueue` resolves one effective tenant for the collection, the tag and the scoped
@@ -1117,9 +1117,18 @@ class MongoDurableRunStore(
     # ....................... #
 
     async def get_run(self, run_id: str) -> DurableRunRecord | None:
-        coll = await self._collection()
+        # One effective tenant for the collection and the filter, read once.
+        tenant_id = self._tenant_id_for_resolve()
+        db_name, coll_name = await resolve_mongo_collection(self.config.collection, tenant_id)
+        coll = await self.client.collection(coll_name, db_name=db_name)
+
         # Scoped as list_runs is: a bound tenant sees only its own runs.
-        row = await self.client.find_one(coll, {"_id": run_id, **self._tenant_filter()})
+        filter_: dict[str, Any] = {"_id": run_id}
+
+        if tenant_id is not None:
+            filter_["tenant_id"] = str(tenant_id)
+
+        row = await self.client.find_one(coll, filter_)
 
         return None if row is None else await self._listed(row)
 
