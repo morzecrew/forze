@@ -11,13 +11,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Row-level security on Postgres document routes.** `rls=True` sets the module's `session_settings` (tenant, principal or a callable) on every statement, in a transaction, refuses a call missing a value, and checks once that RLS is active on the table.
 
+- **Embeddings from any `/v1/embeddings` server.** `HttpEmbeddingsDepsModule` serves `ctx.embeddings.provider(spec)`, and so vector search, from OpenAI, DashScope's compatible mode, vLLM, TEI or Ollama, with its own client and `embeddings_http_lifecycle_step`. A reply that does not fit the spec's dimensions is refused.
+
+- **`forze schema --deps` and `--specs` take a factory.** Either may name a callable taking no arguments that returns the deps module, or the spec registry, as `forze dst`, `mock serve`, `ops` and `load run` already allow.
+
 ### Changed
 
 - ...
 
 ### Fixed
 
-- ...
+- **A fine series step after a gap.** A read at a step only raw rows serve is no longer refused once a gap longer than `raw_keep` leaves hourly rows before it; it answers the rounds since. Each tier is now cut at a bucket boundary of the next, so it may keep up to one bucket longer.
 
 ## [0.26.0] - 2026-12-03
 

@@ -215,12 +215,14 @@ One shared conformance battery asserts these against the mock and SQLite:
   left for the next call. An append compacts with the earlier of its round's time and the
   process clock, so a round stamped in the future cannot advance retention;
 - a coarser bucket rolls up only once the finer tier has rolled all of it;
-- a raw row past `raw_keep` is dropped only once the next tier has rolled it up; the coarsest
-  tier drops by its own keep;
+- a raw row past `raw_keep` is dropped only once the next tier has rolled it up, and a
+  tier is cut at a bucket boundary of the next, so it can keep up to one of those buckets
+  longer than its keep. The coarsest tier drops by its own keep;
 - a read's `start` and `end` are multiples of its `step`, it spans at most `max_steps`
   steps (`core.series.range_invalid`), and a step that no tier serves over the whole range
-  is refused (`core.series.step_unserved`) rather than answered in part. Buckets with no
-  values are left out;
+  is refused (`core.series.step_unserved`) rather than answered in part. A range reaching
+  into a gap longer than `raw_keep` is answered from the rounds since: only a tier holding
+  rows the serving tiers have dropped refuses it. Buckets with no values are left out;
 - a row that does not open is never skipped: a read raises `core.series.row_unreadable`.
   Compaction moves such a row into the store's quarantine, and so does `reencrypt` for the
   coarsest tier, which compaction never opens. The step's rollup counts it, and every read of

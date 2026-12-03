@@ -8,3 +8,8 @@ from ...kernel import InferenceHttpClientPort
 
 InferenceHttpClientDepKey = DepKey[InferenceHttpClientPort]("inference_http_client")
 """Key for the pre-constructed endpoint client (initialized via the lifecycle step)."""
+
+EmbeddingsHttpClientDepKey = DepKey[InferenceHttpClientPort]("embeddings_http_client")
+"""Key for the embeddings endpoint client, its own so an application can embed against one
+server and generate against another (initialized via
+:func:`~forze_inference.http.execution.lifecycle.embeddings_http_lifecycle_step`)."""
