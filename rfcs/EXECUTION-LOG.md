@@ -11182,10 +11182,11 @@ lock tests, the format-1 fixture and the payload gate, and the docs and the exam
 `OPEN` and is settled here; row 24 stays open. No `LOCKED` row was departed from. An independent
 review found a cancellation during `BEGIN` that left the connection in a transaction, a second
 client in the same process that dropped the first one's file lock, and writes that outlived their
-transaction; D-513 to D-515 record the fixes.
+transaction; D-513 to D-515 record the fixes. A review of the PR and a second independent
+review found six more, recorded in D-517 to D-522.
 
-**Drift count: 0.** Twelve entries, D-504 to D-515: seven `discovery`, four `spec-gap`, one
-`irreducible`.
+**Drift count: 0.** Eighteen entries, D-504 to D-515 and D-517 to D-522: thirteen `discovery`,
+four `spec-gap`, one `irreducible`.
 
 ## D-504 — A document row's `ref` is a keyed, reversible token of its id (AES-SIV), not an HMAC
 
@@ -11367,6 +11368,87 @@ transaction; D-513 to D-515 record the fixes.
 - **Class:** spec-gap: row 11's two clauses cannot both hold as written.
 - **Proposed row:** 11: "The root is `BEGIN IMMEDIATE` (a read-only root, under `query_only`,
   a deferred `BEGIN`)".
+
+## D-517 — A store name too long for its counters file is refused when the module is built
+
+- **Touches:** §5.9, the store's file names.
+- **Built:** `SqliteDepsModule` checks `<store>.counters` as a file name when it is built, so a
+  store name of 120 to 128 characters, safe itself, is refused there (`sqlite_store_name_unsafe`)
+  instead of when a counter route resolves.
+- **Evidence:** `test_sqlite_documents.py::test_a_store_name_too_long_for_its_counters_file_is_refused`
+  failed before the change.
+- **Class:** `discovery`, from a review of the PR.
+- **Proposed row:** none.
+
+## D-518 — Equal mappings hold one unique value whatever their key order
+
+- **Touches:** row 11's unique-index check, §5.5.
+- **Built:** an unhashable index value is encoded with every mapping's keys sorted
+  (`encode_payload(..., sort_keys=True)`), so two equal mappings written in another key order
+  hold one unique value and the second row is refused. The row payload is unchanged.
+- **Evidence:** `test_sqlite_documents.py::test_equal_mappings_in_another_key_order_hold_one_unique_value`
+  failed before the change.
+- **Class:** `discovery`, from a review of the PR.
+- **Proposed row:** none.
+
+## D-519 — A store file is known by its device and inode, not its path
+
+- **Touches:** row 14 (`ASSUMED`); D-513.
+- **Built:** the open-file registry keys on `(st_dev, st_ino)`. An `lstat` before any
+  descriptor opens refuses a file this process has open under any name (a hard link, a bind
+  mount); a file that does not exist yet cannot be open, and the registry lock is held through
+  the open so no other opening runs between check and registration. `close_private_database`
+  takes the connection and frees the entry it was registered under, so a `chdir` or a moved
+  symlink between open and close no longer frees another client's entry.
+- **Evidence:** `test_a_second_client_through_a_hard_link_is_refused_and_the_lock_holds`,
+  `test_closing_a_client_frees_its_own_file_whatever_the_directory_is_by_then` (both red before:
+  the other process took the first client's file; the relative client's entry leaked).
+- **Class:** `discovery`, from a second independent review.
+- **Proposed row:** 14 as D-513 proposes, with "under any name" added.
+
+## D-520 — A transaction SQLite rolled back on its own ends there
+
+- **Touches:** row 11 (`ASSUMED`); row 13 (durability).
+- **Built:** when a failed statement leaves the connection outside the transaction it ran in
+  (SQLite rolls the whole transaction back on a full disk, among other errors), the transaction
+  is marked ended and its savepoints dropped. The real error is raised (`sqlite_store_failed`,
+  "database or disk is full"), not the failed savepoint undo; every later statement and the
+  commit are refused (`sqlite_transaction_ended`), so nothing the caller writes next is
+  autocommitted past the root's rollback.
+- **Evidence:** `test_a_transaction_sqlite_rolled_back_on_its_own_refuses_what_follows`
+  (`max_page_count` stands in for the full disk; red before: `no such savepoint: forze_1`).
+- **Class:** `discovery`, from a second independent review.
+- **Proposed row:** 11: append "A transaction SQLite rolls back on its own (a full disk) ends
+  there: the error is raised, and later statements and the commit are refused."
+
+## D-521 — A savepoint whose caller is cancelled after its body still releases
+
+- **Touches:** row 11 (`ASSUMED`), §5.6 "Nesting".
+- **Built:** the savepoint RELEASE is shielded, as the undo and the root's COMMIT are: a
+  scope whose body finished keeps its writes even when its caller is cancelled while the
+  RELEASE waits for the worker.
+- **Evidence:** `test_a_savepoint_whose_caller_is_cancelled_after_its_body_still_releases` (red
+  before: the commit rolled back to the open savepoint and returned normally, losing the root's
+  later write).
+- **Class:** `discovery`, from a second independent review.
+- **Proposed row:** none.
+
+## D-522 — The key probe is a file-level call; a scope finalized in another context exits cleanly
+
+- **Touches:** row 15 (`ASSUMED`); row 11's ownership clause.
+- **Built:** the probe reads (and, for a new file, creates) outside the caller's transaction,
+  so a task that outlived its transaction is not refused when the keys were locked and
+  unlocked in between. A scope abandoned and closed by the loop's async generator finalizer
+  no longer raises `ValueError` resetting its context variable in a context that is not its
+  own; the rollback already ran.
+- **Evidence:** `test_a_task_outliving_its_transaction_probes_the_keys_like_any_other_call`,
+  `test_a_scope_finalized_in_another_context_leaves_the_file_usable` (both red before; the
+  second reproduced the reviewer's unproven note).
+- **Class:** `discovery`, from a second independent review.
+- **Proposed row:** none.
+- **Not fixed, kernel-only:** a root opened on a brand-new file before its first probe makes
+  the probe's create fail ("cannot start a transaction within a transaction"). The
+  transaction manager probes before it opens a root, so no wired path reaches it.
 
 ## Close-out: `LOCKED` rows
 
