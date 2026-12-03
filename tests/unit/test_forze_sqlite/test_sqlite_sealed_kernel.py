@@ -9,6 +9,7 @@ import stat
 import subprocess
 import sys
 import textwrap
+import threading
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 from enum import StrEnum
@@ -564,8 +565,6 @@ async def test_a_refused_second_client_leaves_the_first_ones_lock_in_place(tmp_p
 async def test_a_cancel_landing_while_begin_runs_leaves_the_file_usable(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, read_only: bool
 ) -> None:
-    import threading
-
     from forze_sqlite.kernel import sealed
 
     client = SqliteClient(directory=tmp_path)
@@ -678,4 +677,31 @@ async def test_a_task_midway_when_its_transaction_ends_cannot_open_a_root_of_its
 
     assert refused.value.code == "sqlite_transaction_ended"
     assert await _rows(file) == []
+    await client.close()
+
+
+async def test_a_savepoint_whose_caller_is_cancelled_after_its_body_still_releases(
+    tmp_path: Path,
+) -> None:
+    client = SqliteClient(directory=tmp_path)
+    file = _file(client)
+    await file.ready(*_keys()[::-1])
+    worker_free = threading.Event()
+
+    async with file.transaction():
+        await file.run(_put("before"))
+
+        with pytest.raises(TimeoutError):
+            async with asyncio.timeout(0.2):
+                async with file.transaction():
+                    await file.run(_put("in_savepoint"))
+                    # Keep the one worker busy, so the RELEASE is still queued at the timeout.
+                    hog = asyncio.create_task(client.run(lambda: worker_free.wait(30)))
+                    await asyncio.sleep(0)
+
+        worker_free.set()
+        await hog
+        await file.run(_put("after"))
+
+    assert [k for k, _ in await _rows(file)] == ["after", "before", "in_savepoint"]
     await client.close()

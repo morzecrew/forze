@@ -517,7 +517,9 @@ class SealedFile:
                 await asyncio.shield(self._run(lambda conn: _undo_savepoint(conn, tx, name), None))
                 raise
 
-            await self.run(lambda conn: _release_savepoint(conn, tx, name))
+            # Shielded: a RELEASE cancelled while queued would leave the savepoint open, and the
+            # root's later writes inside it.
+            await asyncio.shield(self.run(lambda conn: _release_savepoint(conn, tx, name)))
 
         finally:
             tx.writers.pop()
