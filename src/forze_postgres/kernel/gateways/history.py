@@ -103,7 +103,8 @@ class PostgresHistoryGateway[D: Document](PostgresGateway[D]):
             where=where,
         )
 
-        row = await self.client.fetch_one(stmt, where_params, row_factory="dict")
+        async with self._rls():
+            row = await self.client.fetch_one(stmt, where_params, row_factory="dict")
 
         if row is None:
             raise exc.not_found(f"History not found: {pk}, {rev}")
@@ -143,7 +144,8 @@ class PostgresHistoryGateway[D: Document](PostgresGateway[D]):
             where=where,
         )
 
-        rows = await self.client.fetch_all(stmt, params, row_factory="dict")
+        async with self._rls():
+            rows = await self.client.fetch_all(stmt, params, row_factory="dict")
 
         return self._decode_rows([row[HISTORY_DATA_FIELD] for row in rows])
 
@@ -179,7 +181,8 @@ class PostgresHistoryGateway[D: Document](PostgresGateway[D]):
             vals=sql.SQL(", ").join(vals),
         )
 
-        await self.client.execute(stmt, params)
+        async with self._rls():
+            await self.client.execute(stmt, params)
 
     # ....................... #
 
@@ -219,5 +222,7 @@ class PostgresHistoryGateway[D: Document](PostgresGateway[D]):
                 vals=sql.SQL(", ").join(value_parts),
             )
 
-            await self.client.execute(stmt, params)
+            async with self._rls():
+                await self.client.execute(stmt, params)
+
             offset += batch_size

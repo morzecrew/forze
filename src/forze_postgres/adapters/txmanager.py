@@ -6,7 +6,7 @@ require_psycopg()
 
 # ....................... #
 
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Callable, Mapping
 from contextlib import asynccontextmanager, nullcontext
 from typing import final
 
@@ -78,6 +78,10 @@ class PostgresTxManagerAdapter(TransactionManagerPort, TxLockCapable):
 
     options: PostgresTransactionOptions = attrs.field(factory=PostgresTransactionOptions)
     """Transaction options forwarded to the Postgres client."""
+
+    session_values: Callable[[], Mapping[str, str]] | None = None
+    """The deps module's session settings that resolve for this call, carried at a root
+    transaction so raw SQL in it sees them; ``None`` when the module declares none."""
 
     # ....................... #
 
@@ -166,6 +170,9 @@ class PostgresTxManagerAdapter(TransactionManagerPort, TxLockCapable):
             async with self.client.transaction(options=options):
                 if at_root:
                     await self._apply_deadline_backstop()
+
+                    if self.session_values is not None:
+                        await self.client.carry_local_settings(self.session_values())
 
                 try:
                     yield

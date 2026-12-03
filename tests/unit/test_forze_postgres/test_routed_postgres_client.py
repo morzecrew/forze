@@ -245,6 +245,7 @@ async def test_routed_scope_methods_delegate_to_the_tenant_client() -> None:
     inner.fetch_value = AsyncMock(return_value=42)
     inner.fetch_all_scoped = AsyncMock(return_value=[{"a": 3}])
     inner.advisory_xact_lock = AsyncMock()
+    inner.carry_local_settings = AsyncMock()
 
     @asynccontextmanager
     async def _yield(value):  # type: ignore[no-untyped-def]
@@ -253,9 +254,13 @@ async def test_routed_scope_methods_delegate_to_the_tenant_client() -> None:
     inner.bound_connection = lambda: _yield("conn")
     inner.transaction = lambda *, options=None: _yield("tx-conn")
     inner.detached = lambda: _yield(None)
+    inner.local_settings = MagicMock(return_value=_yield(None))
     inner.advisory_session_lock = MagicMock(return_value=_yield(None))
 
+    batched_kwargs: dict[str, object] = {}
+
     async def _batched(*args, **kwargs):  # type: ignore[no-untyped-def]
+        batched_kwargs.update(kwargs)
         yield [{"a": 1}]
         yield [{"a": 2}]
 
@@ -276,8 +281,18 @@ async def test_routed_scope_methods_delegate_to_the_tenant_client() -> None:
             "SELECT 1", None, statement_timeout=None, search_path="s"
         )
 
-        chunks = [c async for c in routed.fetch_all_batched("SELECT 1", batch_size=10)]
+        async def before() -> None:
+            pass
+
+        chunks = [
+            c
+            async for c in routed.fetch_all_batched(
+                "SELECT 1", batch_size=10, local_settings={"app.x": "1"}, before=before
+            )
+        ]
         assert chunks == [[{"a": 1}], [{"a": 2}]]
+        assert batched_kwargs["local_settings"] == {"app.x": "1"}
+        assert batched_kwargs["before"] is before
 
         async with routed.bound_connection() as conn:
             assert conn == "conn"
@@ -287,6 +302,13 @@ async def test_routed_scope_methods_delegate_to_the_tenant_client() -> None:
 
         async with routed.detached():
             pass
+
+        async with routed.local_settings({"app.x": "1"}):
+            pass
+
+        inner.local_settings.assert_called_once_with({"app.x": "1"})
+        await routed.carry_local_settings({"app.x": "2"})
+        inner.carry_local_settings.assert_awaited_once_with({"app.x": "2"})
 
         await routed.advisory_xact_lock(7, shared=True)
         inner.advisory_xact_lock.assert_awaited_once_with(7, shared=True)
