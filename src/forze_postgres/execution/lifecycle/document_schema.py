@@ -1,7 +1,7 @@
-"""Lifecycle wiring for optional Postgres document schema validation."""
+"""Lifecycle wiring for Postgres document schema validation."""
 
 from collections.abc import Iterable, Sequence
-from typing import final
+from typing import Final, final
 
 import attrs
 
@@ -12,6 +12,7 @@ from forze.application.contracts.inventory import FrozenSpecRegistry, SpecPlane,
 from forze.application.execution.context import ExecutionContext
 from forze.base.exceptions import exc
 
+from ...kernel.catalog.owned.documents import FRAMEWORK_COLUMNS_SINCE
 from ...kernel.catalog.validation.validate_bookkeeping import (
     PostgresDocumentBookkeepingSpec,
     validate_postgres_document_bookkeeping,
@@ -22,12 +23,21 @@ from ...kernel.catalog.validation.validate_schema import (
 )
 from ...kernel.relation import is_static_relation
 from ..deps.configs import PostgresDocumentConfig, PostgresReadOnlyDocumentConfig
-from ..deps.document_binding import postgres_document_schema_spec_for_binding
+from ..deps.document_binding import (
+    postgres_document_schema_spec_for_binding,
+    postgres_document_target,
+)
 from ..deps.keys import PostgresIntrospectorDepKey
 from ..deps.module import PostgresDepsModule
 from .capabilities import POSTGRES_CLIENT_CAPABILITY
 
 # ----------------------- #
+
+FRAMEWORK_DOCUMENT_SCHEMA_STEP: Final = "postgres_framework_document_schema_validate"
+"""Step id of the validation :class:`~forze_postgres.PostgresDepsModule` adds for its
+framework-owned document routes."""
+
+# ....................... #
 
 
 def postgres_document_schema_specs(
@@ -49,7 +59,8 @@ def postgres_document_schema_specs(
     document must not stop every other one being checked. A bound route with no catalogued
     spec is refused instead — skipping it would leave it unvalidated with nothing said, which
     is the gap this exists to close. A spec catalogued as :attr:`SpecSource.FRAMEWORK` is not
-    reported for unique indexes it does not declare: the application cannot change it.
+    reported for unique indexes it does not declare: the application cannot change it. A
+    refusal over one of its missing columns names the forze release that added the column.
 
     The reverse — a catalogued document no backend binds — is not checked here: inventory
     reconciliation (:func:`~forze.application.contracts.inventory.reconcile_specs`) refuses it
@@ -99,15 +110,19 @@ def postgres_document_schema_specs(
             uncatalogued.append(name)
             continue
 
+        framework = entry.source is SpecSource.FRAMEWORK
+
         try:
+            schema_spec = postgres_document_schema_spec_for_binding(
+                name,
+                spec=entry.spec,  # pyright: ignore[reportUnknownArgumentType]
+                config=bindings[name],
+                warn_undeclared=not framework,
+                bound_relations=relations,
+            )
+            since = FRAMEWORK_COLUMNS_SINCE.get(name) if framework else None
             specs.append(
-                postgres_document_schema_spec_for_binding(
-                    name,
-                    spec=entry.spec,  # pyright: ignore[reportUnknownArgumentType]
-                    config=bindings[name],
-                    warn_undeclared=entry.source is not SpecSource.FRAMEWORK,
-                    bound_relations=relations,
-                )
+                schema_spec if since is None else attrs.evolve(schema_spec, columns_since=since)
             )
 
         except exc as e:
@@ -131,6 +146,45 @@ def postgres_document_schema_specs(
         )
 
     return tuple(specs)
+
+
+def framework_document_routes(
+    registry: FrozenSpecRegistry, deps: PostgresDepsModule
+) -> frozenset[str]:
+    """The document routes *deps* binds whose spec *registry* catalogues as ``FRAMEWORK``."""
+
+    return frozenset(
+        str(name)
+        for mapping in (deps.ro_documents, deps.rw_documents)
+        for name in mapping or {}
+        if (entry := registry.find(SpecPlane.DOCUMENT, str(name))) is not None
+        and entry.source is SpecSource.FRAMEWORK
+    )
+
+
+def framework_document_schema_step(
+    registry: FrozenSpecRegistry,
+    deps: PostgresDepsModule,
+) -> LifecycleStep | None:
+    """Validation of the framework-owned document routes *deps* binds, or ``None`` when it
+    binds none whose relation is static."""
+
+    framework = framework_document_routes(registry, deps)
+
+    if not framework:
+        return None
+
+    bound = {
+        str(name) for mapping in (deps.ro_documents, deps.rw_documents) for name in mapping or {}
+    }
+    specs = postgres_document_schema_specs(registry, deps, exclude=bound - framework)
+
+    if not specs:
+        return None
+
+    return postgres_document_schema_validation_lifecycle_step(
+        FRAMEWORK_DOCUMENT_SCHEMA_STEP, specs=specs
+    )
 
 
 # ....................... #
@@ -170,9 +224,11 @@ class PostgresDocumentSchemaValidationHook(LifecycleHook):
 
         except exc as e:
             if getattr(e, "code", None) == "introspection_partition_required":
-                logger.trace(
-                    "Postgres document schema validation skipped "
-                    "(introspector partition unavailable)",
+                logger.warning(
+                    "Postgres document schema validation leaves route(s) %s unchecked: the "
+                    "introspector is partitioned, and startup binds no tenant to read a catalog "
+                    "for.",
+                    sorted(s.name for s in self.specs),
                 )
                 return
 
@@ -189,9 +245,10 @@ def postgres_document_schema_validation_lifecycle_step(
 ) -> LifecycleStep:
     """Build a lifecycle step that validates document read/write/history columns.
 
-    Requires :data:`~forze_postgres.execution.lifecycle.capabilities.POSTGRES_CLIENT_CAPABILITY`.
-    With ``introspector_cache_partition_key`` set and no tenant during startup,
-    validation is skipped (trace log only).
+    Requires :data:`~forze_postgres.execution.lifecycle.capabilities.POSTGRES_CLIENT_CAPABILITY`,
+    and covers each spec's route, so the runtime does not report it as unvalidated. With
+    ``introspector_cache_partition_key`` set and no tenant during startup, validation is skipped
+    with a warning naming the routes it leaves unchecked.
 
     :param name: Unique step name.
     :param specs: One spec per document to validate — every bound document from
@@ -204,4 +261,5 @@ def postgres_document_schema_validation_lifecycle_step(
         id=name,
         startup=PostgresDocumentSchemaValidationHook(specs=tuple(specs)),
         requires=(POSTGRES_CLIENT_CAPABILITY,),
+        covers=frozenset(postgres_document_target(spec.name) for spec in specs),
     )

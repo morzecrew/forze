@@ -150,7 +150,7 @@ def check_wiring(
     Args:
         registry: The frozen operation registry to check.
         context_factory: Mints one throwaway :class:`ExecutionContext` for the pass — e.g.
-            ``lambda: ExecutionContext(deps=runtime.deps.resolve())`` or, in tests,
+            ``lambda: ExecutionContext(deps=runtime.scope_deps.resolve())`` or, in tests,
             ``lambda: context_from_modules(MockDepsModule(...))``. It must resolve from the
             same frozen deps the runtime uses, or the check will not reflect real wiring.
         ops: Operations to check; defaults to every operation in ``registry.handlers``.

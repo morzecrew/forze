@@ -138,6 +138,24 @@ The finding is collected however the wiring is passed: from an `AuthnDepsModule`
 `build_runtime` as a module, and from the gate it registers on each route, so wiring handed over
 as built `Deps`, as the identity presets build it, is covered too.
 
+A Postgres document route that no startup step validates against its table is a finding too,
+named `postgres_document:<route>`. With a spec registry, forze validates its own tables by
+default; your routes need `PostgresLifecycleModule(documents=..., specs=...)`, as
+[Schema checks at startup](../integrations/postgres.md#schema-checks-at-startup) describes.
+Outside production the runtime logs each unchecked route once, as a warning, when it is built.
+The finding depends on the lifecycle plan as well as the deps, so `check_wiring` reports it for a
+context resolved from the runtime's `scope_deps`:
+
+```python
+from forze.application.execution import ExecutionContext, check_wiring
+
+report = check_wiring(
+    operations,
+    lambda: ExecutionContext(deps=runtime.scope_deps.resolve()),
+    posture=posture,
+)
+```
+
 !!! warning "Adopting a posture can refuse a deployment that boots today"
 
     That is the point, and it is still a break. Run `check_wiring` with the posture in CI first,

@@ -24,11 +24,11 @@ other than a plain unique index, a history table, and an annotation outside the 
 """
 
 import json
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from datetime import date, datetime, time
 from decimal import Decimal
 from enum import Enum
-from types import UnionType
+from types import MappingProxyType, UnionType
 from typing import Annotated, Any, Final, Literal, TypeAliasType, Union, get_args, get_origin
 from uuid import UUID
 
@@ -51,6 +51,15 @@ from .shapes import OwnedColumn, OwnedIndex, OwnedRelationShape, is_constant_def
 DOCUMENT_TABLES_SINCE: Final = "0.25.0"
 """The release that first declares the document tables. Their columns carry no ``since`` of
 their own: each is the spec's, as the spec is in the installed release."""
+
+FRAMEWORK_COLUMNS_SINCE: Final[Mapping[str, Mapping[str, str]]] = MappingProxyType(
+    {
+        "authz_principal_role_bindings": {"scope_tenant_id": "0.25.0"},
+    }
+)
+"""The release that added each later column of a framework-owned document table, by spec name,
+so startup validation can name the release whose upgrade notes add a missing one. Keyed by name
+because the specs live in packages this one may not import."""
 
 _BASE_COLUMNS: Final = (
     OwnedColumn(name="id", type="uuid", nullable=False),

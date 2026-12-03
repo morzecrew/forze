@@ -7,6 +7,7 @@ import attrs
 from pydantic import SecretStr
 
 from forze.application.contracts.execution import LifecycleModule, LifecycleStep
+from forze.application.contracts.inventory import FrozenSpecRegistry, SpecRegistry
 from forze.base.exceptions import exc
 from forze.base.primitives import MappingConverter, StrKeyMapping
 
@@ -21,9 +22,14 @@ from ..deps.configs import (
     PostgresHubSearchConfig,
     PostgresSearchConfig,
 )
+from ..deps.module import PostgresDepsModule
 from ..deps.owned import OwnedRelations
 from .catalog_warmup import postgres_catalog_warmup_lifecycle_step
-from .document_schema import postgres_document_schema_validation_lifecycle_step
+from .document_schema import (
+    framework_document_routes,
+    postgres_document_schema_specs,
+    postgres_document_schema_validation_lifecycle_step,
+)
 from .owned_schema import postgres_owned_schema_validation_lifecycle_step
 from .pool import postgres_lifecycle_step, routed_postgres_lifecycle_step
 
@@ -75,9 +81,16 @@ class PostgresLifecycleModule(LifecycleModule):
     ``federated_searches``)."""
 
     schema_specs: Sequence[PostgresDocumentSchemaSpec] = attrs.field(factory=tuple)
-    """When non-empty, registers document schema validation at startup. Build it with
-    :func:`~.document_schema.postgres_document_schema_specs` to check every document the deps
-    module binds."""
+    """When non-empty, registers document schema validation at startup over these specs. For
+    every document the deps module binds, pass :attr:`documents` and :attr:`specs` instead."""
+
+    documents: PostgresDepsModule | None = None
+    """The deps module whose document routes to validate at startup, with :attr:`specs`. Every
+    bound route is validated except the framework-owned ones, which the deps module validates
+    itself when the runtime has a spec registry. Not with :attr:`schema_specs`."""
+
+    specs: SpecRegistry | FrozenSpecRegistry | None = None
+    """The spec registry describing :attr:`documents`: the one the runtime is built with."""
 
     owned_schema_step_name: str = "postgres_owned_schema_validate"
     """Step id for the owned-table check."""
@@ -86,6 +99,23 @@ class PostgresLifecycleModule(LifecycleModule):
     """When set, registers the owned-table check at startup: the store tables compared with
     forze's declarations, refusing to start when one cannot serve its adapter (RFC 0080 §5.4).
     Pass :func:`~forze_postgres.owned_relations` over the deps module the runtime wires."""
+
+    # ....................... #
+
+    def __attrs_post_init__(self) -> None:
+        if (self.documents is None) != (self.specs is None):
+            raise exc.configuration(
+                "PostgresLifecycleModule takes documents and specs together: the routes to "
+                "validate, and the registry that describes them.",
+                code="postgres_document_schema_wiring",
+            )
+
+        if self.documents is not None and self.schema_specs:
+            raise exc.configuration(
+                "PostgresLifecycleModule takes documents and specs, or schema_specs, not both: "
+                "documents with specs already builds the schema specs of every bound route.",
+                code="postgres_document_schema_wiring",
+            )
 
     # ....................... #
 
@@ -124,11 +154,21 @@ class PostgresLifecycleModule(LifecycleModule):
                 ),
             )
 
-        if self.schema_specs:
+        schema_specs = self.schema_specs
+
+        if self.documents is not None and self.specs is not None:
+            registry = self.specs.freeze() if isinstance(self.specs, SpecRegistry) else self.specs
+            schema_specs = postgres_document_schema_specs(
+                registry,
+                self.documents,
+                exclude=framework_document_routes(registry, self.documents),
+            )
+
+        if schema_specs:
             steps.append(
                 postgres_document_schema_validation_lifecycle_step(
                     self.schema_step_name,
-                    specs=self.schema_specs,
+                    specs=schema_specs,
                 ),
             )
 

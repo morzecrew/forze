@@ -20,13 +20,17 @@ from __future__ import annotations
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from enum import Enum
 from ipaddress import ip_address
-from typing import Any, Final, Protocol, final, runtime_checkable
+from typing import TYPE_CHECKING, Any, Final, Protocol, final, runtime_checkable
 from urllib.parse import SplitResult, urlsplit
 
 import attrs
 from pydantic import BaseModel, SecretBytes, SecretStr
 
 from forze.base.exceptions import exc
+
+if TYPE_CHECKING:
+    from forze.application.contracts.execution import LifecycleStep
+    from forze.application.contracts.inventory import FrozenSpecRegistry
 
 # ----------------------- #
 
@@ -74,6 +78,26 @@ class PostureAware(Protocol):
 
     def posture_findings(self) -> Iterable[WiringFinding]:
         """The safety findings of this module's configs, carrying no values."""
+        ...  # pragma: no cover
+
+
+@runtime_checkable
+class LifecycleContributor(Protocol):
+    """A deps module that adds startup steps of its own and names the checks it expects.
+
+    The deps registry collects such modules when it freezes, and the runtime calls them when
+    it is built, with its spec registry. The steps join the lifecycle plan. Each expectation is
+    a finding reported unless some step of the plan :attr:`~forze.application.contracts.execution.LifecycleStep.covers`
+    its target, on the same channel as :meth:`PostureAware.posture_findings`: refused under a
+    production posture unless exempted, logged as a warning otherwise.
+    """
+
+    def lifecycle_steps(self, specs: FrozenSpecRegistry | None) -> Iterable[LifecycleStep]:
+        """Steps the runtime adds to its lifecycle plan, given the specs it was built with."""
+        ...  # pragma: no cover
+
+    def startup_expectations(self, specs: FrozenSpecRegistry | None) -> Iterable[WiringFinding]:
+        """The findings to report for targets no lifecycle step covers."""
         ...  # pragma: no cover
 
 

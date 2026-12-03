@@ -36,9 +36,11 @@ from forze.application.contracts.durable.function import (
     DurableScheduleStoreDepKey,
 )
 from forze.application.contracts.dynamic_read import DynamicReadDepKey
+from forze.application.contracts.execution import LifecycleStep
 from forze.application.contracts.hlc import HlcCheckpointDepKey
 from forze.application.contracts.idempotency import IdempotencyDepKey
 from forze.application.contracts.inbox import InboxDepKey
+from forze.application.contracts.inventory import FrozenSpecRegistry
 from forze.application.contracts.outbox import (
     OutboxAdminDepKey,
     OutboxCommandDepKey,
@@ -56,6 +58,7 @@ from forze.application.contracts.secrets import (
 )
 from forze.application.contracts.tenancy import resolves_per_tenant
 from forze.application.contracts.transaction import TransactionManagerDepKey
+from forze.application.execution.posture import WiringFinding
 from forze.base.exceptions import exc
 from forze.base.primitives import MappingConverter, StrKey, StrKeyMapping
 
@@ -92,6 +95,7 @@ from .configs import (
     PostgresRotatingCredentialsConfig,
     PostgresSearchConfig,
 )
+from .document_binding import postgres_document_target
 from .factories import (
     ConfigurablePostgresAnalytics,
     ConfigurablePostgresCounter,
@@ -1082,4 +1086,51 @@ class PostgresDepsModule(DepsModule):
             durable_step_deps,
             durable_run_deps,
             durable_schedule_deps,
+        )
+
+    # ....................... #
+
+    def lifecycle_steps(self, specs: FrozenSpecRegistry | None) -> tuple[LifecycleStep, ...]:
+        """Validation of the framework-owned document routes, run at startup after the pool.
+
+        A route counts when *specs* catalogues its spec as ``FRAMEWORK``: forze ships the model,
+        so it knows the table a release needs. Nothing is added without a spec registry, which
+        holds the models a table is checked against, nor with a partitioned introspector, which
+        cannot read a catalog before a tenant is bound; :meth:`startup_expectations` reports
+        those routes instead.
+        """
+
+        if specs is None or self.introspector_cache_partition_key is not None:
+            return ()
+
+        # The lifecycle package builds on this module, so it is imported on use.
+        from ..lifecycle.document_schema import framework_document_schema_step
+
+        step = framework_document_schema_step(specs, self)
+
+        return () if step is None else (step,)
+
+    def startup_expectations(self, specs: FrozenSpecRegistry | None) -> tuple[WiringFinding, ...]:
+        """One finding per bound document route, ``postgres_document:<route>``, reported unless
+        a startup step validates the route's schema.
+
+        The rule names why the route may be left unchecked: a partitioned introspector, or a
+        runtime with no spec registry to describe the table.
+        """
+
+        rule = "not validated at startup"
+
+        if self.introspector_cache_partition_key is not None:
+            rule += ": the introspector is partitioned"
+
+        elif specs is None:
+            rule += ": the runtime has no spec registry"
+
+        routes = {*(self.ro_documents or {}), *(self.rw_documents or {})}
+
+        return tuple(
+            WiringFinding(
+                source="forze_postgres", target=postgres_document_target(route), rule=rule
+            )
+            for route in sorted(str(name) for name in routes)
         )

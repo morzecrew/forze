@@ -235,3 +235,8 @@ class LifecycleStep(GraphStep):
     ``SERVERLESS`` deployment profile such a step fails runtime assembly: a function
     that freezes between invocations cannot host it — run it as a separate
     long-running worker instead."""
+
+    covers: frozenset[str] = frozenset()
+    """The startup expectations this step meets, by the target of the finding each would
+    otherwise be (``postgres_document:orders``). An expectation a deps module declares and no
+    step covers is reported as that finding when the runtime is built."""

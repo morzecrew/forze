@@ -1,0 +1,308 @@
+"""Startup schema checks: the framework's own tables by default, and a finding for any document
+route no startup step validates."""
+
+from __future__ import annotations
+
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+from pydantic import BaseModel
+
+from forze.application.contracts.document import DocumentSpec
+from forze.application.contracts.execution import LifecycleStep
+from forze.application.contracts.inventory import FrozenSpecRegistry, SpecRegistry, SpecSource
+from forze.application.execution import (
+    POSTURE_REFUSED,
+    Deps,
+    ProductionPosture,
+    build_runtime,
+)
+from forze.base.exceptions import CoreException, exc
+from forze_identity.authz.application.specs import principal_role_binding_spec
+from forze_postgres.execution.deps import PostgresDepsModule
+from forze_postgres.execution.deps.configs import (
+    PostgresDocumentConfig,
+    PostgresReadOnlyDocumentConfig,
+)
+from forze_postgres.execution.deps.keys import PostgresIntrospectorDepKey
+from forze_postgres.execution.lifecycle import (
+    POSTGRES_CLIENT_CAPABILITY,
+    PostgresDocumentSchemaValidationHook,
+    PostgresLifecycleModule,
+    postgres_document_schema_specs,
+)
+from forze_postgres.execution.lifecycle.document_schema import FRAMEWORK_DOCUMENT_SCHEMA_STEP
+from forze_postgres.kernel.catalog.introspect import PostgresIntrospector, PostgresType
+from forze_postgres.kernel.catalog.owned.documents import FRAMEWORK_COLUMNS_SINCE
+from forze_postgres.kernel.catalog.validation.validate_schema import (
+    PostgresDocumentSchemaSpec,
+    validate_postgres_document_schemas,
+)
+from tests.support.execution_context import context_from_deps
+
+# ----------------------- #
+
+
+class _Read(BaseModel):
+    id: str
+    name: str
+
+
+class _Domain(BaseModel):
+    id: str
+    name: str
+    rev: int = 1
+
+
+class _Create(BaseModel):
+    name: str
+
+
+_WRITE: Any = {"domain": _Domain, "create_cmd": _Create}
+
+
+def _config(table: str) -> PostgresDocumentConfig:
+    return PostgresDocumentConfig(
+        read=("public", table), write=("public", table), bookkeeping_strategy="application"
+    )
+
+
+def _registry() -> FrozenSpecRegistry:
+    return (
+        SpecRegistry()
+        .register(DocumentSpec(name="orders", read=_Read, write=_WRITE))
+        .register(DocumentSpec(name="catalog", read=_Read))
+        .register(
+            DocumentSpec(name="grants", read=_Read, write=_WRITE), source=SpecSource.FRAMEWORK
+        )
+        .freeze()
+    )
+
+
+def _deps(**kwargs: Any) -> PostgresDepsModule:
+    return PostgresDepsModule(
+        client=MagicMock(),
+        ro_documents={"catalog": PostgresReadOnlyDocumentConfig(read=("public", "catalog"))},
+        rw_documents={"orders": _config("orders"), "grants": _config("grants")},
+        **kwargs,
+    )
+
+
+def _partitioned() -> PostgresDepsModule:
+    return _deps(introspector_cache_partition_key=lambda: None)
+
+
+class _Settings(BaseModel):
+    env: str | None = None
+
+
+# ....................... #
+
+
+class TestTheFrameworkStep:
+    def test_it_validates_the_framework_routes_after_the_pool(self) -> None:
+        (step,) = _deps().lifecycle_steps(_registry())
+
+        assert step.id == FRAMEWORK_DOCUMENT_SCHEMA_STEP
+        assert step.requires == (POSTGRES_CLIENT_CAPABILITY,)
+        assert step.covers == frozenset({"postgres_document:grants"})
+        assert isinstance(step.startup, PostgresDocumentSchemaValidationHook)
+        assert [s.name for s in step.startup.specs] == ["grants"]
+
+    def test_none_without_a_spec_registry(self) -> None:
+        assert _deps().lifecycle_steps(None) == ()
+
+    def test_none_behind_a_partitioned_introspector(self) -> None:
+        assert _partitioned().lifecycle_steps(_registry()) == ()
+
+    def test_none_when_no_framework_route_is_bound(self) -> None:
+        deps = PostgresDepsModule(client=MagicMock(), rw_documents={"orders": _config("orders")})
+
+        assert deps.lifecycle_steps(_registry()) == ()
+
+
+class TestEveryRouteIsExpected:
+    @pytest.mark.parametrize(
+        ("deps", "specs", "rule"),
+        [
+            (_deps, _registry, "not validated at startup"),
+            (_deps, lambda: None, "not validated at startup: the runtime has no spec registry"),
+            (_partitioned, _registry, "not validated at startup: the introspector is partitioned"),
+            (
+                _partitioned,
+                lambda: None,
+                "not validated at startup: the introspector is partitioned",
+            ),
+        ],
+        ids=["registry", "no-registry", "partitioned", "partitioned-no-registry"],
+    )
+    def test_one_finding_per_route_naming_the_cause(self, deps: Any, specs: Any, rule: str) -> None:
+        findings = deps().startup_expectations(specs())
+
+        assert [(f.source, f.target, f.rule) for f in findings] == [
+            ("forze_postgres", f"postgres_document:{route}", rule)
+            for route in ("catalog", "grants", "orders")
+        ]
+
+    def test_production_refuses_the_application_routes_the_runtime_leaves_unchecked(self) -> None:
+        posture = ProductionPosture(settings=_Settings(env="prod"), environment="env")
+
+        with pytest.raises(CoreException) as caught:
+            build_runtime(
+                _deps(),
+                lifecycle_steps=_pool(),
+                specs=_registry(),
+                posture=posture,
+            )
+
+        assert caught.value.code == POSTURE_REFUSED
+        assert [f["target"] for f in caught.value.details["findings"]] == [  # type: ignore[index]
+            "postgres_document:catalog",
+            "postgres_document:orders",
+        ]
+
+    @pytest.mark.parametrize(
+        ("deps", "specs", "cause"),
+        [
+            (_deps, lambda: None, "the runtime has no spec registry"),
+            (_partitioned, _registry, "the introspector is partitioned"),
+        ],
+        ids=["no-registry", "partitioned"],
+    )
+    def test_without_a_framework_step_the_framework_routes_are_refused_too(
+        self, deps: Any, specs: Any, cause: str
+    ) -> None:
+        posture = ProductionPosture(settings=_Settings(env="prod"), environment="env")
+
+        with pytest.raises(CoreException) as caught:
+            build_runtime(deps(), lifecycle_steps=_pool(), specs=specs(), posture=posture)
+
+        assert [f["rule"] for f in caught.value.details["findings"]] == [  # type: ignore[index]
+            f"not validated at startup: {cause}"
+        ] * 3
+
+
+def _pool() -> LifecycleStep:
+    return LifecycleStep(id="pool", provides=(POSTGRES_CLIENT_CAPABILITY,))
+
+
+class TestOneArgumentWiring:
+    def test_documents_with_specs_validates_the_application_routes(self) -> None:
+        module = PostgresLifecycleModule(
+            client=MagicMock(), dsn="postgresql://x", documents=_deps(), specs=_registry()
+        )
+
+        steps = {step.id: step for step in module()}
+        schema = steps["postgres_document_schema_validate"]
+
+        assert schema.covers == frozenset({"postgres_document:catalog", "postgres_document:orders"})
+
+    def test_with_the_runtime_every_route_is_covered(self) -> None:
+        deps = _deps()
+        posture = ProductionPosture(settings=_Settings(env="prod"), environment="env")
+
+        runtime = build_runtime(
+            deps,
+            lifecycle_modules=PostgresLifecycleModule(
+                client=deps.client, dsn="postgresql://x", documents=deps, specs=_registry()
+            ),
+            specs=_registry(),
+            posture=posture,
+        )
+
+        assert FRAMEWORK_DOCUMENT_SCHEMA_STEP in runtime.lifecycle.graph.steps
+
+    def test_an_unfrozen_registry_is_accepted(self) -> None:
+        registry = SpecRegistry().register(DocumentSpec(name="orders", read=_Read, write=_WRITE))
+        deps = PostgresDepsModule(client=MagicMock(), rw_documents={"orders": _config("orders")})
+
+        module = PostgresLifecycleModule(
+            client=MagicMock(), dsn="postgresql://x", documents=deps, specs=registry
+        )
+
+        assert any(step.covers == {"postgres_document:orders"} for step in module())
+
+    def test_with_schema_specs_too_it_is_refused(self) -> None:
+        spec = PostgresDocumentSchemaSpec(name="orders", read_model=_Read, read_relation=("p", "o"))
+
+        with pytest.raises(CoreException) as caught:
+            PostgresLifecycleModule(
+                client=MagicMock(),
+                dsn="postgresql://x",
+                documents=_deps(),
+                specs=_registry(),
+                schema_specs=(spec,),
+            )
+
+        assert caught.value.code == "postgres_document_schema_wiring"
+
+    @pytest.mark.parametrize("given", ["documents", "specs"])
+    def test_one_without_the_other_is_refused(self, given: str) -> None:
+        kwargs: dict[str, Any] = {"documents": _deps(), "specs": _registry()}
+
+        with pytest.raises(CoreException) as caught:
+            PostgresLifecycleModule(
+                client=MagicMock(), dsn="postgresql://x", **{given: kwargs[given]}
+            )
+
+        assert caught.value.code == "postgres_document_schema_wiring"
+
+
+class TestTheReleaseAFrameworkColumnArrivedIn:
+    def test_the_table_names_a_column_of_the_role_binding_spec(self) -> None:
+        # Keyed by name, since forze_postgres cannot import the spec: a renamed spec or column
+        # would otherwise leave the table naming nothing.
+        since = FRAMEWORK_COLUMNS_SINCE[str(principal_role_binding_spec.name)]
+
+        assert set(since) <= set(principal_role_binding_spec.read.model_fields)
+
+    def test_a_framework_spec_carries_it_and_an_application_one_does_not(self) -> None:
+        name = str(principal_role_binding_spec.name)
+        config = {name: _config("bindings")}
+
+        def _specs(source: SpecSource) -> PostgresDocumentSchemaSpec:
+            registry = SpecRegistry().register(principal_role_binding_spec, source=source).freeze()
+            deps = PostgresDepsModule(client=MagicMock(), rw_documents=config)
+            (spec,) = postgres_document_schema_specs(registry, deps)
+            return spec
+
+        assert _specs(SpecSource.FRAMEWORK).columns_since == {"scope_tenant_id": "0.25.0"}
+        assert _specs(SpecSource.AUTHOR).columns_since == {}
+
+    async def test_a_refusal_over_a_missing_column_names_its_release(self) -> None:
+        text = PostgresType(base="text", is_array=False, not_null=True)
+        intro = MagicMock(spec=PostgresIntrospector)
+        intro.get_column_types = AsyncMock(return_value={"id": text})
+        spec = PostgresDocumentSchemaSpec(
+            name="d",
+            read_model=_Read,
+            read_relation=("public", "t"),
+            columns_since={"name": "9.1.0"},
+        )
+
+        with pytest.raises(CoreException) as caught:
+            await validate_postgres_document_schemas(intro, [spec])
+
+        assert "name was added in forze 9.1.0" in caught.value.summary
+        assert caught.value.details["added_in"] == {"name": "9.1.0"}  # type: ignore[index]
+
+
+async def test_a_skip_on_a_partitioned_introspector_warns_naming_the_routes() -> None:
+    intro = MagicMock()
+    intro.get_column_types = AsyncMock(
+        side_effect=exc.internal("x", code="introspection_partition_required"),
+    )
+    ctx = context_from_deps(Deps.plain({PostgresIntrospectorDepKey: intro}))
+    hook = PostgresDocumentSchemaValidationHook(
+        specs=tuple(
+            PostgresDocumentSchemaSpec(name=name, read_model=_Read, read_relation=("public", name))
+            for name in ("b", "a")
+        ),
+    )
+
+    with patch("forze_postgres.execution.lifecycle.document_schema.logger") as log:
+        await hook(ctx)
+
+    log.warning.assert_called_once()
+    assert log.warning.call_args.args[1] == ["a", "b"]

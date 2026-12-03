@@ -19,6 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Startup checks Postgres document tables** (**Breaking** for production deployments with unvalidated document routes): a runtime with a spec registry validates forze's own document tables before serving, naming the release that added a missing column, and under a production posture a document route no startup step validates refuses the boot as `postgres_document:<route>`. Wire `PostgresLifecycleModule(documents=..., specs=...)`, or exempt the route with `Exempt`. New: `LifecycleContributor`, `LifecycleStep.covers`, `ExecutionRuntime.scope_deps`.
+
 - **`DurableRunAdminPort` gains `get_run(run_id)`** (**Breaking** for implementers): one run, scoped and decrypted as `list_runs` is, or `None`.
 
 ### Fixed

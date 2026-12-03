@@ -119,7 +119,7 @@ a real call takes, and collects every failure instead of stopping at the first:
 ```python
 from forze.application.execution import ExecutionContext, check_wiring
 
-report = check_wiring(operations, lambda: ExecutionContext(deps=runtime.deps.resolve()))
+report = check_wiring(operations, lambda: ExecutionContext(deps=runtime.scope_deps.resolve()))
 report.raise_if_failed()
 ```
 
