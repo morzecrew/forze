@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import io
+import tempfile
 from collections.abc import Iterator
 from typing import Any
 from urllib.parse import quote
@@ -13,7 +15,9 @@ import pytest
 pytest.importorskip("fastapi")
 
 import starlette.datastructures
-from fastapi import APIRouter, Depends, FastAPI, UploadFile
+import starlette.formparsers
+from fastapi import APIRouter, Depends, FastAPI, Request, Response, UploadFile
+from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 
 from forze.application.contracts.storage import (
@@ -85,6 +89,7 @@ def _build_app(
     max_range_bytes: int = _UNSET,
     exclude_none: bool = _UNSET,
     ctx_dep=None,
+    route_class: type[APIRoute] = APIRoute,
 ) -> FastAPI:
     spec = StorageSpec(name="files")
     state = state or MockState()
@@ -107,7 +112,7 @@ def _build_app(
         def ctx_dep():
             return context_from_modules(MockDepsModule(state=state))
 
-    router = APIRouter(prefix="/files")
+    router = APIRouter(prefix="/files", route_class=route_class)
     attach_storage_routes(
         router,
         registry=registry,
@@ -655,6 +660,133 @@ class TestStorageUploadCap:
 
         assert rejected.status_code == 422
         assert rejected.headers[ERROR_CODE_HEADER] == "upload_too_large"
+
+
+    def test_a_streamed_body_over_the_cap_is_not_read_to_its_end(self) -> None:
+        status, code, delivered, total = _drive_upload(
+            _build_app("rest", max_upload_size=1000), declare_length=False
+        )
+
+        assert (status, code) == (422, "upload_too_large")
+        assert delivered <= 1000 + _CHUNK < total
+
+    def test_a_declared_length_over_the_cap_reads_no_body(self) -> None:
+        status, code, delivered, _ = _drive_upload(
+            _build_app("rest", max_upload_size=1000), declare_length=True
+        )
+
+        assert (status, code) == (422, "upload_too_large")
+        assert delivered == 0
+
+
+    @pytest.mark.parametrize("cap", [1024, None], ids=["capped", "uncapped"])
+    def test_the_routers_route_class_still_wraps_an_upload(self, cap: int | None) -> None:
+        client = TestClient(_build_app("rest", max_upload_size=cap, route_class=_TaggingRoute))
+
+        uploaded = client.post("/files", files={"file": ("a.txt", b"hello", "text/plain")})
+
+        assert (uploaded.status_code, uploaded.headers.get("x-tagged")) == (201, "1")
+
+    def test_the_cap_runs_outside_the_routers_route_class(self) -> None:
+        status, code, delivered, total = _drive_upload(
+            _build_app("rest", max_upload_size=1000, route_class=_TaggingRoute),
+            declare_length=False,
+        )
+
+        assert (status, code) == (422, "upload_too_large")
+        assert delivered <= 1000 + _CHUNK < total
+
+    def test_an_aborted_upload_closes_the_parts_it_spooled(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        spooled: list[Any] = []
+
+        class Tracked(tempfile.SpooledTemporaryFile):  # type: ignore[type-arg]
+            def __init__(self, *args: Any, **kwargs: Any) -> None:
+                super().__init__(*args, **kwargs)
+                spooled.append(self)
+
+        monkeypatch.setattr(starlette.formparsers, "SpooledTemporaryFile", Tracked)
+
+        status, code, _, _ = _drive_upload(
+            _build_app("rest", max_upload_size=1000), declare_length=False
+        )
+
+        assert (status, code) == (422, "upload_too_large")
+        assert spooled and all(part.closed for part in spooled)
+
+
+class _TaggingRoute(APIRoute):
+    """A router's own route class: tags every response and reads the body it is handed."""
+
+    def get_route_handler(self) -> Any:
+        handler = super().get_route_handler()
+
+        async def tagged(request: Request) -> Response:
+            response = await handler(Request(request.scope, request.receive))
+            response.headers["x-tagged"] = "1"
+            return response
+
+        return tagged
+
+
+_CHUNK = 100
+
+
+def _drive_upload(app: FastAPI, *, declare_length: bool) -> tuple[int, str, int, int]:
+    """Send a 10 KB multipart upload to ``/files`` in 100-byte messages.
+
+    Returns the status, the error code, the bytes the app pulled and the body's size.
+    """
+
+    boundary = "capboundary"
+    head = (
+        f"--{boundary}\r\n"
+        'Content-Disposition: form-data; name="file"; filename="big.bin"\r\n'
+        "Content-Type: application/octet-stream\r\n\r\n"
+    ).encode()
+    chunks = [head, *([b"x" * _CHUNK] * 100), f"\r\n--{boundary}--\r\n".encode()]
+    total = sum(map(len, chunks))
+
+    headers = [(b"content-type", f"multipart/form-data; boundary={boundary}".encode())]
+    if declare_length:
+        headers.append((b"content-length", str(total).encode()))
+
+    pending = list(chunks)
+    delivered = 0
+    sent: list[dict[str, Any]] = []
+
+    async def receive() -> dict[str, Any]:
+        nonlocal delivered
+        if not pending:
+            return {"type": "http.disconnect"}
+        chunk = pending.pop(0)
+        delivered += len(chunk)
+        return {"type": "http.request", "body": chunk, "more_body": bool(pending)}
+
+    async def send(message: dict[str, Any]) -> None:
+        sent.append(message)
+
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "POST",
+        "scheme": "http",
+        "path": "/files",
+        "raw_path": b"/files",
+        "query_string": b"",
+        "root_path": "",
+        "headers": headers,
+        "client": ("testclient", 1),
+        "server": ("testserver", 80),
+    }
+    asyncio.run(app(scope, receive, send))
+
+    start = sent[0]
+    code = dict(start["headers"]).get(ERROR_CODE_HEADER.lower().encode(), b"").decode()
+
+    return start["status"], code, delivered, total
 
 
 # ....................... #
