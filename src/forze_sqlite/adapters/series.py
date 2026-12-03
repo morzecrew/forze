@@ -90,7 +90,7 @@ class SqliteSeriesFile:
                         conn.execute(statement)
 
             except sqlite3.Error:
-                close_private_database(self.path, conn)
+                close_private_database(conn)
                 raise
 
             self._conn = conn
@@ -114,7 +114,7 @@ class SqliteSeriesFile:
     def close_sync(self) -> None:
         if self._conn is not None:
             conn, self._conn = self._conn, None
-            close_private_database(self.path, conn)
+            close_private_database(conn)
 
     # ....................... #
 

@@ -217,7 +217,7 @@ class SealedFile:
                 raise self._unopenable(str(check))
 
         except sqlite3.Error as error:
-            close_private_database(self.path, conn)
+            close_private_database(conn)
 
             if _primary(error) in _CONTENTION:
                 raise exc.unavailable(
@@ -233,7 +233,7 @@ class SealedFile:
             raise
 
         except BaseException:
-            close_private_database(self.path, conn)
+            close_private_database(conn)
             raise
 
         self._conn = conn
@@ -245,7 +245,7 @@ class SealedFile:
     def close_sync(self) -> None:
         if self._conn is not None:
             conn, self._conn = self._conn, None
-            close_private_database(self.path, conn)
+            close_private_database(conn)
 
     # ....................... #
 

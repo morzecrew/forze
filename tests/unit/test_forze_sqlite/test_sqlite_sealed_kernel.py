@@ -4,6 +4,7 @@ one transaction at a time."""
 from __future__ import annotations
 
 import asyncio
+import os
 import sqlite3
 import stat
 import subprocess
@@ -705,3 +706,74 @@ async def test_a_savepoint_whose_caller_is_cancelled_after_its_body_still_releas
 
     assert [k for k, _ in await _rows(file)] == ["after", "before", "in_savepoint"]
     await client.close()
+
+
+def _another_process_finds_it_busy(path: Path) -> bool:
+    """Whether another process is refused the file's write lock."""
+
+    script = textwrap.dedent(
+        f"""
+        import sqlite3, sys
+        conn = sqlite3.connect({str(path)!r}, timeout=0)
+        try:
+            conn.execute("BEGIN EXCLUSIVE")
+        except sqlite3.OperationalError as error:
+            sys.exit(3 if error.sqlite_errorcode & 0xFF == sqlite3.SQLITE_BUSY else 4)
+        sys.exit(0)
+        """
+    )
+    done = subprocess.run([sys.executable, "-c", script], timeout=60, start_new_session=True)
+
+    return done.returncode == 3
+
+
+async def test_a_second_client_through_a_hard_link_is_refused_and_the_lock_holds(
+    tmp_path: Path,
+) -> None:
+    first_dir, second_dir = tmp_path / "first", tmp_path / "second"
+    first_dir.mkdir(mode=0o700)
+    second_dir.mkdir(mode=0o700)
+    kms, cipher = _keys()
+    first = SqliteClient(directory=first_dir)
+    await _file(first).ready(cipher, kms)
+    os.link(first_dir / "state.db", second_dir / "state.db")
+    second = SqliteClient(directory=second_dir)
+
+    with pytest.raises(CoreException) as refused:
+        await _file(second).ready(cipher, kms)
+
+    await second.close()
+    assert refused.value.code == "sqlite_store_busy"
+    assert _another_process_finds_it_busy(first_dir / "state.db"), "the first client holds it"
+    await first.close()
+
+
+async def test_closing_a_client_frees_its_own_file_whatever_the_directory_is_by_then(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    one, two = tmp_path / "one", tmp_path / "two"
+
+    for directory in (one, two):
+        (directory / "data").mkdir(mode=0o700, parents=True)
+
+    kms, cipher = _keys()
+    holder = SqliteClient(directory=two / "data")
+    await _file(holder).ready(cipher, kms)
+    monkeypatch.chdir(one)
+    relative = SqliteClient(directory="data")
+    await _file(relative).ready(cipher, kms)
+    monkeypatch.chdir(two)
+    await relative.close()
+
+    again = SqliteClient(directory=one / "data")
+    await _file(again).ready(cipher, kms)
+    await again.close()
+    intruder = SqliteClient(directory=two / "data")
+
+    with pytest.raises(CoreException) as refused:
+        await _file(intruder).ready(cipher, kms)
+
+    await intruder.close()
+    assert refused.value.code == "sqlite_store_busy"
+    assert _another_process_finds_it_busy(two / "data" / "state.db"), "the holder holds it"
+    await holder.close()

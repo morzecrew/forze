@@ -366,12 +366,19 @@ async def test_a_failed_check_after_connecting_closes_the_connection(
     store = tmp_path / "health.db"
 
     def failing_lstat(path: object, *args: object, **kwargs: object) -> os.stat_result:
-        if Path(path) == store:  # type: ignore[arg-type]
+        # Only the check after connecting: the one before any descriptor must pass.
+        if connected and Path(path) == store:  # type: ignore[arg-type]
             raise OSError("the disk went away")
 
         return real_lstat(path, *args, **kwargs)  # type: ignore[arg-type]
 
-    monkeypatch.setattr(adapter.sqlite3, "connect", lambda path, **kw: real_connect(path, factory=Tracked, **kw))
+    connected: list[bool] = []
+
+    def tracked_connect(path: object, **kw: object) -> sqlite3.Connection:
+        connected.append(True)
+        return real_connect(path, factory=Tracked, **kw)  # type: ignore[arg-type,call-overload]
+
+    monkeypatch.setattr(adapter.sqlite3, "connect", tracked_connect)
     monkeypatch.setattr(adapter.os, "lstat", failing_lstat)
     client = SqliteClient(directory=tmp_path)
 
