@@ -10,6 +10,7 @@ the gap this file covers, and the Postgres mirror of it lives in
 
 # covers: DurableRunStorePort.enqueue
 # covers: DurableScheduleStorePort.put
+# covers: DurableRunAdminPort.get_run
 """
 
 from __future__ import annotations
@@ -90,6 +91,34 @@ class TestNamespacePlacement:
         assert reached is not None
         assert reached.name == "for-a"
         assert reached.tenant_id == tenant_a
+
+    async def test_get_run_reads_one_tenant_for_the_collection_and_the_filter(
+        self, mongo_client: MongoClient, tenants: tuple[UUID, UUID]
+    ) -> None:
+        # A provider that answers A once and B after: reading it twice would look for A's
+        # run in A's collection under B's filter, and find nothing.
+        db_name = (await mongo_client.db()).name
+        suffix = uuid4().hex[:8]
+        tenant_a, tenant_b = tenants
+        run = await _run_store(mongo_client, db_name, suffix, tenant_a).enqueue(
+            "for-a", input_json=None
+        )
+        answers = iter([tenant_a])
+
+        def collection(tenant_id: UUID | None) -> tuple[str, str]:
+            assert tenant_id is not None
+            return db_name, f"durable_run_{tenant_id.hex[:8]}_{suffix}"
+
+        flipping = MongoDurableRunStore(
+            client=mongo_client,
+            config=MongoDurableRunConfig(collection=collection),
+            tenant_provider=lambda: TenantIdentity(tenant_id=next(answers, tenant_b)),
+        )
+
+        got = await flipping.get_run(run.run_id)
+
+        assert got is not None
+        assert got.run_id == run.run_id
 
     async def test_a_schedule_put_for_a_tenant_lands_where_that_tenant_looks(
         self, mongo_client: MongoClient, tenants: tuple[UUID, UUID]
