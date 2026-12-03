@@ -16,7 +16,7 @@ require_fastapi()
 # ....................... #
 
 import re
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Coroutine, Mapping
 from collections.abc import Set as AbstractSet
 from datetime import UTC, datetime
 from email.utils import format_datetime, parsedate_to_datetime
@@ -26,7 +26,10 @@ from typing import Annotated, Any, Final, final
 import attrs
 from fastapi import APIRouter, Form, Request, Response, UploadFile
 from fastapi.responses import StreamingResponse
+from fastapi.routing import APIRoute
 from pydantic import BaseModel
+from starlette.formparsers import MultiPartException
+from starlette.types import Message, Receive
 
 from forze.application.contracts.storage import (
     RANGE_NOT_SATISFIABLE_CODE,
@@ -97,6 +100,86 @@ def _upload_too_large(max_size: int) -> Exception:
 # ....................... #
 
 
+_MAX_UPLOAD_ATTR: Final[str] = "__forze_max_upload_size__"
+"""Endpoint attribute carrying the generated upload route's cap for :class:`_CappedUploadRoute`."""
+
+
+class _BodyOverCap(MultiPartException):
+    """Raised by a capped ``receive``.
+
+    A ``MultiPartException``, so Starlette's multipart parser closes the part files it spooled
+    before re-raising. Starlette and FastAPI rewrap it on the way out, so the route reads
+    :attr:`_CappedReceive.passed` rather than the exception's type.
+    """
+
+    def __init__(self) -> None:
+        super().__init__("The request body passed the upload cap.")
+
+
+class _CappedReceive:
+    """A ``receive`` raising :class:`_BodyOverCap` once the body passes *max_size* bytes."""
+
+    __slots__ = ("max_size", "passed", "receive", "total")
+
+    def __init__(self, receive: Receive, max_size: int) -> None:
+        self.receive = receive
+        self.max_size = max_size
+        self.total = 0
+        self.passed = False
+        """Whether the body passed the cap: whatever the request raised after is the cap's."""
+
+    async def __call__(self) -> Message:
+        message = await self.receive()
+
+        if message["type"] == "http.request":
+            self.total += len(message.get("body", b""))
+
+            if self.total > self.max_size:
+                self.passed = True
+                raise _BodyOverCap
+
+        return message
+
+
+class _CappedUploadRoute(APIRoute):
+    """Route refusing a request body over the endpoint's cap before FastAPI parses it.
+
+    FastAPI parses a multipart body, spooling its files to disk, before the endpoint runs, so
+    a cap the endpoint checks bounds memory only. Here a declared ``Content-Length`` over the
+    cap is refused before any byte is read, and a streamed body as soon as it passes the cap.
+    """
+
+    def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
+        handler = super().get_route_handler()
+        max_size: int | None = getattr(self.endpoint, _MAX_UPLOAD_ATTR, None)
+
+        if max_size is None:
+            return handler
+
+        async def capped(request: Request) -> Response:
+            declared = request.headers.get("content-length")
+            size = _decimal(declared) if declared is not None else None
+
+            if size is not None and size > max_size:
+                raise _upload_too_large(max_size)
+
+            receive = _CappedReceive(request.receive, max_size)
+
+            try:
+                return await handler(Request(request.scope, receive))
+
+            except Exception:
+                if receive.passed:
+                    raise _upload_too_large(max_size) from None
+
+                raise
+
+        return capped
+
+
+# ....................... #
+
+
 async def read_upload_capped(file: UploadFile, max_size: int | None) -> bytes:
     """Read an uploaded *file* into memory, refusing to buffer more than *max_size* bytes.
 
@@ -155,19 +238,10 @@ def _upload_endpoint(
         )
 
     async def endpoint(
-        request: Request,
         file: UploadFile,
         description: Annotated[str | None, Form()] = None,
         prefix: Annotated[str | None, Form()] = None,
     ) -> Any:
-        if max_upload_size is not None:
-            declared = request.headers.get("content-length")
-
-            size = _decimal(declared) if declared is not None else None
-
-            if size is not None and size > max_upload_size:
-                raise _upload_too_large(max_upload_size)
-
         payload = validate_payload(
             dto_type,
             {
@@ -179,6 +253,9 @@ def _upload_endpoint(
             op,
         )
         return await runner(payload)
+
+    # The whole body is capped by the route before it is parsed (see _CappedUploadRoute).
+    setattr(endpoint, _MAX_UPLOAD_ATTR, max_upload_size)
 
     return endpoint
 
@@ -863,6 +940,7 @@ _REST_BINDINGS: Mapping[str, RouteBinding] = {
         method="POST",
         path="",
         build=partial(_upload_endpoint, max_upload_size=DEFAULT_MAX_UPLOAD_SIZE),
+        route_class=_CappedUploadRoute,
         status_code=201,
     ),
     StorageKernelOp.LIST: RouteBinding(method="POST", path="/list", build=body_endpoint),
@@ -918,6 +996,7 @@ _RPC_BINDINGS: Mapping[str, RouteBinding] = {
         method="POST",
         path=f"/{StorageKernelOp.UPLOAD.value}",
         build=partial(_upload_endpoint, max_upload_size=DEFAULT_MAX_UPLOAD_SIZE),
+        route_class=_CappedUploadRoute,
     ),
     StorageKernelOp.LIST: RouteBinding(
         method="POST",
@@ -1138,11 +1217,12 @@ def attach_storage_routes(
         include (AbstractSet | None): Optional narrowing to a subset of kernel
             operations; including an operation the registry lacks is a configuration
             error.
-        max_upload_size (int | None): Upload size cap in bytes, enforced by streaming
-            the file in chunks (and by an early ``Content-Length`` check over the whole
-            multipart body). Defaults to :data:`DEFAULT_MAX_UPLOAD_SIZE` (64 MiB);
-            requests over the cap answer a 422 ``upload_too_large`` before the
-            operation runs. ``None`` disables the cap.
+        max_upload_size (int | None): Cap in bytes on the whole multipart request body,
+            enforced before the body is parsed: a declared ``Content-Length`` over it is
+            refused before any byte is read, and a streamed body once it passes it.
+            Defaults to :data:`DEFAULT_MAX_UPLOAD_SIZE` (64 MiB); requests over the cap
+            answer a 422 ``upload_too_large`` before the operation runs. ``None`` disables
+            the cap.
         resource (str | None): Convenience alternative to *ns* — a prefix string the
             namespace is built from; must equal the prefix the operations were
             registered under. Mutually exclusive with *ns* — provide exactly one.
