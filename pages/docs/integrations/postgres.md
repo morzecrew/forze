@@ -134,14 +134,30 @@ PostgresLifecycleModule(
 ```
 
 Each route in `ro_documents` and `rw_documents` is paired with the `DocumentSpec` of the same
-name, so a document added later is validated too. The framework-owned routes are left to the
-check above, so no table is checked twice. A bound route with no spec in the registry is refused
+name, so a document added later is validated too. The framework-owned routes are checked in the
+same step, which then stands in for the check above. A bound route with no spec in the registry is refused
 with `postgres_schema_spec_uncatalogued`. A route on a per-tenant relation resolver is skipped
 with a warning, because its relation names are known only per request. A catalogued document
 that nothing binds is refused by the inventory reconciliation when the runtime is built with the
 registry. To check a list you build yourself, pass `schema_specs=` instead, built with
 `postgres_document_schema_specs(spec_registry, pg_deps, exclude=...)`; it cannot be combined
-with `documents=`.
+with `documents=`. A step you build yourself around `PostgresDocumentSchemaValidationHook` sets
+`covers` to the targets it validates, `postgres_document:<route>`, or its routes stay findings.
+
+A startup step that migrates the schema provides `POSTGRES_MIGRATIONS_CAPABILITY`, and every
+schema check runs after it, even when the plan runs its waves concurrently:
+
+```python
+from forze.application.contracts.execution import LifecycleStep
+from forze_postgres import POSTGRES_CLIENT_CAPABILITY, POSTGRES_MIGRATIONS_CAPABILITY
+
+migrate = LifecycleStep(
+    id="migrate",
+    startup=run_migrations,
+    requires=(POSTGRES_CLIENT_CAPABILITY,),
+    provides=(POSTGRES_MIGRATIONS_CAPABILITY,),
+)
+```
 
 A document route that no startup step validates is a
 [production posture](../running-in-prod/production-posture.md) finding named
@@ -164,8 +180,8 @@ from forze.application.execution import Exempt
 Exempt(target="postgres_document:orders", reason="the migration job validates it")
 ```
 
-Validation checks every document before startup fails, so one boot names all that need a
-migration. One refused document raises its own error. Several raise one
+A check validates every document it holds before startup fails, and `documents=` puts every
+bound route in one check, so one boot names all that need a migration. One refused document raises its own error. Several raise one
 `postgres_schema_documents_refused` error whose summary names each, with `details["failures"]`
 holding each document's `code`, `summary` and `details`. An error that concerns no single
 document, such as a lost connection or a missing tenant partition, stops the checks at once.

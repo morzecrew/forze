@@ -118,6 +118,10 @@ class GraphStep(Step):
     depends_on: tuple[StrKey, ...] = attrs.field(factory=tuple)
     """Other steps IDs this step depends on."""
 
+    after: tuple[StrKey, ...] = attrs.field(factory=tuple)
+    """Capabilities this step runs after when some step provides them. Unlike :attr:`requires`,
+    a capability no step provides is not an error."""
+
 
 # ....................... #
 

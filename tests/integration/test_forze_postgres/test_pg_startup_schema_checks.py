@@ -93,7 +93,7 @@ def _runtime(dsn: str, schema: str, *, orders: bool = False) -> ExecutionRuntime
             client=client,
             dsn=dsn,
             config=PostgresConfig(min_size=1, max_size=2),
-            # The application's own routes: the framework one is the deps module's to check.
+            # Every bound route in one step; without it the deps module checks the framework one.
             **({"documents": deps, "specs": specs} if orders else {}),
         ),
         specs=specs,
@@ -156,4 +156,31 @@ async def test_documents_with_specs_checks_the_application_routes_too(
             pass
 
     assert "orders read" in caught.value.summary
+    assert "missing columns ['name']" in caught.value.summary
+
+
+async def test_one_boot_names_a_drifted_framework_table_and_an_application_one(
+    pg_client: PostgresClient, postgres_container: Any
+) -> None:
+    schema = f"startup_checks_{uuid4().hex[:8]}"
+    await _bindings_table(pg_client, schema)
+    await pg_client.execute(
+        sql.SQL("ALTER TABLE {} DROP COLUMN scope_tenant_id").format(
+            sql.Identifier(schema, "bindings")
+        )
+    )
+    await pg_client.execute(
+        sql.SQL(
+            "CREATE TABLE {} (id uuid PRIMARY KEY, rev integer NOT NULL, "
+            "created_at timestamptz NOT NULL, last_update_at timestamptz NOT NULL)"
+        ).format(sql.Identifier(schema, "orders"))
+    )
+    runtime = _runtime(_dsn(postgres_container), schema, orders=True)
+
+    with pytest.raises(CoreException) as caught:
+        async with runtime.scope():
+            pass
+
+    assert caught.value.code == "postgres_schema_documents_refused"
+    assert "scope_tenant_id was added in forze 0.25.0" in caught.value.summary
     assert "missing columns ['name']" in caught.value.summary

@@ -29,7 +29,7 @@ from ..deps.document_binding import (
 )
 from ..deps.keys import PostgresIntrospectorDepKey
 from ..deps.module import PostgresDepsModule
-from .capabilities import POSTGRES_CLIENT_CAPABILITY
+from .capabilities import POSTGRES_CLIENT_CAPABILITY, POSTGRES_MIGRATIONS_CAPABILITY
 
 # ----------------------- #
 
@@ -252,7 +252,10 @@ def postgres_document_schema_validation_lifecycle_step(
     """Build a lifecycle step that validates document read/write/history columns.
 
     Requires :data:`~forze_postgres.execution.lifecycle.capabilities.POSTGRES_CLIENT_CAPABILITY`,
-    and covers each spec's route, so the runtime does not report it as unvalidated. With
+    runs after the step providing
+    :data:`~forze_postgres.execution.lifecycle.capabilities.POSTGRES_MIGRATIONS_CAPABILITY` if
+    any, and covers each spec's route, so the runtime does not report it as unvalidated. A step
+    built by hand around :class:`PostgresDocumentSchemaValidationHook` sets ``covers`` itself. With
     ``introspector_cache_partition_key`` set and no tenant during startup, validation is skipped
     with a warning naming the routes it leaves unchecked, and the deps module reports every route
     whatever the step covers.
@@ -268,5 +271,6 @@ def postgres_document_schema_validation_lifecycle_step(
         id=name,
         startup=PostgresDocumentSchemaValidationHook(specs=tuple(specs)),
         requires=(POSTGRES_CLIENT_CAPABILITY,),
+        after=(POSTGRES_MIGRATIONS_CAPABILITY,),
         covers=frozenset(postgres_document_target(spec.name) for spec in specs),
     )

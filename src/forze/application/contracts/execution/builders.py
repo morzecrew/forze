@@ -61,6 +61,12 @@ def steps_graph_from_sequence[X: GraphStep](
             if pid != s.id:
                 edges.add((pid, s.id))
 
+        for cap in s.after:
+            pid = provider_by_capability.get(cap)
+
+            if pid is not None and pid != s.id:
+                edges.add((pid, s.id))
+
     dag = DirectedAcyclicGraph.from_edges(
         nodes,
         edges,

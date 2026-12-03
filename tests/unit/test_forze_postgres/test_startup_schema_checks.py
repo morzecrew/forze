@@ -15,6 +15,7 @@ from forze.application.contracts.inventory import FrozenSpecRegistry, SpecRegist
 from forze.application.execution import (
     POSTURE_REFUSED,
     Deps,
+    ExecutionRuntime,
     ProductionPosture,
     build_runtime,
 )
@@ -223,6 +224,90 @@ class TestAClientOpenedOutsideThePlan:
         } in findings
 
 
+class TestOneCheckAfterTheMigrations:
+    def test_documents_with_specs_checks_every_route_in_one_step(self) -> None:
+        deps = _deps()
+
+        runtime = build_runtime(
+            deps,
+            lifecycle_modules=PostgresLifecycleModule(
+                client=deps.client, dsn="postgresql://x", documents=deps, specs=_registry()
+            ),
+            specs=_registry(),
+            posture=_production(),
+        )
+
+        steps = runtime.lifecycle.graph.steps
+        assert FRAMEWORK_DOCUMENT_SCHEMA_STEP not in steps
+        assert steps["postgres_document_schema_validate"].covers == frozenset(
+            f"postgres_document:{route}" for route in ("catalog", "grants", "orders")
+        )
+
+    async def test_one_boot_names_a_drifted_framework_table_and_an_application_one(self) -> None:
+        deps = _deps()
+        module = PostgresLifecycleModule(
+            client=deps.client, dsn="postgresql://x", documents=deps, specs=_registry()
+        )
+        (schema,) = (step for step in module() if step.id == "postgres_document_schema_validate")
+        text = PostgresType(base="text", is_array=False, not_null=True)
+        intro = MagicMock(spec=PostgresIntrospector)
+        intro.get_column_types = AsyncMock(return_value={"id": text})
+        ctx = context_from_deps(Deps.plain({PostgresIntrospectorDepKey: intro}))
+
+        with pytest.raises(CoreException) as caught:
+            await schema.startup(ctx)  # type: ignore[misc]
+
+        assert caught.value.code == "postgres_schema_documents_refused"
+        assert "'grants read'" in caught.value.summary
+        assert "'orders read'" in caught.value.summary
+
+    @pytest.mark.parametrize("wiring", ["framework", "documents"])
+    def test_the_check_runs_after_the_step_that_migrates(self, wiring: str) -> None:
+        deps = _deps()
+        modules: Any = (
+            PostgresLifecycleModule(
+                client=deps.client, dsn="postgresql://x", documents=deps, specs=_registry()
+            )
+            if wiring == "documents"
+            else ()
+        )
+        pool = () if wiring == "documents" else (_pool(),)
+        # Spelled out, so this fails on a check that ignores the step for want of a constant.
+        migrate = LifecycleStep(
+            id="migrate", requires=(POSTGRES_CLIENT_CAPABILITY,), provides=("postgres.migrations",)
+        )
+
+        runtime = build_runtime(
+            deps,
+            lifecycle_steps=[*pool, migrate],
+            lifecycle_modules=modules,
+            lifecycle_concurrent=True,
+            specs=_registry(),
+        )
+
+        check = (
+            "postgres_document_schema_validate"
+            if wiring == "documents"
+            else FRAMEWORK_DOCUMENT_SCHEMA_STEP
+        )
+        wave_of = {step: i for i, wave in enumerate(runtime.lifecycle.graph.waves) for step in wave}
+        assert wave_of["migrate"] < wave_of[check]
+
+    def test_the_migrations_capability_is_the_one_a_migration_step_provides(self) -> None:
+        from forze_postgres.execution.lifecycle import POSTGRES_MIGRATIONS_CAPABILITY
+
+        assert POSTGRES_MIGRATIONS_CAPABILITY == "postgres.migrations"
+
+    def test_a_runtime_built_from_another_runtimes_plan_adds_no_second_check(self) -> None:
+        runtime = build_runtime(_deps(), lifecycle_steps=_pool(), specs=_registry())
+
+        rebuilt = ExecutionRuntime(
+            deps=runtime.deps, lifecycle=runtime.lifecycle, spec_registry=runtime.spec_registry
+        )
+
+        assert list(rebuilt.lifecycle.graph.steps) == list(runtime.lifecycle.graph.steps)
+
+
 class TestAPartitionedIntrospector:
     def test_documents_with_specs_builds_a_step_covering_nothing(self) -> None:
         module = PostgresLifecycleModule(
@@ -259,7 +344,7 @@ class TestAPartitionedIntrospector:
 
 
 class TestOneArgumentWiring:
-    def test_documents_with_specs_validates_the_application_routes(self) -> None:
+    def test_documents_with_specs_validates_every_bound_route(self) -> None:
         module = PostgresLifecycleModule(
             client=MagicMock(), dsn="postgresql://x", documents=_deps(), specs=_registry()
         )
@@ -267,22 +352,9 @@ class TestOneArgumentWiring:
         steps = {step.id: step for step in module()}
         schema = steps["postgres_document_schema_validate"]
 
-        assert schema.covers == frozenset({"postgres_document:catalog", "postgres_document:orders"})
-
-    def test_with_the_runtime_every_route_is_covered(self) -> None:
-        deps = _deps()
-        posture = ProductionPosture(settings=_Settings(env="prod"), environment="env")
-
-        runtime = build_runtime(
-            deps,
-            lifecycle_modules=PostgresLifecycleModule(
-                client=deps.client, dsn="postgresql://x", documents=deps, specs=_registry()
-            ),
-            specs=_registry(),
-            posture=posture,
+        assert schema.covers == frozenset(
+            f"postgres_document:{route}" for route in ("catalog", "grants", "orders")
         )
-
-        assert FRAMEWORK_DOCUMENT_SCHEMA_STEP in runtime.lifecycle.graph.steps
 
     def test_an_unfrozen_registry_is_accepted(self) -> None:
         registry = SpecRegistry().register(DocumentSpec(name="orders", read=_Read, write=_WRITE))

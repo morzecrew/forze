@@ -26,7 +26,6 @@ from ..deps.module import PostgresDepsModule
 from ..deps.owned import OwnedRelations
 from .catalog_warmup import postgres_catalog_warmup_lifecycle_step
 from .document_schema import (
-    framework_document_routes,
     postgres_document_schema_specs,
     postgres_document_schema_validation_lifecycle_step,
 )
@@ -86,8 +85,9 @@ class PostgresLifecycleModule(LifecycleModule):
 
     documents: PostgresDepsModule | None = None
     """The deps module whose document routes to validate at startup, with :attr:`specs`. Every
-    bound route is validated except the framework-owned ones, which the deps module validates
-    itself when the runtime has a spec registry. Behind a partitioned introspector the step covers
+    bound route is validated in one step, the framework-owned ones too, so one boot names every
+    table that needs a migration; the deps module then adds no check of its own. Behind a
+    partitioned introspector the step covers
     no route, since startup binds no tenant to read a catalog for. Not with :attr:`schema_specs`."""
 
     specs: SpecRegistry | FrozenSpecRegistry | None = None
@@ -159,11 +159,7 @@ class PostgresLifecycleModule(LifecycleModule):
 
         if self.documents is not None and self.specs is not None:
             registry = self.specs.freeze() if isinstance(self.specs, SpecRegistry) else self.specs
-            schema_specs = postgres_document_schema_specs(
-                registry,
-                self.documents,
-                exclude=framework_document_routes(registry, self.documents),
-            )
+            schema_specs = postgres_document_schema_specs(registry, self.documents)
 
         if schema_specs:
             step = postgres_document_schema_validation_lifecycle_step(
