@@ -11170,3 +11170,222 @@ decision on an `OPEN` row with a measurement behind it, classed `discovery`.
 | 0088 | 20 | Accepted | `ASSUMED` | The settings go as a separate statement | D-450 |
 | 0088 | 21 | Accepted | `ASSUMED` | No route is marked "enforced by the database" | D-451 |
 | 0088 | 22 | Accepted | `ASSUMED` | An RLS route refuses any document cache | D-452 |
+
+---
+
+# Unit 60 · RFC 0092 P1 — sealed SQLite documents and counters (#1067)
+
+Branch `feat/sqlite-documents`, PR #1067. §12's P1 in full: the helpers moved into core, the
+sealed-file kernel, the documents file and its gateways, the transaction manager, the counters
+file and port, the deps module, the conformance legs and waivers, the durability, sealing and
+lock tests, the format-1 fixture and the payload gate, and the docs and the example. Row 18 was
+`OPEN` and is settled here; row 24 stays open. No `LOCKED` row was departed from. An independent
+review found a cancellation during `BEGIN` that left the connection in a transaction, a second
+client in the same process that dropped the first one's file lock, and writes that outlived their
+transaction; D-513 to D-515 record the fixes.
+
+**Drift count: 0.** Twelve entries, D-504 to D-515: seven `discovery`, four `spec-gap`, one
+`irreducible`.
+
+## D-504 — A document row's `ref` is a keyed, reversible token of its id (AES-SIV), not an HMAC
+
+- **Touches:** row 7 (`ASSUMED`), so that row 2 (`LOCKED`) can be built as written; §5.2's `ref` column.
+- **Built:** a document row's `ref` is AES-SIV over the id's 16 bytes, under the documents file's
+  32-byte token key, with the spec name as associated data: deterministic (a `get` computes it),
+  32 bytes as §5.2 says, and reversible only with the key. A scan recovers each row's id from its
+  `ref`, then opens the row under the AAD row 2 locks, `forze/sqlite/v1/{file}/doc/{spec}/{id}`.
+  Counters keep HMAC-SHA256 refs as row 7 says: their AAD names the ref, not the suffix.
+- **Evidence:** every scan path (the parity suites, the identity scenarios) opens rows it found by
+  scanning; `test_a_blob_copied_to_another_ref_spec_or_file_does_not_open` pins the binding;
+  `test_no_identifier_of_a_stored_row_appears_in_the_files` pins that no uuid is in clear.
+- **Class:** spec-gap: an HMAC is one-way, so a scan, which does not know a row's id before it
+  opens the row, cannot form row 2's AAD. Rows 2, 6 and 7 cannot all hold as written; row 7 is the
+  `ASSUMED` one, and its stated reasons (no uuid7 in clear, key never changes) still hold.
+- **Proposed row:** 7 `ASSUMED`: "Document refs are AES-SIV tokens of the id under a per-file key
+  (the spec as associated data), reversible by the key holder so a scan can open each row under
+  its id; counter refs are HMAC-SHA256 tokens of the suffix. The key never changes, so re-sealing
+  keeps every ref." (Alternative for the maintainer: change row 2's document AAD to name the ref,
+  and keep HMAC; the format is unreleased, so either is cheap now.)
+
+## D-505 — The payload is JSON that keeps the stored types, not plain JSON
+
+- **Touches:** §5.3 "Payload" (no decision row).
+- **Built:** the sealed payload is the codec's persistence mapping as compact JSON in which UUIDs,
+  datetimes, dates, times, timedeltas, Decimals, bytes, sets and tuples are tagged, and an enum is
+  stored as its value (as a column would hold it). Opening a row gives back the mapping the mock
+  would hold, without running any model validator.
+- **Evidence:** the query-DSL corpus and cursor parity legs (typed comparisons over UUID, datetime,
+  Decimal fields); the unbounded-scan leg's rewritten-key checks (sorting must read stored values,
+  not what a read validator makes of them); `test_payload_round_trips_every_stored_type`.
+- **Class:** discovery: plain JSON turns UUIDs, datetimes and Decimals into strings the shared
+  evaluator cannot compare with typed operands, and re-validating through a model would sort on
+  what a validator rewrote, which the unbounded-scan parity battery refuses.
+- **Proposed row:** none (a §5.3 wording change: "compact JSON that keeps each stored value's type").
+
+## D-506 — `update_matching` is refused at call time
+
+- **Touches:** row 21 (`ASSUMED`), §5.12.
+- **Built:** `SqliteWriteGateway.update_matching` raises `precondition`, code
+  `core.document.update_matching_unsupported`, the code and kind Firestore already uses. No
+  identity kit calls it (§3's inventory lists none), and a filter-driven bulk patch with no
+  per-row revision check adds a write path the scan model would have to keep exact.
+- **Evidence:** `test_sqlite_documents.py::test_aggregates_and_update_matching_are_refused`.
+- **Class:** spec-gap: §5.12 lists the refusals and omits this one.
+- **Proposed row:** 21 `ASSUMED`: append "and `update_matching` at call time
+  (`core.document.update_matching_unsupported`, as on Firestore)".
+
+## D-507 — A spec declaring a storage guarantee is refused as `precondition`, at resolve
+
+- **Touches:** row 21 (`ASSUMED`), §5.12 ("each at port build, with `configuration`").
+- **Built:** nothing of the store's own. The framework's storage-guarantee check refuses the
+  port when it resolves, with `precondition`, code `…guarantee_unsupported`, because the store
+  declares no guarantee. The store adds no second check of its own.
+- **Evidence:** `test_sqlite_documents.py::test_a_storage_guarantee_is_refused` asserts the
+  code suffix.
+- **Class:** spec-gap: the RFC assumed the store would raise this refusal; the framework already
+  does, with another kind.
+- **Proposed row:** 21: "Refused at port build: history and field encryption (`configuration`);
+  storage guarantees by the framework's guarantee check (`precondition`)".
+
+## D-508 — A spec's read cache is honoured and sealed by the keyring, deployment-wide
+
+- **Touches:** §5.12 (silent on caches); row 20.
+- **Built:** a spec that declares a cache gets the usual `DocumentCache`, its values sealed by
+  the keyring with `tenant=None` as every route is deployment-wide. Identity specs declare
+  none, so nothing in the identity plane changes.
+- **Evidence:** the `owned_reads` leg runs uncached and cached
+  (`test_sqlite_conformance.py::test_owned_reads_battery[cached-*]`).
+- **Class:** discovery: the owned-reads battery has a cached leg, and refusing a cache would
+  have cost the plane its cached half for no reason.
+- **Proposed row:** none (a §5.12 sentence: "a declared read cache is honoured, sealed").
+
+## D-509 — The deps module lives in `forze_sqlite.execution.deps`
+
+- **Touches:** §5.11 (module location unstated); row 22.
+- **Built:** `execution/module.py` moved to `execution/deps/module.py` with a package
+  `__init__`, re-exported from `forze_sqlite.execution` and `forze_sqlite` as before.
+- **Evidence:** before the move, `just conformance-check` passed with no SQLite leg for the
+  document, counter or tx planes: its provider census only walks `{package}.execution.deps.*`,
+  so it never saw SQLite register those keys. After it, the census derived SQLite for six
+  planes and failed until the legs and waivers existed; it now passes (28 planes, 80 legs).
+- **Class:** discovery.
+- **Proposed row:** none. (Outside the phase: any package keeping its deps module elsewhere is
+  invisible to the ratchet; the series plane's SQLite leg was declared by hand.)
+
+## D-510 — The format fixture is committed as SQL text, with the fields manifest beside it
+
+- **Touches:** row 18 (`OPEN`), §5.10's "committed fixture file per format".
+- **Built:** `tests/support/sqlite_formats/`: `format-1.state.sql` and
+  `format-1.state.counters.sql` (`iterdump()` plus `PRAGMA user_version`), one row of each of
+  the 28 framework document specs `framework_document_specs()` catalogues and one lockout
+  counter, sealed under the test master key; `format-1.fields.json`, each spec's stored fields
+  and types, nested model fields as `outer.inner`; `DECODES_AS_IS`, empty. The gate fails on a
+  changed or added field unless listed, a listed field must have a default, and every
+  framework spec must be pinned. The fixture test restores both files, opens them and reads
+  every row and the counter back.
+- **Evidence:** `test_sqlite_formats.py` (31 tests). Sabotage: a required field and a
+  defaulted field added to `TotpCredential` each fail the gate; the required one also fails the
+  fixture read.
+- **Class:** discovery: the `forbid-binary` pre-commit hook refuses a `.db` file, so the fixture
+  is the SQL that rebuilds it.
+- **Proposed row:** 18 `ASSUMED`: "A JSON manifest of stored field names and types per framework
+  spec per format, beside a committed SQL fixture per format; an explicit decodes-as-is list
+  admits a field added with a default."
+
+## D-511 — Rows open on the event loop
+
+- **Touches:** row 24 (`OPEN`).
+- **Built:** the lean: decrypt, decode and filter run on the event loop; only SQL runs on the
+  client's worker thread. Nothing was measured in this phase.
+- **Evidence:** none beyond the identity scenarios passing.
+- **Class:** irreducible: settling it needs the measurement row 24 names.
+- **Proposed row:** 24 stays `OPEN`, or `ASSUMED` "on the event loop until a measured stall".
+
+## D-512 — The read-only flag reaches the file only through the manager
+
+- **Touches:** row 11 (`ASSUMED`).
+- **Built:** `SqliteTxManager.transaction(read_only=True)` runs the root under
+  `PRAGMA query_only`, and a write inside it is refused (`sqlite_read_only`). The manager does
+  not declare the `ReadOnlyAware` protocol, so whether the framework passes `read_only` depends
+  on the caller.
+- **Evidence:** `test_sqlite_sealed_kernel.py::test_a_read_only_root_refuses_a_write_and_the_next_root_writes`.
+- **Class:** discovery.
+- **Proposed row:** none; a P2 note if read-only scopes are wanted through `tx_ctx`.
+- **Corrected after review:** the evidence above was vacuous; see "A read-only root begins
+  deferred" below.
+
+## D-513 — A second client in the same process is refused before it touches the file
+
+- **Touches:** row 14 (`ASSUMED`), §5.9 "One process".
+- **Built:** `open_private_database` keeps a per-process set of the store paths it has open, and
+  refuses a second opening with `unavailable`, code `sqlite_store_busy`, before it opens any
+  descriptor of the file; `close_private_database` closes the connection and frees the path.
+  The documents, counters and series files all open and close through it.
+- **Evidence:** `test_a_refused_second_client_leaves_the_first_ones_lock_in_place` (a second
+  client is refused twice, then another process still finds the file busy; it found it free
+  before the fix). Review proof `review-0092-posix-lock.py`: closing any descriptor of a file
+  drops every POSIX lock the process holds on it, which the open path did on each attempt.
+- **Class:** discovery: row 14 names a second process; a second client in the same process
+  silently released the first one's exclusive lock, so another process could write the file.
+- **Proposed row:** 14: "One connection per file: `locking_mode=EXCLUSIVE`, taken at open. A
+  second process, or a second client in the same process, is refused with `sqlite_store_busy`."
+
+## D-514 — Writes inside one transaction come from one task at a time, and end with it
+
+- **Touches:** row 11 (`ASSUMED`), §5.6 "Nesting".
+- **Built:** a statement of a transaction that has ended is refused on the worker thread
+  (`precondition`, `sqlite_transaction_ended`); a savepoint another task left open is undone
+  before the commit, so a call caught midway keeps nothing; a task midway through a write of an
+  ended transaction cannot open a root of its own. A second task writing while another task's
+  write is open in the same transaction is refused (`precondition`,
+  `sqlite_transaction_concurrent_write`), instead of interleaving savepoints. A call a task
+  starts after its transaction ended still waits for the lock like any other. The root is now
+  owned before `BEGIN` is sent, so a cancel landing while it runs rolls it back.
+- **Evidence:** `test_concurrent_writes_in_one_transaction_leave_nothing_when_it_fails` (both
+  orders, then a restart), `test_a_call_caught_midway_by_the_end_of_its_transaction_is_refused`,
+  `test_a_second_task_writing_inside_one_transaction_is_refused`,
+  `test_a_task_midway_when_its_transaction_ends_cannot_open_a_root_of_its_own`,
+  `test_a_cancel_landing_while_begin_runs_leaves_the_file_usable[root|read_only_root]`. A
+  sabotage pass removed each guard in turn; every one fails a test.
+- **Class:** discovery: tasks gathered inside a scope inherit its transaction, and their
+  savepoints interleaved; 19 rows of a rolled-back transaction reached the file durably.
+- **Proposed row:** 11: append "A transaction's writes come from one task at a time (a second
+  writer is refused, `sqlite_transaction_concurrent_write`); a call still running when its
+  transaction ends is refused (`sqlite_transaction_ended`) and keeps nothing."
+
+## D-515 — A read-only root begins deferred
+
+- **Touches:** row 11 (`ASSUMED`): "The root is `BEGIN IMMEDIATE` … a read-only root runs under
+  `query_only`."
+- **Built:** a read-only root sets `query_only` and sends a plain `BEGIN`; a writing root sends
+  `BEGIN IMMEDIATE` as before. The connection already holds the file's exclusive lock, so the
+  deferred form takes nothing away.
+- **Evidence:** `query_only` refuses `BEGIN IMMEDIATE` itself (it asks for the write lock), so
+  before this every read-only root failed at `BEGIN` with `sqlite_read_only`; the old test
+  passed on that refusal. `test_a_read_only_root_refuses_a_write_and_the_next_root_writes` now
+  reads inside the root before the refused write.
+- **Class:** spec-gap: row 11's two clauses cannot both hold as written.
+- **Proposed row:** 11: "The root is `BEGIN IMMEDIATE` (a read-only root, under `query_only`,
+  a deferred `BEGIN`)".
+
+## Close-out: `LOCKED` rows
+
+- **Row 1, honored.** No contract changed. The sort and keyset helpers moved into
+  `forze.application.contracts.querying.internal.ordering` (internal, not a contract), and the
+  mock re-imports them; every identity scenario runs on the store unchanged.
+- **Row 2, honored.** Each row is one keyring envelope of the whole stored mapping under
+  `forze/sqlite/v1/{file}/doc/{spec}/{id}` (counters `…/counter/{spec}/{ref}`); no document
+  field is a column. The `ref` encoding that makes this buildable is the row 7 entry above.
+- **Row 3, honored.** `<store>.db` holds every document spec and the transaction manager;
+  `<store>.counters.db` holds counters on its own connection
+  (`test_an_allocation_survives_the_callers_rollback`).
+- **Row 4, honored.** The format is `PRAGMA user_version` (1); a new file is created, keyed and
+  versioned in one transaction; a higher version is refused (`sqlite_store_newer`) untouched;
+  version 0 holding tables is refused, and so is a negative version (`sqlite_store_unopenable`,
+  untouched). There are no migrations yet: format 1 is the first.
+- **Row 16, honored.** A store that does not open is refused (`sqlite_store_unopenable`) and
+  its bytes are unchanged (`test_a_store_sealed_under_a_recreated_key_file_is_refused_untouched`);
+  nothing is renamed or set aside.
+- **Row 28, met by its own change.** The purge of expired sessions is #1065 (Unit 58). P1
+  should not ship in a release before it merges; until then the docs here say that nothing
+  deletes expired sessions.
