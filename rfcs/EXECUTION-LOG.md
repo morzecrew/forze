@@ -11004,3 +11004,224 @@ maintainer accepted the proposed row on 2026-12-03; it is appended to RFC 0086 a
 | RFC | Row | Outcome | Grade | Decision | From |
 |---|---|---|---|---|---|
 | 0086 | 84 | Accepted | `ASSUMED` | A passkey enrolled at login registers in the kit's transaction too | D-445 |
+
+---
+
+# Unit 59 · RFC 0095 P1 — per-source limits on password and passkey logins (#1066)
+
+Branch `feat/source-limits`, PR #1066. §5.1–§5.7 for the password and passkey logins: edge
+derivation and `trusted_proxies`, the context accessor, the port with both stores, the module and
+mock wiring, `SOURCE_LIMITED`, the pair-keyed lockout with its backstop and familiar sources, the
+concurrency witness, and the docs with the KMS unlock. Rows 22 and 25 were `OPEN` and are settled
+here. No `LOCKED` row was departed from; D-499 implements row 3 more fully than the first build
+did.
+
+Known limits, not built: an operator's `forget` while a check is in flight lets that check's
+give-back push a counter-store bucket below zero, so the source gets one extra attempt. IPv4
+clients translated into one NAT64 /96 share one /64 source. An `AuthnOrchestrator` built by hand
+with a limiter and no `client_address` limits nothing, without a warning.
+
+**Drift count: 0.** Sixteen entries, D-486 to D-501: ten `discovery`, five `spec-gap`, one
+`irreducible`.
+
+## D-486 — Under a multi-factor policy a passed first factor makes its pair familiar; the ticket keeps the bare key
+
+- **Touches:** row 22 (`OPEN`) and §5.7 "MFA tickets".
+- **Built:** with a source limit, a lockout and an address, first-factor failures count on the
+  pair key and the backstop for password and passkey logins. A login completed in one step resets
+  the pair key and marks it familiar, as §5.7 says. On a route with a multi-factor policy
+  (`completes_login=False`) the same happens when the first factor passes; the bare login key is
+  not reset and no `LOGIN_SUCCEEDED` is emitted. The ticket keeps the bare first-factor key it
+  carries today, so second-factor failures count on the bare key and the principal key as now, and
+  a password after a passkey counts on the account's bare login keys. `mfa.py`, the kit handlers
+  and `MfaPort.begin` are untouched. Carrying the pair key in the ticket, and marking at
+  completion, needs the MFA adapter and the kit's handlers to learn both, in files another open PR
+  rewrites, and P2 wraps MFA verification anyway. Only a client that passed the first factor from
+  that pair can make it familiar, and familiarity only skips the backstop for that pair. Without
+  it, a multi-factor route would never mark the owner's source familiar, and a distributed attack
+  on the backstop would lock the owner out. The authn page and `SourceLimitConfig.familiar_for`
+  say so.
+- **Evidence:** `test_authn_source_limit.py::TestPairKeys::test_mfa_first_factor_marks_the_pair_familiar_and_leaves_the_bare_key`
+  fails when the pass path is gated on `completes_login`.
+- **Class:** `spec-gap`: the ticket design assumed the MFA adapter changed in P1.
+- **Proposed row:** `ASSUMED` — **In P1 a ticket keeps the bare first-factor key, and under a
+  multi-factor policy a passed first factor resets its pair key and marks it familiar.** P2, which
+  wraps MFA verification, may move the ticket to the pair key and the mark to completion.
+  Supersedes row 22's ticket default. Awaiting the maintainer.
+
+## D-487 — A tenant-aware counter route is refused when the limiter is first built
+
+- **Touches:** row 25 (`OPEN`).
+- **Built:** `ConfigurableSourceLimit` resolves the counter for `source_limit_counter_route` and
+  raises `configuration` (`source_limit_route_tenant_aware`) when its backend is tenant-aware. The
+  authn module cannot read another module's counter config when it is built, so the refusal comes
+  at the first check. It reads the backend's `tenant_aware` flag, so a route that splits per tenant
+  another way, such as a Postgres relation resolved per tenant or a client routed per tenant, is
+  not caught.
+- **Evidence:** `test_source_limit_wiring.py::test_a_tenant_aware_counter_route_is_refused`.
+- **Class:** `spec-gap`: the row turned on whether the config is readable at wiring, and it is not.
+- **Proposed row:** `ASSUMED` — **A tenant-aware source-limit counter route is refused with
+  `source_limit_route_tenant_aware` when the limiter is first built**, from the backend's
+  `tenant_aware` flag. Supersedes row 25. Awaiting the maintainer.
+
+## D-488 — The warning for an `http` check without an address lives in the identity plane's factory
+
+- **Touches:** row 20.
+- **Built:** `ConfigurableAuthn` hands the orchestrator a reader over
+  `ctx.inv_ctx.get_client_address` that warns once per process when it returns `None` on the
+  `http` surface. The orchestrator, in the integrations layer, cannot see the surface. The mock
+  module passes the plain accessor, and an app's own check through `SourceLimitDepKey` reads the
+  address itself.
+- **Evidence:** `test_source_limit_wiring.py::test_a_check_on_http_without_an_address_warns_once`.
+- **Class:** `discovery`.
+- **Proposed row:** none.
+
+## D-489 — `SOURCE_LIMITED` carries what `LOGIN_LOCKED` carries, beside `source`
+
+- **Touches:** row 19.
+- **Built:** the orchestrator emits `SOURCE_LIMITED` with `details["source"]`, 16 hex characters
+  of the source's digest, plus what `LOGIN_LOCKED` carries on the same path: `login_digest` for a
+  password, `method` and `credential` for a passkey. The logging sink logs it at warning, as it
+  does `LOGIN_LOCKED`.
+- **Evidence:** `test_authn_source_limit.py::TestEvents`;
+  `test_authn_event_sinks.py::test_operator_relevant_kinds_log_at_warning[SOURCE_LIMITED]`.
+- **Class:** `spec-gap`: the row names the `source` detail only.
+- **Proposed row:** none.
+
+## D-490 — `client_address` takes the scope and parsed proxies
+
+- **Touches:** §5.1's sketch `client_address(scope, headers, trusted)`, and row 6.
+- **Built:** `client_address(scope, trusted, *, forwarded_header=...)` reads every instance of the
+  header from `scope["headers"]`, and takes a `TrustedProxies` parsed once, keeping the parsing off
+  the request path.
+- **Evidence:** `tests/unit/test_forze_fastapi/test_client_address.py`.
+- **Class:** `discovery`.
+- **Proposed row:** none.
+
+## D-491 — The in-process store never goes below zero and never creates on `decr`
+
+- **Touches:** §5.5, §9 and row 15.
+- **Built:** the private counter keeps the counter contract's ttl rules for `incr`, `incr_batch`
+  and `reset`. Its `decr` does nothing on a missing entry, as §5.5 says, and stops at zero. So it
+  runs the counter battery's checks that need no negative values; the checks that decrement an
+  absent counter, and the int64-domain checks, are left out on purpose.
+- **Evidence:** `test_source_limit_memory_counter.py`.
+- **Class:** `discovery`: §5.5's no-entry rule and §6's "passes the counter battery" cannot both
+  hold in full.
+- **Proposed row:** none.
+
+## D-492 — The new dep key joins the identity plane's exemption, and its bound runs in the counter battery
+
+- **Touches:** nothing in the table covers this.
+- **Built:** `authn_source_limit` joins the other `authn_*` keys in the no-engine-matrix exemption,
+  and the mock-coverage guard lists it as an opt-in that must register when enabled. The
+  reservation bound is a check in the counter battery
+  (`check_source_limit_reserves_before_the_check`), so it runs on the mock, Postgres, Redis, Mongo
+  and Firestore legs and on the in-process store.
+- **Evidence:** `just quality -s`, `tests/unit/test_mock_coverage_guard.py` and the counter battery
+  legs.
+- **Class:** `discovery`.
+- **Proposed row:** none.
+
+## D-493 — `source_limit_counter_route` without `source_limit` is refused
+
+- **Touches:** nothing in the table covers this.
+- **Built:** `AuthnDepsModule` and `MockDepsModule` raise `configuration`
+  (`source_limit_route_without_config`), where the route would otherwise wire no limit silently.
+- **Evidence:** `test_source_limit_wiring.py::test_a_route_without_a_config_is_refused`.
+- **Class:** `spec-gap`.
+- **Proposed row:** none.
+
+## D-494 — The code and the event kind are documented in the identity contracts reference
+
+- **Touches:** §7, which puts them in the errors and events references.
+- **Built:** `errors.md` lists kinds, not codes, and no page lists event kinds, so `source_limited`
+  and `SOURCE_LIMITED` go in the `SourceLimitPort` row of `reference/contracts/identity.md` and the
+  authn page's section, where `login_locked` lives.
+- **Evidence:** the docs diff.
+- **Class:** `discovery`.
+- **Proposed row:** none.
+
+## D-495 — A cancellation during the give-back propagates
+
+- **Touches:** row 16, "an error or cancellation during the give-back is logged and never raised".
+- **Built:** `SourceLimiter._give_back` logs and swallows an `Exception`, so the check's outcome
+  stands, and logs then re-raises `asyncio.CancelledError`. A swallowed cancellation lets the task
+  run on as if never cancelled, and `asyncio.timeout` or a `TaskGroup` would misread it. The unit
+  is lost until the window ends either way.
+- **Evidence:** `TestReservation::test_a_cancellation_during_the_give_back_propagates` fails without
+  the `raise`; `::test_a_failing_give_back_is_logged_and_the_outcome_stands`.
+- **Class:** `irreducible`.
+- **Proposed row:** `ASSUMED` — **An error during the give-back is logged and never raised; a
+  cancellation there is logged and propagates.** Supersedes row 16. Awaiting the maintainer.
+
+## D-496 — The integration witness runs at the limiter, five attempts wide
+
+- **Touches:** §6's concurrency witness against Redis and Postgres.
+- **Built:** the 50-attempt witness runs through the orchestrator on the in-process store and the
+  mock counter (`TestTheConcurrencyWitness`). On real backends, the battery check runs five
+  concurrent attempts from one fresh source at threshold 2: exactly two fail and three are
+  refused, on Redis, Postgres, Mongo and Firestore. The Redis leg's pool has five connections, and
+  a ten-wide burst failed on pool exhaustion instead of the counter's answers.
+- **Evidence:** the four integration counter conformance files. A count taken after the check
+  fails the battery check on the mock leg and the in-process store.
+- **Class:** `discovery`.
+- **Proposed row:** none.
+
+## D-497 — The DST leg counts failed checks from the History over one window per run
+
+- **Touches:** §6's DST and row 27.
+- **Built:** `test_authn_source_limit_dst.py` runs wrong-password logins from three addresses over a
+  verifier that sleeps on the simulated clock. The oracle counts failed checks per source from the
+  History, over a one-day window that spans the run, since the History does not carry the
+  reservation's bucket. A second leg patches in a limiter that counts after the check and requires
+  the oracle to fire.
+- **Evidence:** both legs pass; counting after the check fails
+  `test_no_source_gets_past_its_threshold`.
+- **Class:** `discovery`.
+- **Proposed row:** none.
+
+## D-498 — TOTP's unpaired principal key is not tested again here
+
+- **Touches:** §6, "TOTP still counts on the unpaired principal key".
+- **Built:** nothing. Only the first-factor orchestrator receives the limiter and pair keys; the
+  TOTP, recovery-code, MFA and reauthentication adapters receive neither, and their existing tests
+  pin their keys.
+- **Evidence:** `module.py` passes the limiter to `ConfigurableAuthn` alone.
+- **Class:** `spec-gap`: P2 wraps those adapters and is the test's home.
+- **Proposed row:** none.
+
+## D-499 — A list that adds up to every address is refused, not only `/0`
+
+- **Touches:** row 3 (`LOCKED`), "a list trusting every peer is refused". This implements it.
+- **Built:** `TrustedProxies.parse` collapses the networks of each family and raises
+  `source_trust_all_refused` when they cover every IPv4 or every IPv6 address, so
+  `["0.0.0.0/1", "128.0.0.0/1"]` and `["::ffff:0.0.0.0/96"]` are refused as `0.0.0.0/0` is. The
+  first build refused a single `/0` entry only.
+- **Evidence:** `test_client_address.py::TestTrust::test_trusting_every_peer_is_refused`, whose
+  three new cases failed before the change.
+- **Class:** `discovery`, from an independent review.
+- **Proposed row:** none; row 3 says it.
+
+## D-500 — An IPv4-mapped `trusted_proxies` entry is read as its IPv4 network
+
+- **Touches:** rows 3 and 6.
+- **Built:** a peer `::ffff:10.0.0.5` is unmapped before the trust test, so an entry written in
+  that form, as a dual-stack socket's logs show it, never matched: every client got the proxy's
+  address, with no warning. `parse` now reads an entry inside `::ffff:0:0/96` as its IPv4 network.
+- **Evidence:** `TestTrust::test_a_mapped_proxy_entry_trusts_the_proxy` (`::ffff:10.0.0.0/104` and
+  `::ffff:10.0.0.5`), which failed before the change.
+- **Class:** `discovery`, from an independent review.
+- **Proposed row:** none.
+
+## D-501 — A given-back attempt leaves no entry in the in-process store
+
+- **Touches:** §9's in-process ceiling and row 15.
+- **Built:** the private counter's `decr` deletes an entry it brings to zero. An attempt that is
+  given back, a success or a refusal by a locked backstop, then holds no LRU slot, so a client
+  rotating through fresh sources cannot evict the sources that failed without failing checks
+  itself. §9's ceiling then counts failed checks, not attempts.
+- **Evidence:** `test_authn_source_limit.py::TestSources::test_given_back_attempts_hold_no_slot_in_the_in_process_store`
+  failed before the change.
+- **Class:** `discovery`, from an independent review.
+- **Proposed row:** none.
