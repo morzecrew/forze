@@ -45,6 +45,27 @@ class TestCredentials:
 
         assert settings.secret_access_key is not None
 
+    # ....................... #
+
+    def test_a_session_token_without_the_pair_is_refused(self) -> None:
+        """A token cannot sign alone, and the chain would pair it with keys it does not
+        belong to."""
+
+        with pytest.raises(ValidationError, match="session_token requires access_key_id"):
+            S3Settings(endpoint="https://s3.internal", session_token=SecretStr("t"))
+
+    # ....................... #
+
+    def test_a_session_token_with_the_pair_is_accepted(self) -> None:
+        settings = S3Settings(
+            endpoint="https://s3.internal",
+            access_key_id="ASIA",
+            secret_access_key=SecretStr("s"),
+            session_token=SecretStr("t"),
+        )
+
+        assert settings.session_token == SecretStr("t")
+
 
 # ....................... #
 

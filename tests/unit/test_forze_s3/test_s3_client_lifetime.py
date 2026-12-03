@@ -149,6 +149,81 @@ async def test_static_credentials_still_passed(
 
 
 @pytest.mark.asyncio
+async def test_session_token_passed_with_the_pair(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sess = _FakeSession()
+    monkeypatch.setattr(s3_client_module.aioboto3, "Session", lambda: sess)
+
+    client = S3Client()
+    await client.initialize(
+        endpoint="http://s3.local",
+        access_key_id="ak",
+        secret_access_key="sk",
+        session_token="tok",
+    )
+
+    call = sess.client_calls[0]
+    assert call["aws_access_key_id"] == "ak"
+    assert call["aws_secret_access_key"] == "sk"
+    assert call["aws_session_token"] == "tok"
+
+    await client.close()
+
+
+@pytest.mark.asyncio
+async def test_no_session_token_omits_the_kwarg(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sess = _FakeSession()
+    monkeypatch.setattr(s3_client_module.aioboto3, "Session", lambda: sess)
+
+    client = S3Client()
+    await client.initialize(
+        endpoint="http://s3.local",
+        access_key_id="ak",
+        secret_access_key="sk",
+    )
+
+    assert "aws_session_token" not in sess.client_calls[0]
+
+    await client.close()
+
+
+@pytest.mark.asyncio
+async def test_session_token_without_the_pair_rejected(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sess = _FakeSession()
+    monkeypatch.setattr(s3_client_module.aioboto3, "Session", lambda: sess)
+
+    client = S3Client()
+
+    with pytest.raises(CoreException, match="session_token requires"):
+        await client.initialize(endpoint="http://s3.local", session_token="tok")
+
+    assert sess.client_calls == []
+
+
+def test_connection_opts_refuse_a_session_token_without_the_pair() -> None:
+    with pytest.raises(CoreException, match="session_token requires") as info:
+        S3ConnectionOpts(endpoint="http://s3.local", session_token="tok")
+
+    assert info.value.kind.value == "configuration"
+
+
+def test_connection_opts_keep_the_session_token_out_of_repr() -> None:
+    opts = S3ConnectionOpts(
+        endpoint="http://s3.local",
+        access_key_id="ak",
+        secret_access_key="sk",
+        session_token="tok-secret",
+    )
+
+    assert "tok-secret" not in repr(opts)
+
+
+@pytest.mark.asyncio
 async def test_partial_credentials_rejected(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

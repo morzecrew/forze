@@ -32,6 +32,7 @@ async def test_s3_startup_hook_initializes_client() -> None:
         endpoint="http://localhost:9000",
         access_key_id="minio",
         secret_access_key="minio123",
+        session_token="token-1",
         config=config,
     )
 
@@ -42,6 +43,7 @@ async def test_s3_startup_hook_initializes_client() -> None:
         "minio",
         SecretStr("minio123"),
         config=config,
+        session_token=SecretStr("token-1"),
     )
 
 
@@ -67,6 +69,19 @@ def test_s3_lifecycle_step_builds_hooks() -> None:
     assert step.id == "s3_lifecycle"
     assert isinstance(step.startup, S3StartupHook)
     assert isinstance(step.shutdown, S3ShutdownHook)
+
+
+def test_s3_lifecycle_step_carries_the_session_token() -> None:
+    step = s3_lifecycle_step(
+        endpoint="http://localhost:9000",
+        access_key_id="minio",
+        secret_access_key="minio123",
+        session_token="token-1",
+    )
+
+    assert isinstance(step.startup, S3StartupHook)
+    assert step.startup.session_token == SecretStr("token-1")
+    assert "token-1" not in repr(step.startup)
 
 
 class _MockRoutedS3:
