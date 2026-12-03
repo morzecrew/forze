@@ -1,8 +1,5 @@
 """Factories for authn usecase registries."""
 
-import functools
-import inspect
-import types
 from collections.abc import Callable, Iterable
 from enum import StrEnum
 from typing import Any
@@ -23,7 +20,7 @@ from forze.application.contracts.authn import (
     WebAuthnCeremonyDepKey,
     WebAuthnCredentialLifecycleDepKey,
 )
-from forze.application.contracts.execution import BeforeStep, DeclaresAuthz
+from forze.application.contracts.execution import BeforeStep
 from forze.application.contracts.outbox import OutboxSpec
 from forze.application.execution import ExecutionContext
 from forze.application.execution.operations import OperationDescriptor
@@ -32,6 +29,7 @@ from forze.application.hooks.authn import AuthnRequired, RecentAuthRequired
 from forze.base.exceptions import exc
 from forze.base.primitives import StrKey, StrKeyNamespace
 
+from .._guards import declares_authorization
 from .dto import (
     AuthnApiKeyListDTO,
     AuthnChangePasswordRequestDTO,
@@ -102,27 +100,6 @@ from .handlers._utils import tx_scope
 from .operations import AuthnKernelOp
 
 # ----------------------- #
-
-
-def _declares_authorization(step: BeforeStep) -> bool:
-    """Whether *step* declares the permission keys it enforces (``DeclaresAuthz``).
-
-    Judged on the factory a ``functools.partial`` or ``__wrapped__`` wrapper stands for, so
-    wrapping an ``AuthzBeforeAuthorize`` keeps what it declares.
-    """
-
-    factory: Any = inspect.unwrap(step.factory)
-
-    while isinstance(factory, functools.partial):
-        factory = inspect.unwrap(factory.func)
-
-    if isinstance(factory, types.MethodType):
-        factory = factory.__self__
-
-    return isinstance(factory, DeclaresAuthz)
-
-
-# ....................... #
 
 
 def build_authn_registry(
@@ -207,7 +184,7 @@ def build_authn_registry(
     if (
         admin_guards
         and not trust_admin_guards
-        and not any(_declares_authorization(step) for step in admin_guards)
+        and not any(declares_authorization(step) for step in admin_guards)
     ):
         raise exc.configuration(
             "admin_guards declare no authorization: without one, every signed-in principal "

@@ -15,6 +15,7 @@ cross-tenant test written against the namespace tier passes with the predicate d
 # covers: DurableRunStorePort.claim_abandoned
 # covers: DurableRunStorePort.load
 # covers: DurableRunAdminPort.request_cancel
+# covers: DurableRunAdminPort.get_run
 # covers: DurableRunStorePort.refuse_cancel
 # covers: DurableScheduleStorePort.put
 """
@@ -287,6 +288,30 @@ class TestNamespaceTierDurableRecovery:
         stopped = await store_b.load(run_b.run_id)
         assert stopped is not None
         assert stopped.status.value == "cancelled"
+
+    async def test_get_run_reads_one_tenant_for_the_table_and_the_predicate(
+        self, pg_client: PostgresClient, namespaced_tenants: tuple[str, UUID, UUID]
+    ) -> None:
+        # A provider that answers A once and B after: reading it twice would look for A's
+        # run in A's schema under B's predicate, and find nothing.
+        table, tenant_a, tenant_b = namespaced_tenants
+        run_a = await _store(pg_client, table, tenant_a).enqueue("fn", input_json=None)
+        answers = iter([tenant_a])
+
+        def relation(tenant_id: UUID | None) -> tuple[str, str]:
+            assert tenant_id is not None
+            return (f"tnt_{tenant_id.hex[:8]}", table)
+
+        flipping = PostgresDurableRunStore(
+            client=pg_client,
+            config=PostgresDurableRunConfig(relation=relation),
+            tenant_provider=lambda: TenantIdentity(tenant_id=next(answers, tenant_b)),
+        )
+
+        got = await flipping.get_run(run_a.run_id)
+
+        assert got is not None
+        assert got.run_id == run_a.run_id
 
 
 @pytest.fixture
