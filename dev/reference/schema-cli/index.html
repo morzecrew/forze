@@ -6910,7 +6910,8 @@ page is the contract CI relies on. Forze prints SQL and never runs it.</p>
 <div class="highlight"><pre><span></span><code>forze schema sql   --deps MODULE:ATTR [--specs MODULE:ATTR] [--tenant UUID ...]
 forze schema diff  --deps MODULE:ATTR [--specs MODULE:ATTR] [--tenant UUID ...] [--check] [--keep-retired]
 </code></pre></div>
-<p><code>--deps</code> names a <code>PostgresDepsModule</code>, or a sequence holding exactly one. Both commands
+<p><code>--deps</code> names a <code>PostgresDepsModule</code>, or a sequence holding exactly one, or a callable taking
+no arguments that returns either; <code>--specs</code> may name such a callable too. Both commands
 cover the store tables it configures: <code>durable_run</code>, <code>durable_step</code> and <code>durable_schedule</code>;
 each route of <code>outboxes</code>, with its <code>delivery_log</code>; <code>hlc_checkpoint</code>; each route of
 <code>inboxes</code>, <code>idempotencies</code> and <code>counters</code>; <code>principal_epochs</code>; and <code>rotating_credentials</code>.
