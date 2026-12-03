@@ -10,7 +10,15 @@ the leftmost is.
 
 import functools
 from collections.abc import Iterable
-from ipaddress import IPv4Address, IPv4Network, IPv6Address, IPv6Network, ip_address, ip_network
+from ipaddress import (
+    IPv4Address,
+    IPv4Network,
+    IPv6Address,
+    IPv6Network,
+    collapse_addresses,
+    ip_address,
+    ip_network,
+)
 from typing import Final, final
 
 import attrs
@@ -49,9 +57,12 @@ class TrustedProxies:
     def parse(cls, entries: Iterable[str]) -> "TrustedProxies":
         """Parse networks (``"10.0.0.0/8"``, ``"fd00::/8"``, a bare address) and ``"unix"``.
 
-        :raises CoreException: ``configuration`` — ``source_trust_all_refused`` for a network
-            that trusts every peer (``0.0.0.0/0``, ``::/0``), ``source_trust_invalid`` for an
-            entry that is not a network.
+        An IPv4-mapped entry (``"::ffff:10.0.0.0/104"``) is read as its IPv4 network, since a
+        mapped peer is compared as IPv4.
+
+        :raises CoreException: ``configuration`` — ``source_trust_all_refused`` for entries that
+            together trust every IPv4 or every IPv6 peer (``0.0.0.0/0``, ``::/0``, or halves
+            that add up to one), ``source_trust_invalid`` for an entry that is not a network.
         """
 
         networks: list[IPv4Network | IPv6Network] = []
@@ -71,15 +82,19 @@ class TrustedProxies:
                     code="source_trust_invalid",
                 ) from error
 
-            # Trusting every peer lets every client name its own address.
-            if network.prefixlen == 0:
+            networks.append(_unmapped(network))
+
+        # Trusting every peer lets every client name its own address.
+        v4 = collapse_addresses(n for n in networks if isinstance(n, IPv4Network))
+        v6 = collapse_addresses(n for n in networks if isinstance(n, IPv6Network))
+
+        for covered in (v4, v6):
+            if any(n.prefixlen == 0 for n in covered):
                 raise exc.configuration(
-                    f"trusted_proxies entry {entry!r} trusts every peer, so any client could "
-                    "choose its own address: name the proxies' own networks.",
+                    "trusted_proxies trusts every peer, so any client could choose its own "
+                    "address: name the proxies' own networks.",
                     code="source_trust_all_refused",
                 )
-
-            networks.append(network)
 
         return cls(networks=tuple(networks), unix=unix)
 
@@ -95,6 +110,20 @@ class TrustedProxies:
 
 
 # ....................... #
+
+_MAPPED: Final = IPv6Network("::ffff:0:0/96")
+
+
+def _unmapped(network: IPv4Network | IPv6Network) -> IPv4Network | IPv6Network:
+    """*network* as IPv4 when it lies inside the IPv4-mapped range, as a peer is unmapped."""
+
+    if isinstance(network, IPv6Network) and network.subnet_of(_MAPPED):
+        mapped = network.network_address.ipv4_mapped
+
+        if mapped is not None:
+            return IPv4Network((mapped, network.prefixlen - 96))
+
+    return network
 
 
 @functools.cache

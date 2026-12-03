@@ -154,12 +154,32 @@ class TestDerivation:
 
 
 class TestTrust:
-    @pytest.mark.parametrize("network", ["0.0.0.0/0", "::/0"])
-    def test_trusting_every_peer_is_refused(self, network: str) -> None:
+    @pytest.mark.parametrize(
+        "networks",
+        [
+            ["0.0.0.0/0"],
+            ["::/0"],
+            ["0.0.0.0/1", "128.0.0.0/1"],
+            ["::/1", "8000::/1"],
+            ["::ffff:0.0.0.0/96"],
+        ],
+    )
+    def test_trusting_every_peer_is_refused(self, networks: list[str]) -> None:
         with pytest.raises(CoreException) as refused:
-            TrustedProxies.parse(["10.0.0.0/8", network])
+            TrustedProxies.parse(["10.0.0.0/8", *networks])
 
         assert refused.value.code == "source_trust_all_refused"
+
+    @pytest.mark.parametrize("entry", ["::ffff:10.0.0.0/104", "::ffff:10.0.0.5"])
+    def test_a_mapped_proxy_entry_trusts_the_proxy(self, entry: str) -> None:
+        trusted = TrustedProxies.parse([entry])
+
+        assert client_address(_scope("::ffff:10.0.0.5", "198.51.100.7"), trusted) == _ip(
+            "198.51.100.7"
+        )
+        assert client_address(_scope("10.0.0.5", "198.51.100.7"), trusted) == _ip(
+            "198.51.100.7"
+        )
 
     def test_an_entry_that_is_not_a_network_is_refused(self) -> None:
         with pytest.raises(CoreException) as refused:
