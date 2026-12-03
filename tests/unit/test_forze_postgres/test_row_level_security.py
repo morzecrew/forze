@@ -101,7 +101,9 @@ class TestSessionSettingsWiring:
                 },
             )
 
-    @pytest.mark.parametrize("name", ["tenant", "app.", ".tenant", "app.tenant-id", "1app.x"])
+    @pytest.mark.parametrize(
+        "name", ["tenant", "app.", ".tenant", "app.tenant-id", "1app.x", "app.tenant_id\n"]
+    )
     def test_a_name_must_be_a_custom_setting(self, name: str) -> None:
         with pytest.raises(CoreException, match="must be a custom setting"):
             _module({name: "tenant_id"})
@@ -117,9 +119,10 @@ class TestSessionSettingsWiring:
         with pytest.raises(CoreException, match="ignore case"):
             _module({"app.tenant": "tenant_id", "APP.TENANT": "principal_id"})
 
-    def test_an_unknown_source_is_refused(self) -> None:
+    @pytest.mark.parametrize("source", ["tenant", ["principal_id"], None])
+    def test_an_unknown_source_is_refused(self, source: object) -> None:
         with pytest.raises(CoreException, match="must be 'tenant_id', 'principal_id'"):
-            _module({"app.tenant": "tenant"})
+            _module({"app.tenant": source})
 
     def test_a_name_under_a_query_parameter_namespace_is_refused(self) -> None:
         with pytest.raises(CoreException, match="query-parameter namespace 'q'"):

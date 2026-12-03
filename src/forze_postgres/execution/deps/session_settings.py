@@ -24,7 +24,7 @@ callable of the execution context returns (text, or ``None`` when it has nothing
 
 SESSION_VALUE_MISSING_CODE = "postgres_session_value_missing"
 
-_CUSTOM_SETTING = re.compile(r"^[a-z_][a-z0-9_$]*(\.[a-z_][a-z0-9_$]*)+$")
+_CUSTOM_SETTING = re.compile(r"[a-z_][a-z0-9_$]*(\.[a-z_][a-z0-9_$]*)+")
 """A custom (placeholder) setting: Postgres requires a dotted ``<prefix>.<name>``."""
 
 _BUILT_IN_SOURCES = frozenset({"tenant_id", "principal_id"})
@@ -48,7 +48,7 @@ def normalize_session_settings(value: object) -> Mapping[str, SessionSource]:
     normalized: dict[str, SessionSource] = {}
 
     for name, source in value.items():  # pyright: ignore[reportUnknownVariableType]
-        if not isinstance(name, str) or not _CUSTOM_SETTING.match(name.lower()):
+        if not isinstance(name, str) or not _CUSTOM_SETTING.fullmatch(name.lower()):
             raise exc.configuration(
                 f"session_settings name {name!r} must be a custom setting, '<prefix>.<name>'."
             )
@@ -58,7 +58,7 @@ def normalize_session_settings(value: object) -> Mapping[str, SessionSource]:
                 f"session_settings names {name!r} twice: Postgres setting names ignore case."
             )
 
-        if not callable(source) and source not in _BUILT_IN_SOURCES:
+        if not callable(source) and not (isinstance(source, str) and source in _BUILT_IN_SOURCES):
             raise exc.configuration(
                 f"session_settings[{name!r}] must be 'tenant_id', 'principal_id' or a callable "
                 "of the execution context."
