@@ -224,6 +224,10 @@ class TestEmbeddingsReplyRefusals:
             pytest.param(
                 {"data": [_item(0, [1.0, "2", 3.0]), _item(1, [1.0, 2.0, 3.0])]}, id="text"
             ),
+            pytest.param(
+                {"data": [_item(0, [1.0, 10**400, 3.0]), _item(1, [1.0, 2.0, 3.0])]},
+                id="huge-integer",
+            ),
             pytest.param({"embeddings": []}, id="no-data"),
         ],
     )

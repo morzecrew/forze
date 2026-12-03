@@ -290,6 +290,7 @@ class TestRerankReplyRefusals:
             pytest.param({"results": [_result(0, 0.5), _result(True, 0.1)]}, id="boolean-index"),
             pytest.param({"results": [_result(0, float("nan")), _result(1, 0.1)]}, id="not-finite"),
             pytest.param({"results": [_result(0, "0.5"), _result(1, 0.1)]}, id="text-score"),
+            pytest.param({"results": [_result(0, 10**400), _result(1, 0.1)]}, id="huge-integer"),
             pytest.param({"results": [_result(0, 0.5), [1, 0.1]]}, id="not-an-object"),
             pytest.param({"data": []}, id="no-results"),
             pytest.param({"results": 7}, id="results-not-a-list"),

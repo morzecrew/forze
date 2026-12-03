@@ -52,6 +52,22 @@ def reply_mismatch(detail: str) -> Exception:
     )
 
 
+def _finite(value: object) -> float | None:
+    """*value* as a finite float, or ``None``: a bool, a non-number, an infinity, a NaN or an
+    integer too large for a float is not one."""
+
+    if not isinstance(value, int | float) or isinstance(value, bool):
+        return None
+
+    try:
+        number = float(value)
+
+    except OverflowError:
+        return None
+
+    return number if isfinite(number) else None
+
+
 def checked_scores(scored: Iterable[tuple[object, object]], *, expected: int) -> list[float]:
     """``(index, score)`` pairs from a model as scores in input order.
 
@@ -72,10 +88,10 @@ def checked_scores(scored: Iterable[tuple[object, object]], *, expected: int) ->
         ):
             raise reply_mismatch(f"index {index!r} is not one of the documents, or is repeated")
 
-        if not isinstance(score, int | float) or isinstance(score, bool) or not isfinite(score):
+        if (number := _finite(score)) is None:
             raise reply_mismatch(f"index {index} has a score that is not a finite number")
 
-        by_index[index] = float(score)
+        by_index[index] = number
 
     if len(by_index) != expected:
         raise reply_mismatch(f"{len(by_index)} scores for {expected} documents")
