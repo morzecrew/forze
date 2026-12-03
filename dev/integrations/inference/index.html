@@ -4429,6 +4429,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#embeddings-v1embeddings" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Embeddings (<code>/v1/embeddings</code>)
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#sagemaker" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -6883,6 +6894,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#embeddings-v1embeddings" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Embeddings (<code>/v1/embeddings</code>)
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#sagemaker" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -7039,7 +7061,7 @@ to a served endpoint or a cloud one.</p>
 <tr>
 <td><code>forze_inference.http</code></td>
 <td><code>forze[inference-http]</code></td>
-<td>KServe, mlserver, Seldon, Triton (Open Inference Protocol); legacy MLflow <code>/invocations</code>; OpenAI-style <code>/v1/chat/completions</code></td>
+<td>KServe, mlserver, Seldon, Triton (Open Inference Protocol); legacy MLflow <code>/invocations</code>; OpenAI-style <code>/v1/chat/completions</code>; <a href="#embeddings-v1embeddings">embeddings</a> over <code>/v1/embeddings</code></td>
 </tr>
 <tr>
 <td><code>forze_inference.sagemaker</code></td>
@@ -7381,6 +7403,52 @@ example: one operation asks the model to triage a ticket and files the answer
 through a governed aggregate, and the same workload runs under <code>forze_dst</code> with
 <code>MockInferenceAdapter</code> standing in for the endpoint — so the model's answer is
 explored as untrusted input to an invariant, reproducibly, from a seed.</p>
+<h2 id="embeddings-v1embeddings">Embeddings (<code>/v1/embeddings</code>)<a class="headerlink" href="#embeddings-v1embeddings" title="Permanent link">&para;</a></h2>
+<p>Embedding models serve the <a href="../../data-events/reading-data/">embeddings provider</a>
+that vector search already calls, not the inference port: <code>ctx.embeddings.provider(spec)</code>
+returns vectors, and the Postgres and Mongo vector engines resolve it by the spec's name.
+<code>HttpEmbeddingsDepsModule</code> serves it from anything speaking OpenAI's <code>/v1/embeddings</code>:
+OpenAI, DashScope's compatible mode, vLLM, Hugging Face TEI, Ollama and most gateways.</p>
+<div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">forze.application.contracts.embeddings</span><span class="w"> </span><span class="kn">import</span> <span class="n">EmbeddingsSpec</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">forze_inference.http</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
+    <span class="n">HttpEmbeddingsConfig</span><span class="p">,</span>
+    <span class="n">HttpEmbeddingsDepsModule</span><span class="p">,</span>
+    <span class="n">InferenceHttpClient</span><span class="p">,</span>
+    <span class="n">embeddings_http_lifecycle_step</span><span class="p">,</span>
+<span class="p">)</span>
+
+<span class="n">module</span> <span class="o">=</span> <span class="n">HttpEmbeddingsDepsModule</span><span class="p">(</span>
+    <span class="n">client</span><span class="o">=</span><span class="n">InferenceHttpClient</span><span class="p">(),</span>
+    <span class="n">embeddings</span><span class="o">=</span><span class="p">{</span>
+        <span class="s2">"docs"</span><span class="p">:</span> <span class="n">HttpEmbeddingsConfig</span><span class="p">(</span>
+            <span class="n">model</span><span class="o">=</span><span class="s2">"text-embedding-v4"</span><span class="p">,</span>
+            <span class="n">send_dimensions</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>            <span class="c1"># for models that shorten their vectors</span>
+            <span class="n">max_inputs_per_request</span><span class="o">=</span><span class="mi">10</span><span class="p">,</span>       <span class="c1"># DashScope's batch limit</span>
+            <span class="n">acknowledge_data_egress</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
+        <span class="p">),</span>
+    <span class="p">},</span>
+<span class="p">)</span>
+<span class="n">steps</span> <span class="o">=</span> <span class="p">[</span><span class="n">embeddings_http_lifecycle_step</span><span class="p">(</span><span class="s2">"https://dashscope.aliyuncs.com/compatible-mode"</span><span class="p">)]</span>
+
+<span class="n">vectors</span> <span class="o">=</span> <span class="k">await</span> <span class="n">ctx</span><span class="o">.</span><span class="n">embeddings</span><span class="o">.</span><span class="n">provider</span><span class="p">(</span><span class="n">EmbeddingsSpec</span><span class="p">(</span><span class="n">name</span><span class="o">=</span><span class="s2">"docs"</span><span class="p">,</span> <span class="n">dimensions</span><span class="o">=</span><span class="mi">1024</span><span class="p">))</span><span class="o">.</span><span class="n">embed</span><span class="p">(</span><span class="n">chunks</span><span class="p">)</span>
+</code></pre></div>
+<p>The base URL leaves out <code>/v1</code>. The module has its own client and its own lifecycle step, so
+an application can embed against one server and generate against another.</p>
+<ul>
+<li><strong>Order and shape.</strong> Inputs go in sequential groups of <code>max_inputs_per_request</code> and come
+  back in input order, matched by each item's <code>index</code>. A reply with a vector of the wrong
+  length, a missing or repeated index, or a value that is not a finite number is refused as
+  <code>infrastructure</code>, code <code>embeddings_dimension_mismatch</code>, rather than written to an index.</li>
+<li><strong>Queries and documents.</strong> Search passes <code>input_kind="query"</code>. <code>input_prefixes</code> puts text
+  before each input of a kind (<code>{"query": "query: "}</code> for E5-style models), and
+  <code>input_kind_body</code> adds request fields per kind (<code>{"query": {"input_type": "query"}}</code>).
+  <code>extra_body</code> adds fields to every request. None of them may name <code>model</code>, <code>input</code>,
+  <code>encoding_format</code> or <code>dimensions</code>, which the provider writes.</li>
+<li><strong>Cost, egress and tenancy</strong> work as for the inference routes: <code>usage.prompt_tokens</code> reaches
+  <code>ctx.inference.metered()</code>, a route refuses to wire until <code>acknowledge_data_egress=True</code>,
+  <code>model</code> may be a per-tenant resolver, and a <code>RoutedInferenceHttpClient</code> gives each tenant
+  its own endpoint.</li>
+</ul>
 <h2 id="sagemaker">SageMaker<a class="headerlink" href="#sagemaker" title="Permanent link">&para;</a></h2>
 <div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">forze_inference.sagemaker</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
     <span class="n">SageMakerInferenceConfig</span><span class="p">,</span>
