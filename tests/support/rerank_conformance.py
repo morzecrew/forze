@@ -6,8 +6,9 @@ before the model is called. A provider can return the right scores and still bre
 one of these, most easily by trusting the server's own order or by letting the server cut.
 
 Both legs score with the mock's query-word overlap, so the expected orders below can be
-read off the texts. The HTTP leg's fake server answers worst first, with ties in reverse,
-so a provider that keeps the server's order fails here.
+read off the texts. The HTTP leg's fake server answers worst first, and lists each tie from
+the highest index down, so a provider that keeps the server's order, or breaks ties by it,
+fails here.
 
 Used by:
 

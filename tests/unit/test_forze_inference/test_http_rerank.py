@@ -41,8 +41,8 @@ def _server(
     path: str = "/v1/rerank",
     usage: dict[str, int] | None = None,
 ) -> Any:
-    """A rerank server scoring by word overlap, answering worst first and ties in reverse:
-    a valid reply whose order a provider must not trust."""
+    """A rerank server scoring by word overlap, answering worst first and each tie from the
+    highest index down: a valid reply whose order a provider must not trust."""
 
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.url.path == path
@@ -51,7 +51,7 @@ def _server(
         scores = word_overlap_scores(body["query"], body["documents"])
         results = sorted(
             ({"index": i, "relevance_score": s} for i, s in enumerate(scores)),
-            key=lambda r: (r["relevance_score"], r["index"]),
+            key=lambda r: (r["relevance_score"], -r["index"]),
         )
         reply: dict[str, Any] = {"results": results, "model": "served-rerank"}
 
@@ -131,6 +131,18 @@ class TestRerankWire:
                 "top_n": 3,
             }
         ]
+
+    def test_the_fake_server_lists_each_tie_from_the_highest_index(self) -> None:
+        # The tie checks here and in the battery prove nothing unless the double lists a
+        # tie against index order: a provider breaking ties by the server's order passes.
+        request = httpx.Request(
+            "POST",
+            "http://reranker/v1/rerank",
+            content=json.dumps({"query": "apple", "documents": ["apple a", "pear", "apple b"]}),
+        )
+        results = json.loads(_server([])(request).content)["results"]
+
+        assert [result["index"] for result in results] == [1, 2, 0]
 
     async def test_ties_are_broken_before_the_cut(self) -> None:
         # The server lists the tie at index 2 before the one at index 0.
