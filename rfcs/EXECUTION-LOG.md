@@ -11179,8 +11179,8 @@ Branch `feat/edge-guard`, PR #1062. §5.1–§5.3 and §5.5–§5.7: the guard, 
 checks, the headers, the refusal rendering, the construction checks and `check_edge_guard`. Row
 16 was `OPEN` and is settled here. No `LOCKED` row was departed from.
 
-**Drift count: 1**, a parameter's name. Nine entries, D-462 to D-470: one `irreducible`, one
-`discovery`, six `spec-gap`, one `drift`.
+**Drift count: 1**, a parameter's name. Ten entries, D-462 to D-470 and D-516: one
+`irreducible`, two `discovery`, six `spec-gap`, one `drift`.
 
 ## D-462 — The Scalar docs page sends its own Content-Security-Policy
 
@@ -11287,3 +11287,16 @@ checks, the headers, the refusal rendering, the construction checks and `check_e
 - **Evidence:** `TestStatusKeyword`.
 - **Class:** `drift`.
 - **Proposed row:** none.
+
+## D-516 — The docs page may connect to the app's API servers
+
+- **Touches:** row 16 (`OPEN`), D-462.
+- **Built:** the docs page's `connect-src` also names the origin of each absolute URL in the
+  app's `servers`, which FastAPI writes into the document and Scalar's requests go to. Before
+  it, the page's own policy blocked a request to an API server on another origin, where the
+  page had sent no policy at all. A templated URL, or one whose host is not a plain host and
+  port, is left out, so a server entry cannot extend or end the source list.
+- **Evidence:** `test_edge_guard.py::test_the_apps_api_servers_are_allowed_to_connect` failed
+  before the change.
+- **Class:** `discovery`, from a review of the PR.
+- **Proposed row:** none; D-462's row gains "and the app's API servers" if accepted.
