@@ -735,8 +735,10 @@ sources still cannot guess one login without limit. A completed login resets its
 the backstop, and makes the pair familiar for `familiar_for` (30 days, restarted by each
 completed login). A familiar pair skips the backstop check, though its failures still count
 toward it, so the owner keeps logging in from a known network while strangers fill the
-backstop. On a new network during such an attack the owner meets the backstop; a passkey is
-the way in, since it counts on its own credential, not the login. Counts already on bare login
+backstop. On a route with a multi-factor policy the first factor's pass resets the pair and makes
+it familiar, since the second factor completes the login on another call; second-factor failures
+count on the ticket's keys as before. On a new network during such an attack the owner meets the
+backstop; a passkey is the way in, since it counts on its own credential, not the login. Counts already on bare login
 keys stop applying to calls with an address, and anything reading lockout counters directly
 sees new keys. Second factors, reauthentication and the current-password check of a password
 change count on the lockout as before.
