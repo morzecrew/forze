@@ -503,6 +503,22 @@ class TestClientScope:
 
         assert refused.value.code == "postgres_session_settings_changed"
 
+    async def test_a_scan_in_the_scope_sets_them_before_every_fetch(
+        self, pg_client: PostgresClient
+    ) -> None:
+        seen: list[tuple[Any, ...]] = []
+
+        async with pg_client.local_settings({"app.x": "inside"}):
+            async for chunk in pg_client.fetch_all_batched(
+                "SELECT current_setting('app.x', true) FROM generate_series(1, 3)",
+                batch_size=1,
+                row_factory="tuple",
+            ):
+                seen += chunk
+                await pg_client.execute("SELECT set_config('app.x', 'changed', true)")
+
+        assert seen == [("inside",)] * 3
+
     async def test_a_scan_sets_the_values_it_was_given(self, pg_client: PostgresClient) -> None:
         values = {"app.x": "given"}
 

@@ -1856,7 +1856,9 @@ class PostgresClient(PostgresClientPort):
         *local_settings* are set transaction-locally before the ``DECLARE`` and before every
         ``FETCH``, passed rather than read from :meth:`local_settings`, whose context a
         generator cannot own: a consumer that stops early would close it in another context.
-        In a caller's transaction, or on a bound connection, they count toward its identity.
+        An enclosing :meth:`local_settings` scope's values, read when the scan starts, are set
+        with them. In a caller's transaction, or on a bound connection, they count toward its
+        identity.
 
         *before* is awaited before the first statement, inside the call: on a routed client,
         inside the tenant client's scope, so whatever it runs goes to the client the scan uses.
@@ -1871,8 +1873,9 @@ class PostgresClient(PostgresClientPort):
         if before is not None:
             await before()
 
-        # Copied once: the identity recorded is then the values every FETCH sets.
-        local_settings = dict(local_settings) if local_settings else None
+        # Merged with the enclosing scope's and copied once: the identity recorded is then the
+        # values every FETCH sets, as the scope sets them before each of its statements.
+        local_settings = {**(self.__ctx_local_settings.get() or {}), **(local_settings or {})}
 
         # A server-side cursor needs a transaction. Reuse an active context
         # transaction (its owner controls commit/rollback); otherwise scope a
