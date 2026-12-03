@@ -103,7 +103,8 @@ def rank_hits(scores: Sequence[float], *, top_n: int | None) -> list[RerankHit]:
     """Scores in input order as hits, best first and ties by index, cut to *top_n*.
 
     The order is applied before the cut, so which of two tied texts survives never depends
-    on the order a model returned them in.
+    on the order a model returned them in. *top_n* is not checked here: run
+    :func:`check_rerank_call` first, as a negative value would drop hits from the end.
     """
 
     hits = sorted(

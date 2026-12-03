@@ -48,7 +48,8 @@ Each `RerankHit` carries:
   per document is `infrastructure`, code `rerank_reply_mismatch`.
 
 `check_rerank_call`, `checked_scores` and `rank_hits` are these rules as functions, for a
-custom adapter registered under `RerankDepKey`.
+custom adapter registered under `RerankDepKey`. Run `check_rerank_call` first: `rank_hits`
+trusts the `top_n` it is given.
 
 ## Implemented by
 
