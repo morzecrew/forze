@@ -28,7 +28,7 @@ from fastapi import APIRouter, Form, Request, Response, UploadFile
 from fastapi.responses import StreamingResponse
 from fastapi.routing import APIRoute
 from pydantic import BaseModel
-from starlette.exceptions import HTTPException
+from starlette.formparsers import MultiPartException
 from starlette.types import Message, Receive
 
 from forze.application.contracts.storage import (
@@ -104,31 +104,41 @@ _MAX_UPLOAD_ATTR: Final[str] = "__forze_max_upload_size__"
 """Endpoint attribute carrying the generated upload route's cap for :class:`_CappedUploadRoute`."""
 
 
-class _BodyOverCap(HTTPException):
-    """Raised by a capped ``receive``; an ``HTTPException`` so FastAPI's body reader re-raises it."""
+class _BodyOverCap(MultiPartException):
+    """Raised by a capped ``receive``.
+
+    A ``MultiPartException``, so Starlette's multipart parser closes the part files it spooled
+    before re-raising. Starlette and FastAPI rewrap it on the way out, so the route reads
+    :attr:`_CappedReceive.passed` rather than the exception's type.
+    """
 
     def __init__(self) -> None:
-        super().__init__(status_code=413)
+        super().__init__("The request body passed the upload cap.")
 
 
-def _capped_receive(receive: Receive, max_size: int) -> Receive:
-    """*receive*, raising :class:`_BodyOverCap` once the body passes *max_size* bytes."""
+class _CappedReceive:
+    """A ``receive`` raising :class:`_BodyOverCap` once the body passes *max_size* bytes."""
 
-    total = 0
+    __slots__ = ("max_size", "passed", "receive", "total")
 
-    async def capped() -> Message:
-        nonlocal total
-        message = await receive()
+    def __init__(self, receive: Receive, max_size: int) -> None:
+        self.receive = receive
+        self.max_size = max_size
+        self.total = 0
+        self.passed = False
+        """Whether the body passed the cap: whatever the request raised after is the cap's."""
+
+    async def __call__(self) -> Message:
+        message = await self.receive()
 
         if message["type"] == "http.request":
-            total += len(message.get("body", b""))
+            self.total += len(message.get("body", b""))
 
-            if total > max_size:
+            if self.total > self.max_size:
+                self.passed = True
                 raise _BodyOverCap
 
         return message
-
-    return capped
 
 
 class _CappedUploadRoute(APIRoute):
@@ -153,13 +163,16 @@ class _CappedUploadRoute(APIRoute):
             if size is not None and size > max_size:
                 raise _upload_too_large(max_size)
 
-            try:
-                return await handler(
-                    Request(request.scope, _capped_receive(request.receive, max_size))
-                )
+            receive = _CappedReceive(request.receive, max_size)
 
-            except _BodyOverCap:
-                raise _upload_too_large(max_size) from None
+            try:
+                return await handler(Request(request.scope, receive))
+
+            except Exception:
+                if receive.passed:
+                    raise _upload_too_large(max_size) from None
+
+                raise
 
         return capped
 

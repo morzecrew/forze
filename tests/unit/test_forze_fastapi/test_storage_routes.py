@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import io
+import tempfile
 from collections.abc import Iterator
 from typing import Any
 from urllib.parse import quote
@@ -14,6 +15,7 @@ import pytest
 pytest.importorskip("fastapi")
 
 import starlette.datastructures
+import starlette.formparsers
 from fastapi import APIRouter, Depends, FastAPI, Request, Response, UploadFile
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
@@ -693,6 +695,25 @@ class TestStorageUploadCap:
 
         assert (status, code) == (422, "upload_too_large")
         assert delivered <= 1000 + _CHUNK < total
+
+    def test_an_aborted_upload_closes_the_parts_it_spooled(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        spooled: list[Any] = []
+
+        class Tracked(tempfile.SpooledTemporaryFile):  # type: ignore[type-arg]
+            def __init__(self, *args: Any, **kwargs: Any) -> None:
+                super().__init__(*args, **kwargs)
+                spooled.append(self)
+
+        monkeypatch.setattr(starlette.formparsers, "SpooledTemporaryFile", Tracked)
+
+        status, code, _, _ = _drive_upload(
+            _build_app("rest", max_upload_size=1000), declare_length=False
+        )
+
+        assert (status, code) == (422, "upload_too_large")
+        assert spooled and all(part.closed for part in spooled)
 
 
 class _TaggingRoute(APIRoute):
