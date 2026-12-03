@@ -517,7 +517,7 @@ class TestTheDocsPage:
 
         response = _client(app).get("/docs")
         policy = response.headers["content-security-policy"]
-        inline = re.findall(r"<script>(.*?)</script>", response.text, re.DOTALL)
+        inline = re.findall(r"<script>(.*?)</script[^>]*>", response.text, re.DOTALL | re.IGNORECASE)
         digest = base64.b64encode(hashlib.sha256(inline[0].encode()).digest()).decode()
 
         assert response.headers.get_list("content-security-policy") == [policy]

@@ -37,7 +37,10 @@ CUSTOM_CSS = f"""
 # hostname while keeping backtracking strictly linear (no nested-quantifier ReDoS).
 _DNS_PATTERN = re.compile(r"^(?:[a-zA-Z0-9-]{1,63}\.)+[a-zA-Z]{2,63}$")
 
-_INLINE_SCRIPT = re.compile(r"<script(?![^>]*\bsrc=)[^>]*>(.*?)</script>", re.DOTALL)
+# Hashes the page's inline scripts for its CSP; any case, and a closing tag with trailing text.
+_INLINE_SCRIPT = re.compile(
+    r"<script(?![^>]*\bsrc=)[^>]*>(.*?)</script[^>]*>", re.DOTALL | re.IGNORECASE
+)
 
 # ....................... #
 
