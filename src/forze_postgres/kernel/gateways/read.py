@@ -244,11 +244,12 @@ class PostgresReadGateway[M: BaseModel](
     ) -> JsonDict | None:
         self._require_params_bound()
 
-        if self.bound_params is None:
-            return await self.client.fetch_one(stmt, params, row_factory=row_factory)
+        async with self._rls():
+            if self.bound_params is None:
+                return await self.client.fetch_one(stmt, params, row_factory=row_factory)
 
-        async with self._bound_params_scope():
-            return await self.client.fetch_one(stmt, params, row_factory=row_factory)
+            async with self._bound_params_scope():
+                return await self.client.fetch_one(stmt, params, row_factory=row_factory)
 
     async def _read_all(
         self,
@@ -259,20 +260,22 @@ class PostgresReadGateway[M: BaseModel](
     ) -> list[JsonDict]:
         self._require_params_bound()
 
-        if self.bound_params is None:
-            return await self.client.fetch_all(stmt, params, row_factory=row_factory)
+        async with self._rls():
+            if self.bound_params is None:
+                return await self.client.fetch_all(stmt, params, row_factory=row_factory)
 
-        async with self._bound_params_scope():
-            return await self.client.fetch_all(stmt, params, row_factory=row_factory)
+            async with self._bound_params_scope():
+                return await self.client.fetch_all(stmt, params, row_factory=row_factory)
 
     async def _read_value(self, stmt: Any, params: Any, *, default: Any = None) -> Any:
         self._require_params_bound()
 
-        if self.bound_params is None:
-            return await self.client.fetch_value(stmt, params, default=default)
+        async with self._rls():
+            if self.bound_params is None:
+                return await self.client.fetch_value(stmt, params, default=default)
 
-        async with self._bound_params_scope():
-            return await self.client.fetch_value(stmt, params, default=default)
+            async with self._bound_params_scope():
+                return await self.client.fetch_value(stmt, params, default=default)
 
     async def _read_batched(
         self,
@@ -283,17 +286,20 @@ class PostgresReadGateway[M: BaseModel](
         row_factory: Literal["dict"] = "dict",
     ) -> AsyncGenerator[list[JsonDict] | list[tuple[Any, ...]]]:
         self._require_params_bound()
+        # Passed to the client rather than scoped here: a consumer that stops early would close
+        # a scope opened in this generator from another context.
+        values = await self._rls_values()
 
         if self.bound_params is None:
             async for batch in self.client.fetch_all_batched(
-                stmt, params, batch_size=batch_size, row_factory=row_factory
+                stmt, params, batch_size=batch_size, row_factory=row_factory, local_settings=values
             ):
                 yield batch
             return
 
         async with self._bound_params_scope():
             async for batch in self.client.fetch_all_batched(
-                stmt, params, batch_size=batch_size, row_factory=row_factory
+                stmt, params, batch_size=batch_size, row_factory=row_factory, local_settings=values
             ):
                 yield batch
 

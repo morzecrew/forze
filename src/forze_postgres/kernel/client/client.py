@@ -458,6 +458,9 @@ class _PendingTx:
     lock: asyncio.Lock = attrs.field(factory=asyncio.Lock)
     """Serializes materialization so concurrent first statements in one scope open
     a single transaction (not one each)."""
+    local_settings: dict[str, str] | None = None
+    """Transaction-local settings carried by :meth:`PostgresClient.carry_local_settings`,
+    set right after ``BEGIN`` at materialization, as the deadline's timeout is."""
 
 
 # ....................... #
@@ -493,6 +496,19 @@ class PostgresClient(PostgresClientPort):
     )
     """Per-scope lazy-transaction state: set on root scope entry, materialized on
     first query. ``None`` outside a lazy root scope (and always in eager mode)."""
+
+    __ctx_local_settings: ContextVar[Mapping[str, str] | None] = attrs.field(
+        factory=lambda: ContextVar("pg_local_settings", default=None),
+        init=False,
+    )
+    """Settings :meth:`local_settings` sets before every statement in its scope."""
+
+    __ctx_identity: ContextVar[dict[str, str] | None] = attrs.field(
+        factory=lambda: ContextVar("pg_tx_identity", default=None),
+        init=False,
+    )
+    """The settings values a root transaction runs as, recorded from the first that sets
+    them; shared by its savepoints, ``None`` outside a transaction."""
 
     __lazy_tx: bool = attrs.field(default=False, init=False)
     """Whether root transaction scopes defer pool checkout to the first query."""
@@ -835,6 +851,9 @@ class PostgresClient(PostgresClientPort):
                     )
                 )
 
+            if pending.local_settings:
+                await self.__set_local(conn, pending.local_settings)
+
             # The connection is reachable via __current_conn through the pending
             # object — NOT bound to __ctx_conn here: this runs in the first query's
             # context, and the matching reset would land in the generator's
@@ -864,6 +883,101 @@ class PostgresClient(PostgresClientPort):
 
     # ....................... #
 
+    @staticmethod
+    async def __set_local(conn: AsyncConnection, values: Mapping[str, str]) -> None:
+        """Set *values* transaction-locally on *conn*, in one statement."""
+
+        calls = sql.SQL(", ").join(
+            sql.SQL("set_config({}, {}, true)").format(sql.Placeholder(), sql.Placeholder())
+            for _ in values
+        )
+        params = [part for item in values.items() for part in item]
+        await conn.execute(sql.SQL("SELECT {}").format(calls), params)
+
+    # ....................... #
+
+    def __record_identity(self, values: Mapping[str, str]) -> None:
+        """Record *values* as the root transaction's identity, or refuse a different one.
+
+        :raises CoreException: ``internal`` outside a transaction; ``precondition``, code
+            ``postgres_session_settings_changed``, when a setting already recorded in this
+            transaction would take another value.
+        """
+
+        identity = self.__ctx_identity.get()
+
+        if identity is None:
+            raise exc.internal("Transaction-local settings need an open transaction.")
+
+        changed = sorted(
+            name for name, value in values.items() if identity.get(name, value) != value
+        )
+
+        if changed:
+            raise exc.precondition(
+                f"This transaction already runs with other values for {', '.join(changed)}; "
+                "one transaction runs as one identity.",
+                code="postgres_session_settings_changed",
+            )
+
+        identity.update(values)
+
+    # ....................... #
+
+    @asynccontextmanager
+    async def local_settings(self, values: Mapping[str, str]) -> AsyncGenerator[None]:
+        """Run the body with *values* set transaction-locally before each of its statements.
+
+        Opens a root transaction when none is open, so a statement that would otherwise run
+        autocommit carries them too. They are set again before every statement rather than
+        trusted from an earlier one: raw SQL may have changed them since, and a rolled-back
+        savepoint takes them with it. The first values set in a root transaction are its
+        identity; a later scope asking for another value of one of them is refused.
+
+        :raises CoreException: ``precondition``, code ``postgres_session_settings_changed``.
+        """
+
+        frozen = dict(values)
+
+        async with nullcontext() if self.is_in_transaction() else self.transaction():
+            self.__record_identity(frozen)
+            token = self.__ctx_local_settings.set(frozen)
+
+            try:
+                yield
+
+            finally:
+                self.__ctx_local_settings.reset(token)
+
+    # ....................... #
+
+    async def carry_local_settings(self, values: Mapping[str, str]) -> None:
+        """Set *values* transaction-locally on the current transaction, once.
+
+        For a transaction manager's root scope, so raw SQL in it sees them. A lazy root that
+        has not run a statement carries them to ``BEGIN``, as it does the deadline's timeout.
+        They count toward the transaction's identity, as :meth:`local_settings` does.
+        """
+
+        if not values:
+            return
+
+        self.__record_identity(values)
+        pending = self.__ctx_pending.get()
+
+        if pending is not None and pending.conn is None:
+            pending.local_settings = {**(pending.local_settings or {}), **values}
+            return
+
+        conn = self.__current_conn()
+
+        if conn is None:
+            raise exc.internal("Transaction-local settings need an open transaction.")
+
+        await self.__set_local(conn, values)
+
+    # ....................... #
+
     @asynccontextmanager
     async def __acquire_conn(self) -> AsyncGenerator[AsyncConnection]:
         """Yields the context-bound connection or a new one from the pool.
@@ -874,12 +988,14 @@ class PostgresClient(PostgresClientPort):
 
         conn = self.__current_conn()
 
-        if conn is not None:
-            yield conn
-            return
+        if conn is None and self.__ctx_pending.get() is not None:
+            conn = await self._materialize_pending()
 
-        if self.__ctx_pending.get() is not None:
-            yield await self._materialize_pending()
+        if conn is not None:
+            if (values := self.__ctx_local_settings.get()) is not None:
+                await self.__set_local(conn, values)
+
+            yield conn
             return
 
         # Out of transaction, a batched scan commits its own short-lived transaction.
@@ -914,14 +1030,17 @@ class PostgresClient(PostgresClientPort):
 
         conn = self.__current_conn()
 
-        if conn is not None:
-            yield conn
-            return
-
         # Inside a lazy root scope, the first statement materializes the pending
         # transaction and rides its connection (transactional, not autocommit).
-        if self.__ctx_pending.get() is not None:
-            yield await self._materialize_pending()
+        if conn is None and self.__ctx_pending.get() is not None:
+            conn = await self._materialize_pending()
+
+        if conn is not None:
+            # Inside local_settings: set them before this statement, on its connection.
+            if (values := self.__ctx_local_settings.get()) is not None:
+                await self.__set_local(conn, values)
+
+            yield conn
             return
 
         # An autocommit statement commits on its own, outside any open read-only root.
@@ -992,6 +1111,8 @@ class PostgresClient(PostgresClientPort):
         token_conn = self.__ctx_conn.set(None)
         token_depth = self.__ctx_depth.set(0)
         token_pending = self.__ctx_pending.set(None)
+        token_settings = self.__ctx_local_settings.set(None)
+        token_identity = self.__ctx_identity.set(None)
 
         try:
             yield
@@ -999,6 +1120,8 @@ class PostgresClient(PostgresClientPort):
             self.__ctx_conn.reset(token_conn)
             self.__ctx_depth.reset(token_depth)
             self.__ctx_pending.reset(token_pending)
+            self.__ctx_local_settings.reset(token_settings)
+            self.__ctx_identity.reset(token_identity)
 
     # ....................... #
 
@@ -1140,11 +1263,16 @@ class PostgresClient(PostgresClientPort):
 
         async with self._acquire() as conn:
             token = self.__ctx_conn.set(conn)
+            # A statement here opens a transaction the pool commits only when the connection
+            # goes back, and a top-level transaction after it is a savepoint inside that one.
+            # So the whole binding runs as one identity, not each transaction in it.
+            token_identity = self.__ctx_identity.set({})
 
             try:
                 yield conn
 
             finally:
+                self.__ctx_identity.reset(token_identity)
                 self.__ctx_conn.reset(token)
 
     # ....................... #
@@ -1311,6 +1439,7 @@ class PostgresClient(PostgresClientPort):
             pending = _PendingTx(options=options, stack=AsyncExitStack())
             token_pending = self.__ctx_pending.set(pending)
             token_depth = self.__ctx_depth.set(1)
+            token_identity = self.__ctx_identity.set({})
 
             try:
                 async with pending.stack:
@@ -1321,6 +1450,7 @@ class PostgresClient(PostgresClientPort):
                 raise
 
             finally:
+                self.__ctx_identity.reset(token_identity)
                 self.__ctx_depth.reset(token_depth)
                 self.__ctx_pending.reset(token_pending)
 
@@ -1329,6 +1459,7 @@ class PostgresClient(PostgresClientPort):
         async with self._acquire() as conn:
             token_conn = self.__ctx_conn.set(conn)
             token_depth = self.__ctx_depth.set(1)
+            token_identity = self.__ctx_identity.set({})
 
             try:
                 if apply_options:
@@ -1345,6 +1476,7 @@ class PostgresClient(PostgresClientPort):
                 if apply_options:
                     await self._restore_transaction_attributes(conn)
 
+                self.__ctx_identity.reset(token_identity)
                 self.__ctx_depth.reset(token_depth)
                 self.__ctx_conn.reset(token_conn)
 
@@ -1702,6 +1834,7 @@ class PostgresClient(PostgresClientPort):
         batch_size: int = 2000,
         row_factory: RowFactory = "dict",
         commit: bool = False,
+        local_settings: Mapping[str, str] | None = None,
     ) -> AsyncGenerator[list[JsonDict] | list[tuple[Any, ...]]]:
         """Execute *query* and yield row chunks of at most *batch_size* rows.
 
@@ -1716,6 +1849,11 @@ class PostgresClient(PostgresClientPort):
         has **no effect** here — the scan always runs inside (and is committed by) the
         reused or wrapping transaction; a reused context transaction's owner controls
         its own commit/rollback as before.
+
+        *local_settings* are set transaction-locally before the ``DECLARE`` and before every
+        ``FETCH``, passed rather than read from :meth:`local_settings`, whose context a
+        generator cannot own: a consumer that stops early would close it in another context.
+        In a caller's transaction they count toward its identity.
         """
 
         if batch_size < 1:
@@ -1730,6 +1868,9 @@ class PostgresClient(PostgresClientPort):
         # delegated to a sub-generator — so that on early termination the ``yield``
         # shares a frame with the ``async with`` blocks and the cursor ``CLOSE`` /
         # transaction unwind run promptly, leaving the connection clean.
+        if local_settings and self.is_in_transaction():
+            self.__record_identity(local_settings)
+
         async with self.__acquire_conn() as conn:
             tx_cm: AbstractAsyncContextManager[Any] = (
                 nullcontext() if self.is_in_transaction() else conn.transaction()
@@ -1739,9 +1880,15 @@ class PostgresClient(PostgresClientPort):
                 name = f"forze_stream_{uuid4().hex}"
 
                 async with conn.cursor(name=name) as cur:
+                    if local_settings:
+                        await self.__set_local(conn, local_settings)
+
                     await cur.execute(query, params)
 
                     while True:
+                        if local_settings:
+                            await self.__set_local(conn, local_settings)
+
                         chunk = await cur.fetchmany(batch_size)
 
                         if not chunk:

@@ -6,7 +6,8 @@ require_psycopg()
 
 # ....................... #
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequence
+from contextlib import asynccontextmanager
 from decimal import Decimal
 from functools import partial
 from typing import Any, Final, final
@@ -194,6 +195,15 @@ class PostgresGateway[M: BaseModel](
     filter_limits: QueryFilterLimits | None = attrs.field(default=None)
     """Optional filter DSL abuse limits."""
 
+    session_values: Callable[[], Mapping[str, str]] | None = attrs.field(default=None)
+    """On a route with row-level security: the transaction-local settings every statement
+    carries, resolved per call, refusing when one cannot be resolved. ``None`` otherwise."""
+
+    rls_check: Callable[["PostgresQualifiedName"], Awaitable[None]] | None = attrs.field(
+        default=None
+    )
+    """Refuses unless row-level security is active on the table the relation resolves to."""
+
     # ....................... #
 
     _qname_cell: OnceCell[PostgresQualifiedName] = attrs.field(
@@ -247,6 +257,42 @@ class PostgresGateway[M: BaseModel](
 
         if cap is not None and cap < 1:
             raise exc.internal("find_many_implicit_limit must be at least 1 when set")
+
+    # ....................... #
+
+    async def _rls_values(self) -> Mapping[str, str] | None:
+        """On a route with row-level security, the settings for this call, once the table is
+        proven to have RLS active; ``None`` on any other route.
+
+        The values are resolved before any statement, so a missing one refuses the call with
+        nothing run.
+        """
+
+        if self.session_values is None:
+            return None
+
+        values = self.session_values()
+
+        if self.rls_check is not None:
+            await self.rls_check(await self._qname())
+
+        return values
+
+    # ....................... #
+
+    @asynccontextmanager
+    async def _rls(self) -> AsyncGenerator[None]:
+        """On a route with row-level security, run the body's statements with the route's
+        settings set before each one, in a transaction; otherwise run it as it is."""
+
+        values = await self._rls_values()
+
+        if values is None:
+            yield
+            return
+
+        async with self.client.local_settings(values):
+            yield
 
     # ....................... #
 

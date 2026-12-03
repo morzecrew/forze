@@ -646,7 +646,16 @@ class PostgresWriteGateway[D: Document, C: BaseDTO, U: BaseDTO](
 
     @asynccontextmanager
     async def _write_tx(self) -> AsyncGenerator[None]:
-        """Use an outer transaction for multi-step writes when the caller has not opened one."""
+        """Use an outer transaction for multi-step writes when the caller has not opened one.
+
+        On a route with row-level security every statement in it carries the route's
+        settings, and the scope opens the transaction itself when none is open.
+        """
+
+        if self.session_values is not None:
+            async with self._rls():
+                yield
+            return
 
         if self.client.is_in_transaction():
             yield
@@ -2295,8 +2304,11 @@ class PostgresWriteGateway[D: Document, C: BaseDTO, U: BaseDTO](
         )
 
         # A plain delete is one statement; a serialized one has to hold its owner across the
-        # read that names it, which takes a transaction.
-        async with self._write_tx() if self.serialized_by else nullcontext():
+        # read that names it, which takes a transaction, and one under row-level security
+        # carries its settings in one.
+        needs_transaction = self.serialized_by or self.session_values is not None
+
+        async with self._write_tx() if needs_transaction else nullcontext():
 
             async def touched() -> Sequence[Any]:
                 return await self._fetch_domains_by_pks([pk], missing_ok=True)

@@ -247,6 +247,70 @@ async with pg.transaction():
 - A key is a signed 64-bit `int`. `advisory_lock_key` derives one that is the same in every
   process. Anything else is refused with `advisory_key_out_of_range`.
 
+### Row-level security
+
+Postgres can filter rows itself: a policy on the table compares each row with a setting the
+transaction carries. Declare which settings forze sets, and mark the routes whose tables have
+policies with `rls=True`:
+
+```python
+pg_deps = PostgresDepsModule(
+    client=pg,
+    session_settings={"app.tenant_id": "tenant_id", "app.user_id": "principal_id"},
+    rw_documents={
+        "records": PostgresDocumentConfig(
+            read=("app", "records"),
+            write=("app", "records"),
+            bookkeeping_strategy="application",
+            rls=True,
+        ),
+    },
+    tx={"main"},
+)
+```
+
+```sql
+ALTER TABLE app.records ENABLE ROW LEVEL SECURITY;
+CREATE POLICY by_tenant ON app.records
+    USING (tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+```
+
+A source is `"tenant_id"`, `"principal_id"`, or a callable of the execution context that returns
+text or `None`. On a route with `rls=True`:
+
+- Every statement runs in a transaction, with the settings set by `set_config(name, value, true)`
+  just before it on its connection. A read that was one autocommit statement gets a short
+  transaction. The settings end with the transaction, so a pooled connection passes nothing to
+  its next caller.
+- A call with a value missing is refused before any statement, with `authentication`, code
+  `postgres_session_value_missing`.
+- One transaction runs as one identity. A statement that asks for another value of a setting the
+  transaction already set is refused with `postgres_session_settings_changed`.
+- A transaction opened on a `tx` route sets every value it can resolve when it starts, so raw SQL
+  in it sees them.
+- Before the first statement on a table, forze checks that row-level security is on. The
+  relation must be a table with RLS enabled and at least one policy, and RLS must be forced when
+  the connecting role owns it. The role must be neither a superuser nor `BYPASSRLS`. A failed
+  check is a `configuration` error, code `postgres_rls_inactive`. The result is kept until the
+  process restarts. The check does not read the policies: `USING (true)` passes.
+- A document cache on the route is refused (`postgres_rls_cache_refused`). A cache hit returns a
+  row without a statement, so no policy checks it.
+
+Write policies with `current_setting(name, true)` and `NULLIF(…, '')`: a connection that once
+set a setting reads it as `''`, not `NULL`, and an unset setting should match no row. Connect as
+a role that does not own the tables, or force RLS on them.
+
+- `rls=True` applies to every relation the route names, history included.
+- A setting name is a custom `<prefix>.<name>`, case-insensitive, outside every route's
+  `param_namespace`.
+- Only document routes carry the settings. Search, analytics, dynamic reads and procedures send
+  none, so a policy like the one above returns them no rows.
+- A `tenant_aware` route keeps its `tenant_id` filter, and its tier stays `tagged`.
+- An autocommit read becomes four round trips: `BEGIN`, the settings, the read and `COMMIT`. In
+  a transaction, each statement adds one.
+- A mock route with `rls=True` refuses the same missing values, but does not evaluate policies.
+  Test policies against Postgres.
+
 ## What it provides
 
 | Contract | Keyed by | Notes |

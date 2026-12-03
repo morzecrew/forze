@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable, Mapping
 from datetime import timedelta
 from typing import Any, Literal, final
 
@@ -381,6 +382,12 @@ class MockDepsModule(DepsModule):
     handler asking for a store it never wired fails at resolution rather than silently
     holding a credential nobody can rotate."""
 
+    session_settings: Mapping[
+        str, Literal["tenant_id", "principal_id"] | Callable[..., str | None]
+    ] = attrs.field(factory=dict)
+    """What a Postgres module's ``session_settings`` would carry, so an ``rls`` route refuses a
+    call with a value missing, with the same code."""
+
     resilience: Literal["passthrough", "real"] = "passthrough"
     domain_events: DomainEventRegistry | None = attrs.field(default=None)
 
@@ -458,6 +465,14 @@ class MockDepsModule(DepsModule):
         # it would not accept can fail open in a decision.
         check_permission_providers(self.permission_providers)
         check_provider_timeout(self.permission_provider_timeout)
+
+        if not self.session_settings and (
+            rls := sorted(str(name) for name, cfg in (self.routes or {}).items() if cfg.rls)
+        ):
+            raise exc.configuration(
+                f"Routes {', '.join(rls)} have row level security but the module declares no "
+                "session_settings for their calls to carry."
+            )
 
         if self.row_locks not in ("claim", "block"):
             # A typo would otherwise run claim mode silently, the opposite of what was asked.
