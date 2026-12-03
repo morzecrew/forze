@@ -107,10 +107,13 @@ def _decode(value: Any) -> Any:
 # ....................... #
 
 
-def encode_payload(mapping: Mapping[str, Any]) -> bytes:
-    """*mapping* as compact JSON, each value tagged with its type where JSON has none."""
+def encode_payload(mapping: Mapping[str, Any], *, sort_keys: bool = False) -> bytes:
+    """*mapping* as compact JSON, each value tagged with its type where JSON has none.
 
-    return json.dumps(_encode(mapping), separators=(",", ":")).encode()
+    :param sort_keys: Write every mapping's keys in order, so equal mappings give equal bytes.
+    """
+
+    return json.dumps(_encode(mapping), separators=(",", ":"), sort_keys=sort_keys).encode()
 
 
 # ....................... #

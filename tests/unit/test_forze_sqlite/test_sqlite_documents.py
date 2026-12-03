@@ -202,6 +202,16 @@ async def test_a_unique_index_refuses_a_second_holder_and_skips_nulls_when_asked
         await notes.create(ThingCreate(login="w", note="n"))
 
 
+def test_equal_mappings_in_another_key_order_hold_one_unique_value() -> None:
+    from forze_sqlite.adapters.documents import _index_key  # pyright: ignore[reportPrivateUsage]
+
+    index = DocumentIndex(fields=("meta",), unique=True)
+    first = _index_key({"meta": {"a": 1, "b": [{"x": 1, "y": 2}]}}, index)
+    second = _index_key({"meta": {"b": [{"y": 2, "x": 1}], "a": 1}}, index)
+
+    assert first == second
+
+
 async def test_concurrent_creates_of_one_unique_value_leave_one_row(store: SqliteStoreHarness) -> None:
     command = store.ctx.document.command(UNIQUE)
     results = await asyncio.gather(

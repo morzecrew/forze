@@ -521,7 +521,7 @@ def _index_key(row: Mapping[str, Any], index: DocumentIndex) -> tuple[Any, ...] 
         hash(key)
 
     except TypeError:
-        return (encode_payload({"k": list(key)}),)
+        return (encode_payload({"k": list(key)}, sort_keys=True),)
 
     return key
 
