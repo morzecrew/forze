@@ -336,6 +336,11 @@ async with pg.transaction():
   enabled triggers, and on a partitioned table one on the table itself or on every partition.
 - **Routed clients** require `introspector_cache_partition_key` on the deps
   module so the catalog cache partitions by tenant.
+- **A routed transaction belongs to its tenant.** Calls nested in it stay on that tenant's
+  client, even after a rotation replaces the client. A call made after the ambient tenant
+  changed is refused with `postgres_tenant_changed_in_transaction`, rather than run on the
+  other tenant's database outside the transaction. `client_scope(tenant_id)` names a tenant
+  deliberately and is not refused.
 - **Connections the server ended.** A restart, a failover, `pg_terminate_backend` or
   `DROP DATABASE … WITH (FORCE)` ends every pooled session at once. The pool pings each
   connection before handing it out, and the first dead one makes it check all its idle

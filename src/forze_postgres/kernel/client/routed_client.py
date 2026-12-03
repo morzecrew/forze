@@ -45,6 +45,9 @@ from .value_objects import (
 RouteWatch = Callable[[str], None]
 """Called with the DSN of a per-tenant pool a :class:`RoutedPostgresClient` opened or closed."""
 
+TENANT_CHANGED_IN_TRANSACTION_CODE = "postgres_tenant_changed_in_transaction"
+"""A routed call for another ambient tenant while a tenant's transaction is open."""
+
 
 @attrs.define(slots=True, kw_only=True)
 class RoutedPostgresClient(DsnRoutedTenantClientBase[PostgresClient], PostgresClientPort):
@@ -187,6 +190,36 @@ class RoutedPostgresClient(DsnRoutedTenantClientBase[PostgresClient], PostgresCl
             self._route_watchers.pop(token, None)
 
         return unwatch
+
+    @asynccontextmanager
+    async def client_scope(self, tenant_id: UUID | None = None) -> AsyncGenerator[PostgresClient]:
+        """The tenant's inner client, refusing another ambient tenant inside an open transaction.
+
+        A scope keeps its tenant's client for every call nested in it, but only for that tenant:
+        a call made after the ambient tenant changed would reach the other tenant's database,
+        outside the open transaction, and commit there on its own. Naming *tenant_id* is a
+        deliberate choice and is not refused.
+
+        :raises CoreException: ``internal`` coded ``postgres_tenant_changed_in_transaction``.
+        """
+
+        if tenant_id is None:
+            tenant_id = self._require_tenant_id()
+
+            for held in self._pool.held_tenants():
+                client = self._pool.peek(held)
+
+                if held != tenant_id and client is not None and client.is_in_transaction():
+                    raise exc.internal(
+                        "The ambient tenant changed while another tenant's Postgres transaction "
+                        "is open; finish the transaction before switching tenants.",
+                        code=TENANT_CHANGED_IN_TRANSACTION_CODE,
+                    )
+
+        async with super().client_scope(tenant_id) as inner:
+            yield inner
+
+    # ....................... #
 
     async def health(self) -> tuple[str, bool]:
         async with self.client_scope() as inner:
