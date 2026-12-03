@@ -38,7 +38,7 @@ HttpEmbeddingsDepsModule(
         ),
     },
 )
-steps = [inference_http_lifecycle_step("https://dashscope.aliyuncs.com/compatible-mode")]
+steps = [embeddings_http_lifecycle_step("https://dashscope.aliyuncs.com/compatible-mode")]
 
 vectors = await ctx.embeddings.provider(EmbeddingsSpec(name="docs", dimensions=1024)).embed(chunks)
 ```
@@ -165,7 +165,10 @@ class HttpEmbeddingsDepsModule(DepsModule):
   module does.
 
 The module binds `EmbeddingsProviderDepKey` per route, so `ctx.embeddings.provider(spec)` and both
-vector engines resolve it by spec name.
+vector engines resolve it by spec name. Its client sits under a key of its own,
+`EmbeddingsHttpClientDepKey`, opened by `embeddings_http_lifecycle_step(base_url)`: the inference
+module binds its client under `InferenceHttpClientDepKey`, and one key holds one client, so sharing
+it would stop an app embedding against one server while generating against another.
 
 ### 5.2 The rerank contract (P2)
 
@@ -311,6 +314,7 @@ scores_comparable_across_requests, extra_body)`. `max_documents_per_request`, wh
 | 12 | `ASSUMED` | More documents than `RerankSpec.max_documents` is a `validation` error before any call, never a truncation. |
 | 13 | `OPEN` | The integration test server for each provider (TEI, Ollama, vLLM), settled by what runs a small model reliably in CI. |
 | 14 | `ASSUMED` | The rerank mock scores by query-word overlap, deterministic, and `MockRerankRegistry` lets a test program a scorer. |
+| 15 | `ASSUMED` | The embeddings module's client has its own dep key and lifecycle step (`EmbeddingsHttpClientDepKey`, `embeddings_http_lifecycle_step`); the inference module's key holds one client, and embeddings often come from a different server than generation. |
 
 ## 12. Phasing
 
