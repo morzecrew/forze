@@ -11170,3 +11170,134 @@ decision on an `OPEN` row with a measurement behind it, classed `discovery`.
 | 0088 | 20 | Accepted | `ASSUMED` | The settings go as a separate statement | D-450 |
 | 0088 | 21 | Accepted | `ASSUMED` | No route is marked "enforced by the database" | D-451 |
 | 0088 | 22 | Accepted | `ASSUMED` | An RLS route refuses any document cache | D-452 |
+
+---
+
+# Unit 62 · RFC 0089 P2 — rerank over a Cohere-style `/v1/rerank` (#1069)
+
+Branch `feat/http-rerank`, PR #1069. §12's P2 in full: the rerank contract, the `cohere` HTTP
+provider, the mock, docs and tests (§5.2–§5.4). Row 10 was `OPEN` and is settled here, with a
+second protocol for DashScope's compatible endpoint; row 13 stays unsettled for rerank as it is for
+embeddings (D-446). No `LOCKED` row was departed from.
+
+**Drift count: 0.** Seven entries, D-529 to D-535: five `spec-gap`, two `discovery`.
+
+## D-529 — DashScope's compatible endpoint serves rerank, so P2 ships it as a second protocol
+
+- **Touches:** row 10 (`OPEN`), "whether DashScope's compatible endpoint serves rerank is checked when P2 starts".
+- **Built:** checked on 2026-12-04 against DashScope's published API reference
+  (help.aliyun.com/en/model-studio/text-rerank-api, docs.qwencloud.com/api-reference/rerank/openai-rerank).
+  It does: `POST {base}/compatible-api/v1/reranks` with `{model, query, documents, top_n, instruct?}`,
+  answering `{results: [{index, relevance_score}], usage: {total_tokens}}`. That is the `cohere` request and reply
+  at a different path: `reranks`, plural, under `/compatible-api` rather than embeddings' `/compatible-mode`. So
+  `protocol="cohere"` cannot reach it. `HttpRerankConfig.protocol` takes `"cohere"` (`/v1/rerank`) or
+  `"dashscope_compatible"` (`/v1/reranks`). Both share one adapter; only the path differs (`RERANK_PATHS` in
+  `src/forze_inference/http/adapters/rerank.py`). `protocol` is required, with no default, as on
+  `HttpInferenceConfig`. DashScope documents its scores as relative to one request, so the docs example leaves
+  `scores_comparable_across_requests` off and sets `max_documents_per_request=500`, its documented limit.
+- **Evidence:** `tests/unit/test_forze_inference/test_http_rerank.py::TestRerankWire::test_the_dashscope_shape_posts_to_its_own_path`.
+  It fails when the `dashscope_compatible` path is set to `/v1/rerank` (sabotage sweep, mutant "dashscope path
+  wrong"). No call was made to the real endpoint. The wire shape is taken from the vendor's docs only.
+- **Class:** `discovery`: the RFC deferred the check to the start of P2, and the answer (same shape, different
+  path) only came from doing it.
+- **Proposed row:** `ASSUMED`. Rerank wire shapes: P2 ships `cohere` (`POST /v1/rerank`) and
+  `dashscope_compatible` (the same request and reply at `POST /v1/reranks`, under DashScope's `/compatible-api`
+  base). TEI's `/rerank` and DashScope's native API are added when a deployment needs them. Supersedes row 10. Awaiting the maintainer.
+
+## D-530 — No served reranker runs in CI either: the provider's conformance leg runs over a fake transport
+
+- **Touches:** row 13 (`OPEN`), §6 "an integration test against a served reranker in a container", and D-446's
+  proposed row for embeddings.
+- **Built:** no container test. The `cohere` leg of the new `rerank` conformance plane runs the shared battery
+  over an `httpx.MockTransport` server. That server scores by the mock's word overlap and answers worst first,
+  with ties in reverse, so a provider that kept the server's order would fail. 33 further unit tests cover the
+  wire, groups, reply refusals, config refusals, budget, tenancy and lifecycle.
+- **Evidence:** D-446 holds for rerank. The candidate servers (TEI, vLLM, Infinity) download model weights from
+  the hub when they start, so a CI job depending on them fails whenever that download does. Also, TEI's
+  `/rerank` is not the `cohere` shape: it takes `texts` and answers a bare list of `{index, score}`. A TEI
+  container would therefore not exercise this protocol at all. The plane's legs are
+  `tests/unit/test_forze_mock/test_mock_rerank.py::test_rerank_battery` and
+  `tests/unit/test_forze_inference/test_http_rerank.py::test_rerank_battery`. `just conformance-check` passes
+  with the plane declared.
+- **Class:** `discovery`: carried over from D-446, and confirmed for the rerank servers.
+- **Proposed row:** `ASSUMED`. No served embeddings or rerank model runs in CI, for now. Both providers are tested
+  over a fake transport speaking their wire shape, because the published server images download weights at start.
+  Weights baked into an image or cached in CI would lift this. Widens D-446's proposed row to rerank, and
+  supersedes row 13. Awaiting the maintainer.
+
+## D-531 — The rerank module has its own client key and lifecycle step
+
+- **Touches:** §5.3, "`HttpRerankDepsModule(client, models=...)` over the same client"; row 15, by analogy.
+- **Built:** "the same client" is read as the same client type (`InferenceHttpClientPort`), not the same key.
+  The module binds its client under `RerankHttpClientDepKey` ("rerank_http_client"), which
+  `rerank_http_lifecycle_step(base_url)` opens and closes. The key and step are exported from
+  `forze_inference.http`.
+- **Evidence:** `TestRerankLifecycle::test_rerank_opens_its_own_client` wires the rerank and embeddings modules
+  together, opens only the rerank step, and shows that only the rerank client is open. It fails when the factory
+  resolves `EmbeddingsHttpClientDepKey` ("shared client key") and when the step opens the wrong key ("step opens
+  wrong key"). Sharing `EmbeddingsHttpClientDepKey` would also make the two modules collide on one plain key when
+  both are wired.
+- **Class:** `spec-gap`: row 15 settled this for embeddings, for a reason that applies to rerank word for word
+  (rerank usually comes from yet another server), but no row says it.
+- **Proposed row:** `ASSUMED`. The rerank module's client has its own dep key and lifecycle step
+  (`RerankHttpClientDepKey`, `rerank_http_lifecycle_step`), as embeddings' does under row 15. Awaiting the maintainer.
+
+## D-532 — A model answer without exactly one finite score per document is refused
+
+- **Touches:** nothing in the table covers this. Row 4 is the embeddings counterpart; row 11's "the wire asks
+  for every score" depends on it.
+- **Built:** `checked_scores` refuses with `infrastructure`, code `rerank_reply_mismatch`, any of these: a
+  `results` that is not a list, a result that is not an object, an index that is not an integer, is a boolean,
+  is out of range or is repeated, a score that is not a finite number, or fewer scores than documents sent. The
+  mock passes a programmed scorer's output through the same check, so a mis-programmed scorer fails where a
+  mis-shaped reply would.
+- **Evidence:** `TestRerankReplyRefusals` (9 cases) and
+  `test_mock_rerank.py::TestMockRerankRegistry::test_a_scorer_that_does_not_fit_fails_as_a_reply_would`
+  (3 cases). Mutants removing the range, repeat, boolean, finite, count and list checks each fail at least one.
+- **Class:** `spec-gap`: without the check, a server that drops scores leaves the tie order and the group merge of
+  row 11 resting on whatever came back, and the spec does not say what to do.
+- **Proposed row:** `ASSUMED`. A rerank reply must hold exactly one finite score per document sent, by `index`.
+  Otherwise it is `infrastructure`, code `rerank_reply_mismatch`. The mock checks a programmed scorer the same way. Awaiting the maintainer.
+
+## D-533 — Call refusals: a `top_n` below 1 is refused, and both refusals carry codes
+
+- **Touches:** row 12 (`ASSUMED`), which names the kind (`validation`) but no code; nothing covers `top_n`'s range.
+- **Built:** `check_rerank_call` runs before any budget check, model resolution or call. It refuses a `top_n`
+  that is not an integer of at least 1, booleans included (`validation`, `rerank_invalid_top_n`), and more
+  documents than `RerankSpec.max_documents` (`validation`, `rerank_too_many_documents`). A `top_n` larger than
+  the document count returns every hit. `RerankSpec.max_documents` below 1 is refused at construction
+  (`configuration`).
+- **Evidence:** battery checks `check_a_top_n_below_one_is_refused_first` and
+  `check_more_documents_than_the_spec_allows_are_refused_first` on both legs, and
+  `test_rerank.py::test_a_spec_cap_below_one_is_refused`. Mutants "no top_n refusal", "bool top_n allowed",
+  "no max_documents refusal" and "spec cap unchecked" each fail.
+- **Class:** `spec-gap`: the port takes `top_n: int | None`, and the spec does not say what 0 or a negative means.
+- **Proposed row:** `ASSUMED`. `top_n` is `None` or an integer of at least 1, otherwise `validation`
+  (`rerank_invalid_top_n`) before any call. Over `max_documents` is `rerank_too_many_documents`. Awaiting the maintainer.
+
+## D-534 — Rerank token usage reaches the inference meter, from `prompt_tokens` or `total_tokens`
+
+- **Touches:** §4's goal "usage on the meter"; §5.3 is silent.
+- **Built:** each request's `usage.prompt_tokens`, or `usage.total_tokens` when the server reports only that
+  (vLLM, DashScope), goes to `record_inference_usage(model, input_tokens=...)` and onto the span as input tokens.
+  Every token a rerank spends is input. Cohere's `meta.billed_units.search_units` is not tokens, and is not
+  recorded.
+- **Evidence:** `TestRerankWire::test_usage_reaches_the_meter_per_request[prompt]` and `[total-only]`. The second
+  fails without the fallback (mutant "no total_tokens fallback").
+- **Class:** `spec-gap`: the goal states it, but the section on the provider does not say which field counts.
+- **Proposed row:** `ASSUMED`. Rerank token usage goes to `record_inference_usage` as input tokens, from
+  `usage.prompt_tokens`, else `usage.total_tokens`. Search units are not recorded. Awaiting the maintainer.
+
+## D-535 — The ordering and checks are public helpers on the contract
+
+- **Touches:** §5.2 (the contract surface), row 9.
+- **Built:** `forze.application.contracts.rerank` exports `check_rerank_call`, `checked_scores`, `rank_hits` and
+  `reply_mismatch`, with the three codes, beside the port, spec, hit and key. The mock and the HTTP provider both
+  use them, so the order (descending score, ties by index, applied before the cut) exists in one place, ready for
+  P3 and P4. The HTTP provider appends each group's scores in input order, so group offsets come from the
+  positions and are not added by hand.
+- **Evidence:** the battery runs against both adapters through these helpers. Mutants in `rank_hits` ("ties by
+  higher index", "no sort", "no top_n cut") fail on both legs, and "groups lose offsets" fails
+  `test_grouped_hits_index_the_calls_own_documents`.
+- **Class:** `spec-gap`: the spec defines the port but not where its shared rules live.
+- **Proposed row:** none. This is a placement choice, and it is reversible without breaking callers of the port.
