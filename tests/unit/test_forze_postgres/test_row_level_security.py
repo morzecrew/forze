@@ -13,6 +13,8 @@ import pytest
 
 pytest.importorskip("psycopg")
 
+from pydantic import BaseModel
+
 from forze.application.contracts.authn import AuthnIdentity
 from forze.application.contracts.cache import CacheSpec
 from forze.application.contracts.document import DocumentSpec
@@ -20,7 +22,7 @@ from forze.application.contracts.tenancy import TenantIdentity
 from forze.base.exceptions import CoreException
 from forze.domain.models import BaseDTO, CreateDocumentCmd, Document, ReadDocument
 from forze.testing import context_from_modules
-from forze_mock import MockDepsModule
+from forze_mock import MockDepsModule, MockQueryParamsRegistry
 from forze_mock.execution.configs import MockRouteConfig
 from forze_postgres.execution.deps import PostgresDepsModule
 from forze_postgres.execution.deps.configs import (
@@ -305,6 +307,21 @@ class TestMockRefusal:
 
         with pytest.raises(CoreException, match="must return text or None"):
             await ctx.document.command(_spec()).create(_CreateNote(title="x"))
+
+    async def test_a_parametrized_read_refuses_a_missing_value(self) -> None:
+        class Window(BaseModel):
+            window: str = "w"
+
+        spec: DocumentSpec[Any, Any, Any, Any] = DocumentSpec(
+            name="notes", read=_NoteRead, query_params=Window
+        )
+        registry = MockQueryParamsRegistry().on("notes", lambda _params, _state: [])
+        ctx = self._ctx(session_settings={"app.user": "principal_id"}, query_param_sources=registry)
+
+        with pytest.raises(CoreException) as refused:
+            await ctx.document.query(spec).with_parameters(Window()).find_many()
+
+        assert refused.value.code == "postgres_session_value_missing"
 
     async def test_with_every_value_the_call_runs(self) -> None:
         ctx = self._ctx(session_settings={"app.user": "principal_id"})

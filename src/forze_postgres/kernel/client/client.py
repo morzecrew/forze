@@ -887,6 +887,7 @@ class PostgresClient(PostgresClientPort):
     async def __set_local(conn: AsyncConnection, values: Mapping[str, str]) -> None:
         """Set *values* transaction-locally on *conn*, in one statement."""
 
+        # With no values this is a bare SELECT, which Postgres accepts.
         calls = sql.SQL(", ").join(
             sql.SQL("set_config({}, {}, true)").format(sql.Placeholder(), sql.Placeholder())
             for _ in values

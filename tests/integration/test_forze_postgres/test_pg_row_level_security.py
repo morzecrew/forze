@@ -481,6 +481,10 @@ class TestClientScope:
             both = "SELECT current_setting('app.x', true) || current_setting('app.y', true)"
             assert await pg_client.fetch_value(both) == "ab"
 
+    async def test_an_empty_scope_runs_its_statements(self, pg_client: PostgresClient) -> None:
+        async with pg_client.local_settings({}):
+            assert await pg_client.fetch_value("SELECT 1") == 1
+
 
 # ....................... #
 
