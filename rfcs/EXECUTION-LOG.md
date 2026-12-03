@@ -11170,3 +11170,115 @@ decision on an `OPEN` row with a measurement behind it, classed `discovery`.
 | 0088 | 20 | Accepted | `ASSUMED` | The settings go as a separate statement | D-450 |
 | 0088 | 21 | Accepted | `ASSUMED` | No route is marked "enforced by the database" | D-451 |
 | 0088 | 22 | Accepted | `ASSUMED` | An RLS route refuses any document cache | D-452 |
+
+---
+
+# Unit 61 · RFC 0091 — startup schema checks by default (#1068)
+
+Branch `feat/startup-schema-checks`, PR #1068. §12's one PR in full: the core protocols and the
+runtime's handling, the Postgres contribution and expectations, the lifecycle module's
+`documents`/`specs`, the refusal message, tests and docs. Rows 5 and 8 were `OPEN` and are settled
+here; rows 4 and 14 are departed from. No `LOCKED` row was departed from.
+
+**Drift count: 0.** Six entries, D-523 to D-528: three `spec-gap`, three `discovery`.
+
+## D-523 — A contributed step orders after the pool through the existing `postgres.client` capability
+
+- **Touches:** row 5 (`OPEN`), §5.1.
+- **Built:** the step `PostgresDepsModule` contributes declares `requires=("postgres.client",)`, the
+  capability every Postgres pool step already provides (`postgres_lifecycle_step`,
+  `routed_postgres_lifecycle_step`) and the hand-built document step already requires. The graph
+  builder lets one step provide a capability, so it names the one pool step of the plan whatever
+  its id. No new tag, no step-id lookup.
+- **Evidence:** `tests/unit/test_forze_postgres/test_startup_schema_checks.py::TestTheFrameworkStep::test_it_validates_the_framework_routes_after_the_pool`; `tests/unit/test_forze/application/execution/test_lifecycle_contributors.py::TestContributedSteps::test_a_contributed_step_joins_the_plan_after_the_step_it_requires`; `tests/integration/test_forze_postgres/test_pg_startup_schema_checks.py::test_the_same_table_with_the_column_boots`. Removing the contributed step from the plan fails the core and integration tests (sabotage sweep, `sabotage-0091.py`).
+- **Class:** `spec-gap`: the RFC offered a new `postgres.pool:<client id>` tag without noting that
+  `GraphStep.requires`/`provides` already express exactly this.
+- **Proposed row:** `ASSUMED` — a contributed Postgres step requires `postgres.client`; a plan with
+  no step providing it is refused at runtime construction, as the hand-built step's is today.
+
+## D-524 — The release a framework column arrived in is a table in forze_postgres
+
+- **Touches:** row 8 (`OPEN`), §5.5.
+- **Built:** `FRAMEWORK_COLUMNS_SINCE` in `forze_postgres/kernel/catalog/owned/documents.py`,
+  beside `DOCUMENT_TABLES_SINCE`, keyed by framework spec name
+  (`AuthzResourceName.PRINCIPAL_ROLE_BINDINGS` → `{"scope_tenant_id": "0.25.0"}`).
+  `postgres_document_schema_specs` copies the entry onto `PostgresDocumentSchemaSpec.columns_since`
+  for a spec catalogued as `FRAMEWORK`, and the missing-column refusal names the release.
+- **Evidence:** `tests/unit/test_forze_postgres/test_startup_schema_checks.py::TestTheReleaseAFrameworkColumnArrivedIn` (the table's key and column are pinned to `principal_role_binding_spec`; a framework registration carries the release, an author one does not; the refusal names it) and `tests/integration/test_forze_postgres/test_pg_startup_schema_checks.py::test_a_role_binding_table_without_its_tenant_column_refuses_the_boot`. Dropping the lookup, applying it to author specs, or dropping it from the message each fails a test.
+- **Class:** `discovery`: the two options the RFC offered both fail on contact: "on the spec" is
+  ruled out by the RFC's own scope (no `DocumentSpec` change), and a table beside the identity specs
+  cannot reach forze_postgres (import contract "Nothing imports forze_identity"). A third option,
+  an `Annotated` marker on the model field, was rejected: `_validated_fields` in
+  `forze/application/contracts/document/specs.py` counts any unknown field metadata as validation,
+  which would change how the role-binding model's writes are classified.
+- **Proposed row:** `ASSUMED` — the releases are recorded in forze_postgres, keyed by framework spec
+  name, beside the document tables' first release.
+
+## D-525 — Steps mark what they check with `covers` only; the expectation is a `WiringFinding`
+
+- **Touches:** row 4 (`ASSUMED`), §5.2.
+- **Built:** `LifecycleStep.covers: frozenset[str]` holds the finding targets a step checks
+  (`postgres_document:<route>`). A contributor's expectations are `WiringFinding`s, each reported
+  unless some plan step covers its target. No `StartupExpectation` type and no `provides` tag.
+- **Evidence:** `tests/unit/test_forze/application/execution/test_lifecycle_contributors.py::TestExpectationsNoStepCovers::test_a_covering_step_meets_its_target_and_only_that_one`, `test_an_application_step_meets_them_as_a_contributed_one_does`; `tests/unit/test_forze_postgres/test_startup_schema_checks.py::TestOneArgumentWiring::test_documents_with_specs_validates_the_application_routes`. Ignoring `covers`, or removing it from the validation step, fails them.
+- **Class:** `discovery`: `GraphStep.provides` already exists as a capability tuple and the graph
+  builder refuses a capability provided by two steps, so the contributed framework step and an
+  application's own document step could not both declare `provides={"postgres.document_schema"}`.
+  The tag also adds nothing a target does not already say: the target names its kind
+  (`postgres_document:`). A finding is what an unmet expectation becomes, so it is the expectation.
+- **Proposed row:** `ASSUMED` — deps modules declare expected `WiringFinding`s; steps declare the
+  targets they `cover`; an uncovered expectation is reported on the posture channel.
+
+## D-526 — Expectations are computed with the spec registry at construction
+
+- **Touches:** row 14 (`ASSUMED`), §5.1, §5.3.
+- **Built:** `LifecycleContributor` has two methods, `lifecycle_steps(specs)` and
+  `startup_expectations(specs)`. The deps registry collects the contributing modules at freeze and
+  carries them on `FrozenDepsRegistry.lifecycle_contributors`; the runtime calls both at
+  construction.
+- **Evidence:** `tests/unit/test_forze_postgres/test_startup_schema_checks.py::TestEveryRouteIsExpected` (four rule cases, plus the runtime-level refusal for no registry and for a partitioned introspector); `tests/unit/test_forze/application/execution/test_lifecycle_contributors.py::TestContributedSteps::test_the_frozen_registry_carries_its_contributing_modules`, `test_built_deps_carry_none`. Dropping either rule, or the contributor collection at freeze, fails them.
+- **Class:** `spec-gap`: the rule must name the cause (`the runtime has no spec registry`), and only
+  the runtime knows whether it has one; values collected at freeze could not say it.
+- **Proposed row:** `ASSUMED` — contributors are collected at freeze and carried on
+  `FrozenDepsRegistry`; their steps and expectations are computed at construction, given the
+  runtime's spec registry.
+
+## D-527 — `check_wiring` sees the startup findings through `ExecutionRuntime.scope_deps`
+
+- **Touches:** nothing in the table covers this (§5.3 says `check_wiring` reports them).
+- **Built:** `check_wiring` reads module findings from its context's deps, and a context built
+  from modules or from `runtime.deps` knows no lifecycle plan. The runtime now attaches the
+  unmet expectations to the registry its scopes resolve from, exposed as
+  `ExecutionRuntime.scope_deps` (the inventory guard already lived there). A context resolved from
+  it, or one a scope minted (`runtime.get_context`, as facade factories use), carries them. The
+  wiring docs now resolve `runtime.scope_deps`.
+- **Evidence:** `tests/unit/test_forze/application/execution/test_lifecycle_contributors.py::TestExpectationsNoStepCovers::test_check_wiring_reports_them_from_the_scope_deps`. Not attaching the findings to the scope deps fails it.
+- **Class:** `spec-gap`: the RFC did not say how a check that never sees the plan could report
+  what the plan leaves uncovered.
+- **Proposed row:** `ASSUMED` — the runtime attaches its unmet expectations to the registry its
+  scopes resolve from (`scope_deps`); `check_wiring` reports them for a context resolved from it.
+
+## D-528 — `runtime.lifecycle` is the plan with the contributed steps
+
+- **Touches:** nothing in the table covers this.
+- **Built:** the constructor still takes `lifecycle=`; the attribute reads the plan with the
+  contributed steps merged, so startup, shutdown, the FLEET/SERVERLESS checks and the exit-budget
+  log in forze_fastapi all see the step that runs.
+- **Evidence:** `tests/unit/test_forze/application/execution/test_lifecycle_contributors.py::TestContributedSteps::test_startup_runs_the_contributed_step` and the `runtime.lifecycle.graph` assertions in the core, unit and integration tests.
+- **Class:** `discovery`: the runtime is frozen, and every reader of `runtime.lifecycle` would
+  otherwise miss a step that runs.
+- **Proposed row:** none.
+
+## Close-out: `LOCKED` rows
+
+- **Row 1, honored.** With a spec registry and a static, unpartitioned introspector,
+  `PostgresDepsModule` adds a step validating every bound route catalogued `FRAMEWORK`, and a
+  missing column raises `postgres_schema_validation_failed` at startup. Nothing reads leniently.
+  Without a registry, or behind a partitioned introspector, the routes are findings (rows 11, 12).
+  Evidence: `test_pg_startup_schema_checks.py::test_a_role_binding_table_without_its_tenant_column_refuses_the_boot`.
+- **Row 6, honored.** The runtime passes the unmet expectations to `ProductionPosture.enforce`
+  with the module findings, so `Exempt` and `non_production` apply unchanged; with no posture, or
+  in a non-production environment, it logs them once at construction. The posture's strict
+  default is untouched. Evidence: `test_lifecycle_contributors.py::TestExpectationsNoStepCovers`
+  (`test_production_refuses_each_one`, `test_an_exemption_accepts_its_target_and_not_its_neighbour`,
+  `test_outside_production_they_are_logged_once`).
