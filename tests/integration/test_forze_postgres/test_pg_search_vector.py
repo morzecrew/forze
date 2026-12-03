@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import json
 from uuid import UUID, uuid4
 
+import httpx
 import pytest
 from pydantic import BaseModel
 
@@ -16,6 +18,12 @@ from forze.application.contracts.querying import QueryFilterExpression
 from forze.application.contracts.search import SearchQueryDepKey, SearchSpec
 from forze.application.execution import Deps, ExecutionContext
 from forze.base.exceptions import CoreException, ExceptionKind
+from forze_inference.http import (
+    ConfigurableHttpEmbeddings,
+    EmbeddingsHttpClientDepKey,
+    HttpEmbeddingsConfig,
+    InferenceHttpClient,
+)
 from forze_mock import MockHashEmbeddingsProvider
 from forze_postgres.adapters.search import PostgresVectorSearchAdapter
 from forze_postgres.adapters.search._vector_sql import vector_param_literal
@@ -1057,3 +1065,77 @@ async def test_a_search_without_embeddings_ranks_by_query_vector_only(
 
     assert caught.value.kind is ExceptionKind.PRECONDITION
     assert caught.value.code == "search_query_vector_required"
+
+
+# ....................... #
+
+
+@pytest.mark.asyncio
+async def test_vector_search_through_the_http_embeddings_provider(
+    pgvector_client: PostgresClient,
+) -> None:
+    """Search embeds the query through ``HttpEmbeddingsDepsModule``'s provider, as a query."""
+    await _ensure_vector_extension(pgvector_client)
+
+    suffix = uuid4().hex[:12]
+    table = f"vec_http_{suffix}"
+    a_id, b_id = uuid4(), uuid4()
+    axes = {"alpha": [1.0, 0.0, 0.0], "beta": [0.0, 1.0, 0.0]}
+    seen: list[list[str]] = []
+
+    def server(request: httpx.Request) -> httpx.Response:
+        inputs = json.loads(request.content)["input"]
+        seen.append(inputs)
+        data = [
+            {"index": i, "embedding": axes[text.removeprefix("query: ")]}
+            for i, text in enumerate(inputs)
+        ]
+        return httpx.Response(200, json={"data": data})
+
+    client = InferenceHttpClient()
+    await client.initialize("http://embedder", transport=httpx.MockTransport(server))
+
+    await pgvector_client.execute(
+        f"CREATE TABLE {table} (id uuid PRIMARY KEY, label text NOT NULL, emb vector(3) NOT NULL)"
+    )
+    await pgvector_client.execute(
+        f"""
+        INSERT INTO {table} (id, label, emb)
+        VALUES (%(a)s, 'a', '{vector_param_literal(axes["alpha"])}'::vector),
+               (%(b)s, 'b', '{vector_param_literal(axes["beta"])}'::vector)
+        """,
+        {"a": a_id, "b": b_id},
+    )
+
+    ctx = context_from_deps(
+        Deps.plain(
+            {
+                PostgresClientDepKey: pgvector_client,
+                PostgresIntrospectorDepKey: PostgresIntrospector(client=pgvector_client),
+                SearchQueryDepKey: ConfigurablePostgresSearch(
+                    config=PostgresSearchConfig(
+                        index=("public", f"idx_{table}"),
+                        read=("public", table),
+                        heap=("public", table),
+                        engine=VectorEngine(
+                            column="emb", dimensions=3, embeddings_name="vec_test"
+                        ),
+                    )
+                ),
+                EmbeddingsProviderDepKey: ConfigurableHttpEmbeddings(
+                    config=HttpEmbeddingsConfig(
+                        model="text-embedding-v4",
+                        input_prefixes={"query": "query: "},
+                        acknowledge_data_egress=True,
+                    )
+                ),
+                EmbeddingsHttpClientDepKey: client,
+            }
+        )
+    )
+    spec = SearchSpec(name="vector_http", model_type=VecDoc, fields=["id", "label"])
+
+    page = await ctx.search.query(spec).search_page("beta")
+
+    assert [hit.id for hit in page.hits] == [b_id, a_id]
+    assert seen == [["query: beta"]]

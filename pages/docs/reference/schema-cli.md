@@ -14,7 +14,8 @@ forze schema sql   --deps MODULE:ATTR [--specs MODULE:ATTR] [--tenant UUID ...]
 forze schema diff  --deps MODULE:ATTR [--specs MODULE:ATTR] [--tenant UUID ...] [--check] [--keep-retired]
 ```
 
-`--deps` names a `PostgresDepsModule`, or a sequence holding exactly one. Both commands
+`--deps` names a `PostgresDepsModule`, or a sequence holding exactly one, or a callable taking
+no arguments that returns either; `--specs` may name such a callable too. Both commands
 cover the store tables it configures: `durable_run`, `durable_step` and `durable_schedule`;
 each route of `outboxes`, with its `delivery_log`; `hlc_checkpoint`; each route of
 `inboxes`, `idempotencies` and `counters`; `principal_epochs`; and `rotating_credentials`.
