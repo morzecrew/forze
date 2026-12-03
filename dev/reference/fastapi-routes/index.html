@@ -7903,7 +7903,9 @@ the outbound browser-side default. Inbound, <code>CookieTokenAuthn</code> ships 
 server-side CSRF gate <strong>on by default</strong> (<code>CookieCsrf</code>): a request using either
 cookie on an unsafe method must prove a same-host origin via <code>Origin</code> (or
 <code>Referer</code>), so the defense holds even when a proxy strips <code>SameSite</code> or a
-<code>samesite="none"</code> deployment relies on it. The middleware applies it to the
+<code>samesite="none"</code> deployment relies on it. Same host means the hostname and port
+in <code>Host</code>; a request that arrived over <code>https</code> takes only an <code>https</code> origin, and a
+browser's <code>Sec-Fetch-Site: cross-site</code> never counts. The middleware applies it to the
 access cookie. Login, logout and refresh apply the same ingress's gate to every
 request, with or without a cookie (the default gate if no <code>CookieTokenAuthn</code> reads
 the carrier's <code>access_cookie</code>), so the settings below cover all three. A cross-origin frontend (a SPA on
