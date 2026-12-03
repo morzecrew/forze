@@ -21,7 +21,7 @@ from forze.application.contracts.authn import AuthnIdentity
 from forze.application.contracts.document import DocumentSpec, UpsertItem
 from forze.application.contracts.tenancy import TenantIdentity
 from forze.application.execution import ExecutionContext
-from forze.base.exceptions import CoreException
+from forze.base.exceptions import CoreException, ExceptionKind
 from forze.domain.models import BaseDTO, CreateDocumentCmd, Document, ReadDocument
 from forze.testing import context_from_modules
 from forze_postgres.execution.deps import PostgresDepsModule
@@ -228,6 +228,37 @@ class TestStatementsCarryTheSettings:
             await ctx.document.command(_SPEC).kill(note.id)
 
         assert await _rows(pg_client, name) == 0
+
+    async def test_a_deferred_reference_refuses_a_kill_as_a_conflict(
+        self, app_role: Any, pg_client: PostgresClient
+    ) -> None:
+        client, table = app_role
+        ctx, tenant = _ctx(client, name := await table()), uuid4()
+        refs = f"rls_refs_{uuid4().hex[:12]}"
+
+        with _as(ctx, tenant):
+            note = await ctx.document.command(_SPEC).create(_CreateNote(title="cited"))
+
+        # A NO ACTION key checked at commit, which the route's settings transaction holds.
+        await pg_client.execute(
+            f"CREATE TABLE public.{refs} (note_id uuid REFERENCES public.{name} (id) "
+            "DEFERRABLE INITIALLY DEFERRED)"
+        )
+
+        try:
+            await pg_client.execute(f"INSERT INTO public.{refs} VALUES ('{note.id}')")
+
+            for kill in (
+                lambda: ctx.document.command(_SPEC).kill(note.id),
+                lambda: ctx.document.command(_SPEC).kill_many([note.id]),
+            ):
+                with _as(ctx, tenant), pytest.raises(CoreException) as caught:
+                    await kill()
+
+                assert caught.value.kind is ExceptionKind.CONFLICT
+                assert await _rows(pg_client, name) == 1
+        finally:
+            await pg_client.execute(f"DROP TABLE public.{refs}")
 
     async def test_another_tenant_cannot_kill_it(
         self, app_role: Any, pg_client: PostgresClient

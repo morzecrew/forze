@@ -2276,8 +2276,21 @@ class PostgresWriteGateway[D: Document, C: BaseDTO, U: BaseDTO](
             and the in-memory store do (see :func:`still_referenced`).
         """
 
-        try:
+        async with self._referenced_as_conflict():
             return await self.client.execute(stmt, params, return_rowcount=True)
+
+    # ....................... #
+
+    @asynccontextmanager
+    async def _referenced_as_conflict(self) -> AsyncGenerator[None]:
+        """Raise a foreign-key refusal of a delete in the body as ``conflict``.
+
+        Wrapped around a delete's own transaction too, so a ``DEFERRABLE INITIALLY DEFERRED``
+        key that refuses at its commit reads as the statement-time refusal does.
+        """
+
+        try:
+            yield
 
         except CoreException as error:
             # Also catches a foreign-key violation an AFTER DELETE trigger raises; accepted.
@@ -2308,7 +2321,10 @@ class PostgresWriteGateway[D: Document, C: BaseDTO, U: BaseDTO](
         # carries its settings in one.
         needs_transaction = self.serialized_by or self.session_values is not None
 
-        async with self._write_tx() if needs_transaction else nullcontext():
+        async with (
+            self._referenced_as_conflict(),
+            self._write_tx() if needs_transaction else nullcontext(),
+        ):
 
             async def touched() -> Sequence[Any]:
                 return await self._fetch_domains_by_pks([pk], missing_ok=True)
@@ -2333,7 +2349,7 @@ class PostgresWriteGateway[D: Document, C: BaseDTO, U: BaseDTO](
         if len(pks) != len(set(pks)):
             raise exc.precondition("Primary keys must be unique")
 
-        async with self._write_tx():
+        async with self._referenced_as_conflict(), self._write_tx():
 
             async def touched() -> Sequence[Any]:
                 return await self._fetch_domains_by_pks(list(pks), missing_ok=True)
