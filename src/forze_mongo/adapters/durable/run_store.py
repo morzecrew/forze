@@ -1116,6 +1116,15 @@ class MongoDurableRunStore(
 
     # ....................... #
 
+    async def get_run(self, run_id: str) -> DurableRunRecord | None:
+        coll = await self._collection()
+        # Scoped as list_runs is: a bound tenant sees only its own runs.
+        row = await self.client.find_one(coll, {"_id": run_id, **self._tenant_filter()})
+
+        return None if row is None else await self._listed(row)
+
+    # ....................... #
+
     async def _finish(
         self,
         run_id: str,

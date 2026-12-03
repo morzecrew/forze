@@ -245,6 +245,7 @@ class TestPostgresDurableRunStore:
 
         assert await run_unreadable_listing_scenario(store_for) == {
             "listed": [("kept", {"n": 1}, False), ("lost", None, True)],
+        "got": ("lost", None, True),
             "passing_fault": "test.kms_throttled",
             "no_cipher": PAYLOAD_CIPHER_MISSING_CODE,
         }

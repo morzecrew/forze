@@ -1065,6 +1065,31 @@ class PostgresDurableRunStore(
 
     # ....................... #
 
+    async def get_run(self, run_id: str) -> DurableRunRecord | None:
+        table = await self._table()
+        params: dict[str, object] = {"run_id": run_id}
+        clauses: list[sql.Composable] = [sql.SQL("run_id = %(run_id)s")]
+
+        # Scoped as list_runs is: a bound tenant sees only its own runs.
+        tenant_id = self._tenant_id_for_resolve()
+
+        if tenant_id is not None:
+            clauses.append(sql.SQL("tenant_id = %(tenant_id)s"))
+            params["tenant_id"] = tenant_id
+
+        row = await self.client.fetch_one(
+            sql.SQL("SELECT {columns} FROM {table} WHERE {where}").format(
+                columns=sql.SQL(_COLUMNS),
+                table=table.ident(),
+                where=sql.SQL(" AND ").join(clauses),
+            ),
+            params,
+        )
+
+        return None if row is None else await self._listed(row)
+
+    # ....................... #
+
     async def _finish(
         self,
         run_id: str,

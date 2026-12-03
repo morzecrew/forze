@@ -271,6 +271,15 @@ class DurableRunAdminPort(Protocol):
         """
         ...  # pragma: no cover
 
+    def get_run(self, run_id: str) -> Awaitable[DurableRunRecord | None]:
+        """The run *run_id*, or ``None`` when it is unknown or another tenant's.
+
+        Scoped and decrypted as :meth:`list_runs` scopes and decrypts: with a tenant bound only its
+        runs are visible, and a run whose payloads cannot be decrypted comes back without them,
+        with :attr:`~DurableRunRecord.payloads_unreadable` set.
+        """
+        ...  # pragma: no cover
+
     def request_cancel(self, run_id: str) -> Awaitable[bool]:
         """Ask a run to stop; return whether the ask was recorded.
 

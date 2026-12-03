@@ -153,6 +153,12 @@ async def run_list_scenario(store: DurableRunStorePort) -> dict[str, Any]:
     by_name = await admin.list_runs(name="fn0", limit=10)
     out["by_name_count"] = len(by_name.records)
 
+    known = await admin.get_run(mid.run_id)
+    out["get_known"] = (
+        None if known is None else (known.name, known.status.value, known.output_json)
+    )
+    out["get_unknown"] = await admin.get_run(str(uuid4())) is None
+
     # A page of nothing is a caller error, not an empty page: every engine refuses it the
     # same way, so a boundary that slipped through would be one engine's private behaviour.
     try:
@@ -844,16 +850,18 @@ async def run_unreadable_listing_scenario(
     sealing = _tenant_keyring(MockKeyManagement())
 
     await store_for(healthy, sealing).enqueue("kept", input_json={"n": 1})
-    await store_for(offboarded, sealing).enqueue("lost", input_json={"n": 2})
+    lost = await store_for(offboarded, sealing).enqueue("lost", input_json={"n": 2})
 
     kms = _RecoveryKms(gone=f"tenant-{offboarded}", throttled="none")
     admin = cast(DurableRunAdminPort, store_for(None, _tenant_keyring(kms)))
     page = await admin.list_runs(limit=10)
 
+    got = await admin.get_run(lost.run_id)
     out: dict[str, Any] = {
         "listed": sorted(
             (record.name, record.input_json, record.payloads_unreadable) for record in page.records
         ),
+        "got": None if got is None else (got.name, got.input_json, got.payloads_unreadable),
     }
 
     # A passing fault fails the page rather than costing a KMS call per row.
@@ -1294,6 +1302,8 @@ async def run_tenancy_scenario(
     owned = await as_a.enqueue("owned", input_json={"t": "a"})
 
     out["cross_load"] = await as_b.load(owned.run_id) is None
+    out["cross_get_run"] = await cast("DurableRunAdminPort", as_b).get_run(owned.run_id) is None
+    out["own_get_run"] = await cast("DurableRunAdminPort", as_a).get_run(owned.run_id) is not None
     out["cross_begin"] = await as_b.begin(owned.run_id, lease_for=timedelta(minutes=5)) is None
 
     held = await as_a.begin(owned.run_id, lease_for=timedelta(minutes=5))

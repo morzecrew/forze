@@ -9,11 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- ...
+- **Admin routes for durable runs.** `build_durable_admin_registry` and `attach_durable_admin_routes` list, inspect, cancel and requeue a tenant's runs. Guards must declare authorization; run input and output stay out unless `payloads="included"`; a call with no tenant bound is refused unless `tenant_required=False`.
 
 ### Changed
 
-- ...
+- **`DurableRunAdminPort` gains `get_run(run_id)`** (**Breaking** for implementers): one run, scoped and decrypted as `list_runs` is, or `None`.
 
 ### Fixed
 
