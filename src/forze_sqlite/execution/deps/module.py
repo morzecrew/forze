@@ -318,6 +318,8 @@ class SqliteDepsModule(DepsModule):
             )
 
         safe_file_stem(self.store)
+        # The counters file's name is longer, so a store name near the limit fails there first.
+        safe_file_stem(f"{self.store}.counters")
 
     # ....................... #
 

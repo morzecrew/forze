@@ -521,6 +521,15 @@ def test_a_series_named_like_the_store_file_is_refused(tmp_path: Path) -> None:
     assert refused.value.code == "sqlite_store_kind_clash"
 
 
+def test_a_store_name_too_long_for_its_counters_file_is_refused(tmp_path: Path) -> None:
+    store = "s" * 120  # a safe name itself, but "<store>.counters" is 129 characters
+
+    with pytest.raises(CoreException) as refused:
+        SqliteDepsModule(client=SqliteClient(directory=tmp_path), counters=["c"], store=store)
+
+    assert refused.value.code == "sqlite_store_name_unsafe"
+
+
 async def test_a_damaged_row_cell_fails_the_read_of_its_spec(tmp_path: Path) -> None:
     first = sqlite_store(tmp_path, documents=["things"])
     await first.ctx.document.command(_spec()).create(ThingCreate(login="a"))
