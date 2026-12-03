@@ -246,6 +246,10 @@ async def test_routed_postgres_refuses_another_tenant_inside_a_transaction(
                 async with routed.transaction():
                     pass
 
+            with pytest.raises(CoreException):
+                async with routed.local_settings({"app.x": "1"}):
+                    pass
+
             # Naming the tenant is a deliberate choice, as a provisioner makes.
             async with routed.client_scope(t2) as other:
                 assert await other.fetch_value("SELECT 3") == 3
