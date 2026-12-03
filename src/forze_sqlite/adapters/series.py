@@ -13,7 +13,7 @@ from forze.base.exceptions import exc
 from forze.base.logging import Logger
 from forze.base.primitives import utcnow, uuid4
 
-from ..kernel.files import open_private_database
+from ..kernel.files import close_private_database, open_private_database
 
 if TYPE_CHECKING:
     from ..kernel.client import SqliteClient
@@ -90,7 +90,7 @@ class SqliteSeriesFile:
                         conn.execute(statement)
 
             except sqlite3.Error:
-                conn.close()
+                close_private_database(self.path, conn)
                 raise
 
             self._conn = conn
@@ -113,8 +113,8 @@ class SqliteSeriesFile:
 
     def close_sync(self) -> None:
         if self._conn is not None:
-            self._conn.close()
-            self._conn = None
+            conn, self._conn = self._conn, None
+            close_private_database(self.path, conn)
 
     # ....................... #
 

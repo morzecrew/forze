@@ -525,3 +525,32 @@ async def test_a_negative_format_version_is_refused_untouched(tmp_path: Path) ->
     assert refused.value.code == "sqlite_store_unopenable"
     await client.close()
     assert path.read_bytes() == before
+
+
+async def test_a_refused_second_client_leaves_the_first_ones_lock_in_place(tmp_path: Path) -> None:
+    kms, cipher = _keys()
+    client = SqliteClient(directory=tmp_path)
+    await _file(client).ready(cipher, kms)
+    other = SqliteClient(directory=tmp_path)
+
+    for _ in range(2):
+        with pytest.raises(CoreException) as refused:
+            await _file(other).ready(cipher, kms)
+
+        assert refused.value.code == "sqlite_store_busy"
+
+    await other.close()
+    script = textwrap.dedent(
+        f"""
+        import sqlite3, sys
+        conn = sqlite3.connect({str(tmp_path / "state.db")!r}, timeout=0)
+        try:
+            conn.execute("BEGIN EXCLUSIVE")
+        except sqlite3.OperationalError as error:
+            sys.exit(3 if error.sqlite_errorcode & 0xFF == sqlite3.SQLITE_BUSY else 4)
+        sys.exit(0)
+        """
+    )
+    done = subprocess.run([sys.executable, "-c", script], timeout=60, start_new_session=True)
+    assert done.returncode == 3, "the first client still holds the file"
+    await client.close()

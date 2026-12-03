@@ -3,11 +3,23 @@
 import os
 import sqlite3
 import stat
+import threading
 from pathlib import Path
+from typing import Final
 
 from forze.base.exceptions import exc
 
 # ----------------------- #
+
+STORE_BUSY_CODE: Final = "sqlite_store_busy"
+"""A store another process, or another client in this one, holds."""
+
+# ponytail: a client dropped without closing keeps its path refused until the process exits;
+# key the set to the connection's lifetime if that ever bites.
+_open_paths: set[str] = set()
+_open_paths_lock: Final = threading.Lock()
+
+# ....................... #
 
 
 def _refuse_a_shared_directory(directory: Path) -> None:
@@ -49,14 +61,19 @@ def _refuse_a_case_alias(path: Path) -> None:
 
 def open_private_database(path: Path, *, timeout: float = 5.0) -> sqlite3.Connection:
     """A connection to the database at *path* in autocommit mode, its file created ``0600``.
+    Close it with :func:`close_private_database`.
 
     The directory is created ``0700`` when missing and refused when another user can write to
     it. The file is created before SQLite opens it, never through a symlink, and a wider mode
     is narrowed.
 
-    :raises CoreException: ``configuration`` for a shared directory, a name differing only in
-        case from another file there, a path that is not a regular file, or a file swapped
-        while it was opened.
+    One connection per file in a process: closing any descriptor of a file drops every POSIX
+    lock this process holds on it, so a second opening is refused before it touches the file.
+
+    :raises CoreException: ``unavailable`` (``sqlite_store_busy``) for a file this process has
+        open already; ``configuration`` for a shared directory, a name differing only in case
+        from another file there, a path that is not a regular file, or a file swapped while it
+        was opened.
     :raises OSError: when the directory or the file cannot be created.
     :raises sqlite3.Error: when SQLite cannot open the file.
     """
@@ -64,6 +81,52 @@ def open_private_database(path: Path, *, timeout: float = 5.0) -> sqlite3.Connec
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     _refuse_a_shared_directory(path.parent)
     _refuse_a_case_alias(path)
+    key = os.path.realpath(path)
+
+    with _open_paths_lock:
+        if key in _open_paths:
+            raise exc.unavailable(
+                f"SQLite store {path} is open in this process already; one client holds a store",
+                code=STORE_BUSY_CODE,
+                details={"path": str(path)},
+            )
+
+        _open_paths.add(key)
+
+    try:
+        return _open(path, timeout)
+
+    except BaseException:
+        _release(key)
+        raise
+
+
+# ....................... #
+
+
+def close_private_database(path: Path, conn: sqlite3.Connection) -> None:
+    """Close *conn*, opened by :func:`open_private_database` for *path*, and let the file be
+    opened again."""
+
+    try:
+        conn.close()
+
+    finally:
+        _release(os.path.realpath(path))
+
+
+# ....................... #
+
+
+def _release(key: str) -> None:
+    with _open_paths_lock:
+        _open_paths.discard(key)
+
+
+# ....................... #
+
+
+def _open(path: Path, timeout: float) -> sqlite3.Connection:
     # Created 0600 before SQLite opens it, so the file is never readable by others, and never
     # through a symlink, which could point the store's writes at another file.
     fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)

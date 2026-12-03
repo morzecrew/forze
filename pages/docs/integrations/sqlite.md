@@ -221,10 +221,10 @@ and counters yet.
 
 ### One process
 
-The process that opens a store holds it until it closes: a second process is refused with
-`unavailable` (`sqlite_store_busy`). The lock goes with the process, `kill -9` included. Each
-commit is on disk when it returns; a transaction cut short by a crash is rolled back by the
-next open.
+The process that opens a store holds it until it closes: a second process, or a second
+client in the same process, is refused with `unavailable` (`sqlite_store_busy`). The lock goes
+with the process, `kill -9` included. Each commit is on disk when it returns; a transaction cut
+short by a crash is rolled back by the next open.
 
 ### Upgrades
 

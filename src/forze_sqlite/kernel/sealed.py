@@ -25,7 +25,7 @@ from forze.application.integrations.series import unopenable
 from forze.base.exceptions import CoreException, exc
 from forze.base.primitives import secure_random_bytes
 
-from .files import open_private_database
+from .files import STORE_BUSY_CODE, close_private_database, open_private_database
 
 if TYPE_CHECKING:
     from .client import SqliteClient
@@ -37,9 +37,6 @@ FORMAT: Final = 1
 
 STORE_UNOPENABLE_CODE: Final = "sqlite_store_unopenable"
 """A store whose token key does not open under the current keys, or whose file is damaged."""
-
-STORE_BUSY_CODE: Final = "sqlite_store_busy"
-"""A store another process holds."""
 
 STORE_NEWER_CODE: Final = "sqlite_store_newer"
 """A store written by a newer forze, in a format this build cannot read."""
@@ -128,9 +125,10 @@ class _Tx:
 class SealedFile:
     """One sealed database file under the client's directory, created ``0600``.
 
-    One process holds it: the connection takes SQLite's exclusive lock when it opens, and a
-    second process is refused (``sqlite_store_busy``). Each commit is synced to disk. A file
-    that does not open is refused (``sqlite_store_unopenable``) and left as it is.
+    One connection holds it: the connection takes SQLite's exclusive lock when it opens, and a
+    second process, or a second client in this one, is refused (``sqlite_store_busy``). Each
+    commit is synced to disk. A file that does not open is refused
+    (``sqlite_store_unopenable``) and left as it is.
 
     Transactions run one at a time on one asyncio lock. The open one is carried in a context
     variable and checked against the file's current one, so a call inside it runs at once, and
@@ -200,7 +198,7 @@ class SealedFile:
                 raise self._unopenable(str(check))
 
         except sqlite3.Error as error:
-            conn.close()
+            close_private_database(self.path, conn)
 
             if _primary(error) in _CONTENTION:
                 raise exc.unavailable(
@@ -216,7 +214,7 @@ class SealedFile:
             raise
 
         except BaseException:
-            conn.close()
+            close_private_database(self.path, conn)
             raise
 
         self._conn = conn
@@ -227,8 +225,8 @@ class SealedFile:
 
     def close_sync(self) -> None:
         if self._conn is not None:
-            self._conn.close()
-            self._conn = None
+            conn, self._conn = self._conn, None
+            close_private_database(self.path, conn)
 
     # ....................... #
 
