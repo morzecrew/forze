@@ -1,6 +1,6 @@
 # RFC 0088 — Postgres row-level security
 
-- **Status:** 📝 Draft
+- **Status:** 🚧 In progress — P1 shipped (#1047). P2 and P3 are demand-gated (§12).
 - **Scope:** Lets a Postgres deployment enforce tenant and principal isolation in the database
   with row-level security (RLS), on top of the tenant filter forze already writes. A deps module
   names **session settings**: GUCs mapped to values of the invocation, such as the tenant id or
@@ -333,18 +333,23 @@ database. `required_tenant_isolation` means what it meant.
 | 3 | `LOCKED` | A value that cannot be resolved refuses the call before any statement. A statement never runs with a declared setting unset. |
 | 4 | `ASSUMED` | Settings are declared once per deps module, `session_settings: Mapping[str, SessionSource]`, because a transaction spans routes. A source is `"tenant_id"`, `"principal_id"`, or a callable of the execution context returning text or `None`. |
 | 5 | `ASSUMED` | A route opts in with `rls=True` on `PostgresDocumentConfig` and `PostgresReadOnlyDocumentConfig`. `rls=True` with no settings is refused at wiring. A tenant-aware RLS route keeps its `tagged` filter. |
-| 6 | `OPEN` | The missing-value refusal's kind: `authentication` or `precondition`, with code `postgres_session_value_missing`. Settled in P1 by what a caller should do: authenticate, or fix wiring. |
+| 6 | `OPEN` | The missing-value refusal's kind: `authentication` or `precondition`, with code `postgres_session_value_missing`. Settled in P1 by what a caller should do: authenticate, or fix wiring. **Superseded by row 18.** |
 | 7 | `ASSUMED` | One transaction carries one set of values. The client records them on the root scope; the same values again are a no-op, missing names are set once, and a different value raises `precondition` with code `postgres_session_settings_changed`. No reset is needed, since a savepoint never changes them. |
 | 8 | `ASSUMED` | A lazy root carries the values on `_PendingTx` and sets them right after `BEGIN`, beside the deadline's `statement_timeout`, so a statement already in a transaction pays no extra round trip. |
-| 9 | `OPEN` | The enforcement check runs at a route's first use, always, and at startup when the lifecycle lists the routes. How the lifecycle learns them (from the deps module, or a `schema_specs`-like list) is settled in P1. |
+| 9 | `OPEN` | The enforcement check runs at a route's first use, always, and at startup when the lifecycle lists the routes. How the lifecycle learns them (from the deps module, or a `schema_specs`-like list) is settled in P1. **Superseded by row 19.** |
 | 10 | `ASSUMED` | Enforced means: RLS enabled, `FORCE` when the connecting role owns the table, at least one policy, and a connecting role that is neither superuser nor `BYPASSRLS`. A failure is `configuration`, code `postgres_rls_not_enforced`. Policy coverage per command is not checked. |
 | 11 | `ASSUMED` | A setting name must be a custom `<prefix>.<name>` GUC and must not sit under any route's `param_namespace`, so query parameters can neither overwrite nor reset it. |
 | 12 | `ASSUMED` | The transaction manager carries resolvable values at a root scope and skips unresolvable ones; the route's own check still refuses a mismatch. It saves a round trip and lets raw SQL in the scope see the settings. |
 | 13 | `LOCKED` | No new tenancy tier. An RLS route derives `tagged` and the wiring report marks it enforced by the database. Adding a tier later would change every integration's lattice. |
-| 14 | `OPEN` | A wrapped autocommit read sends `BEGIN`, `set_config` and the statement in one pipeline where the client can. The perf gate measures it against the plain read before P1 ships, and settles whether a prepared batch is needed. |
+| 14 | `OPEN` | A wrapped autocommit read sends `BEGIN`, `set_config` and the statement in one pipeline where the client can. The perf gate measures it against the plain read before P1 ships, and settles whether a prepared batch is needed. **Superseded by row 20.** |
 | 15 | `ASSUMED` | The mock refuses an unresolvable value with the same code and keeps its `tagged` filter. It does not evaluate policies. |
 | 16 | `LOCKED` | forze writes no policies for application tables. The app owns its policies as it owns its DDL; `forze schema sql` for forze-owned tables is P3. |
 | 17 | `ASSUMED` | P1 covers the document read and write gateways. Search, analytics, dynamic read and procedures on RLS tables are P2, one surface at a time, each gated on an app serving it. |
+| 18 | `ASSUMED` | **A missing session value is `authentication`**, code `postgres_session_value_missing`, refused before any statement: the caller fixes it by authenticating or binding a tenant, and a wiring fault is refused at construction instead. Supersedes row 6. Accepted by the maintainer on 2026-12-03. (D-448) |
+| 19 | `ASSUMED` | **The RLS check runs at a table's first use only, for now.** The lifecycle has no list of a deps module's routes; the startup run waits for RFC 0091's startup checks, which give it one. Supersedes row 9. Accepted by the maintainer on 2026-12-03. (D-449) |
+| 20 | `ASSUMED` | **The settings go as a separate statement** after `BEGIN`, not in the read's pipeline: an autocommit `SELECT 1` goes from 82 µs to 270 µs, two statements in a transaction from 238 µs to 415 µs. Pipelining them with an autocommit read is a follow-up if an app's read latency needs it. Supersedes row 14. Accepted by the maintainer on 2026-12-03. (D-450) |
+| 21 | `ASSUMED` | **No route is marked "enforced by the database"**: no surface reports a route's tenancy, so there is nothing to mark. An RLS route derives `tagged`, and the docs say RLS is on, never that isolation is verified. Overrides row 13's wiring-report mark and §5.8 only; row 13's "no new tier" stands. Accepted by the maintainer on 2026-12-03. (D-451) |
+| 22 | `ASSUMED` | **An RLS route refuses any document cache** at wiring, code `postgres_rls_cache_refused`: cache keys are row ids, not the tenant or the principal, so a cached row would reach a caller no policy has checked. Follows from row 2. Accepted by the maintainer on 2026-12-03. (D-452) |
 
 ## 12. Phasing
 
