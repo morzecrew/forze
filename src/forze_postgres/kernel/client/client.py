@@ -932,12 +932,13 @@ class PostgresClient(PostgresClientPort):
         autocommit carries them too. They are set again before every statement rather than
         trusted from an earlier one: raw SQL may have changed them since, and a rolled-back
         savepoint takes them with it. The first values set in a root transaction are its
-        identity; a later scope asking for another value of one of them is refused.
+        identity; a later scope asking for another value of one of them is refused. A nested
+        scope adds its values to the enclosing scope's, which its statements still carry.
 
         :raises CoreException: ``precondition``, code ``postgres_session_settings_changed``.
         """
 
-        frozen = dict(values)
+        frozen = {**(self.__ctx_local_settings.get() or {}), **values}
 
         async with nullcontext() if self.is_in_transaction() else self.transaction():
             self.__record_identity(frozen)

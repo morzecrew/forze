@@ -471,6 +471,16 @@ class TestClientScope:
 
             assert await pg_client.fetch_value("SELECT current_setting('app.x', true)") == "given"
 
+    async def test_a_nested_scope_carries_the_enclosing_values(
+        self, pg_client: PostgresClient
+    ) -> None:
+        async with (
+            pg_client.local_settings({"app.x": "a"}),
+            pg_client.local_settings({"app.y": "b"}),
+        ):
+            both = "SELECT current_setting('app.x', true) || current_setting('app.y', true)"
+            assert await pg_client.fetch_value(both) == "ab"
+
 
 # ....................... #
 
