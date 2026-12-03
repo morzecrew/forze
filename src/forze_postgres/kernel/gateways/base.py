@@ -6,7 +6,8 @@ require_psycopg()
 
 # ....................... #
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequence
+from contextlib import asynccontextmanager
 from decimal import Decimal
 from functools import partial
 from typing import Any, Final, final
@@ -194,6 +195,15 @@ class PostgresGateway[M: BaseModel](
     filter_limits: QueryFilterLimits | None = attrs.field(default=None)
     """Optional filter DSL abuse limits."""
 
+    session_values: Callable[[], Mapping[str, str]] | None = attrs.field(default=None)
+    """On a route with row-level security: the transaction-local settings every statement
+    carries, resolved per call, refusing when one cannot be resolved. ``None`` otherwise."""
+
+    rls_check: Callable[["PostgresQualifiedName"], Awaitable[None]] | None = attrs.field(
+        default=None
+    )
+    """Refuses unless row-level security is active on the table the relation resolves to."""
+
     # ....................... #
 
     _qname_cell: OnceCell[PostgresQualifiedName] = attrs.field(
@@ -250,6 +260,44 @@ class PostgresGateway[M: BaseModel](
 
     # ....................... #
 
+    async def _rls_values(self) -> Mapping[str, str] | None:
+        """On a route with row-level security, the settings for this call, once the table is
+        proven to have RLS active; ``None`` on any other route.
+
+        The values are resolved before any statement, so a missing one refuses the call with
+        nothing run.
+        """
+
+        if self.session_values is None:
+            return None
+
+        values = self.session_values()
+        await self._qname()  # proves RLS active on the table before any statement runs
+
+        return values
+
+    # ....................... #
+
+    @asynccontextmanager
+    async def _rls(self) -> AsyncGenerator[None]:
+        """On a route with row-level security, run the body's statements with the route's
+        settings set before each one, in a transaction; otherwise run it as it is."""
+
+        values = await self._rls_values()
+
+        if values is None:
+            yield
+            return
+
+        async with self.client.local_settings(values):
+            # Checked again inside the scope: a routed client's scope keeps one tenant client
+            # for every call nested in it, so this checks the client the body's statements
+            # run on, even if a rotation replaced the one checked above.
+            await self._qname()
+            yield
+
+    # ....................... #
+
     def ident_pk(self) -> sql.Composable:
         return sql.Identifier(ID_FIELD)
 
@@ -267,10 +315,17 @@ class PostgresGateway[M: BaseModel](
                 self._tenant_id_for_resolve(),
             )
 
-        return await self._qname_cell.resolve(
+        table = await self._qname_cell.resolve(
             _factory,
             cache=is_static_relation(self.relation),
         )
+
+        # Every resolution is checked, not one per call: a dynamic relation resolves again for
+        # each statement, and the table a statement reads is the one that must have RLS active.
+        if self.rls_check is not None:
+            await self.rls_check(table)
+
+        return table
 
     # ....................... #
     # Tenancy/schema compatibility (tenant column present, uuid, NOT NULL) is

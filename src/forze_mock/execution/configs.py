@@ -34,6 +34,10 @@ class MockRouteConfig:
     """Cache routes only: the port's ``subscribe_invalidations`` subscribes, as
     ``RedisCacheConfig.invalidation_push`` has it. Off, it returns ``None``."""
 
+    rls: bool = False
+    """Document routes only: refuse a call whose module ``session_settings`` cannot all be
+    resolved, as a Postgres route with ``rls=True`` does. Policies are not evaluated."""
+
     def __attrs_post_init__(self) -> None:
         if self.stream_retention_max_entries is not None and self.stream_retention_max_entries <= 0:
             raise exc.configuration("stream_retention_max_entries must be positive when set")
