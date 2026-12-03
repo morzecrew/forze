@@ -8,7 +8,9 @@
   because these routes change runs. Run input and output are left out of every response unless the
   app opts in. One port change: `DurableRunAdminPort` gains `get_run`, which is breaking for
   implementers outside forze. Purging finished runs stays with the retention lifecycle step and gets
-  no route. No cross-tenant view: the routes act within the bound tenant, as the port does.
+  no route. No cross-tenant view: the routes act within the bound tenant, and refuse a call with
+  none bound unless the deployment declares itself single-tenant, because the port with no tenant
+  bound acts on every tenant's runs.
 - **Related:** [`run_admin.py`](../src/forze/application/contracts/durable/function/run_admin.py)
   (`DurableRunAdminPort` :241); [`run_store.py`](../src/forze/application/contracts/durable/function/run_store.py)
   (`DurableRunRecord` :201, `load` :529); [tenancy admin registry](../src/forze_kits/aggregates/tenancy_admin/factories.py)
@@ -26,16 +28,19 @@
 ```python
 registry = build_durable_admin_registry(
     ns,
-    guards=[AuthnRequired(), AuthzBeforeAuthorize(spec, action="durable:admin")],
+    guards=[
+        AuthnRequired().to_step(),
+        AuthzBeforeAuthorize(spec=spec, action="durable:admin").to_step(),
+    ],
 )
-attach_durable_admin_routes(router, registry=registry, ns=ns, ctx_dep=ctx_dep)
+attach_durable_admin_routes(router, registry=registry.freeze(), ns=ns, ctx_dep=ctx_dep)
 ```
 
 | Route | Operation | Port call |
 | --- | --- | --- |
 | `GET /durable/runs` | `list_runs` | `list_runs(status, name, limit, cursor)` |
-| `GET /durable/runs/{run_id}` | `get_run` | `get_run(run_id)` |
-| `POST /durable/runs/{run_id}/cancel` | `cancel_run` | `request_cancel(run_id)` |
+| `GET /durable/runs/{id}` | `get_run` | `get_run(id)` |
+| `POST /durable/runs/{id}/cancel` | `cancel_run` | `request_cancel(id)` |
 | `POST /durable/runs/requeue-failed` | `requeue_failed` | `requeue_failed(run_ids, name)` |
 | `POST /durable/runs/requeue-quarantined` | `requeue_quarantined` | `requeue_quarantined(run_ids)` |
 
@@ -137,12 +142,17 @@ def build_durable_admin_registry(
     guards: Iterable[BeforeStep],
     trust_guards: bool = False,
     payloads: Literal["redacted", "included"] = "redacted",
+    tenant_required: bool = True,
 ) -> OperationRegistry: ...
 ```
 
 - `guards` are bound before every operation. The build refuses with `configuration` and code
   `durable_admin_guards_unauthorized` unless some guard declares authorization, as the authn
   registry does; `trust_guards=True` accepts guards forze cannot inspect.
+- With `tenant_required` (the default), every handler refuses a call with no tenant bound, with
+  `authentication` and code `tenant_required`, before it reaches the port: the Postgres store lists
+  every tenant's runs when none is bound (`run_store.py`, `list_runs`), and a misrouted request must
+  not become a cross-tenant console. A single-tenant deployment passes `tenant_required=False`.
 - `list_runs` and `get_run` are classified as queries; the rest are commands.
 - `cancel_run` raises `precondition` with code `durable_cancel_unsupported` when the port reports no
   cancel support, rather than the port's `configuration`, which would read as a server fault.
@@ -174,9 +184,16 @@ class DurableRunPageDTO(BaseDTO):
     runs: list[DurableRunDTO]
     next_cursor: str | None
 
-class DurableRequeueRequestDTO(BaseDTO):
+class DurableRunRefDTO(BaseDTO):
+    id: str                          # filled from the path's {id}
+
+class DurableRequeueFailedRequestDTO(BaseDTO):
     run_ids: list[str] | None = None
-    name: str | None = None          # requeue_failed only
+    name: str | None = None
+    # A model validator refuses neither being given.
+
+class DurableRequeueQuarantinedRequestDTO(BaseDTO):
+    run_ids: list[str] | None = None # None requeues every quarantined run, as the port does
 
 class DurableRequeueResultDTO(BaseDTO):
     requeued: int
@@ -187,15 +204,17 @@ class DurableCancelResultDTO(BaseDTO):
 
 - `idempotency_key` and `tenant_id` are left out: the first can carry caller data, the second is the
   bound tenant's.
-- `requeue_failed` with neither `run_ids` nor `name` is refused by the DTO, before the port's own
-  refusal.
+- `DurableRequeueFailedRequestDTO` refuses a body naming neither `run_ids` nor `name` with a model
+  validator, before the port's own refusal.
 
 ### 5.4 The routes
 
 `attach_durable_admin_routes(router, *, registry, ns, ctx_dep, include=None, path_overrides=None)`
 binds the table in §1 through `attach_operation_routes`, `list_runs` by `query_endpoint` (flat
 filters and a forward cursor fit query parameters), `get_run` and `cancel_run` by `id_endpoint`, the
-requeues by `body_endpoint`. `include` attaches a subset, as for tenancy admin.
+requeues by `body_endpoint`. `get_run` and `cancel_run` take `DurableRunRefDTO`, whose `id` comes from
+the path's `{id}` placeholder as `id_endpoint` requires. The routes sit under `/durable/runs`, which
+`path_overrides` can change. `include` attaches a subset, as for tenancy admin.
 
 ### Alternatives considered
 
@@ -241,8 +260,7 @@ requeues by `body_endpoint`. `include` attaches a subset, as for tenancy admin.
 
 ## 10. Unresolved questions
 
-- **The default path prefix** (row 9): `/durable/runs`, or the namespace's own prefix as tenancy
-  admin uses. Settled in the PR.
+None: the path prefix is settled as `/durable/runs` (row 9).
 
 ## 11. Decisions
 
@@ -255,8 +273,8 @@ requeues by `body_endpoint`. `include` attaches a subset, as for tenancy admin.
 | 5 | `ASSUMED` | `idempotency_key` and `tenant_id` are never in a response; `error` always is. |
 | 6 | `ASSUMED` | `list_runs` is a GET with query parameters, `limit` capped at 200; the cursor is the port's, forward only. |
 | 7 | `ASSUMED` | `cancel_run` on a backend without cancel raises `precondition`, code `durable_cancel_unsupported`. |
-| 8 | `ASSUMED` | The routes act within the bound tenant, as the port does. |
-| 9 | `OPEN` | The default path prefix: `/durable/runs` or the namespace's. Settled in the PR. |
+| 8 | `LOCKED` | The routes act within the bound tenant. With `tenant_required=True`, the default, a call with no tenant bound is refused (`tenant_required`) before the port, which would otherwise act on every tenant's runs; a single-tenant deployment passes `False`. |
+| 9 | `ASSUMED` | The routes sit under `/durable/runs`; `path_overrides` changes them. Single-run routes use `{id}`, as `id_endpoint` requires. |
 
 ## 12. Phasing
 
