@@ -212,6 +212,19 @@ def test_connection_opts_refuse_a_session_token_without_the_pair() -> None:
     assert info.value.kind.value == "configuration"
 
 
+@pytest.mark.parametrize("token", ["", "  "])
+def test_connection_opts_refuse_a_blank_session_token(token: str) -> None:
+    with pytest.raises(CoreException, match="session_token is blank") as info:
+        S3ConnectionOpts(
+            endpoint="http://s3.local",
+            access_key_id="ak",
+            secret_access_key="sk",
+            session_token=token,
+        )
+
+    assert info.value.kind.value == "configuration"
+
+
 def test_connection_opts_keep_the_session_token_out_of_repr() -> None:
     opts = S3ConnectionOpts(
         endpoint="http://s3.local",
