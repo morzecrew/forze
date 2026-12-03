@@ -140,6 +140,9 @@ class HttpRerankAdapter(TenancyMixin, RerankPort):
         *,
         top_n: int | None = None,
     ) -> list[RerankHit]:
+        # A snapshot, checked and sent: a caller's list can change while the model name
+        # resolves, and the request must carry the texts that were checked.
+        documents = tuple(documents)
         check_rerank_call(self.spec, documents, top_n)
 
         if not documents:

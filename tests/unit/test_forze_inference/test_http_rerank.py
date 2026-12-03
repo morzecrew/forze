@@ -353,6 +353,24 @@ class TestRerankTenancy:
 
         assert seen[0]["model"] == f"rerank-{tenant}"
 
+    async def test_documents_changed_while_the_model_resolves_are_not_sent(self) -> None:
+        # The resolver stands in for any await between the checks and the request: a list
+        # the caller appends to meanwhile must not reach the wire past the spec's cap.
+        seen: list[dict[str, Any]] = []
+        documents = ["apple", "pear"]
+
+        def model(_tenant_id: UUID | None) -> str:
+            documents.append("plum")
+            return "m"
+
+        ctx = await _ctx(_server(seen), _config(model=model, tenant_aware=True))
+
+        with ctx.inv_ctx.bind_identity(tenant=TenantIdentity(tenant_id=uuid4())):
+            hits = await ctx.rerank.model(CAPPED).rerank("apple", documents)
+
+        assert [body["documents"] for body in seen] == [["apple", "pear"]]
+        assert [hit.index for hit in hits] == [0, 1]
+
     async def test_a_tenant_aware_route_refuses_with_no_tenant(self) -> None:
         seen: list[dict[str, Any]] = []
         ctx = await _ctx(_server(seen), _config(tenant_aware=True))
