@@ -351,7 +351,8 @@ to it.
   sending is touched by every attempt, so it stays at the recent end, and a key from an earlier
   window is older than any key touched in this one. The ceiling is in §9: a client rotating
   through more than `max_sources` sources in one window gets each one's count reset when it is
-  evicted.
+  evicted. A `decr` that finds no entry does nothing, so the give-back of an evicted count never
+  leaves a negative one that would hand the source extra attempts.
 
 The limiter instance, and its in-process store, belong to the `AuthnDepsModule` instance. Every
 route's factory and the `SourceLimitDepKey` factory hand out that one instance, so the budget is
@@ -577,7 +578,14 @@ route is given.
 - **The in-process store's ceiling.** A client rotating through more than `max_sources` sources in
   one window resets each one's count when it is evicted. A /48 holds 65,536 /64s, which is the
   default cap. Accepted for the in-process store, which is for one process and a modest population;
-  the counter store has no eviction, and the docs point internet-facing fleets there.
+  the counter store has no eviction, and the docs point internet-facing fleets there. Eviction can
+  also drop a count while one of that source's checks is in flight, so its next check reserves
+  from zero. That needs `max_sources` other sources to arrive between one check's reservation and
+  its give-back, and is the same ceiling.
+- **A counter backend without expiry keeps every bucket.** On a backend that refuses a ttl, the
+  counter store retries without one, as the lockout does, so each source's bucket for each window
+  stays. Storage then grows with every source ever seen, as the lockout's login buckets already do
+  on such a backend. The docs point the counter store at a backend with expiry (row 29).
 - **Counter outage fails closed.** With the counter store, a counter backend that is down refuses
   every check, as the lockout already does on the same backend. The in-process store has no such
   dependency.
@@ -636,6 +644,7 @@ route is given.
 | 26 | `ASSUMED` | P3's `one_at_a_time` is a per-process slot (`asyncio.Lock` in a `BoundedLruMap` that never evicts a held lock), waiting up to `slot_wait` (2 s) before refusing `source_limited`. No distributed lock: the counter already makes the failure bound exact, and the slot protects CPU and memory, which are per process. |
 | 27 | `ASSUMED` | The mock module gains `source_limit` and `source_limit_counter_route` with the same refusals. Tests bind an address with `ctx.inv_ctx.bind_client_address(...)`, and the DST oracle is "no source exceeds `threshold` verifier calls in a window". |
 | 28 | `ASSUMED` | How the account lockout handles concurrent attempts is out of this RFC and fixed separately; the reservation of row 2 applies to the source limit only. Settled by the maintainer on 2026-12-03. |
+| 29 | `ASSUMED` | On a counter backend without expiry, the counter store keeps working as the lockout does: a retry without a ttl, one warning per route, and every bucket kept. Refusing that backend would make the limit stricter about storage than the lockout on the same route. The docs say to use a backend with expiry. |
 
 ## 12. Phasing
 
