@@ -9,6 +9,7 @@ session-only context, and issuing writes that context as none.
 
 from __future__ import annotations
 
+import asyncio
 import secrets
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
@@ -43,7 +44,7 @@ from forze.application.integrations.authn import LockoutConfig, LoginLockoutGuar
 from forze.base.exceptions import CoreException, exc
 from forze.base.primitives import FrozenTimeSource, bind_time_source
 from forze_identity.authn import AuthnDepsModule
-from forze_identity.authn.adapters import ReauthenticationAdapter
+from forze_identity.authn.adapters import PasswordAccountKnowledgeFactor, ReauthenticationAdapter
 from forze_identity.authn.adapters.token_lifecycle import TokenLifecycleAdapter
 from forze_identity.authn.application.specs import password_account_spec, session_spec
 from forze_identity.authn.domain.models.account import (
@@ -71,6 +72,7 @@ from forze_mock import MockState
 from forze_mock.adapters.counter import MockCounterAdapter
 from forze_mock.adapters.document import MockDocumentAdapter
 from tests.support.authn_stacks import AUTHN_KERNEL, identity_authn_context
+from tests.support.knowledge_factor import AppKnowledge
 
 pytestmark = pytest.mark.unit
 
@@ -121,9 +123,9 @@ class _Recheck:
         )
         self.sink = _Sink()
         self.hasher = _HASHER
+        self.knowledge = PasswordAccountKnowledgeFactor(password_svc=self.hasher, pa_qry=self.accounts)
         self.adapter = ReauthenticationAdapter(
-            password_svc=self.hasher,
-            pa_qry=self.accounts,
+            knowledge=self.knowledge,
             lockout=self.guard,
             events=AuthnEventEmitter(sink=self.sink, route="main"),
             totp=totp,
@@ -248,7 +250,10 @@ async def test_a_missing_account_takes_the_wrong_password_branch(account: str) -
         await recheck.account(principal, active=False)
 
     dummy = AsyncMock(wraps=recheck.hasher.timing_dummy_hash)
-    recheck.adapter = attrs.evolve(recheck.adapter, password_svc=_Spied(recheck.hasher, dummy))
+    recheck.adapter = attrs.evolve(
+        recheck.adapter,
+        knowledge=attrs.evolve(recheck.knowledge, password_svc=_Spied(recheck.hasher, dummy)),
+    )
 
     with pytest.raises(CoreException) as refused:
         await recheck.check(_identity(principal), _RIGHT)
@@ -478,6 +483,157 @@ async def test_a_recovery_code_is_never_a_recheck_factor() -> None:
         assert await recheck.guard.locked_until(login_digest("alice")) is None
 
 
+# ....................... #
+# The app's own knowledge factor
+
+_NAMES = ("Alice", "alice", "alice@example.com")
+"""Logins the app's secret opens; the first two are one login up to case."""
+
+
+def _app(recheck: _Recheck, **kwargs: Any) -> tuple[AppKnowledge, MagicMock]:
+    """The re-check over the app's own knowledge factor, its lockout observed."""
+
+    app = AppKnowledge(secret=_RIGHT, **kwargs)
+    spy = MagicMock(wraps=recheck.guard)
+    recheck.adapter = attrs.evolve(recheck.adapter, knowledge=app, lockout=spy)
+
+    return app, spy
+
+
+def _keys(method: MagicMock) -> list[str]:
+    return [call.args[0] for call in method.call_args_list]
+
+
+def _every_key(principal: UUID) -> list[str]:
+    return [principal_digest(principal), login_digest("alice"), login_digest("alice@example.com")]
+
+
+async def test_the_apps_secret_passes_and_resets_the_logins_it_opens() -> None:
+    recheck = _Recheck()
+    principal = uuid4()
+    app, spy = _app(recheck, names=_NAMES)
+
+    context = await recheck.check(_identity(principal), _RIGHT)
+
+    assert context == AuthnContext(amr=frozenset({"pwd"}), auth_time=_T0, session_id="sid-1")
+    assert app.checked == [principal]
+    [event] = recheck.sink.events
+    assert event.kind is AuthnEventKind.REAUTHENTICATED
+    assert event.details == {"factor": "password"}
+    # The principal key is shared with the other factors: only its window clears it.
+    assert _keys(spy.record_success) == _every_key(principal)[1:]
+    spy.record_failure.assert_not_called()
+
+
+async def test_a_wrong_secret_counts_on_the_principal_and_each_login_once() -> None:
+    recheck = _Recheck()
+    principal = uuid4()
+    _, spy = _app(recheck, names=_NAMES)
+
+    with pytest.raises(CoreException) as wrong:
+        await recheck.check(_identity(principal), _WRONG)
+
+    assert wrong.value.code == "invalid_credentials"
+    assert _keys(spy.record_failure) == _every_key(principal)
+    [event] = recheck.sink.events
+    assert event.kind is AuthnEventKind.LOGIN_FAILED
+    assert event.details == {"stage": "reauthenticate", "factor": "password"}
+
+
+async def test_a_locked_login_the_secret_opens_refuses_before_the_check() -> None:
+    recheck = _Recheck(threshold=1)
+    principal = uuid4()
+    app, _ = _app(recheck, names=_NAMES)
+
+    with bind_time_source(recheck.clock):
+        await recheck.guard.record_failure(login_digest("alice@example.com"))
+
+    with pytest.raises(CoreException) as locked:
+        await recheck.check(_identity(principal), _RIGHT)
+
+    assert locked.value.code == "login_locked"
+    assert app.checked == []
+
+
+async def test_a_secret_opening_no_login_counts_on_the_principal_alone() -> None:
+    recheck = _Recheck()
+    principal = uuid4()
+    _, spy = _app(recheck)
+
+    with pytest.raises(CoreException) as wrong:
+        await recheck.check(_identity(principal), _WRONG)
+
+    assert wrong.value.code == "invalid_credentials"
+    assert _keys(spy.record_failure) == [principal_digest(principal)]
+
+
+async def test_an_authentication_error_from_the_check_is_a_wrong_secret() -> None:
+    recheck = _Recheck()
+    principal = uuid4()
+    refused = exc.authentication("The key file did not open", code="key_file_refused")
+    _, spy = _app(recheck, names=_NAMES, error=refused)
+
+    with pytest.raises(CoreException) as wrong:
+        await recheck.check(_identity(principal), _RIGHT)
+
+    # The uniform answer, never the adapter's own code.
+    assert wrong.value.code == "invalid_credentials"
+    assert _keys(spy.record_failure) == _every_key(principal)
+    assert [e.kind for e in recheck.sink.events] == [AuthnEventKind.LOGIN_FAILED]
+
+
+@pytest.mark.parametrize(
+    "error",
+    [ValueError("MAC check failed"), exc.internal("Key file corrupt")],
+    ids=["value-error", "internal"],
+)
+async def test_an_unclassified_error_from_the_check_is_counted_then_raised_as_it_is(
+    error: Exception,
+) -> None:
+    recheck = _Recheck()
+    principal = uuid4()
+    _, spy = _app(recheck, names=_NAMES, error=error)
+
+    with pytest.raises(type(error)) as raised:
+        await recheck.check(_identity(principal), _RIGHT)
+
+    assert raised.value is error
+    assert _keys(spy.record_failure) == _every_key(principal)
+    [event] = recheck.sink.events
+    assert event.kind is AuthnEventKind.LOGIN_FAILED
+    assert event.details == {"stage": "reauthenticate", "factor": "password"}
+
+
+@pytest.mark.parametrize(
+    "error",
+    [exc.infrastructure("Key store unreachable"), exc.timeout("Deadline elapsed")],
+    ids=["infrastructure", "timeout"],
+)
+async def test_an_outage_of_the_apps_store_propagates_uncounted(error: CoreException) -> None:
+    recheck = _Recheck()
+    principal = uuid4()
+    _, spy = _app(recheck, names=_NAMES, error=error)
+
+    with pytest.raises(CoreException) as raised:
+        await recheck.check(_identity(principal), _RIGHT)
+
+    assert raised.value is error
+    spy.record_failure.assert_not_called()
+    assert recheck.sink.events == []
+
+
+async def test_a_cancelled_check_propagates_uncounted() -> None:
+    # No answer reaches the caller, so nothing was guessed.
+    recheck = _Recheck()
+    _, spy = _app(recheck, names=_NAMES, error=asyncio.CancelledError())
+
+    with pytest.raises(asyncio.CancelledError):
+        await recheck.check(_identity(uuid4()), _RIGHT)
+
+    spy.record_failure.assert_not_called()
+    assert recheck.sink.events == []
+
+
 def _totp(error: CoreException | None = None) -> MagicMock:
     """A TOTP port whose ``verify_totp`` accepts every code, or raises *error*."""
 
@@ -553,13 +709,11 @@ def test_the_adapter_refuses_to_run_without_a_lockout_unless_acknowledged() -> N
     recheck = _Recheck()
 
     with pytest.raises(CoreException) as refused:
-        ReauthenticationAdapter(password_svc=_HASHER, pa_qry=recheck.accounts)
+        ReauthenticationAdapter(knowledge=recheck.knowledge)
 
     assert refused.value.kind.value == "configuration"
 
-    ReauthenticationAdapter(
-        password_svc=_HASHER, pa_qry=recheck.accounts, acknowledge_no_lockout=True
-    )
+    ReauthenticationAdapter(knowledge=recheck.knowledge, acknowledge_no_lockout=True)
 
 
 async def test_without_a_lockout_wrong_passwords_never_lock() -> None:
@@ -629,13 +783,34 @@ def test_the_module_refuses_reauthentication_without_kernel_password() -> None:
         module()
 
 
+def test_a_route_with_its_own_knowledge_factor_rechecks_without_kernel_password() -> None:
+    app = AppKnowledge(secret=_RIGHT)
+    ctx = identity_authn_context(
+        kernel=attrs.evolve(AUTHN_KERNEL, password=None),
+        authn={"main": frozenset({"token"})},
+        password_lifecycle=None,
+        password_account_provisioning=None,
+        password_reset=None,
+        reauthentication={"main"},
+        knowledge_factors={"main": lambda ctx, spec: app},
+        acknowledge_no_lockout=True,
+    )
+
+    adapter = ctx.deps.resolve_configurable(
+        ctx, ReauthenticationDepKey, AuthnSpec(name="main"), route="main"
+    )
+
+    assert isinstance(adapter, ReauthenticationAdapter)
+    assert adapter.knowledge is app
+
+
 def test_the_factory_refuses_to_build_without_a_password_service() -> None:
     factory = ConfigurableReauthentication(
         shared=build_authn_shared_services(attrs.evolve(AUTHN_KERNEL, password=None)),
         acknowledge_no_lockout=True,
     )
 
-    with pytest.raises(CoreException, match=r"Reauthentication requires kernel\.password"):
+    with pytest.raises(CoreException, match=r"knowledge factor requires kernel\.password"):
         factory(MagicMock(), AuthnSpec(name="main"))
 
 

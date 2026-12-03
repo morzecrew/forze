@@ -15,11 +15,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Embeddings from any `/v1/embeddings` server.** `HttpEmbeddingsDepsModule` serves `ctx.embeddings.provider(spec)`, and so vector search, from OpenAI, DashScope's compatible mode, vLLM, TEI or Ollama, with its own client and `embeddings_http_lifecycle_step`. A reply that does not fit the spec's dimensions is refused.
 
+- **An app can check the `password` factor's secret itself.** A route in `AuthnDepsModule(knowledge_factors=...)` answers the password re-check and the `password` second factor through its own `KnowledgeFactorPort` (`KnowledgeFactorDepPort`); forze keeps the lockout, the events and `amr=pwd`. Such a route, and a password route with a `password_verifiers` entry, needs no `kernel.password`.
+
 - **`forze schema --deps` and `--specs` take a factory.** Either may name a callable taking no arguments that returns the deps module, or the spec registry, as `forze dst`, `mock serve`, `ops` and `load run` already allow.
 
 ### Changed
 
 - **`DurableRunAdminPort` gains `get_run(run_id)`** (**Breaking** for implementers): one run, scoped and decrypted as `list_runs` is, or `None`.
+
+- **`ReauthenticationAdapter` and `MfaAdapter` take `knowledge` in place of `password_svc` and `pa_qry`** (**Breaking** for code constructing them): pass `knowledge=PasswordAccountKnowledgeFactor(password_svc=..., pa_qry=...)`, from `forze_identity.authn.adapters`, for the password-account check.
 
 ### Fixed
 

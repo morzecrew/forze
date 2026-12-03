@@ -268,16 +268,18 @@ def validate_route_methods(
     shared: AuthnSharedServices,
     methods: frozenset[AuthnMethod],
     *,
+    skip_password_service: bool = False,
     skip_api_key_service: bool = False,
     skip_token_service: bool = False,
 ) -> None:
-    """Ensure each enabled method has the matching service in ``shared``."""
+    """Ensure each enabled method has the matching service in ``shared``; a method whose
+    verifier the route overrides needs none."""
 
     if not methods:
         msg = "AuthnSpec.enabled_methods must contain at least one credential family"
         raise exc.internal(msg)
 
-    if "password" in methods and shared.password_svc is None:
+    if "password" in methods and shared.password_svc is None and not skip_password_service:
         msg = "'password' method requires kernel.password"
         raise exc.internal(msg)
 
@@ -310,18 +312,24 @@ def validate_shared_matches_route_sets(
     recovery_codes: Collection[StrKey] = (),
     webauthn: Collection[StrKey] = (),
     mfa: Collection[StrKey] = (),
+    password_verifier_overrides: Collection[StrKey] | None = None,
     api_key_verifier_overrides: Collection[StrKey] | None = None,
     token_verifier_overrides: Collection[StrKey] | None = None,
+    knowledge_factor_overrides: Collection[StrKey] | None = None,
 ) -> None:
     """Fail fast when routes require kernel sections that were not configured."""
 
+    password_override_routes = frozenset(password_verifier_overrides or ())
     api_key_override_routes = frozenset(api_key_verifier_overrides or ())
     token_override_routes = frozenset(token_verifier_overrides or ())
+    # A reauthentication route checks the password account only without its own factor.
+    account_rechecks = frozenset(reauthentication) - frozenset(knowledge_factor_overrides or ())
 
     for route, methods in authn.items():
         validate_route_methods(
             shared,
             methods,
+            skip_password_service=route in password_override_routes,
             skip_api_key_service=route in api_key_override_routes,
             skip_token_service=route in token_override_routes,
         )
@@ -338,11 +346,12 @@ def validate_shared_matches_route_sets(
             raise exc.internal(msg)
 
     if (
-        password_lifecycle or password_account_provisioning or reauthentication
+        password_lifecycle or password_account_provisioning or account_rechecks
     ) and shared.password_svc is None:
         msg = (
             "password_lifecycle / password_account_provisioning / reauthentication routes "
-            "require kernel.password"
+            "require kernel.password (a reauthentication route with a knowledge_factors entry "
+            "does not)"
         )
 
         raise exc.internal(msg)

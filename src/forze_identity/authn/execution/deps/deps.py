@@ -14,6 +14,8 @@ from forze.application.contracts.authn import (
     AuthnEventSink,
     AuthnPort,
     AuthnSpec,
+    KnowledgeFactorDepPort,
+    KnowledgeFactorPort,
     MfaPort,
     PasswordAccountProvisioningPort,
     PasswordLifecyclePort,
@@ -76,6 +78,7 @@ from ...adapters import (
 )
 from ...adapters.challenge_store import AuthnChallengeStore
 from ...adapters.credential_deactivation import AuthnCredentialDeactivationHelper
+from ...adapters.knowledge_factor import PasswordAccountKnowledgeFactor
 from ...adapters.mfa import MfaAdapter
 from ...adapters.principal_deactivation import PrincipalDeactivationAdapter
 from ...adapters.principal_eligibility import (
@@ -938,10 +941,40 @@ class ConfigurablePasswordLifecycle:
 
 @final
 @attrs.define(slots=True, frozen=True, kw_only=True)
+class ConfigurablePasswordAccountKnowledgeFactor:
+    """Build :class:`PasswordAccountKnowledgeFactor` from the shared password service."""
+
+    shared: AuthnSharedServices
+
+    # ....................... #
+
+    def __call__(self, ctx: ExecutionContext, spec: AuthnSpec) -> KnowledgeFactorPort:
+        _ = spec
+
+        if self.shared.password_svc is None:
+            raise exc.internal(
+                "The password account knowledge factor requires kernel.password; or give the "
+                "route a knowledge_factors entry"
+            )
+
+        return PasswordAccountKnowledgeFactor(
+            password_svc=self.shared.password_svc,
+            pa_qry=ctx.doc.query(password_account_spec),
+        )
+
+
+# ....................... #
+
+
+@final
+@attrs.define(slots=True, frozen=True, kw_only=True)
 class ConfigurableReauthentication:
     """Build :class:`ReauthenticationAdapter`."""
 
     shared: AuthnSharedServices
+
+    knowledge: KnowledgeFactorDepPort | None = attrs.field(default=None)
+    """The route's knowledge factor; ``None`` checks the password account."""
 
     lockout: LockoutConfig | None = attrs.field(default=None)
     """Lockout policy the re-checks count on; ``None`` needs :attr:`acknowledge_no_lockout`."""
@@ -963,12 +996,10 @@ class ConfigurableReauthentication:
     # ....................... #
 
     def __call__(self, ctx: ExecutionContext, spec: AuthnSpec) -> ReauthenticationPort:
-        if self.shared.password_svc is None:
-            raise exc.internal("Reauthentication requires kernel.password")
+        knowledge = self.knowledge or ConfigurablePasswordAccountKnowledgeFactor(shared=self.shared)
 
         return ReauthenticationAdapter(
-            password_svc=self.shared.password_svc,
-            pa_qry=ctx.doc.query(password_account_spec),
+            knowledge=knowledge(ctx, spec),
             lockout=(
                 LoginLockoutGuard(
                     counter=ctx.counter(CounterSpec(name=self.lockout_counter_route)),
@@ -1235,7 +1266,7 @@ class ConfigurableRecoveryCodes:
 @attrs.define(slots=True, frozen=True, kw_only=True)
 class ConfigurableMfa:
     """Build :class:`MfaAdapter` for the route's policy, over the route's TOTP, recovery codes,
-    passkeys and password accounts, counting failed second factors on the module's lockout."""
+    passkeys and knowledge factor, counting failed second factors on the module's lockout."""
 
     shared: AuthnSharedServices
 
@@ -1258,7 +1289,23 @@ class ConfigurableMfa:
     webauthn: "ConfigurableWebAuthn | None" = None
     """The route's passkeys factory; ``None`` when the route runs no passkey ceremonies."""
 
+    knowledge: KnowledgeFactorDepPort | None = None
+    """The route's knowledge factor; ``None`` checks the password account when
+    ``kernel.password`` is set and its document is wired, and otherwise wires no ``password``
+    factor."""
+
     # ....................... #
+
+    def _knowledge(self, ctx: ExecutionContext, spec: AuthnSpec) -> KnowledgeFactorPort | None:
+        if self.knowledge is not None:
+            return self.knowledge(ctx, spec)
+
+        if self.shared.password_svc is None or not ctx.deps.resolvable(
+            DocumentQueryDepKey, route=password_account_spec.name
+        ):
+            return None
+
+        return ConfigurablePasswordAccountKnowledgeFactor(shared=self.shared)(ctx, spec)
 
     def __call__(self, ctx: ExecutionContext, spec: AuthnSpec) -> MfaPort:
         return MfaAdapter(
@@ -1270,12 +1317,7 @@ class ConfigurableMfa:
                 self.recovery_codes(ctx, spec) if self.recovery_codes is not None else None
             ),
             webauthn=self.webauthn(ctx, spec) if self.webauthn is not None else None,
-            password_svc=self.shared.password_svc,
-            pa_qry=(
-                ctx.doc.query(password_account_spec)
-                if ctx.deps.resolvable(DocumentQueryDepKey, route=password_account_spec.name)
-                else None
-            ),
+            knowledge=self._knowledge(ctx, spec),
             lockout=(
                 LoginLockoutGuard(
                     counter=ctx.counter(CounterSpec(name=self.lockout_counter_route)),
