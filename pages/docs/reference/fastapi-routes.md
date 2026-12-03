@@ -707,6 +707,17 @@ off for the switch too, as for login.
 operations ship without hooks bound — guard them with `AuthnRequired` + authz hooks
 in the registry.
 
+## Durable run admin routes
+
+`attach_durable_admin_routes` projects the registry `build_durable_admin_registry` builds —
+fixed paths under `/durable/runs`, changeable with `path_overrides`: `GET /durable/runs`
+(`status`, `name`, `limit` and `cursor` as query parameters), `GET /durable/runs/{id}`,
+`POST /durable/runs/{id}/cancel`, `POST /durable/runs/requeue-failed` (body: `run_ids` or
+`name`) and `POST /durable/runs/requeue-quarantined` (body: `run_ids`, or every quarantined
+run of the bound tenant). Unlike tenancy admin, the registry is guarded when it is built: it refuses guards that
+declare no authorization. See [admin routes for an operator
+console](../data-events/durable-execution.md#admin-routes-for-an-operator-console).
+
 ## Aggregate routes
 
 `attach_aggregate_routes(router, kit, *, ctx_dep, style="rest", tx_route="default",

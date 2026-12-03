@@ -578,6 +578,20 @@ class MockDurableRunStore(
 
     # ....................... #
 
+    async def get_run(self, run_id: str) -> DurableRunRecord | None:
+        bound_tenant = self._bound_tenant()
+
+        with self.state.lock:
+            data = self.state.durable_runs.get(run_id)
+
+            # Scoped as list_runs is: a bound tenant sees only its own runs.
+            if data is None or (bound_tenant is not None and data["tenant_id"] != bound_tenant):
+                return None
+
+            return _to_record(data)
+
+    # ....................... #
+
     def _lease(self, data: dict[str, Any], lease_for: timedelta) -> None:
         data["status"] = DurableRunStatus.RUNNING.value
         data["attempts"] += 1

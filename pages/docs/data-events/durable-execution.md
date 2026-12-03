@@ -558,6 +558,38 @@ journal instead of re-executing. Keep durable bodies deterministic too — read 
 through `utcnow` / `uuid7` and do work in steps — and the simulator explores the crash-point
 space for you.
 
+### Admin routes for an operator console
+
+`build_durable_admin_registry` (in `forze_kits.aggregates.durable_admin`) turns the admin port
+into five operations, and `attach_durable_admin_routes` (in `forze_fastapi.routes`) serves
+them: `GET /durable/runs` lists the bound tenant's runs newest first, filtered by `status`
+and `name` and paged by `cursor`; `GET /durable/runs/{id}` shows one; `POST
+/durable/runs/{id}/cancel` asks it to stop; `POST /durable/runs/requeue-failed` and
+`POST /durable/runs/requeue-quarantined` put runs back on the queue.
+
+```python
+registry = build_durable_admin_registry(
+    ns,
+    guards=[
+        AuthnRequired().to_step(),
+        AuthzBeforeAuthorize(spec=AUTHZ, action="durable:admin").to_step(),
+    ],
+)
+attach_durable_admin_routes(router, registry=registry.freeze(), ns=ns, ctx_dep=ctx_dep)
+```
+
+- These routes change runs, so the registry refuses to build unless a guard declares the
+  authorization it enforces (`durable_admin_guards_unauthorized`); `trust_guards=True` accepts
+  a guard that authorizes without declaring it.
+- A run's input and output are left out of every response unless the registry is built with
+  `payloads="included"`: the port decrypts them for the listing, and they are often personal
+  data. Its `error` is always shown, and can carry whatever the run's code raised.
+- With no tenant bound the port acts on every tenant's runs, so each operation refuses such a
+  call (`tenant_required`). A single-tenant deployment passes `tenant_required=False`.
+- Cancel is cooperative, as above; on a backend that cannot cancel it is refused with
+  `durable_cancel_unsupported`. A failed requeue names its runs or a function, never neither.
+- Purging finished runs has no route; the retention step below does it.
+
 ### Keeping the run table bounded
 
 Finished runs are kept until you delete them, with their input, output and step journal. A

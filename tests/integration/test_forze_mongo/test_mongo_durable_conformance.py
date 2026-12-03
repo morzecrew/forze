@@ -225,6 +225,8 @@ class TestDurableMockVsMongo:
         # Anchor the shared expectation (newest-first, keyset paging, filters), so a matching
         # pair of wrong answers still fails.
         assert mock_out["all_names_newest_first"] == ["fn4", "fn3", "fn2", "fn1", "fn0"]
+        assert mock_out["get_known"] == ("fn2", "completed", {"ok": True})
+        assert mock_out["get_unknown"] is True
         assert mock_out["page1_names"] == ["fn4", "fn3"]
         assert mock_out["page2_names"] == ["fn2", "fn1"]
         assert mock_out["completed_names"] == ["fn2"]
@@ -396,6 +398,7 @@ class TestDurableMockVsMongo:
 
         # A bound tenant reaches none of another's run, on any verb that takes a run id.
         assert (mongo_out["cross_load"], mongo_out["cross_begin"]) == (True, True)
+        assert (mongo_out["cross_get_run"], mongo_out["own_get_run"]) == (True, True)
         assert mongo_out["cross_renew"] is False
         assert mongo_out["own_begin"] == "running"
         assert mongo_out["cross_complete_status"] == "running"
