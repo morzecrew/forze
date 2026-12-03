@@ -343,12 +343,19 @@ and its rows 3 and 4 are marked superseded by this one.
   `configuration` as the last line.
 - **The record is the commit point** (refines RFC 0012 row 4). Each object has an immutable,
   uniquely named blob and a JSON record: key, blob name, size, ETag, content type, user metadata
-  (which carries the adapter's encoded filename and description), tags, timestamps. A write lands
-  the blob (temp file, `fsync`, rename), then the record (temp file, `fsync`, `os.replace`,
-  `fsync` of the directory), then unlinks the previous blob. A crash leaves an orphan blob or a
-  temp file, never a torn object, and a startup sweep removes both. A tag update rewrites the record
-  only. A reader opens the blob the record names and keeps the descriptor, so a stream serves one
-  version; a reader that finds the blob already unlinked by an overwrite reads the record once more.
+  (which carries the adapter's encoded filename and description), tags, timestamps. A write
+  streams its blob into a temp file it holds an exclusive `flock` on until the write ends, then
+  `fsync`s and renames it; the lock stays on the open file. Under the object's exclusive lock it
+  then lands the record (temp file, `fsync`, `os.replace`, `fsync` of the directory) and unlinks
+  the previous blob. A crash leaves an orphan blob or a temp file, never a torn object.
+  - **The startup sweep** reaps a file only after taking its `flock` without waiting, and then
+    only if no record names it, read under the object's lock. A writer still alive in any process
+    holds its file's lock, so the sweep skips the file; a writer that died released it.
+  - **A tag update** rewrites the record only, under the object's lock.
+  - **A reader** takes the object's lock shared, reads the record, opens the blob it names and
+    releases the lock, keeping the descriptor. A stream serves one version, and no overwrite can
+    unlink the blob between the record read and the open. The lock is held for that open only,
+    never while a writer streams its blob, so a long upload never blocks reads.
   A ranged read pinned with `if_match` compares the record's ETag and raises the port's
   `read_precondition_failed` on a change. ETag is the quoted SHA-256 of the stored bytes, computed
   while writing.
@@ -436,7 +443,9 @@ battery runs through a `DeferredS3Client` leg on the S3 engine.
 
 **P3.** The storage battery as a unit test, engine `localfs`, no Docker. Crash cases in a
 subprocess killed between blob and record, and between record and unlink: the object is absent or
-whole, never torn, and the sweep reaps the orphan. Key cases: `a/./b` and `a/b`, `Report` and
+whole, never torn, and the sweep reaps the orphan. A sweep in a second process while a writer is
+between rename and record skips that writer's blob, and the record then opens. Readers racing
+repeated overwrites of one object never find the blob the record names missing. Key cases: `a/./b` and `a/b`, `Report` and
 `report`, `a` and `a/b` are distinct objects; no key produces a path outside the root. Two processes
 racing a conditional overwrite: one wins, one gets the precondition code.
 
@@ -506,7 +515,7 @@ racing a conditional overwrite: one wins, one gets the precondition code.
 | 15 | `ASSUMED` | P2 is S3 only. The per-storage tier derivation goes in the shared `ObjectStorageDepsModule`, so GCS later needs only a config field and a client. |
 | 16 | `ASSUMED` | The directory backend is RFC 0012's `forze_localfs`: new package, extra `localfs = []`, stdlib only, an `ObjectStorageClientPort` kernel under the shared adapter, a fourth engine in the storage conformance plane. RFC 0012 rows 1, 2, 5 and 6 stand. RFC 0012 stays untouched until this RFC is accepted; then its key-to-path mapping and rows 3 and 4 are marked superseded. |
 | 17 | `LOCKED` | Keys never become paths: an object is named by the SHA-256 of its key, `<root>/<bucket>/objects/<hh>/<digest>.json` for its record and `<digest>.<blob id>` for its blobs, and its key is a field of the record. Replaces RFC 0012's direct key-to-path mapping, which aliases, collides on case-insensitive filesystems and cannot hold both `a` and `a/b`. Locked because the layout is an on-disk format: changing it means migrating every store. |
-| 18 | `ASSUMED` | The record is the commit point. Blobs are immutable and uniquely named; blob and record each land by temp file, `fsync`, rename, then a directory `fsync`; the old blob is unlinked after. A crash leaves an orphan, never a torn object, and a startup sweep reaps orphans and temps. Tag updates rewrite only the record. |
+| 18 | `ASSUMED` | The record is the commit point. Blobs are immutable and uniquely named; blob and record each land by temp file, `fsync`, rename, then a directory `fsync`; the old blob is unlinked after. A crash leaves an orphan, never a torn object. A writer holds its blob's `flock` until its record commits, and the startup sweep reaps a file only once it takes that lock without waiting and finds no record naming it, so it never reaps a live writer's blob in any process. Record replace and the old blob's unlink run under the object's exclusive lock; a reader reads the record and opens its blob under the shared lock. Tag updates rewrite only the record. |
 | 19 | `ASSUMED` | Conditional writes and overwrites serialize per object on `fcntl.flock`; POSIX only, refused at wiring elsewhere. Writers outside forze void the guarantee (RFC 0012 row 5). |
 | 20 | `ASSUMED` | The kernel implements the multipart primitives, because the shared adapter streams writes through them. Presigning and upload sessions are refused by refusing to resolve a `direct_transfer=True` spec. Replaces RFC 0012 row 3, whose `StorageCapabilities` does not exist. |
 | 21 | `ASSUMED` | Listing reads every record under the bucket, filters by plain string prefix, sorts by key and slices: one read per object per call, accepted for local mode. A missing bucket directory raises `configuration` (the class every shipped backend uses), a `head` in it `not_found`, and an emptied one lists empty, as the battery's container probes expect. |
