@@ -135,6 +135,8 @@ class TestExpectationsNoStepCovers:
         assert caught.value.code == POSTURE_REFUSED
         assert "check:a: not checked" in caught.value.summary
         assert "check:b: not checked" in caught.value.summary
+        # The refusal says how to accept one, not only how to fix the settings.
+        assert "exempt it by its target with Exempt(target=..., reason=...)" in caught.value.summary
 
     def test_a_covering_step_meets_its_target_and_only_that_one(self) -> None:
         covering = _step("check", covers=frozenset({"check:a"}))

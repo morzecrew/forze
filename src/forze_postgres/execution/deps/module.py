@@ -74,6 +74,7 @@ from ...kernel.catalog.validation.validate_tenancy import (
     validate_postgres_tenancy_wiring,
 )
 from ...kernel.client import PostgresClientPort, RoutedPostgresClient
+from ...kernel.relation import is_static_relation
 from .configs import (
     PostgresAnalyticsConfig,
     PostgresCounterConfig,
@@ -188,9 +189,14 @@ def _validate_dynamic_read_route(
 # ....................... #
 # The rules of a document route no startup step validates, one per cause.
 
-_UNVALIDATED = "not validated at startup"
+_UNVALIDATED = "not validated at startup; wire PostgresLifecycleModule(documents=, specs=)"
 _UNVALIDATED_NO_REGISTRY = "not validated at startup: the runtime has no spec registry"
-_UNVALIDATED_PARTITIONED = "not validated at startup: the introspector is partitioned"
+_UNVALIDATED_PARTITIONED = (
+    "not validated at startup: the introspector is partitioned, so only an Exempt accepts it"
+)
+_UNVALIDATED_PER_REQUEST = (
+    "not validated at startup: its relation is resolved per request, so only an Exempt accepts it"
+)
 _UNVALIDATED_NO_CLIENT = "not validated at startup: no startup step provides postgres.client"
 
 
@@ -1141,10 +1147,12 @@ class PostgresDepsModule(DepsModule):
         self, specs: FrozenSpecRegistry | None, plan: FrozenLifecyclePlan
     ) -> tuple[WiringFinding, ...]:
         """One finding per bound document route no step of *plan* validates,
-        ``postgres_document:<route>``, its rule naming why.
+        ``postgres_document:<route>``, its rule naming why and, where wiring cannot fix it, that
+        only an :class:`~forze.application.execution.Exempt` accepts it.
 
         Behind a partitioned introspector every route is a finding, whatever a step covers:
-        no step can read a catalog before a tenant is bound.
+        no step can read a catalog before a tenant is bound. A route on a dynamic relation is
+        known only per request, so no startup step checks it either.
         """
 
         from ..lifecycle.capabilities import POSTGRES_CLIENT_CAPABILITY
@@ -1154,10 +1162,14 @@ class PostgresDepsModule(DepsModule):
         covered = _covered(plan)
         framework = framework_document_routes(specs, self) if specs is not None else frozenset()
         no_client = POSTGRES_CLIENT_CAPABILITY not in _provided(plan)
-        routes = {*(self.ro_documents or {}), *(self.rw_documents or {})}
+        bound: dict[str, PostgresReadOnlyDocumentConfig | PostgresDocumentConfig] = {
+            str(name): config
+            for mapping in (self.ro_documents, self.rw_documents)
+            for name, config in (mapping or {}).items()
+        }
         findings: list[WiringFinding] = []
 
-        for route in sorted(str(name) for name in routes):
+        for route, config in sorted(bound.items()):
             target = postgres_document_target(route)
 
             if partitioned:
@@ -1165,6 +1177,17 @@ class PostgresDepsModule(DepsModule):
 
             elif target in covered:
                 continue
+
+            elif not all(
+                is_static_relation(relation)
+                for relation in (
+                    (config.read, config.write, config.history)
+                    if isinstance(config, PostgresDocumentConfig)
+                    else (config.read,)
+                )
+                if relation is not None
+            ):
+                rule = _UNVALIDATED_PER_REQUEST
 
             elif specs is None:
                 rule = _UNVALIDATED_NO_REGISTRY

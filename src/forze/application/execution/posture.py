@@ -418,8 +418,9 @@ def refuse_findings(findings: Sequence[WiringFinding]) -> None:
 
     raise exc.configuration(
         f"The production posture refuses this deployment ({len(findings)} finding(s)):\n{lines}\n"
-        "Fix the settings, or declare the environment non-production. Values are never shown; "
-        "each line names the setting and the rule it breaks.",
+        "Fix each one, exempt it by its target with Exempt(target=..., reason=...), or declare "
+        "the environment non-production. Values are never shown; each line names what was "
+        "checked and the rule it breaks.",
         code=POSTURE_REFUSED,
         details={
             "findings": [{"source": f.source, "target": f.target, "rule": f.rule} for f in findings]

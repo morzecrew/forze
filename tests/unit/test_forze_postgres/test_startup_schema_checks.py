@@ -103,6 +103,18 @@ def _plan(*steps: LifecycleStep) -> FrozenLifecyclePlan:
     return LifecyclePlan.from_steps(*steps).freeze()
 
 
+# The rules the integration page tabulates, one per cause.
+_UNVALIDATED = "not validated at startup; wire PostgresLifecycleModule(documents=, specs=)"
+_NO_REGISTRY = "not validated at startup: the runtime has no spec registry"
+_PARTITIONED = (
+    "not validated at startup: the introspector is partitioned, so only an Exempt accepts it"
+)
+_PER_REQUEST = (
+    "not validated at startup: its relation is resolved per request, so only an Exempt accepts it"
+)
+_NO_CLIENT = "not validated at startup: no startup step provides postgres.client"
+
+
 # ....................... #
 
 
@@ -135,14 +147,10 @@ class TestEveryRouteIsExpected:
     @pytest.mark.parametrize(
         ("deps", "specs", "rule"),
         [
-            (_deps, _registry, "not validated at startup"),
-            (_deps, lambda: None, "not validated at startup: the runtime has no spec registry"),
-            (_partitioned, _registry, "not validated at startup: the introspector is partitioned"),
-            (
-                _partitioned,
-                lambda: None,
-                "not validated at startup: the introspector is partitioned",
-            ),
+            (_deps, _registry, _UNVALIDATED),
+            (_deps, lambda: None, _NO_REGISTRY),
+            (_partitioned, _registry, _PARTITIONED),
+            (_partitioned, lambda: None, _PARTITIONED),
         ],
         ids=["registry", "no-registry", "partitioned", "partitioned-no-registry"],
     )
@@ -172,24 +180,61 @@ class TestEveryRouteIsExpected:
         ]
 
     @pytest.mark.parametrize(
-        ("deps", "specs", "cause"),
-        [
-            (_deps, lambda: None, "the runtime has no spec registry"),
-            (_partitioned, _registry, "the introspector is partitioned"),
-        ],
+        ("deps", "specs", "rule"),
+        [(_deps, lambda: None, _NO_REGISTRY), (_partitioned, _registry, _PARTITIONED)],
         ids=["no-registry", "partitioned"],
     )
     def test_without_a_framework_step_the_framework_routes_are_refused_too(
-        self, deps: Any, specs: Any, cause: str
+        self, deps: Any, specs: Any, rule: str
     ) -> None:
         posture = ProductionPosture(settings=_Settings(env="prod"), environment="env")
 
         with pytest.raises(CoreException) as caught:
             build_runtime(deps(), lifecycle_steps=_pool(), specs=specs(), posture=posture)
 
-        assert [f["rule"] for f in caught.value.details["findings"]] == [  # type: ignore[index]
-            f"not validated at startup: {cause}"
-        ] * 3
+        assert [f["rule"] for f in caught.value.details["findings"]] == [rule] * 3  # type: ignore[index]
+
+    def test_the_refusal_names_both_fixes(self) -> None:
+        with pytest.raises(CoreException) as caught:
+            build_runtime(
+                _deps(), lifecycle_steps=_pool(), specs=_registry(), posture=_production()
+            )
+
+        assert (
+            "postgres_document:orders: not validated at startup; wire PostgresLifecycleModule(documents=, specs=)"
+            in caught.value.summary
+        )
+        assert "Exempt(target=" in caught.value.summary
+
+    def test_a_route_on_a_per_request_relation_names_why_only_an_exemption_accepts_it(
+        self,
+    ) -> None:
+        def per_tenant(tenant_id: object) -> tuple[str, str]:
+            return ("public", f"orders_{tenant_id}")
+
+        registry = SpecRegistry().register(DocumentSpec(name="orders", read=_Read, write=_WRITE))
+        deps = PostgresDepsModule(
+            client=MagicMock(),
+            rw_documents={
+                "orders": PostgresDocumentConfig(
+                    read=per_tenant, write=per_tenant, bookkeeping_strategy="application"
+                )
+            },
+        )
+
+        with pytest.raises(CoreException) as caught:
+            build_runtime(
+                deps,
+                lifecycle_modules=PostgresLifecycleModule(
+                    client=deps.client, dsn="postgresql://x", documents=deps, specs=registry
+                ),
+                specs=registry,
+                posture=_production(),
+            )
+
+        assert caught.value.details["findings"] == [  # type: ignore[index]
+            {"source": "forze_postgres", "target": "postgres_document:orders", "rule": _PER_REQUEST}
+        ]
 
 
 def _pool() -> LifecycleStep:
@@ -198,10 +243,6 @@ def _pool() -> LifecycleStep:
 
 def _production() -> ProductionPosture:
     return ProductionPosture(settings=_Settings(env="prod"), environment="env")
-
-
-_NO_CLIENT = "not validated at startup: no startup step provides postgres.client"
-_PARTITIONED = "not validated at startup: the introspector is partitioned"
 
 
 class TestAClientOpenedOutsideThePlan:
