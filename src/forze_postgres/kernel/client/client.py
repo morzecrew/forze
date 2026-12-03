@@ -910,6 +910,28 @@ class PostgresClient(PostgresClientPort):
 
     # ....................... #
 
+    @staticmethod
+    def __canonical(values: Mapping[str, str]) -> dict[str, str]:
+        """*values* keyed by lowercase names, as Postgres reads setting names.
+
+        :raises CoreException: ``precondition``, code ``postgres_session_settings_changed``,
+            when two names for one setting carry different values.
+        """
+
+        canonical: dict[str, str] = {}
+
+        for name, value in values.items():
+            if canonical.setdefault(name.lower(), value) != value:
+                raise exc.precondition(
+                    f"{name.lower()} is given twice with different values; Postgres reads "
+                    "setting names ignoring case, so they are one setting.",
+                    code="postgres_session_settings_changed",
+                )
+
+        return canonical
+
+    # ....................... #
+
     def __record_identity(self, values: Mapping[str, str]) -> None:
         """Record *values* as the root transaction's identity, or refuse a different one.
 
@@ -947,12 +969,13 @@ class PostgresClient(PostgresClientPort):
         trusted from an earlier one: raw SQL may have changed them since, and a rolled-back
         savepoint takes them with it. The first values set in a root transaction are its
         identity; a later scope asking for another value of one of them is refused. A nested
-        scope adds its values to the enclosing scope's, which its statements still carry.
+        scope adds its values to the enclosing scope's, which its statements still carry. Names
+        are read ignoring case, as Postgres reads them.
 
         :raises CoreException: ``precondition``, code ``postgres_session_settings_changed``.
         """
 
-        frozen = {**(self.__ctx_local_settings.get() or {}), **values}
+        frozen = {**(self.__ctx_local_settings.get() or {}), **self.__canonical(values)}
 
         async with nullcontext() if self.is_in_transaction() else self.transaction():
             self.__record_identity(frozen)
@@ -977,6 +1000,7 @@ class PostgresClient(PostgresClientPort):
         if not values:
             return
 
+        values = self.__canonical(values)
         self.__record_identity(values)
         pending = self.__ctx_pending.get()
 
@@ -1888,7 +1912,10 @@ class PostgresClient(PostgresClientPort):
 
         # Merged with the enclosing scope's and copied once: the identity recorded is then the
         # values every FETCH sets, as the scope sets them before each of its statements.
-        local_settings = {**(self.__ctx_local_settings.get() or {}), **(local_settings or {})}
+        local_settings = {
+            **(self.__ctx_local_settings.get() or {}),
+            **self.__canonical(local_settings or {}),
+        }
 
         # A server-side cursor needs a transaction. Reuse an active context
         # transaction (its owner controls commit/rollback); otherwise scope a

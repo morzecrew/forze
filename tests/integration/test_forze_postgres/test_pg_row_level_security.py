@@ -473,6 +473,24 @@ class TestClientScope:
 
         assert caught.value.code == "before_refused"
 
+    async def test_a_name_in_another_case_is_the_same_setting(
+        self, pg_client: PostgresClient
+    ) -> None:
+        async with pg_client.transaction():
+            await pg_client.carry_local_settings({"app.x": "a"})
+            await pg_client.carry_local_settings({"APP.X": "a"})
+
+            with pytest.raises(CoreException) as refused:
+                await pg_client.carry_local_settings({"App.X": "b"})
+
+            assert refused.value.code == "postgres_session_settings_changed"
+
+        with pytest.raises(CoreException) as refused:
+            async with pg_client.local_settings({"app.y": "a", "APP.Y": "b"}):
+                pass
+
+        assert refused.value.code == "postgres_session_settings_changed"
+
     async def test_carrying_settings_needs_a_transaction(self, pg_client: PostgresClient) -> None:
         await pg_client.carry_local_settings({})
 
