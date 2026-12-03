@@ -27,6 +27,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **A fine series step after a gap.** A read at a step only raw rows serve is no longer refused once a gap longer than `raw_keep` leaves hourly rows before it; it answers the rounds since. Each tier is now cut at a bucket boundary of the next, so it may keep up to one bucket longer.
 
+### Security
+
+- **The generated storage upload route checks its size cap before it reads the request body.** A request over `max_upload_size` is refused with the same 422 `upload_too_large` as before.
+
+
 ## [0.26.0] - 2026-12-03
 
 ### Added
