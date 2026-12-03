@@ -1005,8 +1005,12 @@ class PostgresClient(PostgresClientPort):
         pending = self.__ctx_pending.get()
 
         if pending is not None and pending.conn is None:
-            pending.local_settings = {**(pending.local_settings or {}), **values}
-            return
+            # Under the materialization lock: a first statement applying the carried values
+            # either takes these with them, or has published its connection, set below.
+            async with pending.lock:
+                if pending.conn is None:
+                    pending.local_settings = {**(pending.local_settings or {}), **values}
+                    return
 
         conn = self.__current_conn()
 

@@ -9,6 +9,7 @@ arrives without them sees and changes nothing — which is why each test asserts
 
 from __future__ import annotations
 
+import asyncio
 import secrets
 from collections.abc import AsyncIterator
 from typing import Any
@@ -490,6 +491,38 @@ class TestClientScope:
                 pass
 
         assert refused.value.code == "postgres_session_settings_changed"
+
+    async def test_a_carry_during_the_first_statement_reaches_the_transaction(
+        self, postgres_container: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        client = PostgresClient()
+        await client.initialize(
+            dsn=_dsn(postgres_container), config=PostgresConfig(lazy_transaction=True)
+        )
+        set_local = PostgresClient._PostgresClient__set_local  # type: ignore[attr-defined]
+        carried: list[asyncio.Task[None]] = []
+
+        async def interleaved(conn: Any, values: Any) -> None:
+            # The lazy root applies its carried values; a second carry lands meanwhile.
+            if "app.a" in values and not carried:
+                carried.append(asyncio.create_task(client.carry_local_settings({"app.b": "2"})))
+
+                for _ in range(5):
+                    await asyncio.sleep(0)
+
+            await set_local(conn, values)
+
+        monkeypatch.setattr(PostgresClient, "_PostgresClient__set_local", staticmethod(interleaved))
+
+        try:
+            async with client.transaction():
+                await client.carry_local_settings({"app.a": "1"})
+                await client.fetch_value("SELECT 1")
+                await carried[0]
+
+                assert await client.fetch_value("SELECT current_setting('app.b', true)") == "2"
+        finally:
+            await client.close()
 
     async def test_carrying_settings_needs_a_transaction(self, pg_client: PostgresClient) -> None:
         await pg_client.carry_local_settings({})
