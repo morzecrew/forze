@@ -48,6 +48,7 @@ import attrs
 from fastapi import APIRouter, Path, Query, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.params import Depends
+from fastapi.routing import APIRoute
 from fastapi.utils import is_body_allowed_for_status_code
 from pydantic import (
     AnyUrl,
@@ -150,6 +151,9 @@ class RouteBinding:
 
     param_descriptions: Mapping[str, str] = attrs.field(factory=dict)
     """OpenAPI descriptions of the endpoint's parameters, by name (``{"id": "..."}``)."""
+
+    route_class: type[APIRoute] | None = None
+    """Route class for this route; ``None`` keeps the router's."""
 
 
 # ....................... #
@@ -1077,6 +1081,7 @@ def attach_operation_routes(
             description=_route_description(entry),
             tags=tags or None,
             openapi_extra=_route_openapi_extra(entry),
+            route_class_override=binding.route_class,
         )
         attached += 1
 

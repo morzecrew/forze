@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import io
 from collections.abc import Iterator
@@ -655,6 +656,82 @@ class TestStorageUploadCap:
 
         assert rejected.status_code == 422
         assert rejected.headers[ERROR_CODE_HEADER] == "upload_too_large"
+
+
+    def test_a_streamed_body_over_the_cap_is_not_read_to_its_end(self) -> None:
+        status, code, delivered, total = _drive_upload(
+            _build_app("rest", max_upload_size=1000), declare_length=False
+        )
+
+        assert (status, code) == (422, "upload_too_large")
+        assert delivered <= 1000 + _CHUNK < total
+
+    def test_a_declared_length_over_the_cap_reads_no_body(self) -> None:
+        status, code, delivered, _ = _drive_upload(
+            _build_app("rest", max_upload_size=1000), declare_length=True
+        )
+
+        assert (status, code) == (422, "upload_too_large")
+        assert delivered == 0
+
+
+_CHUNK = 100
+
+
+def _drive_upload(app: FastAPI, *, declare_length: bool) -> tuple[int, str, int, int]:
+    """Send a 10 KB multipart upload to ``/files`` in 100-byte messages.
+
+    Returns the status, the error code, the bytes the app pulled and the body's size.
+    """
+
+    boundary = "capboundary"
+    head = (
+        f"--{boundary}\r\n"
+        'Content-Disposition: form-data; name="file"; filename="big.bin"\r\n'
+        "Content-Type: application/octet-stream\r\n\r\n"
+    ).encode()
+    chunks = [head, *([b"x" * _CHUNK] * 100), f"\r\n--{boundary}--\r\n".encode()]
+    total = sum(map(len, chunks))
+
+    headers = [(b"content-type", f"multipart/form-data; boundary={boundary}".encode())]
+    if declare_length:
+        headers.append((b"content-length", str(total).encode()))
+
+    pending = list(chunks)
+    delivered = 0
+    sent: list[dict[str, Any]] = []
+
+    async def receive() -> dict[str, Any]:
+        nonlocal delivered
+        if not pending:
+            return {"type": "http.disconnect"}
+        chunk = pending.pop(0)
+        delivered += len(chunk)
+        return {"type": "http.request", "body": chunk, "more_body": bool(pending)}
+
+    async def send(message: dict[str, Any]) -> None:
+        sent.append(message)
+
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "POST",
+        "scheme": "http",
+        "path": "/files",
+        "raw_path": b"/files",
+        "query_string": b"",
+        "root_path": "",
+        "headers": headers,
+        "client": ("testclient", 1),
+        "server": ("testserver", 80),
+    }
+    asyncio.run(app(scope, receive, send))
+
+    start = sent[0]
+    code = dict(start["headers"]).get(ERROR_CODE_HEADER.lower().encode(), b"").decode()
+
+    return start["status"], code, delivered, total
 
 
 # ....................... #
