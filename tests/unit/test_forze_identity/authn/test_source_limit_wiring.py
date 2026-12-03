@@ -202,6 +202,14 @@ async def test_the_lockout_pairs_only_with_a_source_limit() -> None:
 # ....................... #
 
 
+def test_a_module_with_only_a_source_limit_registers_the_limiter() -> None:
+    # An app limiting its own checks, such as a key unlock, wires no authn route.
+    deps = AuthnDepsModule(source_limit=SourceLimitConfig())()
+    ctx = ExecutionContext(deps=frozen_deps_from_deps(deps), cache_ports=False)
+
+    assert ctx.deps.exists(SourceLimitDepKey)
+
+
 async def test_the_mock_refuses_with_the_same_code() -> None:
     module = MockDepsModule(source_limit=SourceLimitConfig(threshold=1))
     seed_password_account(module.state, login="alice", password="pw-1", principal_id=PRINCIPAL)

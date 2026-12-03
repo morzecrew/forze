@@ -559,6 +559,10 @@ class AuthnDepsModule(DepsModule):
         )
 
         if not has_registrations:
+            # An app may limit only its own checks, such as a key unlock, with no authn route.
+            if self._source_limiter is not None:
+                return Deps.plain({SourceLimitDepKey: self._source_limiter})
+
             return Deps()
 
         if self.kernel is None:
