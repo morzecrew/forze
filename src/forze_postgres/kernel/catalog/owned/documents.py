@@ -54,12 +54,40 @@ their own: each is the spec's, as the spec is in the installed release."""
 
 FRAMEWORK_COLUMNS_SINCE: Final[Mapping[str, Mapping[str, str]]] = MappingProxyType(
     {
-        "authz_principal_role_bindings": {"scope_tenant_id": "0.25.0"},
+        "forze_identity.authz.domain.models.bindings.ReadPrincipalRoleBinding": {
+            "scope_tenant_id": "0.25.0",
+        },
+        "forze_identity.authn.domain.models.account.ReadApiKeyAccount": {
+            "actor_principal_id": "0.4.0",
+            "hint": "0.4.0",
+            "label": "0.4.0",
+        },
+        "forze_kits.integrations.audit.record.AuditRecord": {
+            "actor_ids": "0.10.0",
+            "surface": "0.25.0",
+            "execution_id": "0.25.0",
+            "correlation_id": "0.25.0",
+        },
     }
 )
-"""The release that added each later column of a framework-owned document table, by spec name,
-so startup validation can name the release whose upgrade notes add a missing one. Keyed by name
-because the specs live in packages this one may not import."""
+"""The release that added each later column of a forze-owned document table, keyed by the import
+path of the read model, so startup validation can name the release whose upgrade notes add a
+missing one. Keyed by path because the models live in packages this one may not import, and by
+model rather than spec name because an application may rename the spec."""
+
+
+def framework_columns_since(read_model: type) -> Mapping[str, str]:
+    """The release each later column of *read_model*'s table arrived in, or nothing for a model
+    forze does not ship. A subclass of a forze model inherits its entry."""
+
+    for cls in read_model.__mro__:
+        since = FRAMEWORK_COLUMNS_SINCE.get(f"{cls.__module__}.{cls.__qualname__}")
+
+        if since is not None:
+            return since
+
+    return MappingProxyType({})
+
 
 _BASE_COLUMNS: Final = (
     OwnedColumn(name="id", type="uuid", nullable=False),

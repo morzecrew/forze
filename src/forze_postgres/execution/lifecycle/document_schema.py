@@ -12,7 +12,7 @@ from forze.application.contracts.inventory import FrozenSpecRegistry, SpecPlane,
 from forze.application.execution.context import ExecutionContext
 from forze.base.exceptions import exc
 
-from ...kernel.catalog.owned.documents import FRAMEWORK_COLUMNS_SINCE
+from ...kernel.catalog.owned.documents import framework_columns_since
 from ...kernel.catalog.validation.validate_bookkeeping import (
     PostgresDocumentBookkeepingSpec,
     validate_postgres_document_bookkeeping,
@@ -60,7 +60,8 @@ def postgres_document_schema_specs(
     spec is refused instead — skipping it would leave it unvalidated with nothing said, which
     is the gap this exists to close. A spec catalogued as :attr:`SpecSource.FRAMEWORK` is not
     reported for unique indexes it does not declare: the application cannot change it. A
-    refusal over one of its missing columns names the forze release that added the column.
+    refusal over a missing column of a model forze ships names the forze release that added the
+    column, whatever the spec is named.
 
     The reverse — a catalogued document no backend binds — is not checked here: inventory
     reconciliation (:func:`~forze.application.contracts.inventory.reconcile_specs`) refuses it
@@ -120,10 +121,8 @@ def postgres_document_schema_specs(
                 warn_undeclared=not framework,
                 bound_relations=relations,
             )
-            since = FRAMEWORK_COLUMNS_SINCE.get(name) if framework else None
-            specs.append(
-                schema_spec if since is None else attrs.evolve(schema_spec, columns_since=since)
-            )
+            since = framework_columns_since(entry.spec.read)  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType]
+            specs.append(attrs.evolve(schema_spec, columns_since=since) if since else schema_spec)
 
         except exc as e:
             if getattr(e, "code", None) != "dynamic_relation_startup_validation":

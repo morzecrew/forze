@@ -3,6 +3,7 @@ route no startup step validates."""
 
 from __future__ import annotations
 
+import importlib
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -21,7 +22,9 @@ from forze.application.execution import (
 )
 from forze.application.execution.lifecycle import FrozenLifecyclePlan, LifecyclePlan
 from forze.base.exceptions import CoreException, exc
+from forze_identity.authn.application.specs import api_key_account_spec
 from forze_identity.authz.application.specs import principal_role_binding_spec
+from forze_kits.integrations.audit.record import audit_record_spec
 from forze_postgres.execution.deps import PostgresDepsModule
 from forze_postgres.execution.deps.configs import (
     PostgresDocumentConfig,
@@ -433,26 +436,52 @@ class TestOneArgumentWiring:
         assert caught.value.code == "postgres_document_schema_wiring"
 
 
+def _columns_since(spec: Any, source: SpecSource = SpecSource.FRAMEWORK) -> dict[str, str]:
+    registry = SpecRegistry().register(spec, source=source).freeze()
+    deps = PostgresDepsModule(client=MagicMock(), rw_documents={str(spec.name): _config("t")})
+    (schema_spec,) = postgres_document_schema_specs(registry, deps)
+    return dict(schema_spec.columns_since)
+
+
 class TestTheReleaseAFrameworkColumnArrivedIn:
-    def test_the_table_names_a_column_of_the_role_binding_spec(self) -> None:
-        # Keyed by name, since forze_postgres cannot import the spec: a renamed spec or column
-        # would otherwise leave the table naming nothing.
-        since = FRAMEWORK_COLUMNS_SINCE[str(principal_role_binding_spec.name)]
+    def test_each_entry_names_columns_of_an_importable_read_model(self) -> None:
+        # Keyed by the read model's import path, since forze_postgres cannot import the models.
+        for path, since in FRAMEWORK_COLUMNS_SINCE.items():
+            module, _, name = path.rpartition(".")
+            model = getattr(importlib.import_module(module), name)
 
-        assert set(since) <= set(principal_role_binding_spec.read.model_fields)
+            assert set(since) <= set(model.model_fields), path
 
-    def test_a_framework_spec_carries_it_and_an_application_one_does_not(self) -> None:
-        name = str(principal_role_binding_spec.name)
-        config = {name: _config("bindings")}
+    @pytest.mark.parametrize(
+        ("spec", "since"),
+        [
+            (principal_role_binding_spec, {"scope_tenant_id": "0.25.0"}),
+            (
+                api_key_account_spec,
+                {"actor_principal_id": "0.4.0", "hint": "0.4.0", "label": "0.4.0"},
+            ),
+            (
+                audit_record_spec(),
+                {
+                    "actor_ids": "0.10.0",
+                    "correlation_id": "0.25.0",
+                    "execution_id": "0.25.0",
+                    "surface": "0.25.0",
+                },
+            ),
+        ],
+        ids=["role-bindings", "api-keys", "audit"],
+    )
+    def test_a_spec_on_a_forze_model_carries_it(self, spec: Any, since: dict[str, str]) -> None:
+        assert _columns_since(spec) == since
 
-        def _specs(source: SpecSource) -> PostgresDocumentSchemaSpec:
-            registry = SpecRegistry().register(principal_role_binding_spec, source=source).freeze()
-            deps = PostgresDepsModule(client=MagicMock(), rw_documents=config)
-            (spec,) = postgres_document_schema_specs(registry, deps)
-            return spec
+    def test_whatever_the_spec_is_named_or_catalogued_as(self) -> None:
+        renamed = audit_record_spec(name="trail")
 
-        assert _specs(SpecSource.FRAMEWORK).columns_since == {"scope_tenant_id": "0.25.0"}
-        assert _specs(SpecSource.AUTHOR).columns_since == {}
+        assert _columns_since(renamed, SpecSource.AUTHOR)["surface"] == "0.25.0"
+
+    def test_an_application_model_carries_none(self) -> None:
+        assert _columns_since(DocumentSpec(name="orders", read=_Read, write=_WRITE)) == {}
 
     async def test_a_refusal_over_a_missing_column_names_its_release(self) -> None:
         text = PostgresType(base="text", is_array=False, not_null=True)
@@ -470,6 +499,23 @@ class TestTheReleaseAFrameworkColumnArrivedIn:
 
         assert "name was added in forze 9.1.0" in caught.value.summary
         assert caught.value.details["added_in"] == {"name": "9.1.0"}  # type: ignore[index]
+
+    async def test_columns_one_release_added_are_named_together(self) -> None:
+        intro = MagicMock(spec=PostgresIntrospector)
+        intro.get_column_types = AsyncMock(return_value={})
+        spec = PostgresDocumentSchemaSpec(
+            name="d",
+            read_model=_Read,
+            read_relation=("public", "t"),
+            columns_since={"id": "9.0.0", "name": "9.0.0"},
+        )
+
+        with pytest.raises(CoreException) as caught:
+            await validate_postgres_document_schemas(intro, [spec])
+
+        assert caught.value.summary.endswith(
+            "id, name were added in forze 9.0.0; see that release's upgrade notes."
+        )
 
 
 async def test_a_skip_on_a_partitioned_introspector_warns_naming_the_routes() -> None:

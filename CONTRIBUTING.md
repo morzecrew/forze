@@ -428,8 +428,8 @@ from the spec (RFC 0080 §5.7). A change to such a spec's models is a change to 
 its entry names the table and tells readers to run `forze schema diff --specs`; a field that
 may hold a 64-bit integer is annotated `Int64`. A column such a table gains after its first
 release is listed with that release in `FRAMEWORK_COLUMNS_SINCE`
-(`src/forze_postgres/kernel/catalog/owned/documents.py`), so startup validation names it when
-it is missing.
+(`src/forze_postgres/kernel/catalog/owned/documents.py`), under the import path of the spec's
+read model, so startup validation names it when it is missing.
 
 ## Release Process
 

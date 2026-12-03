@@ -181,9 +181,15 @@ async def _require_columns(
 
     if missing := required - frozenset(types.keys()):
         added = {column: since[column] for column in sorted(missing) if since and column in since}
+        by_release: dict[str, list[str]] = {}
+
+        for column, release in added.items():
+            by_release.setdefault(release, []).append(column)
+
         releases = "".join(
-            f" {column} was added in forze {release}; see that release's upgrade notes."
-            for column, release in added.items()
+            f" {', '.join(columns)} {'was' if len(columns) == 1 else 'were'} added in forze "
+            f"{release}; see that release's upgrade notes."
+            for release, columns in sorted(by_release.items())
         )
 
         raise exc.internal(
