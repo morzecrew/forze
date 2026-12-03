@@ -4,6 +4,7 @@ one transaction at a time."""
 from __future__ import annotations
 
 import asyncio
+import gc
 import os
 import sqlite3
 import stat
@@ -845,4 +846,36 @@ async def test_a_task_outliving_its_transaction_probes_the_keys_like_any_other_c
     await task
 
     assert [k for k, _ in await _rows(file)] == ["child"]
+    await client.close()
+
+
+async def test_a_scope_finalized_in_another_context_leaves_the_file_usable(
+    tmp_path: Path,
+) -> None:
+    client = SqliteClient(directory=tmp_path)
+    file = _file(client)
+    await file.ready(*_keys()[::-1])
+    reported: list[dict[str, Any]] = []
+    asyncio.get_running_loop().set_exception_handler(lambda _, context: reported.append(context))
+
+    async def abandon() -> None:
+        scope = file.transaction()
+        await scope.__aenter__()
+        await file.run(_put("abandoned"))
+
+    await asyncio.create_task(abandon())
+    gc.collect()
+
+    for _ in range(50):
+        await asyncio.sleep(0.01)
+
+        if not file.in_transaction() and file._current is None:
+            break
+
+    async with file.transaction():
+        await file.run(_put("later"))
+
+    asyncio.get_running_loop().set_exception_handler(None)
+    assert [k for k, _ in await _rows(file)] == ["later"]
+    assert not reported, reported
     await client.close()

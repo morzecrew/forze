@@ -11,7 +11,7 @@ import hashlib
 import hmac
 import sqlite3
 from collections.abc import AsyncIterator, Callable
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from contextvars import ContextVar
 from pathlib import Path
 from typing import TYPE_CHECKING, ClassVar, Final
@@ -495,7 +495,11 @@ class SealedFile:
 
             finally:
                 self._current = None
-                self._open_tx.reset(token)
+
+                # A scope abandoned and finalized by the garbage collector exits in another
+                # context, where the token does not apply; the variable dies with its own.
+                with suppress(ValueError):
+                    self._open_tx.reset(token)
 
     # ....................... #
 
