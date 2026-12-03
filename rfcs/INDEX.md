@@ -12,7 +12,7 @@ retires.
 
 ## Allocating a number
 
-The next free number is **0089**. Before creating an RFC, glance at the table below
+The next free number is **0090**. Before creating an RFC, glance at the table below
 (or `ls rfcs/`) and take the next unused integer — numbers collide when minted in
 parallel. Update this table in the same change.
 
@@ -99,6 +99,7 @@ only in the code, which is the failure this log exists to prevent.
 | [0086](0086-second-factors-step-up-multi-factor-login-totp-and-passkeys.md) | Second factors: step-up, multi-factor login, TOTP and passkeys | ✅ Complete | An authentication context with a step-up guard, TOTP with recovery codes, a ticketed multi-factor login, and passkeys as a fourth credential family. |
 | [0087](0087-sealed-series-store.md) | Sealed series: an embedded time-series store with retention tiers and rollups | 🚧 In progress | A `series` contract for an app's own history beside its sealed state: rounds of numbers sealed per row by the keyring, rolled up into tiers with mergeable quantile sketches, on SQLite first. |
 | [0088](0088-postgres-row-level-security.md) | Postgres row-level security | 📝 Draft | Database-enforced isolation for Postgres routes: forze sets declared tenant and principal GUCs on every statement it runs, so the app's row-level security policies hold. |
+| [0089](0089-embeddings-and-rerank-over-http.md) | Embeddings and rerank over HTTP | 📝 Draft | An OpenAI-compatible `/v1/embeddings` provider for the existing embeddings port, and a new rerank port with a Cohere-style HTTP provider, both on the inference HTTP plane. |
 
 ## Status legend
 
