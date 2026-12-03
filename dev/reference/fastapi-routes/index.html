@@ -6578,6 +6578,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#durable-run-admin-routes" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Durable run admin routes
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#aggregate-routes" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -7112,6 +7123,17 @@
     <span class="md-ellipsis">
       <span class="md-typeset">
         Tenancy routes
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#durable-run-admin-routes" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Durable run admin routes
       </span>
     </span>
   </a>
@@ -7962,6 +7984,15 @@ off for the switch too, as for login.
 <code>POST /memberships</code> (204, invite) and <code>DELETE /memberships</code> (204, remove). Admin
 operations ship without hooks bound — guard them with <code>AuthnRequired</code> + authz hooks
 in the registry.</p>
+<h2 id="durable-run-admin-routes">Durable run admin routes<a class="headerlink" href="#durable-run-admin-routes" title="Permanent link">&para;</a></h2>
+<p><code>attach_durable_admin_routes</code> projects the registry <code>build_durable_admin_registry</code> builds —
+fixed paths under <code>/durable/runs</code>, changeable with <code>path_overrides</code>: <code>GET /durable/runs</code>
+(<code>status</code>, <code>name</code>, <code>limit</code> and <code>cursor</code> as query parameters), <code>GET /durable/runs/{id}</code>,
+<code>POST /durable/runs/{id}/cancel</code>, <code>POST /durable/runs/requeue-failed</code> (body: <code>run_ids</code> or
+<code>name</code>) and <code>POST /durable/runs/requeue-quarantined</code> (body: <code>run_ids</code>, or every quarantined
+run of the bound tenant). Unlike tenancy admin, the registry is guarded when it is built: it refuses guards that
+declare no authorization. See <a href="../../data-events/durable-execution/#admin-routes-for-an-operator-console">admin routes for an operator
+console</a>.</p>
 <h2 id="aggregate-routes">Aggregate routes<a class="headerlink" href="#aggregate-routes" title="Permanent link">&para;</a></h2>
 <p><code>attach_aggregate_routes(router, kit, *, ctx_dep, style="rest", tx_route="default",
 storage_prefix="/blobs")</code> is the composite: given an <code>AggregateKit</code> it attaches the

@@ -1927,6 +1927,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#admin-routes-for-an-operator-console" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Admin routes for an operator console
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#keeping-the-run-table-bounded" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -6943,6 +6954,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#admin-routes-for-an-operator-console" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Admin routes for an operator console
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#keeping-the-run-table-bounded" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -7560,6 +7582,35 @@ recovery scanner re-invokes it, and the oracle asserts every completed step repl
 journal instead of re-executing. Keep durable bodies deterministic too — read time / ids
 through <code>utcnow</code> / <code>uuid7</code> and do work in steps — and the simulator explores the crash-point
 space for you.</p>
+<h3 id="admin-routes-for-an-operator-console">Admin routes for an operator console<a class="headerlink" href="#admin-routes-for-an-operator-console" title="Permanent link">&para;</a></h3>
+<p><code>build_durable_admin_registry</code> (in <code>forze_kits.aggregates.durable_admin</code>) turns the admin port
+into five operations, and <code>attach_durable_admin_routes</code> (in <code>forze_fastapi.routes</code>) serves
+them: <code>GET /durable/runs</code> lists the bound tenant's runs newest first, filtered by <code>status</code>
+and <code>name</code> and paged by <code>cursor</code>; <code>GET /durable/runs/{id}</code> shows one; <code>POST
+/durable/runs/{id}/cancel</code> asks it to stop; <code>POST /durable/runs/requeue-failed</code> and
+<code>POST /durable/runs/requeue-quarantined</code> put runs back on the queue.</p>
+<div class="highlight"><pre><span></span><code><span class="n">registry</span> <span class="o">=</span> <span class="n">build_durable_admin_registry</span><span class="p">(</span>
+    <span class="n">ns</span><span class="p">,</span>
+    <span class="n">guards</span><span class="o">=</span><span class="p">[</span>
+        <span class="n">AuthnRequired</span><span class="p">()</span><span class="o">.</span><span class="n">to_step</span><span class="p">(),</span>
+        <span class="n">AuthzBeforeAuthorize</span><span class="p">(</span><span class="n">spec</span><span class="o">=</span><span class="n">AUTHZ</span><span class="p">,</span> <span class="n">action</span><span class="o">=</span><span class="s2">"durable:admin"</span><span class="p">)</span><span class="o">.</span><span class="n">to_step</span><span class="p">(),</span>
+    <span class="p">],</span>
+<span class="p">)</span>
+<span class="n">attach_durable_admin_routes</span><span class="p">(</span><span class="n">router</span><span class="p">,</span> <span class="n">registry</span><span class="o">=</span><span class="n">registry</span><span class="o">.</span><span class="n">freeze</span><span class="p">(),</span> <span class="n">ns</span><span class="o">=</span><span class="n">ns</span><span class="p">,</span> <span class="n">ctx_dep</span><span class="o">=</span><span class="n">ctx_dep</span><span class="p">)</span>
+</code></pre></div>
+<ul>
+<li>These routes change runs, so the registry refuses to build unless a guard declares the
+  authorization it enforces (<code>durable_admin_guards_unauthorized</code>); <code>trust_guards=True</code> accepts
+  a guard that authorizes without declaring it.</li>
+<li>A run's input and output are left out of every response unless the registry is built with
+  <code>payloads="included"</code>: the port decrypts them for the listing, and they are often personal
+  data. Its <code>error</code> is always shown, and can carry whatever the run's code raised.</li>
+<li>With no tenant bound the port acts on every tenant's runs, so each operation refuses such a
+  call (<code>tenant_required</code>). A single-tenant deployment passes <code>tenant_required=False</code>.</li>
+<li>Cancel is cooperative, as above; on a backend that cannot cancel it is refused with
+  <code>durable_cancel_unsupported</code>. A failed requeue names its runs or a function, never neither.</li>
+<li>Purging finished runs has no route; the retention step below does it.</li>
+</ul>
 <h3 id="keeping-the-run-table-bounded">Keeping the run table bounded<a class="headerlink" href="#keeping-the-run-table-bounded" title="Permanent link">&para;</a></h3>
 <p>Finished runs are kept until you delete them, with their input, output and step journal. A
 retention step deletes them past a window:</p>

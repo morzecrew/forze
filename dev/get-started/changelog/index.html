@@ -11681,6 +11681,9 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 <h3 id="added">Added<a class="headerlink" href="#added" title="Permanent link">&para;</a></h3>
 <ul>
 <li>
+<p><strong>Admin routes for durable runs.</strong> <code>build_durable_admin_registry</code> and <code>attach_durable_admin_routes</code> list, inspect, cancel and requeue runs. Guards must declare authorization unless <code>trust_guards=True</code>; payloads stay out unless <code>payloads="included"</code>; a call with no tenant is refused unless <code>tenant_required=False</code>.</p>
+</li>
+<li>
 <p><strong>Embeddings from any <code>/v1/embeddings</code> server.</strong> <code>HttpEmbeddingsDepsModule</code> serves <code>ctx.embeddings.provider(spec)</code>, and so vector search, from OpenAI, DashScope's compatible mode, vLLM, TEI or Ollama, with its own client and <code>embeddings_http_lifecycle_step</code>. A reply that does not fit the spec's dimensions is refused.</p>
 </li>
 <li>
@@ -11689,7 +11692,7 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 </ul>
 <h3 id="changed">Changed<a class="headerlink" href="#changed" title="Permanent link">&para;</a></h3>
 <ul>
-<li>...</li>
+<li><strong><code>DurableRunAdminPort</code> gains <code>get_run(run_id)</code></strong> (<strong>Breaking</strong> for implementers): one run, scoped and decrypted as <code>list_runs</code> is, or <code>None</code>.</li>
 </ul>
 <h3 id="fixed">Fixed<a class="headerlink" href="#fixed" title="Permanent link">&para;</a></h3>
 <ul>
