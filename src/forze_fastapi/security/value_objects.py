@@ -184,9 +184,12 @@ class CookieCsrf:
     """Cross-origin callers allowed to use the cookie, as exact ``scheme://host[:port]``
     origins (e.g. a SPA on ``https://app.example.com`` calling this API's host), or a port
     range on a loopback host for a dev server (``http://localhost:5173-5199``,
-    ``http://localhost:*``; see :class:`OriginAllowlist`). The request's own host is always
-    allowed and need not be listed. Entries are validated at construction — a malformed
-    origin here would otherwise silently never match."""
+    ``http://localhost:*``; see :class:`OriginAllowlist`). The request's own host passes
+    without being listed (see :func:`same_host_origin`), except when the browser marks the
+    request ``Sec-Fetch-Site: cross-site``, or the request arrived over ``https`` and the
+    origin is not ``https``; an origin listed here passes in those cases too. Entries are
+    validated at construction — a malformed origin here would otherwise silently never
+    match."""
 
     allow_missing_origin: bool = False
     """Accept an unsafe request that carries neither ``Origin`` nor ``Referer``.
