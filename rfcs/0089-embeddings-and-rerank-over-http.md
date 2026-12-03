@@ -28,7 +28,7 @@
 
 ```python
 HttpEmbeddingsDepsModule(
-    client=InferenceHttpClient(base_url="https://dashscope.aliyuncs.com/compatible-mode", ...),
+    client=InferenceHttpClient(),
     embeddings={
         "docs": HttpEmbeddingsConfig(
             model="text-embedding-v4",
@@ -38,6 +38,7 @@ HttpEmbeddingsDepsModule(
         ),
     },
 )
+steps = [inference_http_lifecycle_step("https://dashscope.aliyuncs.com/compatible-mode")]
 
 vectors = await ctx.embeddings.provider(EmbeddingsSpec(name="docs", dimensions=1024)).embed(chunks)
 ```
@@ -68,7 +69,7 @@ port takes one query and many texts and returns their indices ordered by score.
   deployment, as `openai_chat` does for generation.
 - **Reranking has no home.** A cross-encoder or a hosted rerank model (Cohere, Jina, DashScope,
   vLLM, TEI) is the usual second stage of retrieval: vector or text search finds candidates, a
-  reranker orders them. forze has no contract for it; RFC 0044 listed it as a non-goal (`:101`), and
+  reranker orders them. forze has no contract for it; RFC 0044 listed it as a non-goal (§4, Non-goals), and
   nothing in `src/` scores candidates after retrieval.
 
 ## 3. Current state
@@ -209,13 +210,18 @@ scores_comparable_across_requests, extra_body)`. `max_documents_per_request`, wh
 
 - `protocol="cohere"`: `POST /v1/rerank` with `{model, query, documents, top_n}`, returning
   `{results: [{index, relevance_score}]}`. Cohere's v1, Jina, vLLM and several gateways serve it.
+  `top_n` on the wire is the request's document count, so every score comes back; the provider
+  orders them (descending score, ties by index) and only then cuts to the caller's `top_n`. A
+  server's own tie order never decides which hit survives the cut, in one request or in a group.
 - Further shapes (TEI's `/rerank`, DashScope's own rerank API) are added as protocols when a
   deployment needs one (row 10).
 - Over `max_documents_per_request`, the provider scores in groups, adds each group's starting
   offset to the indices it returns, so every hit points into the call's own `documents`, and merges
   by score. That is only
-  sound for models whose scores are absolute rather than normalized per call, so the config refuses
-  grouping unless `scores_comparable_across_requests=True` (row 11).
+  sound for models whose scores are absolute rather than normalized per call, so grouping needs
+  `scores_comparable_across_requests=True` (row 11). Without it the route still wires, and a call
+  with more documents than `max_documents_per_request` is refused before it is sent: `validation`,
+  code `rerank_request_too_large`.
 
 ### 5.4 The mock
 
@@ -244,8 +250,11 @@ scores_comparable_across_requests, extra_body)`. `max_documents_per_request`, wh
   test against a real `/v1/embeddings` server in a container (TEI or Ollama with a small model), and
   pgvector search end to end through the provider.
 - **Rerank:** a conformance battery over the mock and the HTTP provider (ordering, ties, `top_n`, the
-  `max_documents` refusal, empty input); unit tests for the `cohere` shape over a fake transport; an
-  integration test against a served reranker in a container.
+  `max_documents` refusal, empty input); unit tests for the `cohere` shape over a fake transport:
+  every score requested and ties broken before the cut, grouped calls whose hits index the call's
+  own `documents`, the oversized-call refusal without comparable scores, and the wiring refusal of a
+  `max_documents_per_request` below 1; an integration test against a served reranker in a container.
+- **Embeddings wiring:** a `max_inputs_per_request` below 1 is refused at wiring.
 
 ## 7. Docs
 
@@ -298,7 +307,7 @@ scores_comparable_across_requests, extra_body)`. `max_documents_per_request`, wh
 | 8 | `LOCKED` | A route refuses to wire without `acknowledge_data_egress=True`. Embedding sends the text itself in plaintext. |
 | 9 | `ASSUMED` | Rerank is a contract of its own: `RerankPort.rerank(query, documents, *, top_n)` returning `RerankHit(index, score)` best first, on a read-plane `rerank` dep key, with `ctx.rerank.model(spec)`. |
 | 10 | `OPEN` | Rerank wire shapes: P2 ships `cohere` (`/v1/rerank`). TEI and DashScope's own API are added when a deployment needs them; whether DashScope's compatible endpoint serves rerank is checked when P2 starts. |
-| 11 | `ASSUMED` | Over `max_documents_per_request`, the provider groups, offsets each group's indices back into the call's input, and merges only with `scores_comparable_across_requests=True`; otherwise it refuses at wiring. Merging normalized scores would misorder. |
+| 11 | `ASSUMED` | Over `max_documents_per_request`, the provider groups, offsets each group's indices back into the call's input, and merges only with `scores_comparable_across_requests=True`; otherwise such a call is refused before it is sent (`rerank_request_too_large`), while smaller calls on the route still work. Merging normalized scores would misorder. The wire asks for every score and the provider applies the tie order before cutting to `top_n`. |
 | 12 | `ASSUMED` | More documents than `RerankSpec.max_documents` is a `validation` error before any call, never a truncation. |
 | 13 | `OPEN` | The integration test server for each provider (TEI, Ollama, vLLM), settled by what runs a small model reliably in CI. |
 | 14 | `ASSUMED` | The rerank mock scores by query-word overlap, deterministic, and `MockRerankRegistry` lets a test program a scorer. |
