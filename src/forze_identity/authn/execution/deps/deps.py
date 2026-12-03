@@ -996,7 +996,11 @@ class ConfigurableReauthentication:
     # ....................... #
 
     def __call__(self, ctx: ExecutionContext, spec: AuthnSpec) -> ReauthenticationPort:
-        knowledge = self.knowledge or ConfigurablePasswordAccountKnowledgeFactor(shared=self.shared)
+        knowledge = (
+            self.knowledge
+            if self.knowledge is not None
+            else ConfigurablePasswordAccountKnowledgeFactor(shared=self.shared)
+        )
 
         return ReauthenticationAdapter(
             knowledge=knowledge(ctx, spec),

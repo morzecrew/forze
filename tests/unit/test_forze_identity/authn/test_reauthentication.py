@@ -804,6 +804,25 @@ def test_a_route_with_its_own_knowledge_factor_rechecks_without_kernel_password(
     assert adapter.knowledge is app
 
 
+def test_an_override_that_reads_as_false_is_still_used() -> None:
+    app = AppKnowledge(secret=_RIGHT)
+
+    class _Factory:
+        def __call__(self, ctx: Any, spec: AuthnSpec) -> AppKnowledge:
+            return app
+
+        def __len__(self) -> int:
+            return 0
+
+    factory = ConfigurableReauthentication(
+        shared=build_authn_shared_services(attrs.evolve(AUTHN_KERNEL, password=None)),
+        knowledge=_Factory(),
+        acknowledge_no_lockout=True,
+    )
+
+    assert factory(MagicMock(), AuthnSpec(name="main")).knowledge is app
+
+
 def test_the_factory_refuses_to_build_without_a_password_service() -> None:
     factory = ConfigurableReauthentication(
         shared=build_authn_shared_services(attrs.evolve(AUTHN_KERNEL, password=None)),
