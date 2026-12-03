@@ -1,6 +1,6 @@
 # RFC 0090 — Durable run admin routes
 
-- **Status:** 📝 Draft (execution-ready — one PR)
+- **Status:** ✅ Complete — shipped (#1039).
 - **Scope:** HTTP routes over `DurableRunAdminPort`, so an operator can list durable runs, inspect
   one, cancel it, and requeue failed or quarantined runs without writing handlers. A kit registry in
   `forze_kits` holds the operations, DTOs and handlers; `forze_fastapi` attaches them, as it does the
