@@ -97,6 +97,14 @@ class HttpRerankConfig(TenantAwareIntegrationConfig):
                 f"plane speaks; choose one of {', '.join(sorted(_PROTOCOL_NAMES))}."
             )
 
+        # Text read from the environment is truthy, so "false" would merge scores that
+        # cannot be merged.
+        if not isinstance(self.scores_comparable_across_requests, bool):
+            raise exc.configuration(
+                "HttpRerankConfig.scores_comparable_across_requests must be True or False, got "
+                f"{self.scores_comparable_across_requests!r}."
+            )
+
         limit = self.max_documents_per_request
 
         if limit is not None and (

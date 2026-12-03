@@ -249,6 +249,12 @@ class TestEmbeddingsConfigRefusals:
         with pytest.raises(CoreException, match="max_inputs_per_request"):
             _config(max_inputs_per_request=limit)
 
+    @pytest.mark.parametrize("value", ["false", 1, None])
+    def test_a_dimensions_switch_that_is_not_a_bool_is_refused(self, value: object) -> None:
+        # Text read from the environment is truthy: "false" would send the dimensions.
+        with pytest.raises(CoreException, match="send_dimensions"):
+            _config(send_dimensions=value)
+
     @pytest.mark.parametrize(
         "overrides",
         [

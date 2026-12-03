@@ -314,6 +314,12 @@ class TestRerankConfigRefusals:
         with pytest.raises(CoreException, match="max_documents_per_request"):
             _config(max_documents_per_request=limit)
 
+    @pytest.mark.parametrize("value", ["false", 1, None])
+    def test_a_merge_switch_that_is_not_a_bool_is_refused(self, value: object) -> None:
+        # Text read from the environment is truthy: "false" would merge scores.
+        with pytest.raises(CoreException, match="scores_comparable_across_requests"):
+            _config(max_documents_per_request=1, scores_comparable_across_requests=value)
+
     @pytest.mark.parametrize("field", ["model", "query", "documents", "top_n"])
     def test_an_extra_naming_a_written_field_is_refused(self, field: str) -> None:
         with pytest.raises(CoreException, match="writes itself"):
