@@ -4,6 +4,8 @@ require_fastapi()
 
 # ....................... #
 
+import base64
+import hashlib
 import re
 from typing import Literal
 from urllib.parse import quote, urlsplit
@@ -34,6 +36,8 @@ CUSTOM_CSS = f"""
 # Length-bounded per label (<=63) and TLD, matching DNS limits — accepts every valid
 # hostname while keeping backtracking strictly linear (no nested-quantifier ReDoS).
 _DNS_PATTERN = re.compile(r"^(?:[a-zA-Z0-9-]{1,63}\.)+[a-zA-Z]{2,63}$")
+
+_INLINE_SCRIPT = re.compile(r"<script(?![^>]*\bsrc=)[^>]*>(.*?)</script>", re.DOTALL)
 
 # ....................... #
 
@@ -110,6 +114,35 @@ def _document_url(openapi_url: str, root_path: str) -> str:
 
 # ....................... #
 
+
+def _content_security_policy(html: str, document_url: str) -> str:
+    """The page's own ``Content-Security-Policy``: Scalar from its CDN, the page's inline
+    blocks by hash, Scalar's fonts, and the document from this origin or the one it names.
+
+    The page sets it itself, so an app's stricter policy, which an edge guard adds only to a
+    response without one, does not break it.
+    """
+
+    hashes = " ".join(
+        "'sha256-" + base64.b64encode(hashlib.sha256(block.encode()).digest()).decode() + "'"
+        for block in _INLINE_SCRIPT.findall(html)
+    )
+    parts = urlsplit(document_url)
+    source = f"{parts.scheme}://{parts.netloc}" if parts.scheme else parts.netloc
+    document_origin = f" {source}" if parts.netloc else ""
+
+    return (
+        "default-src 'self'; "
+        f"script-src 'self' https://cdn.jsdelivr.net/npm/@scalar/ {hashes}; "
+        "style-src 'self' 'unsafe-inline'; "
+        "img-src 'self' data: https:; "
+        "font-src 'self' data: https://fonts.scalar.com; "
+        f"connect-src 'self'{document_origin}"
+    )
+
+
+# ....................... #
+
 DownloadType = Literal["json", "yaml", "both", "none"]
 ThemeType = Literal[
     "default",
@@ -143,6 +176,9 @@ def scalar_docs(
 ) -> HTMLResponse:
     """Return a Scalar API reference HTML page for the current OpenAPI spec.
 
+    The page carries its own ``Content-Security-Policy``, naming the CDN it loads Scalar from
+    and the hashes of its inline blocks, so it renders under an app's stricter policy.
+
     :param openapi_url: Where Scalar fetches the document. A path is prefixed with the
         request's ``root_path``; an absolute URL is used as given.
     """
@@ -160,10 +196,11 @@ def scalar_docs(
 
     document_download_type = DocumentDownloadType(download_type)
     theme_ = Theme(theme)
+    document_url = _document_url(openapi_url, root_path or "")
 
     res = get_scalar_api_reference(
         title=title,
-        openapi_url=_document_url(openapi_url, root_path or ""),
+        openapi_url=document_url,
         hide_download_button=hide_download_button,
         hide_models=True,
         document_download_type=document_download_type,
@@ -179,6 +216,9 @@ def scalar_docs(
         persist_auth=persist_auth,
         custom_css=custom_css or CUSTOM_CSS,
         agent=AgentScalarConfig(disabled=True),
+    )
+    res.headers["Content-Security-Policy"] = _content_security_policy(
+        bytes(res.body).decode(), document_url
     )
 
     return res

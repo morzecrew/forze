@@ -964,4 +964,7 @@ from the schema.
 `register_scalar_docs` points Scalar at the URL the app serves its document at
 (`app.openapi_url`, prefixed with the request's `root_path`), so a versioned
 `FastAPI(openapi_url="/v1/openapi.json")` needs nothing extra. Pass `openapi_url=` for a
-document another route serves; an app with `openapi_url=None` must pass one.
+document another route serves; an app with `openapi_url=None` must pass one. The page sends
+its own `Content-Security-Policy`, which allows Scalar's CDN and fonts, its inline script by
+hash, and the origin of an absolute `openapi_url`, so an app's stricter policy does not blank
+it.
