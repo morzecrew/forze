@@ -11722,6 +11722,9 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 <h3 id="fixed">Fixed<a class="headerlink" href="#fixed" title="Permanent link">&para;</a></h3>
 <ul>
 <li>
+<p><strong>A routed Postgres transaction refuses a call for another ambient tenant.</strong> Such a call ran on that tenant's database, outside the transaction, and committed on its own. It now raises <code>postgres_tenant_changed_in_transaction</code>.</p>
+</li>
+<li>
 <p><strong>A delete a deferred foreign key refuses reads as <code>conflict</code>.</strong> <code>kill_many</code>, and <code>kill</code> when it opens its own transaction, met a <code>DEFERRABLE INITIALLY DEFERRED</code> key's refusal at commit and returned <code>not_found</code>.</p>
 </li>
 <li>

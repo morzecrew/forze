@@ -7402,6 +7402,11 @@ index so it does not scan the live rows:</p>
   enabled triggers, and on a partitioned table one on the table itself or on every partition.
 - <strong>Routed clients</strong> require <code>introspector_cache_partition_key</code> on the deps
   module so the catalog cache partitions by tenant.
+- <strong>A routed transaction belongs to its tenant.</strong> Calls nested in it stay on that tenant's
+  client, even after a rotation replaces the client. A call made after the ambient tenant
+  changed is refused with <code>postgres_tenant_changed_in_transaction</code>, rather than run on the
+  other tenant's database outside the transaction. <code>client_scope(tenant_id)</code> names a tenant
+  deliberately and is not refused.
 - <strong>Connections the server ended.</strong> A restart, a failover, <code>pg_terminate_backend</code> or
   <code>DROP DATABASE … WITH (FORCE)</code> ends every pooled session at once. The pool pings each
   connection before handing it out, and the first dead one makes it check all its idle
