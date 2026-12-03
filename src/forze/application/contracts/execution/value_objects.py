@@ -242,5 +242,6 @@ class LifecycleStep(GraphStep):
 
     covers: frozenset[str] = frozenset()
     """The startup expectations this step meets, by the target of the finding each would
-    otherwise be (``postgres_document:orders``). An expectation a deps module declares and no
-    step covers is reported as that finding when the runtime is built."""
+    otherwise be (``postgres_document:orders``). A deps module reports each expectation no step
+    covers as that finding when the runtime is built, and may report one a covering step cannot
+    meet in its wiring."""
