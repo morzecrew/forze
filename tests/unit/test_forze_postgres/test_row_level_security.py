@@ -219,6 +219,10 @@ class TestRlsActiveRules:
 def _client(cls: type = PostgresClient) -> Any:
     client = MagicMock(spec=cls)
     client.fetch_one = AsyncMock(return_value=_ACTIVE)
+
+    if cls is PostgresClient:
+        client.open_count.return_value = 1
+
     return client
 
 

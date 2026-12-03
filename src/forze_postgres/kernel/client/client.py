@@ -513,6 +513,9 @@ class PostgresClient(PostgresClientPort):
     __lazy_tx: bool = attrs.field(default=False, init=False)
     """Whether root transaction scopes defer pool checkout to the first query."""
 
+    __opened: int = attrs.field(default=0, init=False)
+    """How many pools :meth:`initialize` has opened (see :meth:`open_count`)."""
+
     # Connection options
     __acquire_timeout: timedelta = attrs.field(default=timedelta(seconds=5), init=False)
     __max_concurrent_queries: int = attrs.field(default=1, init=False)
@@ -620,6 +623,7 @@ class PostgresClient(PostgresClientPort):
             # satisfied with an unopened pool.
             await pool.open()
             self.__pool = pool  # type: ignore[assignment]
+            self.__opened += 1
             logger.trace("Postgres pool opened")
 
     # ....................... #
@@ -635,6 +639,15 @@ class PostgresClient(PostgresClientPort):
             self.__pool = None
             self.__gather_sem = None
             logger.trace("Postgres pool closed")
+
+    # ....................... #
+
+    def open_count(self) -> int:
+        """How many pools this client has opened: changes each time :meth:`initialize` opens
+        one, perhaps to another database or as another role, so a fact proven on one pool is
+        not trusted on the next."""
+
+        return self.__opened
 
     # ....................... #
 

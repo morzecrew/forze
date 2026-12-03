@@ -8,7 +8,7 @@ from psycopg import sql
 
 from forze.base.exceptions import exc
 
-from ..client import PostgresClientPort
+from ..client import PostgresClient, PostgresClientPort
 
 # ----------------------- #
 
@@ -69,12 +69,13 @@ class PostgresRlsCheck:
     connecting role owns it, at least one policy exists, and the role is neither superuser
     nor ``BYPASSRLS``. Policy content is not read: this proves the mechanism is on, not that
     the policies isolate anything. A result is kept for as long as the client that proved it
-    lives: a routed tenant's client rebuilt after a credential change, perhaps for another
-    database, is checked again, and a client the pool drops takes its results with it.
+    lives with the pool it proved it on: a routed tenant's client rebuilt after a credential
+    change, perhaps for another database, is checked again, and so is a client closed and
+    initialized again. A client the pool drops takes its results with it.
     """
 
-    _passed: dict[int, tuple[weakref.ref[PostgresClientPort], set[tuple[str, str]]]] = attrs.field(
-        factory=dict, init=False
+    _passed: dict[int, tuple[weakref.ref[PostgresClientPort], int, set[tuple[str, str]]]] = (
+        attrs.field(factory=dict, init=False)
     )
 
     # ....................... #
@@ -93,10 +94,11 @@ class PostgresRlsCheck:
         :raises CoreException: ``configuration``, code ``postgres_rls_inactive``.
         """
 
+        opened = client.open_count() if isinstance(client, PostgresClient) else 0
         entry = self._passed.get(id(client))
 
         # An id is reused only once its object is gone, which removed the entry first.
-        if entry is not None and (schema, name) in entry[1]:
+        if entry is not None and entry[1] == opened and (schema, name) in entry[2]:
             return
 
         row = await client.fetch_one(_CHECK, {"schema": schema, "name": name})
@@ -107,9 +109,9 @@ class PostgresRlsCheck:
                 code=RLS_INACTIVE_CODE,
             )
 
-        if entry is None:
+        if entry is None or entry[1] != opened:
             key = id(client)
-            entry = (weakref.ref(client, lambda _gone: self._passed.pop(key, None)), set())
+            entry = (weakref.ref(client, lambda _gone: self._passed.pop(key, None)), opened, set())
             self._passed[key] = entry
 
-        entry[1].add((schema, name))
+        entry[2].add((schema, name))

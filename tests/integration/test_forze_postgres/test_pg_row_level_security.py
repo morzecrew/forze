@@ -26,6 +26,7 @@ from forze.domain.models import BaseDTO, CreateDocumentCmd, Document, ReadDocume
 from forze.testing import context_from_modules
 from forze_postgres.execution.deps import PostgresDepsModule
 from forze_postgres.execution.deps.configs import PostgresDocumentConfig
+from forze_postgres.kernel.catalog.rls import PostgresRlsCheck
 from forze_postgres.kernel.client.client import PostgresClient
 from forze_postgres.kernel.client.value_objects import PostgresConfig
 
@@ -634,6 +635,22 @@ class TestRefusals:
 
         with _as(ctx, uuid4()), pytest.raises(CoreException) as refused:
             await _titles(ctx)
+
+        assert refused.value.code == "postgres_rls_inactive"
+
+    async def test_a_reopened_client_is_checked_again(
+        self, app_role: Any, postgres_container: Any
+    ) -> None:
+        client, table = app_role
+        name, check = await table(), PostgresRlsCheck()
+        await check.ensure(client, "public", name)
+
+        # Reopened as a role that bypasses RLS: the result proven on the earlier pool is gone.
+        await client.close()
+        await client.initialize(dsn=_dsn(postgres_container))
+
+        with pytest.raises(CoreException) as refused:
+            await check.ensure(client, "public", name)
 
         assert refused.value.code == "postgres_rls_inactive"
 
