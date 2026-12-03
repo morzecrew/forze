@@ -99,7 +99,11 @@ class DurableRequeueFailedRequestDTO(BaseDTO):
 
 
 class DurableRequeueQuarantinedRequestDTO(BaseDTO):
-    """Requeue quarantined runs: these ids, or every quarantined run when omitted."""
+    """Requeue quarantined runs: these ids or, when omitted, every quarantined run in scope.
+
+    In scope means the bound tenant's runs, or every run when the registry is built with
+    ``tenant_required=False`` and no tenant is bound.
+    """
 
     run_ids: list[str] | None = None
 

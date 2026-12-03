@@ -714,7 +714,7 @@ fixed paths under `/durable/runs`, changeable with `path_overrides`: `GET /durab
 (`status`, `name`, `limit` and `cursor` as query parameters), `GET /durable/runs/{id}`,
 `POST /durable/runs/{id}/cancel`, `POST /durable/runs/requeue-failed` (body: `run_ids` or
 `name`) and `POST /durable/runs/requeue-quarantined` (body: `run_ids`, or every quarantined
-run). Unlike tenancy admin, the registry is guarded when it is built: it refuses guards that
+run of the bound tenant). Unlike tenancy admin, the registry is guarded when it is built: it refuses guards that
 declare no authorization. See [admin routes for an operator
 console](../data-events/durable-execution.md#admin-routes-for-an-operator-console).
 
