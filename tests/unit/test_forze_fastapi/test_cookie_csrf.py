@@ -65,8 +65,13 @@ def _request(
     host: str | None = "app.example.com",
     origin: str | None = None,
     referer: str | None = None,
+    scheme: str = "http",
+    fetch_site: str | None = None,
 ) -> Request:
     headers: list[tuple[bytes, bytes]] = []
+
+    if fetch_site is not None:
+        headers.append((b"sec-fetch-site", fetch_site.encode()))
 
     if cookie is not None:
         headers.append((b"cookie", cookie.encode()))
@@ -77,7 +82,9 @@ def _request(
     if referer is not None:
         headers.append((b"referer", referer.encode()))
 
-    return Request({"type": "http", "path": "/", "method": method, "headers": headers})
+    return Request(
+        {"type": "http", "scheme": scheme, "path": "/", "method": method, "headers": headers}
+    )
 
 
 _DEFAULT_GATE = CookieCsrf()
@@ -280,6 +287,79 @@ class TestCookieCsrfPolicy:
 
 
 # ....................... #
+
+
+class TestSameHostScheme:
+    """The same-host pass counts the scheme wherever the request shows it."""
+
+    def test_a_secure_request_refuses_a_plain_origin_from_its_own_host(self) -> None:
+        policy = CookieCsrf()
+
+        for origin, referer in (("http://app.example.com", None), (None, "http://app.example.com/p")):
+            assert (
+                policy.rejection(
+                    method="POST",
+                    host="app.example.com",
+                    origin=origin,
+                    referer=referer,
+                    scheme="https",
+                )
+                is not None
+            )
+
+    def test_a_cross_site_fetch_is_never_same_host(self) -> None:
+        policy = CookieCsrf()
+        verdicts = {
+            site: policy.rejection(
+                method="POST",
+                host="app.example.com",
+                origin="http://app.example.com",
+                referer=None,
+                fetch_site=site,
+            )
+            for site in ("cross-site", "Cross-Site", "same-origin", None)
+        }
+
+        assert verdicts["cross-site"] is not None
+        assert verdicts["Cross-Site"] is not None
+        assert verdicts["same-origin"] is None
+        assert verdicts[None] is None
+
+    def test_a_secure_origin_behind_a_plain_proxy_hop_still_passes(self) -> None:
+        assert (
+            CookieCsrf().rejection(
+                method="POST",
+                host="app.example.com",
+                origin="https://app.example.com",
+                referer=None,
+                scheme="http",
+                fetch_site="same-origin",
+            )
+            is None
+        )
+
+    def test_a_listed_plain_origin_passes_a_secure_request(self) -> None:
+        assert (
+            CookieCsrf(allowed_origins=["http://app.example.com"]).rejection(
+                method="POST",
+                host="app.example.com",
+                origin="http://app.example.com",
+                referer=None,
+                scheme="https",
+            )
+            is None
+        )
+
+    @pytest.mark.asyncio
+    async def test_the_cookie_ingress_reads_the_scheme_and_fetch_site(self) -> None:
+        for request in (
+            _request(origin="http://app.example.com", scheme="https"),
+            _request(origin="https://app.example.com", fetch_site="cross-site"),
+        ):
+            with pytest.raises(CoreException) as ei:
+                await resolve_authn_ingress(_ingress(), request=request, ctx=_ctx())
+
+            assert ei.value.code == "csrf_rejected"
 
 
 class TestCookieIngressCsrfGate:

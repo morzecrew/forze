@@ -29,8 +29,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
-- **The generated storage upload route checks its size cap before it reads the request body.** A request over `max_upload_size` is refused with the same 422 `upload_too_large` as before.
+- **`CookieCsrf` and the realtime WebSocket origin check count the scheme in their same-host pass.** A request that arrived over `https` or `wss` takes only an `https` origin, and `Sec-Fetch-Site: cross-site` is never same host. An app behind a TLS-terminating proxy that does not pass the scheme on is unaffected for `https` origins.
 
+- **The generated storage upload route checks its size cap before it reads the request body.** A request over `max_upload_size` is refused with the same 422 `upload_too_large` as before.
 
 ## [0.26.0] - 2026-12-03
 

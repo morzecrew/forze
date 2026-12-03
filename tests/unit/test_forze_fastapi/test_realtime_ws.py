@@ -928,6 +928,31 @@ class TestOriginFailClosedDefault:
 
         assert frame["type"] == "error"  # a live socket answered
 
+    @pytest.mark.parametrize(
+        ("url", "headers"),
+        [
+            ("wss://testserver/realtime/ws", {"Origin": "http://testserver"}),
+            (
+                "/realtime/ws",
+                {"Origin": "http://testserver", "Sec-Fetch-Site": "cross-site"},
+            ),
+        ],
+        ids=["plain-origin-on-wss", "cross-site-fetch"],
+    )
+    def test_cookie_with_same_host_origin_of_another_scheme_is_refused(
+        self, url: str, headers: dict[str, str]
+    ) -> None:
+        client, _ = _build()
+
+        with (
+            client.websocket_connect(url, headers={**headers, "Cookie": "sid=x"}) as ws,
+            pytest.raises(WebSocketDisconnect) as caught,
+        ):
+            ws.send_text(json.dumps({"type": "nope"}))
+            ws.receive_json()
+
+        assert caught.value.code == 1008
+
     def test_cookieless_cross_origin_still_passes_without_an_allowlist(self) -> None:
         # No ambient credential on the handshake — nothing to launder; the
         # resolver's own authentication is the gate, as before.

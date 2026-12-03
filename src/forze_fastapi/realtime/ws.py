@@ -88,7 +88,7 @@ from forze.base.primitives import HlcTimestamp, utcnow, uuid7
 from forze.base.scrubbing import sanitize_pydantic_errors
 
 from ..middlewares.raw_websocket import GOVERNED_WEBSOCKET_ATTR
-from ..security.value_objects import OriginAllowlist, origin_authority
+from ..security.value_objects import OriginAllowlist, same_host_origin
 from .hub import RealtimeSseHub, SseSubscription, leave_presence_rooms, presence_rooms
 from .sse import (
     TopicAuthorizer,
@@ -313,8 +313,8 @@ def _require_allowed_origin(websocket: WebSocket, allowed: OriginAllowlist | Non
     With an *allowed* list, the origin must be on it. **Without one, the check still
     fails closed for the dangerous case**: an upgrade carrying both a ``Cookie``
     header and an ``Origin`` — ambient credentials on a browser handshake — must be
-    same-host (hostname and port of ``Origin`` vs ``Host``, the cookie CSRF gate's
-    comparison; the scheme is unknowable behind a TLS-terminating proxy). A
+    same-host (:func:`~forze_fastapi.security.value_objects.same_host_origin`, the
+    cookie CSRF gate's comparison). A
     cross-origin frontend that legitimately sends cookies lists itself in
     ``allowed_origins`` — the same posture as ``CookieCsrf.allowed_origins``.
     """
@@ -336,13 +336,11 @@ def _require_allowed_origin(websocket: WebSocket, allowed: OriginAllowlist | Non
     if websocket.headers.get("cookie") is None:
         return  # no ambient credential riding the handshake — nothing to launder
 
-    host = websocket.headers.get("host")
-    source_authority = origin_authority(origin)
-
-    if (
-        host is None
-        or source_authority is None
-        or source_authority != origin_authority(f"//{host}")
+    if not same_host_origin(
+        origin,
+        websocket.headers.get("host"),
+        scheme=websocket.scope.get("scheme"),
+        fetch_site=websocket.headers.get("sec-fetch-site"),
     ):
         raise exc.authorization(
             "Cross-origin WebSocket upgrade with cookies requires an allowed_origins "

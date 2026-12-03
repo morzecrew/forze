@@ -74,6 +74,8 @@ def enforce_cookie_csrf(csrf: CookieCsrf | None, request: Request) -> None:
         host=request.headers.get("host"),
         origin=request.headers.get("origin"),
         referer=request.headers.get("referer"),
+        scheme=request.scope.get("scheme"),
+        fetch_site=request.headers.get("sec-fetch-site"),
     )
 
     if refusal is not None:
