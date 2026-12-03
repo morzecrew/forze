@@ -444,6 +444,33 @@ class TestClientScope:
 
         assert refused.value.code == "postgres_session_settings_changed"
 
+    async def test_a_bound_connection_refuses_a_scan_as_another_identity(
+        self, pg_client: PostgresClient
+    ) -> None:
+        async def scan(user: str) -> None:
+            async for _ in pg_client.fetch_all_batched("SELECT 1", local_settings={"app.x": user}):
+                pass
+
+        async with pg_client.bound_connection():
+            await pg_client.fetch_value("SELECT 1")
+            await scan("alice")
+
+            with pytest.raises(CoreException) as refused:
+                await scan("bob")
+
+        assert refused.value.code == "postgres_session_settings_changed"
+
+    async def test_a_scan_sets_the_values_it_was_given(self, pg_client: PostgresClient) -> None:
+        values = {"app.x": "given"}
+
+        async with pg_client.transaction():
+            async for _ in pg_client.fetch_all_batched(
+                "SELECT g FROM generate_series(1, 3) AS g", batch_size=1, local_settings=values
+            ):
+                values["app.x"] = "changed"
+
+            assert await pg_client.fetch_value("SELECT current_setting('app.x', true)") == "given"
+
 
 # ....................... #
 

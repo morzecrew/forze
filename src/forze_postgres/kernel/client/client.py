@@ -1853,7 +1853,7 @@ class PostgresClient(PostgresClientPort):
         *local_settings* are set transaction-locally before the ``DECLARE`` and before every
         ``FETCH``, passed rather than read from :meth:`local_settings`, whose context a
         generator cannot own: a consumer that stops early would close it in another context.
-        In a caller's transaction they count toward its identity.
+        In a caller's transaction, or on a bound connection, they count toward its identity.
         """
 
         if batch_size < 1:
@@ -1861,6 +1861,8 @@ class PostgresClient(PostgresClientPort):
             raise ValueError(msg)
 
         _ = commit
+        # Copied once: the identity recorded is then the values every FETCH sets.
+        local_settings = dict(local_settings) if local_settings else None
 
         # A server-side cursor needs a transaction. Reuse an active context
         # transaction (its owner controls commit/rollback); otherwise scope a
@@ -1868,7 +1870,9 @@ class PostgresClient(PostgresClientPort):
         # delegated to a sub-generator — so that on early termination the ``yield``
         # shares a frame with the ``async with`` blocks and the cursor ``CLOSE`` /
         # transaction unwind run promptly, leaving the connection clean.
-        if local_settings and self.is_in_transaction():
+        # A bound connection holds an identity with no logical transaction open: its first
+        # statement began the transaction its later scans run in, as savepoints.
+        if local_settings and self.__ctx_identity.get() is not None:
             self.__record_identity(local_settings)
 
         async with self.__acquire_conn() as conn:
