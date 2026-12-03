@@ -99,7 +99,8 @@ class SourceLimitConfig:
 
     familiar_for: timedelta = attrs.field(default=timedelta(days=30))
     """How long a completed login keeps its (login, source) pair familiar; each completed login
-    from the pair starts it again."""
+    from the pair starts it again. Under a multi-factor policy, a passed first factor counts as
+    completed here."""
 
     # ....................... #
 
@@ -400,7 +401,14 @@ class _InProcessCounter(CounterPort):
             return 0
 
         value = max(entry[0] - by, 0)
-        self._entries[suffix] = (value, entry[1])
+
+        # An entry back at zero holds nothing; dropping it keeps given-back attempts from
+        # evicting the sources that failed.
+        if value == 0:
+            del self._entries[suffix]
+
+        else:
+            self._entries[suffix] = (value, entry[1])
 
         return value
 

@@ -428,6 +428,24 @@ class TestReservation:
 
 
 class TestSources:
+    async def test_given_back_attempts_hold_no_slot_in_the_in_process_store(self) -> None:
+        # Attempts given back from fresh sources must not evict a source's failures.
+        limiter = _limiter(_InProcessCounter(max_entries=2), threshold=1)
+        attacker = ip_address("198.51.100.7")
+
+        async with limiter.attempt(attacker) as attempt:
+            attempt.fail()
+
+        for n in range(4):
+            async with limiter.attempt(ip_address(f"2001:db8:{n}::1")):
+                pass
+
+        async def again() -> None:
+            async with limiter.attempt(attacker):
+                pass
+
+        assert await _code(again()) == "source_limited"
+
     def test_ipv6_groups_by_slash_64(self) -> None:
         limiter = _limiter()
 
