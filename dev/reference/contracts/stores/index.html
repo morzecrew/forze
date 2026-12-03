@@ -7371,12 +7371,14 @@ spec with no keyring wired is refused (<code>core.crypto.payload_cipher_missing<
   left for the next call. An append compacts with the earlier of its round's time and the
   process clock, so a round stamped in the future cannot advance retention;</li>
 <li>a coarser bucket rolls up only once the finer tier has rolled all of it;</li>
-<li>a raw row past <code>raw_keep</code> is dropped only once the next tier has rolled it up; the coarsest
-  tier drops by its own keep;</li>
+<li>a raw row past <code>raw_keep</code> is dropped only once the next tier has rolled it up, and a
+  tier is cut at a bucket boundary of the next, so it can keep up to one of those buckets
+  longer than its keep. The coarsest tier drops by its own keep;</li>
 <li>a read's <code>start</code> and <code>end</code> are multiples of its <code>step</code>, it spans at most <code>max_steps</code>
   steps (<code>core.series.range_invalid</code>), and a step that no tier serves over the whole range
-  is refused (<code>core.series.step_unserved</code>) rather than answered in part. Buckets with no
-  values are left out;</li>
+  is refused (<code>core.series.step_unserved</code>) rather than answered in part. A range reaching
+  into a gap longer than <code>raw_keep</code> is answered from the rounds since: only a tier holding
+  rows the serving tiers have dropped refuses it. Buckets with no values are left out;</li>
 <li>a row that does not open is never skipped: a read raises <code>core.series.row_unreadable</code>.
   Compaction moves such a row into the store's quarantine, and so does <code>reencrypt</code> for the
   coarsest tier, which compaction never opens. The step's rollup counts it, and every read of
