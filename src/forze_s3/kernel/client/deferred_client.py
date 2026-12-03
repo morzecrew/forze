@@ -541,13 +541,20 @@ class DeferredS3Client(_ForwardingS3Client):
         hold = self._held.get()
 
         if hold is not None and hold.open:
+            # Leased again, so a task the scope started keeps the client past the scope's exit.
+            inner = hold.inner
+            inner.users += 1
+
             try:
-                async with hold.inner.client.client():
-                    yield hold.inner.client
+                async with inner.client.client():
+                    yield inner.client
 
             except Exception as error:
-                self._note_rejection(hold.inner, error)
+                self._note_rejection(inner, error)
                 raise
+
+            finally:
+                await self._release(inner)
 
             return
 

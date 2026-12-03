@@ -39,6 +39,7 @@ class _FakeInner:
         self.closed = False
         self.calls = 0
         self.fail_with: BaseException | None = None
+        self.gate: asyncio.Event | None = None
         self.built.append(self)
 
     async def initialize(self, endpoint: str, access_key_id: str, secret: SecretStr, **kw: Any):
@@ -56,6 +57,12 @@ class _FakeInner:
             raise AssertionError("a closed inner client was used")
 
         self.calls += 1
+
+        if self.gate is not None:
+            await self.gate.wait()
+
+            if self.closed:
+                raise AssertionError("the inner client was closed during a call")
 
         if self.fail_with is not None:
             raise self.fail_with
@@ -417,6 +424,33 @@ class TestRotationScopes:
 
         assert old.closed is True
         assert new.closed is False
+
+    async def test_a_task_the_scope_started_keeps_the_old_client_until_its_call_ends(
+        self, ctx: ExecutionContext, fake_inner: list[_FakeInner]
+    ):
+        client = _client(_Provider(_A, _B))
+        port = client.bound(ctx)
+
+        async with port.client():
+            await port.list_objects("b")
+            old = fake_inner[0]
+            old.gate = asyncio.Event()
+            task = asyncio.create_task(port.list_objects("b"))
+
+            async def _entered() -> None:
+                while old.calls < 2:
+                    await asyncio.sleep(0)
+
+            await asyncio.wait_for(_entered(), timeout=1)
+            client.invalidate()
+            await _elsewhere(port.list_objects("b"))
+
+        assert old.closed is False  # the task's call, still running, holds it
+
+        old.gate.set()
+        await task
+
+        assert old.closed is True
 
     async def test_close_closes_live_and_draining_clients(
         self, ctx: ExecutionContext, fake_inner: list[_FakeInner]
