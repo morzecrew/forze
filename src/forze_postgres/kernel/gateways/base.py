@@ -290,6 +290,10 @@ class PostgresGateway[M: BaseModel](
             return
 
         async with self.client.local_settings(values):
+            # Checked again inside the scope: a routed client's scope keeps one tenant client
+            # for every call nested in it, so this checks the client the body's statements
+            # run on, even if a rotation replaced the one checked above.
+            await self._qname()
             yield
 
     # ....................... #

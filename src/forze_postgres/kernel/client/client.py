@@ -1837,6 +1837,7 @@ class PostgresClient(PostgresClientPort):
         row_factory: RowFactory = "dict",
         commit: bool = False,
         local_settings: Mapping[str, str] | None = None,
+        before: Callable[[], Awaitable[object]] | None = None,
     ) -> AsyncGenerator[list[JsonDict] | list[tuple[Any, ...]]]:
         """Execute *query* and yield row chunks of at most *batch_size* rows.
 
@@ -1856,6 +1857,9 @@ class PostgresClient(PostgresClientPort):
         ``FETCH``, passed rather than read from :meth:`local_settings`, whose context a
         generator cannot own: a consumer that stops early would close it in another context.
         In a caller's transaction, or on a bound connection, they count toward its identity.
+
+        *before* is awaited before the first statement, inside the call: on a routed client,
+        inside the tenant client's scope, so whatever it runs goes to the client the scan uses.
         """
 
         if batch_size < 1:
@@ -1863,6 +1867,10 @@ class PostgresClient(PostgresClientPort):
             raise ValueError(msg)
 
         _ = commit
+
+        if before is not None:
+            await before()
+
         # Copied once: the identity recorded is then the values every FETCH sets.
         local_settings = dict(local_settings) if local_settings else None
 

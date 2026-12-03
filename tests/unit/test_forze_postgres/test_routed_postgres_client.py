@@ -281,14 +281,18 @@ async def test_routed_scope_methods_delegate_to_the_tenant_client() -> None:
             "SELECT 1", None, statement_timeout=None, search_path="s"
         )
 
+        async def before() -> None:
+            pass
+
         chunks = [
             c
             async for c in routed.fetch_all_batched(
-                "SELECT 1", batch_size=10, local_settings={"app.x": "1"}
+                "SELECT 1", batch_size=10, local_settings={"app.x": "1"}, before=before
             )
         ]
         assert chunks == [[{"a": 1}], [{"a": 2}]]
         assert batched_kwargs["local_settings"] == {"app.x": "1"}
+        assert batched_kwargs["before"] is before
 
         async with routed.bound_connection() as conn:
             assert conn == "conn"

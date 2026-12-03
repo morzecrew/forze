@@ -33,7 +33,9 @@ from forze_postgres.execution.deps.keys import PostgresSessionSettingsDepKey
 from forze_postgres.execution.deps.session_settings import PostgresSessionSettings
 from forze_postgres.kernel.catalog.rls import PostgresRlsCheck, _rls_inactive_rule
 from forze_postgres.kernel.client import PostgresClient, RoutedPostgresClient
+from forze_postgres.kernel.gateways import PostgresReadGateway
 from forze_postgres.kernel.gateways.base import PostgresQualifiedName
+from tests.unit._gateway_codec_helpers import codec_for
 
 pytestmark = pytest.mark.unit
 
@@ -285,6 +287,71 @@ class TestCacheUnderRls:
 
 
 # ....................... #
+
+
+class TestTheCheckRunsInTheStatementsScope:
+    """A routed client's scope keeps one tenant client for every call nested in it, even after a
+    rotation evicts that client, so a check run inside the scope checks the client that runs the
+    scope's statements. A check run before the scope would check whichever client was current."""
+
+    def _gateway(self, events: list[str]) -> PostgresReadGateway[_Note]:
+        client = MagicMock(spec=PostgresClient)
+
+        @asynccontextmanager
+        async def settings(values: Any) -> AsyncIterator[None]:
+            events.append("scope")
+            yield
+
+        async def fetch_all(*a: Any, **k: Any) -> list[Any]:
+            events.append("statement")
+            return []
+
+        async def batches(*a: Any, before: Any = None, **k: Any) -> AsyncIterator[list[Any]]:
+            events.append("scope")
+            if before is not None:
+                await before()
+            events.append("statement")
+            return
+            yield  # pragma: no cover - makes this an async generator
+
+        async def check(table: Any) -> None:
+            events.append("check")
+
+        client.local_settings = MagicMock(side_effect=settings)
+        client.fetch_all = AsyncMock(side_effect=fetch_all)
+        client.fetch_all_batched = MagicMock(side_effect=batches)
+
+        intro = MagicMock()
+        intro.cache_partition_key = None
+
+        return PostgresReadGateway(
+            relation=("public", "notes"),
+            client=client,
+            model_type=_Note,
+            codec=codec_for(_Note),
+            introspector=intro,
+            tenant_aware=False,
+            session_values=lambda: {"app.tenant_id": "t"},
+            rls_check=check,
+        )
+
+    @staticmethod
+    def _checked_in_scope(events: list[str]) -> bool:
+        scope, statement = events.index("scope"), events.index("statement")
+        return "check" in events[scope:statement]
+
+    async def test_a_read_is_checked_inside_its_settings_scope(self) -> None:
+        events: list[str] = []
+        await self._gateway(events)._read_all("SELECT 1", [])
+
+        assert self._checked_in_scope(events)
+
+    async def test_a_batched_scan_is_checked_inside_its_scope(self) -> None:
+        events: list[str] = []
+        async for _ in self._gateway(events)._read_batched("SELECT 1", [], batch_size=10):
+            pass
+
+        assert self._checked_in_scope(events)
 
 
 class TestMockSettingsWiring:

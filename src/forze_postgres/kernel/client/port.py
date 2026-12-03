@@ -11,6 +11,7 @@ from collections.abc import (
     AsyncGenerator,
     AsyncIterable,
     Awaitable,
+    Callable,
     Iterable,
     Mapping,
     Sequence,
@@ -249,6 +250,7 @@ class PostgresClientPort(Protocol):
         row_factory: RowFactory = "dict",
         commit: bool = False,
         local_settings: Mapping[str, str] | None = None,
+        before: Callable[[], Awaitable[object]] | None = None,
     ) -> AsyncGenerator[list[JsonDict] | list[tuple[Any, ...]]]: ...  # pragma: no cover
 
     @overload

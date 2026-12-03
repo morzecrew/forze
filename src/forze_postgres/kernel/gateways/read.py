@@ -289,17 +289,29 @@ class PostgresReadGateway[M: BaseModel](
         # Passed to the client rather than scoped here: a consumer that stops early would close
         # a scope opened in this generator from another context.
         values = await self._rls_values()
+        # Checked again inside the scan's scope, on the client the scan runs on (see _rls).
+        before = self._qname if values is not None else None
 
         if self.bound_params is None:
             async for batch in self.client.fetch_all_batched(
-                stmt, params, batch_size=batch_size, row_factory=row_factory, local_settings=values
+                stmt,
+                params,
+                batch_size=batch_size,
+                row_factory=row_factory,
+                local_settings=values,
+                before=before,
             ):
                 yield batch
             return
 
         async with self._bound_params_scope():
             async for batch in self.client.fetch_all_batched(
-                stmt, params, batch_size=batch_size, row_factory=row_factory, local_settings=values
+                stmt,
+                params,
+                batch_size=batch_size,
+                row_factory=row_factory,
+                local_settings=values,
+                before=before,
             ):
                 yield batch
 

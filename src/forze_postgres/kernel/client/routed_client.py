@@ -6,6 +6,7 @@ import asyncio
 from collections.abc import (
     AsyncGenerator,
     AsyncIterable,
+    Awaitable,
     Callable,
     Iterable,
     Mapping,
@@ -467,6 +468,7 @@ class RoutedPostgresClient(DsnRoutedTenantClientBase[PostgresClient], PostgresCl
         row_factory: RowFactory = "dict",
         commit: bool = False,
         local_settings: Mapping[str, str] | None = None,
+        before: Callable[[], Awaitable[object]] | None = None,
     ) -> AsyncGenerator[list[JsonDict] | list[tuple[Any, ...]]]:
         async with self.client_scope() as inner:
             async for chunk in inner.fetch_all_batched(
@@ -476,6 +478,7 @@ class RoutedPostgresClient(DsnRoutedTenantClientBase[PostgresClient], PostgresCl
                 row_factory=row_factory,
                 commit=commit,
                 local_settings=local_settings,
+                before=before,
             ):
                 yield chunk
 

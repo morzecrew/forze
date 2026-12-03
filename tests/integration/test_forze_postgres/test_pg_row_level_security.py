@@ -460,6 +460,18 @@ class TestClientScope:
 
         assert chunks == [[("inside",)]]
 
+    async def test_a_batched_scan_awaits_before_ahead_of_its_first_statement(
+        self, pg_client: PostgresClient
+    ) -> None:
+        async def before() -> None:
+            raise CoreException.precondition("refused", code="before_refused")
+
+        with pytest.raises(CoreException) as caught:
+            async for _ in pg_client.fetch_all_batched("SELECT 1", before=before):
+                pytest.fail("the scan ran after its before step refused")
+
+        assert caught.value.code == "before_refused"
+
     async def test_a_bound_connection_runs_as_one_identity(self, pg_client: PostgresClient) -> None:
         # The first statement opens the transaction the pool commits at return, so each later
         # "root" transaction on the connection is a savepoint inside it.
