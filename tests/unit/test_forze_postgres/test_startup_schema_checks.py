@@ -24,7 +24,7 @@ from forze.application.execution.lifecycle import FrozenLifecyclePlan, Lifecycle
 from forze.base.exceptions import CoreException, exc
 from forze_identity.authn.application.specs import api_key_account_spec
 from forze_identity.authz.application.specs import principal_role_binding_spec
-from forze_kits.integrations.audit.record import audit_record_spec
+from forze_kits.integrations.audit.record import AuditRecord, audit_record_spec
 from forze_postgres.execution.deps import PostgresDepsModule
 from forze_postgres.execution.deps.configs import (
     PostgresDocumentConfig,
@@ -479,6 +479,15 @@ class TestTheReleaseAFrameworkColumnArrivedIn:
         renamed = audit_record_spec(name="trail")
 
         assert _columns_since(renamed, SpecSource.AUTHOR)["surface"] == "0.25.0"
+
+    def test_a_subclass_of_a_forze_model_inherits_it(self) -> None:
+        class _Audit(AuditRecord):
+            region: str | None = None
+
+        audit = audit_record_spec()
+        spec = DocumentSpec(name="trail", read=_Audit, write=audit.write)
+
+        assert _columns_since(spec) == _columns_since(audit)
 
     def test_an_application_model_carries_none(self) -> None:
         assert _columns_since(DocumentSpec(name="orders", read=_Read, write=_WRITE)) == {}
