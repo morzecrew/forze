@@ -11004,3 +11004,120 @@ maintainer accepted the proposed row on 2026-12-03; it is appended to RFC 0086 a
 | RFC | Row | Outcome | Grade | Decision | From |
 |---|---|---|---|---|---|
 | 0086 | 84 | Accepted | `ASSUMED` | A passkey enrolled at login registers in the kit's transaction too | D-445 |
+
+---
+
+# Unit 55 · RFC 0096 P1 — the edge guard (#1062)
+
+Branch `feat/edge-guard`, PR #1062. §5.1–§5.3 and §5.5–§5.7: the guard, its `Host` and `Origin`
+checks, the headers, the refusal rendering, the construction checks and `check_edge_guard`. Row
+16 was `OPEN` and is settled here. No `LOCKED` row was departed from.
+
+**Drift count: 1**, a parameter's name. Nine entries, D-462 to D-470: one `irreducible`, one
+`discovery`, six `spec-gap`, one `drift`.
+
+## D-462 — The Scalar docs page sends its own Content-Security-Policy
+
+- **Touches:** row 16 (`OPEN`), §5.5 "No default CSP", §9's risk that a strict CSP breaks the
+  docs page, and §10.
+- **Built:** `scalar_docs()` sets a policy naming Scalar's CDN path, its inline scripts by
+  sha256 hash, `fonts.scalar.com`, `data:` and `https:` images, and the origin of an absolute
+  `openapi_url`. The guard only fills a missing header, so the page keeps it under an app's strict
+  policy. Restricting where the docs are served would leave the page blank under the guard's own
+  policy, with no way to scope a policy per path.
+- **Evidence:** `TestTheDocsPage` (two tests). In headless Chromium against uvicorn, under an app
+  policy of `default-src 'self'; frame-ancestors 'none'`, the page rendered in full with no CSP
+  violation. With the app's policy applied to it instead, it rendered blank. Dropping the fonts
+  host or `https:` images logged 16 violations.
+- **Class:** `irreducible`: which hosts Scalar loads from is known only by loading it.
+- **Proposed row:** `ASSUMED` — **The Scalar docs page sends its own CSP**, naming Scalar's CDN
+  path, `fonts.scalar.com`, its inline scripts by hash and the origin of an absolute document URL;
+  the guard keeps it. A Scalar release loading from another host needs it widened. Supersedes row
+  16. Awaiting the maintainer.
+
+## D-463 — An `origins` entry with its default port is refused
+
+- **Touches:** §5.7 and rows 3 and 5.
+- **Built:** `https://app.example:443` or `http://…:80` in `origins` raises `configuration`.
+  `OriginAllowlist` keeps an explicit default port in its normalized entry, while a browser
+  serializes `Origin` without it, so the entry would match no browser and every unsafe request
+  from the app's own pages would be refused.
+- **Evidence:** `test_origins_must_be_exact_distinct_web_origins`, two cases.
+- **Class:** `spec-gap`.
+- **Proposed row:** `ASSUMED` — **An `origins` entry names no default port**; one that does is a
+  configuration error. Awaiting the maintainer.
+
+## D-464 — Only `http` and `https` origins are the app's own
+
+- **Touches:** §5.7 and row 3.
+- **Built:** an `origins` entry with another scheme, such as `ws://app.example`, raises
+  `configuration`. `OriginAllowlist.parse` accepts any scheme, and the guard cannot derive the
+  default-port `Host` for a scheme with no default port.
+- **Evidence:** `test_origins_must_be_exact_distinct_web_origins`, one case.
+- **Class:** `spec-gap`.
+- **Proposed row:** `ASSUMED` — **`origins` entries are exact `http` or `https` origins.** Narrows
+  row 3. Awaiting the maintainer.
+
+## D-465 — `Origin` must be exactly a serialized origin before it can match
+
+- **Touches:** row 4 (`LOCKED`), its "malformed origins never match". This implements it.
+- **Built:** the header must appear once and equal its own normalized form
+  (`scheme://host[:port]`, lowercase, no path, slash, userinfo or empty port) before it is compared
+  with `origins` and `cross_origins`. `OriginAllowlist.allows` drops a path or userinfo first,
+  because it also reads a `Referer`, so without this `http://localhost:5180/path` passed a loopback
+  range.
+- **Evidence:** `test_anything_else_is_refused`.
+- **Class:** `discovery`.
+- **Proposed row:** none; row 4 says it.
+
+## D-466 — A template is checked against a route by sampling its parameters
+
+- **Touches:** row 9 and §5.7's third startup check.
+- **Built:** a `no_origin_paths` template matches a route when it matches the route's effective
+  path with each `{param}` replaced by a sample (`1`, or a zero UUID for a `uuid` convertor), under
+  every reading the guard uses: the full path, and the path relative to the root path.
+- **Evidence:** `test_an_exempt_template_must_match_a_route` and
+  `test_a_mounted_app_is_checked_at_its_own_level`.
+- **Class:** `spec-gap`: the RFC says a template must match a route, not how two templates
+  compare.
+- **Proposed row:** `ASSUMED` — **A template matches a route when it matches the route's path
+  with a sample value per parameter.** A template with a narrower convertor than its route
+  (`{id:uuid}` against `{id}`) is refused, though it matches some requests. Awaiting the
+  maintainer.
+
+## D-467 — `no_store_prefixes` read the path as the templates do
+
+- **Touches:** nothing in the table covers this; §5.5 says "segment boundary" only.
+- **Built:** a prefix matches the full path or the path relative to `root_path`, on a segment
+  boundary.
+- **Evidence:** `test_no_store_reads_the_path_relative_to_the_mount`.
+- **Class:** `spec-gap`.
+- **Proposed row:** `ASSUMED` — **`no_store_prefixes` match the full path or the path relative to
+  the root path, on a segment boundary.** Awaiting the maintainer.
+
+## D-468 — `no-referrer` is refused anywhere in a policy list
+
+- **Touches:** row 15.
+- **Built:** `referrer_policy` is refused when any comma-separated token is `no-referrer`, in any
+  case, since a header may list fallbacks.
+- **Evidence:** `test_header_settings_are_checked`, three cases.
+- **Class:** `spec-gap`.
+- **Proposed row:** none.
+
+## D-469 — A WebSocket refusal names its code as the close reason
+
+- **Touches:** row 8, which fixes the close code only.
+- **Built:** the 1008 close carries `edge_host_refused` or `edge_origin_refused` as its reason.
+- **Evidence:** `test_a_wrong_host_or_a_foreign_origin_is_closed_before_accept`.
+- **Class:** `spec-gap`.
+- **Proposed row:** none.
+
+## D-470 — `build_core_exception_response` keeps its first parameter's name
+
+- **Touches:** §5.6, which writes `build_core_exception_response(error, scope, *, status=None)`,
+  and row 13.
+- **Built:** `build_core_exception_response(exc, scope=None, *, status=None)`: renaming `exc` to
+  `error` would break a keyword caller for nothing.
+- **Evidence:** `TestStatusKeyword`.
+- **Class:** `drift`.
+- **Proposed row:** none.
