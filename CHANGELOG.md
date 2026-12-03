@@ -9,6 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- ...
+
+### Changed
+
+- ...
+
+### Fixed
+
+- ...
+
+## [0.26.0] - 2026-12-03
+
+### Added
+
 - **An app can keep its own history sealed beside its state.** `ctx.series` appends rounds of numbers and reads them back as per-step count, mean, max and quantiles, sealed per row by the keyring, with raw and rollup tiers that expire. `forze[sqlite]` stores each series in a local file and needs no dependency.
 
 - **The local KMS can keep its master key off the disk.** `PassphraseKeyFile` seals master keys under a passphrase (Argon2id with a parameter floor, AES-256-GCM) and `LockableKeyManagement` boots locked: encrypted calls fail with `core.crypto.locked` (503) until `unlock()`, and `lock()` drops the keys again.
@@ -53,11 +67,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Step-up for sensitive operations.** `RecentAuthRequired(max_age=..., amr=...)` refuses with `insufficient_user_authentication` unless the caller logged in recently. A login records `AuthnIdentity.context` (`amr`, `auth_time`) in its access and refresh tokens; a refresh or tenant switch copies it.
 
-- **Step-up without a new login.** With `MfaPolicy(reauthentication=True)` on the spec, `reauthenticate` (`POST /reauthenticate`) checks the password, or a TOTP code where the route offers TOTP, again and rotates the session, `auth_time` now. Failures count as failed logins: `AuthnDepsModule(reauthentication=...)` needs `lockout` or `acknowledge_no_lockout=True`.
+- **Step-up without a new login.** With `MfaPolicy(reauthentication=True)`, `POST /reauthenticate` re-checks the password or an offered TOTP code and rotates the session, `auth_time` now. Failures count as failed logins: `AuthnDepsModule(reauthentication=...)` needs `lockout` or `acknowledge_no_lockout=True`.
 
 - **Authenticator apps (TOTP).** With `AuthnSpec(mfa=MfaPolicy(factors={"totp"}))` and `AuthnDepsModule(totp=..., totp_config=TotpConfig(issuer=...))`, a user enrols at `POST /totp/enrolment`, confirms with a code, and disables at `DELETE /totp` after a recent login. Each code passes once.
 
-- **Recovery codes.** With `MfaPolicy(factors={"recovery_code"})`, `AuthnDepsModule(recovery_codes=...)` and `recovery_code_pepper`, `POST /recovery-codes` returns ten single-use codes shown once that replace the old set, and `GET /recovery-codes` the count left. They are stored as HMACs; using one emits `RECOVERY_CODE_USED` to the configured event sink.
+- **Recovery codes.** With `MfaPolicy(factors={"recovery_code"})`, `AuthnDepsModule(recovery_codes=...)` and `recovery_code_pepper`, `POST /recovery-codes` returns a new set of ten single-use codes, shown once; `GET /recovery-codes` counts the rest. Stored as HMACs; with an event sink, a use emits `RECOVERY_CODE_USED`.
 
 - **TOTP secrets are sealed by the keyring** and bound to their principal. Startup refuses TOTP without a keyring or `lockout` unless `TotpConfig` acknowledges it. Three new tables (`spec_contributions(second_factors=True)`); `authn_challenge_purge_lifecycle_step()` deletes expired challenges.
 
@@ -69,9 +83,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Passkey checks.** Each ceremony is single-use, and an assertion is checked in a fixed order behind one uniform error; a counter regression emits `WEBAUTHN_SIGN_COUNT_REGRESSION`. Startup refuses a relying-party config browsers refuse, bar a public-suffix `rp_id`. New table (`spec_contributions(webauthn=True)`).
 
-- **Passkey routes.** A spec enabling `"webauthn"` or offering it in `MfaPolicy.factors` registers passkey registration, listing, renaming and revocation, and admin ones behind `admin_guards`; one enabling it also registers the login (`POST /webauthn/login/options`, `POST /webauthn/login`). Registering or revoking one needs a recent check.
+- **Passkey routes.** A spec enabling `"webauthn"`, or offering it in `MfaPolicy.factors`, registers passkey registration, listing, renaming and revocation, with admin routes behind `admin_guards`; enabling it adds `POST /webauthn/login/options` and `POST /webauthn/login`. Registering or revoking needs a recent check.
 
-- **Passkeys in the multi-factor login.** `MfaPolicy(mode="optional", factors={"webauthn"})` asks a password login for a passkey when the principal has one; `mode="required"` enrols one when needed. A passkey login is asked for the password or a code; one that verified its user completes alone unless `passkey_uv_satisfies_mfa=False`.
+- **Passkeys in the multi-factor login.** `MfaPolicy(mode="optional", factors={"webauthn"})` asks a password login for a passkey, if one exists; `mode="required"` enrols one if missing. A passkey login needs the password or a code; one that verified its user completes alone unless `passkey_uv_satisfies_mfa=False`.
 
 - **Passkey re-checks.** `POST /reauthenticate/options` starts a passkey check bound to the caller's session, and `reauthenticate` takes the browser's answer, recording `hwk` or `swk` with `mfa` when the user was verified.
 
@@ -81,7 +95,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **`TokenLifecyclePort` gains `reissue_tokens(identity)`** (**Breaking**): a lifecycle implementing the port itself must add it, or raise `reauthentication_unavailable`. `AuthnKernelOp` gains `REAUTHENTICATE`, registered only with `MfaPolicy(reauthentication=True)`, so `include=set(AuthnKernelOp)` needs that policy.
 
-- **`ReauthenticationPort` gains `begin_reauthentication(identity)`** (**Breaking** for implementers): raise `precondition` (`factor_unavailable`) where passkeys are not checked. `FactorCredentials` gains `WebAuthnAssertionCredentials`, and `MfaPort` passkey ceremonies and registrations, with `verify(registration_tx=...)`; an exhaustive match needs a case.
+- **`ReauthenticationPort` gains `begin_reauthentication(identity)`** (**Breaking** for implementers): raise `precondition` (`factor_unavailable`) where passkeys are not checked. `FactorCredentials` gains `WebAuthnAssertionCredentials`; `MfaPort` gains passkey ceremonies and `verify(registration_tx=...)`.
 
 - **`AuthnPort` gains `authenticate_with_webauthn`** (**Breaking** for implementers): add it, raising `authentication` with code `method_disabled` where passkeys are not served. `AuthnMethod` gains `"webauthn"`; an exhaustive match on it needs a case.
 
@@ -105,9 +119,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `InferenceHttpClient.initialize` and `HttpClient.initialize` close a `transport` given to a client that is already open, which keeps the one it holds. `HttpClient` also closes it when the client cannot be built.
 
-- **`forze schema diff` no longer asks for a plain index a unique one already serves.** A unique index or constraint on the same keys, in order, with the same predicate and default operator classes and collations, satisfies a plain `required_indexes` entry, unless it is the primary key; a unique declaration still needs a unique, immediate index with the declared null semantics.
+- **`forze schema diff` no longer asks for a plain index a unique one already serves.** A unique index or constraint on the same keys in order, with the same predicate and default operator classes and collations, satisfies a plain `required_indexes` entry, unless it is the primary key.
 
-- **Postgres outbox and schedule rows run on the database's clock** (**Breaking**): claims, reclaims, retry delays given as `available_in`, publishes and due schedules use it, so a relay whose host clock runs ahead no longer reclaims a live claim and publishes it twice. A custom outbox store must accept `reclaim_stale_processing(stale_after=...)` and `mark_retry(available_in=...)`, and a custom schedule store `claim_due(now=None)`, which `DurableScheduler.tick` passes; its records may set `claimed_at`.
+- **Postgres outbox and schedule rows use the database's clock** (**Breaking**): a skewed host clock no longer reclaims a live claim or moves a retry or schedule. Custom outbox stores take `reclaim_stale_processing(stale_after=...)` and `mark_retry(available_in=...)`; schedule stores, `claim_due(now=None)`.
 
 - **`VaultTransitSigner` verifies the tokens it issues right after a Transit key rotation.** It signed with the new key version while verifying, and publishing its JWKS, with the cached old one, so it refused its own tokens for up to `public_key_ttl_seconds`. It now signs with the version it holds.
 
@@ -3252,7 +3266,8 @@ Execution and mapping refactor, middleware-first usecases, split search/cache/do
 
 - Packaging metadata for PyOCI classifiers.
 
-[unreleased]: https://github.com/morzecrew/forze/compare/v0.25.0...HEAD
+[unreleased]: https://github.com/morzecrew/forze/compare/v0.26.0...HEAD
+[0.26.0]: https://github.com/morzecrew/forze/compare/v0.25.0...v0.26.0
 [0.25.0]: https://github.com/morzecrew/forze/compare/v0.24.1...v0.25.0
 [0.24.1]: https://github.com/morzecrew/forze/compare/v0.24.0...v0.24.1
 [0.24.0]: https://github.com/morzecrew/forze/compare/v0.23.0...v0.24.0
