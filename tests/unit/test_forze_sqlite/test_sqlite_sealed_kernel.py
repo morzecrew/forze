@@ -647,3 +647,35 @@ async def test_the_connection_syncs_every_commit_and_holds_the_file(tmp_path: Pa
         "exclusive",
     )
     await client.close()
+
+
+async def test_a_task_midway_when_its_transaction_ends_cannot_open_a_root_of_its_own(
+    tmp_path: Path,
+) -> None:
+    client = SqliteClient(directory=tmp_path)
+    file = _file(client)
+    await file.ready(*_keys()[::-1])
+    writing, ended = asyncio.Event(), asyncio.Event()
+
+    async def child() -> None:
+        async with file.transaction():
+            await file.run(_put("first"))
+            writing.set()
+            await ended.wait()
+
+            # A root here would commit the rest of the call on its own.
+            async with file.transaction():
+                await file.run(_put("rest"))
+
+    async with file.transaction():
+        task = asyncio.create_task(child())
+        await writing.wait()
+
+    ended.set()
+
+    with pytest.raises(CoreException) as refused:
+        await task
+
+    assert refused.value.code == "sqlite_transaction_ended"
+    assert await _rows(file) == []
+    await client.close()
