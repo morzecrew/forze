@@ -2,14 +2,14 @@
 
 - **Status:** 📝 Draft
 - **Scope:** Two defaults for Postgres document tables, through one small core mechanism.
-  (1) **forze checks its own tables at startup.** A document route whose spec is catalogued as a
-  framework spec (identity, authz, audit, progress, realtime, stored files) is validated against the
-  live table at startup without the application listing it, so a release that adds a column, as 0.25.0
+  (1) **forze checks its own tables at startup.** On a runtime with a spec registry, a document route
+  whose spec is catalogued as a framework spec (identity, authz, audit, progress, realtime, stored
+  files) is validated against the live table at startup without the application listing it, so a release that adds a column, as 0.25.0
   added `scope_tenant_id` to the role-binding table, refuses the boot with the missing columns named
   instead of failing every read. (2) **Production refuses unvalidated document routes.** A deployment
-  serving Postgres document routes with no startup validation gets a production-posture finding, so it
-  is refused in production unless it exempts the routes; development and test environments are
-  unchanged. The mechanism: deps modules may contribute lifecycle steps, and may declare checks they
+  serving Postgres document routes with no startup validation gets a production-posture finding per
+  route, so it is refused in production unless it exempts the routes; environments listed in
+  `ProductionPosture.non_production` log the findings instead. The mechanism: deps modules may contribute lifecycle steps, and may declare checks they
   expect some step to provide; the runtime adds the first to the plan and reports the second, when
   unmet, through the posture channel that exists. Store tables (RFC 0080's opt-in check) are not
   changed here. No change to `DocumentSpec` or to the document ports.
@@ -28,16 +28,18 @@
 
 ## 1. Summary
 
-A deployment that wires nothing new gets this at startup:
+A deployment with a spec registry that wires nothing new gets this at startup:
 
 - every framework-owned document route is validated against its table; a missing column refuses the
   boot, naming the route, the columns, and the release note to follow;
-- in production, if its own document routes are validated nowhere, the posture refuses the boot:
-  `documents: app.orders, app.notes: not validated at startup`. It either wires the validation, which
-  is now one argument (`PostgresLifecycleModule(documents=deps, specs=registry)`), or exempts the
-  routes by name.
+- in production, each of its own document routes validated nowhere is a posture finding, and the
+  posture refuses the boot: `postgres_document:app.orders: not validated at startup`. It either wires
+  the validation, which is now one argument (`PostgresLifecycleModule(documents=deps,
+  specs=registry)`), or exempts each route by its target.
 
-Development and test environments see the first and log the second.
+Environments listed in `ProductionPosture.non_production` see the first and log the second. A runtime
+with no spec registry cannot describe any table, so every document route is a finding that says so
+(§5.3).
 
 ## 2. Motivation
 
@@ -69,7 +71,8 @@ Development and test environments see the first and log the second.
   and an optional `spec_registry`, and enforces `self.deps.posture_findings` at construction
   (`runtime.py`, `__attrs_post_init__`). Findings come from deps modules that implement `PostureAware`
   (`posture.py:66`); a finding names a target and a rule, never a value, and `Exempt` matches a target.
-  The posture refuses only in environments not named as development ones.
+  The posture refuses in every environment not listed in `ProductionPosture.non_production`; an unset
+  environment is production.
 - **Store tables** have their own opt-in check, `PostgresLifecycleModule(owned_schema=...)`, accepted
   as opt-in in RFC 0080 (row 13).
 - **Lifecycle steps** are graph steps with an `id` and `depends_on` (`value_objects.py`).
@@ -78,7 +81,8 @@ Development and test environments see the first and log the second.
 
 **Goals**
 
-- A framework table that does not match its release refuses the boot, with no wiring.
+- A framework table that does not match its release refuses the boot, with no wiring beyond the spec
+  registry the runtime already takes.
 - Production cannot serve an application's document routes unvalidated without saying so.
 - Wiring the validation takes one argument, not a helper call and a list.
 
@@ -102,14 +106,25 @@ class LifecycleContributor(Protocol):
         """Steps the runtime adds to the plan, given the specs it was built with."""
 ```
 
-The runtime collects these from the deps modules when it is built, and adds them to the lifecycle plan.
-A contributed step whose id the plan already holds is refused, as two steps with one id are today. A
-contributed step names the steps it runs after in `depends_on`, as any step does.
+The frozen deps registry keeps providers, not modules, so contributors are collected where posture
+findings already are: when the deps registry freezes, while the modules are still in hand. It carries
+them, and the modules' `StartupExpectation`s (§5.2), on `FrozenDepsRegistry`. The runtime calls each
+contributor with its spec registry at construction and adds the steps to the lifecycle plan. Wiring
+passed as built `Deps` carries no module, so it contributes no step and declares no expectation, as it
+reports no module findings today. A contributed step whose id the plan already holds is refused, as two
+steps with one id are today. A contributed step names the steps it runs after in `depends_on`, as any
+step does.
 
 `PostgresDepsModule` contributes one step when the runtime has a spec registry: document validation over
 the routes whose catalogued spec is `SpecSource.FRAMEWORK`. It depends on the pool step of its client,
 found by the client rather than by a step id the app may have renamed (row 5). Without a spec registry it
-contributes nothing, and §5.3 reports the gap.
+contributes nothing, since it has no models to check columns against, and §5.3 reports the gap.
+
+A module whose introspector is partitioned (`introspector_cache_partition_key` set: a routed client, a
+database per tenant) cannot read any catalog at startup, when no tenant is bound. It contributes no
+step, its routes stay uncovered, and §5.3 reports them. The existing step's silent skip on
+`introspection_partition_required` becomes a warning naming the routes it left unchecked, for a
+hand-built `schema_specs` on such a client.
 
 ### 5.2 Checks a module expects
 
@@ -118,7 +133,7 @@ contributes nothing, and §5.3 reports the gap.
 @attrs.define(frozen=True, slots=True)
 class StartupExpectation:
     provides: str      # the tag a step must declare, e.g. "postgres.document_schema"
-    target: str        # what is unchecked, e.g. "documents: app.orders, app.notes"
+    target: str        # one unchecked route, e.g. "postgres_document:app.orders"
     rule: str          # the finding's words, e.g. "not validated at startup"
 
 class LifecycleStep(GraphStep):
@@ -126,18 +141,26 @@ class LifecycleStep(GraphStep):
     covers: frozenset[str] = frozenset()   # which targets' items it checks, e.g. route names
 ```
 
-`PostgresDepsModule` expects `postgres.document_schema` for every document route it binds. The
-validation step declares `provides={"postgres.document_schema"}` and the routes it checks in `covers`.
-At construction the runtime matches expectations against the plan: a route no step covers is unmet.
+`PostgresDepsModule` expects `postgres.document_schema` for every document route it binds, one
+expectation per route, so an `Exempt` names one route. The validation step declares
+`provides={"postgres.document_schema"}` and the routes it checks in `covers`. At construction the runtime
+matches expectations against the plan: a route no step covers is unmet.
 
 ### 5.3 Reporting what is unmet
 
-Unmet expectations become `WiringFinding(source="forze_postgres", target=..., rule=...)`, through the
-same channel as `posture_findings`:
+Unmet expectations become one `WiringFinding(source="forze_postgres", target=..., rule=...)` per route,
+through the same channel as `posture_findings`:
 
-- with a `ProductionPosture`, they refuse the boot in production, and an `Exempt` naming the target
-  accepts them;
-- without one, or in a development environment, the runtime logs them once as a warning.
+- with a `ProductionPosture`, they refuse the boot in production, and an `Exempt` naming a route's
+  target accepts that route;
+- without one, or in an environment listed in `ProductionPosture.non_production`, the runtime logs
+  them once as a warning.
+
+The rule says why the route is unchecked: `not validated at startup`; `not validated at startup: the
+runtime has no spec registry`; or `not validated at startup: the introspector is partitioned`. Without a
+spec registry this covers the framework routes too, since forze cannot tell them apart without one: in
+production they refuse the boot like any other, and elsewhere the warning names the remedy, passing the
+registry.
 
 `check_wiring` reports them too, so a test can assert a deployment's wiring is complete.
 
@@ -148,15 +171,18 @@ PostgresLifecycleModule(client=client, dsn=dsn, documents=deps, specs=registry)
 ```
 
 `documents` and `specs` together build `schema_specs` with `postgres_document_schema_specs(specs,
-documents, exclude=...)`. `schema_specs` stays for a deployment that builds the list itself. Passing both
-is refused.
+documents, exclude=...)`, leaving out the framework-spec routes, which the contributed step validates,
+so no route is checked twice. `schema_specs` stays for a deployment that builds the list itself; a list
+that includes framework routes checks them a second time, which costs one more catalog read and reports
+the same columns. Passing both is refused.
 
 ### 5.5 What a framework table's refusal says
 
 The validation step's message already names the route and the columns. For a framework spec it adds the
 release that introduced each missing column when the spec records it, so a refusal reads: `authz role
 bindings (authz_role_bindings): missing column scope_tenant_id, added in 0.25.0; see the upgrade notes`.
-Specs record it as `columns_since={"scope_tenant_id": "0.25.0"}` (row 8).
+Specs record it as `columns_since={"scope_tenant_id": "0.25.0"}`; where that mapping lives is left
+open by §11, row 8.
 
 ### Alternatives considered
 
@@ -169,18 +195,21 @@ Specs record it as `columns_since={"scope_tenant_id": "0.25.0"}` (row 8).
   chose opt-in for the comparable store check. Rejected; production refuses through the posture instead,
   and framework tables, whose shape forze owns, are checked everywhere.
 - **A warning at startup only.** No breaking change. But a warning in a boot log is read after the
-  incident. Rejected for production; kept for development environments.
+  incident. Rejected for production; kept for environments listed in `non_production`.
 
 ## 6. Tests
 
-- **Runtime:** a contributed step is added and ordered after its client's pool step; a duplicate id is
-  refused; an unmet expectation refuses in production and is accepted by an `Exempt`, and is logged in a
-  development environment; `check_wiring` reports it.
+- **Runtime:** contributors and expectations collected at freeze reach a runtime built from the frozen
+  registry; a contributed step is added and ordered after its client's pool step; a duplicate id is
+  refused; an unmet expectation refuses in production, an `Exempt` naming one route accepts that route
+  and not its neighbour, and it is logged in an environment listed in `non_production`; `check_wiring`
+  reports it.
 - **Postgres integration:** a role-binding table without `scope_tenant_id` refuses the boot with the
   column and its release named, with nothing but a spec registry wired; the same table with the column
-  boots.
-- **Lifecycle module:** `documents` with `specs` validates every bound route; with `schema_specs` too it
-  is refused.
+  boots. A partitioned introspector contributes no step and reports its routes; a runtime without a spec
+  registry reports every document route with that rule.
+- **Lifecycle module:** `documents` with `specs` validates every bound application route and leaves the
+  framework routes to the contributed step; with `schema_specs` too it is refused.
 
 ## 7. Docs
 
@@ -194,6 +223,9 @@ Specs record it as `columns_since={"scope_tenant_id": "0.25.0"}` (row 8).
 
 - **The store tables.** Expecting `postgres.owned_schema` the same way is one more expectation, left for
   a decision on RFC 0080 row 13.
+- **Framework specs without a registry.** Framework deps modules could contribute their own specs, so a
+  runtime with no registry still checks framework tables. A protocol of its own, left until a deployment
+  without a registry needs it.
 - **Other contributors.** Mongo's index check, search warmup and others could use `LifecycleContributor`;
   each is its own change.
 
@@ -201,8 +233,12 @@ Specs record it as `columns_since={"scope_tenant_id": "0.25.0"}` (row 8).
 
 - **A breaking boot in production.** A deployment that never wired validation is refused after
   upgrading. The finding names the routes and both remedies, and the changelog says so.
-- **Spec registry absent.** A runtime built without one gets no framework-table step. The posture still
-  reports its document routes unvalidated, so production cannot miss it.
+- **Spec registry absent.** A runtime built without one gets no framework-table step, because forze has
+  no model to check a table against. Every document route is then a finding naming that cause: production
+  refuses, and a non-production environment logs it, so a framework table there can still serve
+  mismatched until the registry is passed. Row 1 is scoped to a runtime with a registry for this reason.
+- **Partitioned introspectors.** A database per tenant cannot be checked before a tenant is bound. Its
+  routes are findings rather than silently passed.
 - **Startup time.** One catalog read per validated route. The existing step already does this for any
   deployment that wired it.
 
@@ -217,16 +253,20 @@ Specs record it as `columns_since={"scope_tenant_id": "0.25.0"}` (row 8).
 
 | # | Grade | Decision |
 | --- | --- | --- |
-| 1 | `LOCKED` | A framework-owned document table that does not match its release refuses the boot. It is never read leniently: the role-binding table is authorization data, and a defaulted column would widen grants. |
+| 1 | `LOCKED` | On a runtime with a spec registry, a framework-owned document table that does not match its release refuses the boot. It is never read leniently: the role-binding table is authorization data, and a defaulted column would widen grants. Without a registry, or behind a partitioned introspector, the route is a finding instead (rows 11 and 12). |
 | 2 | `ASSUMED` | Deps modules may contribute lifecycle steps (`LifecycleContributor.lifecycle_steps(specs)`), which the runtime adds to the plan at construction. A duplicate step id is refused. |
-| 3 | `ASSUMED` | `PostgresDepsModule` contributes document validation over its framework-spec routes when the runtime has a spec registry, and nothing without one. |
+| 3 | `ASSUMED` | `PostgresDepsModule` contributes document validation over its framework-spec routes when the runtime has a spec registry and its introspector is not partitioned, and nothing otherwise. |
 | 4 | `ASSUMED` | Deps modules may declare `StartupExpectation`s; steps declare `provides` and `covers`. The runtime turns an unmet expectation into a `WiringFinding` on the posture channel. |
 | 5 | `OPEN` | How a contributed step orders after its client's pool step: a `provides` tag on the pool step, or its id. Settled in implementation. |
-| 6 | `LOCKED` | In production an unmet expectation refuses the boot unless an `Exempt` names it; in a development environment, or without a posture, it is logged once. Changing the posture's strict default would weaken RFC 0061. |
-| 7 | `ASSUMED` | `PostgresLifecycleModule(documents=deps, specs=registry)` builds `schema_specs`; passing it and `schema_specs` together is refused. |
+| 6 | `LOCKED` | In production an unmet expectation refuses the boot unless an `Exempt` names it; in an environment listed in `ProductionPosture.non_production`, or without a posture, it is logged once. Changing the posture's strict default would weaken RFC 0061. |
+| 7 | `ASSUMED` | `PostgresLifecycleModule(documents=deps, specs=registry)` builds `schema_specs` for the application routes, leaving framework routes to the contributed step; passing it and `schema_specs` together is refused. |
 | 8 | `OPEN` | A framework spec records the release each later column arrived in (`columns_since`) so the refusal can name it. Where it is recorded is settled in implementation. |
 | 9 | `ASSUMED` | Store tables are unchanged: their check stays opt-in (RFC 0080 row 13). |
 | 10 | `ASSUMED` | The change is **Breaking** for production deployments with unvalidated document routes, and the changelog names both remedies. |
+| 11 | `ASSUMED` | Without a spec registry every document route is a finding whose rule names the missing registry; non-production environments log it. forze cannot check a table it has no model for, and refusing every registry-less boot outside production would break apps that never adopted an inventory. |
+| 12 | `ASSUMED` | A module with a partitioned introspector contributes no step and its routes are findings; the existing step's skip on `introspection_partition_required` logs a warning naming the unchecked routes instead of a trace. |
+| 13 | `ASSUMED` | One finding per route, target `postgres_document:<route>`, so an `Exempt` accepts one route. |
+| 14 | `ASSUMED` | Contributors and expectations are collected when the deps registry freezes, as posture findings are, and carried on `FrozenDepsRegistry`; built `Deps` carry none. |
 
 ## 12. Phasing
 
