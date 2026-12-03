@@ -377,7 +377,10 @@ class SeriesEngine(SeriesCommandPort, SeriesQueryPort, SeriesAdminPort):
                     if watermark is None:
                         continue
 
+                    # Cut at a bucket boundary of the next tier, so a bucket of it that reaches
+                    # past this tier's oldest row never holds a row this tier dropped.
                     cutoff = min(cutoff, watermark)
+                    cutoff -= cutoff % tiers[index + 1]
 
                 dropped[tier] = await self.rows.delete_before(tier, cutoff)
 
@@ -605,18 +608,30 @@ class SeriesEngine(SeriesCommandPort, SeriesQueryPort, SeriesAdminPort):
     # ....................... #
 
     async def _refuse_unserved(self, serving: list[int], lo: int, hi: int, width: int) -> None:
-        """Refuse a range reaching past every serving tier into rows another tier holds."""
+        """Refuse a range reaching past every serving tier into rows another tier holds.
 
-        bounds = {t: await self.rows.bounds(t) for t in self.spec.tiers}
-        held = [b[0] for t, b in bounds.items() if t in serving and b is not None]
+        The serving tiers are the finest ones, and each tier is cut at a bucket boundary of the
+        next, so what they dropped sits in buckets ending by their oldest row. A bucket reaching
+        past it, such as the first hour after a gap longer than ``raw_keep``, holds only rounds
+        they still have, and refuses nothing.
+        """
+
+        held = [b[0] for t in serving if (b := await self.rows.bounds(t)) is not None]
         reach = min(held) if held else _FOREVER
 
         if lo >= reach:
             return
 
-        for tier, b in bounds.items():
-            # A bucket covers [start, start + tier): the newest one overlaps from its end.
-            if tier not in serving and b is not None and b[0] < min(reach, hi) and b[1] + tier > lo:
+        for tier in self.spec.tiers:
+            # A bucket covers [start, start + tier): one overlapping [lo, hi) and ending by reach.
+            start, end = lo - tier + 1, min(hi, reach - tier + 1)
+
+            if tier in serving or start >= end:
+                continue
+
+            if await self.rows.rows(tier, start, end, limit=1) or await self.rows.quarantined(
+                tier, start, end, limit=1
+            ):
                 raise exc.validation(
                     f"No tier of series {self.spec.name!r} serves a {width}s step over this "
                     "whole range: its older part is held only by a tier whose step does not "
