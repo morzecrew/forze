@@ -29,6 +29,44 @@ two = (deps, deps)
 not_deps = "a string"
 """Neither a deps module nor a sequence of them."""
 
+
+def factory() -> PostgresDepsModule:
+    """A zero-argument factory returning a deps module."""
+
+    return deps
+
+
+def list_factory() -> list[object]:
+    """A zero-argument factory returning a sequence holding one."""
+
+    return [object(), deps]
+
+
+def needs_an_argument(schema: str) -> PostgresDepsModule:
+    """A factory the command cannot call."""
+
+    return deps
+
+
+def not_deps_factory() -> str:
+    """A factory returning neither."""
+
+    return not_deps
+
+
+def refusing_factory() -> PostgresDepsModule:
+    """A factory refusing its configuration, as a deps module does while it is built."""
+
+    from forze.base.exceptions import exc
+
+    raise exc.configuration("No such tenant schema", code="test_refused")
+
+
+def crashing_factory() -> PostgresDepsModule:
+    """A factory with a bug in it."""
+
+    raise RuntimeError("a bug inside the factory")
+
 tenant_scoped = PostgresDepsModule(
     client=PostgresClient(),
     durable_run=PostgresDurableRunConfig(relation=lambda tenant: ("t", "durable_run")),
@@ -68,6 +106,12 @@ specs = framework_contributions()
 """The spec registry ``--specs`` is pointed at: every framework document spec."""
 
 frozen_specs = framework_registry()
+
+
+def specs_factory() -> object:
+    """A zero-argument factory returning a spec registry."""
+
+    return framework_contributions()
 """The same registry, frozen, which ``--specs`` takes too."""
 
 database_bookkept = PostgresDepsModule(
