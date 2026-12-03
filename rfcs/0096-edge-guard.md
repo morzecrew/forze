@@ -236,7 +236,8 @@ outside is not supported; it renders the default envelope, as the code documents
   `CookieCsrf` already uses, so the package has one definition. A browser cannot send OPTIONS
   cross-site without a preflight, nor TRACE at all.
 - **Passing:** `Origin` is exactly one of `origins` (scheme, host and port), or
-  `OriginAllowlist(cross_origins).allows(origin)`. There is no comparison with `Host`.
+  `allows(origin)` on `OriginAllowlist.parse(cross_origins, setting="cross_origins")`, parsed
+  once when the guard is built. There is no comparison with `Host`.
 - **`null` and malformed origins** never match and are never read as missing. Under the Fetch
   standard they come from sandboxed frames, opaque contexts and forms on pages with a strict
   referrer policy; none of those is the app's own page posting to it.
@@ -264,7 +265,9 @@ outside is not supported; it renders the default envelope, as the code documents
   refused before it uploads. A `Content-Length` the guard cannot parse is ignored here; the count
   below still applies.
 - **As the body arrives:** the guard wraps `receive` and adds up the length of each
-  `http.request` body. It never holds a byte. When the total passes the cap:
+  `http.request` body before handing it on. It never holds a byte. The message that passes the
+  cap is not handed to the app: the server has already read it, so the guard's memory bound is
+  the cap plus one server read, whose size the server sets. When the total passes the cap:
   - if no response has started, the guard sends its 413 itself, through the real `send`;
   - from then on, the wrapped `receive` returns `{"type": "http.disconnect"}` to the app, and the
     guard drops whatever the app sends after that;
@@ -491,7 +494,7 @@ comparison is out of scope here.
 | 2 | `ASSUMED` | The guard is added with `app.add_middleware`. `AllowlistCORSMiddleware` goes outermost, the guard next, every other forze middleware inside. `check_edge_guard`, run by `run_startup_checks`, refuses more than one guard per app and any forze middleware other than a `CORSMiddleware` subclass outside it; third-party middlewares are not judged. A guard wrapping the app from outside is unsupported and renders the default envelope. Order settled by the maintainer, 2026-12-03. |
 | 3 | `ASSUMED` | `Host` must be exactly `host` or `host:port`, parsed strictly, and equal to the authority of an origin in `origins` (default port written or omitted) or to an `extra_hosts` entry. Missing, repeated or malformed is refused. It applies to HTTP and WebSocket scopes. No wildcards and no exempt paths in P1; probes set `Host` or use `extra_hosts`. 421, `edge_host_refused`, kind `precondition`. |
 | 4 | `LOCKED` | The `Origin` check covers every unsafe request, with or without a cookie. `null` and malformed origins never match and are never read as missing. A missing `Origin` is refused except on a path matching `no_origin_paths`, and the exemption admits only an absent header, never a foreign or `null` one. Loosening any clause changes the threat model the guard is documented against. 403, `edge_origin_refused`, kind `authorization`. The missing-`Origin` refusal was settled by the maintainer, 2026-12-03. |
-| 5 | `ASSUMED` | An origin passes when it is exactly one of `origins` (scheme, host, port) or allowed by `OriginAllowlist(cross_origins)`, never by comparison with `Host`. That avoids the default-port ambiguity of `Host` and breakage behind a proxy that rewrites it, and loses only a post between two origins of the same app. |
+| 5 | `ASSUMED` | An origin passes when it is exactly one of `origins` (scheme, host, port) or allowed by `OriginAllowlist.parse(cross_origins)`, never by comparison with `Host`. That avoids the default-port ambiguity of `Host` and breakage behind a proxy that rewrites it, and loses only a post between two origins of the same app. |
 | 6 | `ASSUMED` | Unsafe means outside `_SAFE_METHODS` (GET, HEAD, OPTIONS, TRACE), the set `CookieCsrf` uses. The request asked for GET and HEAD only; a browser cannot send OPTIONS cross-site without a preflight, nor TRACE at all. |
 | 7 | `ASSUMED` | No `Referer` fallback and no `Sec-Fetch-Site`. Fetch sends `Origin` on every non-GET/HEAD request, so `Origin` alone decides, and a request without one is a non-browser client. |
 | 8 | `ASSUMED` | A WebSocket upgrade gets the `Host` check, and the `Origin` check when an `Origin` is present; without one it passes, as the realtime route's check passes it. Refusal is a 1008 close before `accept`, with no rendered body in P1. |
