@@ -331,6 +331,15 @@ class TestPerRelyingParty:
             CHALLENGE_PEPPER, "example.com", me.principal_id
         )
 
+    async def test_a_passkey_at_any_relying_party_counts_as_enrolled(self) -> None:
+        adapter = webauthn_adapter(_context(), config=TWO_RPS)
+        principal = uuid4()
+        await register(adapter, authenticator(origin=LOCAL), principal, origin=LOCAL)
+
+        # A multi-factor ticket is issued before any origin is known: a passkey at another name
+        # must keep a password alone from enrolling one at this name.
+        assert await adapter.enrolled(principal)
+
     async def test_the_most_passkeys_are_counted_at_each_relying_party(self) -> None:
         adapter = webauthn_adapter(_context(), config=attrs.evolve(TWO_RPS, max_credentials=1))
         me = AuthnIdentity(principal_id=uuid4())
