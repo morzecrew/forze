@@ -1,6 +1,6 @@
 """Gateway factory helpers for building Postgres read, write, search, and history gateways."""
 
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from typing import Any, Literal
 
 from forze.application.contracts.document import (
@@ -17,14 +17,36 @@ from forze_postgres.kernel.relation import RelationSpec
 from ...kernel.gateways import (
     PostgresBookkeepingStrategy,
     PostgresHistoryGateway,
+    PostgresQualifiedName,
     PostgresReadGateway,
     PostgresWriteGateway,
 )
-from .keys import PostgresClientDepKey, PostgresIntrospectorDepKey
+from .keys import PostgresClientDepKey, PostgresIntrospectorDepKey, PostgresSessionSettingsDepKey
 
 # ----------------------- #
 
 DocWriteTypes = DocumentWriteTypes[Any, Any, Any]
+
+RlsWiring = tuple[
+    Callable[[], Mapping[str, str]] | None,
+    Callable[[PostgresQualifiedName], Awaitable[None]] | None,
+]
+"""A gateway's ``session_values`` and ``rls_check``: both ``None`` off an RLS route."""
+
+# ....................... #
+
+
+def rls_wiring(ctx: ExecutionContext, *, rls: bool) -> RlsWiring:
+    """The session values and table check a gateway on a route with *rls* runs with."""
+
+    if not rls:
+        return None, None
+
+    settings = ctx.deps.provide(PostgresSessionSettingsDepKey)
+    client = ctx.deps.provide(PostgresClientDepKey)
+
+    return (lambda: settings.resolve(ctx)), settings.table_check(client)
+
 
 # ....................... #
 
@@ -44,6 +66,7 @@ def read_gw(
     sealed_fields: frozenset[str] = frozenset(),
     filter_limits: QueryFilterLimits | None = None,
     lock_relation: RelationSpec | None = None,
+    rls: bool = False,
 ) -> PostgresReadGateway[Any]:
     """Build a read gateway for a relation and model.
 
@@ -59,11 +82,13 @@ def read_gw(
     :param filter_limits: The spec's filter limits; ``None`` keeps the parser's defaults.
     :param lock_relation: Write relation a locking read locks its row on, when it differs
         from *read_relation*.
+    :param rls: Whether the relation has row-level security.
     :returns: Postgres read gateway.
     """
 
     client = ctx.deps.provide(PostgresClientDepKey)
     introspector = ctx.deps.provide(PostgresIntrospectorDepKey)
+    session_values, rls_check = rls_wiring(ctx, rls=rls)
 
     resolved_codec = codec if codec is not None else default_model_codec(read_type)
 
@@ -83,6 +108,8 @@ def read_gw(
         sealed_fields=sealed_fields,
         filter_limits=filter_limits,
         lock_relation=lock_relation,
+        session_values=session_values,
+        rls_check=rls_check,
     )
 
 
@@ -99,6 +126,7 @@ def _doc_history_gw(
     bookkeeping_strategy: PostgresBookkeepingStrategy,
     tenant_aware: bool,
     history_codec: ModelCodec[Any, Any],
+    rls: bool = False,
 ) -> PostgresHistoryGateway[Any]:
     """Build a history gateway for document audit trails.
 
@@ -113,6 +141,7 @@ def _doc_history_gw(
 
     client = ctx.deps.provide(PostgresClientDepKey)
     introspector = ctx.deps.provide(PostgresIntrospectorDepKey)
+    session_values, rls_check = rls_wiring(ctx, rls=rls)
 
     return PostgresHistoryGateway(
         relation=history_relation,
@@ -125,6 +154,8 @@ def _doc_history_gw(
         introspector=introspector,
         tenant_provider=ctx.inv_ctx.get_tenant,
         tenant_aware=tenant_aware,
+        session_values=session_values,
+        rls_check=rls_check,
     )
 
 
@@ -147,6 +178,7 @@ def doc_write_gw(
     serialized_by: tuple[SerializedBy, ...] = (),
     serialization_scope: str = "",
     filter_limits: QueryFilterLimits | None = None,
+    rls: bool = False,
 ) -> PostgresWriteGateway[Any, Any, Any]:
     """Build a write gateway for document CRUD with optional history.
 
@@ -165,11 +197,13 @@ def doc_write_gw(
     :param serialized_by: The spec's ``SerializedBy`` declarations, whose writes are kept apart.
     :param serialization_scope: The spec's name, carried by every lock key.
     :param filter_limits: The spec's filter limits; ``None`` keeps the parser's defaults.
+    :param rls: Whether the write and history relations have row-level security.
     :returns: Postgres write gateway.
     """
 
     client = ctx.deps.provide(PostgresClientDepKey)
     introspector = ctx.deps.provide(PostgresIntrospectorDepKey)
+    session_values, rls_check = rls_wiring(ctx, rls=rls)
 
     resolved_codecs = (
         codecs
@@ -200,6 +234,7 @@ def doc_write_gw(
         codec=domain_codec,
         lenient_read_fields=write_omit_fields,
         filter_limits=filter_limits,
+        rls=rls,
     )
     hist = None
 
@@ -218,6 +253,7 @@ def doc_write_gw(
             bookkeeping_strategy=bookkeeping_strategy,
             tenant_aware=tenant_aware,
             history_codec=history_codec,
+            rls=rls,
         )
 
     return PostgresWriteGateway(
@@ -242,4 +278,6 @@ def doc_write_gw(
         resilience=resolve_resilience_executor(ctx),
         serialized_by=serialized_by,
         serialization_scope=serialization_scope,
+        session_values=session_values,
+        rls_check=rls_check,
     )

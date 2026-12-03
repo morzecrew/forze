@@ -17,6 +17,7 @@ from .aggregate import attach_aggregate_routes
 from .asyncapi import attach_asyncapi_route
 from .authn import attach_authn_routes
 from .document import attach_document_routes
+from .durable_admin import attach_durable_admin_routes
 from .health import attach_liveness_route, attach_metrics_route, attach_readiness_route
 from .jwks import attach_jwks_route
 from .search import attach_search_routes
@@ -61,4 +62,5 @@ __all__ = [
     "attach_stored_file_download_route",
     "attach_tenancy_routes",
     "attach_tenancy_admin_routes",
+    "attach_durable_admin_routes",
 ]
