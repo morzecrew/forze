@@ -353,7 +353,7 @@ async def test_a_failed_check_after_connecting_closes_the_connection(
     import os
     import sqlite3
 
-    from forze_sqlite.adapters import series as adapter
+    from forze_sqlite.kernel import files as adapter
 
     closed: list[bool] = []
 

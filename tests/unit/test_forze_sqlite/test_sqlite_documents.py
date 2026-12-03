@@ -1,0 +1,467 @@
+"""The SQLite documents file: sealed rows, revisions, unique indexes, transactions, refusals."""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import sqlite3
+import stat
+from pathlib import Path
+from uuid import uuid4
+
+import pytest
+from pydantic import BaseModel
+
+from forze.application.contracts.crypto import FieldEncryption
+from forze.application.contracts.document import (
+    DocumentIndex,
+    KeyedUpdate,
+    DocumentSpec,
+    DocumentWriteTypes,
+)
+from forze.application.contracts.deps import backend_of
+from forze.application.contracts.guarantees import UniqueTogether
+from forze.application.contracts.querying import QueryExpr
+from forze.application.contracts.querying.internal import QueryAnd, QueryField, QueryOr
+from forze.application.contracts.transaction import IsolationLevel, TxCapabilities
+from forze.base.exceptions import CoreException, ExceptionKind
+from forze.domain.models import BaseDTO, CreateDocumentCmd, Document, ReadDocument
+from forze.testing import context_from_modules
+from forze_sqlite import SqliteClient, SqliteDepsModule, SqliteTxManager
+from forze_sqlite.adapters.documents import fetch_id
+from tests.support.sqlite_store import OTHER_MASTER, TX, SqliteStoreHarness, sqlite_store
+
+# ----------------------- #
+
+
+class _Fields(BaseModel):
+    login: str
+    note: str | None = None
+    secret: str = "s3cr3t-value"
+
+
+class ThingCreate(CreateDocumentCmd, _Fields):
+    pass
+
+
+class Thing(Document, _Fields):
+    pass
+
+
+class ThingRead(ReadDocument, _Fields):
+    pass
+
+
+class ThingUpdate(BaseDTO):
+    login: str | None = None
+    note: str | None = None
+
+
+def _spec(name: str = "things", **kwargs: object) -> DocumentSpec[ThingRead, Thing, ThingCreate, ThingUpdate]:
+    return DocumentSpec(
+        name=name,
+        read=ThingRead,
+        write=DocumentWriteTypes(domain=Thing, create_cmd=ThingCreate, update_cmd=ThingUpdate),
+        **kwargs,  # type: ignore[arg-type]
+    )
+
+
+UNIQUE = _spec(required_indexes=(DocumentIndex(fields=("login",), unique=True),))
+SKIP_NULL = _spec(
+    "notes", required_indexes=(DocumentIndex(fields=("note",), unique=True, skip_null=True),)
+)
+
+
+@pytest.fixture
+async def store(tmp_path: Path) -> SqliteStoreHarness:
+    harness = sqlite_store(tmp_path, documents=["things", "notes", "other"])
+    yield harness  # type: ignore[misc]
+    await harness.close()
+
+
+# ....................... #
+
+
+def test_the_fetch_plan_reads_one_ref_only_for_a_top_level_id_equality() -> None:
+    record = uuid4()
+
+    def field(name: str, op: str, value: object) -> QueryField:
+        return QueryField(name=name, op=op, value=value)  # type: ignore[arg-type]
+
+    plans: list[tuple[QueryExpr | None, object]] = [
+        (None, None),
+        (field("id", "$eq", record), record),
+        (field("id", "$eq", str(record)), record),
+        (QueryAnd(items=(field("login", "$eq", "a"), field("id", "$eq", record))), record),
+        (field("id", "$eq", "not-a-uuid"), None),
+        (field("id", "$in", [record]), None),
+        (field("login", "$eq", "a"), None),
+        (QueryOr(items=(field("id", "$eq", record), field("login", "$eq", "a"))), None),
+    ]
+
+    for expr, expected in plans:
+        assert fetch_id(expr) == expected, expr
+
+
+async def test_rows_round_trip_and_the_whole_filter_decides(store: SqliteStoreHarness) -> None:
+    command, query = store.ctx.document.command(_spec()), store.ctx.document.query(_spec())
+    a = await command.create(ThingCreate(login="a", note="x"))
+    await command.create(ThingCreate(login="b"))
+
+    assert (await query.get(a.id)).login == "a"
+    assert await query.find({"$values": {"id": a.id, "login": "b"}}) is None
+    assert (await query.find({"$values": {"id": a.id, "login": "a"}})).id == a.id  # type: ignore[union-attr]
+    page = await query.find_many(sorts={"login": "desc"})
+    assert [row.login for row in page.hits] == ["b", "a"]
+    assert await query.count({"$values": {"note": None}}) == 1
+
+
+async def test_specs_share_the_file_but_not_their_rows(store: SqliteStoreHarness) -> None:
+    things = store.ctx.document.command(_spec())
+    other = store.ctx.document.query(_spec("other"))
+    created = await things.create(ThingCreate(login="a"))
+
+    assert await other.count() == 0
+
+    with pytest.raises(CoreException) as missing:
+        await other.get(created.id)
+
+    assert missing.value.kind is ExceptionKind.NOT_FOUND
+
+
+async def test_a_stale_revision_is_refused_with_no_driver_error_behind_it(store: SqliteStoreHarness) -> None:
+    command = store.ctx.document.command(_spec())
+    created = await command.create(ThingCreate(login="a"))
+    await command.update(created.id, created.rev, ThingUpdate(note="1"))
+
+    with pytest.raises(CoreException) as stale:
+        await command.update(created.id, created.rev, ThingUpdate(note="2"))
+
+    assert stale.value.code == "revision_mismatch"
+    assert stale.value.kind is ExceptionKind.PRECONDITION
+    cause: BaseException | None = stale.value
+
+    while cause is not None:
+        assert not isinstance(cause, sqlite3.Error)
+        cause = cause.__cause__ or cause.__context__
+
+    assert (await store.ctx.document.query(_spec()).get(created.id)).note == "1"
+
+
+async def test_a_batch_with_one_stale_row_writes_nothing(store: SqliteStoreHarness) -> None:
+    command, query = store.ctx.document.command(_spec()), store.ctx.document.query(_spec())
+    a = await command.create(ThingCreate(login="a"))
+    b = await command.create(ThingCreate(login="b"))
+    await command.touch(b.id)
+
+    with pytest.raises(CoreException) as stale:
+        await command.update_many(
+            [KeyedUpdate(a.id, a.rev, ThingUpdate(note="n")), KeyedUpdate(b.id, b.rev, ThingUpdate(note="n"))]
+        )
+
+    assert stale.value.code == "revision_mismatch"
+    assert (await query.get(a.id)).note is None
+
+    with pytest.raises(CoreException):
+        await command.kill_many([a.id, uuid4()])
+
+    assert await query.count() == 2
+
+
+async def test_a_unique_index_refuses_a_second_holder_and_skips_nulls_when_asked(
+    store: SqliteStoreHarness,
+) -> None:
+    command = store.ctx.document.command(UNIQUE)
+    a = await command.create(ThingCreate(login="a"))
+
+    with pytest.raises(CoreException) as duplicate:
+        await command.create(ThingCreate(login="a"))
+
+    assert duplicate.value.kind is ExceptionKind.CONFLICT
+
+    b = await command.create(ThingCreate(login="b"))
+
+    with pytest.raises(CoreException) as renamed:
+        await command.update(b.id, b.rev, ThingUpdate(login="a"))
+
+    assert renamed.value.kind is ExceptionKind.CONFLICT
+    await command.update(a.id, a.rev, ThingUpdate(note="unrelated field"))
+
+    with pytest.raises(CoreException) as within:
+        await command.create_many([ThingCreate(login="c"), ThingCreate(login="c")])
+
+    assert within.value.kind is ExceptionKind.CONFLICT
+    assert await store.ctx.document.query(UNIQUE).count() == 2
+
+    notes = store.ctx.document.command(SKIP_NULL)
+    await notes.create_many([ThingCreate(login="x"), ThingCreate(login="y")])
+    await notes.create(ThingCreate(login="z", note="n"))
+
+    with pytest.raises(CoreException):
+        await notes.create(ThingCreate(login="w", note="n"))
+
+
+async def test_concurrent_creates_of_one_unique_value_leave_one_row(store: SqliteStoreHarness) -> None:
+    command = store.ctx.document.command(UNIQUE)
+    results = await asyncio.gather(
+        *(command.create(ThingCreate(login="same")) for _ in range(5)), return_exceptions=True
+    )
+
+    refused = [r for r in results if isinstance(r, CoreException)]
+    assert len(refused) == 4
+    assert all(r.kind is ExceptionKind.CONFLICT for r in refused)
+    assert await store.ctx.document.query(UNIQUE).count() == 1
+
+
+async def test_a_transaction_spans_specs_and_rolls_back_together(store: SqliteStoreHarness) -> None:
+    things = store.ctx.document.command(_spec())
+    other = store.ctx.document.command(_spec("other"))
+
+    with pytest.raises(RuntimeError):
+        async with store.ctx.tx_ctx.scope(TX):
+            await things.create(ThingCreate(login="a"))
+            await other.create(ThingCreate(login="b"))
+            raise RuntimeError
+
+    assert await store.ctx.document.query(_spec()).count() == 0
+    assert await store.ctx.document.query(_spec("other")).count() == 0
+
+    async with store.ctx.tx_ctx.scope(TX):
+        await things.create(ThingCreate(login="a"))
+        await other.create(ThingCreate(login="b"))
+
+    assert await store.ctx.document.query(_spec("other")).count() == 1
+
+
+async def test_the_manager_and_ports_report_enlistment_and_capabilities(store: SqliteStoreHarness) -> None:
+    query = store.ctx.document.query(_spec())
+    adapter = backend_of(query)
+    assert adapter.is_transactionally_enlisted() is False  # type: ignore[attr-defined]
+
+    async with store.ctx.tx_ctx.scope(TX):
+        assert adapter.is_transactionally_enlisted() is True  # type: ignore[attr-defined]
+
+    tx = SqliteTxManager(file=adapter.read_gw.client, cipher=adapter.read_gw.cipher)  # type: ignore[attr-defined]
+    assert tx.capabilities() == TxCapabilities(isolation=frozenset(IsolationLevel), savepoints=True)
+
+
+async def test_no_identifier_or_value_of_a_stored_row_is_in_the_file(
+    store: SqliteStoreHarness, tmp_path: Path
+) -> None:
+    command = store.ctx.document.command(_spec())
+    created = await command.create(ThingCreate(login="visible-login", note="visible-note"))
+    await command.update(created.id, created.rev, ThingUpdate(note="another-visible-note"))
+    await store.close()
+
+    raw = b"".join(path.read_bytes() for path in tmp_path.iterdir())
+
+    for needle in (b"visible-login", b"visible-note", b"s3cr3t-value", created.id.bytes):
+        assert needle not in raw
+    assert str(created.id).encode() not in raw
+    assert created.id.hex.encode() not in raw
+    assert stat.S_IMODE((tmp_path / "state.db").stat().st_mode) == 0o600
+
+
+async def test_a_blob_moved_to_another_row_spec_or_file_does_not_open(tmp_path: Path) -> None:
+    first = sqlite_store(tmp_path / "one", documents=["things", "other"])
+    command = first.ctx.document.command(_spec())
+    a = await command.create(ThingCreate(login="a"))
+    b = await command.create(ThingCreate(login="b"))
+    await first.ctx.document.command(_spec("other")).create(ThingCreate(login="o"))
+    await first.close()
+
+    path = tmp_path / "one" / "state.db"
+
+    def swap(sql: str) -> None:
+        with sqlite3.connect(path) as conn:
+            conn.execute(sql)
+        conn.close()
+
+    # a's blob under b's ref
+    swap(
+        "UPDATE documents SET blob = (SELECT blob FROM documents d WHERE d.spec = 'things' "
+        "ORDER BY d.ref LIMIT 1) WHERE spec = 'things' AND ref = (SELECT max(ref) FROM documents "
+        "WHERE spec = 'things')"
+    )
+    again = sqlite_store(tmp_path / "one", documents=["things", "other"])
+
+    with pytest.raises(CoreException) as moved:
+        await again.ctx.document.query(_spec()).count()
+
+    assert moved.value.code == "sqlite_row_unreadable"
+    assert moved.value.kind is ExceptionKind.INTERNAL
+    await again.close()
+
+    # a row of 'other' renamed into 'things'
+    second = sqlite_store(tmp_path / "two", documents=["things", "other"])
+    await second.ctx.document.command(_spec("other")).create(ThingCreate(login="o"))
+    await second.close()
+    swap_path = tmp_path / "two" / "state.db"
+
+    with sqlite3.connect(swap_path) as conn:
+        conn.execute("UPDATE documents SET spec = 'things'")
+    conn.close()
+    reopened = sqlite_store(tmp_path / "two", documents=["things"])
+
+    with pytest.raises(CoreException) as renamed:
+        await reopened.ctx.document.query(_spec()).count()
+
+    assert renamed.value.code == "sqlite_row_unreadable"
+    await reopened.close()
+
+    # a row copied into another store's file (another token key)
+    third = sqlite_store(tmp_path / "three", documents=["things"])
+    await third.ctx.document.command(_spec()).create(ThingCreate(login="t"))
+    await third.close()
+
+    with sqlite3.connect(tmp_path / "three" / "state.db") as conn:
+        conn.execute(f"ATTACH DATABASE '{path}' AS one")
+        conn.execute("DELETE FROM documents")
+        conn.execute("INSERT INTO documents SELECT * FROM one.documents WHERE spec = 'things'")
+    conn.close()
+    fourth = sqlite_store(tmp_path / "three", documents=["things"])
+
+    with pytest.raises(CoreException) as copied:
+        await fourth.ctx.document.query(_spec()).count()
+
+    assert copied.value.code == "sqlite_row_unreadable"
+    await fourth.close()
+    _ = a, b
+
+
+async def test_locked_keys_refuse_every_call_on_an_empty_store_too(tmp_path: Path) -> None:
+    harness = sqlite_store(tmp_path, documents=["things"], master=None)
+    command, query = harness.ctx.document.command(_spec()), harness.ctx.document.query(_spec())
+
+    calls = [
+        lambda: query.count(),
+        lambda: query.get(uuid4()),
+        lambda: command.create(ThingCreate(login="a")),
+    ]
+
+    for call in calls:
+        with pytest.raises(CoreException) as locked:
+            await call()
+
+        assert locked.value.code == "core.crypto.locked"
+
+    with pytest.raises(CoreException) as scope:
+        async with harness.ctx.tx_ctx.scope(TX):
+            pass
+
+    assert scope.value.code == "core.crypto.locked"
+
+    from tests.support.sqlite_store import MASTER
+
+    harness.kms.unlock(dict(MASTER))
+    created = await command.create(ThingCreate(login="a"))
+    harness.kms.lock()
+
+    with pytest.raises(CoreException) as relocked:
+        await query.get(created.id)
+
+    assert relocked.value.code == "core.crypto.locked"
+    harness.kms.unlock(dict(MASTER))
+    assert (await query.get(created.id)).login == "a"
+    await harness.close()
+
+
+async def test_a_store_sealed_under_a_recreated_key_file_is_refused_untouched(tmp_path: Path) -> None:
+    first = sqlite_store(tmp_path, documents=["things"])
+    await first.ctx.document.command(_spec()).create(ThingCreate(login="a"))
+    await first.close()
+    before = {p.name: p.read_bytes() for p in tmp_path.iterdir()}
+
+    second = sqlite_store(tmp_path, documents=["things"], master=OTHER_MASTER)
+
+    with pytest.raises(CoreException) as refused:
+        await second.ctx.document.query(_spec()).count()
+
+    assert refused.value.code == "sqlite_store_unopenable"
+    await second.close()
+    assert {p.name: p.read_bytes() for p in tmp_path.iterdir()} == before
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "code"),
+    [
+        ({"history_enabled": True}, "sqlite_document_history_unsupported"),
+        (
+            {"encryption": FieldEncryption(encrypted=frozenset({"secret"}))},
+            "sqlite_document_field_encryption_unsupported",
+        ),
+    ],
+    ids=["history", "field_encryption"],
+)
+def test_a_spec_the_store_cannot_keep_is_refused_when_its_port_is_built(
+    store: SqliteStoreHarness, kwargs: dict[str, object], code: str
+) -> None:
+    with pytest.raises(CoreException) as refused:
+        store.ctx.document.command(_spec(**kwargs))
+
+    assert refused.value.code == code
+    assert refused.value.kind is ExceptionKind.CONFIGURATION
+
+
+def test_a_storage_guarantee_is_refused_when_the_spec_resolves(store: SqliteStoreHarness) -> None:
+    spec = _spec(guarantees=(UniqueTogether(fields=("login",)),))
+
+    with pytest.raises(CoreException) as refused:
+        store.ctx.document.command(spec)
+
+    assert refused.value.code.endswith("guarantee_unsupported")
+
+
+def test_a_port_with_no_keyring_is_refused(tmp_path: Path) -> None:
+    ctx = context_from_modules(
+        SqliteDepsModule(client=SqliteClient(directory=tmp_path), documents="things", tx=TX)
+    )
+
+    for build in (lambda: ctx.document.query(_spec()), lambda: ctx.document.command(_spec())):
+        with pytest.raises(CoreException) as refused:
+            build()
+
+        assert refused.value.code == "core.crypto.payload_cipher_missing"
+
+
+async def test_aggregates_and_update_matching_are_refused_at_call_time(store: SqliteStoreHarness) -> None:
+    query = store.ctx.document.query(_spec())
+
+    with pytest.raises(CoreException) as aggregates:
+        await query.aggregate_many(  # type: ignore[attr-defined]
+            {"$groups": {"login": "login"}, "$computed": {"n": {"$count": None}}}
+        )
+
+    assert aggregates.value.code == "query_feature_unsupported"
+
+    with pytest.raises(CoreException) as matching:
+        await store.ctx.document.command(_spec()).update_matching(
+            {"$values": {"login": "a"}}, ThingUpdate(note="n")
+        )
+
+    assert matching.value.code == "core.document.update_matching_unsupported"
+
+
+def test_a_series_named_like_the_store_file_is_refused(tmp_path: Path) -> None:
+    with pytest.raises(CoreException) as refused:
+        SqliteDepsModule(client=SqliteClient(directory=tmp_path), series=["State"], store="state")
+
+    assert refused.value.code == "sqlite_store_kind_clash"
+
+
+async def test_a_damaged_row_cell_fails_the_read_of_its_spec(tmp_path: Path) -> None:
+    first = sqlite_store(tmp_path, documents=["things"])
+    await first.ctx.document.command(_spec()).create(ThingCreate(login="a"))
+    await first.close()
+
+    with sqlite3.connect(tmp_path / "state.db") as conn:
+        conn.execute("UPDATE documents SET blob = 'text, not a blob'")
+    conn.close()
+    os.chmod(tmp_path / "state.db", 0o600)
+    second = sqlite_store(tmp_path, documents=["things"])
+
+    with pytest.raises(CoreException) as unreadable:
+        await second.ctx.document.query(_spec()).find_many()
+
+    assert unreadable.value.code == "sqlite_row_unreadable"
+    await second.close()

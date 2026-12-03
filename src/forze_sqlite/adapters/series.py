@@ -1,8 +1,6 @@
 """A series' rows in one SQLite file, which is set aside whole when it does not open."""
 
-import os
 import sqlite3
-import stat
 from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, final
@@ -14,6 +12,8 @@ from forze.application.integrations.series import CANARY_TIER, SeriesStoreState
 from forze.base.exceptions import exc
 from forze.base.logging import Logger
 from forze.base.primitives import utcnow, uuid4
+
+from ..kernel.files import open_private_database
 
 if TYPE_CHECKING:
     from ..kernel.client import SqliteClient
@@ -38,26 +38,6 @@ _SCHEMA: Final = (
         PRIMARY KEY (tier, at)
     ) WITHOUT ROWID""",
 )
-
-# ....................... #
-
-
-def _refuse_a_shared_directory(directory: Path) -> None:
-    """Refuse a directory another user could write to: they could swap a store file for a
-    symlink between its check and SQLite's open."""
-
-    info = os.stat(directory)
-    owner = getattr(os, "getuid", None)
-
-    if info.st_mode & (stat.S_IWGRP | stat.S_IWOTH) or (
-        owner is not None and info.st_uid != owner()
-    ):
-        raise exc.configuration(
-            f"SQLite store directory {directory} is writable by another user; use a directory "
-            "only this process's user can write to",
-            code="sqlite_directory_not_private",
-        )
-
 
 # ....................... #
 
@@ -102,45 +82,7 @@ class SqliteSeriesFile:
 
     def _connection(self) -> sqlite3.Connection:
         if self._conn is None:
-            self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            _refuse_a_shared_directory(self.path.parent)
-            self._refuse_a_case_alias()
-            # Created 0600 before SQLite opens it, so the file is never readable by others, and
-            # never through a symlink, which could point the series' writes at another file.
-            fd = os.open(self.path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
-
-            try:
-                opened = os.fstat(fd)
-
-                if not stat.S_ISREG(opened.st_mode):
-                    raise exc.configuration(
-                        f"SQLite store {self.path} is not a regular file",
-                        code="sqlite_store_not_a_file",
-                    )
-
-                # The mode applies only to a file this call creates: narrow one made wider.
-                if stat.S_IMODE(opened.st_mode) != 0o600:
-                    os.fchmod(fd, 0o600)
-
-                conn = sqlite3.connect(self.path, isolation_level=None)
-
-                try:
-                    # The path must still name the file checked above. In a private directory
-                    # nobody else can swap it; this catches a swap the directory check missed.
-                    now = os.lstat(self.path)
-
-                    if (now.st_dev, now.st_ino) != (opened.st_dev, opened.st_ino):
-                        raise exc.configuration(
-                            f"SQLite store {self.path} changed while it was opened",
-                            code="sqlite_store_swapped",
-                        )
-
-                except BaseException:
-                    conn.close()
-                    raise
-
-            finally:
-                os.close(fd)
+            conn = open_private_database(self.path)
 
             try:
                 with conn:
@@ -154,21 +96,6 @@ class SqliteSeriesFile:
             self._conn = conn
 
         return self._conn
-
-    # ....................... #
-
-    def _refuse_a_case_alias(self) -> None:
-        # Another client, or a run before this one, may have created the store under another
-        # spelling: on a case-insensitive filesystem both names open that one file.
-        name = self.path.name
-
-        for entry in os.listdir(self.path.parent):
-            if entry != name and entry.casefold() == name.casefold():
-                raise exc.configuration(
-                    f"SQLite store {name!r} differs only in case from {entry!r} in "
-                    f"{self.path.parent}; on a case-insensitive filesystem both are one file",
-                    code="sqlite_store_name_case_clash",
-                )
 
     # ....................... #
 

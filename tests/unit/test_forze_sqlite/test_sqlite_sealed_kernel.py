@@ -1,0 +1,498 @@
+"""The sealed-file kernel the SQLite documents and counters share: payload, refs, format, probe,
+one transaction at a time."""
+
+from __future__ import annotations
+
+import asyncio
+import sqlite3
+import stat
+import subprocess
+import sys
+import textwrap
+from datetime import UTC, date, datetime, time, timedelta
+from decimal import Decimal
+from enum import StrEnum
+from pathlib import Path
+from typing import Any
+from uuid import uuid4
+
+import pytest
+
+from forze.application.contracts.crypto import BytesCipherPort, KeyRef, StaticKeyDirectory
+from forze.application.contracts.crypto.deps import KeyringDepKey
+from forze.application.execution import CryptoDepsModule
+from forze.base.exceptions import CoreException, ExceptionKind
+from forze.testing import context_from_modules
+from forze_kms.local import LockableKeyManagement
+from forze_mock import MockDepsModule
+from forze_sqlite import SqliteClient
+from forze_sqlite.kernel.payload import decode_payload, encode_payload
+from forze_sqlite.kernel.sealed import SealedFile, id_ref, ref_id
+
+# ----------------------- #
+
+MASTER = {"k1": bytes(range(32))}
+
+
+class Colour(StrEnum):
+    RED = "red"
+
+
+def _keys(master: dict[str, bytes] | None = None) -> tuple[LockableKeyManagement, BytesCipherPort]:
+    kms = LockableKeyManagement()
+    kms.unlock(dict(master or MASTER))
+    ctx = context_from_modules(
+        MockDepsModule(),
+        CryptoDepsModule(kms=kms, directory=StaticKeyDirectory(KeyRef(key_id="k1"))),
+    )
+
+    return kms, ctx.deps.provide(KeyringDepKey)
+
+
+class _File(SealedFile):
+    schema = ("CREATE TABLE things (k TEXT PRIMARY KEY, v TEXT) WITHOUT ROWID",)
+
+
+def _file(client: SqliteClient, name: str = "state") -> _File:
+    return client.store(name, _File, lambda path: _File(client=client, path=path))
+
+
+async def _rows(file: _File) -> list[tuple[str, str]]:
+    return await file.fetch(lambda conn: conn.execute("SELECT k, v FROM things ORDER BY k").fetchall())
+
+
+def _put(k: str, v: str = "x") -> Any:
+    return lambda conn: conn.execute("INSERT INTO things VALUES (?, ?)", (k, v))
+
+
+# ....................... #
+
+
+def test_payload_round_trips_every_stored_type() -> None:
+    mapping = {
+        "id": uuid4(),
+        "at": datetime(2026, 12, 3, 10, 0, tzinfo=UTC),
+        "naive": datetime(2026, 12, 3, 10, 0),
+        "day": date(2026, 12, 3),
+        "clock": time(10, 30),
+        "span": timedelta(days=1, seconds=5, microseconds=7),
+        "amount": Decimal("12.50"),
+        "raw": b"\x00\xff",
+        "tags": {"a", "b"},
+        "frozen": frozenset({1}),
+        "pair": (1, "a"),
+        "nested": {"$": 1},
+        "only": {"$": [1, 2], "other": True},
+        "keyed": {1: "one", uuid4(): [None]},
+        "list": [{"x": Decimal("1")}, None, 1.5, True],
+        "text": "plain",
+    }
+
+    assert decode_payload(encode_payload(mapping)) == mapping
+    assert decode_payload(encode_payload({"c": Colour.RED})) == {"c": "red"}
+
+
+@pytest.mark.parametrize("payload", [b"[1]", b'{"a": {"$": ["zz", 1]}}', b'{"a": {"$": 1}}'])
+def test_a_payload_it_did_not_write_is_refused(payload: bytes) -> None:
+    with pytest.raises(ValueError):
+        decode_payload(payload)
+
+
+def test_an_id_ref_reads_back_only_under_its_key_and_spec() -> None:
+    key, record = bytes(32), uuid4()
+    ref = id_ref(key, "sessions", record)
+
+    assert len(ref) == 32
+    assert record.bytes not in ref
+    assert id_ref(key, "sessions", record) == ref
+    assert ref_id(key, "sessions", ref) == record
+
+    with pytest.raises(Exception):
+        ref_id(key, "passkeys", ref)
+
+    with pytest.raises(Exception):
+        ref_id(bytes(range(32)), "sessions", ref)
+
+
+# ....................... #
+
+
+async def test_a_new_file_is_private_at_format_one_with_its_key_sealed(tmp_path: Path) -> None:
+    kms, cipher = _keys()
+    client = SqliteClient(directory=tmp_path)
+    key = await _file(client).ready(cipher, kms)
+    await client.close()
+
+    path = tmp_path / "state.db"
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert key not in path.read_bytes()
+
+    with sqlite3.connect(path) as conn:
+        assert conn.execute("PRAGMA user_version").fetchone() == (1,)
+
+    again = SqliteClient(directory=tmp_path)
+    assert await _file(again).ready(cipher, kms) == key, "the key outlives the process"
+    await again.close()
+
+
+async def test_a_file_sealed_under_a_recreated_key_file_is_refused_untouched(tmp_path: Path) -> None:
+    kms, cipher = _keys()
+    client = SqliteClient(directory=tmp_path)
+    file = _file(client)
+    await file.ready(cipher, kms)
+    async with file.transaction():
+        await file.run(_put("a"))
+    await client.close()
+    sealed = (tmp_path / "state.db").read_bytes()
+
+    other_kms, other = _keys({"k1": bytes(range(1, 33))})
+    second = SqliteClient(directory=tmp_path)
+
+    with pytest.raises(CoreException) as refused:
+        await _file(second).ready(other, other_kms)
+
+    assert refused.value.code == "sqlite_store_unopenable"
+    assert refused.value.kind is ExceptionKind.UNAVAILABLE
+    assert str(tmp_path / "state.db") in str(refused.value)
+    await second.close()
+    assert (tmp_path / "state.db").read_bytes() == sealed
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["state.db"]
+
+
+async def test_a_file_of_a_newer_format_is_refused_untouched(tmp_path: Path) -> None:
+    path = tmp_path / "state.db"
+    tmp_path.chmod(0o700)
+
+    with sqlite3.connect(path) as conn:
+        conn.execute("PRAGMA user_version = 2")
+    conn.close()
+    path.chmod(0o600)
+    before = path.read_bytes()
+    kms, cipher = _keys()
+    client = SqliteClient(directory=tmp_path)
+
+    with pytest.raises(CoreException) as refused:
+        await _file(client).ready(cipher, kms)
+
+    assert refused.value.code == "sqlite_store_newer"
+    assert refused.value.kind is ExceptionKind.CONFIGURATION
+    await client.close()
+    assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    "content",
+    [b"not a database at all, just bytes" * 200],
+    ids=["garbage"],
+)
+async def test_a_damaged_file_is_refused_untouched(tmp_path: Path, content: bytes) -> None:
+    path = tmp_path / "state.db"
+    tmp_path.chmod(0o700)
+    path.write_bytes(content)
+    path.chmod(0o600)
+    kms, cipher = _keys()
+    client = SqliteClient(directory=tmp_path)
+
+    with pytest.raises(CoreException) as refused:
+        await _file(client).ready(cipher, kms)
+
+    assert refused.value.code == "sqlite_store_unopenable"
+    await client.close()
+    assert path.read_bytes() == content
+
+
+async def test_a_file_holding_tables_but_no_format_is_refused(tmp_path: Path) -> None:
+    path = tmp_path / "state.db"
+    tmp_path.chmod(0o700)
+
+    with sqlite3.connect(path) as conn:
+        conn.execute("CREATE TABLE other (x)")
+    conn.close()
+    path.chmod(0o600)
+    kms, cipher = _keys()
+    client = SqliteClient(directory=tmp_path)
+
+    with pytest.raises(CoreException) as refused:
+        await _file(client).ready(cipher, kms)
+
+    assert refused.value.code == "sqlite_store_unopenable"
+    await client.close()
+
+
+# ....................... #
+
+
+async def test_locked_keys_refuse_with_the_keyrings_error_and_unlocking_reopens(tmp_path: Path) -> None:
+    kms, cipher = _keys()
+    client = SqliteClient(directory=tmp_path)
+    file = _file(client)
+    key = await file.ready(cipher, kms)
+
+    kms.lock()
+
+    with pytest.raises(CoreException) as refused:
+        await file.ready(cipher, kms)
+
+    assert refused.value.code == "core.crypto.locked"
+
+    kms.unlock(dict(MASTER))
+    assert await file.ready(cipher, kms) == key
+    await client.close()
+
+
+async def test_keys_locked_from_the_start_refuse_on_a_new_file(tmp_path: Path) -> None:
+    kms, cipher = _keys()
+    kms.lock()
+    client = SqliteClient(directory=tmp_path)
+
+    with pytest.raises(CoreException) as refused:
+        await _file(client).ready(cipher, kms)
+
+    assert refused.value.code == "core.crypto.locked"
+    await client.close()
+
+
+async def test_a_lock_while_the_probe_runs_makes_the_next_call_probe_again(tmp_path: Path) -> None:
+    kms, cipher = _keys()
+    client = SqliteClient(directory=tmp_path)
+    file = _file(client)
+    await file.ready(cipher, kms)
+    await client.close()
+
+    second = SqliteClient(directory=tmp_path)
+    file = _file(second)
+    calls: list[int] = []
+
+    class LockingMidway:
+        async def encrypt(self, plaintext: bytes, **kw: Any) -> bytes:
+            return await cipher.encrypt(plaintext, **kw)
+
+        async def decrypt(self, blob: bytes, *, aad: bytes = b"") -> bytes:
+            calls.append(1)
+            opened = await cipher.decrypt(blob, aad=aad)
+
+            if len(calls) == 1:
+                kms.lock()
+                kms.unlock(dict(MASTER))
+
+            return opened
+
+    await file.ready(LockingMidway(), kms)  # type: ignore[arg-type]
+    await file.ready(LockingMidway(), kms)  # type: ignore[arg-type]
+    assert len(calls) == 2, "a key opened across a lock is not kept"
+    await file.ready(LockingMidway(), kms)  # type: ignore[arg-type]
+    assert len(calls) == 2
+    await second.close()
+
+
+async def test_a_second_process_is_refused_as_busy(tmp_path: Path) -> None:
+    kms, cipher = _keys()
+    client = SqliteClient(directory=tmp_path)
+    await _file(client).ready(cipher, kms)
+
+    script = textwrap.dedent(
+        f"""
+        import sqlite3, sys
+        conn = sqlite3.connect({str(tmp_path / "state.db")!r}, timeout=0)
+        try:
+            conn.execute("BEGIN EXCLUSIVE")
+        except sqlite3.OperationalError as error:
+            sys.exit(3 if error.sqlite_errorcode & 0xFF == sqlite3.SQLITE_BUSY else 4)
+        sys.exit(0)
+        """
+    )
+    done = subprocess.run([sys.executable, "-c", script], timeout=60, start_new_session=True)
+    assert done.returncode == 3, "the holding connection keeps the file to itself"
+
+    # This process holds it, so a second client here is refused the same way.
+    other = SqliteClient(directory=tmp_path)
+
+    with pytest.raises(CoreException) as refused:
+        await _file(other).ready(cipher, kms)
+
+    assert refused.value.code == "sqlite_store_busy"
+    assert refused.value.kind is ExceptionKind.UNAVAILABLE
+    await other.close()
+    await client.close()
+
+
+# ....................... #
+
+
+async def test_a_transaction_commits_and_an_error_rolls_it_back(tmp_path: Path) -> None:
+    client = SqliteClient(directory=tmp_path)
+    file = _file(client)
+    await file.ready(*_keys()[::-1])
+
+    async with file.transaction():
+        await file.run(_put("a"))
+
+    with pytest.raises(RuntimeError):
+        async with file.transaction():
+            await file.run(_put("b"))
+            raise RuntimeError
+
+    assert [k for k, _ in await _rows(file)] == ["a"]
+    await client.close()
+
+
+async def test_a_nested_scope_is_a_savepoint_undone_on_its_own(tmp_path: Path) -> None:
+    client = SqliteClient(directory=tmp_path)
+    file = _file(client)
+    await file.ready(*_keys()[::-1])
+
+    async with file.transaction():
+        await file.run(_put("a"))
+
+        with pytest.raises(RuntimeError):
+            async with file.transaction():
+                await file.run(_put("b"))
+                assert file.in_transaction()
+                raise RuntimeError
+
+        async with file.transaction():
+            await file.run(_put("c"))
+
+        assert [k for k, _ in await _rows(file)] == ["a", "c"], "reads inside see the writes"
+
+    assert [k for k, _ in await _rows(file)] == ["a", "c"]
+    await client.close()
+
+
+async def test_a_read_only_root_refuses_a_write_and_the_next_root_writes(tmp_path: Path) -> None:
+    client = SqliteClient(directory=tmp_path)
+    file = _file(client)
+    await file.ready(*_keys()[::-1])
+
+    with pytest.raises(CoreException) as refused:
+        async with file.transaction(read_only=True):
+            await file.run(_put("a"))
+
+    assert refused.value.code == "sqlite_read_only"
+    assert refused.value.kind is ExceptionKind.PRECONDITION
+
+    async with file.transaction():
+        await file.run(_put("b"))
+
+    assert [k for k, _ in await _rows(file)] == ["b"]
+    await client.close()
+
+
+async def test_transactions_run_one_at_a_time(tmp_path: Path) -> None:
+    client = SqliteClient(directory=tmp_path)
+    file = _file(client)
+    await file.ready(*_keys()[::-1])
+    order: list[str] = []
+    first_open = asyncio.Event()
+    release = asyncio.Event()
+
+    async def first() -> None:
+        async with file.transaction():
+            order.append("first begins")
+            await file.run(_put("a", "first"))
+            first_open.set()
+            await release.wait()
+            order.append("first commits")
+
+    async def second() -> None:
+        await first_open.wait()
+
+        async with file.transaction():
+            order.append("second begins")
+            await file.run(_put("b", "second"))
+
+    async def outside_read() -> list[tuple[str, str]]:
+        await first_open.wait()
+        return await _rows(file)
+
+    tasks = [asyncio.create_task(first()), asyncio.create_task(second())]
+    read = asyncio.create_task(outside_read())
+    await first_open.wait()
+    await asyncio.sleep(0.05)
+    assert order == ["first begins"], "the second waits for the first to commit"
+    assert not read.done(), "a read outside waits rather than see uncommitted rows"
+    release.set()
+    await asyncio.gather(*tasks)
+
+    assert order == ["first begins", "first commits", "second begins"]
+    # Committed rows only, whichever of the two waiters the lock let in first.
+    assert await read in ([("a", "first")], [("a", "first"), ("b", "second")])
+    await client.close()
+
+
+async def test_a_task_that_outlives_its_transaction_waits_like_any_other(tmp_path: Path) -> None:
+    client = SqliteClient(directory=tmp_path)
+    file = _file(client)
+    await file.ready(*_keys()[::-1])
+    spawned: list[asyncio.Task[None]] = []
+    held = asyncio.Event()
+    release = asyncio.Event()
+
+    async def late_write() -> None:
+        await held.wait()
+
+        async with file.transaction():
+            await file.run(_put("late"))
+
+    async with file.transaction():
+        # The spawned task copies this context, the open transaction included.
+        spawned.append(asyncio.create_task(late_write()))
+
+    async def hold() -> None:
+        async with file.transaction():
+            await file.run(_put("holder"))
+            held.set()
+            await release.wait()
+            raise RuntimeError("rolled back")
+
+    holder = asyncio.create_task(hold())
+    await held.wait()
+    await asyncio.sleep(0.05)
+    assert not spawned[0].done(), "it waits instead of writing into another's transaction"
+    release.set()
+
+    with pytest.raises(RuntimeError):
+        await holder
+
+    await spawned[0]
+    assert [k for k, _ in await _rows(file)] == ["late"]
+    await client.close()
+
+
+async def test_a_cancelled_transaction_rolls_back_and_frees_the_file(tmp_path: Path) -> None:
+    client = SqliteClient(directory=tmp_path)
+    file = _file(client)
+    await file.ready(*_keys()[::-1])
+    opened = asyncio.Event()
+
+    async def stuck() -> None:
+        async with file.transaction():
+            await file.run(_put("a"))
+            opened.set()
+            await asyncio.Event().wait()
+
+    task = asyncio.create_task(stuck())
+    await opened.wait()
+    task.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    async with file.transaction():
+        await file.run(_put("b"))
+
+    assert [k for k, _ in await _rows(file)] == ["b"]
+    await client.close()
+
+
+async def test_a_driver_error_is_an_infrastructure_error(tmp_path: Path) -> None:
+    client = SqliteClient(directory=tmp_path)
+    file = _file(client)
+    await file.ready(*_keys()[::-1])
+
+    with pytest.raises(CoreException) as failed:
+        await file.fetch(lambda conn: conn.execute("SELECT * FROM missing"))
+
+    assert failed.value.kind is ExceptionKind.INFRASTRUCTURE
+    assert failed.value.code == "sqlite_store_failed"
+    await client.close()
