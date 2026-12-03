@@ -110,6 +110,10 @@ class TestSessionSettingsWiring:
         with pytest.raises(CoreException, match="must be a custom setting"):
             _module({name: "tenant_id"})
 
+    def test_settings_must_be_a_mapping(self) -> None:
+        with pytest.raises(CoreException, match="maps setting names to their sources"):
+            _module([("app.tenant", "tenant_id")])
+
     def test_names_are_recorded_lowercased(self) -> None:
         ctx = context_from_modules(_module({"App.Tenant_ID": "tenant_id"}))
 
@@ -235,6 +239,14 @@ class TestRlsCheckResults:
         await check.ensure(second, "public", "t")
 
         assert (first.fetch_one.await_count, second.fetch_one.await_count) == (1, 1)
+
+    async def test_each_table_is_proved_once_per_client(self) -> None:
+        check, client = PostgresRlsCheck(), _client()
+
+        for table in ("t", "u", "t", "u"):
+            await check.ensure(client, "public", table)
+
+        assert client.fetch_one.await_count == 2
 
     async def test_a_client_gone_takes_its_results_with_it(self) -> None:
         check, client = PostgresRlsCheck(), _client()
@@ -403,6 +415,13 @@ class TestMockRefusal:
             await ctx.document.query(spec).with_parameters(Window()).find_many()
 
         assert refused.value.code == "postgres_session_value_missing"
+
+    async def test_a_tenant_and_a_callable_source_run(self) -> None:
+        ctx = self._ctx(session_settings={"app.t": "tenant_id", "app.n": lambda _ctx: "n"})
+
+        with ctx.inv_ctx.bind_identity(tenant=TenantIdentity(tenant_id=uuid4())):
+            note = await ctx.document.command(_spec()).create(_CreateNote(title="x"))
+            assert (await ctx.document.query(_spec()).get(note.id)).title == "x"
 
     async def test_with_every_value_the_call_runs(self) -> None:
         ctx = self._ctx(session_settings={"app.user": "principal_id"})

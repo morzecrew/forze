@@ -473,6 +473,14 @@ class TestClientScope:
 
         assert caught.value.code == "before_refused"
 
+    async def test_carrying_settings_needs_a_transaction(self, pg_client: PostgresClient) -> None:
+        await pg_client.carry_local_settings({})
+
+        with pytest.raises(CoreException) as refused:
+            await pg_client.carry_local_settings({"app.x": "1"})
+
+        assert refused.value.kind is ExceptionKind.INTERNAL
+
     async def test_a_bound_connection_runs_as_one_identity(self, pg_client: PostgresClient) -> None:
         # The first statement opens the transaction the pool commits at return, so each later
         # "root" transaction on the connection is a savepoint inside it.
