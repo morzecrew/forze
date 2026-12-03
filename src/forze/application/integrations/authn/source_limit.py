@@ -161,13 +161,22 @@ async def is_familiar(counter: CounterPort, pair: str) -> bool:
     """Whether a login completed from *pair* within its familiar window (a read; creates
     nothing)."""
 
-    return await counter.incr(0, suffix=f"{_FAMILIAR_PREFIX}:{pair}") > 0
+    until = await counter.incr(0, suffix=f"{_FAMILIAR_PREFIX}:{pair}")
+
+    return until > int(utcnow().timestamp())
 
 
 async def mark_familiar(counter: CounterPort, pair: str, familiar_for: timedelta) -> None:
-    """Mark *pair* familiar for *familiar_for*, starting the window again."""
+    """Mark *pair* familiar for *familiar_for*, starting the window again.
 
-    await write_counter_key(counter, counter.reset, 1, f"{_FAMILIAR_PREFIX}:{pair}", familiar_for)
+    The mark holds the instant it lapses, in epoch seconds, so it lapses on a counter that
+    cannot expire keys too; the ``ttl`` only reclaims its storage.
+    """
+
+    until = int((utcnow() + familiar_for).timestamp())
+    await write_counter_key(
+        counter, counter.reset, until, f"{_FAMILIAR_PREFIX}:{pair}", familiar_for
+    )
 
 
 # ....................... #

@@ -37,6 +37,8 @@ from forze.application.integrations.authn import source_limit as source_limit_mo
 from forze.application.integrations.authn.source_limit import (
     _InProcessCounter,  # pyright: ignore[reportPrivateUsage]
     backstop_lockout_key,
+    is_familiar,
+    mark_familiar,
     pair_lockout_key,
 )
 from forze.base.exceptions import CoreException, ExceptionKind, exc
@@ -137,6 +139,13 @@ class _Recording(CounterPort):
     async def reset(self, value: int = 1, *, suffix: str | None = None, **kw: Any) -> int:
         self.calls.append(("reset", value, suffix))
         return await self.inner.reset(value, suffix=suffix, **kw)
+
+
+class _NoExpiry(_Recording):
+    """A counter that cannot expire keys, as a Postgres table without ``expires_at``."""
+
+    def capabilities(self) -> CounterCapabilities:
+        return CounterCapabilities(expiry=False)
 
 
 class _Sink:
@@ -586,7 +595,7 @@ class TestPairKeys:
 
         # Familiar now (marked by hand, as a login before the attack would have).
         pair = _pair(login_digest("alice"), OWNER, limiter)
-        await counter.reset(1, suffix=f"authn_familiar:{pair}")
+        await mark_familiar(counter, pair, timedelta(days=30))
         await orchestrator.authenticate_with_password(GOOD)
 
         assert await backstop.is_locked(key), "a completed login does not reset the backstop"
@@ -615,16 +624,28 @@ class TestPairKeys:
         await orchestrator.authenticate_with_password(GOOD)
 
         assert await counter.incr(0, suffix=lockout._suffix(pair)) == 0  # pyright: ignore[reportPrivateUsage]
-        assert await counter.incr(0, suffix=f"authn_familiar:{pair}") == 1
+        assert await is_familiar(counter, pair)
 
         clock.instant = T0 + timedelta(days=29)
         await orchestrator.authenticate_with_password(GOOD)
         clock.instant = T0 + timedelta(days=58)
 
-        assert await counter.incr(0, suffix=f"authn_familiar:{pair}") == 1, "restarted at day 29"
+        assert await is_familiar(counter, pair), "restarted at day 29"
 
         clock.instant = T0 + timedelta(days=60)
-        assert await counter.incr(0, suffix=f"authn_familiar:{pair}") == 0
+        assert not await is_familiar(counter, pair)
+
+    async def test_familiarity_lapses_on_a_counter_that_cannot_expire_keys(
+        self, clock: FrozenTimeSource
+    ) -> None:
+        counter = _NoExpiry(_mock_counter())
+        await mark_familiar(counter, "pair", timedelta(days=30))
+
+        assert await is_familiar(counter, "pair")
+
+        clock.instant = T0 + timedelta(days=31)
+
+        assert not await is_familiar(counter, "pair")
 
     async def test_real_and_unknown_logins_make_the_same_counter_calls(self) -> None:
         def shape(calls: list[tuple[str, int, str | None]]) -> list[tuple[str, int]]:
@@ -701,7 +722,7 @@ class TestPairKeys:
         await orchestrator.authenticate_with_password(GOOD)
 
         assert await counter.incr(0, suffix=lockout._suffix(pair)) == 0  # pyright: ignore[reportPrivateUsage]
-        assert await counter.incr(0, suffix=f"authn_familiar:{pair}") == 1
+        assert await is_familiar(counter, pair)
         assert await counter.incr(0, suffix=lockout._suffix(digest)) == 1, (  # pyright: ignore[reportPrivateUsage]
             "the bare key, which second factors count on, is not reset"
         )
