@@ -10,9 +10,17 @@ from .lockout import (
 )
 from .orchestrator import AuthnOrchestrator, webauthn_lockout_key
 from .sinks import LoggingAuthnEventSink
+from .source_limit import (
+    SOURCE_LIMITED_CODE,
+    SOURCE_LIMITED_MSG,
+    ConfigurableSourceLimit,
+    SourceLimitConfig,
+    SourceLimiter,
+)
 
 __all__ = [
     "AuthnOrchestrator",
+    "ConfigurableSourceLimit",
     "LOCKED_LOGIN_CODE",
     "LOCKED_LOGIN_MSG",
     "LOCKOUT_COUNTER_ROUTE",
@@ -20,5 +28,9 @@ __all__ = [
     "LockoutConfig",
     "LoggingAuthnEventSink",
     "LoginLockoutGuard",
+    "SOURCE_LIMITED_CODE",
+    "SOURCE_LIMITED_MSG",
+    "SourceLimitConfig",
+    "SourceLimiter",
     "webauthn_lockout_key",
 ]

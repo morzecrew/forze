@@ -40,8 +40,9 @@ read-only (`QUERY`) operation.
 | `principal_deactivation` | `PrincipalDeactivationPort` | `PrincipalDeactivationDepKey` | yes |
 | `event_sink` | `AuthnEventSink` | `AuthnEventSinkDepKey` | |
 
-Six more keys have no accessor. The orchestrator behind `AuthnDepKey` resolves the first
-four for its own route, and session issue and revocation resolve the last two:
+Seven more keys have no accessor. The orchestrator behind `AuthnDepKey` resolves the first
+four for its own route, session issue and revocation resolve the next two, and the application
+resolves the last:
 
 | Port | Dep key | Resolved by |
 |------|---------|-------------|
@@ -49,6 +50,7 @@ four for its own route, and session issue and revocation resolve the last two:
 | `PrincipalResolverPort` | `PrincipalResolverDepKey` | the orchestrator, under `spec.name` |
 | `RevocationStatesPort` | `RevocationStatesDepKey` | verification, session issue and revocation, under the route `AuthnKernelConfig.revocation_states` names (a `RevocationStatesSpec`) |
 | `PrincipalEpochPort` | `PrincipalEpochDepKey` | session issue and revocation; one store per deployment, unrouted |
+| `SourceLimitPort` | `SourceLimitDepKey` | the application, for checks of its own: `ctx.deps.provide(SourceLimitDepKey)(ctx)`, one unrouted limiter per module, the one its password and passkey logins use |
 
 ### Verifying a credential
 
@@ -63,6 +65,7 @@ and then checks eligibility.
 | `TokenVerifierPort` | `verify_token(credentials)` | `AccessTokenCredentials` → `VerifiedAssertion`; the assertion's `issuer` is what a resolver discriminates on; refresh tokens never reach a verifier |
 | `ApiKeyVerifierPort` | `verify_api_key(credentials)` | `ApiKeyCredentials` → `VerifiedAssertion` |
 | `PrincipalResolverPort` | `resolve(assertion)` | `VerifiedAssertion` → `AuthnIdentity` — trust the subject as a UUID, derive one from `(issuer, subject)`, or look it up |
+| `SourceLimitPort` | `attempt(address)` · `forget(address)` | `attempt` is an async context manager reserving one failure for the address's source before a check; the yielded `SourceAttempt.fail()` keeps it, anything else gives it back, and an address of `None` admits and counts nothing. Refusal: `source_limited` (`throttled`, `details["retry_at"]`); a login refused this way emits `SOURCE_LIMITED` with `details["source"]`. `forget` clears the source's current window |
 
 ### Credential lifecycle
 
@@ -210,6 +213,7 @@ Which field registers each shipped port, and the exceptions to the rule:
 | `TokenLifecycleDepKey` · `PasswordLifecycleDepKey` · `PasswordResetDepKey` · `ApiKeyLifecycleDepKey` · `PasswordAccountProvisioningDepKey` · `PrincipalDeactivationDepKey` | the `AuthnDepsModule` field of the same name | leave the route out of that field |
 | `PrincipalEligibilityDepKey` | `AuthnDepsModule`, for every route it wires | on those routes, choose `eligibility="policy_principal"` or `"allow_all"`; a second registration conflicts |
 | `AuthnEventSinkDepKey` | `AuthnDepsModule.events`, for every route it wires | leave `events` unset and register a sink per route, or one unrouted sink for all |
+| `SourceLimitDepKey` | `AuthnDepsModule.source_limit`, unrouted | the module's logins keep its own limiter; register another only for checks of your own, with `source_limit` unset |
 | `RevocationStatesDepKey` · `PrincipalEpochDepKey` | `RedisDepsModule(revocation_states=…)` · `PostgresDepsModule(principal_epochs=…)` | register another store in their place |
 | `AuthzDecisionDepKey` · `AuthzScopeDepKey` · `GrantQueryDepKey` · `RoleAssignmentDepKey` · `PrincipalRegistryDepKey` · `DelegationDepKey` · `DelegationGrantDepKey` | the `AuthzDepsModule` field named for the accessor (`decision`, `scope`, …) | leave the route out of that field |
 

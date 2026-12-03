@@ -15,6 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Embeddings from any `/v1/embeddings` server.** `HttpEmbeddingsDepsModule` serves `ctx.embeddings.provider(spec)`, and so vector search, from OpenAI, DashScope's compatible mode, vLLM, TEI or Ollama, with its own client and `embeddings_http_lifecycle_step`. A reply that does not fit the spec's dimensions is refused.
 
+- **A limit per source on failed logins.** `AuthnDepsModule(source_limit=SourceLimitConfig(...))`, and `MockDepsModule` alike, counts failed password and passkey checks per client address, in process or on `source_limit_counter_route`, and refuses a source over it with `source_limited` (429) and `SOURCE_LIMITED`. With `lockout` set too, the lockout counts per (login, source), with a backstop per login that familiar sources skip. `InvocationMetadataMiddleware(trusted_proxies=...)` binds the address from `X-Forwarded-For` for `ctx.inv_ctx.get_client_address()`; an app's own checks use `SourceLimitDepKey`.
+
 - **`forze schema --deps` and `--specs` take a factory.** Either may name a callable taking no arguments that returns the deps module, or the spec registry, as `forze dst`, `mock serve`, `ops` and `load run` already allow.
 
 ### Changed

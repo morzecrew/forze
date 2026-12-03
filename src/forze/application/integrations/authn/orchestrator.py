@@ -10,7 +10,9 @@ user-facing facade and re-exports it permanently.
 """
 
 import hashlib
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
+from contextlib import AsyncExitStack
+from ipaddress import IPv4Address, IPv6Address
 from typing import Any, Final, cast, final
 
 import attrs
@@ -31,6 +33,7 @@ from forze.application.contracts.authn import (
     PasswordVerifierPort,
     PrincipalEligibilityPort,
     PrincipalResolverPort,
+    SourceAttempt,
     TokenVerifierPort,
     VerifiedAssertion,
     WebAuthnAssertionCredentials,
@@ -42,6 +45,14 @@ from forze.base.exceptions import CoreException, ExceptionKind, exc
 from forze.base.primitives import utcnow
 
 from .lockout import LOCKED_LOGIN_CODE, LOCKED_LOGIN_MSG, LoginLockoutGuard
+from .source_limit import (
+    SOURCE_LIMITED_CODE,
+    SourceLimiter,
+    backstop_lockout_key,
+    is_familiar,
+    mark_familiar,
+    pair_lockout_key,
+)
 
 # ----------------------- #
 
@@ -61,6 +72,27 @@ def webauthn_lockout_key(raw_id: str) -> str:
     """
 
     return hashlib.sha256(f"lockout-webauthn:{raw_id}".encode("utf-8", "surrogatepass")).hexdigest()
+
+
+# ....................... #
+
+
+def _no_client_address() -> None:
+    return None
+
+
+@attrs.define(slots=True, frozen=True)
+class _LockoutKeys:
+    """The keys one first-factor check counts on."""
+
+    count: str
+    """Failures count here and a passed check resets it: the bare key, or the pair key."""
+
+    backstop: str | None = None
+    """The login alone over every source; set only when the check counts on a pair."""
+
+    familiar: bool = False
+    """Whether the pair skips the backstop check (it still counts toward it)."""
 
 
 # ....................... #
@@ -142,7 +174,25 @@ class AuthnOrchestrator(AuthnPort):
     under a multi-factor policy: either path then still checks the lockout and counts failures,
     but neither resets the window nor emits ``LOGIN_SUCCEEDED``, which the step completing the
     login does, so a right first factor between wrong second factors never clears their
-    count."""
+    count. A pair key (see :attr:`source_limit`) is still reset and marked familiar there, since
+    no second factor counts on it."""
+
+    source_limit: SourceLimiter | None = attrs.field(default=None)
+    """Optional limit on failed checks per request source. ``None`` (default) disables it.
+
+    The password and passkey paths run inside :meth:`SourceLimiter.attempt` of the client
+    address, before the lockout gate, so a source over its limit reads no account counter;
+    a refusal raises ``throttled`` with code ``source_limited`` and emits ``SOURCE_LIMITED``.
+    With :attr:`lockout` set too, a call with an address counts its lockout per (key, source)
+    instead of on the bare key, the key alone counts on the limit's ``login_backstop``, and a
+    pair that passed within ``familiar_for`` skips the backstop check. A call without an
+    address behaves exactly as without a source limit."""
+
+    client_address: Callable[[], IPv4Address | IPv6Address | None] = attrs.field(
+        default=_no_client_address
+    )
+    """Reads the client address of the current call, once per check and never at construction,
+    since a built orchestrator is cached for the process. Only read with :attr:`source_limit`."""
 
     # ....................... #
 
@@ -198,18 +248,85 @@ class AuthnOrchestrator(AuthnPort):
 
     # ....................... #
 
-    async def _refuse_locked(
+    def _backstop(self, lockout: LoginLockoutGuard, limit: SourceLimiter) -> LoginLockoutGuard:
+        return attrs.evolve(lockout, config=limit.config.login_backstop)
+
+    # ....................... #
+
+    async def _enter_source(
+        self,
+        stack: AsyncExitStack,
+        address: IPv4Address | IPv6Address | None,
+        *,
+        login: str | None,
+        details: Mapping[str, str] | None,
+    ) -> SourceAttempt | None:
+        """Reserve the check's failure for *address*'s source, emitting ``SOURCE_LIMITED`` on
+        a refusal; the reservation is given back when *stack* closes without ``fail()``."""
+
+        if self.source_limit is None:
+            return None
+
+        try:
+            return await stack.enter_async_context(self.source_limit.attempt(address))
+
+        except CoreException as error:
+            if error.code == SOURCE_LIMITED_CODE and address is not None and self.events:
+                await self.events.emit(
+                    AuthnEventKind.SOURCE_LIMITED,
+                    login_digest=login,
+                    details={**(details or {}), "source": self.source_limit.source(address)[:16]},
+                )
+
+            raise
+
+    # ....................... #
+
+    async def _lockout_keys(
         self,
         key: str,
+        address: IPv4Address | IPv6Address | None,
+    ) -> _LockoutKeys:
+        """*key* itself, or with a source limit and an address its pair, backstop and
+        familiarity. Computed alike for real and unknown logins: the same counter work."""
+
+        if self.lockout is None or self.source_limit is None or address is None:
+            return _LockoutKeys(count=key)
+
+        pair = pair_lockout_key(key, self.source_limit.source(address))
+
+        return _LockoutKeys(
+            count=pair,
+            backstop=backstop_lockout_key(key),
+            familiar=await is_familiar(self.lockout.counter, pair),
+        )
+
+    # ....................... #
+
+    async def _refuse_locked(
+        self,
+        keys: _LockoutKeys,
         *,
         login: str | None,
         details: Mapping[str, str] | None,
     ) -> None:
-        """Raise ``login_locked`` while *key* is locked out, emitting ``LOGIN_LOCKED``."""
+        """Raise ``login_locked`` while *keys* are locked out, emitting ``LOGIN_LOCKED``.
 
-        locked_until = await self.lockout.locked_until(key) if self.lockout is not None else None
+        A familiar pair skips the backstop check.
+        """
 
-        if locked_until is None:
+        if self.lockout is None:
+            return
+
+        ends = [await self.lockout.locked_until(keys.count)]
+
+        if keys.backstop is not None and not keys.familiar and self.source_limit is not None:
+            backstop = self._backstop(self.lockout, self.source_limit)
+            ends.append(await backstop.locked_until(keys.backstop))
+
+        locked = [end for end in ends if end is not None]
+
+        if not locked:
             return
 
         # Throttle-once semantics are not required: every attempt in a
@@ -225,29 +342,39 @@ class AuthnOrchestrator(AuthnPort):
         raise exc.throttled(
             LOCKED_LOGIN_MSG,
             code=LOCKED_LOGIN_CODE,
-            details={"retry_at": locked_until},
+            details={"retry_at": max(locked)},
         )
 
     async def _record_failure(
         self,
         error: CoreException,
-        key: str,
+        keys: _LockoutKeys,
+        attempt: SourceAttempt | None,
         *,
         login: str | None,
         details: Mapping[str, str] | None,
     ) -> None:
-        """Count a credential-shaped failure on *key* and emit ``LOGIN_FAILED``.
+        """Count a credential-shaped failure on *keys* and the source, and emit ``LOGIN_FAILED``.
 
-        Infrastructure errors count for nothing: an outage must not lock users out. The
-        accounting runs after the verifier built the uniform error, so every failure shape takes
-        this one branch with the same extra work, and the verifier's timing parity holds.
+        Infrastructure errors count for nothing: an outage must not lock users out, and the
+        source's reservation is given back. The accounting runs after the verifier built the
+        uniform error, so every failure shape takes this one branch with the same extra work,
+        and the verifier's timing parity holds.
         """
 
         if error.kind is not ExceptionKind.AUTHENTICATION:
             return
 
+        if attempt is not None:
+            attempt.fail()
+
         if self.lockout is not None:
-            await self.lockout.record_failure(key)
+            await self.lockout.record_failure(keys.count)
+
+            # A familiar pair still counts toward the backstop.
+            if keys.backstop is not None and self.source_limit is not None:
+                backstop = self._backstop(self.lockout, self.source_limit)
+                await backstop.record_failure(keys.backstop)
 
         if self.events is not None:
             await self.events.emit(
@@ -258,24 +385,80 @@ class AuthnOrchestrator(AuthnPort):
 
     async def _record_success(
         self,
-        key: str,
+        keys: _LockoutKeys,
         identity: AuthnIdentity,
         *,
         login: str | None,
         details: Mapping[str, str] | None,
     ) -> None:
-        """Reset *key*'s window and emit ``LOGIN_SUCCEEDED``."""
+        """Reset *keys*' window and emit ``LOGIN_SUCCEEDED`` when the login is complete.
+
+        A pair key is reset and marked familiar on any passed first factor; the backstop is
+        never reset, so the owner logging in hands guessers on other sources no fresh budget.
+        """
 
         if self.lockout is not None:
-            await self.lockout.record_success(key)
+            if keys.backstop is not None and self.source_limit is not None:
+                await self.lockout.record_success(keys.count)
+                await mark_familiar(
+                    self.lockout.counter, keys.count, self.source_limit.config.familiar_for
+                )
 
-        if self.events is not None:
+            elif self.completes_login:
+                await self.lockout.record_success(keys.count)
+
+        if self.completes_login and self.events is not None:
             await self.events.emit(
                 AuthnEventKind.LOGIN_SUCCEEDED,
                 principal_id=identity.principal_id,
                 login_digest=login,
                 details=details,
             )
+
+    # ....................... #
+
+    async def _check_first_factor(
+        self,
+        key: str,
+        check: Callable[[], Awaitable[tuple[VerifiedAssertion, AuthnIdentity]]],
+        *,
+        login: str | None,
+        details: Mapping[str, str] | None,
+    ) -> AuthnResult:
+        """Run a password or passkey *check* under the source limit and the lockout of *key*.
+
+        Order: the source attempt, then the lockout gate, then the check. A ``login_locked``
+        refusal and every error but a credential one leave the attempt without ``fail()``, so
+        its reservation comes back.
+        """
+
+        address = self.client_address() if self.source_limit is not None else None
+
+        async with AsyncExitStack() as stack:
+            attempt = await self._enter_source(stack, address, login=login, details=details)
+            keys = await self._lockout_keys(key, address)
+
+            # Lockout gates BEFORE verification on the key — nonexistent logins lock
+            # identically to real ones (no account enumeration).
+            await self._refuse_locked(keys, login=login, details=details)
+
+            try:
+                assertion, identity = await check()
+
+            except CoreException as e:
+                # Unknown-login and wrong-password failures take the identical branch with
+                # identical extra work, so the verifier's Argon2 timing parity (the
+                # no-enumeration posture) is preserved.
+                await self._record_failure(e, keys, attempt, login=login, details=details)
+                raise
+
+            await self._record_success(keys, identity, login=login, details=details)
+
+        return AuthnResult(
+            identity=identity,
+            issuer_tenant_hint=assertion.issuer_tenant_hint,
+            expires_at=assertion.expires_at,
+        )
 
     # ....................... #
 
@@ -289,44 +472,22 @@ class AuthnOrchestrator(AuthnPort):
                 code="method_disabled",
             )
 
-        # One digest serves both collaborators: lockout counter keys and event
-        # records carry the pseudonym, never the raw login.
-        digest = login_digest(credentials.login)
+        verifier = self.password_verifier
 
-        # Lockout gates BEFORE verification on the login *string* — nonexistent
-        # logins lock identically to real ones (no account enumeration).
-        await self._refuse_locked(digest, login=digest, details=None)
-
-        try:
-            assertion = await self.password_verifier.verify_password(credentials)
+        async def check() -> tuple[VerifiedAssertion, AuthnIdentity]:
+            assertion = await verifier.verify_password(credentials)
             # Taken now, so the lookups below cannot make the password look newer than it is.
             context = _password_context(assertion)
             identity = await self.resolver.resolve(assertion)
             await self.eligibility.require_authentication_allowed(identity.principal_id)
 
-        except CoreException as e:
-            # Unknown-login and wrong-password failures take the identical branch with
-            # identical extra work, so the verifier's Argon2 timing parity (the
-            # no-enumeration posture) is preserved.
-            await self._record_failure(e, digest, login=digest, details=None)
-            raise
+            return assertion, attrs.evolve(identity, context=context)
 
-        identity = attrs.evolve(identity, context=context)
+        # One digest serves both collaborators: lockout counter keys and event
+        # records carry the pseudonym, never the raw login.
+        digest = login_digest(credentials.login)
 
-        if not self.completes_login:
-            return AuthnResult(
-                identity=identity,
-                issuer_tenant_hint=assertion.issuer_tenant_hint,
-                expires_at=assertion.expires_at,
-            )
-
-        await self._record_success(digest, identity, login=digest, details=None)
-
-        return AuthnResult(
-            identity=identity,
-            issuer_tenant_hint=assertion.issuer_tenant_hint,
-            expires_at=assertion.expires_at,
-        )
+        return await self._check_first_factor(digest, check, login=digest, details=None)
 
     # ....................... #
 
@@ -340,40 +501,25 @@ class AuthnOrchestrator(AuthnPort):
                 code="method_disabled",
             )
 
+        verifier = self.webauthn_verifier
+
+        async def check() -> tuple[VerifiedAssertion, AuthnIdentity]:
+            assertion = await verifier.verify_webauthn(credentials)
+            identity = await self.resolver.resolve(assertion)
+            await self.eligibility.require_authentication_allowed(identity.principal_id)
+
+            # The verifier knows the check it made: the key's kind, and whether it verified
+            # the user.
+            return assertion, attrs.evolve(identity, context=assertion.context)
+
         # Read before verification, from the response as presented: the orchestrator never
         # reads a ceremony, and an unknown id locks exactly like a registered one.
         raw = credentials.credential.get("rawId")
         raw_id = raw if isinstance(raw, str) else ""
-        key = webauthn_lockout_key(raw_id)
         details = {"method": "webauthn", "credential": credential_digest(raw_id)}
 
-        await self._refuse_locked(key, login=None, details=details)
-
-        try:
-            assertion = await self.webauthn_verifier.verify_webauthn(credentials)
-            identity = await self.resolver.resolve(assertion)
-            await self.eligibility.require_authentication_allowed(identity.principal_id)
-
-        except CoreException as e:
-            await self._record_failure(e, key, login=None, details=details)
-            raise
-
-        # The verifier knows the check it made: the key's kind, and whether it verified the user.
-        identity = attrs.evolve(identity, context=assertion.context)
-
-        if not self.completes_login:
-            return AuthnResult(
-                identity=identity,
-                issuer_tenant_hint=assertion.issuer_tenant_hint,
-                expires_at=assertion.expires_at,
-            )
-
-        await self._record_success(key, identity, login=None, details=details)
-
-        return AuthnResult(
-            identity=identity,
-            issuer_tenant_hint=assertion.issuer_tenant_hint,
-            expires_at=assertion.expires_at,
+        return await self._check_first_factor(
+            webauthn_lockout_key(raw_id), check, login=None, details=details
         )
 
     # ....................... #

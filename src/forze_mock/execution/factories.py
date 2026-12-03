@@ -1514,6 +1514,12 @@ class ConfigurableMockAuthn(_MockFactoryBase):
             events=resolve_authn_event_emitter(context, spec),
             lockout=guard,
             completes_login=spec.mfa.mode == "off",
+            source_limit=(
+                limiter(context)
+                if (limiter := self.module.source_limiter) is not None and "password" in methods
+                else None
+            ),
+            client_address=context.inv_ctx.get_client_address,
         )
 
 

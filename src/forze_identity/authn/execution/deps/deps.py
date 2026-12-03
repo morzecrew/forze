@@ -1,5 +1,8 @@
 """Configurable authn dependency factories resolving document ports from execution context."""
 
+import functools
+from collections.abc import Callable
+from ipaddress import IPv4Address, IPv6Address
 from typing import TYPE_CHECKING, cast, final
 
 import attrs
@@ -54,8 +57,10 @@ from forze.application.contracts.document import (
     DocumentSpec,
 )
 from forze.application.execution import ExecutionContext, WiringFinding
+from forze.application.execution.context import InvocationSurface
 from forze.application.integrations.authn import (
     LOCKOUT_COUNTER_ROUTE,
+    ConfigurableSourceLimit,
     LockoutConfig,
     LoggingAuthnEventSink,
     LoginLockoutGuard,
@@ -66,6 +71,7 @@ from forze.domain.models import BaseDTO, Document
 from forze_identity.authz.application import policy_principal_spec
 from forze_identity.authz.domain.models.policy_principal import ReadPolicyPrincipal
 
+from ..._logger import logger
 from ...adapters import (
     ApiKeyLifecycleAdapter,
     PasswordAccountProvisioningAdapter,
@@ -480,6 +486,41 @@ class ConfigurableMappingTableResolver:
 # Orchestrator factory
 
 
+@functools.cache
+def _warn_http_check_without_address() -> None:
+    logger.warning(
+        "authn.source_limit.no_client_address",
+        detail=(
+            "a credential check on the http surface found no client address, so its source "
+            "limit admits it uncounted; bind the address with InvocationMetadataMiddleware"
+        ),
+    )
+
+
+def _client_address_reader(
+    ctx: ExecutionContext,
+) -> Callable[[], IPv4Address | IPv6Address | None]:
+    """Read the call's client address per check, warning once per process when a check on the
+    ``http`` surface finds none: a middleware order that binds no address would otherwise turn
+    the source limit off without saying so."""
+
+    def read() -> IPv4Address | IPv6Address | None:
+        address = ctx.inv_ctx.get_client_address()
+
+        if address is None:
+            metadata = ctx.inv_ctx.get_metadata()
+
+            if metadata is not None and metadata.surface == InvocationSurface.HTTP:
+                _warn_http_check_without_address()
+
+        return address
+
+    return read
+
+
+# ....................... #
+
+
 @final
 @attrs.define(slots=True, frozen=True, kw_only=True)
 class ConfigurableAuthn:
@@ -498,6 +539,9 @@ class ConfigurableAuthn:
     lockout_counter_route: StrKey = attrs.field(default=LOCKOUT_COUNTER_ROUTE)
     """Counter route the lockout guard resolves its ``CounterPort`` from (plain
     registrations match any route, so a single app-wide counter backend suffices)."""
+
+    source_limit: ConfigurableSourceLimit | None = attrs.field(default=None)
+    """The module's one source limit, shared with every route; ``None`` disables it."""
 
     # ....................... #
 
@@ -550,6 +594,8 @@ class ConfigurableAuthn:
             events=_resolve_events(ctx, spec),
             lockout=guard,
             completes_login=spec.mfa.mode == "off",
+            source_limit=self.source_limit(ctx) if self.source_limit is not None else None,
+            client_address=_client_address_reader(ctx),
         )
 
 
