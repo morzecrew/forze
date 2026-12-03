@@ -149,10 +149,13 @@ def check_wiring(
 
     Args:
         registry: The frozen operation registry to check.
-        context_factory: Mints one throwaway :class:`ExecutionContext` for the pass — e.g.
-            ``lambda: ExecutionContext(deps=runtime.scope_deps.resolve())`` or, in tests,
-            ``lambda: context_from_modules(MockDepsModule(...))``. It must resolve from the
-            same frozen deps the runtime uses, or the check will not reflect real wiring.
+        context_factory: Mints one throwaway :class:`ExecutionContext` for the pass, such as
+            ``lambda: ExecutionContext(deps=runtime.scope_deps.resolve())``. It must resolve
+            from the same frozen deps the runtime uses, or the check will not reflect real
+            wiring. A context built without a runtime, such as
+            ``context_from_modules(MockDepsModule(...))`` in a test, checks resolution only:
+            it has no lifecycle plan, so it carries no finding for a startup check the plan
+            leaves unmet.
         ops: Operations to check; defaults to every operation in ``registry.handlers``.
         posture: A :class:`~forze.application.execution.ProductionPosture` to evaluate with the
             deps modules' safety findings; its refusals land in :attr:`WiringReport.findings`.

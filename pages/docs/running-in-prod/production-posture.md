@@ -144,7 +144,8 @@ default; your routes need `PostgresLifecycleModule(documents=..., specs=...)`, a
 [Schema checks at startup](../integrations/postgres.md#schema-checks-at-startup) describes.
 Outside production the runtime logs each unchecked route once, as a warning, when it is built.
 The finding depends on the lifecycle plan as well as the deps, so `check_wiring` reports it for a
-context resolved from the runtime's `scope_deps`:
+context resolved from the runtime's `scope_deps`. A context built without a runtime, such as
+`forze.testing.context_from_modules`, has no plan and carries none of these findings:
 
 ```python
 from forze.application.execution import ExecutionContext, check_wiring
