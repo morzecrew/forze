@@ -21,6 +21,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **A fine series step after a gap.** A read at a step only raw rows serve is no longer refused once a gap longer than `raw_keep` leaves hourly rows before it; it answers the rounds since. Each tier is now cut at a bucket boundary of the next, so it may keep up to one bucket longer.
 
+### Security
+
+- **`CookieCsrf` and the realtime WebSocket origin check count the scheme in their same-host pass.** A request that arrived over `https` or `wss` takes only an `https` origin, and `Sec-Fetch-Site: cross-site` is never same host. An app behind a TLS-terminating proxy that does not pass the scheme on is unaffected for `https` origins.
+
+
 ## [0.26.0] - 2026-12-03
 
 ### Added

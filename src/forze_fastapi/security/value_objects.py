@@ -13,6 +13,7 @@ from forze.base.exceptions import exc
 # ----------------------- #
 
 _SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS", "TRACE"})
+_SECURE_SCHEMES = frozenset({"https", "wss"})
 """RFC 9110 safe methods — no server state change, so no cross-site forgery target."""
 
 OpenApiSecurityScheme = tuple[str, dict[str, Any]]
@@ -210,17 +211,17 @@ class CookieCsrf:
         host: str | None,
         origin: str | None,
         referer: str | None,
+        scheme: str | None = None,
+        fetch_site: str | None = None,
     ) -> str | None:
         """Why the request fails the gate, or ``None`` when it passes.
 
         Pure (headers in, verdict out) so the policy is testable without a request.
-        *host* is the request's own host header value (``host[:port]``).
+        *host* is the request's own host header value (``host[:port]``), *scheme* the
+        scheme it arrived over and *fetch_site* its ``Sec-Fetch-Site`` header.
 
-        The same-host comparison is by hostname **and port** (a same-origin browser
-        request serializes both identically in ``Origin`` and ``Host``); the scheme is
-        deliberately not compared — the ``Host`` header carries none, and the transport
-        scheme is unreliable behind a TLS-terminating proxy. A deployment that must
-        pin schemes lists exact origins in :attr:`allowed_origins`.
+        The same-host pass is :func:`same_host_origin`: hostname and port as in ``Host``,
+        and the scheme wherever the request shows it.
         """
 
         if method.upper() in _SAFE_METHODS:
@@ -242,13 +243,52 @@ class CookieCsrf:
         if source_authority is None:
             return f"the request origin {source.strip()!r} is opaque or malformed"
 
-        if host is not None and source_authority == origin_authority(f"//{host}"):
+        if same_host_origin(source, host, scheme=scheme, fetch_site=fetch_site):
             return None
 
         if self._allowlist.allows(source):
             return None
 
         return f"the request origin {source.strip()!r} is not this host or an allowed origin"
+
+
+def same_host_origin(
+    source: str,
+    host: str | None,
+    *,
+    scheme: str | None = None,
+    fetch_site: str | None = None,
+) -> bool:
+    """Whether *source*, an ``Origin`` or ``Referer``, names the request's own host.
+
+    Hostname and port must match *host* (the ``Host`` header). The scheme counts wherever the
+    request shows it: a browser's ``Sec-Fetch-Site: cross-site`` is never same-host, and a
+    request that arrived over ``https`` or ``wss`` takes only an ``https`` source. Behind a
+    TLS-terminating proxy the request may read as ``http``, and an ``https`` source still
+    passes there.
+
+    The shared same-host contract of the cookie CSRF gate and the realtime WebSocket origin
+    check, so the two cannot drift.
+    """
+
+    if host is None or (fetch_site or "").strip().lower() == "cross-site":
+        return False
+
+    if (scheme or "").lower() in _SECURE_SCHEMES and _scheme_of(source) != "https":
+        return False
+
+    authority = origin_authority(source)
+
+    return authority is not None and authority == origin_authority(f"//{host}")
+
+
+def _scheme_of(value: str) -> str:
+    """The lowercased scheme of *value*, or ``""`` when it does not parse."""
+
+    try:
+        return urlsplit(value.strip()).scheme.lower()
+    except ValueError:
+        return ""
 
 
 def origin_authority(value: str) -> tuple[str, int | None] | None:
@@ -258,9 +298,7 @@ def origin_authority(value: str) -> tuple[str, int | None] | None:
     ``port`` raises ``ValueError`` there; a forged header must read as non-matching,
     never as a server error).
 
-    The shared same-host comparison contract: the cookie CSRF gate and the realtime
-    WebSocket origin check both compare authorities through this one function, so
-    their notions of "same host" cannot drift."""
+    The authority half of :func:`same_host_origin`."""
 
     try:
         parts = urlsplit(value.strip())
