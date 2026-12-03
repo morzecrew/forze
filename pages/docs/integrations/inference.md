@@ -1,7 +1,7 @@
 ---
 title: Remote inference
 icon: lucide/brain-circuit
-summary: forze_inference — served (KServe V2 / MLflow), generative (OpenAI chat) and cloud (SageMaker) models behind the inference seam
+summary: forze_inference — served (KServe V2 / MLflow), generative (OpenAI chat) and cloud (SageMaker) models behind the inference seam, and embeddings over /v1/embeddings
 ---
 
 `forze_inference` binds [inference](../data-events/inference.md) routes to remote
@@ -11,7 +11,7 @@ to a served endpoint or a cloud one.
 
 | Submodule | Extra | Speaks to |
 | --- | --- | --- |
-| `forze_inference.http` | `forze[inference-http]` | KServe, mlserver, Seldon, Triton (Open Inference Protocol); legacy MLflow `/invocations`; OpenAI-style `/v1/chat/completions` |
+| `forze_inference.http` | `forze[inference-http]` | KServe, mlserver, Seldon, Triton (Open Inference Protocol); legacy MLflow `/invocations`; OpenAI-style `/v1/chat/completions`; [embeddings](#embeddings-v1embeddings) over `/v1/embeddings` |
 | `forze_inference.sagemaker` | `forze[inference-sagemaker]` | AWS SageMaker realtime endpoints |
 
 Both are **JSON-record** adapters in this release: instances and predictions
@@ -339,6 +339,56 @@ example: one operation asks the model to triage a ticket and files the answer
 through a governed aggregate, and the same workload runs under `forze_dst` with
 `MockInferenceAdapter` standing in for the endpoint — so the model's answer is
 explored as untrusted input to an invariant, reproducibly, from a seed.
+
+## Embeddings (`/v1/embeddings`)
+
+Embedding models serve the [embeddings provider](../data-events/reading-data.md)
+that vector search already calls, not the inference port: `ctx.embeddings.provider(spec)`
+returns vectors, and the Postgres and Mongo vector engines resolve it by the spec's name.
+`HttpEmbeddingsDepsModule` serves it from anything speaking OpenAI's `/v1/embeddings`:
+OpenAI, DashScope's compatible mode, vLLM, Hugging Face TEI, Ollama and most gateways.
+
+```python
+from forze.application.contracts.embeddings import EmbeddingsSpec
+from forze_inference.http import (
+    HttpEmbeddingsConfig,
+    HttpEmbeddingsDepsModule,
+    InferenceHttpClient,
+    embeddings_http_lifecycle_step,
+)
+
+module = HttpEmbeddingsDepsModule(
+    client=InferenceHttpClient(),
+    embeddings={
+        "docs": HttpEmbeddingsConfig(
+            model="text-embedding-v4",
+            send_dimensions=True,            # for models that shorten their vectors
+            max_inputs_per_request=10,       # DashScope's batch limit
+            acknowledge_data_egress=True,
+        ),
+    },
+)
+steps = [embeddings_http_lifecycle_step("https://dashscope.aliyuncs.com/compatible-mode")]
+
+vectors = await ctx.embeddings.provider(EmbeddingsSpec(name="docs", dimensions=1024)).embed(chunks)
+```
+
+The base URL leaves out `/v1`. The module has its own client and its own lifecycle step, so
+an application can embed against one server and generate against another.
+
+- **Order and shape.** Inputs go in sequential groups of `max_inputs_per_request` and come
+  back in input order, matched by each item's `index`. A reply with a vector of the wrong
+  length, a missing or repeated index, or a value that is not a finite number is refused as
+  `infrastructure`, code `embeddings_dimension_mismatch`, rather than written to an index.
+- **Queries and documents.** Search passes `input_kind="query"`. `input_prefixes` puts text
+  before each input of a kind (`{"query": "query: "}` for E5-style models), and
+  `input_kind_body` adds request fields per kind (`{"query": {"input_type": "query"}}`).
+  `extra_body` adds fields to every request. None of them may name `model`, `input`,
+  `encoding_format` or `dimensions`, which the provider writes.
+- **Cost, egress and tenancy** work as for the inference routes: `usage.prompt_tokens` reaches
+  `ctx.inference.metered()`, a route refuses to wire until `acknowledge_data_egress=True`,
+  `model` may be a per-tenant resolver, and a `RoutedInferenceHttpClient` gives each tenant
+  its own endpoint.
 
 ## SageMaker
 

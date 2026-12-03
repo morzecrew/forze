@@ -3,6 +3,7 @@
 from .pool import (
     InferenceHttpShutdownHook,
     InferenceHttpStartupHook,
+    embeddings_http_lifecycle_step,
     inference_http_lifecycle_step,
 )
 
@@ -11,5 +12,6 @@ from .pool import (
 __all__ = [
     "InferenceHttpShutdownHook",
     "InferenceHttpStartupHook",
+    "embeddings_http_lifecycle_step",
     "inference_http_lifecycle_step",
 ]

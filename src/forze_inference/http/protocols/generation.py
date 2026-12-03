@@ -289,7 +289,9 @@ def _as_json(value: object) -> Any:
     raise TypeError(f"Object of type {type(value).__name__} is not JSON serializable")
 
 
-def copy_extra_body(extra_body: object) -> Mapping[str, Any] | None:
+def copy_extra_body(
+    extra_body: object, *, subject: str = "HttpInferenceConfig.extra_body"
+) -> Mapping[str, Any] | None:
     """*extra_body* as a deeply read-only, JSON-pure copy, or ``None`` for none.
 
     A copy, so a mapping the caller changes after wiring cannot change what the route
@@ -307,8 +309,7 @@ def copy_extra_body(extra_body: object) -> Mapping[str, Any] | None:
 
     if not isinstance(extra_body, Mapping):
         raise exc.configuration(
-            f"HttpInferenceConfig.extra_body must be a mapping of request fields, got "
-            f"{type(extra_body).__name__}."
+            f"{subject} must be a mapping of request fields, got {type(extra_body).__name__}."
         )
 
     fields = cast(Mapping[object, Any], extra_body)
@@ -319,14 +320,12 @@ def copy_extra_body(extra_body: object) -> Mapping[str, Any] | None:
         copied = json.loads(json.dumps(fields, allow_nan=False, default=_as_json))
 
     except (TypeError, ValueError, RecursionError) as e:
-        raise exc.configuration(
-            f"HttpInferenceConfig.extra_body cannot be sent as JSON ({e})."
-        ) from e
+        raise exc.configuration(f"{subject} cannot be sent as JSON ({e}).") from e
 
     # Read on the original: JSON turns a key of 1 into "1" without complaint, at any depth,
     # and keeps one of two keys that collide.
     if not _string_keys(fields):
-        raise exc.configuration("HttpInferenceConfig.extra_body keys must be strings.")
+        raise exc.configuration(f"{subject} keys must be strings.")
 
     return cast(Mapping[str, Any], _frozen(copied))
 
