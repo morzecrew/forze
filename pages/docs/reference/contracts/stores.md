@@ -274,6 +274,11 @@ page. Ranged reads work over chunked-AEAD encrypted objects (only the covering
 chunks are fetched and decrypted); a legacy whole-payload envelope cannot be
 sliced and refuses with `core.storage.range_whole_payload_unsupported`.
 
+A storage whose credentials arrive at runtime and are not there yet refuses every call with
+`unavailable` (503, retryable), code `core.storage.credentials_unavailable`
+(`CREDENTIALS_UNAVAILABLE_CODE`); it never falls back to an ambient identity. See
+[credentials at runtime](../../integrations/s3.md#credentials-at-runtime).
+
 ## Implemented by
 
 | Contract | Backend | Integration |

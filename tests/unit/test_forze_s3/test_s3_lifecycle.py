@@ -18,7 +18,7 @@ from forze_s3.execution.lifecycle import (
     s3_bucket_lifecycle_step,
     s3_lifecycle_step,
 )
-from forze_s3.kernel.client import RoutedS3Client, S3Client, S3Config
+from forze_s3.kernel.client import DeferredS3Client, RoutedS3Client, S3Client, S3Config
 from tests.support.execution_context import context_from_deps
 
 
@@ -69,6 +69,32 @@ def test_s3_lifecycle_step_builds_hooks() -> None:
     assert step.id == "s3_lifecycle"
     assert isinstance(step.startup, S3StartupHook)
     assert isinstance(step.shutdown, S3ShutdownHook)
+
+
+@pytest.mark.asyncio
+async def test_s3_lifecycle_step_initializes_and_closes_a_named_client() -> None:
+    registered = Mock(spec=S3Client)
+    named = Mock(spec=S3Client)
+    named.initialize = AsyncMock(return_value=None)
+    named.close = AsyncMock(return_value=None)
+    ctx = context_from_deps(Deps.plain({S3ClientDepKey: registered}))
+
+    step = s3_lifecycle_step(
+        "s3_mirror",
+        endpoint="http://mirror:9000",
+        access_key_id="k",
+        secret_access_key="s",
+        client=named,
+    )
+    await step.startup(ctx)  # type: ignore[misc]
+    await step.shutdown(ctx)  # type: ignore[misc]
+
+    assert named.initialize.await_args.args[0] == "http://mirror:9000"
+    named.close.assert_awaited_once()
+    assert registered.mock_calls == []
+    # It can sit beside the step for the registered client.
+    assert step.provides == ()
+    LifecyclePlan.from_steps(s3_lifecycle_step(endpoint="http://x"), step)
 
 
 def test_s3_lifecycle_step_carries_the_session_token() -> None:
@@ -223,3 +249,15 @@ class TestTheBucketStep:
 
         assert caught.value.kind is ExceptionKind.CONFIGURATION
         assert caught.value.code == "tenant_global_required"
+
+    @pytest.mark.asyncio
+    async def test_a_client_with_runtime_credentials_is_refused(self) -> None:
+        provider = AsyncMock()
+        deferred = DeferredS3Client(endpoint="http://x", credentials=provider)
+        ctx = context_from_deps(Deps.plain({S3ClientDepKey: deferred}))
+
+        with pytest.raises(CoreException, match="created on first write") as caught:
+            await s3_bucket_lifecycle_step(buckets=["assets"]).startup(ctx)
+
+        assert caught.value.kind is ExceptionKind.CONFIGURATION
+        provider.assert_not_awaited()

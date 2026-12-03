@@ -93,6 +93,14 @@ version reads again. An object *deleted* mid-read surfaces as ``not_found`` inst
 
 # ....................... #
 
+CREDENTIALS_UNAVAILABLE_CODE: Final[str] = "core.storage.credentials_unavailable"
+"""Error code (``unavailable`` kind, 503) raised when a storage whose credentials arrive at
+runtime has none yet: the app's credentials provider answered that nothing is there, for
+instance before an operator has entered them. Retryable; a frontend can key a setup screen on
+it. A storage never falls back to an ambient identity instead."""
+
+# ....................... #
+
 
 @attrs.define(slots=True, kw_only=True, frozen=True)
 class _InternalMetadata:

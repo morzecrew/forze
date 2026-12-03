@@ -1,0 +1,466 @@
+"""Unit tests for :class:`~forze_s3.kernel.client.DeferredS3Client` (no network)."""
+
+import asyncio
+import contextvars
+from collections.abc import AsyncIterator, Coroutine, Iterator
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime, timedelta
+from typing import Any, ClassVar
+from uuid import uuid4
+
+import pytest
+from botocore.exceptions import ClientError
+from pydantic import SecretStr
+
+import forze_s3.kernel.client.deferred_client as deferred_module
+from forze.application.contracts.authn import AuthnIdentity
+from forze.application.contracts.storage import CREDENTIALS_UNAVAILABLE_CODE
+from forze.application.contracts.tenancy import TenantIdentity, require_tenant_id
+from forze.application.execution import Deps, ExecutionContext, InvocationMetadata
+from forze.base.exceptions import CoreException, ExceptionKind, exc
+from forze.base.primitives.time_source import FrozenTimeSource, bind_time_source
+from forze.testing import context_from_deps
+from forze_s3.kernel.client import DeferredS3Client, S3ClientCredentials
+
+# ----------------------- #
+
+_NOW = datetime(2026, 12, 3, 12, 0, tzinfo=UTC)
+_A = S3ClientCredentials(access_key_id="AKIA-A", secret_access_key="secret-a")
+_B = S3ClientCredentials(access_key_id="AKIA-B", secret_access_key="secret-b")
+
+
+class _FakeInner:
+    """Stands in for the inner ``S3Client`` a deferred client builds per credential set."""
+
+    built: ClassVar[list["_FakeInner"]] = []
+
+    def __init__(self) -> None:
+        self.init_args: dict[str, Any] = {}
+        self.closed = False
+        self.calls = 0
+        self.fail_with: BaseException | None = None
+        self.built.append(self)
+
+    async def initialize(self, endpoint: str, access_key_id: str, secret: SecretStr, **kw: Any):
+        self.init_args = {"endpoint": endpoint, "key": access_key_id, "secret": secret, **kw}
+
+    async def close(self) -> None:
+        self.closed = True
+
+    @asynccontextmanager
+    async def client(self) -> AsyncIterator["_FakeInner"]:
+        yield self
+
+    async def list_objects(self, bucket: str, prefix: str | None = None, **_: Any) -> Any:
+        if self.closed:
+            raise AssertionError("a closed inner client was used")
+
+        self.calls += 1
+
+        if self.fail_with is not None:
+            raise self.fail_with
+
+        return [], 0
+
+    async def health(self) -> tuple[str, bool]:
+        return "ok", True
+
+
+class _Provider:
+    """Recording credentials provider; returns its results in order, then the last forever."""
+
+    def __init__(self, *results: S3ClientCredentials | BaseException | None) -> None:
+        self.results = list(results)
+        self.calls = 0
+        self.seen: list[tuple[Any, Any]] = []
+        self.gate: asyncio.Event | None = None
+
+    async def __call__(self, ctx: ExecutionContext) -> S3ClientCredentials | None:
+        self.calls += 1
+        self.seen.append((ctx.inv_ctx.get_tenant(), ctx.inv_ctx.get_authn()))
+
+        if self.gate is not None:
+            await self.gate.wait()
+
+        result = self.results.pop(0) if len(self.results) > 1 else self.results[0]
+
+        if isinstance(result, BaseException):
+            raise result
+
+        return result
+
+
+@pytest.fixture(autouse=True)
+def fake_inner(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[_FakeInner]]:
+    _FakeInner.built = []
+    monkeypatch.setattr(deferred_module, "S3Client", _FakeInner)
+    yield _FakeInner.built
+
+
+@pytest.fixture
+def ctx() -> Iterator[ExecutionContext]:
+    context = context_from_deps(Deps())
+    metadata = InvocationMetadata(execution_id=uuid4(), correlation_id=uuid4())
+
+    with context.inv_ctx.bind(
+        metadata=metadata,
+        authn=AuthnIdentity(principal_id=uuid4()),
+        tenant=TenantIdentity(tenant_id=uuid4()),
+    ):
+        yield context
+
+
+def _client(provider: _Provider, **kw: Any) -> DeferredS3Client:
+    return DeferredS3Client(endpoint="http://store.example", credentials=provider, **kw)
+
+
+def _elsewhere[T](call: Coroutine[Any, Any, T]) -> asyncio.Task[T]:
+    """Run *call* as another request would: in a task that inherits no open scope."""
+
+    return asyncio.create_task(call, context=contextvars.Context())
+
+
+def _rejection(code: str) -> CoreException:
+    """What the S3 client raises for a store answer: the mapped error over botocore's."""
+
+    error = exc.infrastructure(f"S3 client error ({code}).")
+    error.__cause__ = ClientError({"Error": {"Code": code}}, "ListObjectsV2")
+    return error
+
+
+# ....................... #
+
+
+class TestRefusal:
+    async def test_no_credentials_refuse_with_the_storage_code(self, ctx: ExecutionContext):
+        client = _client(_Provider(None))
+
+        with pytest.raises(CoreException) as info:
+            await client.bound(ctx).list_objects("b")
+
+        assert info.value.kind is ExceptionKind.UNAVAILABLE
+        assert info.value.code == CREDENTIALS_UNAVAILABLE_CODE
+
+    async def test_a_locked_provider_reaches_the_caller_unchanged(self, ctx: ExecutionContext):
+        locked = exc.unavailable("Encryption keys are locked", code="core.crypto.locked")
+        client = _client(_Provider(locked))
+
+        with pytest.raises(CoreException) as info:
+            await client.bound(ctx).list_objects("b")
+
+        assert info.value is locked
+
+    async def test_the_inner_client_always_gets_an_explicit_pair(
+        self, ctx: ExecutionContext, fake_inner: list[_FakeInner]
+    ):
+        token = S3ClientCredentials(access_key_id="ASIA", secret_access_key="s", session_token="t")
+        await _client(_Provider(token)).bound(ctx).list_objects("b")
+
+        args = fake_inner[0].init_args
+        assert args["endpoint"] == "http://store.example"
+        assert args["key"] == "ASIA"
+        assert args["secret"] == SecretStr("s")
+        assert args["session_token"] == SecretStr("t")
+
+    async def test_own_port_methods_refuse_outside_a_bound_scope(self):
+        provider = _Provider(_A)
+
+        with pytest.raises(CoreException, match="execution context"):
+            await _client(provider).list_objects("b")
+
+        assert provider.calls == 0
+
+
+class TestResolution:
+    async def test_ten_concurrent_first_calls_run_the_provider_once(
+        self, ctx: ExecutionContext, fake_inner: list[_FakeInner]
+    ):
+        provider = _Provider(_A)
+        provider.gate = asyncio.Event()
+        port = _client(provider).bound(ctx)
+
+        calls = [asyncio.create_task(port.list_objects("b")) for _ in range(10)]
+        await asyncio.sleep(0)
+        provider.gate.set()
+        await asyncio.gather(*calls)
+
+        assert provider.calls == 1
+        assert len(fake_inner) == 1
+        assert fake_inner[0].calls == 10
+
+    async def test_a_raising_provider_caches_nothing(self, ctx: ExecutionContext):
+        provider = _Provider(RuntimeError("store down"), _A)
+        provider.gate = asyncio.Event()
+        port = _client(provider).bound(ctx)
+
+        calls = [asyncio.create_task(port.list_objects("b")) for _ in range(3)]
+        await asyncio.sleep(0)
+        provider.gate.set()
+        outcomes = await asyncio.gather(*calls, return_exceptions=True)
+
+        assert provider.calls == 1
+        assert all(isinstance(o, RuntimeError) for o in outcomes)
+
+        provider.gate = None
+        await port.list_objects("b")
+        assert provider.calls == 2
+
+    async def test_the_provider_runs_with_no_tenant_and_no_principal(self, ctx: ExecutionContext):
+        refusals: list[CoreException] = []
+
+        async def provider(inner_ctx: ExecutionContext) -> S3ClientCredentials:
+            assert inner_ctx.inv_ctx.get_authn() is None
+
+            try:
+                require_tenant_id(inner_ctx.inv_ctx.get_tenant, message="tenant needed")
+
+            except CoreException as error:
+                refusals.append(error)
+
+            return _A
+
+        await (
+            DeferredS3Client(endpoint="http://e", credentials=provider).bound(ctx).list_objects("b")
+        )
+
+        assert [r.code for r in refusals] == ["tenant_required"]
+        assert ctx.inv_ctx.get_tenant() is not None  # the caller's identity is back
+
+    async def test_startup_and_health_call_no_provider(
+        self, ctx: ExecutionContext, fake_inner: list[_FakeInner]
+    ):
+        provider = _Provider(_A)
+        client = _client(provider)
+
+        await client.startup()
+        assert await client.health() == ("deferred", True)
+        assert await client.bound(ctx).health() == ("deferred", True)
+        assert provider.calls == 0
+        assert fake_inner == []
+
+        await client.bound(ctx).list_objects("b")
+        assert await client.health() == ("ok", True)
+        assert provider.calls == 1
+
+
+class TestStaleness:
+    async def test_invalidate_resolves_once_and_an_equal_set_builds_nothing(
+        self, ctx: ExecutionContext, fake_inner: list[_FakeInner]
+    ):
+        provider = _Provider(_A)
+        client = _client(provider)
+        port = client.bound(ctx)
+
+        await port.list_objects("b")
+        client.invalidate()
+        await port.list_objects("b")
+        await port.list_objects("b")
+
+        assert provider.calls == 2
+        assert len(fake_inner) == 1
+        assert fake_inner[0].closed is False
+
+    async def test_a_new_set_builds_a_new_client_and_closes_the_old(
+        self, ctx: ExecutionContext, fake_inner: list[_FakeInner]
+    ):
+        provider = _Provider(_A, _B)
+        client = _client(provider)
+        port = client.bound(ctx)
+
+        await port.list_objects("b")
+        client.invalidate()
+        await port.list_objects("b")
+
+        assert [i.init_args["key"] for i in fake_inner] == ["AKIA-A", "AKIA-B"]
+        assert fake_inner[0].closed is True
+        assert fake_inner[1].calls == 1
+
+    async def test_expiry_inside_the_margin_resolves_once(
+        self, ctx: ExecutionContext, fake_inner: list[_FakeInner]
+    ):
+        soon = S3ClientCredentials(
+            access_key_id="ASIA", secret_access_key="s", expires_at=_NOW + timedelta(minutes=1)
+        )
+        later = S3ClientCredentials(
+            access_key_id="ASIA", secret_access_key="s", expires_at=_NOW + timedelta(hours=1)
+        )
+        provider = _Provider(soon, later)
+        port = _client(provider).bound(ctx)
+
+        with bind_time_source(FrozenTimeSource(instant=_NOW)):
+            await port.list_objects("b")
+            await port.list_objects("b")
+            await port.list_objects("b")
+
+        assert provider.calls == 2
+        assert len(fake_inner) == 1
+
+    async def test_a_rejection_resolves_once_without_retrying_the_call(
+        self, ctx: ExecutionContext, fake_inner: list[_FakeInner]
+    ):
+        provider = _Provider(_A, _B)
+        port = _client(provider).bound(ctx)
+
+        await port.list_objects("b")
+        fake_inner[0].fail_with = _rejection("InvalidAccessKeyId")
+
+        with pytest.raises(CoreException):
+            await port.list_objects("b")
+
+        assert fake_inner[0].calls == 2  # the failing call ran once
+        assert provider.calls == 1
+
+        await port.list_objects("b")
+        await port.list_objects("b")
+
+        assert provider.calls == 2
+        assert fake_inner[1].calls == 2
+
+    async def test_a_refused_head_counts_as_a_rejection(self, ctx: ExecutionContext):
+        # A HEAD response has no body, so a refusal arrives as the bare status. Every write
+        # starts with a HEAD of the bucket.
+        provider = _Provider(_A, _B)
+        port = _client(provider).bound(ctx)
+
+        await port.list_objects("b")
+        _FakeInner.built[0].fail_with = _rejection("403")
+
+        with pytest.raises(CoreException):
+            await port.list_objects("b")
+
+        await port.list_objects("b")
+        assert provider.calls == 2
+
+    async def test_an_unrelated_error_keeps_the_credentials(self, ctx: ExecutionContext):
+        provider = _Provider(_A)
+        port = _client(provider).bound(ctx)
+
+        await port.list_objects("b")
+        _FakeInner.built[0].fail_with = _rejection("NoSuchBucket")
+
+        with pytest.raises(CoreException):
+            await port.list_objects("b")
+
+        assert provider.calls == 1
+
+    async def test_refresh_after_resolves_once_per_period(self, ctx: ExecutionContext):
+        provider = _Provider(_A)
+        port = _client(provider, refresh_after=timedelta(minutes=10)).bound(ctx)
+        clock = FrozenTimeSource(instant=_NOW)
+
+        with bind_time_source(clock):
+            await port.list_objects("b")
+            clock.instant += timedelta(minutes=9)
+            await port.list_objects("b")
+            clock.instant += timedelta(minutes=2)
+            await port.list_objects("b")
+            await port.list_objects("b")
+
+        assert provider.calls == 2
+
+    async def test_stale_credentials_are_never_used_once_the_provider_has_none(
+        self, ctx: ExecutionContext, fake_inner: list[_FakeInner]
+    ):
+        provider = _Provider(_A, None)
+        client = _client(provider)
+        port = client.bound(ctx)
+
+        await port.list_objects("b")
+        client.invalidate()
+
+        with pytest.raises(CoreException) as info:
+            await port.list_objects("b")
+
+        assert info.value.code == CREDENTIALS_UNAVAILABLE_CODE
+        assert fake_inner[0].calls == 1
+        assert fake_inner[0].closed is True
+
+    async def test_invalidate_while_resolving_resolves_again(self, ctx: ExecutionContext):
+        provider = _Provider(_A)
+        provider.gate = asyncio.Event()
+        client = _client(provider)
+        port = client.bound(ctx)
+
+        first = asyncio.create_task(port.list_objects("b"))
+        await asyncio.sleep(0)
+        client.invalidate()
+        provider.gate.set()
+        await first
+        await port.list_objects("b")
+
+        assert provider.calls == 2
+
+
+class TestRotationScopes:
+    async def test_a_scope_on_the_old_set_outlives_a_rotation(
+        self, ctx: ExecutionContext, fake_inner: list[_FakeInner]
+    ):
+        provider = _Provider(_A, _B)
+        client = _client(provider)
+        port = client.bound(ctx)
+
+        async with port.client():
+            await port.list_objects("b")
+            client.invalidate()
+
+            # A call started after the rotation from another request (a context that does not
+            # inherit the scope) does not wait for the scope.
+            await asyncio.wait_for(_elsewhere(port.list_objects("b")), timeout=1)
+
+            old, new = fake_inner
+            assert new.calls == 1
+            assert old.closed is False
+
+            await port.list_objects("b")  # the scope keeps its own client
+            await asyncio.create_task(port.list_objects("b"))  # so does a task it starts
+            assert old.calls == 3
+
+        assert old.closed is True
+        assert new.closed is False
+
+    async def test_close_closes_live_and_draining_clients(
+        self, ctx: ExecutionContext, fake_inner: list[_FakeInner]
+    ):
+        client = _client(_Provider(_A, _B))
+        port = client.bound(ctx)
+
+        async with port.client():
+            client.invalidate()
+            await _elsewhere(port.list_objects("b"))
+            await client.close()
+
+            assert all(i.closed for i in fake_inner)
+
+        assert len(fake_inner) == 2
+
+
+class TestCredentials:
+    def test_secrets_stay_out_of_repr(self) -> None:
+        creds = S3ClientCredentials(
+            access_key_id="AKIA-hidden", secret_access_key="s-hidden", session_token="t-hidden"
+        )
+
+        assert "hidden" not in repr(creds)
+
+    def test_a_naive_expiry_is_refused(self) -> None:
+        with pytest.raises(CoreException, match="timezone-aware"):
+            S3ClientCredentials(
+                access_key_id="a", secret_access_key="s", expires_at=datetime(2026, 12, 3)
+            )
+
+    @pytest.mark.parametrize("kw", [{"access_key_id": ""}, {"secret_access_key": ""}])
+    def test_an_empty_key_is_refused(self, kw: dict[str, str]) -> None:
+        with pytest.raises(CoreException, match="non-empty"):
+            S3ClientCredentials(**{"access_key_id": "a", "secret_access_key": "s", **kw})
+
+    @pytest.mark.parametrize(
+        "kw",
+        [
+            {"endpoint": " "},
+            {"refresh_margin": timedelta(seconds=-1)},
+            {"refresh_after": timedelta(0)},
+        ],
+    )
+    def test_bad_client_settings_are_refused(self, kw: dict[str, Any]) -> None:
+        with pytest.raises(CoreException):
+            DeferredS3Client(**{"endpoint": "http://e", "credentials": _Provider(_A), **kw})
