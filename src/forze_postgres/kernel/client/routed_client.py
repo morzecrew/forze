@@ -6,6 +6,7 @@ import asyncio
 from collections.abc import (
     AsyncGenerator,
     AsyncIterable,
+    Awaitable,
     Callable,
     Iterable,
     Mapping,
@@ -329,6 +330,19 @@ class RoutedPostgresClient(DsnRoutedTenantClientBase[PostgresClient], PostgresCl
 
     # ....................... #
 
+    @asynccontextmanager
+    async def local_settings(self, values: Mapping[str, str]) -> AsyncGenerator[None]:
+        async with self.client_scope() as inner, inner.local_settings(values):
+            yield
+
+    # ....................... #
+
+    async def carry_local_settings(self, values: Mapping[str, str]) -> None:
+        async with self.client_scope() as inner:
+            await inner.carry_local_settings(values)
+
+    # ....................... #
+
     async def advisory_xact_lock(self, key: int, *, shared: bool = False) -> None:
         async with self.client_scope() as inner:
             await inner.advisory_xact_lock(key, shared=shared)
@@ -486,6 +500,8 @@ class RoutedPostgresClient(DsnRoutedTenantClientBase[PostgresClient], PostgresCl
         batch_size: int = 2000,
         row_factory: RowFactory = "dict",
         commit: bool = False,
+        local_settings: Mapping[str, str] | None = None,
+        before: Callable[[], Awaitable[object]] | None = None,
     ) -> AsyncGenerator[list[JsonDict] | list[tuple[Any, ...]]]:
         async with self.client_scope() as inner:
             async for chunk in inner.fetch_all_batched(
@@ -494,6 +510,8 @@ class RoutedPostgresClient(DsnRoutedTenantClientBase[PostgresClient], PostgresCl
                 batch_size=batch_size,
                 row_factory=row_factory,
                 commit=commit,
+                local_settings=local_settings,
+                before=before,
             ):
                 yield chunk
 

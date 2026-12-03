@@ -11,7 +11,9 @@ from collections.abc import (
     AsyncGenerator,
     AsyncIterable,
     Awaitable,
+    Callable,
     Iterable,
+    Mapping,
     Sequence,
 )
 from contextlib import AbstractAsyncContextManager
@@ -88,6 +90,17 @@ class PostgresClientPort(Protocol):
     ) -> AbstractAsyncContextManager[AsyncConnection | None]: ...  # pragma: no cover
 
     def detached(self) -> AbstractAsyncContextManager[None]: ...  # pragma: no cover
+
+    def local_settings(self, values: Mapping[str, str]) -> AbstractAsyncContextManager[None]:
+        """Run the body with *values* set transaction-locally before each of its statements,
+        opening a root transaction when none is open."""
+
+        ...  # pragma: no cover
+
+    async def carry_local_settings(self, values: Mapping[str, str]) -> None:
+        """Set *values* transaction-locally on the current transaction, once."""
+
+        ...  # pragma: no cover
 
     def advisory_xact_lock(self, key: int, *, shared: bool = False) -> Awaitable[None]:
         """Take Postgres's transaction-scoped advisory lock on *key* until the transaction ends.
@@ -236,6 +249,8 @@ class PostgresClientPort(Protocol):
         batch_size: int = 2000,
         row_factory: RowFactory = "dict",
         commit: bool = False,
+        local_settings: Mapping[str, str] | None = None,
+        before: Callable[[], Awaitable[object]] | None = None,
     ) -> AsyncGenerator[list[JsonDict] | list[tuple[Any, ...]]]: ...  # pragma: no cover
 
     @overload
