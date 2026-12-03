@@ -45,7 +45,7 @@ vectors = await ctx.embeddings.provider(EmbeddingsSpec(name="docs", dimensions=1
 and, in P2:
 
 ```python
-RerankDepsModule(...)   # HTTP, Cohere-style /rerank
+HttpRerankDepsModule(...)   # HTTP, Cohere-style /rerank
 hits = await ctx.rerank.model(RerankSpec(name="rerank")).rerank(query, passages, top_n=5)
 # [RerankHit(index=3, score=0.91), RerankHit(index=0, score=0.74), ...]
 ```
@@ -128,11 +128,14 @@ class HttpEmbeddingsConfig(TenantAwareIntegrationConfig):
     send_dimensions: bool = False
     """Send the spec's ``dimensions`` in the request, for models that shorten their vectors."""
     max_inputs_per_request: int = 2048
-    input_prefixes: Mapping[EmbeddingInputKind, str] = {}
+    """At least 1; refused at wiring otherwise."""
+    input_prefixes: Mapping[EmbeddingInputKind, str] = attrs.field(factory=dict)
     """Text put before each input of a kind, for models trained with one (``"query: "``)."""
-    input_kind_body: Mapping[EmbeddingInputKind, Mapping[str, JsonValue]] = {}
+    input_kind_body: Mapping[EmbeddingInputKind, Mapping[str, JsonValue]] = attrs.field(
+        factory=dict
+    )
     """Request fields per kind, for providers that take one (``{"input_type": "query"}``)."""
-    extra_body: Mapping[str, JsonValue] = {}
+    extra_body: Mapping[str, JsonValue] = attrs.field(factory=dict)
 
 @attrs.define(frozen=True, kw_only=True)
 class HttpEmbeddingsDepsModule(DepsModule):
@@ -200,13 +203,17 @@ RerankDepKey = DepKey[ConfigurableDepPort[RerankSpec, RerankPort]]("rerank")
 ### 5.3 The rerank HTTP provider (P2)
 
 `HttpRerankDepsModule(client, models={name: HttpRerankConfig})` over the same client, with
-`HttpRerankConfig(model, protocol, acknowledge_data_egress, max_documents_per_request, extra_body)`.
+`HttpRerankConfig(model, protocol, acknowledge_data_egress, max_documents_per_request,
+scores_comparable_across_requests, extra_body)`. `max_documents_per_request`, when set, is at least
+1, refused at wiring otherwise.
 
 - `protocol="cohere"`: `POST /v1/rerank` with `{model, query, documents, top_n}`, returning
   `{results: [{index, relevance_score}]}`. Cohere's v1, Jina, vLLM and several gateways serve it.
 - Further shapes (TEI's `/rerank`, DashScope's own rerank API) are added as protocols when a
   deployment needs one (row 10).
-- Over `max_documents_per_request`, the provider scores in groups and merges by score. That is only
+- Over `max_documents_per_request`, the provider scores in groups, adds each group's starting
+  offset to the indices it returns, so every hit points into the call's own `documents`, and merges
+  by score. That is only
   sound for models whose scores are absolute rather than normalized per call, so the config refuses
   grouping unless `scores_comparable_across_requests=True` (row 11).
 
@@ -286,12 +293,12 @@ RerankDepKey = DepKey[ConfigurableDepPort[RerankSpec, RerankPort]]("rerank")
 | 3 | `ASSUMED` | One wire shape: OpenAI's `POST /v1/embeddings`, `encoding_format: "float"`. `base_url` leaves out `/v1`, as for `openai_chat`. |
 | 4 | `LOCKED` | Every vector's length must equal the spec's `dimensions`, and `data` must hold exactly one vector per input by `index`; otherwise `infrastructure`, code `embeddings_dimension_mismatch`. A wrong-shaped vector would corrupt an index or a query silently. |
 | 5 | `ASSUMED` | `input_kind` maps through `input_prefixes` and `input_kind_body` per route; with neither, the kind is ignored, as the port allows. |
-| 6 | `ASSUMED` | Inputs go in sequential groups of `max_inputs_per_request` and return in input order; an empty list makes no call. |
+| 6 | `ASSUMED` | Inputs go in sequential groups of `max_inputs_per_request`, which must be at least 1, and return in input order; an empty list makes no call. |
 | 7 | `ASSUMED` | Token usage goes to `record_inference_usage`, so `ctx.inference.metered()` counts embedding spend. |
 | 8 | `LOCKED` | A route refuses to wire without `acknowledge_data_egress=True`. Embedding sends the text itself in plaintext. |
 | 9 | `ASSUMED` | Rerank is a contract of its own: `RerankPort.rerank(query, documents, *, top_n)` returning `RerankHit(index, score)` best first, on a read-plane `rerank` dep key, with `ctx.rerank.model(spec)`. |
 | 10 | `OPEN` | Rerank wire shapes: P2 ships `cohere` (`/v1/rerank`). TEI and DashScope's own API are added when a deployment needs them; whether DashScope's compatible endpoint serves rerank is checked when P2 starts. |
-| 11 | `ASSUMED` | Over `max_documents_per_request`, the provider groups and merges only with `scores_comparable_across_requests=True`; otherwise it refuses at wiring. Merging normalized scores would misorder. |
+| 11 | `ASSUMED` | Over `max_documents_per_request`, the provider groups, offsets each group's indices back into the call's input, and merges only with `scores_comparable_across_requests=True`; otherwise it refuses at wiring. Merging normalized scores would misorder. |
 | 12 | `ASSUMED` | More documents than `RerankSpec.max_documents` is a `validation` error before any call, never a truncation. |
 | 13 | `OPEN` | The integration test server for each provider (TEI, Ollama, vLLM), settled by what runs a small model reliably in CI. |
 | 14 | `ASSUMED` | The rerank mock scores by query-word overlap, deterministic, and `MockRerankRegistry` lets a test program a scorer. |
