@@ -28,7 +28,7 @@ from __future__ import annotations
 import asyncio
 import os
 import sys
-from collections.abc import Coroutine, Sequence
+from collections.abc import Callable, Coroutine, Sequence
 from typing import TYPE_CHECKING, Any, Final, NoReturn
 from uuid import UUID
 
@@ -36,7 +36,7 @@ import typer
 
 from forze._version import __version__
 from forze_cli._compat import require_postgres
-from forze_cli.loader import load_object
+from forze_cli.loader import bare_call_refusal, load_object
 
 if TYPE_CHECKING:
     from forze.application.contracts.inventory import FrozenSpecRegistry, SpecRegistry
@@ -104,22 +104,61 @@ def _fail(message: str, code: int) -> NoReturn:
     raise typer.Exit(code=code)
 
 
-def _load_deps(ref: str) -> PostgresDepsModule:
+def _load(ref: str, flag: str, accepted: Callable[[object], bool]) -> object:
+    """The object *ref* names, or what it returns when it is a zero-argument factory.
+
+    A deps module refuses a bad configuration as it is built: while it imports, or while its
+    factory runs. Either exits 78; any other failure keeps its traceback.
+    """
+
     from forze.base.exceptions import CoreException, ExceptionKind
-    from forze_postgres import PostgresDepsModule
+
+    def refused(error: CoreException) -> NoReturn:
+        if error.kind is not ExceptionKind.CONFIGURATION:
+            raise error
+
+        _fail(f"Cannot load {flag} {ref!r}: {error.summary}", EXIT_CONFIG)
 
     try:
         obj = load_object(ref)
 
     except (ImportError, AttributeError, ValueError) as error:
-        _fail(f"Cannot load --deps {ref!r}: {error}", EXIT_CONFIG)
+        _fail(f"Cannot load {flag} {ref!r}: {error}", EXIT_CONFIG)
 
-    # A deps module refuses a bad configuration as it is built, which is while it imports.
     except CoreException as error:
-        if error.kind is not ExceptionKind.CONFIGURATION:
-            raise
+        refused(error)
 
-        _fail(f"Cannot load --deps {ref!r}: {error.summary}", EXIT_CONFIG)
+    if not callable(obj) or accepted(obj):
+        return obj
+
+    # A factory here is the application's own function or class, whose signature can be read;
+    # one that cannot be read (a builtin) is refused rather than called blind.
+    if (needs := bare_call_refusal(obj, unknown_refused=True)) is not None:
+        _fail(
+            f"{flag} {ref!r} cannot be called without arguments ({needs}). Point at the object, "
+            "or at a zero-argument callable returning it.",
+            EXIT_CONFIG,
+        )
+
+    try:
+        return obj()
+
+    except CoreException as error:
+        refused(error)
+
+
+# ....................... #
+
+
+def _load_deps(ref: str) -> PostgresDepsModule:
+    from forze_postgres import PostgresDepsModule
+
+    # A deps module is itself callable (it builds the deps), so it is never called here.
+    obj = _load(
+        ref,
+        "--deps",
+        lambda o: isinstance(o, PostgresDepsModule | Sequence) and not isinstance(o, str),
+    )
 
     if isinstance(obj, PostgresDepsModule):
         return obj
@@ -136,30 +175,26 @@ def _load_deps(ref: str) -> PostgresDepsModule:
             EXIT_CONFIG,
         )
 
-    _fail(f"--deps {ref!r} is not a PostgresDepsModule.", EXIT_CONFIG)
+    _fail(
+        f"--deps {ref!r} is not a PostgresDepsModule, nor a zero-argument callable returning one.",
+        EXIT_CONFIG,
+    )
 
 
 def _load_specs(ref: str | None) -> SpecRegistry | FrozenSpecRegistry | None:
     from forze.application.contracts.inventory import FrozenSpecRegistry, SpecRegistry
-    from forze.base.exceptions import CoreException, ExceptionKind
 
     if ref is None:
         return None
 
-    try:
-        obj = load_object(ref)
-
-    except (ImportError, AttributeError, ValueError) as error:
-        _fail(f"Cannot load --specs {ref!r}: {error}", EXIT_CONFIG)
-
-    except CoreException as error:
-        if error.kind is not ExceptionKind.CONFIGURATION:
-            raise
-
-        _fail(f"Cannot load --specs {ref!r}: {error.summary}", EXIT_CONFIG)
+    obj = _load(ref, "--specs", lambda o: isinstance(o, SpecRegistry | FrozenSpecRegistry))
 
     if not isinstance(obj, SpecRegistry | FrozenSpecRegistry):
-        _fail(f"--specs {ref!r} is not a SpecRegistry or a FrozenSpecRegistry.", EXIT_CONFIG)
+        _fail(
+            f"--specs {ref!r} is not a SpecRegistry or a FrozenSpecRegistry, nor a "
+            "zero-argument callable returning one.",
+            EXIT_CONFIG,
+        )
 
     return obj
 
