@@ -466,6 +466,16 @@ class MockDepsModule(DepsModule):
         check_permission_providers(self.permission_providers)
         check_provider_timeout(self.permission_provider_timeout)
 
+        for name, source in self.session_settings.items():
+            # A source the Postgres module refuses at wiring would otherwise fail at first call.
+            if not callable(source) and not (
+                isinstance(source, str) and source in ("tenant_id", "principal_id")
+            ):
+                raise exc.configuration(
+                    f"session_settings[{name!r}] must be 'tenant_id', 'principal_id' or a "
+                    "callable of the execution context."
+                )
+
         if not self.session_settings and (
             rls := sorted(str(name) for name, cfg in (self.routes or {}).items() if cfg.rls)
         ):

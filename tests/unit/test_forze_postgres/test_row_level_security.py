@@ -287,6 +287,13 @@ class TestCacheUnderRls:
 # ....................... #
 
 
+class TestMockSettingsWiring:
+    @pytest.mark.parametrize("source", ["tenant", ["principal_id"], None])
+    def test_an_unknown_source_is_refused_at_construction(self, source: object) -> None:
+        with pytest.raises(CoreException, match="must be 'tenant_id', 'principal_id'"):
+            MockDepsModule(session_settings={"app.tenant": source})  # type: ignore[dict-item]
+
+
 class TestMockRefusal:
     def _ctx(self, **module: Any) -> Any:
         return context_from_modules(
