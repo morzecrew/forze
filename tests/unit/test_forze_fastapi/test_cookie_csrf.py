@@ -24,6 +24,7 @@ from forze.application.execution import Deps, ExecutionContext
 from forze.base.exceptions import CoreException, ExceptionKind
 from forze_fastapi.security import CookieCsrf, CookieTokenAuthn, resolve_authn_ingress
 from forze_fastapi.security.resolvers import COOKIE_CSRF_SCOPE_KEY, cookie_csrf_gates
+from forze_fastapi.security.value_objects import same_host_origin
 from tests.support.execution_context import context_from_deps
 
 # ----------------------- #
@@ -306,6 +307,9 @@ class TestSameHostScheme:
                 )
                 is not None
             )
+
+    def test_an_unparseable_origin_on_a_secure_request_is_refused_not_raised(self) -> None:
+        assert not same_host_origin("https://[app.example.com", "app.example.com", scheme="https")
 
     def test_a_cross_site_fetch_is_never_same_host(self) -> None:
         policy = CookieCsrf()

@@ -1,6 +1,6 @@
 # RFC 0089 — Embeddings and rerank over HTTP
 
-- **Status:** 📝 Draft
+- **Status:** 🚧 In progress — P1 shipped (#1046). P2 next; P3 and P4 are demand-gated (§12).
 - **Scope:** Two retrieval models for forze. (1) An HTTP provider for the **existing**
   `EmbeddingsProviderPort`, speaking OpenAI's `/v1/embeddings` wire shape, which OpenAI, DashScope's
   compatible mode, vLLM, TEI and Ollama all serve. It lives in `forze_inference.http` and reuses that
