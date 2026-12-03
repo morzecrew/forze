@@ -131,7 +131,9 @@ def _load(ref: str, flag: str, accepted: Callable[[object], bool]) -> object:
     if not callable(obj) or accepted(obj):
         return obj
 
-    if (needs := bare_call_refusal(obj)) is not None:
+    # A factory here is the application's own function or class, whose signature can be read;
+    # one that cannot be read (a builtin) is refused rather than called blind.
+    if (needs := bare_call_refusal(obj, unknown_refused=True)) is not None:
         _fail(
             f"{flag} {ref!r} cannot be called without arguments ({needs}). Point at the object, "
             "or at a zero-argument callable returning it.",

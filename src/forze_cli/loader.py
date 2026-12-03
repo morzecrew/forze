@@ -84,12 +84,16 @@ def load_object(ref: str) -> Any:
 # ....................... #
 
 
-def bare_call_refusal(target: object) -> TypeError | None:
+def bare_call_refusal(target: object, *, unknown_refused: bool = False) -> TypeError | None:
     """Why *target* cannot be called with no arguments, or ``None`` when it can.
 
     Asked of the signature rather than by calling and catching: a factory that raises
     ``TypeError`` on the inside is a real bug, and reporting it as "needs arguments" would hide
     the traceback that explains it.
+
+    :param unknown_refused: Refuse a target with no signature to check, such as some builtins,
+        rather than let it through: right for a caller whose valid targets are always the
+        application's own functions and classes, whose signatures can be read.
     """
 
     import inspect
@@ -101,8 +105,8 @@ def bare_call_refusal(target: object) -> TypeError | None:
     # is itself unusable. Acquiring the signature and binding it are separate steps because
     # only the second one means "this needs arguments"; failing the first says nothing about
     # the call, so it must not be reported as though it did.
-    except (TypeError, ValueError):
-        return None
+    except (TypeError, ValueError) as error:
+        return TypeError(f"its signature cannot be read: {error}") if unknown_refused else None
 
     try:
         signature.bind()

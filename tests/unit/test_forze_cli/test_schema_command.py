@@ -92,6 +92,12 @@ class TestSql:
         assert result.exit_code == schema_cli.EXIT_CONFIG
         assert "cannot be called without arguments" in result.stderr
 
+    def test_a_callable_whose_signature_cannot_be_read_is_a_configuration_error(self) -> None:
+        result = runner.invoke(app, ["schema", "sql", "--deps", "builtins:iter"])
+
+        assert result.exit_code == schema_cli.EXIT_CONFIG
+        assert "cannot be called without arguments" in result.stderr
+
     def test_a_factory_returning_no_deps_module_is_a_configuration_error(self) -> None:
         result = runner.invoke(
             app, ["schema", "sql", "--deps", "tests.support.schema_cli:not_deps_factory"]
