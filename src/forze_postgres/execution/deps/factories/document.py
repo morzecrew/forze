@@ -63,6 +63,27 @@ def _sealed_fields(spec: "DocumentSpec[Any, Any, Any, Any]") -> frozenset[str]:
 # ....................... #
 
 
+def _refuse_cache_under_rls(
+    spec: "DocumentSpec[Any, Any, Any, Any]",
+    config: PostgresReadOnlyDocumentConfig,
+) -> None:
+    """Refuse a document cache on a route with row-level security.
+
+    A cache hit returns a row keyed by its id alone, with no statement: no policy runs on it and
+    no setting is resolved, so one tenant or principal would read what another cached.
+    """
+
+    if config.rls and spec.cache is not None:
+        raise exc.configuration(
+            f"Document '{spec.name}' has a cache on a route with row level security; a cache "
+            "hit would return rows no policy has checked. Drop the cache from the spec.",
+            code="postgres_rls_cache_refused",
+        )
+
+
+# ....................... #
+
+
 def _resolve_codecs(
     ctx: "ExecutionContext",
     spec: "DocumentSpec[Any, Any, Any, Any]",
@@ -116,6 +137,7 @@ class ConfigurablePostgresReadOnlyDocument(DocumentQueryDepPort[R]):
         ctx: "ExecutionContext",
         spec: "DocumentSpec[R, Any, Any, Any]",
     ) -> PostgresDocumentAdapter[R, Any, Any, Any]:
+        _refuse_cache_under_rls(spec, self.config)
         cache = ctx.cache(spec.cache) if spec.cache is not None else None
 
         codecs = _resolve_codecs(ctx, spec, required_encryption=self.required_encryption)
@@ -133,6 +155,7 @@ class ConfigurablePostgresReadOnlyDocument(DocumentQueryDepPort[R]):
             params_required=spec.query_params is not None,
             lenient_read_fields=spec.resolved_lenient_read_fields,
             sealed_fields=_sealed_fields(spec),
+            rls=self.config.rls,
         )
 
         after_commit = ctx.tx_ctx.run_or_defer if cache is not None else None
@@ -186,6 +209,7 @@ class ConfigurablePostgresDocument(DocumentCommandDepPort[R, D, C, U]):
         ctx: "ExecutionContext",
         spec: "DocumentSpec[R, D, C, U]",
     ) -> PostgresDocumentAdapter[R, D, C, U]:
+        _refuse_cache_under_rls(spec, self.config)
         cache = ctx.cache(spec.cache) if spec.cache is not None else None
         tenant_aware = self.config.tenant_aware
 
@@ -208,6 +232,7 @@ class ConfigurablePostgresDocument(DocumentCommandDepPort[R, D, C, U]):
             lenient_read_fields=spec.resolved_lenient_read_fields,
             sealed_fields=_sealed_fields(spec),
             lock_relation=self.config.write if self.config.write != self.config.read else None,
+            rls=self.config.rls,
         )
 
         history_relation = self.config.history
@@ -238,6 +263,7 @@ class ConfigurablePostgresDocument(DocumentCommandDepPort[R, D, C, U]):
             write_omit_fields=spec.write_omit_fields,
             serialized_by=tuple(g for g in spec.guarantees if isinstance(g, SerializedBy)),
             serialization_scope=str(spec.name),
+            rls=self.config.rls,
         )
 
         after_commit = ctx.tx_ctx.run_or_defer if cache is not None else None

@@ -201,6 +201,10 @@ class MockDocumentAdapter(  # pyright: ignore[reportIncompatibleVariableOverride
     from the namespace named after it, unpartitioned. Narrowed to the bound tenant on a
     tenant-aware route, as an analytics resolver's view is."""
 
+    require_session: Callable[[], None] | None = None
+    """On a route with row-level security: refuses a call whose session values cannot all
+    be resolved, before it touches a row."""
+
     block_rows: bool = False
     """Whether a statement outside a transaction waits for a row a blocking transaction holds.
 
@@ -263,6 +267,9 @@ class MockDocumentAdapter(  # pyright: ignore[reportIncompatibleVariableOverride
         here keeps ``get`` / ``get_many`` / ``_candidate_docs`` consistent.
         """
 
+        if self.require_session is not None:
+            self.require_session()
+
         if self.query_params_source is None:
             raise exc.configuration(
                 f"Document {self.spec.name!r}: no mock query-parameter source registered — "
@@ -303,6 +310,9 @@ class MockDocumentAdapter(  # pyright: ignore[reportIncompatibleVariableOverride
     # ....................... #
 
     def _store(self) -> dict[UUID, JsonDict]:
+        if self.require_session is not None:
+            self.require_session()
+
         return self._store_for(partition_namespace(self.require_tenant_if_aware(), self.namespace))
 
     # ....................... #

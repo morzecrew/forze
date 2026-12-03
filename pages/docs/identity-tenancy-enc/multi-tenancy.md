@@ -79,6 +79,11 @@ node, a key or path prefix on Redis or object storage. Correctness rests on the
 marker: a forgotten predicate leaks. Combining it with a stronger cut is redundant
 — acceptable as defense-in-depth, and startup warns when it spots the overlap.
 
+On Postgres, the database can apply the predicate itself: a document route with `rls=True`
+sets the tenant and principal on every statement for the table's policies to read. The tier
+stays `tagged`, because what isolates the rows is the policies the application writes. See
+[Row-level security](../integrations/postgres.md#row-level-security).
+
 ### Per-tenant containers (`namespace`)
 
 A container per tenant — a name boundary a query can't cross. Point a route's
