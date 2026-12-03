@@ -45,6 +45,11 @@ class PostgresReadOnlyDocumentConfig(TenantAwareIntegrationConfig):
     ``current_setting('<param_namespace>.window')``. Only used when the spec declares
     ``query_params``."""
 
+    rls: bool = False
+    """Whether the relation has row-level security: every statement on it carries the deps
+    module's ``session_settings``, in a transaction, and the table is checked once for RLS
+    being active. Needs ``session_settings`` on the module."""
+
 
 # ....................... #
 

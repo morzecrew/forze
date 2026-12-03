@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Row-level security on Postgres document routes.** `rls=True` sets the module's `session_settings` (tenant, principal or a callable) on every statement, in a transaction, refuses a call missing a value, and checks once that RLS is active on the table.
+
 - **Admin routes for durable runs.** `build_durable_admin_registry` and `attach_durable_admin_routes` list, inspect, cancel and requeue runs. Guards must declare authorization unless `trust_guards=True`; payloads stay out unless `payloads="included"`; a call with no tenant is refused unless `tenant_required=False`.
 
 - **Embeddings from any `/v1/embeddings` server.** `HttpEmbeddingsDepsModule` serves `ctx.embeddings.provider(spec)`, and so vector search, from OpenAI, DashScope's compatible mode, vLLM, TEI or Ollama, with its own client and `embeddings_http_lifecycle_step`. A reply that does not fit the spec's dimensions is refused.
@@ -20,6 +22,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`DurableRunAdminPort` gains `get_run(run_id)`** (**Breaking** for implementers): one run, scoped and decrypted as `list_runs` is, or `None`.
 
 ### Fixed
+
+- **A delete a deferred foreign key refuses reads as `conflict`.** `kill_many`, and `kill` when it opens its own transaction, met a `DEFERRABLE INITIALLY DEFERRED` key's refusal at commit and returned `not_found`.
 
 - **A fine series step after a gap.** A read at a step only raw rows serve is no longer refused once a gap longer than `raw_keep` leaves hourly rows before it; it answers the rounds since. Each tier is now cut at a bucket boundary of the next, so it may keep up to one bucket longer.
 

@@ -1,9 +1,10 @@
 """Postgres transaction manager dep factory."""
 
+from functools import partial
 from typing import TYPE_CHECKING
 
 from ....adapters import PostgresTxManagerAdapter
-from ..keys import PostgresClientDepKey
+from ..keys import PostgresClientDepKey, PostgresSessionSettingsDepKey
 
 if TYPE_CHECKING:
     from forze.application.contracts.transaction import TransactionManagerPort
@@ -21,4 +22,11 @@ def postgres_txmanager(context: "ExecutionContext") -> "TransactionManagerPort":
 
     client = context.deps.provide(PostgresClientDepKey)
 
-    return PostgresTxManagerAdapter(client=client)
+    if not context.deps.exists(PostgresSessionSettingsDepKey):
+        return PostgresTxManagerAdapter(client=client)
+
+    settings = context.deps.provide(PostgresSessionSettingsDepKey)
+
+    return PostgresTxManagerAdapter(
+        client=client, session_values=partial(settings.resolve_available, context)
+    )

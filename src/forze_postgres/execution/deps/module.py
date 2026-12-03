@@ -1,6 +1,6 @@
 """Postgres dependency module for the application kernel."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import timedelta
 from functools import partial
 from typing import Any, cast, final
@@ -118,7 +118,13 @@ from .factories import (
     ConfigurablePostgresSearch,
     postgres_txmanager,
 )
-from .keys import PostgresClientDepKey, PostgresIntrospectorDepKey
+from .keys import PostgresClientDepKey, PostgresIntrospectorDepKey, PostgresSessionSettingsDepKey
+from .session_settings import (
+    PostgresSessionSettings,
+    SessionSource,
+    normalize_session_settings,
+    refuse_settings_under_namespaces,
+)
 
 # ----------------------- #
 
@@ -215,6 +221,16 @@ class PostgresDepsModule(DepsModule):
     ``encryption`` policy (``FieldEncryption.encrypted``/``searchable``) and have a keyring
     wired. Documents can only ever provide per-``field`` coverage.
     """
+
+    session_settings: Mapping[str, SessionSource] = attrs.field(
+        factory=dict, converter=normalize_session_settings
+    )
+    """Transaction-local settings every statement on an ``rls`` route carries, by name:
+    ``{"app.tenant_id": "tenant_id", "app.user_id": "principal_id"}``. A source is
+    ``"tenant_id"``, ``"principal_id"``, or a callable of the execution context returning
+    text or ``None``. A name is a custom ``<prefix>.<name>`` setting outside every route's
+    ``param_namespace``. A call whose value cannot be resolved is refused before any
+    statement."""
 
     ro_documents: StrKeyMapping[PostgresReadOnlyDocumentConfig] | None = attrs.field(
         default=None,
@@ -357,6 +373,19 @@ class PostgresDepsModule(DepsModule):
 
     def __attrs_post_init__(self) -> None:
         routes: list[PostgresTenancyRouteSpec] = []
+        documents = {**(self.ro_documents or {}), **(self.rw_documents or {})}
+
+        if not self.session_settings and (
+            rls := sorted(str(name) for name, cfg in documents.items() if cfg.rls)
+        ):
+            raise exc.configuration(
+                f"Document routes {', '.join(rls)} have row level security but the module "
+                "declares no session_settings for their statements to carry."
+            )
+
+        refuse_settings_under_namespaces(
+            self.session_settings, (cfg.param_namespace for cfg in documents.values())
+        )
 
         if (
             self.introspector_cache_ttl is not None
@@ -742,6 +771,13 @@ class PostgresDepsModule(DepsModule):
                 ),
             }
         )
+
+        if self.session_settings:
+            plain_deps = plain_deps.merge(
+                Deps.plain(
+                    {PostgresSessionSettingsDepKey: PostgresSessionSettings(self.session_settings)}
+                )
+            )
 
         search_deps = Deps()
         hub_search_deps = Deps()
