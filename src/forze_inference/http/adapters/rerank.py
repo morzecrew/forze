@@ -25,7 +25,7 @@ from forze.base.exceptions import exc
 from forze.base.primitives import OnceCell, remaining_time
 
 from ..kernel import InferenceHttpClientPort
-from ..protocols.generation import USAGE_INPUT_TOKENS_ATTRIBUTE, request_extras
+from ..protocols.generation import USAGE_INPUT_TOKENS_ATTRIBUTE, request_extras, usage_count
 
 if TYPE_CHECKING:
     from ..execution.deps.rerank import HttpRerankConfig
@@ -117,10 +117,7 @@ class HttpRerankAdapter(TenancyMixin, RerankPort):
         # only the total.
         if isinstance(usage, Mapping):
             for field in ("prompt_tokens", "total_tokens"):
-                value = usage.get(field)
-
-                if isinstance(value, int) and not isinstance(value, bool):
-                    tokens = value
+                if (tokens := usage_count(usage.get(field))) is not None:
                     break
 
         if tokens is None:

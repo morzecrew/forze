@@ -242,6 +242,34 @@ class TestRerankWire:
 
         assert (meter.model, meter.input_tokens) == ("served-rerank", 8)
 
+    @pytest.mark.parametrize(
+        ("second", "metered"),
+        [
+            pytest.param({"prompt_tokens": -45}, 50, id="negative"),
+            pytest.param({"prompt_tokens": True}, 50, id="boolean"),
+            pytest.param({"prompt_tokens": 4.5}, 50, id="fraction"),
+            pytest.param({"prompt_tokens": -45, "total_tokens": 7}, 57, id="negative-then-total"),
+        ],
+    )
+    async def test_a_count_that_is_not_a_token_count_is_not_metered(
+        self, second: dict[str, Any], metered: int
+    ) -> None:
+        # One malformed reply in a fan-out must not lower what the whole call spent.
+        answer = _server([])
+        usages = iter([{"prompt_tokens": 50}, second])
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            body = json.loads(answer(request).content)
+            return httpx.Response(200, json={**body, "usage": next(usages)})
+
+        config = _config(max_documents_per_request=1, scores_comparable_across_requests=True)
+        ctx = await _ctx(handler, config)
+
+        async with ctx.inference.metered() as meter:
+            await ctx.rerank.model(SPEC).rerank("a", ["a", "b"])
+
+        assert meter.input_tokens == metered
+
 
 # ....................... #
 

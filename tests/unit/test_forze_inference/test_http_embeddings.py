@@ -168,6 +168,23 @@ class TestEmbeddingsWire:
 
         assert (meter.model, meter.input_tokens) == ("served-v4", 8)
 
+    @pytest.mark.parametrize("second", [-45, True, 4.5], ids=["negative", "boolean", "fraction"])
+    async def test_a_count_that_is_not_a_token_count_is_not_metered(self, second: object) -> None:
+        # One malformed reply in a fan-out must not lower what the whole call spent.
+        answer = _server([])
+        counts = iter([50, second])
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            body = json.loads(answer(request).content)
+            return httpx.Response(200, json={**body, "usage": {"prompt_tokens": next(counts)}})
+
+        ctx = await _ctx(handler, _config(max_inputs_per_request=1))
+
+        async with ctx.inference.metered() as meter:
+            await ctx.embeddings.provider(_SPEC).embed(["a", "b"])
+
+        assert meter.input_tokens == 50
+
 
 # ....................... #
 

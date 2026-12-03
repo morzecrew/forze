@@ -21,7 +21,7 @@ from forze.base.exceptions import exc
 from forze.base.primitives import OnceCell, remaining_time
 
 from ..kernel import InferenceHttpClientPort
-from ..protocols.generation import USAGE_INPUT_TOKENS_ATTRIBUTE, request_extras
+from ..protocols.generation import USAGE_INPUT_TOKENS_ATTRIBUTE, request_extras, usage_count
 
 if TYPE_CHECKING:
     from ..execution.deps.embeddings import HttpEmbeddingsConfig
@@ -150,9 +150,9 @@ class HttpEmbeddingsAdapter(TenancyMixin, EmbeddingsProviderPort):
         """Report one request's tokens to the open meters; return them for the span."""
 
         usage = response.get("usage")
-        tokens = usage.get("prompt_tokens") if isinstance(usage, Mapping) else None
+        tokens = usage_count(usage.get("prompt_tokens")) if isinstance(usage, Mapping) else None
 
-        if not isinstance(tokens, int) or isinstance(tokens, bool):
+        if tokens is None:
             return 0
 
         answered = response.get("model")
