@@ -11180,7 +11180,10 @@ provider, the mock, docs and tests (§5.2–§5.4). Row 10 was `OPEN` and is set
 second protocol for DashScope's compatible endpoint; row 13 stays unsettled for rerank as it is for
 embeddings (D-446). No `LOCKED` row was departed from.
 
-**Drift count: 0.** Seven entries, D-529 to D-535: five `spec-gap`, two `discovery`.
+**Drift count: 4.** Thirteen entries, D-529 to D-541: six `spec-gap`, three `discovery`, four
+`drift`. A review of the PR found the four drifts (D-536 to D-539, each a guarantee the plane or a
+row already stated and the providers missed, two of them in P1's embeddings provider) and a test
+double that proved less than D-530 claimed (D-540).
 
 ## D-529 — DashScope's compatible endpoint serves rerank, so P2 ships it as a second protocol
 
@@ -11301,3 +11304,86 @@ embeddings (D-446). No `LOCKED` row was departed from.
   `test_grouped_hits_index_the_calls_own_documents`.
 - **Class:** `spec-gap`: the spec defines the port but not where its shared rules live.
 - **Proposed row:** none. This is a placement choice, and it is reversible without breaking callers of the port.
+
+## D-536 — A token count that is negative, fractional or a bool is not metered, by one rule for every adapter
+
+- **Touches:** §4's goal "the same operational guarantees as the inference plane: ... usage on the meter"; row 7. D-534.
+- **Built:** `usage_count(value)` in `forze_inference/http/protocols/generation.py` returns a non-negative,
+  non-bool int, or `None`. The generation dialects' `token_usage`, `HttpEmbeddingsAdapter._account` and
+  `HttpRerankAdapter._account` all use it. Before this, the embeddings and rerank providers metered any int, so
+  `prompt_tokens: 50` followed by `-45` recorded 5. Rerank still falls back to `total_tokens` when `prompt_tokens`
+  is not a count. A `prompt_tokens: 0` is a count, so it wins over `total_tokens`, as the review's probe f1b showed.
+- **Evidence:** `test_http_rerank.py::TestRerankWire::test_a_count_that_is_not_a_token_count_is_not_metered` (4
+  cases) and `test_http_embeddings.py::TestEmbeddingsWire::test_a_count_that_is_not_a_token_count_is_not_metered`
+  (3 cases). The `negative` cases failed before the fix, and mutants "usage_count allows negatives", "rerank meters
+  raw ints" and "embeddings meters raw ints" each fail them.
+- **Class:** `drift`, from a review of the PR: the inference plane already refused negative counts, and both providers were built without
+  that rule. The embeddings gap dates from P1.
+- **Proposed row:** none. Row 7 stands, and the plane's existing rule now covers the two providers.
+
+## D-537 — A reply number too large for a float is refused as a mismatch, not a raw `OverflowError`
+
+- **Touches:** row 4 (`LOCKED`, embeddings: a reply that does not fit is `infrastructure`,
+  `embeddings_dimension_mismatch`). D-532.
+- **Built:** `checked_scores` in `contracts/rerank/ranking.py` and the embeddings vector check each convert a value
+  to float first, through a local `_finite`, and treat an `OverflowError` as "not a finite number". A 401-digit
+  integer score or vector value now raises `rerank_reply_mismatch` or `embeddings_dimension_mismatch`, not a raw
+  `OverflowError`. The row is honoured now. Before the fix it was broken by an exception escaping the refusal path.
+- **Evidence:** the `huge-integer` cases in `TestRerankReplyRefusals` and `TestEmbeddingsReplyRefusals` failed with
+  `OverflowError` before the fix. Mutants "rank overflow unguarded" and "embeddings overflow unguarded" fail them.
+- **Class:** `drift`, from a review of the PR: row 4 covers every reply that does not fit, and this one escaped it.
+- **Proposed row:** none.
+
+## D-538 — A text value for a boolean switch is refused at construction
+
+- **Touches:** row 11 (`ASSUMED`: grouping only with `scores_comparable_across_requests=True`).
+- **Built:** `HttpRerankConfig` refuses a `scores_comparable_across_requests` that is not a bool (`configuration`).
+  The text `"false"`, as configuration read from the environment gives it, used to merge groups. The same class
+  existed in P1's `HttpEmbeddingsConfig.send_dimensions` (`"false"` sent the dimensions), which now refuses a non-bool
+  the same way. `acknowledge_data_egress` was already safe through the egress gate. The inherited `tenant_aware` is
+  left alone; see the report.
+- **Evidence:** `TestRerankConfigRefusals::test_a_merge_switch_that_is_not_a_bool_is_refused` and
+  `TestEmbeddingsConfigRefusals::test_a_dimensions_switch_that_is_not_a_bool_is_refused` (3 cases each) failed
+  before the fix. Mutants "merge switch read truthily" and "dimensions switch read truthily" fail them.
+- **Class:** `drift`, from a review of the PR: row 11 says merging needs `True`, and a truthy string merged.
+- **Proposed row:** none.
+
+## D-539 — The provider sends the documents it checked
+
+- **Touches:** row 12 (`ASSUMED`: more documents than `RerankSpec.max_documents` is a `validation` error before
+  any call).
+- **Built:** `HttpRerankAdapter.rerank` takes `tuple(documents)` before `check_rerank_call` and uses only that
+  snapshot afterwards. The caller's list was checked, then the model name was awaited, then the same list object
+  was sent. A list appended to in between reached the wire over the cap, with texts no check had seen.
+- **Evidence:** `TestRerankTenancy::test_documents_changed_while_the_model_resolves_are_not_sent`. Its model
+  resolver appends a third text to a two-text call on the capped spec. Before the fix the request carried three
+  texts. Mutant "no documents snapshot" fails it.
+- **Class:** `drift`, from a review of the PR: row 12 promises the cap holds for what is sent, and it did not.
+- **Proposed row:** none.
+
+## D-540 — The fake rerank server lists each tie against index order, so the tie checks prove something
+
+- **Touches:** row 11 ("the provider applies the tie order before cutting to `top_n`"). This corrects the
+  **Evidence** of D-530, and of the battery's docstring.
+- **Built:** the fake server in `test_http_rerank.py` sorted its reply by `(score, index)`, so ties already arrived
+  in index order. D-530's claim that it answered "with ties in reverse" was false. A provider breaking
+  ties by the server's order passed the whole battery and `test_ties_are_broken_before_the_cut`. The server now
+  sorts by `(score, -index)`. `test_the_fake_server_lists_each_tie_from_the_highest_index` pins the double, and
+  the comments say what it does. The provider's code was right throughout.
+- **Evidence:** the review's mutant, a provider taking the server's list and stable-sorting by score only, now
+  fails `check_ties_go_to_the_lower_index`, `check_top_n_cuts_after_the_order` and `test_ties_are_broken_before_the_cut`
+  (probe `test_f4_mutant_passes_*` in `scratchpad/test_review-0089_rerank.py`, run against HEAD). The pin test fails
+  on the old sort, and mutant "fake server ties ascending" fails it. A stable sort by score alone inside `rank_hits`
+  remains an equivalent mutant for both adapters: each builds its scores in input order, so a stable sort keeps
+  ties in index order.
+- **Class:** `discovery`, from a review of the PR, not counted as drift, because the code met row 11. The defect was in the test double and in D-530's evidence.
+- **Proposed row:** none.
+
+## D-541 — `rank_hits` says it trusts its `top_n`
+
+- **Touches:** nothing in the table covers this. It concerns D-535.
+- **Built:** the smaller of the review's two options. `rank_hits`'s docstring and the rerank reference page say to
+  run `check_rerank_call` first, because a negative `top_n` slices hits from the end. No runtime check was added.
+- **Evidence:** documentation only; no test.
+- **Class:** `spec-gap`, from a review of the PR: the helpers' preconditions were not stated.
+- **Proposed row:** none.
