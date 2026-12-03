@@ -102,6 +102,7 @@ only in the code, which is the failure this log exists to prevent.
 | [0089](0089-embeddings-and-rerank-over-http.md) | Embeddings and rerank over HTTP | 📝 Draft | An OpenAI-compatible `/v1/embeddings` provider for the existing embeddings port, and a new rerank port with a Cohere-style HTTP provider, both on the inference HTTP plane. |
 | [0090](0090-durable-run-admin-routes.md) | Durable run admin routes | 📝 Draft | HTTP routes over the durable run admin port for listing, inspecting, cancelling and requeueing runs, guarded by required authorization, with run payloads redacted by default. |
 | [0091](0091-startup-schema-checks-by-default.md) | Startup schema checks by default | 📝 Draft | Postgres document tables checked at startup without wiring: forze's own tables always, and a production-posture refusal for application routes left unvalidated. |
+| [0093](0093-knowledge-factor-from-the-apps-own-verifier.md) | The knowledge factor from the app's own verifier | 📝 Draft | The `password` factor of MFA and reauthentication checks its secret through an app's own port, with the password-account check as the default and forze's lockout, events and `amr` unchanged. |
 | [0094](0094-several-webauthn-relying-parties.md) | Several WebAuthn relying parties on one authn route | 📝 Draft | Passkeys at several names of one app, such as `localhost` and a public host: the page's origin picks the relying party, and each passkey is stored, offered and accepted only at its own. |
 
 ## Status legend
