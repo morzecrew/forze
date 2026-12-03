@@ -221,6 +221,19 @@ class TenantClientRegistry[C, R]:
 
     # ....................... #
 
+    def held_tenants(self) -> list[UUID]:
+        """The tenants this context's open :meth:`use` scopes hold, innermost first.
+
+        Empty on a simple registry, which holds no leases.
+        """
+
+        if isinstance(self.__registry, GuardedLruRegistry):
+            return self.__registry.held_keys()
+
+        return []
+
+    # ....................... #
+
     def require_started(self) -> None:
         if not self.__started:
             raise exc.internal("Tenant client registry is not started")

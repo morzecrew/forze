@@ -23,6 +23,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A routed Postgres transaction refuses a call for another ambient tenant.** Such a call ran on that tenant's database, outside the transaction, and committed on its own. It now raises `postgres_tenant_changed_in_transaction`.
+
 - **A delete a deferred foreign key refuses reads as `conflict`.** `kill_many`, and `kill` when it opens its own transaction, met a `DEFERRABLE INITIALLY DEFERRED` key's refusal at commit and returned `not_found`.
 
 - **A fine series step after a gap.** A read at a step only raw rows serve is no longer refused once a gap longer than `raw_keep` leaves hourly rows before it; it answers the rounds since. Each tier is now cut at a bucket boundary of the next, so it may keep up to one bucket longer.

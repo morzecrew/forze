@@ -688,6 +688,18 @@ class GuardedLruRegistry(Generic[K, V, R]):
 
     # ....................... #
 
+    def held_keys(self) -> list[K]:
+        """The keys this context's open :meth:`use` scopes lease on this registry, innermost
+        first, while each lease is live (see :meth:`_held`)."""
+
+        return [
+            lease.key
+            for lease in reversed(_held_leases.get())
+            if lease.open and lease.registry is self and self._live(lease.entry)
+        ]
+
+    # ....................... #
+
     def _held(self, key: K) -> _GuardedEntry[V, R] | None:
         """The entry this context's open scopes lease for *key* or its slot, while live.
 

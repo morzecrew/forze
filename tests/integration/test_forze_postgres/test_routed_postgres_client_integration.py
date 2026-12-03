@@ -12,6 +12,7 @@ pytest.importorskip("psycopg")
 from forze.application.contracts.secrets import SecretRef
 from forze.base.exceptions import CoreException
 from forze_postgres.kernel.client import PostgresClient, PostgresConfig, RoutedPostgresClient
+from forze_postgres.kernel.client.routed_client import TENANT_CHANGED_IN_TRANSACTION_CODE
 from tests.integration._routed_lru_helpers import postgres_dsns_for_lru_eviction
 from tests.support.secrets_fixtures import (
     MemSecretsByPath,
@@ -207,6 +208,67 @@ async def test_routed_postgres_transaction_bound_connection_require_tx(postgres_
             assert await routed.fetch_value("SELECT 3") == 3
     finally:
         await routed.close()
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_routed_postgres_refuses_another_tenant_inside_a_transaction(
+    postgres_container,
+) -> None:
+    url = _normalize_postgres_url(postgres_container.get_connection_url())
+    t1, t2 = uuid4(), uuid4()
+    secrets = _tenant_dsns(postgres_dsns_for_lru_eviction(url, t1, t2, uuid4()))
+    tenant_get, tenant_set = tenant_holder()
+
+    routed = RoutedPostgresClient(
+        secrets=secrets,
+        secret_ref_for_tenant=_ref,
+        tenant_provider=tenant_get,
+        pool_config=PostgresConfig(min_size=1, max_size=5),
+        max_cached_tenants=4,
+    )
+    await routed.startup()
+    try:
+        tenant_set(t1)
+
+        async with routed.transaction():
+            assert await routed.fetch_value("SELECT 1") == 1
+
+            # The ambient tenant changes while t1's transaction is open: a statement would
+            # otherwise run on t2's database, outside the transaction, and commit there.
+            tenant_set(t2)
+
+            with pytest.raises(CoreException) as caught:
+                await routed.fetch_value("SELECT 2")
+
+            assert caught.value.code == TENANT_CHANGED_IN_TRANSACTION_CODE
+
+            with pytest.raises(CoreException):
+                async with routed.transaction():
+                    pass
+
+            with pytest.raises(CoreException):
+                async with routed.local_settings({"app.x": "1"}):
+                    pass
+
+            # Naming the tenant is a deliberate choice, as a provisioner makes.
+            async with routed.client_scope(t2) as other:
+                assert await other.fetch_value("SELECT 3") == 3
+
+            tenant_set(t1)
+            assert await routed.fetch_value("SELECT 4") == 4
+
+        tenant_set(t2)
+        assert await routed.fetch_value("SELECT 5") == 5
+
+        # A bound connection with no transaction open holds no work to split.
+        tenant_set(t1)
+
+        async with routed.bound_connection():
+            tenant_set(t2)
+            assert await routed.fetch_value("SELECT 6") == 6
+    finally:
+        await routed.close()
+
 
 @pytest.mark.integration
 @pytest.mark.asyncio
