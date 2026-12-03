@@ -136,11 +136,17 @@ class MfaPort(Protocol):  # pragma: no cover
         ...
 
     def challenge(
-        self, ticket: str, factor: SecondFactor
+        self,
+        ticket: str,
+        factor: SecondFactor,
+        *,
+        origin: str | None = None,
     ) -> Awaitable[TotpEnrolment | WebAuthnCeremony]:
         """Start what the client needs before it verifies: for ``webauthn``, a passkey
         assertion bound to the ticket, whose options list the ticket's principal's passkeys; on
-        an enrolment ticket, a TOTP enrolment or a passkey registration for that principal.
+        an enrolment ticket, a TOTP enrolment or a passkey registration for that principal. A
+        passkey ceremony is for the relying party *origin* picks (see
+        :meth:`WebAuthnCeremonyPort.begin_registration`), and lists the passkeys there.
 
         :raises CoreException: ``authentication`` (``mfa_ticket_invalid``) for an unknown,
             expired, used or spent ticket; ``precondition`` (``factor_unavailable``) for a

@@ -60,6 +60,7 @@ from .services import (
     StateMacKeys,
     TotpConfig,
     WebAuthnConfig,
+    WebAuthnRelyingParty,
 )
 from .verifiers import (
     Argon2PasswordVerifier,
@@ -99,6 +100,7 @@ __all__ = [
     "ConfigurableWebAuthnCredentialLifecycle",
     "TotpConfig",
     "WebAuthnConfig",
+    "WebAuthnRelyingParty",
     "authn_challenge_purge_lifecycle_step",
     "DeterministicUuidResolver",
     "ForzeJwtTokenVerifier",

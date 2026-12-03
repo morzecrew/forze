@@ -38,7 +38,7 @@ from .signing import (
     jwks_document,
 )
 from .totp import TotpConfig
-from .webauthn import WebAuthnConfig
+from .webauthn import WebAuthnConfig, WebAuthnRelyingParty
 
 # ----------------------- #
 
@@ -52,6 +52,7 @@ __all__ = [
     "RecoveryCodeService",
     "TotpConfig",
     "WebAuthnConfig",
+    "WebAuthnRelyingParty",
     "AccessTokenClaims",
     "AccessTokenService",
     "AccessTokenConfig",

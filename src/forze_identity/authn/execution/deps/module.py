@@ -839,7 +839,10 @@ class AuthnDepsModule(DepsModule):
                     {
                         WebAuthnCeremonyDepKey: dict.fromkeys(wa, passkeys),
                         WebAuthnCredentialLifecycleDepKey: dict.fromkeys(
-                            wa, ConfigurableWebAuthnCredentialLifecycle()
+                            wa,
+                            ConfigurableWebAuthnCredentialLifecycle(
+                                primary_rp_id=passkeys.config.rp_id
+                            ),
                         ),
                     },
                 ),

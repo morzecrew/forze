@@ -48,9 +48,13 @@ class WebAuthnCredentialImmutableFields(CoreModel):
     """Whether the authenticator verified the user at registration."""
 
     user_handle: str = Field(frozen=True)
-    """The handle stored on the authenticator, base64url, shared by the principal's passkeys and
-    never its id: its first passkey's, or for its first, an HMAC of the relying party id and the
-    principal id under the challenge pepper."""
+    """The handle stored on the authenticator, base64url, shared by the principal's passkeys at
+    one relying party and never its id: its first passkey's there, or for its first, an HMAC of
+    the relying party id and the principal id under the challenge pepper."""
+
+    rp_id: str | None = Field(frozen=True, default=None)
+    """The relying party the passkey was registered at; ``None`` for one registered before
+    relying parties were recorded, which belongs to the primary."""
 
 
 class WebAuthnCredentialMutableFields(CoreModel):

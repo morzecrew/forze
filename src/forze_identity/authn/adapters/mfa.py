@@ -356,7 +356,7 @@ class MfaAdapter(MfaPort):
     # ....................... #
 
     async def challenge(
-        self, ticket: str, factor: SecondFactor
+        self, ticket: str, factor: SecondFactor, *, origin: str | None = None
     ) -> TotpEnrolment | WebAuthnCeremony:
         row = await self._live(ticket)
         await self._admit(row, factor)
@@ -367,10 +367,14 @@ class MfaAdapter(MfaPort):
                 return await self.totp.begin_enrolment(identity)
 
             if factor == "webauthn" and self.webauthn is not None:
-                return await self.webauthn.begin_registration(identity, binding=_binding(row))
+                return await self.webauthn.begin_registration(
+                    identity, binding=_binding(row), origin=origin
+                )
 
         elif factor == "webauthn" and self.webauthn is not None:
-            return await self.webauthn.begin_assertion(identity.principal_id, binding=_binding(row))
+            return await self.webauthn.begin_assertion(
+                identity.principal_id, binding=_binding(row), origin=origin
+            )
 
         raise _factor_unavailable()
 

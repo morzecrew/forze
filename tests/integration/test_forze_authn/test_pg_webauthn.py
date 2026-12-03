@@ -34,6 +34,7 @@ from tests.support.webauthn_conformance import (
     run_paging_scenario,
     run_passkey_scenario,
     run_refused_enrolment_registration_scenario,
+    run_relying_party_scenario,
 )
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
@@ -43,8 +44,8 @@ TX = "default"
 # ----------------------- #
 
 
-async def _context(pg_client: PostgresClient) -> ExecutionContext:
-    schema = f"passkeys_{uuid4().hex[:8]}"
+async def _context(pg_client: PostgresClient, schema: str | None = None) -> ExecutionContext:
+    schema = schema or f"passkeys_{uuid4().hex[:8]}"
     configs = {str(spec.name): document_config(schema, str(spec.name)) for spec in WEBAUTHN_SPECS}
     relations = owned_relations(
         PostgresDepsModule(client=pg_client, rw_documents=configs),
@@ -101,3 +102,19 @@ async def test_a_refused_enrolment_registration_keeps_its_ceremony_in_a_transact
     pg_client: PostgresClient,
 ) -> None:
     await run_refused_enrolment_registration_scenario(await _context(pg_client), TX)
+
+
+async def test_each_passkey_keeps_its_relying_party_and_a_null_one_is_the_primarys(
+    pg_client: PostgresClient,
+) -> None:
+    schema = f"passkeys_{uuid4().hex[:8]}"
+
+    async def forget_rp_id(credential_id: str) -> None:
+        await pg_client.execute(
+            sql.SQL("UPDATE {} SET rp_id = NULL WHERE credential_id = %s").format(
+                sql.Identifier(schema, "authn_webauthn_credentials")
+            ),
+            (credential_id,),
+        )
+
+    await run_relying_party_scenario(await _context(pg_client, schema), forget_rp_id)
