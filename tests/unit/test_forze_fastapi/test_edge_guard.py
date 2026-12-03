@@ -542,6 +542,7 @@ class TestTheDocsPage:
                 {"url": "/relative"},
                 {"url": "https://{region}.example"},
                 {"url": "https://bad.example; script-src *"},
+                {"url": "https://[::1"},
             ],
         )
         register_scalar_docs(app)

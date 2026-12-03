@@ -126,7 +126,11 @@ def _origin(url: str) -> str | None:
     """*url*'s origin for a CSP source list, or ``None`` for a relative or templated URL, or
     one whose host is not a plain host and port."""
 
-    parts = urlsplit(url)
+    try:
+        parts = urlsplit(url)
+
+    except ValueError:  # an unclosed IPv6 bracket, say
+        return None
 
     if parts.scheme not in ("http", "https") or not _CSP_HOST.fullmatch(parts.netloc):
         return None
