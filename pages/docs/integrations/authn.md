@@ -686,6 +686,32 @@ discoverability and a corrupted signature. Like a browser, it refuses to create 
 the options exclude. It encodes CBOR on its own rather than through `fido2`, so the
 verifier is checked against an independent encoder.
 
+## Purge expired sessions
+
+Every login, refresh and reauthentication adds a session row, and nothing deletes one until
+you add the purge step:
+
+```python
+from forze_identity.authn import authn_session_purge_lifecycle_step
+
+lifecycle_steps = [authn_session_purge_lifecycle_step()]
+```
+
+It deletes a session 30 days after the session expires, not at once, because a rotated refresh
+token presented again is caught as reuse, and revokes its family, only while its row is kept.
+That sets the detection horizon: a replayed token is caught until its refresh lifetime plus
+those 30 days have passed since it was issued, 37 days with the default 7-day lifetime. Once
+the next tick after that deletes the row, the token is refused as an invalid refresh token, and
+nothing is revoked. So a client that comes back later than that, holding a token someone else
+already refreshed, no longer logs that someone out.
+
+`retention=` sets the 30 days: a shorter one keeps fewer rows, and a longer one catches older
+replays. Zero or less is refused when the step is built, since a replay would then stop being
+reuse as soon as the token expires. The rest runs as the challenge purge does: up to `limit`
+rows a batch every `interval`, on every replica, over a session route that is not
+tenant-scoped. On Postgres, the [recipe's](../recipes/provision-identity-postgres.md)
+`expires_at` index serves it.
+
 ## Check sessions and API keys from Redis
 
 By default every token verification reads its session row, and every API-key verification
@@ -998,7 +1024,9 @@ issued before is then refused by its epoch, so the eligibility read has nothing 
   key object, or one that compares equal, while the key is unchanged; otherwise nothing is
   reused.
 - **Overlapping refreshes:** presenting a rotated refresh token again is reuse, and its
-  whole family is revoked. Tabs sharing one refresh cookie hit that on a benign race.
+  whole family is revoked, for as long as its row is kept
+  ([Purge expired sessions](#purge-expired-sessions)). Tabs sharing one refresh cookie hit
+  that on a benign race.
   `AuthnKernelConfig(refresh_token=RefreshTokenConfig(reuse_grace=timedelta(seconds=10)))`
   refuses a token rotated within the grace, while its successor is unused, with the
   authentication error `refresh_superseded` and revokes nothing. A refresh that loses the

@@ -90,7 +90,9 @@ CREATE INDEX ON app.authn_api_key_accounts (key_hash);
 CREATE INDEX ON app.authn_api_key_accounts (principal_id);
 ```
 
-Sessions (`session_spec`):
+Sessions (`session_spec`). `authn_session_purge_lifecycle_step()` deletes a row a retention
+after its `expires_at`, over the `expires_at` index; `forze schema diff --specs` prints that
+index for a table created before it was declared:
 
 ```sql
 CREATE TABLE app.authn_token_sessions (
@@ -112,6 +114,8 @@ CREATE TABLE app.authn_token_sessions (
 CREATE INDEX ON app.authn_token_sessions (refresh_digest);
 -- recommended: authn_token_sessions relies on it over (principal_id)
 CREATE INDEX ON app.authn_token_sessions (principal_id);
+-- recommended: authn_token_sessions relies on it over (expires_at)
+CREATE INDEX ON app.authn_token_sessions (expires_at);
 ```
 
 ```sql title="For lookups by family"
