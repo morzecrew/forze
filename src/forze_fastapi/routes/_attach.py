@@ -153,7 +153,20 @@ class RouteBinding:
     """OpenAPI descriptions of the endpoint's parameters, by name (``{"id": "..."}``)."""
 
     route_class: type[APIRoute] | None = None
-    """Route class for this route; ``None`` keeps the router's."""
+    """Route class for this route, composed over the router's own so the router's handler
+    wrappers still run, inside it; ``None`` keeps the router's."""
+
+
+def _over_router_class(route_class: type[APIRoute], router_class: type[APIRoute]) -> type[APIRoute]:
+    """*route_class* with the router's own *router_class* beneath it in the method order."""
+
+    if issubclass(router_class, route_class):
+        return router_class
+
+    if issubclass(route_class, router_class):
+        return route_class
+
+    return type(route_class.__name__, (route_class, router_class), {})
 
 
 # ....................... #
@@ -1081,7 +1094,11 @@ def attach_operation_routes(
             description=_route_description(entry),
             tags=tags or None,
             openapi_extra=_route_openapi_extra(entry),
-            route_class_override=binding.route_class,
+            route_class_override=(
+                None
+                if binding.route_class is None
+                else _over_router_class(binding.route_class, router.route_class)
+            ),
         )
         attached += 1
 

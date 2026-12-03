@@ -14,7 +14,8 @@ import pytest
 pytest.importorskip("fastapi")
 
 import starlette.datastructures
-from fastapi import APIRouter, Depends, FastAPI, UploadFile
+from fastapi import APIRouter, Depends, FastAPI, Request, Response, UploadFile
+from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 
 from forze.application.contracts.storage import (
@@ -86,6 +87,7 @@ def _build_app(
     max_range_bytes: int = _UNSET,
     exclude_none: bool = _UNSET,
     ctx_dep=None,
+    route_class: type[APIRoute] = APIRoute,
 ) -> FastAPI:
     spec = StorageSpec(name="files")
     state = state or MockState()
@@ -108,7 +110,7 @@ def _build_app(
         def ctx_dep():
             return context_from_modules(MockDepsModule(state=state))
 
-    router = APIRouter(prefix="/files")
+    router = APIRouter(prefix="/files", route_class=route_class)
     attach_storage_routes(
         router,
         registry=registry,
@@ -673,6 +675,38 @@ class TestStorageUploadCap:
 
         assert (status, code) == (422, "upload_too_large")
         assert delivered == 0
+
+
+    @pytest.mark.parametrize("cap", [1024, None], ids=["capped", "uncapped"])
+    def test_the_routers_route_class_still_wraps_an_upload(self, cap: int | None) -> None:
+        client = TestClient(_build_app("rest", max_upload_size=cap, route_class=_TaggingRoute))
+
+        uploaded = client.post("/files", files={"file": ("a.txt", b"hello", "text/plain")})
+
+        assert (uploaded.status_code, uploaded.headers.get("x-tagged")) == (201, "1")
+
+    def test_the_cap_runs_outside_the_routers_route_class(self) -> None:
+        status, code, delivered, total = _drive_upload(
+            _build_app("rest", max_upload_size=1000, route_class=_TaggingRoute),
+            declare_length=False,
+        )
+
+        assert (status, code) == (422, "upload_too_large")
+        assert delivered <= 1000 + _CHUNK < total
+
+
+class _TaggingRoute(APIRoute):
+    """A router's own route class: tags every response and reads the body it is handed."""
+
+    def get_route_handler(self) -> Any:
+        handler = super().get_route_handler()
+
+        async def tagged(request: Request) -> Response:
+            response = await handler(Request(request.scope, request.receive))
+            response.headers["x-tagged"] = "1"
+            return response
+
+        return tagged
 
 
 _CHUNK = 100
