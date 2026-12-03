@@ -1,3 +1,4 @@
+from .counters import SqliteCounter, SqliteCountersFile
 from .documents import (
     SqliteDocumentAdapter,
     SqliteDocumentsFile,
@@ -16,5 +17,7 @@ __all__ = [
     "SqliteReadGateway",
     "SqliteWriteGateway",
     "SqliteTxManager",
+    "SqliteCountersFile",
+    "SqliteCounter",
     "SqliteTxScopeKey",
 ]

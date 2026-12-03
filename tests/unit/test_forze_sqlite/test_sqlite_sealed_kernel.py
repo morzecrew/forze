@@ -27,7 +27,7 @@ from forze_kms.local import LockableKeyManagement
 from forze_mock import MockDepsModule
 from forze_sqlite import SqliteClient
 from forze_sqlite.kernel.payload import decode_payload, encode_payload
-from forze_sqlite.kernel.sealed import SealedFile, id_ref, ref_id
+from forze_sqlite.kernel.sealed import SealedFile, id_ref, ref_id, token_ref
 
 # ----------------------- #
 
@@ -96,6 +96,16 @@ def test_payload_round_trips_every_stored_type() -> None:
 def test_a_payload_it_did_not_write_is_refused(payload: bytes) -> None:
     with pytest.raises(ValueError):
         decode_payload(payload)
+
+
+def test_a_token_tells_none_from_empty_and_where_parts_split() -> None:
+    key = bytes(32)
+
+    assert token_ref(key, "s", None) != token_ref(key, "s", "")
+    assert token_ref(key, "ab", "c") != token_ref(key, "a", "bc")
+    assert token_ref(key, "s", "x") == token_ref(key, "s", "x")
+    assert token_ref(key, "s", "x") != token_ref(bytes(range(32)), "s", "x")
+    assert len(token_ref(key, "s", "x")) == 32
 
 
 def test_an_id_ref_reads_back_only_under_its_key_and_spec() -> None:

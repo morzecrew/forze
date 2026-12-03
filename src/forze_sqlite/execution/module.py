@@ -5,6 +5,7 @@ from typing import Any, final
 
 import attrs
 
+from forze.application.contracts.counter import CounterAdminDepKey, CounterDepKey, CounterSpec
 from forze.application.contracts.crypto import (
     BytesCipherPort,
     KeyManagementDepKey,
@@ -33,6 +34,7 @@ from forze.application.integrations.document import DocumentCache
 from forze.application.integrations.series import SeriesEngine
 from forze.base.exceptions import exc
 
+from ..adapters.counters import SqliteCounter, SqliteCountersFile
 from ..adapters.documents import (
     SqliteDocumentAdapter,
     SqliteDocumentsFile,
@@ -228,6 +230,31 @@ class ConfigurableSqliteTx:
 # ....................... #
 
 
+@final
+@attrs.define(slots=True, frozen=True, kw_only=True)
+class ConfigurableSqliteCounter:
+    """Builds a spec's counter and counter admin ports over ``<store>.counters.db``."""
+
+    client: SqliteClient
+    store: str = "state"
+
+    # ....................... #
+
+    def __call__(self, context: ExecutionContext, spec: CounterSpec) -> SqliteCounter:
+        cipher, lockable = _keys(context, f"Counter {str(spec.name)!r}")
+        client = self.client
+        file = client.store(
+            f"{self.store}.counters",
+            SqliteCountersFile,
+            lambda path: SqliteCountersFile(client=client, path=path),
+        )
+
+        return SqliteCounter(file=file, spec_name=str(spec.name), cipher=cipher, lockable=lockable)
+
+
+# ....................... #
+
+
 def _names(value: str | Iterable[str]) -> frozenset[str]:
     """Route names, taking a single string as one name rather than as its characters."""
 
@@ -241,7 +268,7 @@ def _names(value: str | Iterable[str]) -> frozenset[str]:
 @attrs.define(slots=True, frozen=True, kw_only=True)
 class SqliteDepsModule(DepsModule):
     """Registers the SQLite client, the series it stores, one file per series, and a store of
-    documents and transactions in ``<store>.db``.
+    documents and transactions in ``<store>.db`` with its counters in ``<store>.counters.db``.
 
     A store is the app's own: one process writes it. Its files are created ``0600`` under the
     client's directory, and every document row is sealed by the keyring.
@@ -259,6 +286,9 @@ class SqliteDepsModule(DepsModule):
 
     documents: frozenset[str] = attrs.field(default=frozenset(), converter=_names)
     """Document routes served by ``<store>.db``. A single string is one name."""
+
+    counters: frozenset[str] = attrs.field(default=frozenset(), converter=_names)
+    """Counter routes served by ``<store>.counters.db``. A single string is one name."""
 
     tx: frozenset[str] = attrs.field(default=frozenset(), converter=_names)
     """Transaction routes whose manager is ``<store>.db``'s. A single string is one name."""
@@ -278,11 +308,12 @@ class SqliteDepsModule(DepsModule):
             folded.add(name.casefold())
 
         # A series named like a store file would be that file, kept as another kind.
-        clash = {self.store.casefold()} & {name.casefold() for name in self.series}
+        files = {self.store.casefold(), f"{self.store}.counters".casefold()}
+        clash = files & {name.casefold() for name in self.series}
 
         if clash:
             raise exc.configuration(
-                f"SQLite series {sorted(clash)[0]!r} is named like the store's documents file",
+                f"SQLite series {sorted(clash)[0]!r} is named like one of the store's files",
                 code="sqlite_store_kind_clash",
             )
 
@@ -293,6 +324,7 @@ class SqliteDepsModule(DepsModule):
     def __call__(self) -> Deps:
         series = ConfigurableSqliteSeries(client=self.client)
         documents = ConfigurableSqliteDocument(client=self.client, store=self.store)
+        counters = ConfigurableSqliteCounter(client=self.client, store=self.store)
         tx = ConfigurableSqliteTx(client=self.client, store=self.store)
         series_bindings: list[tuple[DepKey[Any], Any]] = [
             (SeriesCommandDepKey, series),
@@ -308,6 +340,9 @@ class SqliteDepsModule(DepsModule):
             Deps.plain({SqliteClientDepKey: self.client}),
             routed_constant(self.series, bindings=series_bindings),
             routed_constant(self.documents, bindings=document_bindings),
+            routed_constant(
+                self.counters, bindings=[(CounterDepKey, counters), (CounterAdminDepKey, counters)]
+            ),
             routed_constant(self.tx, bindings=[(TransactionManagerDepKey, tx)]),
         )
 

@@ -7,6 +7,8 @@ keys are locked, every call refuses with the keyring's own error, empty store or
 """
 
 import asyncio
+import hashlib
+import hmac
 import sqlite3
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
@@ -53,6 +55,8 @@ _STORE_TABLE: Final = """CREATE TABLE forze_store (
 ) WITHOUT ROWID"""
 
 
+_NONE: Final = b"\xff\xff\xff\xff"
+
 _DAMAGE: Final = frozenset({sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB})
 _CONTENTION: Final = frozenset({sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED})
 
@@ -61,6 +65,26 @@ _CONTENTION: Final = frozenset({sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED})
 
 def _primary(error: sqlite3.Error) -> int:
     return getattr(error, "sqlite_errorcode", 0) & 0xFF
+
+
+# ....................... #
+
+
+def token_ref(key: bytes, *parts: str | None) -> bytes:
+    """A keyed token of *parts*: HMAC-SHA256 over each part's length and bytes, ``None``
+    encoded apart from ``""``. One-way: what it names cannot be read back from it."""
+
+    mac = hmac.new(key, digestmod=hashlib.sha256)
+
+    for part in parts:
+        if part is None:
+            mac.update(_NONE)
+
+        else:
+            data = part.encode()
+            mac.update(len(data).to_bytes(4, "big") + data)
+
+    return mac.digest()
 
 
 # ....................... #

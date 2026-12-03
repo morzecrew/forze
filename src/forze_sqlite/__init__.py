@@ -5,11 +5,13 @@ kinds of store, each file created ``0600``:
 
 - the series store: rows of one series in a file, set aside whole when it does not open
   under the current keys;
-- a sealed store of documents and transactions for a single-process app, every row one keyring
-  envelope, refused and left untouched when it does not open.
+- a sealed store of documents, transactions and counters for a single-process app, every row
+  one keyring envelope, refused and left untouched when it does not open.
 """
 
 from .adapters import (
+    SqliteCounter,
+    SqliteCountersFile,
     SqliteDocumentAdapter,
     SqliteDocumentsFile,
     SqliteSeriesFile,
@@ -17,6 +19,7 @@ from .adapters import (
     SqliteTxScopeKey,
 )
 from .execution import (
+    ConfigurableSqliteCounter,
     ConfigurableSqliteDocument,
     ConfigurableSqliteSeries,
     ConfigurableSqliteTx,
@@ -42,6 +45,9 @@ __all__ = [
     "ConfigurableSqliteSeries",
     "ConfigurableSqliteDocument",
     "ConfigurableSqliteTx",
+    "ConfigurableSqliteCounter",
+    "SqliteCountersFile",
+    "SqliteCounter",
     "SqliteShutdownHook",
     "sqlite_lifecycle_step",
     "safe_file_stem",

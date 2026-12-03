@@ -470,7 +470,7 @@ mlflow = { package = "forze_inference" }
 [tool.conformance_manifest.planes.counter]
 scenario = "forze_dst.conformance.counters:run_counter_allocation"
 dep_keys = ["counter", "counter_admin"]
-engines = ["mock", "postgres", "redis", "mongo", "firestore"]
+engines = ["mock", "postgres", "redis", "mongo", "firestore", "sqlite"]
 
 [tool.conformance_manifest.planes.series]
 scenario = "tests.support.series_conformance:SERIES_BATTERY"

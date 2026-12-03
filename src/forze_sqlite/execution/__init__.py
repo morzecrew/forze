@@ -1,4 +1,5 @@
 from .module import (
+    ConfigurableSqliteCounter,
     ConfigurableSqliteDocument,
     ConfigurableSqliteSeries,
     ConfigurableSqliteTx,
@@ -16,6 +17,7 @@ __all__ = [
     "ConfigurableSqliteSeries",
     "ConfigurableSqliteDocument",
     "ConfigurableSqliteTx",
+    "ConfigurableSqliteCounter",
     "SqliteShutdownHook",
     "sqlite_lifecycle_step",
 ]
