@@ -35,6 +35,7 @@ the name a resolution error prints. Handlers should keep to the accessor.
 | [Federated & hub search](contracts/search.md) | `SearchSpec` | `ctx.search.federated(spec)` / `ctx.search.hub(spec)` | `FederatedSearchQueryDepKey` / `HubSearchQueryDepKey` (+ `SearchResultSnapshotDepKey` for late materialization) |
 | [Analytics](contracts/analytics.md) | `AnalyticsSpec` | `ctx.analytics.query(spec)` (+ ingest) | `AnalyticsQueryDepKey` / `AnalyticsIngestDepKey` |
 | [Procedures](contracts/procedure.md) (command / compute) | `ProcedureSpec` | `ctx.procedure.command(spec)` | `ProcedureCommandDepKey` |
+| [Rerank](contracts/rerank.md) | `RerankSpec` | `ctx.rerank.model(spec)` | `RerankDepKey` |
 
 ## Messaging & events
 

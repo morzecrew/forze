@@ -17,7 +17,11 @@ from ...kernel import (
     InferenceHttpClient,
     InferenceTransportFactory,
 )
-from ..deps.keys import EmbeddingsHttpClientDepKey, InferenceHttpClientDepKey
+from ..deps.keys import (
+    EmbeddingsHttpClientDepKey,
+    InferenceHttpClientDepKey,
+    RerankHttpClientDepKey,
+)
 
 if TYPE_CHECKING:
     from forze.application.execution import ExecutionContext
@@ -45,7 +49,7 @@ class InferenceHttpStartupHook(LifecycleHook):
     egress proxy itself where one is required."""
 
     dep_key: DepKey[Any] = InferenceHttpClientDepKey
-    """The key the client is registered under: the inference or the embeddings client."""
+    """The key the client is registered under: the inference, embeddings or rerank client."""
 
     # ....................... #
 
@@ -138,4 +142,37 @@ def embeddings_http_lifecycle_step(
             dep_key=EmbeddingsHttpClientDepKey,
         ),
         shutdown=InferenceHttpShutdownHook(dep_key=EmbeddingsHttpClientDepKey),
+    )
+
+
+# ....................... #
+
+
+def rerank_http_lifecycle_step(
+    base_url: str,
+    *,
+    default_headers: Mapping[str, str] | None = None,
+    timeout_s: float = DEFAULT_REQUEST_TIMEOUT_S,
+    transport_factory: InferenceTransportFactory | None = None,
+    name: StrKey = "rerank_http_client",
+    depends_on: tuple[StrKey, ...] = (),
+) -> LifecycleStep:
+    """Lifecycle step opening and closing the client of an ``HttpRerankDepsModule``.
+
+    *base_url* leaves out ``/v1``: ``https://api.cohere.com``, or
+    ``https://dashscope-intl.aliyuncs.com/compatible-api``. The arguments are those of
+    :func:`inference_http_lifecycle_step`.
+    """
+
+    return LifecycleStep(
+        id=name,
+        depends_on=depends_on,
+        startup=InferenceHttpStartupHook(
+            base_url=base_url,
+            default_headers=default_headers,
+            timeout_s=timeout_s,
+            transport_factory=transport_factory,
+            dep_key=RerankHttpClientDepKey,
+        ),
+        shutdown=InferenceHttpShutdownHook(dep_key=RerankHttpClientDepKey),
     )

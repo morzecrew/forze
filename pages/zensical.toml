@@ -207,6 +207,7 @@ nav = [
             "reference/contracts/document.md",
             "reference/contracts/search.md",
             "reference/contracts/analytics.md",
+            "reference/contracts/rerank.md",
             "reference/contracts/procedure.md",
             "reference/contracts/graph.md",
             "reference/contracts/stores.md",

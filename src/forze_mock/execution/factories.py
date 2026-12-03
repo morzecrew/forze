@@ -48,6 +48,7 @@ from forze.application.contracts.outbox import OutboxSpec
 from forze.application.contracts.procedure import ProcedureSpec
 from forze.application.contracts.pubsub import PubSubCommandPort, PubSubSpec
 from forze.application.contracts.queue import QueueCommandPort, QueueSpec
+from forze.application.contracts.rerank import RerankSpec
 from forze.application.contracts.sandbox import (
     FULL_SANDBOX_CAPABILITIES,
     SandboxSpec,
@@ -137,6 +138,8 @@ from forze_mock.adapters import (
     MockProcedureRegistry,
     MockPubSubAdapter,
     MockQueueAdapter,
+    MockRerank,
+    MockRerankRegistry,
     MockSandbox,
     MockSandboxRegistry,
     MockSearchAdapter,
@@ -573,6 +576,14 @@ class ConfigurableMockInference(_MockFactoryBase):
             spec=spec,
             registry=self.module.inference or MockInferenceRegistry(),
         )
+
+
+@final
+@attrs.define(slots=True, kw_only=True)
+class ConfigurableMockRerank(_MockFactoryBase):
+    def __call__(self, context: ExecutionContext, spec: RerankSpec) -> MockRerank:
+        _ = context
+        return MockRerank(spec=spec, registry=self.module.rerank or MockRerankRegistry())
 
 
 @final

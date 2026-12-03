@@ -463,6 +463,7 @@ subprocess = { package = "forze" }
 container = { package = "forze_sandbox" }
 kserve_v2 = { package = "forze_inference" }
 mlflow = { package = "forze_inference" }
+cohere = { package = "forze_inference" }
 
 # ....................... #
 # Planes with a leg
@@ -516,6 +517,11 @@ engines = ["mock", "postgres", "redis", "mongo"]
 scenario = "forze_dst.conformance.inference:run_capability_gates"
 dep_keys = ["inference_query"]
 engines = ["mock", "local", "kserve_v2", "mlflow"]
+
+[tool.conformance_manifest.planes.rerank]
+scenario = "tests.support.rerank_conformance:RERANK_BATTERY"
+dep_keys = ["rerank"]
+engines = ["mock", "cohere"]
 
 [tool.conformance_manifest.planes.dynamic_read]
 scenario = "tests.support.dynamic_read_conformance:DYNAMIC_READ_BATTERY"
