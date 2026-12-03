@@ -136,6 +136,24 @@ async def test_use_works_on_guarded_registry() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("guarded", "inside"), [(True, [_TID]), (False, [])])
+async def test_held_tenants_are_the_open_scopes_leases(guarded: bool, inside: list[UUID]) -> None:
+    registry: TenantClientRegistry[str, str] = TenantClientRegistry(
+        max_entries=2,
+        create=lambda tid: _async_return(f"client-{tid}"),
+        dispose=lambda _c: _async_return(None),
+        guarded=guarded,
+    )
+    await registry.startup()
+    registry.set_fingerprint(_TID, "fp")
+
+    async with registry.use(_TID):
+        assert registry.held_tenants() == inside
+
+    assert registry.held_tenants() == []
+
+
+@pytest.mark.asyncio
 async def test_get_refused_on_guarded_registry_points_to_use() -> None:
     # ``get()`` hands out an unleased reference, which would defeat the guarded
     # registry's drain-after-release contract — the error must say what to call.
