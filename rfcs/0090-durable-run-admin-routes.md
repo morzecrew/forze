@@ -193,7 +193,7 @@ class DurableRequeueFailedRequestDTO(BaseDTO):
     # A model validator refuses neither being given.
 
 class DurableRequeueQuarantinedRequestDTO(BaseDTO):
-    run_ids: list[str] | None = None # None requeues every quarantined run, as the port does
+    run_ids: list[str] | None = None # None requeues every quarantined run in the current scope, as the port does
 
 class DurableRequeueResultDTO(BaseDTO):
     requeued: int
@@ -268,7 +268,7 @@ None: the path prefix is settled as `/durable/runs` (row 9).
 | --- | --- | --- |
 | 1 | `LOCKED` | The registry refuses to build unless a guard declares authorization (`durable_admin_guards_unauthorized`), with `trust_guards=True` for guards forze cannot inspect. These routes change runs; an unguarded build must not be possible by accident. |
 | 2 | `ASSUMED` | Five operations: `list_runs`, `get_run`, `cancel_run`, `requeue_failed`, `requeue_quarantined`. No purge route; the retention step deletes finished runs. |
-| 3 | `ASSUMED` | `DurableRunAdminPort` gains `get_run(run_id) -> DurableRunRecord | None`, tenant-scoped and decrypting as `list_runs` does. **Breaking** for implementers outside forze. |
+| 3 | `ASSUMED` | `DurableRunAdminPort` gains `get_run(run_id) -> DurableRunRecord \| None`, tenant-scoped and decrypting as `list_runs` does. **Breaking** for implementers outside forze. |
 | 4 | `LOCKED` | Responses leave out run input and output unless the registry is built with `payloads="included"`. They are often personal data, decrypted on the way out. |
 | 5 | `ASSUMED` | `idempotency_key` and `tenant_id` are never in a response; `error` always is. |
 | 6 | `ASSUMED` | `list_runs` is a GET with query parameters, `limit` capped at 200; the cursor is the port's, forward only. |
