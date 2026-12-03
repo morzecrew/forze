@@ -24,7 +24,11 @@ The claims, in the order a reader should meet them:
 13. **a coarser tier waits for the finer one**: a backlog never rolls a day from half its hours;
 14. **a lost row is reported**: a quarantined row's step says how many rows went aside, up
     the tiers, even when the whole hour was lost;
-15. **a future-stamped round cannot advance retention**: the process clock caps it.
+15. **a future-stamped round cannot advance retention**: the process clock caps it;
+16. **a gap longer than raw_keep refuses nothing**: once the raw rows from before it are gone,
+    a fine step over the rounds since is answered from them;
+17. **raw rows are cut at an hour**: a fine step from the hour the cut falls in is answered
+    whole, never with that hour's rolled-up rounds left out.
 """
 
 from __future__ import annotations
@@ -283,6 +287,11 @@ async def check_a_read_refuses_what_it_cannot_answer_whole(h: SeriesHarness) -> 
     served = await series.range(_all, T0, T0 + 6 * HOUR, 2 * HOUR)
     assert sum(b.n for b in served["a"]) == 6
 
+    for hour in range(4):  # hours raw no longer holds, moved aside: still not answered in part
+        assert await h.rows(short).quarantine(3600, int((T0 + hour * HOUR).timestamp()), "x")
+    lost = await _refused(series.range(_all, T0, T0 + 6 * step, step))
+    assert lost.code == SERIES_STEP_UNSERVED_CODE
+
     # An hourly bucket starting before the range still covers its start: refused, not empty.
     straddle = h.engine(h.spec("straddle", raw_keep=timedelta(hours=2), rollups=short.rollups))
     for hour in range(4):
@@ -292,6 +301,43 @@ async def check_a_read_refuses_what_it_cannot_answer_whole(h: SeriesHarness) -> 
     half = timedelta(minutes=30)
     covered = await _refused(straddle.range(_all, T0 + 3 * HOUR + half, T0 + 4 * HOUR, half))
     assert covered.code == SERIES_STEP_UNSERVED_CODE
+
+
+async def check_a_gap_longer_than_raw_keep_refuses_nothing(h: SeriesHarness) -> None:
+    spec = h.spec(
+        "gap",
+        raw_keep=timedelta(hours=6),
+        rollups=(SeriesTier(step=HOUR, keep=timedelta(days=2)),),
+    )
+    series = h.engine(spec)
+    await _minutes(series, T0, 120, lambda _: {"a": 1.0})
+
+    # Off for a day; back at half past, so the first hour after the gap rolls up from half of
+    # it. Raw rows from before the gap are gone by then, and their hours remain.
+    back = T0 + timedelta(days=1, minutes=30)
+    await _minutes(series, back, 240, lambda _: {"a": 1.0})
+    assert (await h.rows(spec).bounds(RAW_TIER) or (0, 0))[0] > int(T0.timestamp() + 2 * 3600)
+
+    day = T0 + timedelta(days=1)
+    step = timedelta(minutes=5)
+    read = await series.range(_all, day, day + 4 * HOUR, step)
+    assert sum(b.n for b in read["a"]) == 210, "every round since the gap, from raw rows"
+
+
+async def check_raw_rows_are_cut_at_an_hour(h: SeriesHarness) -> None:
+    spec = h.spec(
+        "cut",
+        raw_keep=timedelta(hours=2),
+        rollups=(SeriesTier(step=HOUR, keep=timedelta(days=2)),),
+    )
+    series = h.engine(spec)
+    # A round every ten minutes until 04:50: raw_keep then reaches back to 02:50.
+    for i in range(30):
+        await series.append(T0 + i * 10 * MINUTE, {"a": 1.0})
+
+    step = timedelta(minutes=5)
+    read = await series.range(_all, T0 + 2 * HOUR, T0 + 3 * HOUR, step)
+    assert sum(b.n for b in read["a"]) == 6, "02:00 to 02:50, none left out"
 
 
 async def check_a_bad_round_is_refused_before_it_is_stored(h: SeriesHarness) -> None:
@@ -638,6 +684,8 @@ SERIES_BATTERY: tuple[Check, ...] = (
     check_retention_never_drops_what_is_not_rolled_up,
     check_a_selector_drops_and_merges_keys,
     check_a_read_refuses_what_it_cannot_answer_whole,
+    check_a_gap_longer_than_raw_keep_refuses_nothing,
+    check_raw_rows_are_cut_at_an_hour,
     check_a_bad_round_is_refused_before_it_is_stored,
     check_a_moved_sealed_row_does_not_open,
     check_locked_keys_refuse_every_call,
