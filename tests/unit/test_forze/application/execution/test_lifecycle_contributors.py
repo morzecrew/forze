@@ -28,6 +28,7 @@ from forze.application.execution import (
     check_wiring,
 )
 from forze.application.execution import runtime as runtime_module
+from forze.application.execution.lifecycle import FrozenLifecyclePlan
 from forze.application.execution.operations.registry import OperationRegistry
 from forze.base.exceptions import CoreException
 
@@ -46,22 +47,32 @@ def _posture(env: str = "prod", **kwargs: Any) -> ProductionPosture:
 
 @attrs.define(slots=True, frozen=True, kw_only=True)
 class _Contributor:
-    """A deps module expecting ``check:a`` and ``check:b``, contributing whatever it is given."""
+    """A deps module expecting ``check:a`` and ``check:b`` unless a step covers them,
+    contributing whatever it is given."""
 
     steps: tuple[LifecycleStep, ...] = ()
     seen: list[FrozenSpecRegistry | None] = attrs.field(factory=list, eq=False)
+    plans: list[FrozenLifecyclePlan] = attrs.field(factory=list, eq=False)
 
     def __call__(self) -> Deps:
         return Deps()
 
-    def lifecycle_steps(self, specs: FrozenSpecRegistry | None) -> Iterable[LifecycleStep]:
+    def lifecycle_steps(
+        self, specs: FrozenSpecRegistry | None, plan: FrozenLifecyclePlan
+    ) -> Iterable[LifecycleStep]:
         self.seen.append(specs)
+        self.plans.append(plan)
         return self.steps
 
-    def startup_expectations(self, specs: FrozenSpecRegistry | None) -> Iterable[WiringFinding]:
+    def startup_expectations(
+        self, specs: FrozenSpecRegistry | None, plan: FrozenLifecyclePlan
+    ) -> Iterable[WiringFinding]:
+        covered = {target for step in plan.graph.steps.values() for target in step.covers}
+
         return tuple(
             WiringFinding(source="test", target=f"check:{name}", rule="not checked")
             for name in ("a", "b")
+            if f"check:{name}" not in covered
         )
 
 
@@ -97,6 +108,8 @@ class TestContributedSteps:
 
         assert runtime.lifecycle.graph.waves == (("pool",), ("check",))
         assert contributor.seen == [registry]
+        # Given the plan as passed, which the contributed step then joins.
+        assert [list(plan.graph.steps) for plan in contributor.plans] == [["pool"]]
 
     async def test_startup_runs_the_contributed_step(self) -> None:
         ran: list[str] = []

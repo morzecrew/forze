@@ -18,6 +18,7 @@ from forze.application.execution import (
     ProductionPosture,
     build_runtime,
 )
+from forze.application.execution.lifecycle import FrozenLifecyclePlan, LifecyclePlan
 from forze.base.exceptions import CoreException, exc
 from forze_identity.authz.application.specs import principal_role_binding_spec
 from forze_postgres.execution.deps import PostgresDepsModule
@@ -97,12 +98,16 @@ class _Settings(BaseModel):
     env: str | None = None
 
 
+def _plan(*steps: LifecycleStep) -> FrozenLifecyclePlan:
+    return LifecyclePlan.from_steps(*steps).freeze()
+
+
 # ....................... #
 
 
 class TestTheFrameworkStep:
     def test_it_validates_the_framework_routes_after_the_pool(self) -> None:
-        (step,) = _deps().lifecycle_steps(_registry())
+        (step,) = _deps().lifecycle_steps(_registry(), _plan(_pool()))
 
         assert step.id == FRAMEWORK_DOCUMENT_SCHEMA_STEP
         assert step.requires == (POSTGRES_CLIENT_CAPABILITY,)
@@ -111,15 +116,18 @@ class TestTheFrameworkStep:
         assert [s.name for s in step.startup.specs] == ["grants"]
 
     def test_none_without_a_spec_registry(self) -> None:
-        assert _deps().lifecycle_steps(None) == ()
+        assert _deps().lifecycle_steps(None, _plan(_pool())) == ()
 
     def test_none_behind_a_partitioned_introspector(self) -> None:
-        assert _partitioned().lifecycle_steps(_registry()) == ()
+        assert _partitioned().lifecycle_steps(_registry(), _plan(_pool())) == ()
+
+    def test_none_when_no_step_provides_the_client(self) -> None:
+        assert _deps().lifecycle_steps(_registry(), _plan()) == ()
 
     def test_none_when_no_framework_route_is_bound(self) -> None:
         deps = PostgresDepsModule(client=MagicMock(), rw_documents={"orders": _config("orders")})
 
-        assert deps.lifecycle_steps(_registry()) == ()
+        assert deps.lifecycle_steps(_registry(), _plan(_pool())) == ()
 
 
 class TestEveryRouteIsExpected:
@@ -138,7 +146,7 @@ class TestEveryRouteIsExpected:
         ids=["registry", "no-registry", "partitioned", "partitioned-no-registry"],
     )
     def test_one_finding_per_route_naming_the_cause(self, deps: Any, specs: Any, rule: str) -> None:
-        findings = deps().startup_expectations(specs())
+        findings = deps().startup_expectations(specs(), _plan(_pool()))
 
         assert [(f.source, f.target, f.rule) for f in findings] == [
             ("forze_postgres", f"postgres_document:{route}", rule)
@@ -185,6 +193,69 @@ class TestEveryRouteIsExpected:
 
 def _pool() -> LifecycleStep:
     return LifecycleStep(id="pool", provides=(POSTGRES_CLIENT_CAPABILITY,))
+
+
+def _production() -> ProductionPosture:
+    return ProductionPosture(settings=_Settings(env="prod"), environment="env")
+
+
+_NO_CLIENT = "not validated at startup: no startup step provides postgres.client"
+_PARTITIONED = "not validated at startup: the introspector is partitioned"
+
+
+class TestAClientOpenedOutsideThePlan:
+    def test_the_runtime_builds_and_names_why_the_framework_routes_are_unchecked(self) -> None:
+        runtime = build_runtime(_deps(), specs=_registry())
+
+        assert FRAMEWORK_DOCUMENT_SCHEMA_STEP not in runtime.lifecycle.graph.steps
+        rules = {f.target: f.rule for f in runtime.scope_deps.posture_findings}
+        assert rules["postgres_document:grants"] == _NO_CLIENT
+
+    def test_production_refuses_it(self) -> None:
+        with pytest.raises(CoreException) as caught:
+            build_runtime(_deps(), specs=_registry(), posture=_production())
+
+        findings = caught.value.details["findings"]  # type: ignore[index]
+        assert {
+            "source": "forze_postgres",
+            "target": "postgres_document:grants",
+            "rule": _NO_CLIENT,
+        } in findings
+
+
+class TestAPartitionedIntrospector:
+    def test_documents_with_specs_builds_a_step_covering_nothing(self) -> None:
+        module = PostgresLifecycleModule(
+            client=MagicMock(), dsn="postgresql://x", documents=_partitioned(), specs=_registry()
+        )
+
+        steps = {step.id: step for step in module()}
+
+        assert steps["postgres_document_schema_validate"].covers == frozenset()
+
+    @pytest.mark.parametrize("wiring", ["documents", "schema_specs"])
+    def test_production_refuses_every_route_whatever_a_step_claims(self, wiring: str) -> None:
+        deps = _partitioned()
+        kwargs: dict[str, Any] = (
+            {"documents": deps, "specs": _registry()}
+            if wiring == "documents"
+            else {"schema_specs": postgres_document_schema_specs(_registry(), deps)}
+        )
+
+        with pytest.raises(CoreException) as caught:
+            build_runtime(
+                deps,
+                lifecycle_modules=PostgresLifecycleModule(
+                    client=deps.client, dsn="postgresql://x", **kwargs
+                ),
+                specs=_registry(),
+                posture=_production(),
+            )
+
+        assert [(f["target"], f["rule"]) for f in caught.value.details["findings"]] == [  # type: ignore[index]
+            (f"postgres_document:{route}", _PARTITIONED)
+            for route in ("catalog", "grants", "orders")
+        ]
 
 
 class TestOneArgumentWiring:

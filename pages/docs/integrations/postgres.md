@@ -108,8 +108,8 @@ lifecycle = LifecyclePlan.from_modules(
 
 When the runtime has a spec registry, forze checks its own document tables before it serves.
 Each route whose spec the registry catalogues as framework-owned (the identity, audit, progress,
-realtime and stored-file documents) is compared with its table once the pool is open, and a
-missing column refuses the boot. A column that a later release added names that release, whose
+realtime and stored-file documents) is compared with its table once the lifecycle step that
+opens the pool has run, and a missing column refuses the boot. A column that a later release added names that release, whose
 upgrade notes say how to add it. The check refuses what a spec requires of its table, which is the
 columns, their types and nullability, and the index behind each declared guarantee; the other
 indexes a spec relies on are `forze schema diff`'s to report.
@@ -153,7 +153,8 @@ warning. The rule says why the route is unchecked:
 |------|-------|
 | `not validated at startup` | nothing checks this route; wire `documents=` and `specs=` |
 | `not validated at startup: the runtime has no spec registry` | without one forze has no model to compare a table with, so framework routes are findings too; pass the registry to the runtime |
-| `not validated at startup: the introspector is partitioned` | a database per tenant has no catalog to read before a tenant is bound |
+| `not validated at startup: the introspector is partitioned` | a database per tenant has no catalog to read before a tenant is bound, so every route is a finding whatever a step covers |
+| `not validated at startup: no startup step provides postgres.client` | the client is opened outside the lifecycle plan, so the framework routes' check has nothing to run after; open it in a step that provides `POSTGRES_CLIENT_CAPABILITY` |
 
 A route you check some other way is an exemption, with its reason:
 

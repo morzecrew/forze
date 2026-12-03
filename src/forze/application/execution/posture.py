@@ -32,6 +32,8 @@ if TYPE_CHECKING:
     from forze.application.contracts.execution import LifecycleStep
     from forze.application.contracts.inventory import FrozenSpecRegistry
 
+    from .lifecycle import FrozenLifecyclePlan
+
 # ----------------------- #
 
 POSTURE_REFUSED: Final[str] = "production_posture_refused"
@@ -86,18 +88,37 @@ class LifecycleContributor(Protocol):
     """A deps module that adds startup steps of its own and names the checks it expects.
 
     The deps registry collects such modules when it freezes, and the runtime calls them when
-    it is built, with its spec registry. The steps join the lifecycle plan. Each expectation is
-    a finding reported unless some step of the plan :attr:`~forze.application.contracts.execution.LifecycleStep.covers`
-    its target, on the same channel as :meth:`PostureAware.posture_findings`: refused under a
-    production posture unless exempted, logged as a warning otherwise.
+    it is built, with its spec registry and lifecycle plan. The steps join the plan. Each
+    finding the module reports for the plan with them is reported on the same channel as
+    :meth:`PostureAware.posture_findings`: refused under a production posture unless exempted,
+    logged as a warning otherwise.
     """
 
-    def lifecycle_steps(self, specs: FrozenSpecRegistry | None) -> Iterable[LifecycleStep]:
-        """Steps the runtime adds to its lifecycle plan, given the specs it was built with."""
+    def lifecycle_steps(
+        self, specs: FrozenSpecRegistry | None, plan: FrozenLifecyclePlan
+    ) -> Iterable[LifecycleStep]:
+        """Steps the runtime adds to *plan*, the lifecycle plan it was built with.
+
+        :param specs: The runtime's spec registry, if it has one.
+        :param plan: The plan as passed, before any module adds to it.
+        :returns: Steps whose ids *plan* does not hold.
+        """
         ...  # pragma: no cover
 
-    def startup_expectations(self, specs: FrozenSpecRegistry | None) -> Iterable[WiringFinding]:
-        """The findings to report for targets no lifecycle step covers."""
+    def startup_expectations(
+        self, specs: FrozenSpecRegistry | None, plan: FrozenLifecyclePlan
+    ) -> Iterable[WiringFinding]:
+        """The checks this module expects at startup that *plan* does not make.
+
+        A step makes a check when its
+        :attr:`~forze.application.contracts.execution.LifecycleStep.covers` names the check's
+        target and the module trusts it to; a module can know better, such as a check no step can
+        make in this wiring.
+
+        :param specs: The runtime's spec registry, if it has one.
+        :param plan: The plan with every module's steps added.
+        :returns: One finding per unmet check.
+        """
         ...  # pragma: no cover
 
 

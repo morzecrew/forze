@@ -165,11 +165,17 @@ def framework_document_routes(
 def framework_document_schema_step(
     registry: FrozenSpecRegistry,
     deps: PostgresDepsModule,
+    *,
+    covered: frozenset[str] = frozenset(),
 ) -> LifecycleStep | None:
-    """Validation of the framework-owned document routes *deps* binds, or ``None`` when it
-    binds none whose relation is static."""
+    """Validation of the framework-owned document routes *deps* binds whose target is not in
+    *covered*, or ``None`` when no such route has a static relation."""
 
-    framework = framework_document_routes(registry, deps)
+    framework = frozenset(
+        route
+        for route in framework_document_routes(registry, deps)
+        if postgres_document_target(route) not in covered
+    )
 
     if not framework:
         return None
@@ -248,7 +254,8 @@ def postgres_document_schema_validation_lifecycle_step(
     Requires :data:`~forze_postgres.execution.lifecycle.capabilities.POSTGRES_CLIENT_CAPABILITY`,
     and covers each spec's route, so the runtime does not report it as unvalidated. With
     ``introspector_cache_partition_key`` set and no tenant during startup, validation is skipped
-    with a warning naming the routes it leaves unchecked.
+    with a warning naming the routes it leaves unchecked, and the deps module reports every route
+    whatever the step covers.
 
     :param name: Unique step name.
     :param specs: One spec per document to validate — every bound document from

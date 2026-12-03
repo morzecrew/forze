@@ -87,7 +87,8 @@ class PostgresLifecycleModule(LifecycleModule):
     documents: PostgresDepsModule | None = None
     """The deps module whose document routes to validate at startup, with :attr:`specs`. Every
     bound route is validated except the framework-owned ones, which the deps module validates
-    itself when the runtime has a spec registry. Not with :attr:`schema_specs`."""
+    itself when the runtime has a spec registry. Behind a partitioned introspector the step covers
+    no route, since startup binds no tenant to read a catalog for. Not with :attr:`schema_specs`."""
 
     specs: SpecRegistry | FrozenSpecRegistry | None = None
     """The spec registry describing :attr:`documents`: the one the runtime is built with."""
@@ -165,12 +166,19 @@ class PostgresLifecycleModule(LifecycleModule):
             )
 
         if schema_specs:
-            steps.append(
-                postgres_document_schema_validation_lifecycle_step(
-                    self.schema_step_name,
-                    specs=schema_specs,
-                ),
+            step = postgres_document_schema_validation_lifecycle_step(
+                self.schema_step_name,
+                specs=schema_specs,
             )
+
+            # Startup binds no tenant, so a partitioned introspector reads no catalog for it.
+            if (
+                self.documents is not None
+                and self.documents.introspector_cache_partition_key is not None
+            ):
+                step = attrs.evolve(step, covers=frozenset())
+
+            steps.append(step)
 
         if self.owned_schema is not None:
             steps.append(

@@ -402,20 +402,18 @@ class ExecutionRuntime:
             *(
                 step
                 for contributor in self.deps.lifecycle_contributors
-                for step in contributor.lifecycle_steps(self.spec_registry)
+                for step in contributor.lifecycle_steps(self.spec_registry, self._lifecycle)
             )
         )
 
     def _unmet_expectations(self) -> tuple[WiringFinding, ...]:
-        """Each contributing module's expected finding whose target no plan step covers."""
+        """Each contributing module's findings for the plan with every contributed step."""
 
-        covered = {target for step in self.__plan.graph.steps.values() for target in step.covers}
         unmet: dict[tuple[str, str], WiringFinding] = {}
 
         for contributor in self.deps.lifecycle_contributors:
-            for finding in contributor.startup_expectations(self.spec_registry):
-                if finding.target not in covered:
-                    unmet.setdefault((finding.target, finding.rule), finding)
+            for finding in contributor.startup_expectations(self.spec_registry, self.__plan):
+                unmet.setdefault((finding.target, finding.rule), finding)
 
         return tuple(unmet.values())
 
