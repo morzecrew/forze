@@ -77,6 +77,46 @@ class TestSql:
         assert "forze_write_history('app', 'orders_history', 'app.orders')" in result.stdout
         assert "app.notes" not in result.stdout
 
+    @pytest.mark.parametrize("ref", ["factory", "list_factory"])
+    def test_a_zero_argument_factory_is_called(self, ref: str) -> None:
+        result = runner.invoke(app, ["schema", "sql", "--deps", f"tests.support.schema_cli:{ref}"])
+
+        assert result.exit_code == 0, result.output
+        assert result.stdout.count("CREATE TABLE") == 14
+
+    def test_a_factory_needing_arguments_is_a_configuration_error(self) -> None:
+        result = runner.invoke(
+            app, ["schema", "sql", "--deps", "tests.support.schema_cli:needs_an_argument"]
+        )
+
+        assert result.exit_code == schema_cli.EXIT_CONFIG
+        assert "cannot be called without arguments" in result.stderr
+
+    def test_a_factory_returning_no_deps_module_is_a_configuration_error(self) -> None:
+        result = runner.invoke(
+            app, ["schema", "sql", "--deps", "tests.support.schema_cli:not_deps_factory"]
+        )
+
+        assert result.exit_code == schema_cli.EXIT_CONFIG
+        assert "is not a PostgresDepsModule" in result.stderr
+
+    def test_a_factory_refusing_its_configuration_exits_78(self) -> None:
+        result = runner.invoke(
+            app, ["schema", "sql", "--deps", "tests.support.schema_cli:refusing_factory"]
+        )
+
+        assert result.exit_code == schema_cli.EXIT_CONFIG
+        assert "Cannot load --deps" in result.stderr
+        assert "No such tenant schema" in result.stderr
+
+    def test_a_bug_in_a_factory_keeps_its_traceback(self) -> None:
+        result = runner.invoke(
+            app, ["schema", "sql", "--deps", "tests.support.schema_cli:crashing_factory"]
+        )
+
+        assert result.exit_code == 1
+        assert isinstance(result.exception, RuntimeError)
+
     def test_a_sequence_holding_one_deps_module_is_accepted(self) -> None:
         result = runner.invoke(
             app, ["schema", "sql", "--deps", "tests.support.schema_cli:in_a_list"]
@@ -134,7 +174,7 @@ class TestSql:
         # The tenant given twice binds its table once.
         assert result.stdout.count("CREATE TABLE") == 2
 
-    @pytest.mark.parametrize("specs", ["specs", "frozen_specs"])
+    @pytest.mark.parametrize("specs", ["specs", "frozen_specs", "specs_factory"])
     def test_specs_adds_the_framework_document_tables(self, specs: str) -> None:
         deps = "tests.support.schema_cli:with_documents"
         result = runner.invoke(

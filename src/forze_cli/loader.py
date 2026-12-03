@@ -84,6 +84,38 @@ def load_object(ref: str) -> Any:
 # ....................... #
 
 
+def bare_call_refusal(target: object) -> TypeError | None:
+    """Why *target* cannot be called with no arguments, or ``None`` when it can.
+
+    Asked of the signature rather than by calling and catching: a factory that raises
+    ``TypeError`` on the inside is a real bug, and reporting it as "needs arguments" would hide
+    the traceback that explains it.
+    """
+
+    import inspect
+
+    try:
+        signature = inspect.signature(target)  # type: ignore[arg-type]
+
+    # Nothing to check — a builtin with no signature, or a callable whose ``__signature__``
+    # is itself unusable. Acquiring the signature and binding it are separate steps because
+    # only the second one means "this needs arguments"; failing the first says nothing about
+    # the call, so it must not be reported as though it did.
+    except (TypeError, ValueError):
+        return None
+
+    try:
+        signature.bind()
+
+    except TypeError as error:
+        return error
+
+    return None
+
+
+# ....................... #
+
+
 def _discover(module_path: str) -> Simulation:
     """Find the single Simulation (preferred) or registry a module exposes."""
 

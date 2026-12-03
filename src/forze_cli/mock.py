@@ -26,29 +26,11 @@ mock_app_cli = typer.Typer(
 
 
 def _refuse_unless_callable_bare(target: object, ref: str) -> None:
-    """Exit with guidance when *target* cannot be called with no arguments.
+    """Exit with guidance when *target* cannot be called with no arguments."""
 
-    Asked of the signature rather than by calling and catching: a factory that raises
-    ``TypeError`` on the inside is a real bug, and swallowing it into "expose a MockApp"
-    would hide the traceback that explains it.
-    """
+    from forze_cli.loader import bare_call_refusal
 
-    import inspect
-
-    try:
-        signature = inspect.signature(target)  # type: ignore[arg-type]
-
-    # Nothing to check — a builtin with no signature, or a callable whose ``__signature__``
-    # is itself unusable. Acquiring the signature and binding it are separate steps because
-    # only the second one means "this needs arguments"; failing the first says nothing about
-    # the call, so it must not be reported as though it did.
-    except (TypeError, ValueError):
-        return
-
-    try:
-        signature.bind()
-
-    except TypeError as error:
+    if (error := bare_call_refusal(target)) is not None:
         typer.echo(
             f"{ref!r} cannot be called without arguments ({error}). Expose a MockApp "
             "instance, or a zero-argument callable returning one.",
