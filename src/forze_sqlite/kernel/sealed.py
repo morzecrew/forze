@@ -123,6 +123,9 @@ class _Tx:
     read_only: bool
     savepoints: int = 0
 
+    begun: bool = False
+    """Set on the worker thread once BEGIN has run."""
+
     ended: bool = False
     """Set on the worker thread by the call that commits or rolls it back, so a statement
     queued after that call sees it."""
@@ -151,7 +154,9 @@ class SealedFile:
     a call a task starts after it ended waits like any other. A statement still running for a
     transaction that has ended is refused (``sqlite_transaction_ended``), and so is a second
     task writing inside a transaction while another task's write is open in it
-    (``sqlite_transaction_concurrent_write``).
+    (``sqlite_transaction_concurrent_write``). When SQLite rolls a transaction back on its own
+    (a full disk), the error that lost it is raised, and every later statement and the commit
+    are refused (``sqlite_transaction_ended``).
     """
 
     schema: ClassVar[tuple[str, ...]] = ()
@@ -277,6 +282,8 @@ class SealedFile:
                 return call(self._connection())
 
             except sqlite3.Error as error:
+                _notice_a_lost_transaction(self._conn, tx)
+
                 if _primary(error) == sqlite3.SQLITE_READONLY:
                     raise exc.precondition(
                         "A write in a read-only transaction",
@@ -475,7 +482,7 @@ class SealedFile:
 
             try:
                 try:
-                    await self.run(lambda conn: _begin(conn, read_only=read_only))
+                    await self.run(lambda conn: _begin(conn, tx))
                     yield
 
                 except BaseException:
@@ -483,7 +490,7 @@ class SealedFile:
                     await asyncio.shield(self._run(lambda conn: _end(conn, None, tx), None))
                     raise
 
-                await asyncio.shield(self.run(lambda conn: _end(conn, "COMMIT", tx)))
+                await asyncio.shield(self._run(lambda conn: _end(conn, "COMMIT", tx), None))
 
             finally:
                 self._current = None
@@ -528,20 +535,37 @@ class SealedFile:
 # ....................... #
 
 
-def _begin(conn: sqlite3.Connection, *, read_only: bool) -> None:
-    if read_only:
+def _begin(conn: sqlite3.Connection, tx: _Tx) -> None:
+    if tx.read_only:
         conn.execute("PRAGMA query_only = ON")
 
     try:
         # IMMEDIATE asks for the write lock, which query_only refuses; the connection holds
         # the file's exclusive lock already.
-        conn.execute("BEGIN" if read_only else "BEGIN IMMEDIATE")
+        conn.execute("BEGIN" if tx.read_only else "BEGIN IMMEDIATE")
 
     except BaseException:
-        if read_only:
+        if tx.read_only:
             conn.execute("PRAGMA query_only = OFF")
 
         raise
+
+    tx.begun = True
+
+
+# ....................... #
+
+
+def _notice_a_lost_transaction(conn: sqlite3.Connection | None, tx: _Tx | None) -> None:
+    # Some errors (a full disk among them) make SQLite roll the whole transaction back, not
+    # just the statement. What ran next would autocommit, so the transaction ends here, and
+    # its savepoints with it: undoing one would fail and hide the error that lost it.
+    if tx is None or not tx.begun or tx.ended:
+        return
+
+    if conn is None or not conn.in_transaction:
+        tx.ended = True
+        tx.open.clear()
 
 
 # ....................... #
@@ -556,6 +580,12 @@ def _end(conn: sqlite3.Connection, verb: str | None, tx: _Tx) -> None:
     """
 
     try:
+        if verb is not None and tx.ended:
+            raise exc.precondition(
+                "SQLite rolled the transaction back before its commit; nothing of it is written",
+                code=TRANSACTION_ENDED_CODE,
+            )
+
         if verb is not None:
             if tx.open:
                 conn.execute(f"ROLLBACK TO {tx.open[0]}")

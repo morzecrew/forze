@@ -574,8 +574,8 @@ async def test_a_cancel_landing_while_begin_runs_leaves_the_file_usable(
     began, release = threading.Event(), threading.Event()
     real_begin = sealed._begin
 
-    def slow_begin(conn: sqlite3.Connection, **kwargs: Any) -> None:
-        real_begin(conn, **kwargs)
+    def slow_begin(conn: sqlite3.Connection, *args: Any) -> None:
+        real_begin(conn, *args)
         began.set()
         release.wait(30)
 
@@ -777,3 +777,43 @@ async def test_closing_a_client_frees_its_own_file_whatever_the_directory_is_by_
     assert refused.value.code == "sqlite_store_busy"
     assert _another_process_finds_it_busy(two / "data" / "state.db"), "the holder holds it"
     await holder.close()
+
+
+async def test_a_transaction_sqlite_rolled_back_on_its_own_refuses_what_follows(
+    tmp_path: Path,
+) -> None:
+    client = SqliteClient(directory=tmp_path)
+    file = _file(client)
+    await file.ready(*_keys()[::-1])
+    await file.run(
+        lambda conn: conn.execute(
+            f"PRAGMA max_page_count = {conn.execute('PRAGMA page_count').fetchone()[0] + 20}"
+        )
+    )
+    big = _put("big", "x" * 400_000)
+
+    with pytest.raises(CoreException) as lost:
+        async with file.transaction():
+            await file.run(_put("before"))
+
+            # A full disk rolls the whole transaction back, not just the statement.
+            with pytest.raises(CoreException) as full:
+                async with file.transaction():
+                    await file.run(big)
+
+            assert full.value.code == "sqlite_store_failed"
+            assert "full" in str(full.value), full.value
+
+            with pytest.raises(CoreException) as after:
+                await file.run(_put("after"))
+
+            assert after.value.code == "sqlite_transaction_ended"
+
+    assert lost.value.code == "sqlite_transaction_ended", "the commit says nothing was kept"
+    assert await _rows(file) == []
+
+    async with file.transaction():
+        await file.run(_put("later"))
+
+    assert [k for k, _ in await _rows(file)] == ["later"]
+    await client.close()

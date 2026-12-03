@@ -179,6 +179,9 @@ transaction manager. The identity stack over such a store is a recipe:
   write is still open in the same transaction is refused (`sqlite_transaction_concurrent_write`).
   A call still running when its transaction ends is refused (`sqlite_transaction_ended`), and
   the transaction keeps none of it.
+- **A full disk ends the transaction.** SQLite rolls the whole transaction back, not just the
+  failed write: the write raises `sqlite_store_failed`, and every later statement in that
+  transaction, its commit included, is refused (`sqlite_transaction_ended`).
 - **Counters never join a transaction.** They run on their own file, so a rolled-back
   transaction does not hand a number back, as on every backend. A counter's `ttl` runs on the
   application clock, and each write deletes up to 100 lapsed counters of its spec.
