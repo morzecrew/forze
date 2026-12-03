@@ -175,6 +175,10 @@ transaction manager. The identity stack over such a store is a recipe:
 - **Transactions run one at a time.** A scope on a `tx` route begins once the store's previous
   transaction has committed, so every isolation level holds; a nested scope is a savepoint. The
   manager offers no transaction-scoped lock (`tx_lock_unsupported`).
+- **Write from one task at a time inside a transaction.** A task writing while another task's
+  write is still open in the same transaction is refused (`sqlite_transaction_concurrent_write`).
+  A call still running when its transaction ends is refused (`sqlite_transaction_ended`), and
+  the transaction keeps none of it.
 - **Counters never join a transaction.** They run on their own file, so a rolled-back
   transaction does not hand a number back, as on every backend. A counter's `ttl` runs on the
   application clock, and each write deletes up to 100 lapsed counters of its spec.

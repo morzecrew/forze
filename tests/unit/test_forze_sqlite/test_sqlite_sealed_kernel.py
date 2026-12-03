@@ -374,10 +374,14 @@ async def test_a_read_only_root_refuses_a_write_and_the_next_root_writes(tmp_pat
     file = _file(client)
     await file.ready(*_keys()[::-1])
 
+    reads: list[list[tuple[str, str]]] = []
+
     with pytest.raises(CoreException) as refused:
         async with file.transaction(read_only=True):
+            reads.append(await _rows(file))
             await file.run(_put("a"))
 
+    assert reads == [[]], "the root opened and a read ran inside it"
     assert refused.value.code == "sqlite_read_only"
     assert refused.value.kind is ExceptionKind.PRECONDITION
 
@@ -553,4 +557,81 @@ async def test_a_refused_second_client_leaves_the_first_ones_lock_in_place(tmp_p
     )
     done = subprocess.run([sys.executable, "-c", script], timeout=60, start_new_session=True)
     assert done.returncode == 3, "the first client still holds the file"
+    await client.close()
+
+
+@pytest.mark.parametrize("read_only", [False, True], ids=["root", "read_only_root"])
+async def test_a_cancel_landing_while_begin_runs_leaves_the_file_usable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, read_only: bool
+) -> None:
+    import threading
+
+    from forze_sqlite.kernel import sealed
+
+    client = SqliteClient(directory=tmp_path)
+    file = _file(client)
+    await file.ready(*_keys()[::-1])
+    began, release = threading.Event(), threading.Event()
+    real_begin = sealed._begin
+
+    def slow_begin(conn: sqlite3.Connection, **kwargs: Any) -> None:
+        real_begin(conn, **kwargs)
+        began.set()
+        release.wait(30)
+
+    monkeypatch.setattr(sealed, "_begin", slow_begin)
+
+    async def opens() -> None:
+        async with file.transaction(read_only=read_only):
+            await file.run(_put("never"))
+
+    task = asyncio.create_task(opens())
+    await asyncio.to_thread(began.wait, 30)
+    # BEGIN ran on the worker; the caller is cancelled before the loop hands the result back.
+    task.cancel()
+    await asyncio.sleep(0)
+    release.set()
+
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    monkeypatch.setattr(sealed, "_begin", real_begin)
+
+    async with file.transaction():
+        await file.run(_put("after"))
+
+    assert [k for k, _ in await _rows(file)] == ["after"]
+    assert await file.run(lambda conn: conn.in_transaction) is False
+    await client.close()
+
+
+async def test_a_second_task_writing_inside_one_transaction_is_refused(tmp_path: Path) -> None:
+    client = SqliteClient(directory=tmp_path)
+    file = _file(client)
+    await file.ready(*_keys()[::-1])
+    writing, release = asyncio.Event(), asyncio.Event()
+
+    async def first() -> None:
+        async with file.transaction():
+            await file.run(_put("first"))
+            writing.set()
+            await release.wait()
+
+    async def second() -> None:
+        await writing.wait()
+
+        async with file.transaction():
+            await file.run(_put("second"))
+
+    async with file.transaction():
+        one, two = asyncio.create_task(first()), asyncio.create_task(second())
+
+        with pytest.raises(CoreException) as refused:
+            await two
+
+        release.set()
+        await one
+
+    assert refused.value.code == "sqlite_transaction_concurrent_write"
+    assert [k for k, _ in await _rows(file)] == ["first"]
     await client.close()

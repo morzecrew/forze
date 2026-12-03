@@ -29,6 +29,7 @@ from forze.domain.models import BaseDTO, CreateDocumentCmd, Document, ReadDocume
 from forze.testing import context_from_modules
 from forze_sqlite import SqliteClient, SqliteDepsModule, SqliteTxManager
 from forze_sqlite.adapters.documents import fetch_id
+from forze_sqlite.execution.deps.module import documents_file
 from tests.support.sqlite_store import OTHER_MASTER, TX, SqliteStoreHarness, sqlite_store
 
 # ----------------------- #
@@ -211,6 +212,77 @@ async def test_concurrent_creates_of_one_unique_value_leave_one_row(store: Sqlit
     assert len(refused) == 4
     assert all(r.kind is ExceptionKind.CONFLICT for r in refused)
     assert await store.ctx.document.query(UNIQUE).count() == 1
+
+
+@pytest.mark.parametrize("stale_first", [True, False], ids=["stale_first", "batch_first"])
+async def test_concurrent_writes_in_one_transaction_leave_nothing_when_it_fails(
+    tmp_path: Path, stale_first: bool
+) -> None:
+    store = sqlite_store(tmp_path, documents=["things"])
+    command, query = store.ctx.document.command(_spec()), store.ctx.document.query(_spec())
+    a = await command.create(ThingCreate(login="a"))
+    await command.update(a.id, a.rev, ThingUpdate(note="moved on"))
+    others = [await command.create(ThingCreate(login=f"o{i}")) for i in range(20)]
+    tasks: list[asyncio.Task[object]] = []
+
+    def stale() -> asyncio.Task[object]:
+        return asyncio.create_task(command.update(a.id, a.rev, ThingUpdate(note="doomed")))
+
+    def batch() -> asyncio.Task[object]:
+        updates = [KeyedUpdate(o.id, o.rev, ThingUpdate(note="doomed")) for o in others]
+        return asyncio.create_task(command.update_many(updates))
+
+    with pytest.raises(CoreException):
+        async with store.ctx.tx_ctx.scope(TX):
+            tasks.extend([stale(), batch()] if stale_first else [batch(), stale()])
+            await asyncio.gather(*tasks)
+
+    # The sibling gather left running finishes, or is refused, before anything is checked.
+    await asyncio.wait(tasks)
+    codes = {getattr(task.exception(), "code", None) for task in tasks}
+    # The batch overlaps the stale update and is refused, or outlives the rollback and is.
+    assert codes <= {
+        "revision_mismatch",
+        "sqlite_transaction_concurrent_write",
+        "sqlite_transaction_ended",
+    }, codes
+    assert len(codes) == 2, codes
+    assert not [row.login for row in (await query.find_many()).hits if row.note == "doomed"]
+    await store.close()
+
+    again = sqlite_store(tmp_path, documents=["things"])
+    rows = (await again.ctx.document.query(_spec()).find_many()).hits
+    assert not [row.login for row in rows if row.note == "doomed"], "nothing reached the file"
+    await again.close()
+
+
+async def test_a_call_caught_midway_by_the_end_of_its_transaction_is_refused(
+    store: SqliteStoreHarness,
+) -> None:
+    command = store.ctx.document.command(_spec())
+    others = [await command.create(ThingCreate(login=f"o{i}")) for i in range(5)]
+    child: list[asyncio.Task[object]] = []
+    seen: list[str] = []
+    file = documents_file(store.client, "state")
+    await file.run(lambda conn: conn.set_trace_callback(seen.append))
+
+    async with store.ctx.tx_ctx.scope(TX):
+        updates = [KeyedUpdate(o.id, o.rev, ThingUpdate(note="late")) for o in others]
+        child.append(asyncio.create_task(command.update_many(updates)))
+
+        # Leave while the child is midway: it has opened its savepoint, nothing more.
+        for _ in range(1000):
+            if any(sql.startswith("SAVEPOINT") for sql in seen):
+                break
+
+            await asyncio.sleep(0.001)
+
+    with pytest.raises(CoreException) as refused:
+        await child[0]
+
+    assert refused.value.code == "sqlite_transaction_ended"
+    rows = (await store.ctx.document.query(_spec()).find_many()).hits
+    assert not [row.login for row in rows if row.note == "late"]
 
 
 async def test_a_transaction_spans_specs_and_rolls_back_together(store: SqliteStoreHarness) -> None:

@@ -44,6 +44,12 @@ STORE_NEWER_CODE: Final = "sqlite_store_newer"
 ROW_UNREADABLE_CODE: Final = "sqlite_row_unreadable"
 """A row that does not open or decode."""
 
+TRANSACTION_ENDED_CODE: Final = "sqlite_transaction_ended"
+"""A statement or nested scope of a transaction that has ended."""
+
+TRANSACTION_CONCURRENT_WRITE_CODE: Final = "sqlite_transaction_concurrent_write"
+"""A second task writing inside a transaction while another task's write is open in it."""
+
 TOKEN_KEY_SIZE: Final = 32
 
 _STORE_TABLE: Final = """CREATE TABLE forze_store (
@@ -117,6 +123,16 @@ class _Tx:
     read_only: bool
     savepoints: int = 0
 
+    ended: bool = False
+    """Set on the worker thread by the call that commits or rolls it back, so a statement
+    queued after that call sees it."""
+
+    open: list[str] = attrs.Factory(list)
+    """The savepoints open on the connection, outermost first; kept on the worker thread."""
+
+    writers: list[asyncio.Task[object] | None] = attrs.Factory(list)
+    """The task of each open savepoint, innermost last."""
+
 
 # ....................... #
 
@@ -132,7 +148,10 @@ class SealedFile:
 
     Transactions run one at a time on one asyncio lock. The open one is carried in a context
     variable and checked against the file's current one, so a call inside it runs at once, and
-    a task that outlives it waits like any other.
+    a call a task starts after it ended waits like any other. A statement still running for a
+    transaction that has ended is refused (``sqlite_transaction_ended``), and so is a second
+    task writing inside a transaction while another task's write is open in it
+    (``sqlite_transaction_concurrent_write``).
     """
 
     schema: ClassVar[tuple[str, ...]] = ()
@@ -231,14 +250,29 @@ class SealedFile:
     # ....................... #
 
     async def run[T](self, call: Callable[[sqlite3.Connection], T]) -> T:
-        """Run *call* with the file's connection on the client's worker thread.
+        """Run *call* with the file's connection on the client's worker thread, inside this
+        task's transaction when it has one.
 
-        :raises CoreException: ``precondition`` (``sqlite_read_only``) for a write in a
-            read-only transaction; ``infrastructure`` (``sqlite_store_failed``) for any other
-            SQLite or file error.
+        :raises CoreException: ``precondition`` (``sqlite_transaction_ended``) when this task's
+            transaction ended before *call* ran; ``precondition`` (``sqlite_read_only``) for a
+            write in a read-only transaction; ``infrastructure`` (``sqlite_store_failed``) for
+            any other SQLite or file error.
         """
 
+        return await self._run(call, self._open_tx.get())
+
+    # ....................... #
+
+    async def _run[T](self, call: Callable[[sqlite3.Connection], T], tx: _Tx | None) -> T:
         def guarded() -> T:
+            # Checked on the worker, where the call ending the transaction set the flag: a
+            # statement queued after it would otherwise run outside it, or in another one.
+            if tx is not None and tx.ended:
+                raise exc.precondition(
+                    "The transaction this call ran in has ended; nothing more of the call is written",
+                    code=TRANSACTION_ENDED_CODE,
+                )
+
             try:
                 return call(self._connection())
 
@@ -407,7 +441,7 @@ class SealedFile:
             return await self.run(call)
 
         async with self._lock:
-            return await self.run(call)
+            return await self._run(call, None)
 
     # ....................... #
 
@@ -424,26 +458,32 @@ class SealedFile:
 
             return
 
+        if tx is not None and asyncio.current_task() in tx.writers:
+            # Midway through a write of a transaction that has ended: a new root would commit
+            # the rest of it on its own.
+            raise exc.precondition(
+                "The transaction this call ran in has ended; nothing more of the call is written",
+                code=TRANSACTION_ENDED_CODE,
+            )
+
         async with self._lock:
             tx = _Tx(read_only=read_only)
-            await self.run(lambda conn: _begin(conn, read_only=read_only))
+            # Owned before BEGIN is sent, so a cancellation landing while it runs on the worker
+            # still rolls it back: the worker runs calls in order, after BEGIN.
             self._current = tx
             token = self._open_tx.set(tx)
 
             try:
                 try:
+                    await self.run(lambda conn: _begin(conn, read_only=read_only))
                     yield
 
                 except BaseException:
                     # Shielded: a cancellation must not leave the transaction open.
-                    await asyncio.shield(
-                        self.run(lambda conn: _end(conn, "ROLLBACK", read_only=read_only))
-                    )
+                    await asyncio.shield(self._run(lambda conn: _end(conn, None, tx), None))
                     raise
 
-                await asyncio.shield(
-                    self.run(lambda conn: _end(conn, "COMMIT", read_only=read_only))
-                )
+                await asyncio.shield(self.run(lambda conn: _end(conn, "COMMIT", tx)))
 
             finally:
                 self._current = None
@@ -453,18 +493,34 @@ class SealedFile:
 
     @asynccontextmanager
     async def _savepoint(self, tx: _Tx) -> AsyncIterator[None]:
+        task = asyncio.current_task()
+
+        # Savepoints nest within one task. Another task's on top would be released or undone
+        # out of order by either, so a second writer inside one transaction is refused.
+        if tx.writers and tx.writers[-1] is not task:
+            raise exc.precondition(
+                "Another task is writing inside this transaction; write from one task at a "
+                "time, or give each its own transaction",
+                code=TRANSACTION_CONCURRENT_WRITE_CODE,
+            )
+
         tx.savepoints += 1
         name = f"forze_{tx.savepoints}"
-        await self.run(lambda conn: conn.execute(f"SAVEPOINT {name}"))
+        tx.writers.append(task)
 
         try:
-            yield
+            try:
+                await self.run(lambda conn: _open_savepoint(conn, tx, name))
+                yield
 
-        except BaseException:
-            await asyncio.shield(self.run(lambda conn: _undo_savepoint(conn, name)))
-            raise
+            except BaseException:
+                await asyncio.shield(self._run(lambda conn: _undo_savepoint(conn, tx, name), None))
+                raise
 
-        await self.run(lambda conn: conn.execute(f"RELEASE {name}"))
+            await self.run(lambda conn: _release_savepoint(conn, tx, name))
+
+        finally:
+            tx.writers.pop()
 
 
 # ....................... #
@@ -475,7 +531,9 @@ def _begin(conn: sqlite3.Connection, *, read_only: bool) -> None:
         conn.execute("PRAGMA query_only = ON")
 
     try:
-        conn.execute("BEGIN IMMEDIATE")
+        # IMMEDIATE asks for the write lock, which query_only refuses; the connection holds
+        # the file's exclusive lock already.
+        conn.execute("BEGIN" if read_only else "BEGIN IMMEDIATE")
 
     except BaseException:
         if read_only:
@@ -487,9 +545,24 @@ def _begin(conn: sqlite3.Connection, *, read_only: bool) -> None:
 # ....................... #
 
 
-def _end(conn: sqlite3.Connection, verb: str, *, read_only: bool) -> None:
+def _end(conn: sqlite3.Connection, verb: str | None, tx: _Tx) -> None:
+    """Commit (*verb* ``"COMMIT"``) or roll back whatever of *tx* reached the connection, a
+    BEGIN cut short included, and mark it ended.
+
+    A savepoint still open at the commit belongs to a call another task has not finished: it
+    is undone first, so the commit keeps none of that call.
+    """
+
     try:
-        conn.execute(verb)
+        if verb is not None:
+            if tx.open:
+                conn.execute(f"ROLLBACK TO {tx.open[0]}")
+                conn.execute(f"RELEASE {tx.open[0]}")
+
+            conn.execute(verb)
+
+        elif conn.in_transaction:
+            conn.execute("ROLLBACK")
 
     except sqlite3.Error:
         if conn.in_transaction:
@@ -498,13 +571,36 @@ def _end(conn: sqlite3.Connection, verb: str, *, read_only: bool) -> None:
         raise
 
     finally:
-        if read_only:
+        tx.ended = True
+        tx.open.clear()
+
+        if tx.read_only:
             conn.execute("PRAGMA query_only = OFF")
 
 
 # ....................... #
 
 
-def _undo_savepoint(conn: sqlite3.Connection, name: str) -> None:
-    conn.execute(f"ROLLBACK TO {name}")
+def _open_savepoint(conn: sqlite3.Connection, tx: _Tx, name: str) -> None:
+    conn.execute(f"SAVEPOINT {name}")
+    tx.open.append(name)
+
+
+# ....................... #
+
+
+def _release_savepoint(conn: sqlite3.Connection, tx: _Tx, name: str) -> None:
     conn.execute(f"RELEASE {name}")
+    del tx.open[tx.open.index(name) :]
+
+
+# ....................... #
+
+
+def _undo_savepoint(conn: sqlite3.Connection, tx: _Tx, name: str) -> None:
+    # Absent when SAVEPOINT never ran (cancelled before the worker reached it), or when the
+    # root has ended and its commit or rollback settled it already.
+    if name in tx.open:
+        conn.execute(f"ROLLBACK TO {name}")
+        conn.execute(f"RELEASE {name}")
+        del tx.open[tx.open.index(name) :]
