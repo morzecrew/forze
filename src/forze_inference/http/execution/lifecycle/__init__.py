@@ -5,6 +5,7 @@ from .pool import (
     InferenceHttpStartupHook,
     embeddings_http_lifecycle_step,
     inference_http_lifecycle_step,
+    rerank_http_lifecycle_step,
 )
 
 # ----------------------- #
@@ -14,4 +15,5 @@ __all__ = [
     "InferenceHttpStartupHook",
     "embeddings_http_lifecycle_step",
     "inference_http_lifecycle_step",
+    "rerank_http_lifecycle_step",
 ]

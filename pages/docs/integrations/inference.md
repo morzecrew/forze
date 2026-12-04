@@ -390,6 +390,61 @@ an application can embed against one server and generate against another.
   `model` may be a per-tenant resolver, and a `RoutedInferenceHttpClient` gives each tenant
   its own endpoint.
 
+## Rerank (`/v1/rerank`)
+
+A rerank model orders the candidates a search found by their relevance to the query. It
+serves the [rerank port](../reference/contracts/rerank.md), `ctx.rerank.model(spec)`, which
+takes one query and many texts and returns their indices, best first. `HttpRerankDepsModule`
+serves it from a Cohere-style endpoint: `protocol="cohere"` posts to `/v1/rerank` (Cohere v1,
+Jina, vLLM and several gateways), and `protocol="dashscope_compatible"` posts the same request
+to DashScope's `/v1/reranks`.
+
+```python
+from forze.application.contracts.rerank import RerankSpec
+from forze_inference.http import (
+    HttpRerankConfig,
+    HttpRerankDepsModule,
+    InferenceHttpClient,
+    rerank_http_lifecycle_step,
+)
+
+module = HttpRerankDepsModule(
+    client=InferenceHttpClient(),
+    models={
+        "rerank": HttpRerankConfig(
+            model="qwen3-rerank",
+            protocol="dashscope_compatible",
+            max_documents_per_request=500,   # DashScope's limit per request
+            acknowledge_data_egress=True,
+        ),
+    },
+)
+steps = [rerank_http_lifecycle_step("https://dashscope-intl.aliyuncs.com/compatible-api")]
+
+hits = await ctx.rerank.model(RerankSpec(name="rerank")).rerank(query, passages, top_n=5)
+```
+
+The base URL leaves out `/v1`. Like the embeddings module, this one has its own client and
+lifecycle step, so reranking can use a different server from embedding and generation.
+
+- **Every score, then the cut.** Each request asks for a score for every text it sends, and
+  the provider orders them, by descending score and then by index, before cutting to the
+  caller's `top_n`. The server's own order never decides which of two tied texts survives.
+- **Scores order texts within one call.** They are not probabilities, and many models
+  normalize them per request.
+- **Large calls.** Over `max_documents_per_request`, a call is sent in groups and merged
+  only when `scores_comparable_across_requests=True`, for a model whose scores are absolute.
+  Without it, such a call is refused before it is sent (`validation`,
+  `rerank_request_too_large`); smaller calls on the route still work. A `RerankSpec` can cap
+  its own calls with `max_documents`.
+- **A reply that does not fit is refused**: a missing, repeated or out-of-range index, or a
+  score that is not a finite number, is `infrastructure`, code `rerank_reply_mismatch`.
+- **Cost, egress and tenancy** work as for embeddings. `usage.prompt_tokens`, or
+  `usage.total_tokens` when that is all the server reports, reaches
+  `ctx.inference.metered()`. A route refuses to wire until `acknowledge_data_egress=True`.
+  `model` may be a per-tenant resolver. `extra_body` adds a server's own fields, such as
+  DashScope's `instruct`, and may not name `model`, `query`, `documents` or `top_n`.
+
 ## SageMaker
 
 ```python
