@@ -11314,14 +11314,14 @@ Branch `feat/s3-runtime-credentials`, PR #1070. §12's P2: §5.2–§5.3, the re
 per-storage tier derivation, the unit suite, the two-endpoint integration test, the battery leg and
 the docs. Row 10 was `OPEN` and is settled here. No `LOCKED` row was departed from.
 
-**Drift count: 2.** Twenty entries, D-547 to D-556, D-558 to D-561 and D-573 to D-578: thirteen
-`spec-gap`, four `discovery`, two `drift`, one `irreducible`. One drift is row 7's list of rejection
+**Drift count: 2.** Twenty-one entries, D-547 to D-556, D-558 to D-561 and D-573 to D-579:
+thirteen `spec-gap`, five `discovery`, two `drift`, one `irreducible`. One drift is row 7's list of rejection
 codes, which a live store showed to miss the bare `403` of a refused `HEAD`; the other is row 6,
 whose code a lease that runs out or an expired set also raises (D-578). An independent review of the PR found
 a readiness check that never recovered once its credentials went stale, a client that reopened
 after `close()`, an invalidation lost during `initialize`, and presigned URLs that outlived their
 credentials; D-558 to D-561 record the fixes. A later review of the PR found six more, among them a shutdown that left
-clients open after one close failed and a scope that mixed two credential sets; D-573 to D-578
+clients open after one close failed and a scope that mixed two credential sets; D-573 to D-579
 record the fixes.
 
 ## D-547 — Row 10 decided: a small holder, not `GuardedLruRegistry`
@@ -11488,3 +11488,11 @@ record the fixes.
 - **Evidence:** docs only; the causes the old text missed are pinned by `TestPresign::test_a_scope_that_outlived_its_set_refuses_to_sign`, `TestPresign::test_less_than_a_second_left_refuses_to_sign` and `TestStaleness::test_a_set_handed_over_expired_refuses_and_touches_no_store`, each raising the code without the provider returning `None`.
 - **Class:** `drift`, from a review of the PR: row 6 ties the code to `None` from the provider, and the built client raises it on two more paths.
 - **Proposed row:** 6 amendment `ASSUMED` — `core.storage.credentials_unavailable` means no usable credentials: the provider returned `None` or a set already expired, or a lease's set ran out before a presign. It does not by itself mean setup is missing.
+
+## D-579 — A caller never leases a set that went stale while it resolved
+
+- **Touches:** row 8 (`ASSUMED`): stale credentials are never used again; D-550 and D-560 (an invalidation during a resolution makes its result stale).
+- **Built:** a resolution invalidated while the provider ran or the client initialized came back marked stale, but `_acquire` checked only `retired` before leasing it, so the caller that started it, and every caller waiting on it, sent requests with the set the invalidation had revoked; only the next call resolved again. `_acquire` now leases a set only when it is neither retired nor stale, and otherwise loops, so those callers resolve again. Leases taken before the invalidation keep draining on the old set.
+- **Evidence:** `tests/unit/test_forze_s3/test_deferred_client.py::TestStaleness::test_a_call_waiting_on_a_resolution_invalidated_meanwhile_runs_on_the_next_set` (during the provider and during `initialize`) failed before the change: one provider call, and the call ran on the first set.
+- **Class:** `discovery`, from a review of the PR: D-560 moved where the invalidation is seen but left the lease after it unchecked.
+- **Proposed row:** none — row 8 already requires it.

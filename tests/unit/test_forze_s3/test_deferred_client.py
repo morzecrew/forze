@@ -529,6 +529,39 @@ class TestStaleness:
 
         assert provider.calls == 2
 
+    @pytest.mark.parametrize("during", ["provider", "initialize"])
+    async def test_a_call_waiting_on_a_resolution_invalidated_meanwhile_runs_on_the_next_set(
+        self, ctx: ExecutionContext, fake_inner: list[_FakeInner], during: str
+    ):
+        provider = _Provider(_A, _B)
+        client = _client(provider)
+        port = client.bound(ctx)
+
+        if during == "provider":
+            provider.gate = asyncio.Event()
+
+        else:
+            _FakeInner.init_gate = asyncio.Event()
+
+        async def _waiting() -> None:
+            while provider.calls == 0 if during == "provider" else not fake_inner:
+                await asyncio.sleep(0)
+
+        first = asyncio.create_task(port.list_objects("b"))
+        await asyncio.wait_for(_waiting(), timeout=1)
+        client.invalidate()
+
+        if provider.gate is not None:
+            provider.gate.set()
+
+        if _FakeInner.init_gate is not None:
+            _FakeInner.init_gate.set()
+
+        await first
+
+        assert provider.calls == 2
+        assert [inner.calls for inner in fake_inner] == [0, 1]  # nothing ran on the first set
+
     async def test_invalidate_while_the_client_initializes_resolves_again(
         self, ctx: ExecutionContext, fake_inner: list[_FakeInner]
     ):

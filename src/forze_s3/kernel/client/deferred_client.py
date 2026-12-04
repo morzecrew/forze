@@ -673,8 +673,10 @@ class DeferredS3Client(_ForwardingS3Client):
                 if _expired(inner):
                     raise _unavailable()
 
-            # A set replaced between its resolution and here is left to drain.
-            if not inner.retired:
+            # A set replaced between its resolution and here is left to drain, and one gone
+            # stale meanwhile (an invalidate() while it resolved, say) is resolved again: this
+            # caller has not leased it yet. Leases taken before keep draining on it.
+            if not inner.retired and not inner.stale:
                 inner.users += 1
                 return inner
 
