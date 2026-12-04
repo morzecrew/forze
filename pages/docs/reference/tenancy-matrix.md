@@ -47,6 +47,7 @@ A store read under the bound tenant scopes itself — adapters call
 | Postgres | [dynamic read](../data-events/dynamic-read.md) | **refused** ‡ | schema (`query_schema`) | `RoutedPostgresClient` | `dedicated` |
 | Mongo | document, search, counter | `tagged` (column) | collection | `RoutedMongoClient` | `dedicated` |
 | Firestore | document, counter | `tagged` (column) | collection | `RoutedFirestoreClient` | `dedicated` |
+| SQLite | document, counter, series | **none**: every route is deployment-wide | — | — | **`none`** (in-process) |
 | DuckDB | analytics (query-only) | `tagged` (column) | — | — | **`tagged`** (in-process) |
 | ClickHouse | analytics | `tagged` (column) | database | `RoutedClickHouseClient` | `dedicated` |
 | BigQuery | analytics | `tagged` (column) | dataset | `RoutedBigQueryClient` | `dedicated` |

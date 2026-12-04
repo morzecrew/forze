@@ -1,5 +1,8 @@
-from .module import (
+from .deps import (
+    ConfigurableSqliteCounter,
+    ConfigurableSqliteDocument,
     ConfigurableSqliteSeries,
+    ConfigurableSqliteTx,
     SqliteClientDepKey,
     SqliteDepsModule,
     SqliteShutdownHook,
@@ -12,6 +15,9 @@ __all__ = [
     "SqliteDepsModule",
     "SqliteClientDepKey",
     "ConfigurableSqliteSeries",
+    "ConfigurableSqliteDocument",
+    "ConfigurableSqliteTx",
+    "ConfigurableSqliteCounter",
     "SqliteShutdownHook",
     "sqlite_lifecycle_step",
 ]
