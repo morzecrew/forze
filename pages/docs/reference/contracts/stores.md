@@ -290,6 +290,6 @@ no proof that setup is missing. See
 | Cache | Redis | [Redis](../../integrations/redis.md) |
 | Counter | Redis, Postgres, Mongo, Firestore, SQLite | [Redis](../../integrations/redis.md) · [Postgres](../../integrations/postgres.md) · [Mongo](../../integrations/mongo.md) · [Firestore](../../integrations/firestore.md) · [SQLite](../../integrations/sqlite.md#documents-and-counters) |
 | Series | SQLite | [SQLite](../../integrations/sqlite.md) |
-| Object storage | S3, GCS | [S3](../../integrations/s3.md) · [GCS](../../integrations/gcs.md) |
+| Object storage | S3, GCS, local directory | [S3](../../integrations/s3.md) · [GCS](../../integrations/gcs.md) · [Local directory](../../integrations/localfs.md) |
 
 The in-memory mock implements all four for tests.

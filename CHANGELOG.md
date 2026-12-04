@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Object storage in a local directory.** `forze[localfs]` serves the storage contracts from a bucket directory under one absolute root (`LocalFsClient`, `LocalFsDepsModule`, `LocalFsStorageConfig`, `localfs_lifecycle_step`), standard library only. A crash leaves the old object or the new one, never a mix, and startup reaps what it left. POSIX only, not over NFS; presigned URLs and `direct_transfer` specs are refused, and tenancy goes up to `namespace`.
+
 - **Row-level security on Postgres document routes.** `rls=True` sets the module's `session_settings` (tenant, principal or a callable) on every statement, in a transaction, refuses a call missing a value, and checks once that RLS is active on the table.
 
 - **Admin routes for durable runs.** `build_durable_admin_registry` and `attach_durable_admin_routes` list, inspect, cancel and requeue runs. Guards must declare authorization unless `trust_guards=True`; payloads stay out unless `payloads="included"`; a call with no tenant is refused unless `tenant_required=False`.

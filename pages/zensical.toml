@@ -132,6 +132,7 @@ nav = [
             "integrations/clickhouse.md",
             "integrations/duckdb.md",
             "integrations/sqlite.md",
+            "integrations/localfs.md",
         ] },
         { "Messaging" = [
             "integrations/kafka.md",
