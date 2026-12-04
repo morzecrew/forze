@@ -11321,10 +11321,12 @@ review found a cancellation during `BEGIN` that left the connection in a transac
 client in the same process that dropped the first one's file lock, and writes that outlived their
 transaction; D-513 to D-515 record the fixes. A review of the PR and a second independent
 review found six more, recorded in D-517 to D-522, and D-557 records one more from a later
-review.
+review. A further review of the PR found nine, among them counters in an idle spec that were never
+reclaimed and unique-index keys that confused a serialized value with stored bytes; D-563 to D-569
+record the fixes.
 
-**Drift count: 0.** Eighteen entries, D-504 to D-515 and D-517 to D-522: thirteen `discovery`,
-four `spec-gap`, one `irreducible`.
+**Drift count: 0.** Twenty-six entries, D-504 to D-515, D-517 to D-522, D-557 and D-563 to D-569:
+nineteen `discovery`, six `spec-gap`, one `irreducible`.
 
 ## D-504 — A document row's `ref` is a keyed, reversible token of its id (AES-SIV), not an HMAC
 
@@ -11599,6 +11601,102 @@ four `spec-gap`, one `irreducible`.
 - **Evidence:** `tests/unit/test_forze_sqlite/test_sqlite_documents.py::test_the_manager_reports_only_a_read_only_root_as_enforced`
   (red before: the manager was not `ReadOnlyAware`; red again with the answer inverted).
 - **Class:** `spec-gap`, from a review of the PR.
+- **Proposed row:** none.
+
+## D-563 — Lapsed counters of every spec go by a documented purge, beside the per-write sweep
+
+- **Touches:** the counter contract's expiry capability ("reclaimed natively, or by a documented
+  purge"); §5 counters file.
+- **Built:** `SqliteCounter.purge_expired() -> int` deletes the lapsed counters of every spec in
+  `<store>.counters.db`, found by the clear `expires_at` against one cutoff taken at the start, in
+  batches of `SWEEP_BATCH` (100), each batch its own transaction so other calls interleave. It
+  probes the keys first, so locked keys refuse it like every other counter call. Reached as
+  Postgres's is, on the counter admin port (`ctx.counter.admin(spec)`, through the wrappers).
+  Documented in the SQLite page and the stores reference's reclaim table. The per-write sweep of
+  the written spec stays. No lifecycle step: the app schedules the call.
+- **Evidence:** `test_a_purge_deletes_the_lapsed_counters_of_every_spec` (more than one batch, a
+  spec never written again, live and ttl-less rows kept); `test_locked_keys_refuse_counter_calls`.
+  Sabotage: one batch only, ignoring the expiry, skipping the key probe, all killed.
+- **Class:** `spec-gap`, from a review of the PR: the port reported `expiry=True`, but a spec that stops being written kept its
+  lapsed rows forever, so the capability's reclaim half did not hold.
+- **Proposed row:** none. If a scheduled step is wanted, it is a small follow-up mirroring
+  `postgres_counter_purge_lifecycle_step` (one store-wide purge per tick, no tenants).
+
+## D-564 — A stored counter deadline rounds up to the millisecond; reads stay floored
+
+- **Touches:** the counters file's `expires_at INTEGER` (milliseconds); format 1 unchanged.
+- **Built:** a new deadline is stored as the ceiling of `now + ttl` in milliseconds; reads, listing
+  and both sweeps compare against the floor of now. A positive ttl therefore never stores a
+  deadline at or before the write's own millisecond.
+- **Evidence:** `test_a_sub_millisecond_ttl_outlives_the_write_that_sets_it` (frozen clock on an
+  exact millisecond, `ttl=timedelta(microseconds=1)`: alive within that millisecond, lapsed one
+  millisecond on). The format fixture and payload gate are unchanged and green.
+- **Class:** `discovery`, from a review of the PR: flooring both sides let the write's own sweep delete the counter it had just
+  created.
+- **Proposed row:** none.
+
+## D-565 — A counter step is checked against the int64 range before the write
+
+- **Touches:** the counter bounds contract (`validate_counter_value`, "the `by` of an allocation").
+- **Built:** `incr`, `incr_batch` and `decr` check the signed step itself (so `decr` checks `-by`)
+  with `validate_counter_value`, before any transaction; the result check stays.
+- **Evidence:** `test_a_step_outside_the_range_is_refused_even_when_the_sum_is_inside` (stored -1;
+  `incr(by=MAX+1)`, `incr_batch(size=MAX+1)`, `decr(by=MIN)`: each refused with
+  `counter_value_out_of_range`, the stored value unchanged).
+- **Class:** `discovery`, from a review of the PR. None of the Postgres, Redis or mock adapters checks the step up front; the
+  mock checks only the sum and so accepts the same input. Reported, not changed here.
+- **Proposed row:** none.
+
+## D-566 — Unhashable unique-key members are tagged, and compared in one canonical order
+
+- **Touches:** unique `required_indexes` on the SQLite store; the payload encoder's comparison mode.
+- **Built:** each member of a unique key that does not hash is keyed as `(sentinel, canonical
+  bytes)`, so it never equals a stored `bytes` value; hashable members (an aware instant's key
+  included) stay as they are. The comparison encoding (`encode_payload(sort_keys=True)`, used only
+  for these keys) also orders set and frozenset members and the pairs of non-string-keyed mappings.
+  The stored encoding is unchanged.
+- **Evidence:** `test_an_unhashable_value_never_takes_the_unique_value_of_a_stored_one`,
+  `test_equal_unhashable_values_in_another_order_hold_one_unique_value` (colliding set members, so
+  the order is really insertion order), `test_a_unique_index_over_an_instant_and_an_unhashable_value_keys_both`
+  (the old whole-key serialization crashed on the instant key's sentinel).
+- **Class:** `discovery`, from a review of the PR: serializing the whole key made a list and some literal bytes one value,
+  left equal unordered values two, and could not serialize an instant's key.
+- **Proposed row:** none.
+
+## D-567 — A touch or an update lands on the row as stored, not as decoded
+
+- **Touches:** document writes on the SQLite store (`touch`, `update`, `update_many`, `touch_many`).
+- **Built:** the changed fields (with the new revision) are merged onto the stored mapping, so every
+  other field stays exactly as stored, as Postgres writes only the changed columns. The coordinator
+  named touch; the merge site is shared, so update gets the same rule.
+- **Evidence:** `test_a_touch_or_an_update_leaves_the_fields_it_does_not_change_as_stored` (a
+  domain model that lowercases on read; stored "A" stays "A" through a touch and an update, neither
+  refused over the unique index). Sabotage of each leg separately, both killed.
+- **Class:** `discovery`, from a review of the PR: re-encoding the decoded model rewrote normalized fields and could trip a
+  unique index the write did not touch.
+- **Proposed row:** none.
+
+## D-568 — A kernel call outside any transaction waits for the file's lock
+
+- **Touches:** `SealedFile.run`.
+- **Built:** with no transaction in the task's context, `run()` waits for the file's lock, as
+  `fetch()` does, so it never runs inside another task's open root on the shared connection.
+  Chosen over refusing because the kernel tests call it unscoped; every adapter call already runs
+  inside a transaction, and a stale transaction is still refused (`sqlite_transaction_ended`).
+- **Evidence:** `test_a_call_outside_any_transaction_waits_for_another_tasks` (the loose write
+  waits, then survives the holder's rollback).
+- **Class:** `discovery`, from a review of the PR.
+- **Proposed row:** none.
+
+## D-569 — A format-1 store missing its metadata table is unopenable, not a store failure
+
+- **Touches:** the store-format read (`sqlite_store_unopenable` versus `sqlite_store_failed`).
+- **Built:** the `forze_store` columns are checked before the token is read; a missing table or
+  `value` column is refused untouched as "it holds no token key", like a missing row. I/O failures
+  stay `sqlite_store_failed`.
+- **Evidence:** `test_a_file_with_no_token_key_is_refused_untouched` (no row, no table, no column);
+  `test_a_store_path_that_is_a_directory_is_a_store_failure` keeps the I/O case distinct.
+- **Class:** `discovery`, from a review of the PR.
 - **Proposed row:** none.
 
 ## Close-out: `LOCKED` rows
