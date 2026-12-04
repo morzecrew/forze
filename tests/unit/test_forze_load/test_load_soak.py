@@ -853,7 +853,9 @@ class TestSoakRun:
         assert result.summary["stopped"] is None
         assert result.summary["drift"]["server"]["forze_g"]["status"] == "unattributed"
 
-    async def test_windows_stay_back_to_back_beside_a_slow_scrape(self) -> None:
+    def test_windows_stay_back_to_back_beside_a_slow_scrape(
+        self, simulated: Callable[..., RunResult]
+    ) -> None:
         async def slow_metrics(scrape: int) -> httpx.Response:
             await asyncio.sleep(0.12 if scrape > 1 else 0.0)
             return _leaking(scrape)
@@ -872,17 +874,16 @@ class TestSoakRun:
             return httpx.Response(200)
 
         soak = Soak(duration_s=1.2, window_s=0.2, workers=1)
-        began = time.perf_counter()
 
-        result = await run(_plan(), soak, transport=httpx.MockTransport(handler))
-        elapsed = time.perf_counter() - began
+        result = simulated(_plan(), soak, transport=httpx.MockTransport(handler))
 
-        # No gap between windows: their lengths add up to the last one's end.
-        assert sum(row["duration_s"] for row in result.rows) == pytest.approx(
-            result.rows[-1]["t_s"], abs=0.02
+        # On the virtual clock a stalled runner moves nothing, so the windows tile the run
+        # exactly: each closes on schedule and runs its whole 0.2 s from the one before. A
+        # 0.12 s scrape between two windows would cut one short or push every later close.
+        assert [row["t_s"] for row in result.rows] == pytest.approx(
+            [0.2 * n for n in range(1, 7)], abs=1e-3
         )
-        # Six windows and the last scrape; a scrape between windows would add 0.6 s.
-        assert elapsed < 1.7
+        assert [row["duration_s"] for row in result.rows] == pytest.approx([0.2] * 6, abs=1e-3)
         assert all("series" in row["server"] for row in result.rows)
 
     async def test_nothing_is_sent_after_the_last_window_closes(self) -> None:
