@@ -11284,8 +11284,8 @@ Branch `feat/edge-guard`, PR #1062. §5.1–§5.3 and §5.5–§5.7: the guard, 
 checks, the headers, the refusal rendering, the construction checks and `check_edge_guard`. Row
 16 was `OPEN` and is settled here. No `LOCKED` row was departed from.
 
-**Drift count: 1**, a parameter's name. Eleven entries, D-462 to D-470, D-516 and D-570: one
-`irreducible`, three `discovery`, six `spec-gap`, one `drift`.
+**Drift count: 1**, a parameter's name. Twelve entries, D-462 to D-470, D-516, D-570 and
+D-571: one `irreducible`, three `discovery`, seven `spec-gap`, one `drift`.
 
 ## D-462 — The Scalar docs page sends its own Content-Security-Policy
 
@@ -11421,6 +11421,24 @@ checks, the headers, the refusal rendering, the construction checks and `check_e
   each failed it.
 - **Class:** `discovery`, from a review of the PR.
 - **Proposed row:** none; D-462's row gains "and its document's sign-in endpoints" if accepted.
+
+## D-571 — `connect_origins=` names origins the page cannot read from the app's document
+
+- **Touches:** row 16 (`OPEN`), D-570.
+- **Built:** `register_scalar_docs` and `scalar_docs` take `connect_origins`, more origins the
+  page's `connect-src` names. The page reads security schemes from the app's own document only,
+  so a page pointed at a document served elsewhere, or an OpenID Connect provider whose token
+  endpoint is on another origin, had no way to sign in. Each entry must be a plain `http` or
+  `https` origin; a path, another scheme, a template or a source-list separator is refused at
+  registration as `configuration` (`scalar_docs_connect_origin`), since a silently dropped entry
+  would leave the operator with a sign-in that fails in the browser.
+- **Evidence:** `test_origins_named_for_another_document_are_allowed_to_connect` and
+  `test_a_connect_origin_that_is_not_a_plain_origin_is_refused` (six entries) failed before the
+  change. Dropping the origins from the policy, loosening the check to any parseable URL, or not
+  passing them from the registration each failed a test.
+- **Class:** `spec-gap`, from a review of the PR.
+- **Proposed row:** none; D-462's row gains "and the origins `connect_origins=` names" if
+  accepted.
 
 ---
 
