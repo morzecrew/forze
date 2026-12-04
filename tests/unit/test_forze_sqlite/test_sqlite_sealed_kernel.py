@@ -695,6 +695,53 @@ async def test_a_second_task_writing_inside_one_transaction_is_refused(tmp_path:
     await client.close()
 
 
+async def test_a_write_from_outside_an_open_savepoint_is_refused(tmp_path: Path) -> None:
+    client = SqliteClient(directory=tmp_path)
+    file = _file(client)
+    await file.ready(*_keys()[::-1])
+    opened, release = asyncio.Event(), asyncio.Event()
+
+    async def child() -> None:
+        async with file.transaction():
+            await file.run(_put("child"))
+            opened.set()
+            await release.wait()
+            raise RuntimeError("undone")
+
+    async with file.transaction():
+        task = asyncio.create_task(child())
+        await opened.wait()
+        assert [k for k, _ in await _rows(file)] == ["child"], "a read still runs"
+
+        # Inside the child's savepoint, the root's write would go when the child's is undone.
+        with pytest.raises(CoreException) as refused:
+            await file.run(_put("root"))
+
+        release.set()
+
+        with pytest.raises(RuntimeError):
+            await task
+
+        await file.run(_put("after"))
+
+    assert refused.value.code == "sqlite_transaction_concurrent_write"
+    assert [k for k, _ in await _rows(file)] == ["after"]
+
+    async def loose() -> None:
+        await file.run(_put("loose"))
+
+    async with file.transaction():
+        async with file.transaction():
+            await file.run(_put("savepoint"))
+
+            with pytest.raises(CoreException) as inside:
+                await asyncio.create_task(loose())
+
+    assert inside.value.code == "sqlite_transaction_concurrent_write"
+    assert [k for k, _ in await _rows(file)] == ["after", "savepoint"]
+    await client.close()
+
+
 async def test_the_connection_syncs_every_commit_and_holds_the_file(tmp_path: Path) -> None:
     client = SqliteClient(directory=tmp_path)
     file = _file(client)

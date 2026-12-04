@@ -260,14 +260,16 @@ class SealedFile:
         inside another task's on the shared connection.
 
         :raises CoreException: ``precondition`` (``sqlite_transaction_ended``) when this task's
-            transaction ended before *call* ran; ``precondition`` (``sqlite_read_only``) for a
-            write in a read-only transaction; ``infrastructure`` (``sqlite_store_failed``) for
-            any other SQLite or file error.
+            transaction ended before *call* ran; ``precondition``
+            (``sqlite_transaction_concurrent_write``) while another task's savepoint is open in
+            it; ``precondition`` (``sqlite_read_only``) for a write in a read-only transaction;
+            ``infrastructure`` (``sqlite_store_failed``) for any other SQLite or file error.
         """
 
         tx = self._open_tx.get()
 
         if tx is not None:
+            _refuse_another_writer(tx)
             return await self._run(call, tx)
 
         async with self._lock:
@@ -469,7 +471,9 @@ class SealedFile:
         so it never sees another task's uncommitted writes on the shared connection."""
 
         if self.in_transaction():
-            return await self.run(call)
+            # A read is not refused while another task's savepoint is open: it changes nothing
+            # that savepoint could undo.
+            return await self._run(call, self._open_tx.get())
 
         async with self._lock:
             return await self._run(call, None)
@@ -528,20 +532,10 @@ class SealedFile:
 
     @asynccontextmanager
     async def _savepoint(self, tx: _Tx) -> AsyncIterator[None]:
-        task = asyncio.current_task()
-
-        # Savepoints nest within one task. Another task's on top would be released or undone
-        # out of order by either, so a second writer inside one transaction is refused.
-        if tx.writers and tx.writers[-1] is not task:
-            raise exc.precondition(
-                "Another task is writing inside this transaction; write from one task at a "
-                "time, or give each its own transaction",
-                code=TRANSACTION_CONCURRENT_WRITE_CODE,
-            )
-
+        _refuse_another_writer(tx)
         tx.savepoints += 1
         name = f"forze_{tx.savepoints}"
-        tx.writers.append(task)
+        tx.writers.append(asyncio.current_task())
 
         try:
             try:
@@ -553,11 +547,27 @@ class SealedFile:
                 raise
 
             # Shielded: a RELEASE cancelled while queued would leave the savepoint open, and the
-            # root's later writes inside it.
-            await asyncio.shield(self.run(lambda conn: _release_savepoint(conn, tx, name)))
+            # root's later writes inside it. The shield runs it as a task of its own, which owns
+            # no savepoint, so it skips the writer check.
+            await asyncio.shield(self._run(lambda conn: _release_savepoint(conn, tx, name), tx))
 
         finally:
             tx.writers.pop()
+
+
+# ....................... #
+
+
+def _refuse_another_writer(tx: _Tx) -> None:
+    # Savepoints nest within one task. Another task's write, a savepoint or a bare statement,
+    # would land inside the open one and be released or undone with it by a task that does
+    # not own it. Once the transaction has ended, the call is refused as ended instead.
+    if tx.writers and tx.writers[-1] is not asyncio.current_task() and not tx.ended:
+        raise exc.precondition(
+            "Another task is writing inside this transaction; write from one task at a "
+            "time, or give each its own transaction",
+            code=TRANSACTION_CONCURRENT_WRITE_CODE,
+        )
 
 
 # ....................... #
