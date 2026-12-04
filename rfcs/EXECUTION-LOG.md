@@ -11599,9 +11599,9 @@ battery to extend.
 
 ---
 
-# Unit 64 · RFC 0096 P2 — body caps
+# Unit 64 · RFC 0096 P2 — body caps (#1072)
 
-Branch `feat/edge-body-caps`. §5.4: `max_body` and `body_limits` on the guard's existing
+Branch `feat/edge-body-caps`, PR #1072. §5.4: `max_body` and `body_limits` on the guard's existing
 signature, the `Content-Length` refusal, the counting `receive`, the 413 and its
 `Connection: close`, and the startup check over `body_limits` templates; the §6 tests,
 including the real-uvicorn one, which lives in `tests/integration/test_forze_fastapi/` and
