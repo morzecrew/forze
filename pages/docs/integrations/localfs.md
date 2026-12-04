@@ -60,6 +60,11 @@ left behind. Bucket names follow S3's rules, 3–63 characters from `a-z 0-9 . -
 refused before it touches the filesystem. Create bucket directories yourself, as you would
 provision S3 buckets: listing a missing one is a `configuration` error.
 
+A bucket, and every directory the store makes inside it, must be a real directory. A symlink at
+any of those levels is refused with `configuration` (`localfs_not_a_directory`), so nothing the
+store writes, reads or reaps lands outside the root. To keep the store on another disk, point
+the root there: the root itself may be a symlink.
+
 ## What it provides
 
 | Contract | Operations | Keyed by |

@@ -133,7 +133,7 @@ class LocalFsClient(ObjectStorageClientPort):
     # ....................... #
 
     async def bucket_exists(self, bucket: str) -> bool:
-        return await self._run(self._bucket(bucket).is_dir)
+        return await self._run(disk.is_bucket, self._bucket(bucket))
 
     async def create_bucket(self, bucket: str) -> None:
         await self._run(disk.make_bucket, self._bucket(bucket))

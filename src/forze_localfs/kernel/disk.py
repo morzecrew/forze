@@ -18,6 +18,7 @@ import json
 import os
 import re
 import shutil
+import stat
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any, BinaryIO, Final
@@ -25,7 +26,7 @@ from typing import Any, BinaryIO, Final
 import attrs
 
 from forze.application.integrations.storage.client import overwrite_precondition_failed
-from forze.base.exceptions import CoreException, exc
+from forze.base.exceptions import CoreException, ExceptionKind, exc
 from forze.base.primitives import utcnow, uuid7
 
 try:
@@ -100,9 +101,23 @@ def bucket_dir(root: Path, bucket: str) -> Path:
 
 
 def make_bucket(bucket: Path) -> None:
-    """Create a bucket's directory if it is missing."""
+    """Create a bucket's directory if it is missing.
+
+    :raises CoreException: ``configuration`` (``localfs_not_a_directory``) when something other
+        than a real directory, a symlink included, is already there.
+    """
 
     _mkdir(bucket)
+
+
+def is_bucket(bucket: Path) -> bool:
+    """Whether *bucket* is a real directory; a symlink to one is not."""
+
+    try:
+        return stat.S_ISDIR(os.lstat(bucket).st_mode)
+
+    except FileNotFoundError:
+        return False
 
 
 # ....................... #
@@ -117,9 +132,13 @@ class _Object:
 
     @classmethod
     def of(cls, bucket: Path, key: str) -> "_Object":
-        digest = hashlib.sha256(key.encode()).hexdigest()
+        """*key*'s files under *bucket*, refusing a symlink at any directory level on the way."""
 
-        return cls(dir=bucket / "objects" / digest[:2], digest=digest)
+        digest = hashlib.sha256(key.encode()).hexdigest()
+        obj = cls(dir=bucket / "objects" / digest[:2], digest=digest)
+        _refuse_links(bucket, obj.dir.parent, obj.dir)
+
+        return obj
 
     @property
     def record(self) -> Path:
@@ -148,8 +167,48 @@ def _missing(key: str) -> CoreException:
 
 
 def _require_bucket(bucket: Path) -> None:
-    if not bucket.is_dir():
+    if not is_bucket(bucket):
+        _refuse_links(bucket)
+
         raise exc.configuration(f"Directory store bucket {bucket.name!r} not found.")
+
+
+def _not_a_directory(path: Path) -> CoreException:
+    return exc.configuration(
+        f"Directory store path {str(path)!r} is not a real directory. Every level below the root "
+        "must be one, never a symlink; to keep the store on another disk, point the root there.",
+        code="localfs_not_a_directory",
+    )
+
+
+def _refuse_links(*paths: Path) -> None:
+    """Refuse any of *paths*, shallowest first, that exists as anything but a real directory."""
+
+    for path in paths:
+        try:
+            mode = os.lstat(path).st_mode
+
+        except FileNotFoundError:
+            continue
+
+        if not stat.S_ISDIR(mode):
+            raise _not_a_directory(path)
+
+
+def _entries(directory: Path, *, dirs: bool) -> list[Path]:
+    """The real subdirectories, or else the regular files, of *directory*; never what a symlink
+    points at. Empty when *directory* is missing."""
+
+    try:
+        with os.scandir(directory) as entries:
+            return [
+                Path(entry.path)
+                for entry in entries
+                if (entry.is_dir if dirs else entry.is_file)(follow_symlinks=False)
+            ]
+
+    except FileNotFoundError:
+        return []
 
 
 def _unlink(path: Path) -> None:
@@ -173,6 +232,9 @@ def _mkdir(path: Path) -> None:
         path.mkdir(mode=0o700)
 
     except FileExistsError:
+        if not is_bucket(path):
+            raise _not_a_directory(path) from None
+
         return
 
     _fsync_dir(path.parent)
@@ -193,13 +255,21 @@ def _write_new(path: Path, data: bytes) -> None:
         os.close(fd)
 
 
+def _open(path: Path) -> BinaryIO:
+    """Open *path* for reading; a symlink fails with ``ELOOP`` rather than being followed."""
+
+    return open(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), "rb")
+
+
 def _read(path: Path) -> Record | None:
     try:
-        with open(path, "rb") as source:
-            record: Record = json.load(source)
+        source = _open(path)
 
     except FileNotFoundError:
         return None
+
+    with source:
+        record: Record = json.load(source)
 
     return record
 
@@ -443,7 +513,7 @@ def open_object(bucket: Path, key: str) -> tuple[Record, BinaryIO]:
 
     while record is not None:
         try:
-            return record, open(path.parent / record["blob"], "rb")
+            return record, _open(path.parent / record["blob"])
 
         except FileNotFoundError:
             fresh = _read(path)
@@ -552,10 +622,15 @@ def list_records(bucket: Path, prefix: str) -> list[Record]:
     """
 
     _require_bucket(bucket)
+    objects = bucket / "objects"
+    _refuse_links(objects)
     records = [
         record
-        for path in bucket.glob("objects/*/*.json")
-        if (record := _read(path)) is not None and record["key"].startswith(prefix)
+        for prefix_dir in _entries(objects, dirs=True)
+        for path in _entries(prefix_dir, dirs=False)
+        if path.suffix == ".json"
+        and (record := _read(path)) is not None
+        and record["key"].startswith(prefix)
     ]
 
     return sorted(records, key=lambda record: str(record["key"]))
@@ -567,6 +642,7 @@ def list_records(bucket: Path, prefix: str) -> list[Record]:
 def _upload_dir(bucket: Path, key: str, upload_id: str) -> Path:
     if _UPLOAD_ID.fullmatch(upload_id):
         upload = bucket / "uploads" / upload_id
+        _refuse_links(bucket, upload.parent, upload)
         stored = _read(upload / "upload.json")
 
         if stored is not None and stored["key"] == key:
@@ -618,7 +694,9 @@ def list_parts(bucket: Path, key: str, upload_id: str) -> list[tuple[int, int]]:
     upload = _upload_dir(bucket, key, upload_id)
 
     return sorted(
-        (int(part.name), part.stat().st_size) for part in upload.iterdir() if part.name.isdigit()
+        (int(part.name), part.lstat().st_size)
+        for part in _entries(upload, dirs=False)
+        if part.name.isdigit()
     )
 
 
@@ -629,11 +707,13 @@ def list_uploads(bucket: Path, key: str) -> list[str]:
     """
 
     _require_bucket(bucket)
+    uploads = bucket / "uploads"
+    _refuse_links(uploads)
 
     return sorted(
-        path.parent.name
-        for path in bucket.glob("uploads/*/upload.json")
-        if (_read(path) or {}).get("key") == key
+        upload.name
+        for upload in _entries(uploads, dirs=True)
+        if (_read(upload / "upload.json") or {}).get("key") == key
     )
 
 
@@ -664,7 +744,7 @@ def complete_upload(
 
     def chunks() -> Iterator[bytes]:
         for path in paths:
-            with open(path, "rb") as part:
+            with _open(path) as part:
                 yield from _chunks(part)
 
     put(
@@ -686,8 +766,11 @@ def abort_upload(bucket: Path, key: str, upload_id: str) -> None:
     try:
         upload = _upload_dir(bucket, key, upload_id)
 
-    except CoreException:
-        return
+    except CoreException as refused:
+        if refused.kind is ExceptionKind.NOT_FOUND:
+            return
+
+        raise
 
     shutil.rmtree(upload, ignore_errors=True)
 
@@ -699,30 +782,61 @@ def sweep(root: Path) -> int:
     """Reap the orphan blobs and temp files crashed writers left under every bucket of *root*.
 
     Only files this module names are touched: under a directory with a valid bucket name, in the
-    ``<hh>`` directory their digest names, with a blob's or a temp's name. A root shared with
-    anything else keeps its files. A file is reaped only once its ``flock`` is taken without
-    waiting, so a live writer's blob, in this process or another, is skipped; then only if the
-    object's record, read under the object's exclusive lock, does not name it. That lock is not
-    waited for either: an object mid-write is left for the next sweep. Unfinished uploads are
-    left for their abort.
+    ``<hh>`` directory their digest names, with a blob's or a temp's name, and never through a
+    symlink. A root shared with anything else keeps its files. A file is reaped only once its
+    ``flock`` is taken without waiting, so a live writer's blob, in this process or another, is
+    skipped; then only if the object's record, read under the object's exclusive lock, does not
+    name it. That lock is not waited for either: an object mid-write is left for the next sweep.
+    A file that cannot be examined is left too. Unfinished uploads are left for their abort.
 
     :returns: How many files were reaped.
     """
 
-    return sum(
-        _reap_if_orphan(path)
-        for bucket in root.iterdir()
-        if _is_bucket_name(bucket.name)
-        for path in bucket.glob("objects/*/*")
-        if (name := _LEFTOVER.fullmatch(path.name)) and path.parent.name == name[1][:2]
-    )
+    reaped = 0
+
+    for bucket in _entries(root, dirs=True):
+        if not _is_bucket_name(bucket.name):
+            continue
+
+        for path in _leftovers(bucket):
+            try:
+                reaped += _reap_if_orphan(path)
+
+            except OSError:
+                continue
+
+    return reaped
+
+
+def _leftovers(bucket: Path) -> Iterator[Path]:
+    """The files under *bucket* named as a blob or a temp in the ``<hh>`` their digest names,
+    skipping what sits behind a symlink or in a directory that cannot be read."""
+
+    objects = bucket / "objects"
+
+    try:
+        prefix_dirs = _entries(objects, dirs=True) if is_bucket(objects) else []
+
+    except OSError:
+        return
+
+    for prefix_dir in prefix_dirs:
+        try:
+            files = _entries(prefix_dir, dirs=False)
+
+        except OSError:
+            continue
+
+        for path in files:
+            if (name := _LEFTOVER.fullmatch(path.name)) and prefix_dir.name == name[1][:2]:
+                yield path
 
 
 def _reap_if_orphan(path: Path) -> bool:
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
 
-    except OSError:  # gone since the listing, or not a file this module wrote
+    except FileNotFoundError:
         return False
 
     try:

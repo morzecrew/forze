@@ -503,3 +503,202 @@ async def test_wired_ports_round_trip(client: LocalFsClient, bucket: Path) -> No
 
     assert (await query.download(stored.key)).data == b"hello"
     assert (await query.head(stored.key)).etag == hashlib.sha256(b"hello").hexdigest()
+
+
+# ....................... #
+# Symlinks: every directory level below the root must be a real directory.
+
+
+@pytest.fixture
+def elsewhere(tmp_path: Path) -> Path:
+    path = tmp_path / "elsewhere"
+    path.mkdir()
+
+    return path
+
+
+async def test_a_symlinked_bucket_is_refused(
+    client: LocalFsClient, root: Path, elsewhere: Path
+) -> None:
+    (root / "files").symlink_to(elsewhere, target_is_directory=True)
+
+    assert not await client.bucket_exists("files")
+
+    for call in (
+        client.upload_bytes("files", "k", b"x"),
+        client.list_objects("files"),
+        client.create_bucket("files"),
+        client.create_multipart_upload("files", "k"),
+    ):
+        with pytest.raises(CoreException) as refused:
+            await call
+
+        assert refused.value.code == "localfs_not_a_directory"
+
+    assert list(elsewhere.rglob("*")) == []
+
+
+@pytest.mark.parametrize("level", ["objects", "hh", "uploads"])
+async def test_a_symlinked_directory_inside_a_bucket_is_refused_on_write(
+    client: LocalFsClient, bucket: Path, elsewhere: Path, level: str
+) -> None:
+    digest = hashlib.sha256(b"k").hexdigest()
+    link = {
+        "objects": bucket / "objects",
+        "hh": bucket / "objects" / digest[:2],
+        "uploads": bucket / "uploads",
+    }[level]
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.symlink_to(elsewhere, target_is_directory=True)
+
+    write = (
+        client.create_multipart_upload("files", "k")
+        if level == "uploads"
+        else client.upload_bytes("files", "k", b"x")
+    )
+
+    with pytest.raises(CoreException) as refused:
+        await write
+
+    assert refused.value.kind is ExceptionKind.CONFIGURATION
+    assert refused.value.code == "localfs_not_a_directory"
+    assert list(elsewhere.rglob("*")) == []
+
+
+async def test_reads_never_follow_a_symlink(
+    client: LocalFsClient, bucket: Path, tmp_path: Path
+) -> None:
+    secret = tmp_path / "secret.txt"
+    secret.write_bytes(b"outside the root")
+    await client.upload_bytes("files", "k", b"inside")
+    [record] = _records(bucket)
+    blob = next(bucket.glob(f"objects/*/{record['blob']}"))
+    blob.unlink()
+    blob.symlink_to(secret)
+
+    with pytest.raises(CoreException) as refused:
+        await client.download_bytes("files", "k")
+
+    assert refused.value.kind is ExceptionKind.INFRASTRUCTURE
+
+
+async def test_the_sweep_never_descends_through_a_symlink(root: Path, tmp_path: Path) -> None:
+    digest = "ab" + "0" * 62
+    leftover = f"{digest}.{_ID}"
+    outside = tmp_path / "outside"
+
+    for target in (outside / "bucket", outside / "objects", outside / "hh"):
+        (target / "objects" / "ab").mkdir(parents=True)
+        (target / "objects" / "ab" / leftover).write_bytes(b"theirs")
+        (target / "ab").mkdir()
+        (target / "ab" / leftover).write_bytes(b"theirs")
+
+    (root / "linked").symlink_to(outside / "bucket", target_is_directory=True)
+    (root / "files").mkdir()
+    (root / "files" / "objects").symlink_to(outside / "objects" / "objects", target_is_directory=True)
+    (root / "other" / "objects").mkdir(parents=True)
+    (root / "other" / "objects" / "ab").symlink_to(outside / "hh" / "ab", target_is_directory=True)
+
+    assert disk.sweep(root) == 0
+    assert sorted(p.read_bytes() for p in outside.rglob(leftover)) == [b"theirs"] * 6
+
+
+def _snapshot(path: Path) -> dict[str, bytes]:
+    return {str(p.relative_to(path)): p.read_bytes() for p in path.rglob("*") if p.is_file()}
+
+
+@pytest.mark.parametrize("level", ["bucket", "objects", "hh", "uploads", "upload"])
+async def test_every_call_refuses_a_directory_moved_behind_a_symlink(
+    client: LocalFsClient, bucket: Path, elsewhere: Path, level: str
+) -> None:
+    await client.upload_bytes("files", "k", b"x")
+    upload_id = await client.create_multipart_upload("files", "k")
+    await client.upload_multipart_part("files", "k", upload_id=upload_id, part_number=1, data=b"p")
+    digest = hashlib.sha256(b"k").hexdigest()
+    moved = {
+        "bucket": bucket,
+        "objects": bucket / "objects",
+        "hh": bucket / "objects" / digest[:2],
+        "uploads": bucket / "uploads",
+        "upload": bucket / "uploads" / upload_id,
+    }[level]
+    target = elsewhere / "moved"
+    moved.rename(target)
+    moved.symlink_to(target, target_is_directory=True)
+    before = _snapshot(target)
+
+    part = [ObjectStoragePartInfo(part_number=1)]
+    on_objects = {
+        "download": lambda: client.download_bytes("files", "k"),
+        "head": lambda: client.head_object("files", "k"),
+        "tags": lambda: client.put_object_tags("files", "k", {"a": "b"}),
+        "delete": lambda: client.delete_object("files", "k"),
+        "upload": lambda: client.upload_bytes("files", "k", b"y"),
+    }
+    on_upload = {
+        "part": lambda: client.upload_multipart_part(
+            "files", "k", upload_id=upload_id, part_number=2, data=b"q"
+        ),
+        "parts": lambda: client.list_multipart_parts("files", "k", upload_id=upload_id),
+        "complete": lambda: client.complete_multipart_upload(
+            "files", "k", upload_id=upload_id, parts=part
+        ),
+        "abort": lambda: client.abort_multipart_upload("files", "k", upload_id=upload_id),
+    }
+    calls = {
+        "bucket": {
+            **on_objects,
+            **on_upload,
+            "list": lambda: client.list_objects("files"),
+            "uploads": lambda: client.list_multipart_uploads("files", "k"),
+        },
+        "objects": {**on_objects, "list": lambda: client.list_objects("files")},
+        "hh": on_objects,
+        "uploads": {
+            **on_upload,
+            "uploads": lambda: client.list_multipart_uploads("files", "k"),
+            "create": lambda: client.create_multipart_upload("files", "k"),
+        },
+        "upload": on_upload,
+    }[level]
+
+    for name, call in calls.items():
+        with pytest.raises(CoreException) as refused:
+            await call()
+
+        assert refused.value.code == "localfs_not_a_directory", name
+
+    assert _snapshot(target) == before
+
+
+@pytest.mark.skipif(_AS_ROOT, reason="root reads through any mode")
+async def test_the_sweep_skips_what_it_cannot_read(client: LocalFsClient, root: Path) -> None:
+    # Another user's directories in a shared root: startup must not fail on them.
+    digest = "ab" + "0" * 62
+    orphan = root / "files" / "objects" / "ab" / f"{digest}.{_ID}"
+    unopenable = orphan.with_name(f"{orphan.name}.tmp")
+    unreadable = [root / "theirs", root / "files" / "objects" / "cd", unopenable]
+
+    for path in [*unreadable[:2], orphan.parent]:
+        path.mkdir(parents=True)
+
+    for path in (orphan, unreadable[2]):
+        path.write_bytes(b"orphan")
+
+    for path in unreadable:
+        path.chmod(0)
+
+    try:
+        assert disk.sweep(root) == 1
+        assert not orphan.exists()
+        assert unopenable.exists()
+
+        # A listing that cannot see every object fails rather than answer short.
+        with pytest.raises(CoreException) as failed:
+            await client.list_objects("files")
+
+        assert failed.value.code == "localfs_io_failed"
+
+    finally:
+        for path in unreadable:
+            path.chmod(0o700)

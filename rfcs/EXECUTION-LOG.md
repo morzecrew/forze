@@ -13507,11 +13507,12 @@ Branch `feat/localfs-storage`, PR #1082. §12's P3: §5.4, the battery seat, the
 localfs page. None of P3's rows (16 to 24) was `OPEN`, so none is settled here. No `LOCKED` row
 was departed from.
 
-**Drift count: 1.** Fourteen entries, D-602 to D-615: eleven `spec-gap`, two `discovery`, one
+**Drift count: 1.** Fifteen entries, D-602 to D-616: twelve `spec-gap`, two `discovery`, one
 `drift`. The drift is row 18's shared lock for readers, dropped because `flock` let a stream of
 readers hold off every writer (D-614). One `discovery` is a window the sweep rule leaves between a
 writer creating its temp file and locking it (D-604); the other is a sweep that reaped files the
-store never wrote (D-606). An independent review of the branch found both D-606 and D-614. Most
+store never wrote (D-606). An independent review of the branch found both D-606 and D-614, and
+a review of the PR found symlinks that led writes and the sweep out of the root (D-616). Most
 of the gaps are names and lifetimes for files the RFC implies but does not name: the lock file,
 the temp files and the upload directory's contents. Thirty-seven deliberate breaks of
 `src/forze_localfs`, one per behaviour, each failed a test.
@@ -13733,6 +13734,37 @@ the temp files and the upload directory's contents. Thirty-seven deliberate brea
 - **Class:** `spec-gap`; the directory `fsync` was raised by a review of the branch.
 - **Proposed row:** none.
 
+## D-616 — No symlink below the root
+
+- **Touches:** row 17 (`LOCKED`): no key reaches outside the root; row 22 (`ASSUMED`): the root is
+  an absolute, existing, writable directory; D-606.
+- **Built:** a bucket was accepted by `is_dir()`, which follows symlinks, and `_mkdir` reused
+  whatever already stood at a path. A symlink at `<bucket>`, `objects/`, `objects/<hh>/`,
+  `uploads/` or an upload's directory therefore sent writes outside the root, and the sweep, which
+  walked with `iterdir` and `glob`, reaped store-named files wherever such a link pointed. Every
+  directory level below the root is now checked with `lstat` and refused unless it is a real
+  directory: `configuration`, `localfs_not_a_directory`, on writes, reads, tag updates, deletes and
+  uploads alike, and `_mkdir` refuses an existing symlink instead of reusing it. Records, blobs and
+  parts open with `O_NOFOLLOW`, so a symlinked file fails with `localfs_io_failed` rather than
+  serving another file's bytes. Listing and the sweep walk with `os.scandir` and never follow a
+  link; a symlinked `<hh>` is skipped by both. The sweep also skips a directory it cannot read,
+  as `glob` did, so another user's directory in a shared root cannot fail startup. A listing
+  that meets one now fails with `localfs_io_failed`; `glob` skipped it and answered short. The
+  root itself may be a symlink, which is how a store goes on another disk.
+- **Evidence:** `test_localfs_client.py::test_a_symlinked_bucket_is_refused`,
+  `test_a_symlinked_directory_inside_a_bucket_is_refused_on_write` (`objects`, `<hh>`, `uploads`),
+  `test_reads_never_follow_a_symlink` and `test_the_sweep_never_descends_through_a_symlink` all
+  failed before the change: the bucket was reported present, the writes landed in the link's
+  target, the read returned the target's bytes, and the sweep reaped three files behind links.
+  `test_every_call_refuses_a_directory_moved_behind_a_symlink` covers reads, tag updates,
+  deletes, listings and every upload call at each level. `test_the_sweep_skips_what_it_cannot_read`
+  passed on the `glob` walk and failed on the first `scandir` one, which raised
+  `PermissionError`.
+- **Class:** `spec-gap`, from a review of the PR: the RFC checks the root and is silent on what
+  stands below it.
+- **Proposed row:** 22 amendment `ASSUMED` — every directory below the root must be a real
+  directory; a symlink there is refused with `configuration`. The root may be a symlink.
+
 ## Close-out: `LOCKED` rows
 
 - **Row 3, honored.** `LocalFsDepsModule` derives each storage's tier through
@@ -13743,7 +13775,8 @@ the temp files and the upload directory's contents. Thirty-seven deliberate brea
 - **Row 17, honored.** Records are `<root>/<bucket>/objects/<hh>/<digest>.json` and blobs
   `<digest>.<blob id>` beside them, where `<digest>` is the SHA-256 of the key and the key is a
   record field. No key reaches a path component: `test_no_key_reaches_outside_the_bucket` writes
-  `../../escape`, `/etc/passwd` and others and finds every file under `objects/`. The lock file
-  and temp files (D-602, D-603) sit beside those names without changing them.
+  `../../escape`, `/etc/passwd` and others and finds every file under `objects/`, and no symlink
+  below the root is followed (D-616). The lock file and temp files (D-602, D-603) sit beside
+  those names without changing them.
 - **Row 24, honored.** P3 was built after P2 (#1070) shipped.
 - **Rows 1 and 13** are not touched: a directory store has no credentials and no endpoint.
