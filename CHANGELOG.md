@@ -43,6 +43,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **An allowed origin written with its default port matches the browser's.** `CookieCsrf`, `AllowlistCORSMiddleware`, the realtime WebSocket and the edge guard's `cross_origins` drop `:443` from an `https` entry and `:80` from an `http` one, so `https://app.example:443` admits `Origin: https://app.example`; it matched nothing. `EdgeGuardMiddleware.origins` still refuses a default port.
+- **A wildcard host in an origin allowlist is refused.** An entry such as `https://*.example.com` in `allowed_origins`, `cross_origins` or `EdgeGuardMiddleware.origins` raises `configuration` at construction; it was taken as an exact origin and matched nothing. A port range or `*` on a loopback host is unchanged.
 - **Counters refuse a `bool` or a non-integer value or step.** `reset(True)` stored a boolean on the mock, Mongo and Firestore, and `decr(by=True)` decremented by one. A counter value or step must now be a Python `int`, checked by the new `validate_counter_integer`: a `bool`, a `float` or a numpy integer is refused as `precondition` (convert a numpy value with `int(...)` first).
 - **The mock and Firestore counters check a step against the range.** `incr(by=2**63)` on a counter at -1 stored the largest value, where every other backend refuses the step; it is now refused with `counter_value_out_of_range` and nothing is stored.
 - **`LoggingMiddleware` logs a client disconnect as one.** A `ClientDisconnect` raised below it is logged at `info` as `Client disconnected` and answered with nothing; it was logged as a critical unhandled exception and answered with a 500.
