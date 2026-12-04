@@ -7,8 +7,9 @@ consume); ``challenge`` starts the TOTP enrolment of an enrolment ticket.
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
+from unittest.mock import MagicMock
 from uuid import UUID, uuid4
 
 import pytest
@@ -26,14 +27,16 @@ from forze.application.contracts.authn import (
     PasswordFactor,
     RecoveryCodeFactor,
     TotpFactor,
+    login_digest,
     principal_digest,
 )
 from forze.application.contracts.authn.admission import current_authn_admission
 from forze.application.execution import ExecutionContext
 from forze.application.integrations.authn import LockoutConfig, LoginLockoutGuard
-from forze.base.exceptions import CoreException
+from forze.base.exceptions import CoreException, exc
 from forze.base.primitives import FrozenTimeSource, monotonic
 from forze.testing import context_from_deps
+from forze_identity.authn.adapters import PasswordAccountKnowledgeFactor
 from forze_identity.authn.adapters.mfa import MfaAdapter
 from forze_identity.authn.application.specs import password_account_spec
 from forze_identity.authn.services import (
@@ -47,6 +50,7 @@ from forze_identity.authn.services import (
 )
 from forze_mock import MockDepsModule, MockState
 from forze_mock.adapters.counter import MockCounterAdapter
+from tests.support.knowledge_factor import AppKnowledge
 from tests.support.second_factor_conformance import (
     challenge_store,
     code_for,
@@ -178,8 +182,10 @@ class TestBegin:
     async def test_a_factor_the_policy_does_not_offer_is_never_asked(self) -> None:
         env = _Env(
             policy=MfaPolicy(mode="optional", factors=frozenset({"password"})),
-            password_svc=_HASHER,
-            pa_qry=context_from_deps(MockDepsModule()()).doc.query(password_account_spec),
+            knowledge=PasswordAccountKnowledgeFactor(
+                password_svc=_HASHER,
+                pa_qry=context_from_deps(MockDepsModule()()).doc.query(password_account_spec),
+            ),
         )
         principal = uuid4()
 
@@ -575,6 +581,129 @@ class TestFirstFactorContext:
         assert AuthnEventKind.SECOND_FACTOR_REQUIRED not in env.sink.kinds()
 
 
+def _passkey_first(principal: UUID, at: datetime) -> AuthnResult:
+    """A passkey login that did not verify its user, checked at *at*."""
+
+    context = AuthnContext(amr=frozenset({"hwk"}), auth_time=at)
+
+    return AuthnResult(identity=AuthnIdentity(principal_id=principal, context=context))
+
+
+_PASSWORD = MfaPolicy(mode="optional", factors=frozenset({"password"}))
+_NAMES = ("Alice", "alice", "alice@example.com")
+"""Logins the app's secret opens; the first two are one login up to case."""
+
+
+class TestKnowledgeFactor:
+    """The ``password`` factor answered by a knowledge factor of the app's own."""
+
+    def _env(self, **kwargs: Any) -> tuple[_Env, MagicMock]:
+        env = _Env()
+        spy = MagicMock(wraps=env.guard)
+        app = AppKnowledge(secret="right", names=_NAMES, **kwargs)
+        env.mfa = env.adapter(policy=_PASSWORD, knowledge=app, lockout=spy)
+
+        return env, spy
+
+    @pytest.mark.parametrize("holds", [True, False])
+    async def test_password_is_listed_only_for_a_principal_holding_a_secret(
+        self, holds: bool
+    ) -> None:
+        env, _ = self._env(holds=holds)
+
+        with frozen_clock() as clock:
+            pending = await env.mfa.begin(_passkey_first(uuid4(), clock.instant), lockout_key=_KEY)
+
+        if holds:
+            assert pending is not None and pending.factors == ("password",)
+
+        else:
+            # Optional, with nothing the principal could answer: the passkey logs in alone.
+            assert pending is None
+
+    async def test_a_right_secret_completes_the_passkeys_login(self) -> None:
+        env, spy = self._env()
+        principal = uuid4()
+
+        with frozen_clock() as clock:
+            passkey_at = clock.instant
+            pending = await env.mfa.begin(_passkey_first(principal, passkey_at), lockout_key=_KEY)
+            assert pending is not None
+            clock.instant += timedelta(minutes=2)
+
+            result = await env.mfa.verify(pending.ticket, PasswordFactor(password="right"))
+
+        context = result.identity.context
+        assert context is not None
+        assert context.amr == frozenset({"hwk", "pwd", "mfa"})
+        assert context.auth_time == passkey_at
+        # The ticket's key and the logins reset; the principal's only expires.
+        resets = [call.args[0] for call in spy.record_success.call_args_list]
+        assert resets == [_KEY, login_digest("alice"), login_digest("alice@example.com")]
+        assert env.sink.kinds()[-1] is AuthnEventKind.LOGIN_SUCCEEDED
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            None,
+            exc.authentication("The key file did not open", code="key_file_refused"),
+            ValueError("MAC check failed"),
+            exc.internal("Key file corrupt"),
+        ],
+        ids=["wrong", "authentication", "value-error", "internal"],
+    )
+    async def test_a_failed_check_counts_on_every_key_of_the_ticket(
+        self, error: Exception | None
+    ) -> None:
+        env, spy = self._env(error=error)
+        principal = uuid4()
+
+        with frozen_clock() as clock:
+            pending = await env.mfa.begin(_passkey_first(principal, clock.instant), lockout_key=_KEY)
+            assert pending is not None
+
+            with pytest.raises(Exception) as raised:
+                await env.mfa.verify(pending.ticket, PasswordFactor(password="wrong"))
+
+        counted = [call.args[0] for call in spy.record_failure.call_args_list]
+        keys = [_KEY, principal_digest(principal), login_digest("alice")]
+        assert counted == [*keys, login_digest("alice@example.com")]
+        assert env.sink.kinds()[-1] is AuthnEventKind.LOGIN_FAILED
+        assert env.sink.events[-1].details == {"stage": "second_factor", "factor": "password"}
+
+        if error is None or (
+            isinstance(error, CoreException) and error.kind.value == "authentication"
+        ):
+            assert isinstance(raised.value, CoreException)
+            assert raised.value.code == "invalid_credentials"
+
+        else:
+            # Counted, then raised as it is.
+            assert raised.value is error
+
+    @pytest.mark.parametrize(
+        "error",
+        [exc.infrastructure("Key store unreachable"), exc.timeout("Deadline elapsed")],
+        ids=["infrastructure", "timeout"],
+    )
+    async def test_an_outage_of_the_apps_store_counts_nothing(self, error: CoreException) -> None:
+        env, spy = self._env(error=error)
+
+        with frozen_clock() as clock:
+            pending = await env.mfa.begin(_passkey_first(uuid4(), clock.instant), lockout_key=_KEY)
+            assert pending is not None
+
+            with pytest.raises(CoreException) as raised:
+                await env.mfa.verify(pending.ticket, PasswordFactor(password="right"))
+
+            # The attempt is spent all the same.
+            assert await env.attempts(pending.ticket) == 1
+
+        assert raised.value is error
+        spy.record_failure.assert_not_called()
+        assert AuthnEventKind.LOGIN_FAILED not in env.sink.kinds()
+
+
 class TestConstruction:
     def test_it_refuses_to_run_without_a_lockout_unless_acknowledged(self) -> None:
         env = _Env()
@@ -592,6 +721,13 @@ class TestConstruction:
             _Env().adapter(**{missing: None})
 
         assert refused.value.code == "mfa_factor_unwired"
+
+    def test_it_refuses_a_password_the_policy_offers_without_a_knowledge_factor(self) -> None:
+        with pytest.raises(CoreException) as refused:
+            _Env().adapter(policy=_PASSWORD)
+
+        assert refused.value.code == "mfa_factor_unwired"
+        assert "knowledge_factors" in refused.value.summary
 
     def test_it_refuses_passkeys_the_policy_offers_without_their_ceremonies(self) -> None:
         # A route that only enables the method passes the module's check and stops here.

@@ -6,6 +6,7 @@ implementations under :mod:`forze_authn.verifiers` and an orchestrator under
 """
 
 from .api_key_lifecycle import ApiKeyLifecycleAdapter
+from .knowledge_factor import PasswordAccountKnowledgeFactor
 from .password_lifecycle import PasswordLifecycleAdapter
 from .password_provisioning import PasswordAccountProvisioningAdapter
 from .password_reset import PasswordResetAdapter
@@ -22,6 +23,7 @@ from .token_lifecycle import TokenLifecycleAdapter
 
 __all__ = [
     "ApiKeyLifecycleAdapter",
+    "PasswordAccountKnowledgeFactor",
     "PasswordAccountProvisioningAdapter",
     "PasswordLifecycleAdapter",
     "PasswordResetAdapter",

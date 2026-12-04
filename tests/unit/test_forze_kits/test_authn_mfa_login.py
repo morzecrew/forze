@@ -42,6 +42,7 @@ from forze_kits.aggregates.authn import (
     build_authn_registry,
 )
 from tests.support.authn_stacks import AUTHN_ROUTE, identity_authn_context, stack_principal
+from tests.support.knowledge_factor import AppKnowledge, AppLogin
 from tests.support.second_factor_conformance import code_for, enrol, wrong_code
 
 pytest.importorskip("jwt")
@@ -326,6 +327,28 @@ async def test_optional_logs_in_a_principal_with_only_recovery_codes() -> None:
     assert isinstance(tokens, AuthnLoginResponseDTO)
     assert tokens.access_token and tokens.mfa_required is None
     assert sink.kinds() == [AuthnEventKind.RECOVERY_CODES_GENERATED, AuthnEventKind.LOGIN_SUCCEEDED]
+
+
+async def test_a_login_through_the_apps_own_verifier_is_never_asked_for_the_password() -> None:
+    # Two secrets the user knows are one family, whichever verifier checked either.
+    login = AppLogin(secret="pw-1")
+    knowledge = AppKnowledge(secret="pw-1")
+    ctx = _context(
+        password_verifiers={AUTHN_ROUTE: lambda ctx, spec: login},
+        knowledge_factors={AUTHN_ROUTE: lambda ctx, spec: knowledge},
+    )
+    spec = AuthnSpec(
+        name=AUTHN_ROUTE,
+        enabled_methods=_METHODS,
+        mfa=MfaPolicy(mode="optional", factors=frozenset({"totp", "password"})),
+    )
+    login.principals["alice"] = await stack_principal(ctx)
+
+    tokens = await _login(ctx, spec)
+
+    assert isinstance(tokens, AuthnLoginResponseDTO)
+    assert tokens.access_token and tokens.mfa_required is None
+    assert knowledge.checked == []
 
 
 def _as_enrolment(dto: Any) -> TotpEnrolment:
