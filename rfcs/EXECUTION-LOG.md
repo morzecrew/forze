@@ -12619,8 +12619,8 @@ runtime's handling, the Postgres contribution and expectations, the lifecycle mo
 `documents`/`specs`, the refusal message, tests and docs. Rows 5 and 8 were `OPEN` and are settled
 here; rows 4 and 14 are departed from. No `LOCKED` row was departed from.
 
-**Drift count: 2.** Twelve entries, D-523 to D-528, D-542 to D-546 and D-572: six `spec-gap`,
-four `discovery`, two `drift`. An independent review of the PR found nine issues, among them a runtime
+**Drift count: 2.** Thirteen entries, D-523 to D-528, D-542 to D-546, D-572 and D-598: seven
+`spec-gap`, four `discovery`, two `drift`. An independent review of the PR found nine issues, among them a runtime
 that no longer built when its client was opened outside the plan, and a partitioned introspector
 whose routes passed the production check unvalidated; D-542 to D-546 record the fixes.
 
@@ -12845,12 +12845,32 @@ whose routes passed the production check unvalidated; D-542 to D-546 record the 
 - **Class:** `discovery`, from a review of the PR.
 - **Proposed row:** none.
 
+## D-598 — A step's claim does not accept a route on a per-request relation
+
+- **Touches:** row 12, and D-544's rule order (partitioned, covered, per-request, ...).
+- **Built:** the per-request rule now comes before coverage: partitioned, per-request, covered
+  (no finding), no registry, no client step, generic. A route whose read, write or history
+  relation is dynamic is a finding whatever a step covers, as a route behind a partitioned
+  introspector already was. The framework's step never covers such a route, since
+  `postgres_document_schema_specs` skips it, so only a hand-built step could claim one, and its
+  claim let a production boot accept the route with no `Exempt`, although the rule says only an
+  `Exempt` accepts it.
+- **Evidence:** `tests/unit/test_forze_postgres/test_startup_schema_checks.py::TestEveryRouteIsExpected::test_a_step_claiming_a_per_request_route_does_not_accept_it`
+  (failed against the previous order: the runtime built).
+- **Class:** `spec-gap`, from a review of the PR: D-544's proposed row 12 says "a route on a
+  dynamic relation that no step covers", which leaves a covered one accepted.
+- **Proposed row:** amend D-544's addition to row 12: "A route on a dynamic relation is a finding
+  with its own rule, whatever a step covers."
+
 ## Close-out: `LOCKED` rows
 
-- **Row 1, honored.** With a spec registry and a static, unpartitioned introspector,
-  `PostgresDepsModule` adds a step validating every bound route catalogued `FRAMEWORK`, and a
-  missing column raises `postgres_schema_validation_failed` at startup. Nothing reads leniently.
-  Without a registry, or behind a partitioned introspector, the routes are findings (rows 11, 12).
+- **Row 1, honored.** With a spec registry, a static, unpartitioned introspector and a step of
+  the plan that provides `postgres.client`, `PostgresDepsModule` adds a step validating every
+  bound route catalogued `FRAMEWORK` that no step of the plan already covers, and a missing
+  column raises `postgres_schema_validation_failed` at startup. Nothing reads leniently. Without
+  a registry, behind a partitioned introspector, or with no step providing `postgres.client`
+  (D-542), it adds no step and the routes are findings (rows 11, 12): refused under a production
+  posture unless exempted, logged once outside it (row 6).
   Evidence: `test_pg_startup_schema_checks.py::test_a_role_binding_table_without_its_tenant_column_refuses_the_boot`.
 - **Row 6, honored.** The runtime passes the unmet expectations to `ProductionPosture.enforce`
   with the module findings, so `Exempt` and `non_production` apply unchanged; with no posture, or
