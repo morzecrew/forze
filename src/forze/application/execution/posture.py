@@ -20,13 +20,19 @@ from __future__ import annotations
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from enum import Enum
 from ipaddress import ip_address
-from typing import Any, Final, Protocol, final, runtime_checkable
+from typing import TYPE_CHECKING, Any, Final, Protocol, final, runtime_checkable
 from urllib.parse import SplitResult, urlsplit
 
 import attrs
 from pydantic import BaseModel, SecretBytes, SecretStr
 
 from forze.base.exceptions import exc
+
+if TYPE_CHECKING:
+    from forze.application.contracts.execution import LifecycleStep
+    from forze.application.contracts.inventory import FrozenSpecRegistry
+
+    from .lifecycle import FrozenLifecyclePlan
 
 # ----------------------- #
 
@@ -74,6 +80,45 @@ class PostureAware(Protocol):
 
     def posture_findings(self) -> Iterable[WiringFinding]:
         """The safety findings of this module's configs, carrying no values."""
+        ...  # pragma: no cover
+
+
+@runtime_checkable
+class LifecycleContributor(Protocol):
+    """A deps module that adds startup steps of its own and names the checks it expects.
+
+    The deps registry collects such modules when it freezes, and the runtime calls them when
+    it is built, with its spec registry and lifecycle plan. The steps join the plan. Each
+    finding the module reports for the plan with them is reported on the same channel as
+    :meth:`PostureAware.posture_findings`: refused under a production posture unless exempted,
+    logged as a warning otherwise.
+    """
+
+    def lifecycle_steps(
+        self, specs: FrozenSpecRegistry | None, plan: FrozenLifecyclePlan
+    ) -> Iterable[LifecycleStep]:
+        """Steps the runtime adds to *plan*, the lifecycle plan it was built with.
+
+        :param specs: The runtime's spec registry, if it has one.
+        :param plan: The plan as passed, before any module adds to it.
+        :returns: Steps whose ids *plan* does not hold.
+        """
+        ...  # pragma: no cover
+
+    def startup_expectations(
+        self, specs: FrozenSpecRegistry | None, plan: FrozenLifecyclePlan
+    ) -> Iterable[WiringFinding]:
+        """The checks this module expects at startup that *plan* does not make.
+
+        A step makes a check when its
+        :attr:`~forze.application.contracts.execution.LifecycleStep.covers` names the check's
+        target and the module trusts it to; a module can know better, such as a check no step can
+        make in this wiring.
+
+        :param specs: The runtime's spec registry, if it has one.
+        :param plan: The plan with every module's steps added.
+        :returns: One finding per unmet check.
+        """
         ...  # pragma: no cover
 
 
@@ -373,8 +418,9 @@ def refuse_findings(findings: Sequence[WiringFinding]) -> None:
 
     raise exc.configuration(
         f"The production posture refuses this deployment ({len(findings)} finding(s)):\n{lines}\n"
-        "Fix the settings, or declare the environment non-production. Values are never shown; "
-        "each line names the setting and the rule it breaks.",
+        "Fix each one, exempt it by its target with Exempt(target=..., reason=...), or declare "
+        "the environment non-production. Values are never shown; each line names what was "
+        "checked and the rule it breaks.",
         code=POSTURE_REFUSED,
         details={
             "findings": [{"source": f.source, "target": f.target, "rule": f.rule} for f in findings]

@@ -180,6 +180,23 @@ class FrozenLifecyclePlan:
 
     # ....................... #
 
+    def with_steps(self, *steps: LifecycleStep) -> FrozenLifecyclePlan:
+        """Return this plan with *steps* added, the waves rebuilt.
+
+        A step whose id the plan already holds is refused, as at :meth:`LifecyclePlan.freeze`.
+        """
+
+        if not steps:
+            return self
+
+        graph = steps_graph_from_sequence(
+            AbstractSequence(items=(*self.graph.steps.values(), *steps))
+        )
+
+        return attrs.evolve(self, graph=graph)
+
+    # ....................... #
+
     async def startup(self, ctx: ExecutionContext) -> None:
         """Run startup hooks in forward wave order."""
 

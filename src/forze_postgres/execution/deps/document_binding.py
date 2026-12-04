@@ -14,6 +14,15 @@ from .configs import PostgresDocumentConfig, PostgresReadOnlyDocumentConfig
 # ----------------------- #
 
 
+def postgres_document_target(route: str) -> str:
+    """The target of a document route's startup-validation finding, which an ``Exempt`` names."""
+
+    return f"postgres_document:{route}"
+
+
+# ....................... #
+
+
 def postgres_document_schema_spec_for_binding(
     name: str,
     *,
