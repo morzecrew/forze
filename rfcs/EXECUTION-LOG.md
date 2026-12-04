@@ -11209,9 +11209,12 @@ Branch `feat/s3-runtime-credentials`, PR #1070. §12's P2: §5.2–§5.3, the re
 per-storage tier derivation, the unit suite, the two-endpoint integration test, the battery leg and
 the docs. Row 10 was `OPEN` and is settled here. No `LOCKED` row was departed from.
 
-**Drift count: 1.** Ten entries, D-547 to D-556: six `spec-gap`, two `discovery`, one `drift`, one
-`irreducible`. The drift is row 7's list of rejection codes, which a live store showed to miss the
-bare `403` of a refused `HEAD`.
+**Drift count: 1.** Fourteen entries, D-547 to D-556 and D-558 to D-561: nine `spec-gap`, three
+`discovery`, one `drift`, one `irreducible`. The drift is row 7's list of rejection codes, which a
+live store showed to miss the bare `403` of a refused `HEAD`. An independent review of the PR found
+a readiness check that never recovered once its credentials went stale, a client that reopened
+after `close()`, an invalidation lost during `initialize`, and presigned URLs that outlived their
+credentials; D-558 to D-561 record the fixes.
 
 ## D-547 — Row 10 decided: a small holder, not `GuardedLruRegistry`
 
@@ -11297,3 +11300,35 @@ bare `403` of a refused `HEAD`.
 - **Class:** `spec-gap`: row 9 counts scopes, and a task a scope started outlives it.
 - **Proposed row:** 9 addendum `ASSUMED` — every call on a leased client holds its own lease, so a
   task a scope started keeps the client past the scope's exit.
+
+## D-558 — A stale set counts as no inner client for `health()`
+
+- **Touches:** row 12 (`ASSUMED`): "reports ready until a live inner client says otherwise"; §5.3 **Health** ("With a live inner client it returns that client's answer").
+- **Built:** `health()` checked `self._live` for `None` or `retired` only, so once the live set expired with no traffic, or after `invalidate()` or a store rejection, every probe ran `list_buckets` with the dead set and returned not ready. The readiness probe then kept the pod out of traffic, no call reached `_acquire`, and nothing ever resolved a new set. Now a live inner client that `_is_stale` reports takes the same branch as no inner client: `("deferred", True)`, no provider call.
+- **Evidence:** `tests/unit/test_forze_s3/test_deferred_client.py::TestStaleness::test_health_reports_deferred_once_the_set_is_stale[expired]` and `[invalidated]` (both seen failing before the change with `('ok', True) == ('deferred', True)`; the fake's `health()` answers `ok`, so the old code probed the stale client; the provider count stays 1). Sabotage (drop `self._is_stale(inner)` from the guard): both fail.
+- **Class:** `spec-gap`, from an independent review of the PR: the RFC wrote "a live inner client" where its own reasoning (a probe that holds traffic blocks the only path that resolves) covers a stale one too; knowable at design time.
+- **Proposed row:** 12 amendment `ASSUMED` — `health()` reports `("deferred", True)` while there is no live inner client or its set is stale (expired or inside `refresh_margin`, invalidated, rejected, past `refresh_after`); it never probes with a stale set and never calls the provider.
+
+## D-559 — A closed `DeferredS3Client` refuses calls and closes what a late resolution builds
+
+- **Touches:** row 11 (`ASSUMED`): `startup()` and `close()`; the RFC is silent on `close()` racing a resolution and on calls after `close()`.
+- **Built:** a `_closed` flag set first in `close()`. `_use` refuses every call after it, nested ones included, with `exc.internal("DeferredS3Client is closed.")`; `internal` matches what a closed plain `S3Client` raises (`S3 client is not initialized`, checked by calling `list_objects` on one after `close()`). `_resolve` checks the flag after the new inner client's `initialize` and, when set, closes that client and raises the same refusal instead of installing it, so a resolution in flight across `close()` leaves nothing open. Before, the late resolution installed a client nothing closed, and any call after `close()` built another.
+- **Evidence:** `tests/unit/test_forze_s3/test_deferred_client.py::TestRotationScopes::test_calls_after_close_refuse_and_build_nothing`, `test_a_resolution_finishing_after_close_closes_its_client` (both seen failing before the change). Sabotage: dropping the post-`initialize` check fails the second (the call succeeds on an installed client); dropping the `_use` check fails the first (a second provider call and a second inner client).
+- **Class:** `spec-gap`, from an independent review of the PR: a lifecycle `close()` meeting a lazy single-flight resolution is knowable from the design; row 11 names `close()` without saying what it leaves behind.
+- **Proposed row:** 11 addendum `ASSUMED` — after `close()`, calls refuse with `internal`, as a closed `S3Client` does, and a resolution that finishes after `close()` closes the client it built rather than installing it.
+
+## D-560 — The invalidation check runs after the inner client initializes
+
+- **Touches:** row 8 (`ASSUMED`): stale credentials are never used again; D-550's epoch ("an invalidation during an in-flight resolution makes its result stale too").
+- **Built:** `_resolve` compared the epoch before `await client.initialize(...)`, so an `invalidate()` during that await was lost and the set it revoked went live as fresh. The comparison now runs where each result is kept: on the equal-fingerprint path (no await after the provider) and when the new `_Inner` is built, after `initialize`. Not reachable with today's `S3Client`, whose `initialize` does not yield (checked: a task scheduled before it does not run during it); it becomes reachable once `initialize` does real I/O.
+- **Evidence:** `tests/unit/test_forze_s3/test_deferred_client.py::TestStaleness::test_invalidate_while_the_client_initializes_resolves_again`, with a class-level `init_gate` on the fake inner client (seen failing before the change: one provider call instead of two). Sabotage (compare the epoch before `initialize` again): it fails.
+- **Class:** `discovery`, from an independent review of the PR: the epoch is a build-time mechanism (D-550), and where its window ends depends on the last await in the resolution, which only the code has.
+- **Proposed row:** none — row 8 already requires it; the fix makes the code meet it.
+
+## D-561 — A presigned URL lasts no longer than the set that signed it
+
+- **Touches:** row 4 (`ASSUMED`): `S3ClientCredentials.expires_at`; the RFC is silent on presigned URLs from a deferred client.
+- **Built:** the three presign forwards (`presign_download_url`, `presign_upload_url`, `presign_multipart_part`) pass `expires_in` through `_url_lifetime`, called inside the scope so it reads the leased `_Inner` from the scope's hold (the set that signs, not whichever is live by then). It validates the caller's window first with `presign_expiry_seconds`, so a window past the 7-day cap is still refused rather than hidden by the cut; with no `expires_at` it returns the window unchanged; otherwise `min(expires_in, expires_at - now)`, so `S3Client`'s returned `expires_at` is when the URL stops verifying. A scope still open after its set expired (only reachable on a held lease, since a fresh acquire re-resolves inside `refresh_margin`) refuses with `unavailable`, `core.storage.credentials_unavailable`, rather than handing out a dead URL or passing a negative window on as a `validation` error. Revocation before `expires_at` is not predictable and is left alone; the docs page says so, and the CHANGELOG entry gains one sentence.
+- **Evidence:** `tests/unit/test_forze_s3/test_deferred_client.py::TestPresign::test_a_url_ends_no_later_than_its_credentials` (parametrized over the three methods; a 6-minute set under `FrozenTimeSource` caps a 1-hour request to `_NOW + 6 min` and leaves a 2-minute one alone), `test_credentials_without_expiry_keep_the_window`, `test_an_out_of_range_window_is_still_refused`, `test_a_scope_that_outlived_its_set_refuses_to_sign`. All but the no-expiry test seen failing before the change. Sabotage: no cap fails the three parametrized cases; no window validation fails the out-of-range test; no expired-scope refusal fails the outlived-scope test.
+- **Class:** `spec-gap`, from an independent review of the PR: the RFC introduces `expires_at` without saying what it does to URLs signed with the set, and `S3Client`'s own presign docstrings already note that temporary credentials bound a URL's life.
+- **Proposed row:** new `ASSUMED` — a `DeferredS3Client`'s presigned URL lasts at most until the signing set's `expires_at`: `expires_in` is validated, then cut to the time left; a lease whose set has expired refuses to sign with `core.storage.credentials_unavailable`; early revocation is documented as unpredictable.
