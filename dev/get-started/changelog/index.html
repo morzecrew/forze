@@ -11721,6 +11721,9 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 <li>
 <p><strong><code>forze schema --deps</code> and <code>--specs</code> take a factory.</strong> Either may name a callable taking no arguments that returns the deps module, or the spec registry, as <code>forze dst</code>, <code>mock serve</code>, <code>ops</code> and <code>load run</code> already allow.</p>
 </li>
+<li>
+<p><strong>Passkeys at several names.</strong> <code>WebAuthnConfig.extra_relying_parties</code> takes <code>WebAuthnRelyingParty</code> values beside the primary <code>rp_id</code>; the page's origin picks one per ceremony, and each passkey works only at the relying party it was registered at (<code>WebAuthnCredentialInfo.rp_id</code>). Handles, <code>max_credentials</code>, listed passkeys and hinted decoys are kept per relying party. With extras, a start with no origin or an unlisted one is refused (<code>webauthn_origin_required</code>, <code>webauthn_origin_unknown</code>); the FastAPI start routes fill <code>origin</code> from the <code>Origin</code> header.</p>
+</li>
 </ul>
 <h3 id="changed">Changed<a class="headerlink" href="#changed" title="Permanent link">&para;</a></h3>
 <ul>
@@ -11733,6 +11736,7 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 <li>
 <p><strong><code>ReauthenticationAdapter</code> and <code>MfaAdapter</code> take <code>knowledge</code> in place of <code>password_svc</code> and <code>pa_qry</code></strong> (<strong>Breaking</strong> for code constructing them): pass <code>knowledge=PasswordAccountKnowledgeFactor(password_svc=..., pa_qry=...)</code>, from <code>forze_identity.authn.adapters</code>, for the password-account check.</p>
 </li>
+<li><strong><code>WebAuthnCeremonyPort.begin_registration</code>/<code>begin_login</code>, <code>MfaPort.challenge</code> and <code>ReauthenticationPort.begin_reauthentication</code> take an <code>origin</code> keyword</strong> (<strong>Breaking</strong> for implementers). The passkey store records <code>rp_id</code>; a passkey without one belongs to the primary. <strong>Required migration</strong> on Postgres <code>authn_webauthn_credentials</code>: run <code>forze schema diff --specs</code> before upgrading, which adds the nullable <code>rp_id</code> column. Before making another relying party the primary, set <code>rp_id</code> to the old primary's id where it is null.</li>
 </ul>
 <h3 id="fixed">Fixed<a class="headerlink" href="#fixed" title="Permanent link">&para;</a></h3>
 <ul>

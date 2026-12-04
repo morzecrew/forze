@@ -7385,7 +7385,7 @@ logs in with a <code>WebAuthnAssertionCredentials</code> (a <code>ceremony_id</c
 <tr>
 <td><code>WebAuthnCeremonyPort</code></td>
 <td><code>WebAuthnCeremonyDepKey</code></td>
-<td><code>begin_registration(identity, *, label=None)</code> and <code>begin_login(login_hint)</code> return a <code>WebAuthnCeremony</code> (<code>ceremony_id</code>, <code>options</code>); <code>finish_registration(identity, credentials)</code> takes <code>WebAuthnRegistrationCredentials</code> and returns a <code>WebAuthnCredentialInfo</code></td>
+<td><code>begin_registration(identity, *, label=None, origin=None)</code> and <code>begin_login(login_hint, *, origin=None)</code> return a <code>WebAuthnCeremony</code> (<code>ceremony_id</code>, <code>options</code>); <code>finish_registration(identity, credentials)</code> takes <code>WebAuthnRegistrationCredentials</code> and returns a <code>WebAuthnCredentialInfo</code>, with the <code>rp_id</code> it works at. <code>origin</code>, which <code>MfaPort.challenge</code> and <code>ReauthenticationPort.begin_reauthentication</code> take too, picks the relying party where the configuration serves several; refusals <code>webauthn_origin_required</code>, <code>webauthn_origin_unknown</code></td>
 </tr>
 <tr>
 <td><code>WebAuthnCredentialLifecyclePort</code></td>
