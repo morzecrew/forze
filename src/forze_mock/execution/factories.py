@@ -1552,6 +1552,7 @@ class ConfigurableMockPasswordLifecycle(_MockFactoryBase):
         spec: AuthnSpec,
     ) -> MockPasswordLifecyclePort:
         lockout = self.module.lockout
+        limiter = self.module.source_limiter
 
         return MockPasswordLifecyclePort(
             state=self._state(context),
@@ -1566,6 +1567,8 @@ class ConfigurableMockPasswordLifecycle(_MockFactoryBase):
                 if lockout is not None
                 else None
             ),
+            source_limit=limiter(context) if limiter is not None else None,
+            client_address=context.inv_ctx.get_client_address,
         )
 
 

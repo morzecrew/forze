@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import datetime, timedelta
+from ipaddress import IPv4Address, IPv6Address
 from typing import Any, final
 from uuid import UUID
 
@@ -70,6 +71,9 @@ from forze.application.integrations.authn import (
     LOCKED_LOGIN_CODE,
     LOCKED_LOGIN_MSG,
     LoginLockoutGuard,
+    SourceLimiter,
+    backstop_guard,
+    backstop_lockout_key,
 )
 from forze.base.exceptions import CoreException, exc
 from forze.base.primitives import StrKey, utcnow, uuid4
@@ -938,7 +942,14 @@ class MockPasswordLifecyclePort(PasswordLifecyclePort):
 
     lockout: LoginLockoutGuard | None = None
     """Optional login lockout guard (mirrors the real adapter): the current-password check
-    counts toward the lockout of every login seeded for the principal."""
+    counts toward the lockout of every login seeded for the principal, or with
+    :attr:`source_limit` and a client address toward each one's backstop, never reset."""
+
+    source_limit: SourceLimiter | None = None
+    """The module's source limit, beside :attr:`lockout` (mirrors the real adapter)."""
+
+    client_address: Callable[[], IPv4Address | IPv6Address | None] = lambda: None
+    """Reads the client address of the current call (mirrors the real adapter)."""
 
     # ....................... #
 
@@ -972,13 +983,21 @@ class MockPasswordLifecyclePort(PasswordLifecyclePort):
             raise exc.authentication("Password account not found")
 
         # Every login seeded for the principal, as the real adapter counts its username and email,
-        # each key once: logins differing only in case share one.
-        digests = list(dict.fromkeys(login_digest(seeded) for seeded, _ in mine))
+        # each key once: logins differing only in case share one. With a source limit and an
+        # address, on each one's backstop, as the real adapter.
+        keys = list(dict.fromkeys(login_digest(seeded) for seeded, _ in mine))
+        guard, resets = self.lockout, True
 
-        if self.lockout is not None:
-            ends = [
-                until for d in digests if (until := await self.lockout.locked_until(d)) is not None
-            ]
+        if (
+            self.lockout is not None
+            and self.source_limit is not None
+            and self.client_address() is not None
+        ):
+            guard = backstop_guard(self.lockout, self.source_limit)
+            keys, resets = [backstop_lockout_key(k) for k in keys], False
+
+        if guard is not None:
+            ends = [until for k in keys if (until := await guard.locked_until(k)) is not None]
 
             if ends:
                 raise exc.throttled(
@@ -1002,18 +1021,18 @@ class MockPasswordLifecyclePort(PasswordLifecyclePort):
                 )
 
         if not verified:
-            if self.lockout is not None:
-                for d in digests:
-                    await self.lockout.record_failure(d)
+            if guard is not None:
+                for k in keys:
+                    await guard.record_failure(k)
 
             raise exc.authentication(
                 "Current password is incorrect",
                 code="invalid_credentials",
             )
 
-        if self.lockout is not None:
-            for d in digests:
-                await self.lockout.record_success(d)
+        if guard is not None and resets:
+            for k in keys:
+                await guard.record_success(k)
 
         if self.events is not None:
             await self.events.emit(

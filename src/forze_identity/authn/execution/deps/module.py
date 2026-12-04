@@ -320,8 +320,9 @@ class AuthnDepsModule(DepsModule):
 
     With :attr:`lockout` set too, a login with a client address counts its lockout per (login,
     source), the login alone on ``login_backstop``, and a source the account logged in from
-    within ``familiar_for`` skips the backstop. A call without an address (no HTTP edge) is
-    counted exactly as without a source limit."""
+    within ``familiar_for`` skips the backstop. The current-password check of
+    :attr:`password_lifecycle` routes counts on that backstop too, with no familiar skip. A call
+    without an address (no HTTP edge) is counted exactly as without a source limit."""
 
     source_limit_counter_route: StrKey | None = attrs.field(default=None)
     """Counter route of a store shared by the fleet; ``None`` keeps the sources in this process,
@@ -790,6 +791,7 @@ class AuthnDepsModule(DepsModule):
                                 ),
                                 lockout=self.lockout,
                                 lockout_counter_route=self.lockout_counter_route,
+                                source_limit=self._source_limiter,
                             )
                             for name in pl
                         },

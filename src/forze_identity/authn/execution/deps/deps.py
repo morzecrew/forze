@@ -947,6 +947,10 @@ class ConfigurablePasswordLifecycle:
     """Counter route the lockout guard resolves its ``CounterPort`` from; the login's route,
     so both paths count on the same keys."""
 
+    source_limit: ConfigurableSourceLimit | None = attrs.field(default=None)
+    """The module's one source limit, the login's; with :attr:`lockout` and a client address
+    the check counts on the login backstop. ``None`` without one."""
+
     # ....................... #
 
     def __call__(
@@ -979,6 +983,8 @@ class ConfigurablePasswordLifecycle:
                 if self.lockout is not None
                 else None
             ),
+            source_limit=self.source_limit(ctx) if self.source_limit is not None else None,
+            client_address=_client_address_reader(ctx),
         )
 
 

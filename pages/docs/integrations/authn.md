@@ -835,8 +835,12 @@ it familiar, since the second factor completes the login on another call; second
 count on the ticket's keys as before. On a new network during such an attack the owner meets the
 backstop; a passkey is the way in, since it counts on its own credential, not the login. Counts already on bare login
 keys stop applying to calls with an address, and anything reading lockout counters directly
-sees new keys. Second factors, reauthentication and the current-password check of a password
-change count on the lockout as before.
+sees new keys. The current-password check of a password change with an address counts on the
+backstop of each login the account accepts, not on their bare keys, so a valid session gets no
+guesses beyond the backstop. A passed check never resets it, and no source is familiar there:
+while strangers hold the backstop, the owner still logs in from a known network but changes
+the password after the window. Second factors and reauthentication count on the lockout as
+before.
 
 **Stores.** Without `source_limit_counter_route` the counts live in a bounded in-process store,
 one per module, holding up to `max_sources` sources (65,536 by default) and dropping the least

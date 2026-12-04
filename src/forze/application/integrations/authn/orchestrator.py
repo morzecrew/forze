@@ -48,6 +48,7 @@ from .lockout import LOCKED_LOGIN_CODE, LOCKED_LOGIN_MSG, LoginLockoutGuard
 from .source_limit import (
     SOURCE_LIMITED_CODE,
     SourceLimiter,
+    backstop_guard,
     backstop_lockout_key,
     is_familiar,
     mark_familiar,
@@ -248,11 +249,6 @@ class AuthnOrchestrator(AuthnPort):
 
     # ....................... #
 
-    def _backstop(self, lockout: LoginLockoutGuard, limit: SourceLimiter) -> LoginLockoutGuard:
-        return attrs.evolve(lockout, config=limit.config.login_backstop)
-
-    # ....................... #
-
     async def _enter_source(
         self,
         stack: AsyncExitStack,
@@ -321,7 +317,7 @@ class AuthnOrchestrator(AuthnPort):
         ends = [await self.lockout.locked_until(keys.count)]
 
         if keys.backstop is not None and not keys.familiar and self.source_limit is not None:
-            backstop = self._backstop(self.lockout, self.source_limit)
+            backstop = backstop_guard(self.lockout, self.source_limit)
             ends.append(await backstop.locked_until(keys.backstop))
 
         locked = [end for end in ends if end is not None]
@@ -373,7 +369,7 @@ class AuthnOrchestrator(AuthnPort):
 
             # A familiar pair still counts toward the backstop.
             if keys.backstop is not None and self.source_limit is not None:
-                backstop = self._backstop(self.lockout, self.source_limit)
+                backstop = backstop_guard(self.lockout, self.source_limit)
                 await backstop.record_failure(keys.backstop)
 
         if self.events is not None:

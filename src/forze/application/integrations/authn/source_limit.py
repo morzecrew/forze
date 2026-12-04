@@ -48,7 +48,7 @@ from forze.base.exceptions import exc
 from forze.base.logging import Logger
 from forze.base.primitives import BoundedLruMap, StrKey, utcnow
 
-from .lockout import LOCKOUT_TTL_SKEW, LockoutConfig, write_counter_key
+from .lockout import LOCKOUT_TTL_SKEW, LockoutConfig, LoginLockoutGuard, write_counter_key
 
 if TYPE_CHECKING:
     from forze.application.execution import ExecutionContext
@@ -314,6 +314,16 @@ class SourceLimiter(SourceLimitPort):
             self._suffix(self.source(address), self._bucket()),
             self._ttl(),
         )
+
+
+# ....................... #
+
+
+def backstop_guard(lockout: LoginLockoutGuard, limit: SourceLimiter) -> LoginLockoutGuard:
+    """*lockout* over *limit*'s ``login_backstop``: the guard a :func:`backstop_lockout_key`
+    counts with."""
+
+    return attrs.evolve(lockout, config=limit.config.login_backstop)
 
 
 # ....................... #
