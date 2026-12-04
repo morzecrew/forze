@@ -34,26 +34,30 @@ def path_is_listed(paths: Set[str], scope: Scope) -> bool:
     and a relative entry would then admit paths the startup checks never verified.
     """
 
-    path: str = scope.get("path", "")
+    return any(path in paths for path in request_paths(scope))
 
-    if path in paths:
-        return True
+
+def request_paths(scope: Scope) -> tuple[str, ...]:
+    """The paths an entry may name a request by: the full path, and the path relative to
+    ``scope["root_path"]`` when that reading is valid, as :func:`path_is_listed` reads them."""
+
+    path: str = scope.get("path", "")
 
     # Strip the mount exactly as Starlette's router does, so the relative path is
     # the one the request is routed by — never a different route.
     root: str = scope.get("root_path", "")
 
     if not root or not path.startswith(root) or path[len(root) : len(root) + 1] != "/":
-        return False
+        return (path,)
 
     relative = path[len(root) :]
 
     # Led by the prefix's path segments, it could also be another route's full path:
-    # an entry that reads both ways only ever counts as full (checked above).
+    # an entry that reads both ways only ever counts as full.
     if relative == root or relative.startswith(root + "/"):
-        return False
+        return (path,)
 
-    return relative in paths
+    return (path, relative)
 
 
 # ....................... #
