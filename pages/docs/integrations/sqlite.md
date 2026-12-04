@@ -1,13 +1,19 @@
 ---
 title: SQLite
 icon: lucide/hard-drive
-summary: An app's own sealed history in one local file per series — numbers over time beside sealed state, no server
+summary: An app's own sealed state and history in local files — documents, counters and series under one master key, no server
 ---
 
-`forze[sqlite]` stores an app's own **series** in SQLite: numbers over time, such as
-latencies, ratios and counts, read back as per-step summaries for charts and trend checks.
+`forze[sqlite]` keeps an app's own state in SQLite files on the machine it runs on, sealed under
+a master key:
+
+- **series**: numbers over time, such as latencies, ratios and counts, read back as per-step
+  summaries for charts and trend checks; sealed unless the spec sets `encryption="none"`;
+- **documents and counters**: the document and counter contracts, with transactions, for state
+  such as the identity plane's accounts, sessions and lockout counters.
+
 It is for a single-process app, such as a local-first tool or an operator console, that keeps
-its state sealed under a master key and needs its history sealed beside it.
+its state sealed and has no database server to run.
 
 The extra installs nothing, because `sqlite3` is in Python's standard library. What a series is,
 and what every backend guarantees, is on the [series contract](../reference/contracts/stores.md#series)
@@ -136,3 +142,102 @@ Measured on a round of 700 keys (a third latencies, a third 0/1 ratios, a third 
 
 At 40 rounds an hour, 7 days of raw rounds take about 17 MB and 90 days of hourly rollups
 about 33 MB. `raw_keep`, the tiers and the round rate are the knobs.
+
+## Documents and counters
+
+A **store** is two files beside the series files: `<store>.db` holds the documents of every
+spec routed to it, so one transaction spans them, and `<store>.counters.db` holds their
+counters. The default store is `state`:
+
+```python
+from forze.application.contracts.crypto import KeyRef, StaticKeyDirectory
+from forze.application.execution import CryptoDepsModule, DepsRegistry
+from forze.application.integrations.authn import LOCKOUT_COUNTER_ROUTE
+from forze_identity.authn.application.specs import password_account_spec, session_spec
+from forze_identity.authz.application.specs import policy_principal_spec
+from forze_sqlite import SqliteClient, SqliteDepsModule
+
+deps = DepsRegistry.from_modules(
+    CryptoDepsModule(kms=kms, directory=StaticKeyDirectory(KeyRef(key_id="k1"))),
+    SqliteDepsModule(
+        client=SqliteClient(directory="/var/lib/app/state"),
+        documents=[password_account_spec.name, session_spec.name, policy_principal_spec.name],
+        counters=[LOCKOUT_COUNTER_ROUTE],
+        tx=["identity"],
+    ),
+)
+```
+
+`documents`, `counters` and `tx` are route names, as for `series`; `tx` routes get the store's
+transaction manager. The identity stack over such a store is a recipe:
+[keep identity on one machine](../recipes/identity-on-one-machine.md).
+
+- **Transactions run one at a time.** A scope on a `tx` route begins once the store's previous
+  transaction has committed, so every isolation level holds; a nested scope is a savepoint. The
+  manager offers no transaction-scoped lock (`tx_lock_unsupported`).
+- **Write from one task at a time inside a transaction.** A task writing while another task's
+  write is still open in the same transaction is refused (`sqlite_transaction_concurrent_write`).
+  A call still running when its transaction ends is refused (`sqlite_transaction_ended`), and
+  the transaction keeps none of it.
+- **A full disk ends the transaction.** SQLite rolls the whole transaction back, not just the
+  failed write: the write raises `sqlite_store_failed`, and every later statement in that
+  transaction, its commit included, is refused (`sqlite_transaction_ended`).
+- **Counters never join a transaction.** They run on their own file, so a rolled-back
+  transaction does not hand a number back, as on every backend. A counter's `ttl` runs on the
+  application clock, and each write deletes up to 100 lapsed counters of its spec. A spec no
+  longer written keeps its lapsed counters until `SqliteCounter.purge_expired()`, on any
+  counter route's admin port, deletes those of every spec in the store: call it on a schedule.
+- **Unique `required_indexes` hold.** A write that gives a second row a unique tuple is refused
+  with `conflict`.
+- **A query reads every row of its spec.** Filters, sorts and pages run in the process, over
+  the opened rows; only a lookup by id reads one row. The store suits an app's own state, not a
+  large table.
+
+Refused when the port is built: a spec with history, with field encryption (each row is
+sealed whole already), or with a storage guarantee, and a context with no keyring
+(`core.crypto.payload_cipher_missing`). Refused when called: aggregates
+(`query_feature_unsupported`) and `update_matching`. Every route is deployment-wide: there are
+no tenant-aware routes.
+
+### What is in clear, for documents and counters
+
+Each document row is one sealed blob of the whole stored document. Its key in the file is a
+token of its id under a key sealed inside the file, so the file shows neither ids nor when rows
+were created. A counter's key is a token of its suffix, and its value and suffix are sealed;
+its expiry is in clear, so lapsed counters are deleted without being opened. A reader of the
+files learns the spec names, how many rows each holds, their sizes and the counters' expiries.
+
+A blob copied to another row, spec or file does not open, and a row that does not open fails
+the read (`sqlite_row_unreadable`); it is never skipped.
+
+Sealing does not stop a rollback: an older copy of the files restores spent recovery codes and
+revoked sessions as valid rows. Keep the files where nobody can put an old copy back.
+
+Nothing deletes expired sessions yet, on any backend: every refresh adds a session row, and on
+this store every refresh then reads one more row.
+
+### A store that does not open
+
+Unlike a series file, a store is never set aside. Setting it aside would erase every account
+and enrolled factor. A store that does not open under the current keys, such as one sealed
+under a key file recreated after a lost passphrase, or a damaged file, is refused with
+`unavailable` (`sqlite_store_unopenable`) and left as it is. Restoring the right key file opens
+it again.
+
+Locked keys refuse every document and counter call with `core.crypto.locked`, as for series.
+Never remove a master key a store was sealed under: there is no re-encryption for documents
+and counters yet.
+
+### One process
+
+The process that opens a store holds it until it closes: a second process, or a second
+client in the same process, is refused with `unavailable` (`sqlite_store_busy`). The lock goes
+with the process, `kill -9` included. Each commit is on disk when it returns; a transaction cut
+short by a crash is rolled back by the next open.
+
+### Upgrades
+
+Each file records its format. A later forze release that changes the format migrates a file
+when it opens, in one transaction, so a crash midway leaves the file as it was. A file written
+by a newer release is refused with `configuration` (`sqlite_store_newer`) and left as it is:
+downgrades are not supported.

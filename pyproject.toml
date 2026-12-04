@@ -471,7 +471,7 @@ cohere = { package = "forze_inference" }
 [tool.conformance_manifest.planes.counter]
 scenario = "forze_dst.conformance.counters:run_counter_allocation"
 dep_keys = ["counter", "counter_admin"]
-engines = ["mock", "postgres", "redis", "mongo", "firestore"]
+engines = ["mock", "postgres", "redis", "mongo", "firestore", "sqlite"]
 
 [tool.conformance_manifest.planes.series]
 scenario = "tests.support.series_conformance:SERIES_BATTERY"
@@ -551,6 +551,13 @@ Neo4j registers the transaction manager for the graph plane, which has no docume
 for the Adya anomalies to act on — the battery's read/write sets are document rows. Graph \
 transactional behaviour is covered by the graph mock conformance suite instead.\
 """
+sqlite = """
+SQLite runs one transaction at a time on a store's documents file: a second session blocks at \
+BEGIN until the first commits, so the battery's conductor, which parks one session inside an \
+open transaction while another begins, wedges. Serial execution prevents every anomaly the \
+battery looks for; tests/unit/test_forze_sqlite/test_sqlite_sealed_kernel.py and \
+test_sqlite_conformance.py pin that a second transaction starts only after the first commits.\
+"""
 
 [tool.conformance_manifest.planes.tx_lock]
 scenario = "tests.support.tx_lock_conformance:TX_LOCK_BATTERY"
@@ -576,11 +583,17 @@ Neo4j registers its transaction manager for the graph plane and offers no transa
 lock. The manager is not TxLockCapable, so a lock asked of its route is refused at resolve \
 (tx_lock_unsupported).\
 """
+sqlite = """
+SQLite has no transaction-scoped lock to offer: every transaction on a store's documents file \
+already excludes every other. Its transaction manager is not TxLockCapable, so a lock asked of \
+its route is refused at resolve (tx_lock_unsupported), which \
+tests/unit/test_forze_sqlite/test_sqlite_conformance.py pins.\
+"""
 
 [tool.conformance_manifest.planes.tx_rollback_only]
 scenario = "tests.support.tx_rollback_only_conformance:TX_ROLLBACK_ONLY_BATTERY"
 dep_keys = []
-engines = ["mock", "postgres", "mongo"]
+engines = ["mock", "postgres", "mongo", "sqlite"]
 # A rollback on request travels through whatever transaction manager the route resolves, so
 # whoever provides a manager owes a leg, or the reason it has none.
 derive_from = ["transaction_manager"]
@@ -602,7 +615,7 @@ tests/unit/test_forze_neo4j/test_txmanager.py pins the manager's half of both.\
 [tool.conformance_manifest.planes.owned_reads]
 scenario = "tests.support.owned_reads_conformance:OWNED_READS_BATTERY"
 dep_keys = []
-engines = ["mock", "postgres", "mongo", "firestore"]
+engines = ["mock", "postgres", "mongo", "firestore", "sqlite"]
 # The document ports are claimed by the isolation plane; this battery is one more claim on
 # them — whoever provides a document query port owes a leg showing a foreign row is not found.
 derive_from = ["document_query"]
@@ -741,6 +754,14 @@ engines = ["postgres", "mongo", "firestore"]
 # and require nothing. The document ports answer the same question exactly: this battery
 # is document-plane specific, so whoever provides a document port needs a leg here.
 derive_from = ["document_command", "document_query"]
+
+[tool.conformance_manifest.planes.field_encryption.waivers]
+sqlite = """
+The SQLite document store seals each row whole as one keyring envelope, so a field sealed \
+again inside it adds nothing at rest: a spec declaring field encryption is refused when its \
+port is built (sqlite_document_field_encryption_unsupported), which \
+tests/unit/test_forze_sqlite/test_sqlite_documents.py pins.\
+"""
 
 [tool.conformance_manifest.gaps.kms]
 dep_keys = ["crypto.kms"]

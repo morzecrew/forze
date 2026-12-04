@@ -615,6 +615,7 @@ policy principal to raise a principal's epoch on deactivation (see
 | Postgres | `dedicated` | [Postgres](../../integrations/postgres.md) |
 | Mongo | `dedicated` | [Mongo](../../integrations/mongo.md) |
 | Firestore | `dedicated` | [Firestore](../../integrations/firestore.md) |
+| SQLite | `none`: every route is deployment-wide | [SQLite](../../integrations/sqlite.md#documents-and-counters) |
 
 The in-memory mock implements the full surface, so an aggregate is testable without a
 backend — see [Testing](../../testing/overview.md).
