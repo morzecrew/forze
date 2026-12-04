@@ -136,6 +136,7 @@ class TestOrigin:
             ["https://app.example/path"],
             ["https://user@app.example"],
             ["https://app.example:"],
+            ["https://app.example:443"],
             ["HTTPS://APP.EXAMPLE"],
             ["https://app.example", "https://app.example"],
             ["http://localhost:5200"],
@@ -146,6 +147,11 @@ class TestOrigin:
     )
     def test_anything_else_is_refused(self, origins: list[str]) -> None:
         assert self._refused("DELETE", *origins)
+
+    def test_a_cross_origin_with_its_default_port_admits_the_browsers_origin(self) -> None:
+        guard = _guard(cross_origins={"https://front.example:443"})
+
+        assert not guard.origin_refused(method="POST", origins=["https://front.example"], path="/x")
 
     @pytest.mark.parametrize("method", ["GET", "HEAD", "OPTIONS", "TRACE", "get"])
     def test_a_safe_method_passes_from_anywhere(self, method: str) -> None:
@@ -183,6 +189,11 @@ class TestConfiguration:
     )
     def test_origins_must_be_exact_distinct_web_origins(self, origins: set[str]) -> None:
         _refused(origins=origins)
+
+    @pytest.mark.parametrize("entry", ["https://app.example:443", "HTTP://App.Example:80"])
+    def test_an_origin_with_its_default_port_is_still_refused(self, entry: str) -> None:
+        # The allowlist drops a default port when it parses; the guard reads the entry as written.
+        assert "default port" in str(_refused(origins={entry}))
 
     def test_the_same_host_on_two_ports_is_two_origins(self) -> None:
         _guard(origins={"https://app.example", "http://app.example:8080"})

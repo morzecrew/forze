@@ -620,7 +620,8 @@ browser's `Sec-Fetch-Site: cross-site` never counts. The middleware applies it t
 access cookie. Login, logout and refresh apply the same ingress's gate to every
 request, with or without a cookie (the default gate if no `CookieTokenAuthn` reads
 the carrier's `access_cookie`), so the settings below cover all three. A cross-origin frontend (a SPA on
-another host) lists itself in `CookieCsrf(allowed_origins={...})` — a dev server
+another host) lists itself in `CookieCsrf(allowed_origins={...})`, with or without its
+default port — a dev server
 that picks a free port may be named as a range on a loopback host
 (`http://localhost:5173-5199`, or `http://localhost:*`); non-browser
 cookie clients that send neither header opt in with `allow_missing_origin=True`

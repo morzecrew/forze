@@ -64,6 +64,10 @@ class OriginAllowlist:
     ``http://localhost:5173-5199``, ``http://localhost:*``. A dev server picks a free port
     from a range; a public host never needs one, and a pattern there would admit every
     service on the machine.
+
+    A scheme's default port is dropped on both sides, from an entry and from the origin it is
+    compared with: ``https://app.example.com:443`` and ``https://app.example.com`` are one
+    origin, and a browser sends the second.
     """
 
     exact: frozenset[str]
@@ -316,8 +320,9 @@ def origin_authority(value: str) -> tuple[str, int | None] | None:
 
 
 def _normalize_origin(value: str) -> str | None:
-    """``scheme://host[:port]`` with the scheme/host lowercased and any path dropped
-    (a ``Referer`` carries a full URL; comparing origins must ignore its path), or
+    """``scheme://host[:port]`` with the scheme/host lowercased, any path dropped
+    (a ``Referer`` carries a full URL; comparing origins must ignore its path) and the
+    scheme's default port dropped (a browser serializes an origin without it), or
     ``None`` for an unparseable value — which then matches nothing."""
 
     authority = origin_authority(value)
@@ -326,12 +331,13 @@ def _normalize_origin(value: str) -> str | None:
         return None
 
     hostname, port = authority
+    scheme = urlsplit(value.strip()).scheme.lower()
 
     # An IPv6 host keeps its brackets: without them `[a::5:1]` and `[a::5]:1` read the same.
     host = f"[{hostname}]" if ":" in hostname else hostname
 
-    return f"{urlsplit(value.strip()).scheme.lower()}://{host}" + (
-        f":{port}" if port is not None else ""
+    return f"{scheme}://{host}" + (
+        f":{port}" if port is not None and port != _DEFAULT_PORTS.get(scheme) else ""
     )
 
 
