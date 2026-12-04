@@ -157,7 +157,9 @@ def decode_payload(payload: bytes) -> JsonDict:
     try:
         data = _decode(json.loads(payload))
 
-    except (KeyError, TypeError, IndexError) as error:
+    # A tag's value of the wrong shape fails each decoder its own way: an "o" list has no
+    # items, a "u" number no replace, a "n" word is no Decimal, a "td" day count overflows.
+    except (KeyError, TypeError, IndexError, AttributeError, ArithmeticError) as error:
         raise ValueError(f"malformed tag: {error}") from None
 
     if not isinstance(data, dict):

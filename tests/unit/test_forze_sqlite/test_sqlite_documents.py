@@ -725,14 +725,17 @@ async def test_a_read_only_spec_reads_the_rows_and_has_no_command_port(
     assert refused.value.kind is ExceptionKind.CONFIGURATION
 
 
+@pytest.mark.parametrize(
+    "payload", [b"{not json", b'{"login": {"$": ["o", [1]]}}'], ids=["not json", "a bad tag"]
+)
 async def test_a_row_whose_payload_does_not_decode_fails_the_read_of_its_spec(
-    tmp_path: Path,
+    tmp_path: Path, payload: bytes
 ) -> None:
     first = sqlite_store(tmp_path, documents=["things"])
     row = await first.ctx.document.command(_spec()).create(ThingCreate(login="a"))
     aad = documents_file(first.client, "state").aad("doc", "things", str(row.id))
     # Sealed under the right key and place, so only the payload itself is wrong.
-    blob = await first.ctx.deps.provide(KeyringDepKey).encrypt(b"{not json", tenant=None, aad=aad)
+    blob = await first.ctx.deps.provide(KeyringDepKey).encrypt(payload, tenant=None, aad=aad)
     await first.close()
 
     with sqlite3.connect(tmp_path / "state.db") as conn:

@@ -97,7 +97,18 @@ def test_payload_round_trips_every_stored_type() -> None:
     assert decode_payload(encode_payload({"c": Colour.RED})) == {"c": "red"}
 
 
-@pytest.mark.parametrize("payload", [b"[1]", b'{"a": {"$": ["zz", 1]}}', b'{"a": {"$": 1}}'])
+@pytest.mark.parametrize(
+    "payload",
+    [
+        b"[1]",
+        b'{"a": {"$": ["zz", 1]}}',
+        b'{"a": {"$": 1}}',
+        b'{"a": {"$": ["o", [1]]}}',
+        b'{"a": {"$": ["u", 5]}}',
+        b'{"a": {"$": ["n", "x"]}}',
+        b'{"a": {"$": ["td", [1e308, 0, 0]]}}',
+    ],
+)
 def test_a_payload_it_did_not_write_is_refused(payload: bytes) -> None:
     with pytest.raises(ValueError):
         decode_payload(payload)
