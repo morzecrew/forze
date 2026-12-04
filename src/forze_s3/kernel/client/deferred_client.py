@@ -610,33 +610,23 @@ class DeferredS3Client(_ForwardingS3Client):
         if self._closed:
             raise exc.internal(_CLOSED)
 
-        hold = self._held.get()
+        parent = self._held.get()
 
-        if hold is not None and hold.open:
-            # Leased again, so a task the scope started keeps the client past the scope's exit.
-            inner = hold.inner
+        if parent is not None and parent.open:
+            # Leased again, so a task the scope started keeps the client past the scope's exit;
+            # its own hold keeps its nested calls on that client once the parent's closes.
+            inner = parent.inner
             inner.users += 1
 
-            try:
-                async with inner.client.client():
-                    yield inner.client
-
-            except Exception as error:
-                self._note_rejection(inner, error)
-                raise
-
-            finally:
-                await self._release(inner)
-
-            return
-
-        if ctx is None:
+        elif ctx is None:
             raise exc.configuration(
                 "DeferredS3Client resolves its credentials with the call's execution "
                 "context: reach it through a storage port, or through bound(ctx)."
             )
 
-        inner = await self._acquire(ctx)
+        else:
+            inner = await self._acquire(ctx)
+
         hold = _Hold(inner=inner)
         token = self._held.set(hold)
 

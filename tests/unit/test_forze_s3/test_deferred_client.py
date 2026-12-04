@@ -563,6 +563,32 @@ class TestRotationScopes:
 
         assert old.closed is True
 
+    async def test_a_scope_a_task_opens_inside_another_keeps_its_client_after_the_parent(
+        self, ctx: ExecutionContext, fake_inner: list[_FakeInner]
+    ):
+        client = _client(_Provider(_A, _B))
+        port = client.bound(ctx)
+        entered, parent_exited = asyncio.Event(), asyncio.Event()
+
+        async def child() -> None:
+            async with port.client():
+                entered.set()
+                await parent_exited.wait()
+                await port.list_objects("b")  # one operation, one set of credentials
+
+        async with port.client():
+            task = asyncio.create_task(child())
+            await asyncio.wait_for(entered.wait(), timeout=1)
+            client.invalidate()
+            await _elsewhere(port.list_objects("b"))
+
+        parent_exited.set()
+        await task
+
+        old, new = fake_inner
+        assert (old.calls, new.calls) == (1, 1)
+        assert old.closed is True
+
     async def test_close_closes_live_and_draining_clients(
         self, ctx: ExecutionContext, fake_inner: list[_FakeInner]
     ):
