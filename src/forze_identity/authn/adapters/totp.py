@@ -1,4 +1,6 @@
 import base64
+from collections.abc import Callable
+from ipaddress import IPv4Address, IPv6Address
 from typing import Final, final
 from uuid import UUID
 
@@ -21,6 +23,8 @@ from forze.application.integrations.authn import (
     LOCKED_LOGIN_CODE,
     LOCKED_LOGIN_MSG,
     LoginLockoutGuard,
+    SourceLimiter,
+    source_attempt,
 )
 from forze.base.exceptions import CoreException, ExceptionKind, exc
 from forze.base.primitives import utcnow
@@ -89,6 +93,11 @@ class TotpAdapter(TotpLifecyclePort, TotpVerifierPort):
 
     The last accepted step is advanced by a revision-checked write, so of two concurrent
     requests with one code exactly one passes.
+
+    :meth:`confirm_enrolment` runs under :attr:`source_limit`, before its lockout gate: a source
+    over its limit is refused ``source_limited`` and emits ``SOURCE_LIMITED`` with
+    ``details={"stage": "totp_confirmation"}``; a wrong code keeps its reservation, and anything
+    else gives it back.
     """
 
     config: TotpConfig
@@ -115,6 +124,14 @@ class TotpAdapter(TotpLifecyclePort, TotpVerifierPort):
     events: AuthnEventEmitter | None = None
     """Emits ``FACTOR_ENROLLED`` on a confirmation and ``FACTOR_REMOVED`` on a disable or a
     reset; ``None`` disables emission."""
+
+    source_limit: SourceLimiter | None = None
+    """The module's source limit, which a confirmation reserves a failure from for the client
+    address; ``None`` without one."""
+
+    client_address: Callable[[], IPv4Address | IPv6Address | None] = lambda: None
+    """Reads the client address of the current call, per confirmation; only read with
+    :attr:`source_limit`."""
 
     # ....................... #
 
@@ -270,16 +287,29 @@ class TotpAdapter(TotpLifecyclePort, TotpVerifierPort):
         code: str,
     ) -> None:
         key = principal_digest(identity.principal_id)
-        await self._require_unlocked(key)
 
-        try:
-            await self.complete_enrolment(identity.principal_id, enrolment_id, code)
+        # The source first, so a source over its limit reads no lockout counter.
+        async with source_attempt(
+            self.source_limit,
+            self.client_address,
+            self.events,
+            principal_id=identity.principal_id,
+            login_digest=key,
+            details={"stage": "totp_confirmation"},
+        ) as attempt:
+            await self._require_unlocked(key)
 
-        except CoreException as error:
-            if error.code == "invalid_credentials" and self.lockout is not None:
-                await self.lockout.record_failure(key)
+            try:
+                await self.complete_enrolment(identity.principal_id, enrolment_id, code)
 
-            raise
+            except CoreException as error:
+                if error.code == "invalid_credentials":
+                    attempt.fail()
+
+                    if self.lockout is not None:
+                        await self.lockout.record_failure(key)
+
+                raise
 
     async def complete_enrolment(self, principal_id: UUID, enrolment_id: str, code: str) -> None:
         """:meth:`confirm_enrolment` without the lockout, for a caller that checks and counts

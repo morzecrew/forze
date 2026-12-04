@@ -315,16 +315,20 @@ class AuthnDepsModule(DepsModule):
     can guess second factors bounded only by each ticket's attempts."""
 
     source_limit: SourceLimitConfig | None = attrs.field(default=None)
-    """Optional limit on failed password and passkey logins per request source (a client
-    address, IPv6 by /64). ``None`` (default) disables it. Registers ``SourceLimitDepKey`` for
-    the application's own checks, which share the budget.
+    """Optional limit on failed credential checks per request source (a client address, IPv6
+    by /64): password and passkey logins, a password change's current password,
+    reauthentication, the TOTP confirmation and second factors. ``None`` (default) disables
+    it. Registers ``SourceLimitDepKey`` for the application's own checks, which share the
+    budget.
 
     With :attr:`lockout` set too, a login with a client address counts its lockout per (login,
     source), the login alone on ``login_backstop``, and a source the account logged in from
-    within ``familiar_for`` skips the backstop. A password checked outside a login, by a
-    password change, a reauthentication or a ``password`` second factor, counts its login keys
-    on that backstop too, with no familiar skip. A call without an address (no HTTP edge) is
-    counted exactly as without a source limit."""
+    within ``familiar_for`` skips the backstop. A multi-factor ticket counts on the first
+    factor's pair, and the step completing the login resets it and marks it familiar. A
+    password checked outside a login, by a password change, a reauthentication or a
+    ``password`` second factor, counts its login keys on that backstop too, with no familiar
+    skip. A call without an address (no HTTP edge) is counted exactly as without a source
+    limit."""
 
     source_limit_counter_route: StrKey | None = attrs.field(default=None)
     """Counter route of a store shared by the fleet; ``None`` keeps the sources in this process,
@@ -810,6 +814,7 @@ class AuthnDepsModule(DepsModule):
                     config=self.totp_config,
                     lockout=self.lockout,
                     lockout_counter_route=self.lockout_counter_route,
+                    source_limit=self._source_limiter,
                 )
                 for name in totp
             }

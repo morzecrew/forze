@@ -50,9 +50,10 @@ class AuthnEventKind(StrEnum):
 
     SOURCE_LIMITED = "source_limited"
     """A credential check was refused because its source used up its failures for the window,
-    before any account was read; re-emitted on every refused attempt. ``details["source"]``
-    carries the first 16 hex characters of the source's pseudonymous digest, never the
-    address."""
+    before any lockout counter was read; re-emitted on every refused attempt.
+    ``details["source"]`` carries the first 16 hex characters of the source's pseudonymous
+    digest, never the address. A check other than a login carries ``details["stage"]``:
+    ``password_change``, ``reauthenticate``, ``totp_confirmation`` or ``second_factor``."""
 
     REAUTHENTICATED = "reauthenticated"
     """An authenticated principal checked a factor again (``details["factor"]``)."""
