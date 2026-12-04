@@ -4236,6 +4236,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#limits-per-source" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Limits per source
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#check-sessions-and-api-keys-from-redis" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -7067,6 +7078,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#limits-per-source" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Limits per source
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#check-sessions-and-api-keys-from-redis" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -7532,7 +7554,9 @@ as after a refresh. Its refresh token answers <code>refresh_superseded</code> wi
 counts as reuse after it. The new session stays in the same family and tenant.</p>
 <p><strong>Lockout.</strong> A valid session gets no password guesses beyond what logging in already allows.
 Every wrong password counts on a lockout key for the principal and on the keys of every login
-the account accepts, its username and its email, which failed logins count on too. Once any of
+the account accepts, its username and its email, which failed logins count on too; with a
+<a href="#limits-per-source">source limit</a> and a client address, on those logins' backstops, which a
+right password never resets. Once any of
 them is locked, a re-check answers 429 <code>login_locked</code>, even with the right password, until the
 latest window ends. So failed logins and wrong re-checks reach the threshold together, and
 guessing here locks the password login as well. A right password resets the login keys; the
@@ -7871,7 +7895,8 @@ before you switch the mode to <code>required</code>.</p>
 <p><strong>Lockout.</strong> A ticket carries the first factor's lockout key, the password login's or the
 passkey's, so wrong second factors count on the same key as wrong first factors, and enough
 of them lock that login itself. A wrong password after a passkey also counts on the keys of
-the account's logins, as a failed login does. They
+the account's logins, as a failed login does, or with a <a href="#limits-per-source">source limit</a> and
+a client address on their backstops, which completing the login never resets. They
 also count on the principal's own key, which every login of the account shares, as
 <code>reauthenticate</code> does, so starting tickets under the username and then the email buys no more
 guesses. Only the step that completes the login resets the login key: a right password between
@@ -8003,7 +8028,8 @@ still <code>password</code> in <code>MfaPolicy</code>, in the <code>reauthentica
 as before. A login whose <code>amr</code> holds <code>pwd</code>, through your own password verifier too, is never
 asked for it: two secrets the user knows are one factor.</p>
 <p><strong>Which logins to name.</strong> A check counts on the principal's lockout key and on the key of each
-login <code>logins</code> returns, which failed logins under that login count on too. Name exactly the
+login <code>logins</code> returns, which failed logins under that login count on too (with a source limit
+and an address, its backstop). Name exactly the
 logins the password login opens with this same secret. Naming none when the secret is also
 the login password gives a stolen session a budget of its own on the principal's key, twice
 the guesses per window. Naming another principal's login lets this principal's wrong guesses
@@ -8381,6 +8407,97 @@ reuse as soon as the token expires. The rest runs as the challenge purge does: u
 rows a batch every <code>interval</code>, on every replica, over a session route that is not
 tenant-scoped. On Postgres, the <a href="../../recipes/provision-identity-postgres/">recipe's</a>
 <code>expires_at</code> index serves it.</p>
+<h2 id="limits-per-source">Limits per source<a class="headerlink" href="#limits-per-source" title="Permanent link">&para;</a></h2>
+<p>The lockout protects one login at a time. Someone guessing across thousands of logins stays
+under every login's threshold, and someone who knows a login can lock its owner out from
+anywhere. A limit per source counts failed credential checks per client address as well, and
+moves the lockout onto (login, source) pairs so a stranger's failures stop locking the owner
+out.</p>
+<div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">datetime</span><span class="w"> </span><span class="kn">import</span> <span class="n">timedelta</span>
+
+<span class="kn">from</span><span class="w"> </span><span class="nn">forze.application.integrations.authn</span><span class="w"> </span><span class="kn">import</span> <span class="n">LockoutConfig</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">forze_identity.authn</span><span class="w"> </span><span class="kn">import</span> <span class="n">AuthnDepsModule</span><span class="p">,</span> <span class="n">SourceLimitConfig</span>
+
+<span class="n">AuthnDepsModule</span><span class="p">(</span>
+    <span class="o">...</span><span class="p">,</span>
+    <span class="n">lockout</span><span class="o">=</span><span class="n">LockoutConfig</span><span class="p">(),</span>
+    <span class="n">source_limit</span><span class="o">=</span><span class="n">SourceLimitConfig</span><span class="p">(</span><span class="n">threshold</span><span class="o">=</span><span class="mi">20</span><span class="p">,</span> <span class="n">window</span><span class="o">=</span><span class="n">timedelta</span><span class="p">(</span><span class="n">minutes</span><span class="o">=</span><span class="mi">15</span><span class="p">)),</span>
+    <span class="n">source_limit_counter_route</span><span class="o">=</span><span class="s2">"authn_source_limit"</span><span class="p">,</span>  <span class="c1"># omit for the in-process store</span>
+<span class="p">)</span>
+</code></pre></div>
+<p>The address comes from the edge: <code>InvocationMetadataMiddleware</code> binds it to the request, and
+behind a proxy it needs <a href="../fastapi/#the-client-address"><code>trusted_proxies</code></a>. A source is an IPv4
+address or an IPv6 /64 (<code>ipv4_prefix</code>, <code>ipv6_prefix</code>), after an IPv4-mapped address is
+unmapped. A call with no address, such as any surface other than HTTP, is admitted and counted
+nowhere, so it behaves exactly as without a source limit.</p>
+<p><strong>How it counts.</strong> Each password and passkey login reserves one failure for its source before
+the check runs, and the check is refused when the reservation would pass <code>threshold</code>. A wrong
+credential keeps its unit, and so does a refused attempt: the source is at its limit already,
+and a burst past it stays refused until the window ends. A success, a lockout refusal and an
+infrastructure error give the unit back. Because the count goes up first, no number of concurrent
+requests from one source gets more than <code>threshold</code> failed checks in a window, on one process
+or across a fleet. Windows are fixed. A success never resets a source.</p>
+<p><strong>The refusal.</strong> A source over its limit gets <code>throttled</code>, code <code>source_limited</code> (HTTP 429), with
+<code>details["retry_at"]</code> at the window's end, which the edge sends as <code>Retry-After</code>. The refusal
+runs before the lockout and the verifier, so it reads no account counter. It emits
+<code>SOURCE_LIMITED</code> with <code>details["source"]</code>, the first 16 hex characters of the source's digest.
+The default threshold of 20 is four lockouts' worth: a carrier NAT, an office or a VPN exit
+puts many people behind one IPv4 address, and a stranger there spends their budget.</p>
+<p><strong>What it changes in the lockout.</strong> With <code>lockout</code> set too, a login with an address counts its
+lockout on the (login, source) pair rather than the login alone. The login alone counts on a
+backstop over every source (<code>login_backstop</code>, default <code>LockoutConfig(threshold=20)</code>), so many
+sources still cannot guess one login without limit. A completed login resets its pair, never
+the backstop, and makes the pair familiar for <code>familiar_for</code> (30 days, restarted by each
+completed login). A familiar pair skips the backstop check, though its failures still count
+toward it, so the owner keeps logging in from a known network while strangers fill the
+backstop. On a route with a multi-factor policy the first factor's pass resets the pair and makes
+it familiar, since the second factor completes the login on another call; second-factor failures
+count on the ticket's keys as before. On a new network during such an attack the owner meets the
+backstop; a passkey is the way in, since it counts on its own credential, not the login. Counts already on bare login
+keys stop applying to calls with an address, and anything reading lockout counters directly
+sees new keys. A password checked outside a login with an address (the current password of a
+password change, a reauthentication, a password second factor after a passkey) counts on the
+backstop of each login the account accepts, not on their bare keys, so a valid session or a
+passkey holder gets no guesses beyond the backstop. A pass never resets it, and no source is
+familiar there: while strangers hold the backstop, the owner still logs in from a known
+network but passes those checks only after the window. Principal keys, ticket keys and the
+other second factors count on the lockout as before.</p>
+<p><strong>Stores.</strong> Without <code>source_limit_counter_route</code> the counts live in a bounded in-process store,
+one per module, holding up to <code>max_sources</code> sources (65,536 by default) and dropping the least
+recently used. It suits one process and a modest population: a client rotating through more
+sources than that in one window resets each one's count. A fleet, or a service facing the open
+internet, names a counter route instead: every process then shares one count per source, and
+nothing is evicted. Give that route a backend with expiry. Keys carry a <code>ttl</code> of the window
+plus <code>LOCKOUT_TTL_SKEW</code>, and on a backend without expiry every source's bucket for every window
+stays, as the lockout's buckets do. On Postgres schedule
+<code>postgres_counter_purge_lifecycle_step(specs=[CounterSpec(name="authn_source_limit")])</code>. A
+counter that is down refuses every check, as the lockout does. A tenant-aware route is refused
+when the limiter is first built (<code>source_limit_route_tenant_aware</code>): a source is counted over
+every tenant. <code>source_limit_counter_route</code> without <code>source_limit</code> is refused when the module is
+built (<code>source_limit_route_without_config</code>).</p>
+<p><strong>Your own checks.</strong> The module registers one limiter under <code>SourceLimitDepKey</code>, shared with its
+logins, so a check forze does not own spends the same budget:</p>
+<div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">forze.application.contracts.authn</span><span class="w"> </span><span class="kn">import</span> <span class="n">SourceLimitDepKey</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">forze.base.exceptions</span><span class="w"> </span><span class="kn">import</span> <span class="n">CoreException</span><span class="p">,</span> <span class="n">ExceptionKind</span>
+
+<span class="n">limiter</span> <span class="o">=</span> <span class="n">ctx</span><span class="o">.</span><span class="n">deps</span><span class="o">.</span><span class="n">provide</span><span class="p">(</span><span class="n">SourceLimitDepKey</span><span class="p">)(</span><span class="n">ctx</span><span class="p">)</span>
+
+<span class="k">async</span> <span class="k">with</span> <span class="n">limiter</span><span class="o">.</span><span class="n">attempt</span><span class="p">(</span><span class="n">ctx</span><span class="o">.</span><span class="n">inv_ctx</span><span class="o">.</span><span class="n">get_client_address</span><span class="p">())</span> <span class="k">as</span> <span class="n">attempt</span><span class="p">:</span>
+    <span class="k">try</span><span class="p">:</span>
+        <span class="k">await</span> <span class="n">check_the_credential</span><span class="p">()</span>
+    <span class="k">except</span> <span class="n">CoreException</span> <span class="k">as</span> <span class="n">error</span><span class="p">:</span>
+        <span class="k">if</span> <span class="n">error</span><span class="o">.</span><span class="n">kind</span> <span class="ow">is</span> <span class="n">ExceptionKind</span><span class="o">.</span><span class="n">AUTHENTICATION</span><span class="p">:</span>
+            <span class="n">attempt</span><span class="o">.</span><span class="n">fail</span><span class="p">()</span>
+        <span class="k">raise</span>
+</code></pre></div>
+<p><code>limiter.forget(address)</code> clears a source's current window, for an operator unblocking an
+office. A check in flight when its source is cleared, or dropped from the in-process store,
+returns its reservation to the newest count when it succeeds, and frees one failed attempt
+there. Each clearing lets up to <code>threshold</code> more checks start, so repeated clearings in one
+window add up. <code>MockDepsModule(source_limit=..., source_limit_counter_route=...)</code> wires the same
+limiter around the mock's password logins.</p>
+<p><strong>What an address costs.</strong> A source is stored only as a pseudonymous digest, in counter keys and
+in events. The source limit adds no log field; the access log already records the raw address.</p>
 <h2 id="check-sessions-and-api-keys-from-redis">Check sessions and API keys from Redis<a class="headerlink" href="#check-sessions-and-api-keys-from-redis" title="Permanent link">&para;</a></h2>
 <p>By default every token verification reads its session row, and every API-key verification
 its key row. With <code>revocation_states</code> on the kernel, a token carries its session's family

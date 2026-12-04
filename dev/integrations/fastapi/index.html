@@ -3994,6 +3994,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Bind request context">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#the-client-address" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        The client address
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -7047,6 +7064,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Bind request context">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#the-client-address" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        The client address
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -7488,6 +7522,32 @@ returns the current <code>ExecutionContext</code> — <code>runtime.get_context<
 identity and tenant. The metadata records the
 <a href="../../running-in-prod/observability/#see-which-boundary-an-invocation-came-through">invocation surface</a>
 <code>http</code>, and no header is read for it.</p>
+<h3 id="the-client-address">The client address<a class="headerlink" href="#the-client-address" title="Permanent link">&para;</a></h3>
+<p><code>InvocationMetadataMiddleware</code> also binds the request's client address, which
+<code>ctx.inv_ctx.get_client_address()</code> returns and the <a href="../authn/#limits-per-source">authn limit per source</a>
+counts on. Without configuration it is the peer the ASGI server reports. Behind a reverse proxy
+that peer is the proxy, so every client shares its address and is throttled together. Name the
+proxy's networks:</p>
+<div class="highlight"><pre><span></span><code><span class="n">app</span><span class="o">.</span><span class="n">add_middleware</span><span class="p">(</span>
+    <span class="n">InvocationMetadataMiddleware</span><span class="p">,</span>
+    <span class="n">ctx_dep</span><span class="o">=</span><span class="n">runtime</span><span class="o">.</span><span class="n">get_context</span><span class="p">,</span>
+    <span class="n">trusted_proxies</span><span class="o">=</span><span class="p">[</span><span class="s2">"10.0.0.0/8"</span><span class="p">],</span>  <span class="c1"># the reverse proxy in front of the app</span>
+<span class="p">)</span>
+</code></pre></div>
+<p>While the current hop is in <code>trusted_proxies</code>, the middleware takes the next address from the
+right of <code>X-Forwarded-For</code> (every instance, joined in order; <code>forwarded_header</code> names another).
+A client can only add entries on the left, which the walk never reaches. When every hop is
+trusted the leftmost entry is the client. A malformed entry where an address is needed gives
+the request no address, never the proxy's, and logs a warning once per process. Ports, brackets,
+IPv4-mapped addresses and zone ids are handled. <code>"unix"</code> trusts a peer with no address, such as
+a Unix socket. An entry trusting every peer (<code>0.0.0.0/0</code>, <code>::/0</code>) is refused when the middleware
+is built (<code>source_trust_all_refused</code>), and so is an entry that is not a network
+(<code>source_trust_invalid</code>). With no trusted proxies, a loopback or private peer logs a warning once
+per process, since that usually means a proxy in front.</p>
+<p>Configure either <code>trusted_proxies</code> or the server's own proxy-header handling (uvicorn's
+<code>--proxy-headers</code>), not both. The walk starts from whatever peer the server reports, so the two
+never widen trust together, but two places to set one trust is one too many. The address is not
+part of the invocation metadata and travels in no envelope.</p>
 <p>Outside a short list of exact paths, a request whose credential fails to verify is
 refused before routing, and so is one that no ingress authenticates at all
 (<code>AuthnRequirement(required=True)</code>, the default; a CORS preflight passes, for a CORS

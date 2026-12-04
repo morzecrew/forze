@@ -7233,11 +7233,33 @@ Argon2id, which costs about 0.4 s and 256 MiB per attempt at the default
 parameters (<code>iterations=3, lanes=4, memory_kib=262144</code>; measured on an Intel
 i7-11700KF desktop — expect somewhat more on a laptop). That is why the call goes
 through <code>run_cpu</code>: on the event loop it would stall every request. The cost makes
-each guess expensive, but forze does not count failed attempts — throttle the
-unlock route yourself. A wrong passphrase and a damaged or edited file give the
+each guess expensive. A wrong passphrase and a damaged or edited file give the
 same answer, <code>core.crypto.unlock_failed</code> (<code>authentication</code>, 401) — except an edit
 that lowers the KDF parameters, which is refused before any key is derived
 (below).</p>
+<p>Count the failures with the <a href="../authn/#limits-per-source">authn limit per source</a>:
+with <code>AuthnDepsModule(source_limit=...)</code> wired, run the unlock inside the limiter it
+registers, so each client address gets <code>threshold</code> wrong passphrases a window, shared
+with its failed logins, and further attempts are refused <code>source_limited</code> (429)
+before any key is derived:</p>
+<div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">forze.application.contracts.authn</span><span class="w"> </span><span class="kn">import</span> <span class="n">SourceLimitDepKey</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">forze.application.execution</span><span class="w"> </span><span class="kn">import</span> <span class="n">ExecutionContext</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">forze.base.exceptions</span><span class="w"> </span><span class="kn">import</span> <span class="n">CoreException</span><span class="p">,</span> <span class="n">ExceptionKind</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">forze.base.primitives</span><span class="w"> </span><span class="kn">import</span> <span class="n">run_cpu</span>
+
+<span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">unlock</span><span class="p">(</span><span class="n">ctx</span><span class="p">:</span> <span class="n">ExecutionContext</span><span class="p">,</span> <span class="n">passphrase</span><span class="p">:</span> <span class="nb">str</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+    <span class="n">limiter</span> <span class="o">=</span> <span class="n">ctx</span><span class="o">.</span><span class="n">deps</span><span class="o">.</span><span class="n">provide</span><span class="p">(</span><span class="n">SourceLimitDepKey</span><span class="p">)(</span><span class="n">ctx</span><span class="p">)</span>
+
+    <span class="k">async</span> <span class="k">with</span> <span class="n">limiter</span><span class="o">.</span><span class="n">attempt</span><span class="p">(</span><span class="n">ctx</span><span class="o">.</span><span class="n">inv_ctx</span><span class="o">.</span><span class="n">get_client_address</span><span class="p">())</span> <span class="k">as</span> <span class="n">attempt</span><span class="p">:</span>
+        <span class="k">try</span><span class="p">:</span>
+            <span class="n">keys</span> <span class="o">=</span> <span class="k">await</span> <span class="n">run_cpu</span><span class="p">(</span><span class="n">key_file</span><span class="o">.</span><span class="n">unlock</span><span class="p">,</span> <span class="n">passphrase</span><span class="p">)</span>
+        <span class="k">except</span> <span class="n">CoreException</span> <span class="k">as</span> <span class="n">error</span><span class="p">:</span>
+            <span class="k">if</span> <span class="n">error</span><span class="o">.</span><span class="n">kind</span> <span class="ow">is</span> <span class="n">ExceptionKind</span><span class="o">.</span><span class="n">AUTHENTICATION</span><span class="p">:</span>
+                <span class="n">attempt</span><span class="o">.</span><span class="n">fail</span><span class="p">()</span>
+            <span class="k">raise</span>
+
+    <span class="n">kms</span><span class="o">.</span><span class="n">unlock</span><span class="p">(</span><span class="n">keys</span><span class="p">)</span>
+</code></pre></div>
 <p><strong>Report locked as not ready.</strong> <code>LockableKeyManagement</code> answers <code>health()</code> like
 any client, so naming its key in the
 <a href="../../running-in-prod/shutdown-and-fleets/#readiness">readiness probe</a> keeps

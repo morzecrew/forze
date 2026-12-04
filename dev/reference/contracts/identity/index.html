@@ -7157,8 +7157,9 @@ read-only (<code>QUERY</code>) operation.</p>
 </tr>
 </tbody>
 </table>
-<p>Six more keys have no accessor. The orchestrator behind <code>AuthnDepKey</code> resolves the first
-four for its own route, and session issue and revocation resolve the last two:</p>
+<p>Seven more keys have no accessor. The orchestrator behind <code>AuthnDepKey</code> resolves the first
+four for its own route, session issue and revocation resolve the next two, and the application
+resolves the last:</p>
 <table>
 <thead>
 <tr>
@@ -7187,6 +7188,11 @@ four for its own route, and session issue and revocation resolve the last two:</
 <td><code>PrincipalEpochPort</code></td>
 <td><code>PrincipalEpochDepKey</code></td>
 <td>session issue and revocation; one store per deployment, unrouted</td>
+</tr>
+<tr>
+<td><code>SourceLimitPort</code></td>
+<td><code>SourceLimitDepKey</code></td>
+<td>the application, for checks of its own: <code>ctx.deps.provide(SourceLimitDepKey)(ctx)</code>, one unrouted limiter per module, the one its password and passkey logins use</td>
 </tr>
 </tbody>
 </table>
@@ -7227,6 +7233,11 @@ and then checks eligibility.</p>
 <td><code>PrincipalResolverPort</code></td>
 <td><code>resolve(assertion)</code></td>
 <td><code>VerifiedAssertion</code> → <code>AuthnIdentity</code> — trust the subject as a UUID, derive one from <code>(issuer, subject)</code>, or look it up</td>
+</tr>
+<tr>
+<td><code>SourceLimitPort</code></td>
+<td><code>attempt(address)</code> · <code>forget(address)</code></td>
+<td><code>attempt</code> is an async context manager reserving one failure for the address's source before a check; the yielded <code>SourceAttempt.fail()</code> keeps it, anything else gives it back, and an address of <code>None</code> admits and counts nothing. Refusal: <code>source_limited</code> (<code>throttled</code>, <code>details["retry_at"]</code>); a login refused this way emits <code>SOURCE_LIMITED</code> with <code>details["source"]</code>. <code>forget</code> clears the source's current window</td>
 </tr>
 </tbody>
 </table>
@@ -7703,6 +7714,11 @@ the shipped default and yours never race:</p>
 <td><code>AuthnEventSinkDepKey</code></td>
 <td><code>AuthnDepsModule.events</code>, for every route it wires</td>
 <td>leave <code>events</code> unset and register a sink per route, or one unrouted sink for all</td>
+</tr>
+<tr>
+<td><code>SourceLimitDepKey</code></td>
+<td><code>AuthnDepsModule.source_limit</code>, unrouted</td>
+<td>the module's logins keep its own limiter; register another only for checks of your own, with <code>source_limit</code> unset</td>
 </tr>
 <tr>
 <td><code>RevocationStatesDepKey</code> · <code>PrincipalEpochDepKey</code></td>

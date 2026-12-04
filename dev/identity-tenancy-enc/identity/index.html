@@ -7583,8 +7583,9 @@ sends as <code>Retry-After</code>; the body still withholds the details. It coun
 <strong>login strings, not accounts</strong>, so a nonexistent login locks exactly like a real one —
 preserving the no-enumeration posture. The unlock instant is the same for every login
 string, so the header discloses nothing either. The current-password check of a password
-change counts toward the lockout of the account's username, so a valid session gets no more
-guesses than the login does.</p>
+change counts toward the lockout of the account's username and email, or, with a
+<a href="../../integrations/authn/#limits-per-source">source limit</a> and a client address, toward their
+backstop, so a valid session gets no more guesses than the login does.</p>
 <p>Set <code>lock_for</code> to keep a locked login locked past its window, for example
 <code>LockoutConfig(threshold=5, window=timedelta(minutes=15), lock_for=timedelta(hours=1))</code>. The
 attempt that reaches the threshold writes the unlock instant to a separate lock key. The login
