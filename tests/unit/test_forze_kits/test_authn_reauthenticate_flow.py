@@ -47,11 +47,13 @@ from forze_kits.aggregates.tenancy import SwitchTenant, TenantSwitchRequestDTO
 from forze_mock import MockStateDepKey
 from forze_mock.adapters.identity import seed_password_account
 from tests.support.authn_stacks import (
+    AUTHN_KERNEL,
     AUTHN_ROUTE,
     identity_authn_context,
     mock_authn_context,
     stack_principal,
 )
+from tests.support.knowledge_factor import AppKnowledge, AppLogin
 
 pytestmark = pytest.mark.unit
 
@@ -476,3 +478,46 @@ async def test_a_session_only_context_means_no_check_to_the_guard() -> None:
         await _guard(ctx, identity, max_age=timedelta(days=1))
 
     assert refused.value.code == "insufficient_user_authentication"
+
+
+# ....................... #
+# The app's own secret, with no password account and no kernel.password
+
+
+async def test_the_apps_own_secret_rechecks_and_rotates_the_session() -> None:
+    login = AppLogin(secret=_RIGHT)
+    knowledge = AppKnowledge(secret=_RIGHT, names=("alice",))
+    ctx = identity_authn_context(
+        kernel=attrs.evolve(AUTHN_KERNEL, password=None),
+        password_lifecycle=None,
+        password_account_provisioning=None,
+        password_reset=None,
+        password_verifiers={AUTHN_ROUTE: lambda ctx, spec: login},
+        knowledge_factors={AUTHN_ROUTE: lambda ctx, spec: knowledge},
+        reauthentication={AUTHN_ROUTE},
+        lockout=_LOCKOUT,
+    )
+    clock = FrozenTimeSource(_T0)
+
+    with bind_time_source(clock):
+        principal = login.principals["alice"] = await stack_principal(ctx)
+        issued = await run_operation(
+            build_authn_registry(SPEC).freeze(),
+            NS.key(AuthnKernelOp.PASSWORD_LOGIN),
+            AuthnLoginRequestDTO(login="alice", password=_RIGHT),
+            ctx,
+        )
+        stale = await _bound(ctx, issued)
+        clock.instant += timedelta(hours=1)
+
+        fresh = await _bound(ctx, await _reauthenticate(ctx, stale))
+
+        with pytest.raises(CoreException) as old:
+            await _bound(ctx, issued)
+
+    assert knowledge.checked == [principal]
+    assert fresh.context is not None and stale.context is not None
+    assert fresh.context.amr == frozenset({"pwd"})
+    assert fresh.context.auth_time == _T0 + timedelta(hours=1)
+    assert fresh.context.session_id != stale.context.session_id
+    assert old.value.kind.value == "authentication"

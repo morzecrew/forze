@@ -40,6 +40,7 @@ from forze.base.exceptions import CoreException
 from forze.base.primitives import FrozenTimeSource, bind_time_source, monotonic, utcnow
 from forze.testing import context_from_deps
 from forze_identity.authn import AuthnDepsModule
+from forze_identity.authn.adapters import PasswordAccountKnowledgeFactor
 from forze_identity.authn.adapters.reauthentication import ReauthenticationAdapter
 from forze_identity.authn.adapters.webauthn import WebAuthnAdapter
 from forze_identity.authn.application.specs import password_account_spec
@@ -305,7 +306,7 @@ class TestMfaPasskeys:
         pa_qry.spec.history_enabled = False
 
         with pytest.raises(CoreException) as caught:
-            mfa_adapter(_ctx(), policy=_PASSKEYS, password_svc=_HASHER, pa_qry=pa_qry)
+            mfa_adapter(_ctx(), policy=_PASSKEYS, knowledge=_accounts(pa_qry))
 
         assert "caching is forbidden" in str(caught.value).lower()
 
@@ -387,13 +388,11 @@ class TestMfaPasskeys:
         ctx = _ctx()
         guard = _guard(threshold=2)
         principal = uuid4()
-        pa_qry = ctx.doc.query(password_account_spec)
         await _seed_account(ctx, principal, "carol")
         mfa = mfa_adapter(
             ctx,
             policy=MfaPolicy(mode="optional", factors=frozenset({"password"})),
-            password_svc=_HASHER,
-            pa_qry=pa_qry,
+            knowledge=_accounts(ctx.doc.query(password_account_spec)),
             lockout=guard,
         )
         pending = await mfa.begin(_passkey_first(principal, verified=False), lockout_key="pk")
@@ -415,8 +414,7 @@ class TestMfaPasskeys:
         mfa = mfa_adapter(
             ctx,
             policy=MfaPolicy(mode="optional", factors=frozenset({"password"})),
-            password_svc=_HASHER,
-            pa_qry=ctx.doc.query(password_account_spec),
+            knowledge=_accounts(ctx.doc.query(password_account_spec)),
             lockout=guard,
         )
         pending = await mfa.begin(_passkey_first(principal, verified=False), lockout_key="pk")
@@ -459,6 +457,10 @@ class TestMfaPasskeys:
         await _invalid(mfa.verify(ticket, PasswordFactor(password="right")))
 
 
+def _accounts(pa_qry: Any) -> PasswordAccountKnowledgeFactor:
+    return PasswordAccountKnowledgeFactor(password_svc=_HASHER, pa_qry=pa_qry)
+
+
 async def _seed_account(ctx: ExecutionContext, principal: UUID, login: str) -> None:
     await ctx.doc.command(password_account_spec).create(
         CreatePasswordAccountCmd(
@@ -477,7 +479,7 @@ class TestPasskeyRecheck:
         kwargs.setdefault("lockout", _guard())
 
         return ReauthenticationAdapter(
-            password_svc=_HASHER, pa_qry=ctx.doc.query(password_account_spec), **kwargs
+            knowledge=_accounts(ctx.doc.query(password_account_spec)), **kwargs
         )
 
     async def test_without_passkeys_nothing_begins_and_every_answer_is_refused(self) -> None:
