@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
+import attrs
 import pytest
 
 pytest.importorskip("fastapi")
@@ -28,6 +29,7 @@ from forze_fastapi.security import (
     CookieTokenAuthn,
     HeaderTokenAuthn,
 )
+from forze_identity.authn import WebAuthnRelyingParty
 from forze_identity.authn.testing import SoftwareAuthenticator
 from forze_kits.aggregates.authn import build_authn_registry
 from tests.support.authn_stacks import (
@@ -53,6 +55,11 @@ REQUIRED = AuthnSpec(
     mfa=MfaPolicy(mode="required", factors=frozenset({"webauthn"})),
 )
 _ORIGIN = next(iter(WEBAUTHN_CONFIG.origins))
+_LOCAL = "http://localhost:8400"
+_TWO = attrs.evolve(
+    WEBAUTHN_CONFIG,
+    extra_relying_parties=(WebAuthnRelyingParty(rp_id="localhost", origins={_LOCAL}),),
+)
 _SAME_ORIGIN = {"origin": "http://testserver"}
 _ANONYMOUS = {
     "/auth/login",
@@ -108,9 +115,13 @@ def _app(
     return app
 
 
-def _context() -> ExecutionContext:
+def _context(**module: Any) -> ExecutionContext:
     ctx = identity_authn_context(
-        second_factors=True, passkeys=True, mfa={AUTHN_ROUTE}, reauthentication={AUTHN_ROUTE}
+        second_factors=True,
+        passkeys=True,
+        mfa={AUTHN_ROUTE},
+        reauthentication={AUTHN_ROUTE},
+        **module,
     )
 
     async def account() -> None:
@@ -136,7 +147,9 @@ def _bearer(client: TestClient) -> dict[str, str]:
 
 
 def _register(client: TestClient, headers: dict[str, str], device: SoftwareAuthenticator) -> Any:
-    ceremony = client.post("/auth/webauthn/register/options", json={}, headers=headers).json()
+    ceremony = client.post(
+        "/auth/webauthn/register/options", json={}, headers={**headers, "Origin": device.origin}
+    ).json()
 
     return client.post(
         "/auth/webauthn/register",
@@ -306,3 +319,85 @@ def test_the_mfa_challenge_answers_a_ceremony_without_totp_fields() -> None:
     )
 
     assert verified.status_code == 200 and verified.json()["access_token"]
+
+
+# ....................... #
+
+
+def _rp_id(response: Any) -> str:
+    assert response.status_code == 200, response.text
+    options = response.json()["options"]
+
+    return options["rp"]["id"] if "rp" in options else options["rpId"]
+
+
+def test_the_ceremony_starts_take_the_origin_header_when_the_body_has_none() -> None:
+    ctx = _context(webauthn_config=_TWO)
+    client = TestClient(_app(ctx))
+    headers = _bearer(client)
+    local = {**headers, "Origin": _LOCAL}
+    laptop = SoftwareAuthenticator(origin=_LOCAL)
+
+    registration = client.post("/auth/webauthn/register/options", json={}, headers=local)
+    assert _rp_id(registration) == "localhost"
+    assert _register(client, headers, laptop).status_code == 201
+
+    listed = client.get("/auth/webauthn/credentials", headers=headers).json()
+    login = client.post("/auth/webauthn/login/options", json={}, headers={"Origin": _LOCAL})
+    # No body at all, as before, or an empty one.
+    recheck = client.post("/auth/reauthenticate/options", headers=local)
+    empty = client.post("/auth/reauthenticate/options", json={}, headers=local)
+
+    assert [c["rp_id"] for c in listed["credentials"]] == ["localhost"]
+    assert (_rp_id(login), _rp_id(recheck), _rp_id(empty)) == ("localhost",) * 3
+
+    required = TestClient(_app(ctx, REQUIRED))
+    pending = required.post("/auth/login", json={"login": "alice", "password": "pw-1"}).json()
+    started = required.post(
+        "/auth/mfa/challenge",
+        json={"ticket": pending["ticket"], "factor": "webauthn"},
+        headers={"Origin": _LOCAL},
+    )
+
+    assert _rp_id(started) == "localhost"
+
+
+def test_an_origin_in_the_body_wins_over_the_header() -> None:
+    ctx = _context(webauthn_config=_TWO)
+    client = TestClient(_app(ctx))
+    headers = _bearer(client)
+    _register(client, headers, SoftwareAuthenticator(origin=_LOCAL))
+    public = {**headers, "Origin": _ORIGIN}
+
+    for path, body in (
+        ("/auth/webauthn/register/options", {"origin": _LOCAL}),
+        ("/auth/webauthn/login/options", {"origin": _LOCAL}),
+        ("/auth/reauthenticate/options", {"origin": _LOCAL}),
+    ):
+        assert _rp_id(client.post(path, json=body, headers=public)) == "localhost", path
+
+
+@pytest.mark.parametrize("origin", [None, "null"])
+def test_a_null_or_missing_origin_counts_as_none(origin: str | None) -> None:
+    headers = {} if origin is None else {"Origin": origin}
+    several = TestClient(_app(_context(webauthn_config=_TWO)))
+    one = TestClient(_app(_context()))
+
+    refused = several.post("/auth/webauthn/login/options", json={}, headers=headers)
+
+    assert (refused.status_code, refused.headers[ERROR_CODE_HEADER]) == (
+        422,
+        "webauthn_origin_required",
+    )
+    # With one relying party the origin is not read.
+    assert _rp_id(one.post("/auth/webauthn/login/options", json={}, headers=headers)) == (
+        "example.com"
+    )
+
+
+def test_cookie_mode_login_options_take_the_origin_header() -> None:
+    client = TestClient(_app(_context(webauthn_config=_TWO), cookies=_carrier()))
+
+    options = client.post("/auth/webauthn/login/options", json={}, headers={"Origin": _LOCAL})
+
+    assert _rp_id(options) == "localhost"

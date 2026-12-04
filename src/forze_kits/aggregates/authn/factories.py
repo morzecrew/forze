@@ -42,6 +42,7 @@ from .dto import (
     AuthnMfaVerifyRequestDTO,
     AuthnPasswordResetAckDTO,
     AuthnPrincipalRefDTO,
+    AuthnReauthenticateBeginRequestDTO,
     AuthnReauthenticateRequestDTO,
     AuthnRecoveryCodesCountDTO,
     AuthnRecoveryCodesDTO,
@@ -820,6 +821,7 @@ def _register_passkeys(
             ),
         )
         descriptors[AuthnKernelOp.REAUTHENTICATE_BEGIN] = OperationDescriptor(
+            input_type=AuthnReauthenticateBeginRequestDTO,
             output_type=AuthnWebAuthnCeremonyDTO,
             description=(
                 "Start a passkey check of the current session's principal, answered to "

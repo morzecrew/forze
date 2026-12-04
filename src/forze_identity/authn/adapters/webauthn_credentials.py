@@ -74,7 +74,9 @@ async def principal_credentials(
     return await find_every_page(qry, values)
 
 
-def credential_info(row: ReadWebAuthnCredential) -> WebAuthnCredentialInfo:
+def credential_info(
+    row: ReadWebAuthnCredential, primary_rp_id: str | None
+) -> WebAuthnCredentialInfo:
     return WebAuthnCredentialInfo(
         credential_id=row.credential_id,
         label=row.label,
@@ -84,6 +86,7 @@ def credential_info(row: ReadWebAuthnCredential) -> WebAuthnCredentialInfo:
         backup_state=row.backup_state,
         transports=tuple(row.transports),
         is_active=row.is_active,
+        rp_id=row.rp_id or primary_rp_id,
     )
 
 
@@ -114,6 +117,10 @@ class WebAuthnCredentialLifecycleAdapter(WebAuthnCredentialLifecyclePort):
     events: AuthnEventEmitter | None = None
     """Emits ``FACTOR_REMOVED``; ``None`` disables emission."""
 
+    primary_rp_id: str | None = None
+    """The primary relying party's id, which a listed passkey stored without one reports;
+    ``None`` reports such a passkey's as ``None``."""
+
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
@@ -125,7 +132,9 @@ class WebAuthnCredentialLifecycleAdapter(WebAuthnCredentialLifecyclePort):
         return await self.list_principal(identity.principal_id)
 
     async def list_principal(self, principal_id: UUID) -> Sequence[WebAuthnCredentialInfo]:
-        return [credential_info(row) for row in await principal_credentials(self.qry, principal_id)]
+        rows = await principal_credentials(self.qry, principal_id)
+
+        return [credential_info(row, self.primary_rp_id) for row in rows]
 
     # ....................... #
 

@@ -22,6 +22,7 @@ from tests.support.webauthn_conformance import (
     run_enrolment_race_scenario,
     run_paging_scenario,
     run_passkey_scenario,
+    run_relying_party_scenario,
 )
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
@@ -29,8 +30,8 @@ pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 # ----------------------- #
 
 
-def _context(mongo_client: MongoClient) -> ExecutionContext:
-    db = f"passkeys_{uuid4().hex[:8]}"
+def _context(mongo_client: MongoClient, db: str | None = None) -> ExecutionContext:
+    db = db or f"passkeys_{uuid4().hex[:8]}"
     routes = {
         spec.name: ConfigurableMongoDocument(
             config=MongoDocumentConfig(read=(db, spec.name), write=(db, spec.name)),
@@ -65,3 +66,17 @@ async def test_one_enrolment_ticket_verified_twice_at_once_stores_one_passkey(
     mongo_client: MongoClient,
 ) -> None:
     await run_enrolment_race_scenario(_context(mongo_client))
+
+
+async def test_each_passkey_keeps_its_relying_party_and_an_absent_one_is_the_primarys(
+    mongo_client: MongoClient,
+) -> None:
+    db = f"passkeys_{uuid4().hex[:8]}"
+
+    async def forget_rp_id(credential_id: str) -> None:
+        coll = await mongo_client.collection("authn_webauthn_credentials", db_name=db)
+        await mongo_client.update_one(
+            coll, {"credential_id": credential_id}, {"$unset": {"rp_id": ""}}
+        )
+
+    await run_relying_party_scenario(_context(mongo_client, db), forget_rp_id)

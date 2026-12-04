@@ -103,3 +103,29 @@ def test_options_naming_no_resident_key_create_a_non_discoverable_credential() -
 
     with pytest.raises(LookupError):
         device.get({"rpId": "example.com", "challenge": "AAAA", "allowCredentials": []})
+
+
+@pytest.mark.parametrize("rp_id", ["app.example.com", "example.com"])
+def test_an_origin_uses_its_own_host_or_a_parent_of_it(rp_id: str) -> None:
+    device = SoftwareAuthenticator(origin=_ORIGIN)
+    created = device.create(_options(rp={"id": rp_id, "name": "Example"}))
+    allowed = [{"type": "public-key", "id": created["rawId"]}]
+
+    assert device.get({"rpId": rp_id, "challenge": "AAAA", "allowCredentials": allowed})
+
+
+@pytest.mark.parametrize("rp_id", ["other.example.com", "ample.com", "example.co", "localhost"])
+def test_an_rp_id_the_origin_cannot_use_is_refused_as_a_browser_refuses_it(rp_id: str) -> None:
+    device = SoftwareAuthenticator(origin=_ORIGIN)
+
+    with pytest.raises(ValueError, match="SecurityError"):
+        device.create(_options(rp={"id": rp_id, "name": "Example"}))
+
+    # A credential held for that RP id, as one created from another page would be.
+    device.origin = f"https://{rp_id}"
+    created = device.create(_options(rp={"id": rp_id, "name": "Example"}))
+    allowed = [{"type": "public-key", "id": created["rawId"]}]
+    device.origin = _ORIGIN
+
+    with pytest.raises(ValueError, match="SecurityError"):
+        device.get({"rpId": rp_id, "challenge": "AAAA", "allowCredentials": allowed})
