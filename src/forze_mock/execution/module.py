@@ -27,6 +27,7 @@ from forze.application.contracts.authn import (
     PrincipalResolverDepKey,
     ReauthenticationDepKey,
     RevocationStatesDepKey,
+    SourceLimitDepKey,
     TokenLifecycleDepKey,
     TokenVerifierDepKey,
 )
@@ -160,7 +161,9 @@ from forze.application.execution import (
     builtin_default_policies,
 )
 from forze.application.integrations.authn import (
+    ConfigurableSourceLimit,
     LockoutConfig,
+    SourceLimitConfig,
 )
 from forze.application.integrations.authz import (
     DEFAULT_PROVIDER_TIMEOUT,
@@ -460,6 +463,34 @@ class MockDepsModule(DepsModule):
     """Serve reauthentication without :attr:`lockout`, as the real module's knob of the same
     name allows."""
 
+    source_limit: SourceLimitConfig | None = attrs.field(default=None)
+    """Optional limit on failed password logins per request source, as the real
+    :class:`~forze_identity.authn.AuthnDepsModule`'s knob of the same name: the same refusal
+    (``source_limited``), the same pair-keyed lockout beside :attr:`lockout`, and
+    ``SourceLimitDepKey`` registered. Tests bind an address with
+    ``ctx.inv_ctx.bind_client_address(...)``."""
+
+    source_limit_counter_route: StrKey | None = attrs.field(default=None)
+    """Keep the sources in the mock counter under this route; ``None`` keeps them in the
+    limiter's own in-process store, as the real module does."""
+
+    source_limiter: ConfigurableSourceLimit | None = attrs.field(
+        init=False,
+        repr=False,
+        eq=False,
+        default=attrs.Factory(
+            lambda self: (
+                ConfigurableSourceLimit(
+                    config=self.source_limit, counter_route=self.source_limit_counter_route
+                )
+                if self.source_limit is not None
+                else None
+            ),
+            takes_self=True,
+        ),
+    )
+    """The one limiter the module hands out, to the authn routes and ``SourceLimitDepKey``."""
+
     def __attrs_post_init__(self) -> None:
         # What the identity plane's configuration refuses, the mock refuses too: a declaration
         # it would not accept can fail open in a decision.
@@ -482,6 +513,13 @@ class MockDepsModule(DepsModule):
             raise exc.configuration(
                 f"Routes {', '.join(rls)} have row level security but the module declares no "
                 "session_settings for their calls to carry."
+            )
+
+        if self.source_limit_counter_route is not None and self.source_limit is None:
+            raise exc.configuration(
+                "source_limit_counter_route is set without source_limit, which would wire no "
+                "source limit at all: pass source_limit=SourceLimitConfig(...).",
+                code="source_limit_route_without_config",
             )
 
         if self.row_locks not in ("claim", "block"):
@@ -674,6 +712,9 @@ class MockDepsModule(DepsModule):
 
         if self.routed_state is not None:
             deps[MockRoutedStateDepKey] = self.routed_state
+
+        if self.source_limiter is not None:
+            deps[SourceLimitDepKey] = self.source_limiter
 
         if self.hlc_checkpoint:
             deps[HlcCheckpointDepKey] = _hlc_checkpoint

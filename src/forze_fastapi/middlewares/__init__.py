@@ -1,3 +1,4 @@
+from .address import FORWARDED_FOR_HEADER, TrustedProxies, client_address
 from .authn_cookies import check_authn_cookie_paths
 from .bypass import GOVERNED_OPERATION_ATTR, check_bypass_paths
 from .cors import EXPOSED_RESPONSE_HEADERS, AllowlistCORSMiddleware
@@ -13,6 +14,7 @@ from .security import SecurityContextMiddleware
 __all__ = [
     "AllowlistCORSMiddleware",
     "EXPOSED_RESPONSE_HEADERS",
+    "FORWARDED_FOR_HEADER",
     "IDEMPOTENCY_KEY_HEADER",
     "LoggingMiddleware",
     "CustomHeadersMiddleware",
@@ -20,6 +22,8 @@ __all__ = [
     "SecureHeaders",
     "SecurityContextMiddleware",
     "InvocationMetadataMiddleware",
+    "TrustedProxies",
+    "client_address",
     "check_websocket_allowlist",
     "check_bypass_paths",
     "check_authn_cookie_paths",

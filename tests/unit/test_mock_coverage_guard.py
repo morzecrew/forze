@@ -38,6 +38,7 @@ import attrs
 import forze.application.contracts as contracts_pkg
 from forze.application.contracts.deps import DepKey
 from forze.application.contracts.secrets import ExchangedCredential
+from forze.application.integrations.authn import SourceLimitConfig
 from forze_mock import MockDepsModule
 
 # ----------------------- #
@@ -63,6 +64,12 @@ _EXEMPTIONS: dict[str, tuple[str, str]] = {
         "MockDepsModule(rotating_credentials=<exchanger>) wires the in-memory store. The "
         "exchange is a call to the counterparty's provider, so there is no default worth "
         "guessing and the key stays unregistered until the app supplies one.",
+    ),
+    "authn_source_limit": (
+        _OPT_IN,
+        "MockDepsModule(source_limit=SourceLimitConfig(...)) wires the limiter its password "
+        "logins check through; off by default, as on the identity plane, so a scenario that "
+        "never binds a client address sees no reservation.",
     ),
     "authn_event_sink": (
         _OTHER_MODULE,
@@ -231,6 +238,7 @@ def test_opt_in_exemptions_actually_register_when_enabled() -> None:
         "hlc_checkpoint": MockDepsModule(hlc_checkpoint=True),
         "rotating_credentials": MockDepsModule(rotating_credentials=_NullExchanger()),
         "rotating_credentials_admin": MockDepsModule(rotating_credentials=_NullExchanger()),
+        "authn_source_limit": MockDepsModule(source_limit=SourceLimitConfig()),
     }
 
     opt_ins = {name for name, (category, _) in _EXEMPTIONS.items() if category == _OPT_IN}
