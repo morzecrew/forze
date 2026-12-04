@@ -125,6 +125,13 @@ class HttpEmbeddingsConfig(TenantAwareIntegrationConfig):
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
+        # Text read from the environment is truthy, so "false" would send the dimensions.
+        if not isinstance(self.send_dimensions, bool):
+            raise exc.configuration(
+                f"HttpEmbeddingsConfig.send_dimensions must be True or False, got "
+                f"{self.send_dimensions!r}."
+            )
+
         limit = self.max_inputs_per_request
 
         if not isinstance(limit, int) or isinstance(limit, bool) or limit < 1:

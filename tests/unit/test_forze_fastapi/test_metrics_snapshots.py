@@ -1111,6 +1111,25 @@ def test_a_snapshot_rewritten_during_a_scrape_is_still_served(
     assert _served(body) == {"w-0"}
 
 
+def test_a_scrape_during_the_sweeps_listing_still_sees_every_worker(tmp_path: Path) -> None:
+    for instance in ("w-0", "w-1", "w-2"):
+        _write(tmp_path, instance)
+
+    snapshots = _snapshots(tmp_path)
+    assert snapshots.union()[0] == 200  # the directory is now held open
+    held = snapshots._held.fd  # pyright: ignore[reportPrivateUsage]
+    assert held is not None
+
+    # The writer's sweep lists the directory in its own thread. Caught mid-listing, it has
+    # read every entry through the held descriptor and not yet rewound it.
+    with os.scandir(held) as listing:
+        next(listing)
+        status, body = snapshots.union()
+
+    assert status == 200
+    assert _served(body) == {"w-0", "w-1", "w-2"}
+
+
 # ....................... #
 
 

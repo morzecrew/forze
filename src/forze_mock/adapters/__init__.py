@@ -56,6 +56,12 @@ from forze_mock.adapters.query_params import (
     MockQueryParamsSource,
 )
 from forze_mock.adapters.queue import MockQueueAdapter
+from forze_mock.adapters.rerank import (
+    MockRerank,
+    MockRerankRegistry,
+    MockRerankScorer,
+    word_overlap_scores,
+)
 from forze_mock.adapters.resilience import PassthroughResilienceExecutor
 from forze_mock.adapters.sandbox import (
     MOCK_SANDBOX_BACKEND,
@@ -110,6 +116,10 @@ __all__ = [
     "MockInferenceAdapter",
     "MockInferencePredict",
     "MockInferenceRegistry",
+    "MockRerank",
+    "MockRerankRegistry",
+    "MockRerankScorer",
+    "word_overlap_scores",
     "MOCK_SANDBOX_BACKEND",
     "MockSandbox",
     "MockSandboxRegistry",

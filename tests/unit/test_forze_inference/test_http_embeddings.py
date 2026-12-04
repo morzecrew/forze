@@ -168,6 +168,23 @@ class TestEmbeddingsWire:
 
         assert (meter.model, meter.input_tokens) == ("served-v4", 8)
 
+    @pytest.mark.parametrize("second", [-45, True, 4.5], ids=["negative", "boolean", "fraction"])
+    async def test_a_count_that_is_not_a_token_count_is_not_metered(self, second: object) -> None:
+        # One malformed reply in a fan-out must not lower what the whole call spent.
+        answer = _server([])
+        counts = iter([50, second])
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            body = json.loads(answer(request).content)
+            return httpx.Response(200, json={**body, "usage": {"prompt_tokens": next(counts)}})
+
+        ctx = await _ctx(handler, _config(max_inputs_per_request=1))
+
+        async with ctx.inference.metered() as meter:
+            await ctx.embeddings.provider(_SPEC).embed(["a", "b"])
+
+        assert meter.input_tokens == 50
+
 
 # ....................... #
 
@@ -207,6 +224,10 @@ class TestEmbeddingsReplyRefusals:
             pytest.param(
                 {"data": [_item(0, [1.0, "2", 3.0]), _item(1, [1.0, 2.0, 3.0])]}, id="text"
             ),
+            pytest.param(
+                {"data": [_item(0, [1.0, 10**400, 3.0]), _item(1, [1.0, 2.0, 3.0])]},
+                id="huge-integer",
+            ),
             pytest.param({"embeddings": []}, id="no-data"),
         ],
     )
@@ -227,6 +248,12 @@ class TestEmbeddingsConfigRefusals:
     def test_a_group_size_below_one_is_refused(self, limit: object) -> None:
         with pytest.raises(CoreException, match="max_inputs_per_request"):
             _config(max_inputs_per_request=limit)
+
+    @pytest.mark.parametrize("value", ["false", 1, None])
+    def test_a_dimensions_switch_that_is_not_a_bool_is_refused(self, value: object) -> None:
+        # Text read from the environment is truthy: "false" would send the dimensions.
+        with pytest.raises(CoreException, match="send_dimensions"):
+            _config(send_dimensions=value)
 
     @pytest.mark.parametrize(
         "overrides",

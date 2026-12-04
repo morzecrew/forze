@@ -3,7 +3,7 @@
 from collections.abc import Mapping, Sequence
 from itertools import batched
 from math import isfinite
-from typing import TYPE_CHECKING, Any, final
+from typing import TYPE_CHECKING, Any, cast, final
 
 import attrs
 from opentelemetry import trace
@@ -21,7 +21,7 @@ from forze.base.exceptions import exc
 from forze.base.primitives import OnceCell, remaining_time
 
 from ..kernel import InferenceHttpClientPort
-from ..protocols.generation import USAGE_INPUT_TOKENS_ATTRIBUTE, request_extras
+from ..protocols.generation import USAGE_INPUT_TOKENS_ATTRIBUTE, request_extras, usage_count
 
 if TYPE_CHECKING:
     from ..execution.deps.embeddings import HttpEmbeddingsConfig
@@ -51,8 +51,20 @@ def _mismatch(detail: str) -> Exception:
     )
 
 
-def _number(value: object) -> bool:
-    return isinstance(value, int | float) and not isinstance(value, bool) and isfinite(value)
+def _finite(value: object) -> float | None:
+    """*value* as a finite float, or ``None``: a bool, a non-number, an infinity, a NaN or an
+    integer too large for a float is not one."""
+
+    if not isinstance(value, int | float) or isinstance(value, bool):
+        return None
+
+    try:
+        number = float(value)
+
+    except OverflowError:
+        return None
+
+    return number if isfinite(number) else None
 
 
 # ....................... #
@@ -134,10 +146,12 @@ class HttpEmbeddingsAdapter(TenancyMixin, EmbeddingsProviderPort):
             if not isinstance(vector, list) or len(vector) != self.spec.dimensions:
                 raise _mismatch(f"index {index} is not a vector of {self.spec.dimensions} numbers")
 
-            if not all(_number(value) for value in vector):
+            numbers = tuple(_finite(value) for value in vector)
+
+            if None in numbers:
                 raise _mismatch(f"index {index} holds a value that is not a finite number")
 
-            by_index[index] = tuple(float(value) for value in vector)
+            by_index[index] = cast(Vector, numbers)
 
         if len(by_index) != expected:
             raise _mismatch(f"{len(by_index)} vectors for {expected} inputs")
@@ -150,9 +164,9 @@ class HttpEmbeddingsAdapter(TenancyMixin, EmbeddingsProviderPort):
         """Report one request's tokens to the open meters; return them for the span."""
 
         usage = response.get("usage")
-        tokens = usage.get("prompt_tokens") if isinstance(usage, Mapping) else None
+        tokens = usage_count(usage.get("prompt_tokens")) if isinstance(usage, Mapping) else None
 
-        if not isinstance(tokens, int) or isinstance(tokens, bool):
+        if tokens is None:
             return 0
 
         answered = response.get("model")

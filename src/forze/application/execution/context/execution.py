@@ -22,6 +22,7 @@ from forze.application.contracts.inbox import InboxDeps
 from forze.application.contracts.inference import InferenceDeps
 from forze.application.contracts.outbox import OutboxDeps, OutboxStagingContext
 from forze.application.contracts.procedure import ProcedureDeps
+from forze.application.contracts.rerank import RerankDeps
 from forze.application.contracts.resilience import ResilienceDeps
 from forze.application.contracts.sandbox import SandboxDeps
 from forze.application.contracts.search import SearchDeps
@@ -248,6 +249,9 @@ class ExecutionContext:
     inference: InferenceDeps = attrs.field(factory=InferenceDeps, init=False)
     """Inference dependencies (typed model invocation; read-plane)."""
 
+    rerank: RerankDeps = attrs.field(factory=RerankDeps, init=False)
+    """Rerank dependencies (scoring retrieved texts against a query; read-plane)."""
+
     sandbox: SandboxDeps = attrs.field(factory=SandboxDeps, init=False)
     """Sandbox dependencies (governed out-of-process execution; command-plane)."""
 
@@ -429,6 +433,7 @@ class ExecutionContext:
         self.graph.lock(self)
         self.embeddings.lock(self)
         self.inference.lock(self)
+        self.rerank.lock(self)
         self.sandbox.lock(self)
         self.dlock.lock(self)
         self.fleet.lock(self)
