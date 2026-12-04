@@ -13040,10 +13040,10 @@ record the fixes.
 
 ## D-576 — Every scope binds a hold of its own
 
-- **Touches:** row 9 (`ASSUMED`): a `client()` scope leases the live client and binds it for the whole adapter operation; D-557's row 9 addendum (a task a scope started keeps the client past the scope's exit).
+- **Touches:** row 9 (`ASSUMED`): a `client()` scope leases the live client and binds it for the whole adapter operation; D-556's row 9 addendum (a task a scope started keeps the client past the scope's exit).
 - **Built:** a scope opened inside an open one, such as a task's `bound.client()` inside its parent's, took a lease on the parent's inner client but bound no hold, so it saw the parent's. Once the parent exited, its closed hold sent the task's next port call through `_acquire` to whichever set was live, while the task's scope was still open on the old one: one operation on two sets. `_use` now binds a new `_Hold` for every scope, a reused lease included, and closes and resets it on exit; the lease count is unchanged, so the old client stays open until the task's last use. The two branches of `_use` became one body.
 - **Evidence:** `tests/unit/test_forze_s3/test_deferred_client.py::TestRotationScopes::test_a_scope_a_task_opens_inside_another_keeps_its_client_after_the_parent` (seen failing before: the task's call ran on the new set, `(old.calls, new.calls) == (0, 2)` against `(1, 1)`).
-- **Class:** `spec-gap`, from a review of the PR: D-557 counted a nested scope's lease but not its binding; a scope that outlives its parent is knowable from row 9.
+- **Class:** `spec-gap`, from a review of the PR: D-556 counted a nested scope's lease but not its binding; a scope that outlives its parent is knowable from row 9.
 - **Proposed row:** 9 addendum `ASSUMED` — every scope, nested or not, binds its own lease for its life, so its calls stay on the client it entered after an enclosing scope exits.
 
 ## D-577 — A set is never leased at or past its `expires_at`
