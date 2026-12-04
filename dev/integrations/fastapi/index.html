@@ -7765,6 +7765,10 @@ server) and exposing <code>EXPOSED_RESPONSE_HEADERS</code>:</p>
     <span class="n">allow_headers</span><span class="o">=</span><span class="p">[</span><span class="s2">"*"</span><span class="p">],</span>
 <span class="p">)</span>
 </code></pre></div>
+<p>An entry matches with or without its scheme's default port: <code>https://app.example.com:443</code>
+admits the <code>https://app.example.com</code> a browser sends. A wildcard anywhere but a loopback
+port, such as <code>https://*.example.com</code>, is refused at startup: list each origin. The cookie
+CSRF gate and the realtime WebSocket read their <code>allowed_origins</code> the same way.</p>
 <p>Add it last, so it is outermost, after the <a href="#guard-the-edge">edge guard</a> when the app has
 one: a refusal from the guard or the security middleware then carries the CORS headers too,
 and the browser can read its error code. An app that renames the invocation headers, or sets its own, passes
