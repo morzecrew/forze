@@ -256,7 +256,8 @@ class SealedFile:
 
     async def run[T](self, call: Callable[[sqlite3.Connection], T]) -> T:
         """Run *call* with the file's connection on the client's worker thread, inside this
-        task's transaction when it has one.
+        task's transaction when it has one, else once no transaction is open, so it never runs
+        inside another task's on the shared connection.
 
         :raises CoreException: ``precondition`` (``sqlite_transaction_ended``) when this task's
             transaction ended before *call* ran; ``precondition`` (``sqlite_read_only``) for a
@@ -264,7 +265,13 @@ class SealedFile:
             any other SQLite or file error.
         """
 
-        return await self._run(call, self._open_tx.get())
+        tx = self._open_tx.get()
+
+        if tx is not None:
+            return await self._run(call, tx)
+
+        async with self._lock:
+            return await self._run(call, None)
 
     # ....................... #
 

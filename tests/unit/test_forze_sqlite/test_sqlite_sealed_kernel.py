@@ -489,6 +489,35 @@ async def test_a_task_that_outlives_its_transaction_waits_like_any_other(tmp_pat
     await client.close()
 
 
+async def test_a_call_outside_any_transaction_waits_for_another_tasks(tmp_path: Path) -> None:
+    client = SqliteClient(directory=tmp_path)
+    file = _file(client)
+    await file.ready(*_keys()[::-1])
+    held = asyncio.Event()
+    release = asyncio.Event()
+
+    async def hold() -> None:
+        async with file.transaction():
+            await file.run(_put("holder"))
+            held.set()
+            await release.wait()
+            raise RuntimeError("rolled back")
+
+    holder = asyncio.create_task(hold())
+    await held.wait()
+    loose = asyncio.create_task(file.run(_put("loose")))
+    await asyncio.sleep(0.05)
+    assert not loose.done(), "it waits instead of writing into another's transaction"
+    release.set()
+
+    with pytest.raises(RuntimeError):
+        await holder
+
+    await loose
+    assert [k for k, _ in await _rows(file)] == ["loose"]
+    await client.close()
+
+
 async def test_a_cancelled_transaction_rolls_back_and_frees_the_file(tmp_path: Path) -> None:
     client = SqliteClient(directory=tmp_path)
     file = _file(client)
