@@ -28,7 +28,7 @@ from forze.application.integrations.storage.client import (
     ObjectStorageSSE,
     presign_expiry_seconds,
 )
-from forze.base.exceptions import exc
+from forze.base.exceptions import CoreException, exc
 from forze.base.primitives import LeaderFollowerLane, build_routing_fingerprint, utcnow
 from forze.base.serialization.pydantic import pydantic_secret_converter
 
@@ -130,6 +130,16 @@ def _fingerprint(creds: S3ClientCredentials) -> str:
         public=[creds.access_key_id],
         secret=[creds.secret_access_key, creds.session_token],
     )
+
+
+def _unavailable() -> CoreException:
+    return exc.unavailable(
+        "Storage credentials are not available.", code=CREDENTIALS_UNAVAILABLE_CODE
+    )
+
+
+def _expired(inner: _Inner) -> bool:
+    return inner.expires_at is not None and inner.expires_at <= utcnow()
 
 
 def _rejection_code(error: BaseException) -> str | None:
@@ -428,10 +438,12 @@ class DeferredS3Client(_ForwardingS3Client):
 
     The credentials are resolved again after :meth:`invalidate`, once *expires_at* is less
     than *refresh_margin* away, after the store rejects them (:data:`REJECTION_CODES`; the
-    failing call is not retried), and every *refresh_after* when set. A set equal to the
-    current one keeps its client; a new set builds a new inner :class:`S3Client`, and the old
-    one closes once the scopes using it exit. When no set can be resolved any more, the
-    client built from the stale one closes the same way.
+    failing call is not retried), and every *refresh_after* when set. No set is used at or
+    past its *expires_at*, whatever the margin, and one the provider hands over already
+    expired refuses the call as ``None`` does. A set equal to the current one keeps its
+    client; a new set builds a new inner :class:`S3Client`, and the old one closes once the
+    scopes using it exit. When no set can be resolved any more, the client built from the
+    stale one closes the same way.
 
     Name it as a storage's own client (``S3StorageConfig(client=...)``); the storage hands
     its adapter :meth:`bound`. Wire :meth:`startup` and :meth:`close` with
@@ -596,10 +608,7 @@ class DeferredS3Client(_ForwardingS3Client):
         left = timedelta(seconds=(expires_at - utcnow()) // timedelta(seconds=1))
 
         if left <= timedelta(0):  # no whole second left: the URL would be dead on arrival
-            raise exc.unavailable(
-                "Storage credentials are not available.",
-                code=CREDENTIALS_UNAVAILABLE_CODE,
-            )
+            raise _unavailable()
 
         return min(expires_in, left)
 
@@ -660,6 +669,10 @@ class DeferredS3Client(_ForwardingS3Client):
             if inner is None or self._is_stale(inner):
                 inner = await self._lane.run(_RESOLVE, partial(self._resolve, ctx))
 
+                # Handed over already dead: resolving again would only hand it over again.
+                if _expired(inner):
+                    raise _unavailable()
+
             # A set replaced between its resolution and here is left to drain.
             if not inner.retired:
                 inner.users += 1
@@ -668,7 +681,7 @@ class DeferredS3Client(_ForwardingS3Client):
     # ....................... #
 
     def _is_stale(self, inner: _Inner) -> bool:
-        if inner.stale:
+        if inner.stale or _expired(inner):  # never leased at its expiry, whatever the margin
             return True
 
         now = utcnow()
@@ -691,10 +704,7 @@ class DeferredS3Client(_ForwardingS3Client):
                 creds = await self.credentials(ctx)
 
             if creds is None:
-                raise exc.unavailable(
-                    "Storage credentials are not available.",
-                    code=CREDENTIALS_UNAVAILABLE_CODE,
-                )
+                raise _unavailable()
 
         except Exception:
             # Resolution runs only once the current set is stale, which is never used again.

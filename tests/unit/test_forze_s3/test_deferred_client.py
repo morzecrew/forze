@@ -324,6 +324,48 @@ class TestStaleness:
         assert provider.calls == 2
         assert len(fake_inner) == 1
 
+    @pytest.mark.parametrize("past", [timedelta(0), timedelta(seconds=1)])
+    async def test_a_set_handed_over_expired_refuses_and_touches_no_store(
+        self, ctx: ExecutionContext, fake_inner: list[_FakeInner], past: timedelta
+    ):
+        expired = S3ClientCredentials(
+            access_key_id="ASIA", secret_access_key="s", expires_at=_NOW - past
+        )
+        provider = _Provider(expired, _A)
+        port = _client(provider).bound(ctx)
+
+        with bind_time_source(FrozenTimeSource(instant=_NOW)):
+            with pytest.raises(CoreException) as info:
+                await port.list_objects("b")
+
+            assert info.value.code == CREDENTIALS_UNAVAILABLE_CODE
+            assert fake_inner[0].calls == 0
+
+            await port.list_objects("b")  # the dead set is stale: the next call resolves
+
+        assert provider.calls == 2
+
+    async def test_a_cached_set_is_not_leased_at_its_expiry_with_no_margin(
+        self, ctx: ExecutionContext, fake_inner: list[_FakeInner]
+    ):
+        first = S3ClientCredentials(
+            access_key_id="ASIA-1", secret_access_key="s", expires_at=_NOW + timedelta(hours=1)
+        )
+        second = S3ClientCredentials(
+            access_key_id="ASIA-2", secret_access_key="s", expires_at=_NOW + timedelta(hours=2)
+        )
+        provider = _Provider(first, second)
+        port = _client(provider, refresh_margin=timedelta(0)).bound(ctx)
+        clock = FrozenTimeSource(instant=_NOW)
+
+        with bind_time_source(clock):
+            await port.list_objects("b")
+            clock.instant = _NOW + timedelta(hours=1)
+            await port.list_objects("b")
+
+        assert provider.calls == 2
+        assert [i.calls for i in fake_inner] == [1, 1]
+
     async def test_a_rejection_resolves_once_without_retrying_the_call(
         self, ctx: ExecutionContext, fake_inner: list[_FakeInner]
     ):
