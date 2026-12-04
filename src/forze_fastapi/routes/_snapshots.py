@@ -450,6 +450,25 @@ def _header_of(dfd: int, name: str) -> _Header | None:
         return _Header.parse(handle.readline(_HEADER_MAX_BYTES))
 
 
+def _names(dfd: int) -> list[str]:
+    """The names in the directory *dfd*, listed through a descriptor of their own.
+
+    Every listing through one descriptor reads from its one directory offset, which
+    ``os.listdir`` rewinds only when done. A scrape listing the held descriptor while the
+    writer's sweep lists it in another thread could see the directory empty, or every
+    snapshot twice and so withheld as shared: a 503 with every worker alive. ``.`` opened
+    under *dfd* is the same directory, not its path resolved again.
+    """
+
+    fd = os.open(".", _OPEN_DIRECTORY, dir_fd=dfd)
+
+    try:
+        return os.listdir(fd)
+
+    finally:
+        os.close(fd)
+
+
 # ....................... #
 
 
@@ -689,7 +708,7 @@ class MetricsSnapshots:
 
     def _read_fresh(self, dfd: int) -> Iterator[_Snapshot]:
         try:
-            names = os.listdir(dfd)
+            names = _names(dfd)
 
         except OSError as error:
             if self._log_once.first(f"listdir:{error.errno}"):
@@ -1006,7 +1025,7 @@ class _Writer:
         wall, mono = _clocks()
         ttl = self.snapshots.ttl.total_seconds()
 
-        for name in os.listdir(dfd):
+        for name in _names(dfd):
             snapshot = _SNAPSHOT_NAME.fullmatch(name)
             match = snapshot or _TEMP_NAME.fullmatch(name)
 
