@@ -12027,7 +12027,7 @@ its unit (D-562).
   login the account accepts, under `login_backstop`, in place of their bare keys; a pass never
   resets it and no source is familiar there. Principal and ticket keys are unchanged. Without
   an address or without `source_limit`, the bare keys as today (row 1). Consulting the limiter
-  itself stays in P2 (row 21). Settled by the maintainer, 2026-12-04.
+  itself stays in P2 (row 21).
 
 ---
 
