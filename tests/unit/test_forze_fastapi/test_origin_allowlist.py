@@ -70,6 +70,44 @@ class TestIpv6Hosts:
         assert not allowlist.allows("http://[2001:db8::5]:1")
 
 
+class TestDefaultPorts:
+    """A browser serializes an origin without its scheme's default port."""
+
+    @pytest.mark.parametrize(
+        ("entry", "origin"),
+        [
+            ("https://app.example.com:443", "https://app.example.com"),
+            ("http://app.example.com:80", "http://app.example.com"),
+            ("HTTPS://App.Example.com:443/", "https://app.example.com"),
+            ("http://[::1]:80", "http://[::1]"),
+            ("https://app.example.com", "https://app.example.com:443"),
+            ("https://app.example.com", "https://app.example.com:443/referer/path"),
+        ],
+    )
+    def test_an_entry_and_an_origin_match_with_or_without_the_default_port(
+        self, entry: str, origin: str
+    ) -> None:
+        assert OriginAllowlist.parse([entry]).allows(origin)
+
+    @pytest.mark.parametrize(
+        ("entry", "origin"),
+        [
+            ("https://app.example.com:8443", "https://app.example.com"),
+            ("https://app.example.com", "https://app.example.com:8443"),
+            ("https://app.example.com:80", "https://app.example.com"),
+            ("http://app.example.com:443", "http://app.example.com"),
+            ("http://app.example.com:443", "https://app.example.com"),
+        ],
+    )
+    def test_any_other_port_must_match_exactly(self, entry: str, origin: str) -> None:
+        assert not OriginAllowlist.parse([entry]).allows(origin)
+
+    def test_a_non_default_port_matches_itself(self) -> None:
+        assert OriginAllowlist.parse(["https://app.example.com:8443"]).allows(
+            "https://app.example.com:8443"
+        )
+
+
 class TestParsing:
     def test_a_trailing_slash_is_still_an_origin(self) -> None:
         assert OriginAllowlist.parse(["https://app.example.com/"]).allows("https://app.example.com")
@@ -96,6 +134,23 @@ class TestParsing:
         with pytest.raises(CoreException, match="allowed_origins"):
             OriginAllowlist.parse([entry])
 
+    @pytest.mark.parametrize(
+        "entry",
+        [
+            "https://*.example.com",
+            "https://*",
+            "*",
+            "http://*.example.com:8080",
+            "https://app.*",
+        ],
+    )
+    def test_a_wildcard_is_refused_rather_than_matching_nothing(self, entry: str) -> None:
+        with pytest.raises(CoreException, match="allowed_origins entry .* names a wildcard"):
+            OriginAllowlist.parse([entry])
+
+    def test_a_wildcard_port_on_a_loopback_host_is_still_a_range(self) -> None:
+        assert OriginAllowlist.parse(["http://localhost:*"]).allows("http://localhost:5173")
+
 
 class TestTheCookieGate:
     def test_a_dev_server_in_the_range_may_use_the_cookie(self) -> None:
@@ -106,6 +161,16 @@ class TestTheCookieGate:
 
         assert refused("http://localhost:5181") is None
         assert refused("http://localhost:6000") is not None
+
+    def test_an_entry_with_its_default_port_admits_the_browsers_origin(self) -> None:
+        gate = CookieCsrf(allowed_origins={"https://app.example.com:443"})
+
+        assert (
+            gate.rejection(
+                method="POST", host="api.example.com", origin="https://app.example.com", referer=None
+            )
+            is None
+        )
 
     def test_the_list_is_normalized_once_not_per_request(self, monkeypatch: Any) -> None:
         gate = CookieCsrf(allowed_origins={f"https://app{n}.example.com" for n in range(50)})

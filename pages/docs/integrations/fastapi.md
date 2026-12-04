@@ -358,6 +358,11 @@ app.add_middleware(
 )
 ```
 
+An entry matches with or without its scheme's default port: `https://app.example.com:443`
+admits the `https://app.example.com` a browser sends. A wildcard anywhere but a loopback
+port, such as `https://*.example.com`, is refused at startup: list each origin. The cookie
+CSRF gate and the realtime WebSocket read their `allowed_origins` the same way.
+
 Add it last, so it is outermost, after the [edge guard](#guard-the-edge) when the app has
 one: a refusal from the guard or the security middleware then carries the CORS headers too,
 and the browser can read its error code. An app that renames the invocation headers, or sets its own, passes
