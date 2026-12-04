@@ -241,10 +241,14 @@ class LeaderFollowerLane[T]:
                 break
 
             try:
-                return cast(T, await existing)
+                # Shielded: a follower's own cancellation must not cancel the future the
+                # leader and the other followers share.
+                return cast(T, await asyncio.shield(existing))
 
             except asyncio.CancelledError:
-                if existing.cancelled():
+                task = asyncio.current_task()
+
+                if existing.cancelled() and not (task is not None and task.cancelling()):
                     # The leader's execution died, not ours: retry for leadership.
                     continue
 
