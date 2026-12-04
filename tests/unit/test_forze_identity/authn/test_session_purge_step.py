@@ -14,6 +14,7 @@ from uuid import uuid4
 
 import pytest
 
+from forze.application.contracts.authn import AuthnIdentity
 from forze.base.exceptions import CoreException, ExceptionKind
 from forze.base.primitives import utcnow
 from forze.testing import context_from_deps
@@ -21,7 +22,8 @@ from forze_identity.authn.application.specs import session_spec
 from forze_identity.authn.domain.models.session import CreateSessionCmd
 from forze_identity.authn.execution import authn_session_purge_lifecycle_step
 from forze_mock import MockDepsModule, MockState
-from forze_mock.adapters.identity import MockTokenLifecyclePort
+from forze_mock.adapters.identity import MockSessionPurgePort, MockTokenLifecyclePort
+from tests.support.second_factor_conformance import START, frozen_clock
 from tests.support.session_purge_conformance import run_session_purge_scenario
 
 pytestmark = pytest.mark.unit
@@ -54,6 +56,32 @@ async def test_the_purge_reaches_the_mocks_stand_in_token_lifecycle() -> None:
     sessions = store()["sessions"]
 
     assert all(issued["session_id"] in sessions for issued in store()["access_tokens"].values())
+
+
+async def test_the_stand_in_purge_takes_the_earliest_expired_sessions_of_every_route() -> None:
+    state = MockState()
+
+    with frozen_clock() as clock:
+        for route in ("other", "main", "main"):
+            lifecycle = MockTokenLifecyclePort(state=state, route=route)
+            await lifecycle.issue_tokens(AuthnIdentity(principal_id=uuid4()))
+            clock.instant += timedelta(hours=1)
+
+    def left(route: str) -> int:
+        return len(state.identity["authn"][route]["sessions"])
+
+    purge = MockSessionPurgePort(state=state)
+    lifetime = timedelta(days=7)
+
+    # Every session has expired: the limit takes the earliest, on the other route.
+    assert await purge.purge_expired_sessions(limit=1, before=START + timedelta(days=8)) == 1
+    assert (left("other"), left("main")) == (0, 2)
+
+    # A session expiring at the bound goes; one expiring after it stays.
+    before = START + lifetime + timedelta(hours=1)
+
+    assert await purge.purge_expired_sessions(limit=5, before=before) == 1
+    assert left("main") == 1
 
 
 @pytest.mark.parametrize("retention", [timedelta(0), timedelta(seconds=-1)], ids=["zero", "neg"])
