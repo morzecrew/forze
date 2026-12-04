@@ -220,6 +220,81 @@ def test_all_above_floor_passes() -> None:
 
 
 # ----------------------- #
+# Partial runs: --only
+
+
+def test_only_gates_the_named_packages_and_nothing_else() -> None:
+    """A partial run's unnamed packages are short of shards, not of tests."""
+
+    measured = checker.aggregate_packages(
+        _report(
+            {
+                "src/forze_ran/a.py": _file_entry(40, 100),
+                "src/forze_unrun/a.py": _file_entry(5, 100),
+            }
+        )
+    )
+    packages = {"forze_ran", "forze_unrun", "forze_unmeasured"}
+
+    violations = checker.check_floors(measured, _floors(), packages, {"forze_ran"})
+
+    assert len(violations) == 1
+    assert "forze_ran" in violations[0]
+    assert "40.0%" in violations[0]
+
+
+def test_only_still_fails_a_named_package_with_no_data() -> None:
+    measured = checker.aggregate_packages(_report({"src/forze_a/a.py": _file_entry(90, 100)}))
+
+    violations = checker.check_floors(
+        measured, _floors(), {"forze_a", "forze_b"}, {"forze_a", "forze_b"}
+    )
+
+    assert len(violations) == 1
+    assert "forze_b" in violations[0]
+    assert "no coverage data" in violations[0]
+
+
+def test_only_refuses_a_name_that_is_not_a_package() -> None:
+    """A typo in the selection must not read as "gated and passed"."""
+
+    measured = checker.aggregate_packages(_report({"src/forze_a/a.py": _file_entry(90, 100)}))
+
+    violations = checker.check_floors(measured, _floors(), {"forze_a"}, {"forze_a", "forze_typo"})
+
+    assert len(violations) == 1
+    assert "forze_typo" in violations[0]
+
+
+def test_only_keeps_checking_the_exceptions_table() -> None:
+    measured = checker.aggregate_packages(_report({"src/forze_a/a.py": _file_entry(90, 100)}))
+
+    violations = checker.check_floors(
+        measured, _floors(forze_deleted=50.0), {"forze_a"}, {"forze_a"}
+    )
+
+    assert len(violations) == 1
+    assert "stale" in violations[0]
+
+
+def test_main_only_ignores_packages_outside_the_selection(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    files = {"src/forze_a/a.py": _file_entry(90, 100), "src/forze_b/a.py": _file_entry(5, 100)}
+    argv = _write_fixture(
+        tmp_path,
+        files=files,
+        packages=["forze_a", "forze_b"],
+        pyproject_toml="[tool.coverage_floors]\ndefault = 80\n",
+    )
+
+    assert checker.main([*argv, "--only", "forze_a"]) == 0
+    assert "forze_b" not in capsys.readouterr().out
+    assert checker.main([*argv, "--only", "forze_a,forze_b"]) == 1
+    assert checker.main([*argv, "--only", ""]) == 0
+
+
+# ----------------------- #
 # End-to-end via main()
 
 

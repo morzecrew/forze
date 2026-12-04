@@ -235,7 +235,9 @@ counts as reuse after it. The new session stays in the same family and tenant.
 
 **Lockout.** A valid session gets no password guesses beyond what logging in already allows.
 Every wrong password counts on a lockout key for the principal and on the keys of every login
-the account accepts, its username and its email, which failed logins count on too. Once any of
+the account accepts, its username and its email, which failed logins count on too; with a
+[source limit](#limits-per-source) and a client address, on those logins' backstops, which a
+right password never resets. Once any of
 them is locked, a re-check answers 429 `login_locked`, even with the right password, until the
 latest window ends. So failed logins and wrong re-checks reach the threshold together, and
 guessing here locks the password login as well. A right password resets the login keys; the
@@ -492,7 +494,8 @@ before you switch the mode to `required`.
 **Lockout.** A ticket carries the first factor's lockout key, the password login's or the
 passkey's, so wrong second factors count on the same key as wrong first factors, and enough
 of them lock that login itself. A wrong password after a passkey also counts on the keys of
-the account's logins, as a failed login does. They
+the account's logins, as a failed login does, or with a [source limit](#limits-per-source) and
+a client address on their backstops, which completing the login never resets. They
 also count on the principal's own key, which every login of the account shares, as
 `reauthenticate` does, so starting tickets under the username and then the email buys no more
 guesses. Only the step that completes the login resets the login key: a right password between
@@ -594,7 +597,8 @@ as before. A login whose `amr` holds `pwd`, through your own password verifier t
 asked for it: two secrets the user knows are one factor.
 
 **Which logins to name.** A check counts on the principal's lockout key and on the key of each
-login `logins` returns, which failed logins under that login count on too. Name exactly the
+login `logins` returns, which failed logins under that login count on too (with a source limit
+and an address, its backstop). Name exactly the
 logins the password login opens with this same secret. Naming none when the secret is also
 the login password gives a stolen session a budget of its own on the principal's key, twice
 the guesses per window. Naming another principal's login lets this principal's wrong guesses
@@ -893,6 +897,111 @@ reuse as soon as the token expires. The rest runs as the challenge purge does: u
 rows a batch every `interval`, on every replica, over a session route that is not
 tenant-scoped. On Postgres, the [recipe's](../recipes/provision-identity-postgres.md)
 `expires_at` index serves it.
+
+## Limits per source
+
+The lockout protects one login at a time. Someone guessing across thousands of logins stays
+under every login's threshold, and someone who knows a login can lock its owner out from
+anywhere. A limit per source counts failed credential checks per client address as well, and
+moves the lockout onto (login, source) pairs so a stranger's failures stop locking the owner
+out.
+
+```python
+from datetime import timedelta
+
+from forze.application.integrations.authn import LockoutConfig
+from forze_identity.authn import AuthnDepsModule, SourceLimitConfig
+
+AuthnDepsModule(
+    ...,
+    lockout=LockoutConfig(),
+    source_limit=SourceLimitConfig(threshold=20, window=timedelta(minutes=15)),
+    source_limit_counter_route="authn_source_limit",  # omit for the in-process store
+)
+```
+
+The address comes from the edge: `InvocationMetadataMiddleware` binds it to the request, and
+behind a proxy it needs [`trusted_proxies`](fastapi.md#the-client-address). A source is an IPv4
+address or an IPv6 /64 (`ipv4_prefix`, `ipv6_prefix`), after an IPv4-mapped address is
+unmapped. A call with no address, such as any surface other than HTTP, is admitted and counted
+nowhere, so it behaves exactly as without a source limit.
+
+**How it counts.** Each password and passkey login reserves one failure for its source before
+the check runs, and the check is refused when the reservation would pass `threshold`. A wrong
+credential keeps its unit, and so does a refused attempt: the source is at its limit already,
+and a burst past it stays refused until the window ends. A success, a lockout refusal and an
+infrastructure error give the unit back. Because the count goes up first, no number of concurrent
+requests from one source gets more than `threshold` failed checks in a window, on one process
+or across a fleet. Windows are fixed. A success never resets a source.
+
+**The refusal.** A source over its limit gets `throttled`, code `source_limited` (HTTP 429), with
+`details["retry_at"]` at the window's end, which the edge sends as `Retry-After`. The refusal
+runs before the lockout and the verifier, so it reads no account counter. It emits
+`SOURCE_LIMITED` with `details["source"]`, the first 16 hex characters of the source's digest.
+The default threshold of 20 is four lockouts' worth: a carrier NAT, an office or a VPN exit
+puts many people behind one IPv4 address, and a stranger there spends their budget.
+
+**What it changes in the lockout.** With `lockout` set too, a login with an address counts its
+lockout on the (login, source) pair rather than the login alone. The login alone counts on a
+backstop over every source (`login_backstop`, default `LockoutConfig(threshold=20)`), so many
+sources still cannot guess one login without limit. A completed login resets its pair, never
+the backstop, and makes the pair familiar for `familiar_for` (30 days, restarted by each
+completed login). A familiar pair skips the backstop check, though its failures still count
+toward it, so the owner keeps logging in from a known network while strangers fill the
+backstop. On a route with a multi-factor policy the first factor's pass resets the pair and makes
+it familiar, since the second factor completes the login on another call; second-factor failures
+count on the ticket's keys as before. On a new network during such an attack the owner meets the
+backstop; a passkey is the way in, since it counts on its own credential, not the login. Counts already on bare login
+keys stop applying to calls with an address, and anything reading lockout counters directly
+sees new keys. A password checked outside a login with an address (the current password of a
+password change, a reauthentication, a password second factor after a passkey) counts on the
+backstop of each login the account accepts, not on their bare keys, so a valid session or a
+passkey holder gets no guesses beyond the backstop. A pass never resets it, and no source is
+familiar there: while strangers hold the backstop, the owner still logs in from a known
+network but passes those checks only after the window. Principal keys, ticket keys and the
+other second factors count on the lockout as before.
+
+**Stores.** Without `source_limit_counter_route` the counts live in a bounded in-process store,
+one per module, holding up to `max_sources` sources (65,536 by default) and dropping the least
+recently used. It suits one process and a modest population: a client rotating through more
+sources than that in one window resets each one's count. A fleet, or a service facing the open
+internet, names a counter route instead: every process then shares one count per source, and
+nothing is evicted. Give that route a backend with expiry. Keys carry a `ttl` of the window
+plus `LOCKOUT_TTL_SKEW`, and on a backend without expiry every source's bucket for every window
+stays, as the lockout's buckets do. On Postgres schedule
+`postgres_counter_purge_lifecycle_step(specs=[CounterSpec(name="authn_source_limit")])`. A
+counter that is down refuses every check, as the lockout does. A tenant-aware route is refused
+when the limiter is first built (`source_limit_route_tenant_aware`): a source is counted over
+every tenant. `source_limit_counter_route` without `source_limit` is refused when the module is
+built (`source_limit_route_without_config`).
+
+**Your own checks.** The module registers one limiter under `SourceLimitDepKey`, shared with its
+logins, so a check forze does not own spends the same budget:
+
+```python
+from forze.application.contracts.authn import SourceLimitDepKey
+from forze.base.exceptions import CoreException, ExceptionKind
+
+limiter = ctx.deps.provide(SourceLimitDepKey)(ctx)
+
+async with limiter.attempt(ctx.inv_ctx.get_client_address()) as attempt:
+    try:
+        await check_the_credential()
+    except CoreException as error:
+        if error.kind is ExceptionKind.AUTHENTICATION:
+            attempt.fail()
+        raise
+```
+
+`limiter.forget(address)` clears a source's current window, for an operator unblocking an
+office. A check in flight when its source is cleared, or dropped from the in-process store,
+returns its reservation to the newest count when it succeeds, and frees one failed attempt
+there. Each clearing lets up to `threshold` more checks start, so repeated clearings in one
+window add up. `MockDepsModule(source_limit=..., source_limit_counter_route=...)` wires the same
+limiter around the mock's password logins.
+
+**What an address costs.** A source is stored only as a pseudonymous digest, in counter keys and
+in events. The source limit adds no log field; the access log already records the raw address.
 
 ## Check sessions and API keys from Redis
 
