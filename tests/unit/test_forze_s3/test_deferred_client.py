@@ -391,6 +391,35 @@ class TestStaleness:
         assert info.value.code == CREDENTIALS_UNAVAILABLE_CODE
         assert (provider.calls, fake_inner[0].calls) == (1, 1)
 
+    async def test_a_rejection_during_a_refresh_is_not_cleared_by_the_same_set(
+        self, ctx: ExecutionContext, fake_inner: list[_FakeInner]
+    ):
+        provider = _Provider(_A, _A, _B)
+        port = _client(provider, refresh_after=timedelta(minutes=10)).bound(ctx)
+        clock = FrozenTimeSource(instant=_NOW)
+
+        with bind_time_source(clock):
+            async with port.client():  # leases the first set before it is due a refresh
+                clock.instant = _NOW + timedelta(minutes=10)
+                provider.gate = asyncio.Event()
+                refresh = _elsewhere(port.list_objects("b"))
+
+                while provider.calls < 2:
+                    await asyncio.sleep(0)
+
+                # The store rejects the set while the refresh is reading the provider, which
+                # then hands the same set back.
+                fake_inner[0].fail_with = _rejection("InvalidAccessKeyId")
+
+                with pytest.raises(CoreException):
+                    await port.list_objects("b")
+
+                provider.gate.set()
+                await refresh
+
+        assert provider.calls == 3
+        assert [i.calls for i in fake_inner] == [1, 1]
+
     async def test_a_rejection_resolves_once_without_retrying_the_call(
         self, ctx: ExecutionContext, fake_inner: list[_FakeInner]
     ):

@@ -469,6 +469,7 @@ class DeferredS3Client(_ForwardingS3Client):
     _live: _Inner | None = attrs.field(default=None, init=False, repr=False)
     _draining: set[_Inner] = attrs.field(factory=set, init=False, repr=False)
     _epoch: int = attrs.field(default=0, init=False, repr=False)
+    _rejections: int = attrs.field(default=0, init=False, repr=False)
     _closed: bool = attrs.field(default=False, init=False, repr=False)
     _lane: LeaderFollowerLane[_Inner] = attrs.field(
         factory=LeaderFollowerLane, init=False, repr=False
@@ -704,7 +705,7 @@ class DeferredS3Client(_ForwardingS3Client):
     # ....................... #
 
     async def _resolve(self, ctx: ExecutionContext) -> _Inner:
-        epoch = self._epoch
+        epoch, rejections = self._epoch, self._rejections
         previous = self._live
 
         try:
@@ -727,7 +728,8 @@ class DeferredS3Client(_ForwardingS3Client):
         if previous is not None and not previous.retired and previous.fingerprint == fingerprint:
             previous.expires_at = creds.expires_at
             previous.resolved_at = now
-            previous.stale = epoch != self._epoch  # invalidated while the provider ran
+            # Invalidated, or rejected by the store, while the provider ran.
+            previous.stale = epoch != self._epoch or rejections != self._rejections
             return previous
 
         client = S3Client()
@@ -784,7 +786,13 @@ class DeferredS3Client(_ForwardingS3Client):
     def _note_rejection(self, inner: _Inner, error: Exception) -> None:
         code = _rejection_code(error)
 
-        if code is None or inner.stale:
+        if code is None:
+            return
+
+        if inner is self._live:  # a resolution running now must not hand it back as fresh
+            self._rejections += 1
+
+        if inner.stale:
             return
 
         inner.stale = True
