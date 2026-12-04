@@ -56,6 +56,18 @@ class TestCredentials:
 
     # ....................... #
 
+    @pytest.mark.parametrize("token", ["", "  "])
+    def test_a_blank_session_token_is_refused(self, token: str) -> None:
+        with pytest.raises(ValidationError, match="session_token is blank"):
+            S3Settings(
+                endpoint="https://s3.internal",
+                access_key_id="ASIA",
+                secret_access_key=SecretStr("s"),
+                session_token=SecretStr(token),
+            )
+
+    # ....................... #
+
     def test_a_session_token_with_the_pair_is_accepted(self) -> None:
         settings = S3Settings(
             endpoint="https://s3.internal",

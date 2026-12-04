@@ -137,3 +137,8 @@ class S3ConnectionOpts:
                 "S3 session_token requires access_key_id and secret_access_key; "
                 "a session token cannot sign without its key pair"
             )
+
+        if self.session_token is not None and not self.session_token.get_secret_value().strip():
+            raise exc.configuration(
+                "S3 session_token is blank; pass the token issued with the key pair, or None"
+            )
