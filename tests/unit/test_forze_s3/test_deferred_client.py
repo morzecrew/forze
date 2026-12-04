@@ -2,6 +2,7 @@
 
 import asyncio
 import contextvars
+import inspect
 from collections.abc import AsyncIterator, Coroutine, Iterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
@@ -655,3 +656,62 @@ class TestCredentials:
     def test_bad_client_settings_are_refused(self, kw: dict[str, Any]) -> None:
         with pytest.raises(CoreException):
             DeferredS3Client(**{"endpoint": "http://e", "credentials": _Provider(_A), **kw})
+
+
+# ----------------------- #
+
+
+class _Recorder(_FakeInner):
+    """A fake inner client that records every port call it has no method of its own for."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.recorded: list[tuple[str, tuple[Any, ...], dict[str, Any]]] = []
+
+    def __getattr__(self, name: str) -> Any:
+        async def call(*args: Any, **kwargs: Any) -> str:
+            self.recorded.append((name, args, kwargs))
+            return name
+
+        return call
+
+
+_FORWARDED = sorted(
+    name
+    for name, member in vars(deferred_module._ForwardingS3Client).items()
+    if inspect.iscoroutinefunction(member)
+    and not name.startswith("_")
+    # Each has its own tests: the fake answers them, and presigning cuts the window.
+    and name not in {"list_objects", "presign_download_url", "presign_upload_url", "presign_multipart_part"}
+)
+
+
+@pytest.mark.parametrize("name", _FORWARDED)
+async def test_each_port_method_reaches_the_leased_client_with_its_arguments(
+    name: str, ctx: ExecutionContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(deferred_module, "S3Client", _Recorder)
+    method = getattr(_client(_Provider(_A)).bound(ctx), name)
+    signature = inspect.signature(method)
+    # A distinct value per parameter, so a swapped or dropped argument shows.
+    given = {param: f"{name}:{param}" for param in signature.parameters}
+    positional = [
+        given[p.name]
+        for p in signature.parameters.values()
+        if p.kind is inspect.Parameter.POSITIONAL_OR_KEYWORD
+    ]
+    keywords = {
+        p.name: given[p.name]
+        for p in signature.parameters.values()
+        if p.kind is inspect.Parameter.KEYWORD_ONLY
+    }
+
+    returned = await method(*positional, **keywords)
+
+    # A method that returns something returns the inner client's answer.
+    assert returned == (None if signature.return_annotation in (None, "None") else name)
+
+    ((inner,),) = [_FakeInner.built]
+    ((called, args, kwargs),) = inner.recorded  # type: ignore[attr-defined]
+    assert called == name
+    assert signature.bind(*args, **kwargs).arguments == given
