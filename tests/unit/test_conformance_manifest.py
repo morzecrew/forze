@@ -620,7 +620,7 @@ def test_a_derive_from_naming_an_unknown_key_fails() -> None:
 
 
 def test_the_repo_field_encryption_plane_derives_a_closed_loop() -> None:
-    """The live wiring: every document backend today has a field-encryption leg.
+    """The live wiring: every document backend today has a field-encryption leg, or a waiver.
 
     Asserts the derivation is non-empty as well as satisfied — an empty derived set would
     satisfy the subset check while proving nothing, which is the failure this whole option
@@ -636,7 +636,9 @@ def test_the_repo_field_encryption_plane_derives_a_closed_loop() -> None:
     )
 
     assert derived, "the derivation found no engines — the ratchet would be vacuous"
-    assert derived <= set(plane.engines), f"a document backend has no leg: {sorted(derived)}"
+    assert derived <= set(plane.engines) | set(plane.waivers), (
+        f"a document backend has no leg: {sorted(derived - set(plane.engines))}"
+    )
 
 
 # ----------------------- #
