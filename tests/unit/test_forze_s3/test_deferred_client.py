@@ -660,6 +660,34 @@ class TestRotationScopes:
         assert info.value.kind is ExceptionKind.INTERNAL
         assert [(i.closed, i.calls) for i in fake_inner] == [(True, 0)]
 
+    async def test_a_caller_whose_set_close_retired_calls_no_provider(
+        self, ctx: ExecutionContext, fake_inner: list[_FakeInner]
+    ):
+        provider = _Provider(_A)
+        client = _client(provider)
+        port = client.bound(ctx)
+        _FakeInner.init_gate = asyncio.Event()
+
+        leader = asyncio.create_task(port.list_objects("b"))
+        follower = asyncio.create_task(port.list_objects("b"))  # waits on the leader's result
+
+        while not fake_inner:
+            await asyncio.sleep(0)
+
+        _FakeInner.init_gate.set()
+        # Scheduled now, the close runs once the leader has installed the set and before the
+        # follower wakes up holding it, retired.
+        closing = asyncio.create_task(client.close())
+        await leader
+        await closing
+
+        with pytest.raises(CoreException) as info:
+            await follower
+
+        assert info.value.kind is ExceptionKind.INTERNAL
+        assert provider.calls == 1
+        assert len(fake_inner) == 1
+
 
 _PRESIGNS: dict[str, dict[str, Any]] = {
     "presign_download_url": {},

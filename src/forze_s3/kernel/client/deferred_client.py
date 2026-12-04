@@ -652,6 +652,9 @@ class DeferredS3Client(_ForwardingS3Client):
 
     async def _acquire(self, ctx: ExecutionContext) -> _Inner:
         while True:
+            if self._closed:  # close() retired the set this caller waited for
+                raise exc.internal(_CLOSED)
+
             inner = self._live
 
             if inner is None or self._is_stale(inner):
