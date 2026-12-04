@@ -4225,6 +4225,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#purge-expired-sessions" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Purge expired sessions
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#check-sessions-and-api-keys-from-redis" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -7045,6 +7056,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#purge-expired-sessions" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Purge expired sessions
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#check-sessions-and-api-keys-from-redis" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -8339,6 +8361,26 @@ registering there needs a session there. TOTP or a recovery code gets them in, a
 that name can be registered from there.</p>
 <p><strong>Trust <code>localhost</code> as you trust the host.</strong> Any local process that binds the port is that
 origin, and its page can run ceremonies for the <code>localhost</code> passkeys.</p>
+<h2 id="purge-expired-sessions">Purge expired sessions<a class="headerlink" href="#purge-expired-sessions" title="Permanent link">&para;</a></h2>
+<p>Every login, refresh and reauthentication adds a session row, and nothing deletes one until
+you add the purge step:</p>
+<div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">forze_identity.authn</span><span class="w"> </span><span class="kn">import</span> <span class="n">authn_session_purge_lifecycle_step</span>
+
+<span class="n">lifecycle_steps</span> <span class="o">=</span> <span class="p">[</span><span class="n">authn_session_purge_lifecycle_step</span><span class="p">()]</span>
+</code></pre></div>
+<p>It deletes a session 30 days after the session expires, not at once, because a rotated refresh
+token presented again is caught as reuse, and revokes its family, only while its row is kept.
+That sets the detection horizon: a replayed token is caught until its refresh lifetime plus
+those 30 days have passed since it was issued, 37 days with the default 7-day lifetime. Once
+the next tick after that deletes the row, the token is refused as an invalid refresh token, and
+nothing is revoked. So a client that comes back later than that, holding a token someone else
+already refreshed, no longer logs that someone out.</p>
+<p><code>retention=</code> sets the 30 days: a shorter one keeps fewer rows, and a longer one catches older
+replays. Zero or less is refused when the step is built, since a replay would then stop being
+reuse as soon as the token expires. The rest runs as the challenge purge does: up to <code>limit</code>
+rows a batch every <code>interval</code>, on every replica, over a session route that is not
+tenant-scoped. On Postgres, the <a href="../../recipes/provision-identity-postgres/">recipe's</a>
+<code>expires_at</code> index serves it.</p>
 <h2 id="check-sessions-and-api-keys-from-redis">Check sessions and API keys from Redis<a class="headerlink" href="#check-sessions-and-api-keys-from-redis" title="Permanent link">&para;</a></h2>
 <p>By default every token verification reads its session row, and every API-key verification
 its key row. With <code>revocation_states</code> on the kernel, a token carries its session's family
@@ -8655,7 +8697,9 @@ issued before is then refused by its epoch, so the eligibility read has nothing 
   key object, or one that compares equal, while the key is unchanged; otherwise nothing is
   reused.</li>
 <li><strong>Overlapping refreshes:</strong> presenting a rotated refresh token again is reuse, and its
-  whole family is revoked. Tabs sharing one refresh cookie hit that on a benign race.
+  whole family is revoked, for as long as its row is kept
+  (<a href="#purge-expired-sessions">Purge expired sessions</a>). Tabs sharing one refresh cookie hit
+  that on a benign race.
   <code>AuthnKernelConfig(refresh_token=RefreshTokenConfig(reuse_grace=timedelta(seconds=10)))</code>
   refuses a token rotated within the grace, while its successor is unused, with the
   authentication error <code>refresh_superseded</code> and revokes nothing. A refresh that loses the
