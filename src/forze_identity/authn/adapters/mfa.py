@@ -15,6 +15,7 @@ from forze.application.contracts.authn import (
     AuthnIdentity,
     AuthnResult,
     FactorCredentials,
+    KnowledgeFactorPort,
     MfaPending,
     MfaPolicy,
     MfaPort,
@@ -30,20 +31,17 @@ from forze.application.contracts.authn import (
     login_digest,
     principal_digest,
 )
-from forze.application.contracts.document import DocumentQueryPort
 from forze.application.integrations.authn import (
     LOCKED_LOGIN_CODE,
     LOCKED_LOGIN_MSG,
     LoginLockoutGuard,
 )
 from forze.base.exceptions import CoreException, exc
-from forze_identity._secure_spec import forbid_cache_and_history
 
-from ..domain.models.account import ReadPasswordAccount
 from ..domain.models.factors import ReadAuthnChallenge
-from ..services import PasswordService, remember_admitted_session
-from ._utils import find_password_account_by_principal_id
+from ..services import remember_admitted_session
 from .challenge_store import AuthnChallengeStore
+from .knowledge_factor import verify_knowledge
 from .totp import TotpAdapter
 
 if TYPE_CHECKING:
@@ -139,7 +137,7 @@ def _binding(row: ReadAuthnChallenge) -> str:
 @attrs.define(slots=True, kw_only=True, frozen=True)
 class MfaAdapter(MfaPort):
     """A pending login as an ``mfa_ticket`` challenge row, checked against the route's TOTP,
-    passkeys, password and recovery codes.
+    passkeys, knowledge factor (the ``password`` factor) and recovery codes.
 
     The ticket holds the first factor's ``amr`` and ``auth_time``, its lockout key, the factors
     it lists, whether it is an enrolment ticket and the route that issued it. A factor of the
@@ -153,8 +151,11 @@ class MfaAdapter(MfaPort):
     and consumes the row the claim returned. A wrong factor counts on the ticket's key, which
     is the first factor's, so it locks that login too, and on the principal's key, so
     alternating the account's logins buys no extra guesses; a wrong password also counts on the
-    login keys of the account, as a failed login does. Only a completed login resets the
-    first; the principal's key, shared with the re-checks, only expires.
+    login keys of the logins the same secret opens, as a failed login does. A password check
+    failing with an ``infrastructure`` or ``timeout`` error propagates uncounted; failing with
+    any other error but ``authentication``, it is counted as a wrong password, then propagates
+    unchanged. Only a completed login resets the first; the principal's key, shared with the
+    re-checks, only expires.
 
     For ``webauthn``, :meth:`challenge` starts a passkey assertion bound to the ticket. On an
     enrolment ticket, it starts a TOTP enrolment or a passkey registration for the ticket's
@@ -187,12 +188,8 @@ class MfaAdapter(MfaPort):
     webauthn: "WebAuthnAdapter | None" = None
     """The route's passkeys; required when the policy offers ``webauthn``."""
 
-    password_svc: PasswordService | None = None
-    """Password hashing; required, with :attr:`pa_qry`, when the policy offers ``password``."""
-
-    pa_qry: DocumentQueryPort[ReadPasswordAccount] | None = None
-    """Password accounts; required, with :attr:`password_svc`, when the policy offers
-    ``password``."""
+    knowledge: KnowledgeFactorPort | None = None
+    """The secret the ``password`` factor checks; required when the policy offers ``password``."""
 
     lockout: LoginLockoutGuard | None = None
     """Lockout the second factors count on; required unless :attr:`acknowledge_no_lockout`."""
@@ -207,9 +204,6 @@ class MfaAdapter(MfaPort):
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
-        if self.pa_qry is not None:
-            forbid_cache_and_history(self.pa_qry.spec, label="Password account")
-
         if self.lockout is None and not self.acknowledge_no_lockout:
             raise exc.configuration(
                 "A multi-factor login without a lockout guard lets a password holder guess "
@@ -226,7 +220,7 @@ class MfaAdapter(MfaPort):
             raise exc.configuration(
                 f"MfaPolicy offers {unwired!r}, but the route wires nothing to check them: add "
                 "the route to AuthnDepsModule(totp=..., recovery_codes=..., webauthn=...), and "
-                "kernel.password for 'password'.",
+                "for 'password' set kernel.password or give the route a knowledge_factors entry.",
                 code="mfa_factor_unwired",
             )
 
@@ -240,7 +234,7 @@ class MfaAdapter(MfaPort):
         if factor == "webauthn":
             return self.webauthn is not None
 
-        return self.password_svc is not None and self.pa_qry is not None
+        return self.knowledge is not None
 
     # ....................... #
 
@@ -338,11 +332,12 @@ class MfaAdapter(MfaPort):
         ):
             usable.append("webauthn")
 
-        if "password" in offered and self.pa_qry is not None:
-            account = await find_password_account_by_principal_id(self.pa_qry, principal_id)
-
-            if account is not None and account.is_active:
-                usable.append("password")
+        if (
+            "password" in offered
+            and self.knowledge is not None
+            and await self.knowledge.enrolled(principal_id)
+        ):
+            usable.append("password")
 
         if (
             "recovery_code" in offered
@@ -391,16 +386,11 @@ class MfaAdapter(MfaPort):
         row = await self._live(ticket)
         factor = _factor_of(credentials)
         principal_id = self._principal(row)
-        account = (
-            await find_password_account_by_principal_id(self.pa_qry, principal_id)
-            if factor == "password" and self.pa_qry is not None
-            else None
-        )
-        # A password also counts on the logins its account accepts, as a failed login does; an
-        # inactive account accepts none. Each once: a username equal to the email is one login.
+        # A password also counts on the logins the same secret opens, as a failed login does.
+        # Each once (_admit): a username equal to the email is one login.
         logins = (
-            [login_digest(login) for login in (account.username, account.email) if login]
-            if account is not None and account.is_active
+            [login_digest(login) for login in await self.knowledge.logins(principal_id) if login]
+            if factor == "password" and self.knowledge is not None
             else []
         )
         keys = await self._admit(row, factor, logins)
@@ -410,14 +400,18 @@ class MfaAdapter(MfaPort):
         if claimed is None:
             raise _ticket_invalid()
 
-        try:
-            added = await self._check(claimed, credentials, enrolment_id, account, registration_tx)
+        if isinstance(credentials, PasswordFactor):
+            added = await self._check_password(principal_id, credentials.password, keys)
 
-        except CoreException as error:
-            if error.code not in _WRONG_FACTOR_CODES:
-                raise
+        else:
+            try:
+                added = await self._check(claimed, credentials, enrolment_id, registration_tx)
 
-            await self._refuse(principal_id, keys, factor)
+            except CoreException as error:
+                if error.code not in _WRONG_FACTOR_CODES:
+                    raise
+
+                await self._refuse(principal_id, keys, factor)
 
         # A registration spent the ticket before it stored its passkey (_check).
         if not isinstance(credentials, WebAuthnRegistrationCredentials):
@@ -438,10 +432,9 @@ class MfaAdapter(MfaPort):
         row: ReadAuthnChallenge,
         credentials: FactorCredentials | WebAuthnRegistrationCredentials,
         enrolment_id: str | None,
-        account: ReadPasswordAccount | None,
         registration_tx: Callable[[], AbstractAsyncContextManager[object]] | None = None,
     ) -> frozenset[str]:
-        """Check the factor for the ticket's principal.
+        """Check a factor other than the password for the ticket's principal.
 
         :returns: The methods it adds to the login's ``amr``.
         """
@@ -496,35 +489,34 @@ class MfaAdapter(MfaPort):
 
             return frozenset({"swk" if info.backup_eligible else "hwk"})
 
-        if isinstance(credentials, PasswordFactor) and self.password_svc is not None:
-            await self._check_password(account, credentials.password)
-
-            return frozenset({_AMR["password"]})
-
         # Admission lets through only a listed factor the policy offers, which construction
         # requires a check for.
         raise exc.internal("No check is wired for this second factor")
 
-    async def _check_password(self, account: ReadPasswordAccount | None, password: str) -> None:
-        """Verify *password* against the active account, or against the timing dummy hash
-        without one, as an unknown login is."""
+    async def _check_password(
+        self, principal_id: UUID, password: str, keys: list[str]
+    ) -> frozenset[str]:
+        """Check *password* with the knowledge factor; a wrong one is refused on *keys*.
 
-        if self.password_svc is None:  # pragma: no cover - checked by the caller
+        :returns: The methods it adds to the login's ``amr``.
+        """
+
+        # Admission lets through only a factor the policy offers, which construction requires
+        # a check for.
+        if self.knowledge is None:  # pragma: no cover
             raise exc.internal("No check is wired for this second factor")
 
-        active = account is not None and account.is_active
-        password_hash = (
-            account.password_hash
-            if account is not None and active
-            else await self.password_svc.timing_dummy_hash()
+        verified = await verify_knowledge(
+            self.knowledge,
+            principal_id,
+            password,
+            count=lambda: self._count(principal_id, keys, "password"),
         )
 
-        verified = await self.password_svc.verify_password(
-            password_hash=password_hash, password=password
-        )
+        if not verified:
+            await self._refuse(principal_id, keys, "password")
 
-        if not verified or not active:
-            raise _wrong_factor()
+        return frozenset({_AMR["password"]})
 
     # ....................... #
 
@@ -598,7 +590,9 @@ class MfaAdapter(MfaPort):
 
         return keys
 
-    async def _refuse(self, principal_id: UUID, keys: list[str], factor: SecondFactor) -> NoReturn:
+    async def _count(self, principal_id: UUID, keys: list[str], factor: SecondFactor) -> None:
+        """Count a failed check on every key of *keys* and emit ``LOGIN_FAILED``."""
+
         if self.lockout is not None:
             for k in keys:
                 await self.lockout.record_failure(k)
@@ -610,6 +604,9 @@ class MfaAdapter(MfaPort):
                 login_digest=keys[0],
                 details={"stage": "second_factor", "factor": factor},
             )
+
+    async def _refuse(self, principal_id: UUID, keys: list[str], factor: SecondFactor) -> NoReturn:
+        await self._count(principal_id, keys, factor)
 
         raise _wrong_factor()
 

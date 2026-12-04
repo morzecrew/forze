@@ -86,6 +86,38 @@ class TotpVerifierPort(Protocol):  # pragma: no cover
 # ....................... #
 
 
+class KnowledgeFactorPort(Protocol):  # pragma: no cover
+    """A principal's knowledge factor: the secret the ``password`` factor checks in the
+    multi-factor login and in reauthentication.
+
+    The caller keeps the lockout, the events and the context; the port answers only for the
+    secret. It is never asked who a login belongs to.
+    """
+
+    def enrolled(self, principal_id: UUID) -> Awaitable[bool]:
+        """Whether the principal has a secret a check could pass."""
+        ...
+
+    def logins(self, principal_id: UUID) -> Awaitable[Sequence[str]]:
+        """The logins a password login accepts with this same secret; a check also counts on
+        their lockout keys. Empty when the secret opens no login, or the principal has none."""
+        ...
+
+    def verify(self, principal_id: UUID, secret: str) -> Awaitable[bool]:
+        """Whether *secret* is the principal's.
+
+        :returns: ``False`` for a wrong secret and for a principal without one, taking the
+            same time either way.
+        :raises CoreException: ``infrastructure`` or ``timeout`` for an outage of the
+            adapter's store, which counts toward no lockout. Any other exception counts as a
+            failed check before it propagates; ``authentication`` counts as a wrong secret.
+        """
+        ...
+
+
+# ....................... #
+
+
 class RecoveryCodesPort(Protocol):  # pragma: no cover
     """Single-use recovery codes, one set per principal."""
 

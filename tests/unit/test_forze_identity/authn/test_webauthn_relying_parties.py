@@ -29,6 +29,7 @@ from forze.application.execution import ExecutionContext
 from forze.base.exceptions import CoreException
 from forze.testing import context_from_deps
 from forze_identity.authn.adapters.challenge_store import AuthnChallengeStore
+from forze_identity.authn.adapters.knowledge_factor import PasswordAccountKnowledgeFactor
 from forze_identity.authn.adapters.reauthentication import ReauthenticationAdapter
 from forze_identity.authn.adapters.webauthn import WebAuthnAdapter
 from forze_identity.authn.application.specs import (
@@ -477,8 +478,9 @@ class TestSecondFactors:
         principal = uuid4()
         await register(adapter, authenticator(), principal, origin=ORIGIN)
         recheck = ReauthenticationAdapter(
-            password_svc=_HASHER,
-            pa_qry=ctx.doc.query(password_account_spec),
+            knowledge=PasswordAccountKnowledgeFactor(
+                password_svc=_HASHER, pa_qry=ctx.doc.query(password_account_spec)
+            ),
             acknowledge_no_lockout=True,
             webauthn=adapter,
         )
