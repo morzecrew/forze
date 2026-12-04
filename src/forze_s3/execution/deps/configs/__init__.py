@@ -12,6 +12,8 @@ from forze.application.contracts.resolution import (
 from forze.application.contracts.tenancy import TenantAwareIntegrationConfig
 from forze.base.exceptions import exc
 
+from ....kernel.client import S3ClientPort
+
 # ----------------------- #
 
 
@@ -86,6 +88,13 @@ class S3StorageConfig(TenantAwareIntegrationConfig):
     is the encryption-at-rest story for direct-upload flows. SSE does **not**
     count toward ``required_encryption`` (a client-side-coverage floor); it is a
     different axis (at-rest vs. client-side-confidential)."""
+
+    client: S3ClientPort | None = attrs.field(default=None, hash=False, repr=False)
+    """This storage's own client: a second endpoint, or a
+    :class:`~forze_s3.kernel.client.DeferredS3Client` whose credentials arrive at runtime.
+    ``None`` uses the module's client. A storage with its own client derives its tenancy tier
+    from :attr:`tenant_aware` and :attr:`bucket` alone (never ``dedicated``); a client routed
+    per tenant is refused when the module is built."""
 
     # ....................... #
 

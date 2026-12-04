@@ -20,8 +20,11 @@ from .execution import (
     s3_lifecycle_step,
 )
 from .kernel.client import (
+    CredentialsProvider,
+    DeferredS3Client,
     RoutedS3Client,
     S3Client,
+    S3ClientCredentials,
     S3ClientPort,
     S3Config,
     S3RoutingCredentials,
@@ -39,6 +42,9 @@ from .settings import S3Settings
 __all__ = [
     "S3DepsModule",
     "S3Client",
+    "DeferredS3Client",
+    "S3ClientCredentials",
+    "CredentialsProvider",
     "S3ClientPort",
     "S3Config",
     "S3Settings",

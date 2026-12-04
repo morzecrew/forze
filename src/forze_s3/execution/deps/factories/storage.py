@@ -16,6 +16,7 @@ from forze.application.integrations.storage import refuse_direct_transfer_when_e
 from forze.application.integrations.storage.client import ObjectStorageSSE
 
 from ....adapters import S3StorageAdapter
+from ....kernel.client import DeferredS3Client
 from ..configs import S3ServerSideEncryption, S3StorageConfig
 from ..keys import S3ClientDepKey
 
@@ -43,7 +44,11 @@ def _build_adapter(
     config: S3StorageConfig,
     spec: StorageSpec,
 ) -> S3StorageAdapter:
-    client = ctx.deps.provide(S3ClientDepKey)
+    client = config.client if config.client is not None else ctx.deps.provide(S3ClientDepKey)
+
+    if isinstance(client, DeferredS3Client):
+        client = client.bound(ctx)
+
     refuse_direct_transfer_when_encrypted(spec, encrypt=config.encrypt)
     cipher = ctx.deps.provide(KeyringDepKey) if config.encrypt else None
 
