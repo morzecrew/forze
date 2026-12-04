@@ -8209,7 +8209,17 @@ from the schema.</p>
 <p><code>register_scalar_docs</code> points Scalar at the URL the app serves its document at
 (<code>app.openapi_url</code>, prefixed with the request's <code>root_path</code>), so a versioned
 <code>FastAPI(openapi_url="/v1/openapi.json")</code> needs nothing extra. Pass <code>openapi_url=</code> for a
-document another route serves; an app with <code>openapi_url=None</code> must pass one.</p>
+document another route serves; an app with <code>openapi_url=None</code> must pass one. The page sends
+its own <code>Content-Security-Policy</code>, which allows Scalar's CDN and fonts, its inline script by
+hash, the origin of an absolute <code>openapi_url</code>, and the origins of the app's <code>servers</code>, which
+Scalar's requests go to, so an app's stricter policy does not blank it. It also allows the
+token and refresh URLs of the OAuth schemes in the app's document, and each OpenID Connect
+discovery URL, which the page's sign-in fetches. The page reads those schemes from the app's
+own document, so for a document served elsewhere, or a token endpoint known only from a
+discovery document, name the origins with <code>connect_origins=["https://auth.example"]</code>. Each entry
+must be a plain origin, or the call is refused (<code>scalar_docs_connect_origin</code>). A server URL with a
+template variable, such as <code>https://{region}.example.com</code>, is left out, so the page's requests
+cannot reach it.</p>
 
 
 

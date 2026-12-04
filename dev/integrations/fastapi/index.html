@@ -3997,6 +3997,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#guard-the-edge" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Guard the edge
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#map-errors-to-http" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -7039,6 +7050,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#guard-the-edge" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Guard the edge
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#map-errors-to-http" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -7625,9 +7647,95 @@ server) and exposing <code>EXPOSED_RESPONSE_HEADERS</code>:</p>
     <span class="n">allow_headers</span><span class="o">=</span><span class="p">[</span><span class="s2">"*"</span><span class="p">],</span>
 <span class="p">)</span>
 </code></pre></div>
-<p>Add it last, so it is outermost: a refusal from the security middleware then carries the
-CORS headers too, and the browser can read its error code. An app that renames the invocation headers, or sets its own, passes
+<p>Add it last, so it is outermost, after the <a href="#guard-the-edge">edge guard</a> when the app has
+one: a refusal from the guard or the security middleware then carries the CORS headers too,
+and the browser can read its error code. An app that renames the invocation headers, or sets its own, passes
 <code>expose_headers=(*EXPOSED_RESPONSE_HEADERS, "X-Mine")</code>.</p>
+<h2 id="guard-the-edge">Guard the edge<a class="headerlink" href="#guard-the-edge" title="Permanent link">&para;</a></h2>
+<p>An app that browsers reach directly answers two kinds of request it should not. A page on an
+attacker's domain that later resolves to <code>127.0.0.1</code> reaches an app on a loopback address
+under the attacker's name, and every route that needs no cookie answers it. A cross-site form
+post to sign-in or first-run setup carries no cookie either, so the cookie CSRF gate never
+sees it. <code>EdgeGuardMiddleware</code> refuses both before any session is resolved, and sets security
+headers on every response:</p>
+<div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">forze_fastapi.middlewares</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
+    <span class="n">AllowlistCORSMiddleware</span><span class="p">,</span>
+    <span class="n">EdgeGuardMiddleware</span><span class="p">,</span>
+    <span class="n">InvocationMetadataMiddleware</span><span class="p">,</span>
+    <span class="n">LoggingMiddleware</span><span class="p">,</span>
+    <span class="n">SecureHeaders</span><span class="p">,</span>
+    <span class="n">SecurityContextMiddleware</span><span class="p">,</span>
+<span class="p">)</span>
+
+<span class="n">app</span><span class="o">.</span><span class="n">add_middleware</span><span class="p">(</span><span class="n">SecurityContextMiddleware</span><span class="p">,</span> <span class="n">ctx_dep</span><span class="o">=</span><span class="n">runtime</span><span class="o">.</span><span class="n">get_context</span><span class="p">,</span> <span class="n">authn</span><span class="o">=</span><span class="n">authn</span><span class="p">)</span>
+<span class="n">app</span><span class="o">.</span><span class="n">add_middleware</span><span class="p">(</span><span class="n">InvocationMetadataMiddleware</span><span class="p">,</span> <span class="n">ctx_dep</span><span class="o">=</span><span class="n">runtime</span><span class="o">.</span><span class="n">get_context</span><span class="p">)</span>
+<span class="n">app</span><span class="o">.</span><span class="n">add_middleware</span><span class="p">(</span><span class="n">LoggingMiddleware</span><span class="p">)</span>
+<span class="n">app</span><span class="o">.</span><span class="n">add_middleware</span><span class="p">(</span>
+    <span class="n">EdgeGuardMiddleware</span><span class="p">,</span>
+    <span class="n">origins</span><span class="o">=</span><span class="p">{</span><span class="s2">"https://app.example"</span><span class="p">,</span> <span class="s2">"http://localhost:8000"</span><span class="p">},</span>
+    <span class="n">cross_origins</span><span class="o">=</span><span class="p">{</span><span class="s2">"http://localhost:5173-5199"</span><span class="p">},</span>  <span class="c1"># a dev front end</span>
+    <span class="n">no_origin_paths</span><span class="o">=</span><span class="p">{</span><span class="s2">"/api/hooks/</span><span class="si">{name}</span><span class="s2">"</span><span class="p">},</span>  <span class="c1"># for a sender that sends no Origin</span>
+    <span class="n">headers</span><span class="o">=</span><span class="n">SecureHeaders</span><span class="p">(</span>
+        <span class="n">content_security_policy</span><span class="o">=</span><span class="s2">"default-src 'self'; frame-ancestors 'none'"</span><span class="p">,</span>
+        <span class="n">no_store_prefixes</span><span class="o">=</span><span class="p">(</span><span class="s2">"/api"</span><span class="p">,),</span>
+    <span class="p">),</span>
+<span class="p">)</span>
+<span class="n">app</span><span class="o">.</span><span class="n">add_middleware</span><span class="p">(</span><span class="n">AllowlistCORSMiddleware</span><span class="p">,</span> <span class="n">allowed_origins</span><span class="o">=</span><span class="p">[</span><span class="s2">"http://localhost:5173-5199"</span><span class="p">])</span>
+</code></pre></div>
+<p>You name the origins the app is served at, and the guard derives the rest:</p>
+<ul>
+<li><strong>Host.</strong> <code>Host</code> must be the authority of one of <code>origins</code>, with its default port written
+  or left out (<code>https://app.example</code> accepts <code>app.example</code> and <code>app.example:443</code>), or exactly
+  one of <code>extra_hosts</code>. A missing or repeated <code>Host</code>, or any other value, answers
+  <code>421 edge_host_refused</code>, on every path. Write each origin as a browser sends it, without
+  its default port. Two origins that differ only in scheme are refused, since they send the
+  same <code>Host</code>.</li>
+<li><strong>Origin.</strong> A request with any method outside GET, HEAD, OPTIONS and TRACE must carry an
+  <code>Origin</code> that is exactly one of <code>origins</code>, or one <code>cross_origins</code> allows: an exact origin,
+  or a port range on a loopback host. That holds whether it carries a cookie or not. <code>null</code>
+  and malformed values never pass. Anything else answers <code>403 edge_origin_refused</code>.</li>
+<li><strong>Headers.</strong> Every response through the guard, its own refusals included, gets
+  <code>X-Content-Type-Options: nosniff</code>, <code>Referrer-Policy: same-origin</code>, your
+  <code>content_security_policy</code> when you give one, and <code>Cache-Control: no-store</code> under
+  <code>no_store_prefixes</code>. A prefix matches on a segment boundary: <code>/api</code> covers <code>/api/x</code>, not
+  <code>/apix</code>. A header the response already carries is kept, so a route's own <code>Cache-Control</code>
+  or policy wins. A refusal always carries <code>no-store</code>, even with <code>headers=None</code>, which turns
+  the rest off.</li>
+</ul>
+<p>A WebSocket upgrade gets the <code>Host</code> check, and the <code>Origin</code> check when it carries an
+<code>Origin</code>. A refused upgrade is closed with 1008 before it is accepted. The refusals render in
+the app's <a href="#problem-documents-and-statuses-per-code"><code>ErrorRendering</code></a>, whose <code>status_by_code</code>
+can remap them. Each is logged once at <code>info</code> on the <code>fastapi.edge</code> logger, and its body never
+echoes the header it refused.</p>
+<p><strong>Order.</strong> Add the guard after every other forze middleware and before
+<code>AllowlistCORSMiddleware</code>, so CORS is outermost and the guard runs next. A refusal sent to an
+allowed front end then carries the CORS headers, and the front end can read its code. Every
+other middleware runs only for a request the guard passed, and what it answers, a 401 or a
+500, still gets the headers. <code>check_edge_guard</code>, which <code>run_startup_checks</code> runs, fails the
+boot on a second guard, on a forze middleware outside it, and on a <code>no_origin_paths</code> template
+that matches no route. Middlewares from other packages are yours to place.</p>
+<p><strong>Requests with no <code>Origin</code>.</strong> Browsers send <code>Origin</code> on every request that is neither GET
+nor HEAD, so an unsafe request without one comes from a non-browser client: a webhook sender,
+a CLI, a mobile SDK. The guard refuses it, except on a path matching <code>no_origin_paths</code>. Those
+are route templates, read as <code>bypass_paths</code> reads its entries: the full path, every router
+prefix included, or the path relative to the mount. Even there, a foreign or <code>null</code> origin is
+refused. The catch-all <code>/{rest:path}</code> turns the refusal into a check of the origin only when
+one is present. That still blocks cross-site forgery from any browser that sends <code>Origin</code>, as
+current browsers do, but no longer covers one that predates the rule.</p>
+<p><strong>Probes and proxies.</strong> A Kubernetes probe sends the pod's address as <code>Host</code>. Set the probe's
+<code>Host</code> header (<code>httpHeaders</code> in the probe spec), or list the address in <code>extra_hosts</code>. A
+reverse proxy must pass the browser's <code>Host</code> through, as nginx does with
+<code>proxy_set_header Host $host</code>. One that sends its upstream's name gets a 421 on every request.</p>
+<p><strong>Referrer policy.</strong> <code>SecureHeaders</code> refuses <code>no-referrer</code>: under it a browser sends
+<code>Origin: null</code> on a form post from the app's own pages, and the guard refuses that. The
+default <code>same-origin</code> keeps the real origin on same-origin posts and sends no referrer
+anywhere else.</p>
+<p><strong>The cookie gate keeps running.</strong> <code>CookieCsrf</code> still checks every unsafe request that
+carries the cookie, and it stays the defence for an app without the guard. Give its
+<code>allowed_origins</code> the same list as <code>cross_origins</code>.</p>
+<p><strong>The docs page.</strong> The Scalar page <code>register_scalar_docs</code> serves sends its own
+<code>Content-Security-Policy</code>, naming the CDN it loads from and the hash of its inline script. A
+strict <code>content_security_policy</code> on the guard leaves it working.</p>
 <h2 id="map-errors-to-http">Map errors to HTTP<a class="headerlink" href="#map-errors-to-http" title="Permanent link">&para;</a></h2>
 <p><code>register_exception_handlers</code> turns a <code>CoreException</code> into a response — the kind
 decides the status, the <code>code</code> rides both the body and the <code>X-Error-Code</code> header, and
@@ -8232,6 +8340,10 @@ runs them. The surface, at a glance:</p>
 <tr>
 <td><code>InvocationMetadataMiddleware</code> / <code>SecurityContextMiddleware</code></td>
 <td>bind per-request context, identity, and tenant</td>
+</tr>
+<tr>
+<td><code>EdgeGuardMiddleware</code> / <code>SecureHeaders</code></td>
+<td>refuse a request for a host the app does not serve, and an unsafe one from an origin it does not accept; security headers on every response</td>
 </tr>
 <tr>
 <td><code>CustomHeadersMiddleware</code> / <code>LoggingMiddleware</code></td>
