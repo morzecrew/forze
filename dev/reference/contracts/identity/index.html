@@ -7272,8 +7272,8 @@ and then checks eligibility.</p>
 </tr>
 <tr>
 <td><code>ReauthenticationPort</code></td>
-<td><code>reauthenticate(identity, credentials)</code></td>
-<td>checks one factor (<code>PasswordFactor</code> or <code>TotpFactor</code>) for the identity's principal and returns its <code>AuthnContext</code>: <code>amr</code> replaced by that factor's, <code>auth_time</code> now, the same <code>session_id</code>. Wrong factors raise <code>invalid_credentials</code>, and so does a <code>RecoveryCodeFactor</code>, never a re-check factor; the shipped adapter counts them on a lockout key per principal</td>
+<td><code>reauthenticate(identity, credentials)</code>, <code>begin_reauthentication(identity)</code></td>
+<td>checks one factor (<code>PasswordFactor</code>, <code>TotpFactor</code>, or <code>WebAuthnAssertionCredentials</code> answering a ceremony <code>begin_reauthentication</code> started) for the identity's principal and returns its <code>AuthnContext</code>: <code>amr</code> replaced by that factor's, <code>auth_time</code> now, the same <code>session_id</code>. Wrong factors raise <code>invalid_credentials</code>, and so does a <code>RecoveryCodeFactor</code>, never a re-check factor; the shipped adapter counts them on a lockout key per principal</td>
 </tr>
 <tr>
 <td><code>PasswordLifecyclePort</code></td>
@@ -7349,6 +7349,11 @@ and then checks eligibility.</p>
 <td><code>verify_totp(principal_id, code)</code> accepts a code once and returns a <code>VerifiedAssertion</code> with <code>amr</code> <code>otp</code>; the caller counts failures on its own lockout key</td>
 </tr>
 <tr>
+<td><code>KnowledgeFactorPort</code></td>
+<td>none: a factory per route in <code>AuthnDepsModule.knowledge_factors</code> (<code>KnowledgeFactorDepPort</code>)</td>
+<td>the secret behind the password re-check and the <code>password</code> second factor. <code>enrolled(principal_id)</code> lists the factor on a ticket; <code>logins(principal_id)</code> names the logins the same secret opens, whose lockout keys a check also counts on; <code>verify(principal_id, secret)</code> is <code>False</code> for a wrong secret or none. An <code>infrastructure</code> or <code>timeout</code> error propagates uncounted; any other error but <code>authentication</code> is counted, then propagates. Without an entry, <code>PasswordAccountKnowledgeFactor</code> checks the password account</td>
+</tr>
+<tr>
 <td><code>RecoveryCodesPort</code></td>
 <td><code>RecoveryCodesDepKey</code></td>
 <td><code>generate(identity)</code> replaces the set and returns the codes once; <code>consume(principal_id, code)</code>; <code>remaining(identity)</code></td>
@@ -7356,7 +7361,7 @@ and then checks eligibility.</p>
 <tr>
 <td><code>MfaPort</code></td>
 <td><code>MfaDepKey</code></td>
-<td>resolved only when <code>spec.mfa.mode</code> is not <code>off</code>. <code>begin(result, *, lockout_key)</code> after a first factor: <code>None</code> when the login is complete, else an <code>MfaPending</code> (single-use <code>ticket</code>, <code>factors</code>, <code>enrolment_required</code>, <code>expires_at</code>); <code>challenge(ticket, factor)</code> starts an enrolment ticket's <code>TotpEnrolment</code>; <code>verify(ticket, credentials, *, enrolment_id=None)</code> checks a <code>TotpFactor</code> or <code>RecoveryCodeFactor</code> and returns the completed <code>AuthnResult</code>. Refusals: <code>mfa_ticket_invalid</code>, <code>factor_unavailable</code>, <code>invalid_credentials</code>, <code>login_locked</code></td>
+<td>resolved only when <code>spec.mfa.mode</code> is not <code>off</code>. <code>begin(result, *, lockout_key)</code> after a first factor: <code>None</code> when the login is complete, else an <code>MfaPending</code> (single-use <code>ticket</code>, <code>factors</code>, <code>enrolment_required</code>, <code>expires_at</code>); <code>challenge(ticket, factor)</code> starts an enrolment ticket's <code>TotpEnrolment</code>; <code>verify(ticket, credentials, *, enrolment_id=None, registration_tx=None)</code> checks a <code>PasswordFactor</code>, <code>TotpFactor</code>, <code>RecoveryCodeFactor</code> or <code>WebAuthnAssertionCredentials</code>, or on an enrolment ticket confirms the TOTP enrolment or registers the passkey, and returns the completed <code>AuthnResult</code>. Refusals: <code>mfa_ticket_invalid</code>, <code>factor_unavailable</code>, <code>invalid_credentials</code>, <code>login_locked</code></td>
 </tr>
 </tbody>
 </table>

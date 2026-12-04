@@ -11715,12 +11715,20 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 <p><strong>S3 takes temporary credentials.</strong> <code>session_token</code> on <code>s3_lifecycle_step</code>, <code>S3Client.initialize</code>, <code>S3Settings</code> and <code>S3RoutingCredentials</code> goes with the key pair, which it requires. A token passed this way is not refreshed.</p>
 </li>
 <li>
+<p><strong>An app can check the <code>password</code> factor's secret itself.</strong> A route in <code>AuthnDepsModule(knowledge_factors=...)</code> answers the password re-check and the <code>password</code> second factor through its own <code>KnowledgeFactorPort</code> (<code>KnowledgeFactorDepPort</code>); forze keeps the lockout, the events and <code>amr=pwd</code>. Such a route, and a password route with a <code>password_verifiers</code> entry, needs no <code>kernel.password</code>.</p>
+</li>
+<li>
 <p><strong><code>forze schema --deps</code> and <code>--specs</code> take a factory.</strong> Either may name a callable taking no arguments that returns the deps module, or the spec registry, as <code>forze dst</code>, <code>mock serve</code>, <code>ops</code> and <code>load run</code> already allow.</p>
 </li>
 </ul>
 <h3 id="changed">Changed<a class="headerlink" href="#changed" title="Permanent link">&para;</a></h3>
 <ul>
-<li><strong><code>DurableRunAdminPort</code> gains <code>get_run(run_id)</code></strong> (<strong>Breaking</strong> for implementers): one run, scoped and decrypted as <code>list_runs</code> is, or <code>None</code>.</li>
+<li>
+<p><strong><code>DurableRunAdminPort</code> gains <code>get_run(run_id)</code></strong> (<strong>Breaking</strong> for implementers): one run, scoped and decrypted as <code>list_runs</code> is, or <code>None</code>.</p>
+</li>
+<li>
+<p><strong><code>ReauthenticationAdapter</code> and <code>MfaAdapter</code> take <code>knowledge</code> in place of <code>password_svc</code> and <code>pa_qry</code></strong> (<strong>Breaking</strong> for code constructing them): pass <code>knowledge=PasswordAccountKnowledgeFactor(password_svc=..., pa_qry=...)</code>, from <code>forze_identity.authn.adapters</code>, for the password-account check.</p>
+</li>
 </ul>
 <h3 id="fixed">Fixed<a class="headerlink" href="#fixed" title="Permanent link">&para;</a></h3>
 <ul>

@@ -4186,6 +4186,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#your-own-knowledge-factor" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Your own knowledge factor
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#passkeys" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -6978,6 +6989,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#your-own-knowledge-factor" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Your own knowledge factor
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#passkeys" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -7334,6 +7356,11 @@ what is wired.</p>
 <td><code>MfaAdapter</code></td>
 <td><code>MfaDepKey</code></td>
 </tr>
+<tr>
+<td>Knowledge factor (the password re-check and second factor)</td>
+<td><code>PasswordAccountKnowledgeFactor</code></td>
+<td>none: <code>AuthnDepsModule(knowledge_factors=...)</code></td>
+</tr>
 </tbody>
 </table>
 <h2 id="step-up">Step-up<a class="headerlink" href="#step-up" title="Permanent link">&para;</a></h2>
@@ -7454,7 +7481,9 @@ them is locked, a re-check answers 429 <code>login_locked</code>, even with the 
 latest window ends. So failed logins and wrong re-checks reach the threshold together, and
 guessing here locks the password login as well. A right password resets the login keys; the
 principal key is shared with the other factors and only expires with its window, so a right
-password never clears another factor's guessing run. A principal
+password never clears another factor's guessing run. To check a secret your app holds
+instead of the password account, see <a href="#your-own-knowledge-factor">Your own knowledge factor</a>.
+A principal
 without a password account counts on its principal key alone, and so do a TOTP code and a
 passkey, which have no login string: wrong ones lock re-checks, not the password login. A code is accepted
 once, so one already used to confirm or re-check is refused. <code>AuthnDepsModule</code> refuses
@@ -7726,7 +7755,8 @@ factor is due they answer them and no tokens:</p>
 <span class="w"> </span><span class="nt">"enrolment_required"</span><span class="p">:</span><span class="w"> </span><span class="kc">false</span><span class="p">,</span><span class="w"> </span><span class="nt">"access_token_type"</span><span class="p">:</span><span class="w"> </span><span class="s2">"Bearer"</span><span class="p">}</span>
 </code></pre></div>
 <p><code>factors</code> lists what the principal can use: TOTP when it holds one, a passkey when it holds
-an active one, the password after a passkey when the principal has a password account, and
+an active one, the password after a passkey when the principal has a password account (or
+<a href="#your-own-knowledge-factor">your own knowledge factor</a> holds a secret for it), and
 recovery codes when some are left. A passkey that verified its user completes the login
 alone, unless <code>passkey_uv_satisfies_mfa=False</code>. When the login needs nothing more, it answers
 tokens as before. <code>refresh_tokens</code>
@@ -7795,8 +7825,8 @@ wrong codes does not. The principal's key only expires with its window. Without
 (<code>mfa_token_lifecycle_missing</code>) or from both <code>totp</code> and <code>webauthn</code> without enabling the
 <code>webauthn</code> method (<code>mfa_factor_unwired</code>). A policy offering a factor the route does not wire
 (recovery codes on a route missing from <code>recovery_codes</code>, say, passkeys on a route that only
-enables the method, or <code>password</code> without <code>kernel.password</code>) is refused when the route's
-operations are built.</p>
+enables the method, or <code>password</code> with neither <code>kernel.password</code> nor a <code>knowledge_factors</code>
+entry) is refused when the route's operations are built.</p>
 <p><strong>What it refuses.</strong> Every check runs in this order, and none of the answers says anything
 about the account: the caller already passed the first factor.</p>
 <table>
@@ -7838,6 +7868,129 @@ second factor <code>LOGIN_FAILED</code> with <code>details</code> <code>stage="s
 locked one <code>LOGIN_LOCKED</code>. <code>LOGIN_SUCCEEDED</code> fires once, when the login completes, with the
 <code>amr</code> in <code>details</code>; a recovery code also emits <code>RECOVERY_CODE_USED</code>. The mock module does not
 implement the multi-factor login.</p>
+<h2 id="your-own-knowledge-factor">Your own knowledge factor<a class="headerlink" href="#your-own-knowledge-factor" title="Permanent link">&para;</a></h2>
+<p>The password re-check and the <code>password</code> second factor read the principal's password account
+and check its Argon2 hash. If your app checks that secret itself, say a passphrase that opens
+the user's key file, a second hash of it in a password account must change with every
+passphrase change, and a stale one keeps accepting the old passphrase. Implement
+<code>KnowledgeFactorPort</code> instead and give the route an entry in <code>knowledge_factors</code>:</p>
+<div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">collections.abc</span><span class="w"> </span><span class="kn">import</span> <span class="n">Sequence</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">uuid</span><span class="w"> </span><span class="kn">import</span> <span class="n">UUID</span>
+
+<span class="kn">import</span><span class="w"> </span><span class="nn">attrs</span>
+
+<span class="kn">from</span><span class="w"> </span><span class="nn">forze.application.contracts.authn</span><span class="w"> </span><span class="kn">import</span> <span class="n">KnowledgeFactorPort</span>
+
+
+<span class="nd">@attrs</span><span class="o">.</span><span class="n">define</span><span class="p">(</span><span class="n">frozen</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">kw_only</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+<span class="k">class</span><span class="w"> </span><span class="nc">KeyFileFactor</span><span class="p">(</span><span class="n">KnowledgeFactorPort</span><span class="p">):</span>
+    <span class="n">key_files</span><span class="p">:</span> <span class="n">KeyFileStore</span>  <span class="c1"># your own store</span>
+
+    <span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">enrolled</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">principal_id</span><span class="p">:</span> <span class="n">UUID</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
+        <span class="k">return</span> <span class="k">await</span> <span class="bp">self</span><span class="o">.</span><span class="n">key_files</span><span class="o">.</span><span class="n">exists</span><span class="p">(</span><span class="n">principal_id</span><span class="p">)</span>
+
+    <span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">logins</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">principal_id</span><span class="p">:</span> <span class="n">UUID</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Sequence</span><span class="p">[</span><span class="nb">str</span><span class="p">]:</span>
+        <span class="c1"># The passphrase is also what the password login takes, under these logins.</span>
+        <span class="k">return</span> <span class="k">await</span> <span class="bp">self</span><span class="o">.</span><span class="n">key_files</span><span class="o">.</span><span class="n">logins_of</span><span class="p">(</span><span class="n">principal_id</span><span class="p">)</span>
+
+    <span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">verify</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">principal_id</span><span class="p">:</span> <span class="n">UUID</span><span class="p">,</span> <span class="n">secret</span><span class="p">:</span> <span class="nb">str</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
+        <span class="k">return</span> <span class="k">await</span> <span class="bp">self</span><span class="o">.</span><span class="n">key_files</span><span class="o">.</span><span class="n">opens</span><span class="p">(</span><span class="n">principal_id</span><span class="p">,</span> <span class="n">secret</span><span class="p">)</span>
+</code></pre></div>
+<div class="highlight"><pre><span></span><code><span class="n">module</span> <span class="o">=</span> <span class="n">AuthnDepsModule</span><span class="p">(</span>
+    <span class="n">kernel</span><span class="o">=</span><span class="n">kernel</span><span class="p">,</span>  <span class="c1"># no password section</span>
+    <span class="n">authn</span><span class="o">=</span><span class="p">{</span><span class="s2">"main"</span><span class="p">:</span> <span class="nb">frozenset</span><span class="p">({</span><span class="s2">"password"</span><span class="p">,</span> <span class="s2">"token"</span><span class="p">,</span> <span class="s2">"webauthn"</span><span class="p">})},</span>
+    <span class="n">password_verifiers</span><span class="o">=</span><span class="p">{</span><span class="s2">"main"</span><span class="p">:</span> <span class="n">key_file_login</span><span class="p">},</span>
+    <span class="n">knowledge_factors</span><span class="o">=</span><span class="p">{</span><span class="s2">"main"</span><span class="p">:</span> <span class="k">lambda</span> <span class="n">ctx</span><span class="p">,</span> <span class="n">spec</span><span class="p">:</span> <span class="n">KeyFileFactor</span><span class="p">(</span><span class="n">key_files</span><span class="o">=</span><span class="n">key_files</span><span class="p">)},</span>
+    <span class="n">token_lifecycle</span><span class="o">=</span><span class="p">{</span><span class="s2">"main"</span><span class="p">},</span>
+    <span class="n">reauthentication</span><span class="o">=</span><span class="p">{</span><span class="s2">"main"</span><span class="p">},</span>
+    <span class="n">webauthn</span><span class="o">=</span><span class="p">{</span><span class="s2">"main"</span><span class="p">},</span>
+    <span class="n">mfa</span><span class="o">=</span><span class="p">{</span><span class="s2">"main"</span><span class="p">},</span>
+    <span class="n">webauthn_config</span><span class="o">=</span><span class="n">webauthn_config</span><span class="p">,</span>
+    <span class="n">lockout</span><span class="o">=</span><span class="n">LockoutConfig</span><span class="p">(),</span>
+<span class="p">)</span>
+</code></pre></div>
+<p>A route with an entry needs no <code>kernel.password</code>, and neither does a password login whose
+verifier is in <code>password_verifiers</code>. An entry for a route in neither <code>reauthentication</code> nor
+<code>mfa</code> is refused when the module is built. A route without one checks the password account
+through <code>PasswordAccountKnowledgeFactor</code>, from <code>forze_identity.authn.adapters</code>, which you can
+wrap, to accept either secret during a migration for example.</p>
+<table>
+<thead>
+<tr>
+<th>Method</th>
+<th>Answers</th>
+<th>Asked by</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>enrolled(principal_id)</code></td>
+<td>whether the principal has a secret a check could pass</td>
+<td>the multi-factor login, to list <code>password</code> on a ticket</td>
+</tr>
+<tr>
+<td><code>logins(principal_id)</code></td>
+<td>the logins the password login accepts with this same secret</td>
+<td>both checks, to count on those logins' lockout keys</td>
+</tr>
+<tr>
+<td><code>verify(principal_id, secret)</code></td>
+<td>whether the secret is the principal's</td>
+<td>both checks</td>
+</tr>
+</tbody>
+</table>
+<p><strong>What stays the same.</strong> forze keeps everything around the check: the lockout keys and what
+resets them, the events, the uniform <code>invalid_credentials</code> and the context. The factor is
+still <code>password</code> in <code>MfaPolicy</code>, in the <code>reauthenticate</code> and <code>mfa_verify</code> bodies and in event
+<code>details</code>, and it still adds <code>pwd</code> to <code>amr</code>, so <code>RecentAuthRequired(amr={"pwd"})</code> guards pass
+as before. A login whose <code>amr</code> holds <code>pwd</code>, through your own password verifier too, is never
+asked for it: two secrets the user knows are one factor.</p>
+<p><strong>Which logins to name.</strong> A check counts on the principal's lockout key and on the key of each
+login <code>logins</code> returns, which failed logins under that login count on too. Name exactly the
+logins the password login opens with this same secret. Naming none when the secret is also
+the login password gives a stolen session a budget of its own on the principal's key, twice
+the guesses per window. Naming another principal's login lets this principal's wrong guesses
+lock it.</p>
+<p><strong>Timing and errors.</strong> forze calls <code>verify</code> whatever <code>enrolled</code> would say, so take the same
+time for a principal without a secret as for a wrong one. What <code>verify</code> answers decides what
+counts:</p>
+<table>
+<thead>
+<tr>
+<th><code>verify</code></th>
+<th>Counted on every key, with <code>LOGIN_FAILED</code></th>
+<th>The caller gets</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>True</code></td>
+<td>no</td>
+<td>the check passes</td>
+</tr>
+<tr>
+<td><code>False</code>, or a <code>CoreException</code> of kind <code>authentication</code></td>
+<td>yes</td>
+<td><code>invalid_credentials</code> (401)</td>
+</tr>
+<tr>
+<td>a <code>CoreException</code> of kind <code>infrastructure</code> or <code>timeout</code></td>
+<td>no</td>
+<td>the error as it is</td>
+</tr>
+<tr>
+<td>any other exception</td>
+<td>yes</td>
+<td>the error as it is</td>
+</tr>
+</tbody>
+</table>
+<p>Raise an outage of your store as <code>exc.infrastructure(...)</code>, or <code>exc.timeout(...)</code> for an
+elapsed deadline. Anything else counts toward the lockout, so a store failing with a driver
+error locks the principal's re-checks and the logins it names for a window; in exchange, an
+adapter that lets a wrong key escape as an exception never gives unthrottled guesses. In the
+multi-factor login the ticket's attempt is spent either way.</p>
 <h2 id="passkeys">Passkeys<a class="headerlink" href="#passkeys" title="Permanent link">&para;</a></h2>
 <p>A passkey is a key pair held by the user's device or security key: the browser signs a
 server-chosen challenge with it, so there is no shared secret to phish or leak. A passkey logs
