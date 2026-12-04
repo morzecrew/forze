@@ -1,5 +1,6 @@
-"""The edge guard: refuse a request for a host the app does not serve, or an unsafe one from
-an origin it does not accept, and set security headers on every response."""
+"""The edge guard: refuse a request for a host the app does not serve, an unsafe one from an
+origin it does not accept, or a body over its path's cap, and set security headers on every
+response."""
 
 from forze_fastapi._compat import require_fastapi
 
@@ -40,6 +41,9 @@ HOST_REFUSED: Final[str] = "edge_host_refused"
 ORIGIN_REFUSED: Final[str] = "edge_origin_refused"
 """Error code of an unsafe request whose ``Origin`` the app does not accept (403)."""
 
+BODY_TOO_LARGE: Final[str] = "edge_body_too_large"
+"""Error code of a request whose body is larger than its path's cap (413)."""
+
 _REFUSALS: Final[Mapping[str, tuple[int, ExceptionKind, str]]] = {
     HOST_REFUSED: (
         421,
@@ -51,7 +55,14 @@ _REFUSALS: Final[Mapping[str, tuple[int, ExceptionKind, str]]] = {
         ExceptionKind.AUTHORIZATION,
         "The request's origin may not make this request",
     ),
+    BODY_TOO_LARGE: (
+        413,
+        ExceptionKind.VALIDATION,
+        "The request body is larger than this route accepts",
+    ),
 }
+
+_HTTP_1: Final[frozenset[str]] = frozenset({"1.0", "1.1"})
 
 _HOST_VALUE = re.compile(
     r"^(?:\[[0-9a-f:.]+\]|[a-z0-9\-._~%]+)(?::(?P<port>[0-9]{1,5}))?$",
@@ -253,6 +264,42 @@ def _compile_templates(entries: Iterable[str], *, setting: str) -> dict[str, re.
     return compiled
 
 
+def _check_cap(cap: object, *, setting: str) -> int:
+    if isinstance(cap, bool) or not isinstance(cap, int) or cap <= 0:
+        raise exc.configuration(
+            f"EdgeGuardMiddleware.{setting} must be a positive int (bytes), not {cap!r}"
+        )
+
+    return cap
+
+
+def _compile_limits(
+    max_body: object, limits: Mapping[str, object]
+) -> tuple[tuple[re.Pattern[str], int], ...]:
+    """Each ``body_limits`` template, compiled, with its cap; both kinds of cap checked."""
+
+    if max_body is not None:
+        _check_cap(max_body, setting="max_body")
+
+    return tuple(
+        (pattern, _check_cap(limits[entry], setting=f"body_limits[{entry!r}]"))
+        for entry, pattern in _compile_templates(limits, setting="body_limits").items()
+    )
+
+
+def _declared_length(values: Sequence[str]) -> int | None:
+    """The request's ``Content-Length``, or ``None`` when it is not one plain decimal value."""
+
+    if len(values) != 1 or not (value := values[0].strip()).isascii() or not value.isdigit():
+        return None
+
+    try:
+        return int(value)
+
+    except ValueError:  # more digits than the interpreter converts
+        return None
+
+
 def _values(scope: Scope, name: bytes) -> list[str]:
     return [value.decode("latin-1") for key, value in scope.get("headers") or () if key == name]
 
@@ -277,6 +324,13 @@ class EdgeGuardMiddleware:
       whether or not it carries a cookie. ``null`` and malformed values never pass. Only on a
       path matching :attr:`no_origin_paths` may it carry no ``Origin`` at all. Anything else
       answers ``403 edge_origin_refused``.
+    - **Body.** On a path :attr:`max_body` or :attr:`body_limits` caps, a ``Content-Length``
+      over the cap answers ``413 edge_body_too_large`` before the app runs. The body is also
+      counted as it arrives, never buffered: once it passes the cap the guard sends that 413
+      itself, unless the app already started a response, and the app's ``receive`` returns
+      ``http.disconnect`` from then on, while what the app sends is dropped. On HTTP/1.x the
+      413 carries ``Connection: close``, so the server closes the connection instead of
+      draining the rest.
     - **WebSocket.** An upgrade gets the ``Host`` check, and the ``Origin`` check when it
       carries one; a refused one is closed with 1008 before it is accepted.
     - **Headers.** :attr:`headers` on every response through the guard, its own refusals
@@ -313,6 +367,15 @@ class EdgeGuardMiddleware:
     no ``Origin``, matched against the full path or the path relative to the root path. A
     foreign or ``null`` origin is refused there too."""
 
+    max_body: int | None = attrs.field(kw_only=True, default=None)
+    """The default body cap, in bytes; ``None`` caps only the paths :attr:`body_limits`
+    names."""
+
+    body_limits: Mapping[str, int] = attrs.field(kw_only=True, factory=dict)
+    """Route templates (``/api/restore``) mapped to their own body cap, raising or lowering
+    :attr:`max_body`, matched as :attr:`no_origin_paths` are. When several match a path, the
+    smallest cap applies."""
+
     headers: SecureHeaders | None = attrs.field(kw_only=True, factory=SecureHeaders)
     """Security headers for every response; ``None`` sets none."""
 
@@ -340,6 +403,12 @@ class EdgeGuardMiddleware:
                 _compile_templates(self.no_origin_paths, setting="no_origin_paths").values()
             ),
             takes_self=True,
+        ),
+    )
+    _limits: tuple[tuple[re.Pattern[str], int], ...] = attrs.field(
+        init=False,
+        default=attrs.Factory(
+            lambda self: _compile_limits(self.max_body, self.body_limits), takes_self=True
         ),
     )
 
@@ -379,6 +448,22 @@ class EdgeGuardMiddleware:
             return not any(pattern.match(p) for pattern in self._exempt for p in paths)
 
         return self._origin_unknown(origins)
+
+    # ....................... #
+
+    def body_cap(self, *, path: str, root_path: str = "") -> int | None:
+        """The body cap of a request at *path*, in bytes: the smallest of the
+        :attr:`body_limits` entries matching it, else :attr:`max_body`; ``None`` when it is
+        not capped. Pure, so testable without a request.
+
+        :param path: The request path.
+        :param root_path: The request's root path, for the relative reading of a template.
+        """
+
+        paths = request_paths({"path": path, "root_path": root_path})
+        caps = [cap for pattern, cap in self._limits if any(pattern.match(p) for p in paths)]
+
+        return min(caps, default=self.max_body)
 
     # ....................... #
 
@@ -429,7 +514,65 @@ class EdgeGuardMiddleware:
             await _refuse(ORIGIN_REFUSED, scope, receive, send, value=_refused_value(origins))
             return
 
-        await self.app(scope, receive, send)
+        cap = self.body_cap(path=scope.get("path", ""), root_path=scope.get("root_path", ""))
+
+        if cap is None:
+            await self.app(scope, receive, send)
+            return
+
+        declared = _declared_length(_values(scope, b"content-length"))
+
+        if declared is not None and declared > cap:
+            await _refuse(BODY_TOO_LARGE, scope, receive, send, value=declared, cap=cap)
+            return
+
+        await self._counted(scope, receive, send, cap=cap)
+
+    # ....................... #
+
+    async def _counted(self, scope: Scope, receive: Receive, send: Send, *, cap: int) -> None:
+        """Run the app with its body counted, and cut off once it passes *cap*."""
+
+        counted = 0
+        started = cut = False
+
+        async def counting_receive() -> Message:
+            nonlocal counted, cut
+
+            if cut:
+                return {"type": "http.disconnect"}
+
+            message = await receive()
+
+            if message["type"] != "http.request":
+                return message
+
+            counted += len(message.get("body", b""))
+
+            if counted <= cap:
+                return message
+
+            # The message that passes the cap never reaches the app.
+            cut = True
+
+            if started:
+                _log_refusal(BODY_TOO_LARGE, scope, counted)
+
+            else:
+                await _refuse(BODY_TOO_LARGE, scope, receive, send, value=counted, cap=cap)
+
+            return {"type": "http.disconnect"}
+
+        async def cut_send(message: Message) -> None:
+            nonlocal started
+
+            if cut:
+                return
+
+            started = started or message["type"] == "http.response.start"
+            await send(message)
+
+        await self.app(scope, counting_receive, cut_send)
 
     # ....................... #
 
@@ -483,14 +626,27 @@ def _log_refusal(code: str, scope: Scope, value: object) -> None:
     )
 
 
-async def _refuse(code: str, scope: Scope, receive: Receive, send: Send, *, value: object) -> None:
+async def _refuse(
+    code: str,
+    scope: Scope,
+    receive: Receive,
+    send: Send,
+    *,
+    value: object,
+    cap: int | None = None,
+) -> None:
     status, kind, message = _REFUSALS[code]
 
     _log_refusal(code, scope, value)
 
-    error = CoreException.of(kind, message, code=code)
+    details = None if cap is None else {"max_body": cap}
+    error = CoreException.of(kind, message, code=code, details=details)
     response = build_core_exception_response(error, scope, status=status)
     response.headers["Cache-Control"] = "no-store"
+
+    # The server then closes the connection instead of draining an unbounded body.
+    if cap is not None and scope.get("http_version", "1.1") in _HTTP_1:
+        response.headers["Connection"] = "close"
 
     await response(scope, receive, send)
 
@@ -505,9 +661,9 @@ def check_edge_guard(app: Any) -> None:
     (``configuration``) when an app carries more than one guard; when a forze middleware other
     than a ``CORSMiddleware`` subclass is added after the guard, and so runs outside it (it
     would resolve a session for a request the guard refuses, and answer without the guard's
-    headers); and when a ``no_origin_paths`` template matches no route the app serves (the
-    usual cause: a router included under a prefix, while the template names the route-local
-    path). Middlewares from other packages are not judged.
+    headers); and when a ``no_origin_paths`` or ``body_limits`` template matches no route the
+    app serves (the usual cause: a router included under a prefix, while the template names
+    the route-local path). Middlewares from other packages are not judged.
 
     :func:`~forze_fastapi.run_startup_checks` runs it.
     """
@@ -548,9 +704,13 @@ def _check_guard_level(app: Any, scopes: Callable[[str], list[Scope]]) -> None:
             )
 
     kwargs = cast("Mapping[str, Any]", getattr(stack[at[0]], "kwargs", None) or {})
-    templates = _compile_templates(
-        cast("Iterable[str]", kwargs.get("no_origin_paths") or ()), setting="no_origin_paths"
-    )
+    templates = [
+        (setting, entry, pattern)
+        for setting in ("no_origin_paths", "body_limits")
+        for entry, pattern in _compile_templates(
+            cast("Iterable[str]", kwargs.get(setting) or ()), setting=setting
+        ).items()
+    ]
 
     if not templates:
         return
@@ -561,13 +721,13 @@ def _check_guard_level(app: Any, scopes: Callable[[str], list[Scope]]) -> None:
         for path, _ in iter_effective_routes(app)
     ]
 
-    for entry, pattern in templates.items():
+    for setting, entry, pattern in templates:
         if not any(
             all(any(pattern.match(p) for p in request_paths(scope)) for scope in seen)
             for seen in served
         ):
             raise exc.configuration(
-                f"EdgeGuardMiddleware.no_origin_paths lists {entry!r}, which matches no route "
+                f"EdgeGuardMiddleware.{setting} lists {entry!r}, which matches no route "
                 "this application serves. The guard runs before routing: name the full "
                 "mounted path, every router prefix included (/api/hook, not /hook); on an "
                 "application mounted under a prefix, the full path or the path relative to "

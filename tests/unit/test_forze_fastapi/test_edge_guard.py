@@ -11,12 +11,14 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import json
 import re
 from typing import Any
 
+import httpx
 import pytest
 import structlog
-from fastapi import Depends, FastAPI, Response, WebSocket
+from fastapi import Depends, FastAPI, Request, Response, WebSocket
 from fastapi.security import OAuth2AuthorizationCodeBearer, OAuth2PasswordBearer, OpenIdConnect
 from starlette.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
@@ -518,7 +520,9 @@ class TestTheDocsPage:
 
         response = _client(app).get("/docs")
         policy = response.headers["content-security-policy"]
-        inline = re.findall(r"<script>(.*?)</script[^>]*>", response.text, re.DOTALL | re.IGNORECASE)
+        inline = re.findall(
+            r"<script>(.*?)</script[^>]*>", response.text, re.DOTALL | re.IGNORECASE
+        )
         digest = base64.b64encode(hashlib.sha256(inline[0].encode()).digest()).decode()
 
         assert response.headers.get_list("content-security-policy") == [policy]
@@ -562,7 +566,9 @@ class TestTheDocsPage:
             tokenUrl="/token",
             refreshUrl="https://refresh.example/token",
         )
-        oidc = OpenIdConnect(openIdConnectUrl="https://idp.example/.well-known/openid-configuration")
+        oidc = OpenIdConnect(
+            openIdConnectUrl="https://idp.example/.well-known/openid-configuration"
+        )
 
         @app.get("/me")
         async def me(
@@ -716,3 +722,312 @@ class TestStartupCheck:
     def test_run_startup_checks_runs_it(self) -> None:
         with pytest.raises(CoreException):
             run_startup_checks(_ordered(EdgeGuardMiddleware, EdgeGuardMiddleware))
+
+    def test_a_body_limit_template_must_match_a_route(self) -> None:
+        check_edge_guard(_ordered(EdgeGuardMiddleware, body_limits={"/api/hook/{t}": 10}))
+
+        summary = _boot_refused(_ordered(EdgeGuardMiddleware, body_limits={"/hook/{t}": 10}))
+
+        assert "body_limits" in summary
+        assert "/hook/{t}" in summary
+
+
+# ....................... #
+
+
+class TestBodyCap:
+    def test_without_a_default_or_an_entry_nothing_is_capped(self) -> None:
+        assert _guard().body_cap(path="/x") is None
+        assert _guard(body_limits={"/up": 10}).body_cap(path="/x") is None
+
+    def test_the_default_caps_every_path(self) -> None:
+        assert _guard(max_body=100).body_cap(path="/x") == 100
+
+    def test_an_entry_raises_or_lowers_the_default(self) -> None:
+        guard = _guard(max_body=100, body_limits={"/up/{rest:path}": 1000, "/small": 10})
+
+        assert guard.body_cap(path="/up/a/b") == 1000
+        assert guard.body_cap(path="/small") == 10
+        assert guard.body_cap(path="/other") == 100
+
+    def test_the_smallest_matching_entry_wins(self) -> None:
+        guard = _guard(max_body=5, body_limits={"/up/{rest:path}": 1000, "/up/{name}": 50})
+
+        assert guard.body_cap(path="/up/x") == 50
+        assert guard.body_cap(path="/up/x/y") == 1000
+
+    def test_an_entry_reads_the_path_relative_to_the_root_path(self) -> None:
+        guard = _guard(body_limits={"/up": 10})
+
+        assert guard.body_cap(path="/v1/up", root_path="/v1") == 10
+        assert guard.body_cap(path="/v1/up") is None
+
+    @pytest.mark.parametrize("cap", [0, -1, True, 1.5, "10"])
+    def test_a_cap_is_a_positive_int(self, cap: Any) -> None:
+        _refused(max_body=cap)
+        _refused(body_limits={"/x": cap})
+
+    @pytest.mark.parametrize("entry", ["x", "", "/x/{a:nope}"])
+    def test_a_body_limit_key_is_a_route_template(self, entry: str) -> None:
+        _refused(body_limits={entry: 10})
+
+
+_POST: dict[str, Any] = {
+    "type": "http",
+    "http_version": "1.1",
+    "method": "POST",
+    "path": "/up",
+    "root_path": "",
+    "query_string": b"",
+    "headers": [(b"host", b"app.example"), (b"origin", b"https://app.example")],
+}
+
+
+def _post(*headers: tuple[bytes, bytes], http_version: str = "1.1") -> dict[str, Any]:
+    return {**_POST, "http_version": http_version, "headers": [*_POST["headers"], *headers]}
+
+
+def _chunks(size: int, *, total: int | None = None) -> Any:
+    """``receive`` handing out *size*-byte bodies: *total* bytes in all, or without end (a
+    stream nothing cuts off fails after 100 reads, rather than hanging)."""
+
+    sent = 0
+
+    async def receive() -> dict[str, Any]:
+        nonlocal sent
+
+        if total is None and sent >= 100 * size:
+            raise AssertionError("the body was never cut off")
+
+        body = b"x" * (size if total is None else min(size, total - sent))
+        sent += len(body)
+
+        return {"type": "http.request", "body": body, "more_body": total is None or sent < total}
+
+    return receive
+
+
+async def _never(*_: Any) -> Any:
+    raise AssertionError("receive was awaited")
+
+
+class _Reader:
+    """An app that reads the body to its end or to a disconnect, then answers 200."""
+
+    def __init__(self, *, start_first: bool = False) -> None:
+        self.start_first = start_first
+        self.bodies: list[bytes] = []
+        self.last: dict[str, Any] | None = None
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        if self.start_first:
+            await send({"type": "http.response.start", "status": 200, "headers": []})
+
+        while True:
+            message = await receive()
+            self.last = message
+
+            if message["type"] == "http.disconnect":
+                break
+
+            self.bodies.append(message.get("body", b""))
+
+            if not message.get("more_body"):
+                break
+
+        if not self.start_first:
+            await send({"type": "http.response.start", "status": 200, "headers": []})
+
+        await send({"type": "http.response.body", "body": b"done"})
+
+
+async def _drive(app: Any, scope: dict[str, Any], receive: Any, **guard: Any) -> list[Any]:
+    sent: list[Any] = []
+
+    async def send(message: Any) -> None:
+        sent.append(message)
+
+    guard.setdefault("origins", _ORIGINS)
+    await EdgeGuardMiddleware(app, **guard)(scope, receive, send)
+
+    return sent
+
+
+def _headers(message: Any) -> dict[bytes, bytes]:
+    return {bytes(name).lower(): bytes(value) for name, value in message["headers"]}
+
+
+def _assert_413(sent: list[Any], *, cap: int, close: bool = True) -> None:
+    start, body = sent
+
+    assert start["status"] == 413
+    assert _headers(start)[b"cache-control"] == b"no-store"
+    assert (b"connection" in _headers(start)) is close
+    assert _headers(start).get(b"connection", b"close") == b"close"
+    assert json.loads(body["body"]) == {
+        "detail": "The request body is larger than this route accepts",
+        "code": "edge_body_too_large",
+        "kind": "validation",
+        "context": {"max_body": cap},
+    }
+
+
+class TestBodyCapsAtTheGuard:
+    async def test_a_declared_length_over_the_cap_is_refused_before_the_app_runs(self) -> None:
+        reader = _Reader()
+
+        with structlog.testing.capture_logs() as logs:
+            sent = await _drive(reader, _post((b"content-length", b"101")), _never, max_body=100)
+
+        _assert_413(sent, cap=100)
+        assert reader.last is None
+        assert [log["value"] for log in logs if log.get("code") == "edge_body_too_large"] == ["101"]
+
+    async def test_a_declared_length_at_the_cap_passes(self) -> None:
+        reader = _Reader()
+
+        sent = await _drive(
+            reader, _post((b"content-length", b"100")), _chunks(100, total=100), max_body=100
+        )
+
+        assert sent[0]["status"] == 200
+        assert reader.bodies == [b"x" * 100]
+
+    @pytest.mark.parametrize("declared", [b"abc", b"1_000", b"+101", b"\xb2", b"9" * 5000])
+    async def test_an_unreadable_declared_length_is_left_to_the_count(
+        self, declared: bytes
+    ) -> None:
+        reader = _Reader()
+
+        sent = await _drive(
+            reader, _post((b"content-length", declared)), _chunks(40, total=80), max_body=100
+        )
+
+        assert sent[0]["status"] == 200
+        assert reader.bodies == [b"x" * 40, b"x" * 40]
+
+    async def test_a_streamed_body_past_the_cap_is_cut_and_refused(self) -> None:
+        reader = _Reader()
+
+        sent = await _drive(reader, _post(), _chunks(40), max_body=100)
+
+        # The third body would pass the cap: the app never sees it, only a disconnect.
+        assert reader.bodies == [b"x" * 40, b"x" * 40]
+        assert reader.last == {"type": "http.disconnect"}
+        # Its 200 after the cut never leaves: the client gets the guard's 413 alone.
+        _assert_413(sent, cap=100)
+
+    async def test_every_receive_after_the_cut_is_a_disconnect(self) -> None:
+        seen: list[Any] = []
+
+        async def app(scope: Any, receive: Any, send: Any) -> None:
+            for _ in range(5):
+                seen.append((await receive())["type"])
+
+        await _drive(app, _post(), _chunks(60), max_body=100)
+
+        assert seen == ["http.request"] + ["http.disconnect"] * 4
+
+    async def test_an_http2_refusal_carries_no_connection_header(self) -> None:
+        sent = await _drive(_Reader(), _post(http_version="2"), _chunks(40), max_body=100)
+
+        _assert_413(sent, cap=100, close=False)
+
+    async def test_a_response_started_before_the_cut_ends_without_a_413(self) -> None:
+        reader = _Reader(start_first=True)
+
+        with structlog.testing.capture_logs() as logs:
+            sent = await _drive(reader, _post(), _chunks(40), max_body=100)
+
+        # No 413 can be sent, but the cut is still logged: the one trace of why it ended.
+        assert [log["value"] for log in logs if log.get("code") == "edge_body_too_large"] == ["120"]
+        assert reader.last == {"type": "http.disconnect"}
+        # The app's own start went out; its body after the cut did not, nor any 413.
+        assert [message["type"] for message in sent] == ["http.response.start"]
+        assert sent[0]["status"] == 200
+
+    async def test_a_body_within_the_cap_passes_untouched(self) -> None:
+        reader = _Reader()
+
+        sent = await _drive(reader, _post(), _chunks(50, total=100), max_body=100)
+
+        assert reader.bodies == [b"x" * 50, b"x" * 50]
+        assert [message.get("status") for message in sent] == [200, None]
+
+    async def test_a_body_limit_caps_its_route_without_a_default(self) -> None:
+        sent = await _drive(_Reader(), _post(), _chunks(40), body_limits={"/up": 100})
+
+        _assert_413(sent, cap=100)
+
+    async def test_a_lower_body_limit_wins_over_the_default(self) -> None:
+        sent = await _drive(
+            _Reader(),
+            _post((b"content-length", b"60")),
+            _never,
+            max_body=1000,
+            body_limits={"/up": 50},
+        )
+
+        _assert_413(sent, cap=50)
+
+    async def test_an_uncapped_path_is_not_counted(self) -> None:
+        reader = _Reader()
+
+        await _drive(reader, _post(), _chunks(1000, total=10_000), body_limits={"/other": 10})
+
+        assert sum(map(len, reader.bodies)) == 10_000
+
+    async def test_the_cut_is_logged_once_with_the_count(self) -> None:
+        with structlog.testing.capture_logs() as logs:
+            await _drive(_Reader(), _post(), _chunks(40), max_body=100)
+
+        (record,) = [log for log in logs if log.get("code") == "edge_body_too_large"]
+
+        assert (record["log_level"], record["method"], record["path"]) == ("info", "POST", "/up")
+        assert record["value"] == "120"
+
+
+class TestBodyCapsThroughAnApp:
+    def test_an_oversized_body_is_refused_in_the_apps_rendering(self) -> None:
+        app = _app(max_body=10)
+        register_exception_handlers(app, ErrorRendering(problem_documents=True))
+
+        response = _client(app).post(
+            "/ok", content=b"x" * 11, headers={"Origin": "http://testserver"}
+        )
+
+        assert response.status_code == 413
+        assert response.headers[ERROR_CODE_HEADER] == "edge_body_too_large"
+        assert response.headers["content-type"] == PROBLEM_CONTENT_TYPE
+        assert response.headers["connection"] == "close"
+        assert response.json()["context"] == {"max_body": 10}
+        assert _has_guard_headers(response)
+
+    async def test_a_route_reading_the_stream_sees_a_disconnect_logged_as_such(self) -> None:
+        app = _app(max_body=100)
+
+        @app.post("/stream")
+        async def stream(request: Request) -> dict[str, int]:
+            total = 0
+
+            async for chunk in request.stream():
+                total += len(chunk)
+
+            return {"total": total}
+
+        async def body() -> Any:
+            for _ in range(10):
+                yield b"x" * 40
+
+        transport = httpx.ASGITransport(app=app)
+
+        with structlog.testing.capture_logs() as logs:
+            async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as c:
+                response = await c.post(
+                    "/stream", content=body(), headers={"Origin": "http://testserver"}
+                )
+
+        assert response.status_code == 413
+        assert not [log for log in logs if log["log_level"] == "critical"]
+        (record,) = [log for log in logs if log["event"] == "Client disconnected"]
+        assert record["log_level"] == "info"
