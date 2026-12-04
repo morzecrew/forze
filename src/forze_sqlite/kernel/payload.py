@@ -156,11 +156,19 @@ def _canonical(value: Any) -> Any:
         return [_canonical(x) for x in value]  # pyright: ignore[reportUnknownVariableType]
 
     if isinstance(value, dict):
-        if list(value) == [_TAG] and value[_TAG][0] in _UNORDERED:  # pyright: ignore[reportUnknownArgumentType]
+        if list(value) == [_TAG]:  # pyright: ignore[reportUnknownArgumentType]
             tag, inner = value[_TAG]
-            members = [_canonical(x) for x in inner]
 
-            return {_TAG: [tag, sorted(members, key=lambda x: json.dumps(x, sort_keys=True))]}
+            # An escaped mapping is plain data: its own "$" key holds a value, not a tag.
+            if tag == "o":
+                return {_TAG: [tag, {k: _canonical(x) for k, x in inner.items()}]}
+
+            if tag in _UNORDERED:
+                members = [_canonical(x) for x in inner]
+
+                return {_TAG: [tag, sorted(members, key=lambda x: json.dumps(x, sort_keys=True))]}
+
+            return {_TAG: [tag, _canonical(inner)]}
 
         return {k: _canonical(x) for k, x in value.items()}  # pyright: ignore[reportUnknownVariableType]
 

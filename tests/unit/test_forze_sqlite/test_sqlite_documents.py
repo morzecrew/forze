@@ -315,6 +315,23 @@ def test_equal_unhashable_values_in_another_order_hold_one_unique_value() -> Non
         assert _index_key({"meta": first}, index) == _index_key({"meta": second}, index), first
 
 
+def test_a_mapping_holding_the_tag_key_keeps_its_own_unique_value() -> None:
+    from forze_sqlite.adapters.documents import _index_key  # pyright: ignore[reportPrivateUsage]
+
+    index = DocumentIndex(fields=("meta",), unique=True)
+
+    def key(meta: object) -> object:
+        return _index_key({"meta": meta}, index)
+
+    # Plain data under "$", the key the encoder tags values with: a list, not a set.
+    assert key({"$": ["s", [2, 1]]}) != key({"$": ["s", [1, 2]]})
+
+    for literal in (5, None, [], {"x": 1}):
+        assert key({"$": literal}) == key({"$": literal}), literal
+
+    assert key({"$": {1, 9}}) == key({"$": {9, 1}}), "a real set in it is still ordered"
+
+
 def test_an_unhashable_value_never_takes_the_unique_value_of_a_stored_one() -> None:
     from forze_sqlite.adapters.documents import _index_key  # pyright: ignore[reportPrivateUsage]
 
