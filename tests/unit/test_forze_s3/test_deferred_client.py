@@ -494,6 +494,43 @@ class TestRotationScopes:
 
         assert len(fake_inner) == 2
 
+    async def test_calls_after_close_refuse_and_build_nothing(
+        self, ctx: ExecutionContext, fake_inner: list[_FakeInner]
+    ):
+        provider = _Provider(_A)
+        client = _client(provider)
+        port = client.bound(ctx)
+
+        await port.list_objects("b")
+        await client.close()
+
+        with pytest.raises(CoreException) as info:
+            await port.list_objects("b")
+
+        assert info.value.kind is ExceptionKind.INTERNAL  # as a closed S3Client refuses
+        assert provider.calls == 1
+        assert len(fake_inner) == 1
+
+    async def test_a_resolution_finishing_after_close_closes_its_client(
+        self, ctx: ExecutionContext, fake_inner: list[_FakeInner]
+    ):
+        provider = _Provider(_A)
+        provider.gate = asyncio.Event()
+        client = _client(provider)
+
+        call = asyncio.create_task(client.bound(ctx).list_objects("b"))
+        await asyncio.sleep(0)
+        assert provider.calls == 1
+
+        await client.close()
+        provider.gate.set()
+
+        with pytest.raises(CoreException) as info:
+            await call
+
+        assert info.value.kind is ExceptionKind.INTERNAL
+        assert [(i.closed, i.calls) for i in fake_inner] == [(True, 0)]
+
 
 class TestCredentials:
     def test_secrets_stay_out_of_repr(self) -> None:

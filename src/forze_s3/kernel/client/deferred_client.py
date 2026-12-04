@@ -55,6 +55,7 @@ signing with credentials the store no longer takes. A ``HEAD`` refused for a rea
 than the credentials costs one provider call; an equal set builds no new client."""
 
 _RESOLVE: Final = "resolve"
+_CLOSED: Final = "DeferredS3Client is closed."
 
 # ....................... #
 
@@ -445,6 +446,7 @@ class DeferredS3Client(_ForwardingS3Client):
     _live: _Inner | None = attrs.field(default=None, init=False, repr=False)
     _draining: set[_Inner] = attrs.field(factory=set, init=False, repr=False)
     _epoch: int = attrs.field(default=0, init=False, repr=False)
+    _closed: bool = attrs.field(default=False, init=False, repr=False)
     _lane: LeaderFollowerLane[_Inner] = attrs.field(
         factory=LeaderFollowerLane, init=False, repr=False
     )
@@ -496,8 +498,13 @@ class DeferredS3Client(_ForwardingS3Client):
     # ....................... #
 
     async def close(self) -> None:
-        """Close the live inner client and every one still draining."""
+        """Close the live inner client and every one still draining.
 
+        Later calls refuse with ``internal``, as a closed :class:`S3Client` does, and a
+        resolution still running closes the client it builds instead of keeping it.
+        """
+
+        self._closed = True
         inners = [*self._draining, *([self._live] if self._live is not None else [])]
         self._live = None
         self._draining.clear()
@@ -540,6 +547,9 @@ class DeferredS3Client(_ForwardingS3Client):
 
     @asynccontextmanager
     async def _use(self, ctx: ExecutionContext | None) -> AsyncGenerator[S3Client]:
+        if self._closed:
+            raise exc.internal(_CLOSED)
+
         hold = self._held.get()
 
         if hold is not None and hold.open:
@@ -656,6 +666,11 @@ class DeferredS3Client(_ForwardingS3Client):
             config=self.config,
             session_token=creds.session_token,
         )
+
+        if self._closed:  # closed while resolving: nothing would ever close this client
+            await client.close()
+            raise exc.internal(_CLOSED)
+
         inner = _Inner(
             client=client,
             fingerprint=fingerprint,
