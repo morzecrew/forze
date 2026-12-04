@@ -12,7 +12,7 @@ import pytest
 from forze.base.exceptions import CoreException, exc
 from forze.base.primitives import FrozenTimeSource, bind_time_source
 from forze.testing import context_from_deps
-from forze_identity.authn.adapters.challenge_store import purge_expired_challenges
+from forze_identity.authn.adapters._utils import purge_expired
 from forze_identity.authn.application.specs import challenge_spec
 from forze_identity.authn.execution import authn_challenge_purge_lifecycle_step
 from forze_identity.authn.execution import lifecycle as lifecycle_module
@@ -73,12 +73,12 @@ async def test_a_purge_that_finds_its_rows_taken_ends_its_tick() -> None:
     qry = MagicMock(find_many=AsyncMock(return_value=expired))
     cmd = MagicMock(kill_many=AsyncMock(side_effect=exc.not_found("Some records not found")))
 
-    assert await purge_expired_challenges(qry, cmd, limit=10) == 0
+    assert await purge_expired(qry, cmd, limit=10, before=datetime.now(UTC)) == 0
 
     cmd.kill_many.side_effect = exc.internal("store down")
 
     with pytest.raises(CoreException):
-        await purge_expired_challenges(qry, cmd, limit=10)
+        await purge_expired(qry, cmd, limit=10, before=datetime.now(UTC))
 
 
 async def _run_until(step: object, ctx: object, purge: AsyncMock, *, calls: int) -> None:
@@ -102,7 +102,7 @@ async def test_a_failing_tick_is_logged_and_the_loop_goes_on(
     monkeypatch: pytest.MonkeyPatch, error: Exception
 ) -> None:
     purge = AsyncMock(side_effect=error)
-    monkeypatch.setattr(lifecycle_module, "purge_expired_challenges", purge)
+    monkeypatch.setattr(lifecycle_module, "purge_expired", purge)
     step = authn_challenge_purge_lifecycle_step(interval=timedelta(milliseconds=5), jitter=0.0)
 
     await _run_until(step, context_from_deps(MockDepsModule()()), purge, calls=2)
@@ -112,7 +112,7 @@ async def test_a_failing_tick_is_logged_and_the_loop_goes_on(
 
 async def test_a_configuration_error_stops_the_loop(monkeypatch: pytest.MonkeyPatch) -> None:
     purge = AsyncMock(side_effect=exc.configuration("route unwired"))
-    monkeypatch.setattr(lifecycle_module, "purge_expired_challenges", purge)
+    monkeypatch.setattr(lifecycle_module, "purge_expired", purge)
     step = authn_challenge_purge_lifecycle_step(interval=timedelta(milliseconds=5), jitter=0.0)
     ctx = context_from_deps(MockDepsModule()())
 
