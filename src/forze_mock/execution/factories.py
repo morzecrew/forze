@@ -1525,6 +1525,12 @@ class ConfigurableMockAuthn(_MockFactoryBase):
             events=resolve_authn_event_emitter(context, spec),
             lockout=guard,
             completes_login=spec.mfa.mode == "off",
+            source_limit=(
+                limiter(context)
+                if (limiter := self.module.source_limiter) is not None and "password" in methods
+                else None
+            ),
+            client_address=context.inv_ctx.get_client_address,
         )
 
 
@@ -1557,6 +1563,7 @@ class ConfigurableMockPasswordLifecycle(_MockFactoryBase):
         spec: AuthnSpec,
     ) -> MockPasswordLifecyclePort:
         lockout = self.module.lockout
+        limiter = self.module.source_limiter
 
         return MockPasswordLifecyclePort(
             state=self._state(context),
@@ -1571,6 +1578,8 @@ class ConfigurableMockPasswordLifecycle(_MockFactoryBase):
                 if lockout is not None
                 else None
             ),
+            source_limit=limiter(context) if limiter is not None else None,
+            client_address=context.inv_ctx.get_client_address,
         )
 
 
@@ -1586,6 +1595,7 @@ class ConfigurableMockReauthentication(_MockFactoryBase):
         spec: AuthnSpec,
     ) -> MockReauthenticationPort:
         lockout = self.module.lockout
+        limiter = self.module.source_limiter
 
         return MockReauthenticationPort(
             state=self._state(context),
@@ -1600,6 +1610,8 @@ class ConfigurableMockReauthentication(_MockFactoryBase):
             ),
             acknowledge_no_lockout=self.module.acknowledge_no_lockout,
             events=resolve_authn_event_emitter(context, spec),
+            source_limit=limiter(context) if limiter is not None else None,
+            client_address=context.inv_ctx.get_client_address,
         )
 
 

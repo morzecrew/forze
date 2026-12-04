@@ -842,6 +842,7 @@ keys = [
     "authn_principal_resolver",
     "authn_reauthentication",
     "authn_recovery_codes",
+    "authn_source_limit",
     "authn_token_lifecycle",
     "authn_token_verifier",
     "authn_totp_lifecycle",
