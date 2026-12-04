@@ -44,6 +44,7 @@ from .execution import (
     ConfigurableWebAuthnCredentialLifecycle,
     EligibilityChoice,
     authn_challenge_purge_lifecycle_step,
+    authn_session_purge_lifecycle_step,
     build_authn_shared_services,
 )
 from .observability import instrument_revocation_states, instrument_signing
@@ -102,6 +103,7 @@ __all__ = [
     "WebAuthnConfig",
     "WebAuthnRelyingParty",
     "authn_challenge_purge_lifecycle_step",
+    "authn_session_purge_lifecycle_step",
     "DeterministicUuidResolver",
     "ForzeJwtTokenVerifier",
     "HmacApiKeyVerifier",
