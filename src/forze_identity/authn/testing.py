@@ -10,6 +10,7 @@ import hashlib
 import json
 from collections.abc import Mapping
 from typing import Any, Literal
+from urllib.parse import urlsplit
 
 import attrs
 from cryptography.hazmat.primitives import hashes
@@ -103,7 +104,9 @@ class SoftwareAuthenticator:
     """
 
     origin: str
-    """The origin the browser reports in the client data."""
+    """The origin of the page, which the browser reports in the client data. As a browser does,
+    it refuses options whose RP id is neither this origin's host nor a parent of it, without a
+    Public Suffix List."""
 
     rp_id: str | None = None
     """The RP id hashed into the authenticator data; ``None`` takes the one the options name."""
@@ -149,11 +152,12 @@ class SoftwareAuthenticator:
     def create(self, options: Mapping[str, Any]) -> dict[str, Any]:
         """Answer ``PublicKeyCredentialCreationOptionsJSON`` with a ``RegistrationResponseJSON``.
 
-        :raises ValueError: as a browser refuses: it holds a credential the options exclude, or
-            the options require a discoverable credential it cannot create.
+        :raises ValueError: as a browser refuses: the origin cannot use the options' RP id, it
+            holds a credential the options exclude, or the options require a discoverable
+            credential it cannot create.
         """
 
-        rp_id = options["rp"]["id"]
+        rp_id = self._usable_rp_id(options["rp"]["id"])
         excluded = {_unb64(item["id"]) for item in options.get("excludeCredentials", [])}
 
         if any(
@@ -238,9 +242,12 @@ class SoftwareAuthenticator:
     def get(self, options: Mapping[str, Any]) -> dict[str, Any]:
         """Answer ``PublicKeyCredentialRequestOptionsJSON`` with an
         ``AuthenticationResponseJSON``, signed by the first held credential the options allow:
-        one they list, or with no list, a discoverable one."""
+        one they list, or with no list, a discoverable one.
 
-        rp_id = options["rpId"]
+        :raises ValueError: when the origin cannot use the options' RP id, as a browser refuses.
+        """
+
+        rp_id = self._usable_rp_id(options["rpId"])
         allowed = {_unb64(item["id"]) for item in options.get("allowCredentials", [])}
         credential = next(
             (
@@ -280,6 +287,14 @@ class SoftwareAuthenticator:
         }
 
     # ....................... #
+
+    def _usable_rp_id(self, rp_id: str) -> str:
+        host = urlsplit(self.origin).hostname or ""
+
+        if host != rp_id and not host.endswith("." + rp_id):
+            raise ValueError(f"SecurityError: {self.origin!r} cannot use RP id {rp_id!r}")
+
+        return rp_id
 
     def _client_data(self, kind: str, challenge: str) -> bytes:
         data = {"type": kind, "challenge": challenge, "origin": self.origin, "crossOrigin": False}

@@ -103,6 +103,43 @@ def _check_ceremony_time(name: str, value: timedelta) -> None:
         _refuse(f"WebAuthnConfig.{name} must be a positive timedelta of at most 15 minutes")
 
 
+def _check_origins(origins: frozenset[str], rp_id: str) -> None:
+    if not origins:
+        _refuse(f"The origins of relying party {rp_id!r} must name at least one origin")
+
+    for origin in sorted(origins):
+        _check_origin(origin, rp_id)
+
+
+# ....................... #
+
+
+@attrs.define(slots=True, kw_only=True, frozen=True)
+class WebAuthnRelyingParty:
+    """A relying party a passkey configuration serves: its id and the origins a ceremony for it
+    may come from. A passkey registered at one works only at that one."""
+
+    rp_id: str
+    """The relying party id, checked as :attr:`WebAuthnConfig.rp_id` is."""
+
+    origins: frozenset[str] = attrs.field(converter=_origins)
+    """The exact origins of its pages, each :attr:`rp_id` or under it, as
+    :attr:`WebAuthnConfig.origins` are; at least one."""
+
+    rp_name: str | None = None
+    """The name the authenticator shows; ``None`` takes the configuration's
+    :attr:`~WebAuthnConfig.rp_name`."""
+
+    # ....................... #
+
+    def __attrs_post_init__(self) -> None:
+        _check_rp_id(self.rp_id)
+        _check_origins(self.origins, self.rp_id)
+
+        if self.rp_name == "":
+            _refuse(f"The rp_name of relying party {self.rp_id!r} must not be empty")
+
+
 # ....................... #
 
 
@@ -110,6 +147,11 @@ def _check_ceremony_time(name: str, value: timedelta) -> None:
 class WebAuthnConfig:
     """The relying party's passkey configuration, refused at construction when a browser could
     never accept it.
+
+    :attr:`rp_id`, :attr:`rp_name` and :attr:`origins` describe the **primary** relying party,
+    which a passkey stored without a relying party belongs to; :attr:`extra_relying_parties` add
+    others, sharing every other setting. A ceremony picks the one whose origins hold the page's
+    origin (:meth:`relying_party`).
 
     A public suffix as ``rp_id`` (``co.uk``) is not detected without the Public Suffix List; a
     browser refuses it, so it can never authenticate anyone. The COSE algorithms are checked
@@ -147,7 +189,7 @@ class WebAuthnConfig:
     """How long a ceremony can be answered."""
 
     max_credentials: int = 10
-    """The most active passkeys a principal may hold."""
+    """The most active passkeys a principal may hold at one relying party."""
 
     login_hints: bool = False
     """Allow a login to name the account whose passkeys the options list. Off by default, since
@@ -159,6 +201,12 @@ class WebAuthnConfig:
     decoy_id_lengths: tuple[int, ...] = attrs.field(default=(16, 32, 48, 64), converter=tuple)
     """Lengths, in bytes, of the decoy ids that pad a hinted login's list; set them to the
     lengths your authenticators' credential ids have."""
+
+    extra_relying_parties: tuple[WebAuthnRelyingParty, ...] = attrs.field(
+        default=(), converter=tuple
+    )
+    """Relying parties served beside the primary, each with its own id and origins. An id may
+    appear once, the primary's included, and an origin under one relying party alone."""
 
     # ....................... #
 
@@ -173,6 +221,8 @@ class WebAuthnConfig:
 
         for origin in sorted(self.origins):
             _check_origin(origin, self.rp_id)
+
+        self._check_relying_parties()
 
         for name in ("user_verification", "resident_key"):
             if getattr(self, name) not in get_args(Requirement):
@@ -198,6 +248,70 @@ class WebAuthnConfig:
             for length in self.decoy_id_lengths
         ):
             _refuse("WebAuthnConfig.decoy_id_lengths must hold integers from 16 to 1023 bytes")
+
+    def _check_relying_parties(self) -> None:
+        if not all(isinstance(rp, WebAuthnRelyingParty) for rp in self.extra_relying_parties):  # pyright: ignore[reportUnnecessaryIsInstance]
+            _refuse("WebAuthnConfig.extra_relying_parties takes WebAuthnRelyingParty values")
+
+        ids: set[str] = set()
+        origins: set[str] = set()
+
+        for rp in self.relying_parties:
+            if rp.rp_id in ids:
+                _refuse(f"WebAuthnConfig names relying party {rp.rp_id!r} twice")
+
+            # The origin picks the relying party, so one listed twice could mean either.
+            for origin in sorted(rp.origins & origins):
+                _refuse(f"WebAuthnConfig lists origin {origin!r} under two relying parties")
+
+            ids.add(rp.rp_id)
+            origins |= rp.origins
+
+    # ....................... #
+
+    @property
+    def primary(self) -> WebAuthnRelyingParty:
+        """The primary relying party: :attr:`rp_id`, :attr:`origins` and :attr:`rp_name`."""
+
+        return WebAuthnRelyingParty(rp_id=self.rp_id, origins=self.origins, rp_name=self.rp_name)
+
+    @property
+    def relying_parties(self) -> tuple[WebAuthnRelyingParty, ...]:
+        """Every relying party served, the primary first."""
+
+        return (self.primary, *self.extra_relying_parties)
+
+    def relying_party(self, origin: str | None) -> WebAuthnRelyingParty:
+        """The relying party a ceremony begun from the page at *origin* is for.
+
+        With no extra relying parties it is the primary, and *origin* is not read. Otherwise
+        it is the one whose origins list *origin* exactly. *origin* only selects: the answer to
+        the ceremony is still checked against the relying party picked here.
+
+        :raises CoreException: ``validation`` (``webauthn_origin_required``) for no origin
+            (``None``, empty, or the ``null`` of an opaque origin); ``validation``
+            (``webauthn_origin_unknown``) for one no relying party lists.
+        """
+
+        if not self.extra_relying_parties:
+            return self.primary
+
+        if origin in (None, "", "null"):
+            raise exc.validation(
+                "A passkey ceremony needs the origin of the page it is for",
+                code="webauthn_origin_required",
+            )
+
+        for rp in self.relying_parties:
+            if origin in rp.origins:
+                return rp
+
+        raise exc.validation("No relying party serves this origin", code="webauthn_origin_unknown")
+
+    def by_id(self, rp_id: str) -> WebAuthnRelyingParty | None:
+        """The relying party with *rp_id*, or ``None`` when none is served."""
+
+        return next((rp for rp in self.relying_parties if rp.rp_id == rp_id), None)
 
 
 # ....................... #
@@ -249,6 +363,7 @@ def hinted_credential_ids(
     *,
     count: int,
     lengths: tuple[int, ...],
+    rp_id: str | None = None,
 ) -> list[str]:
     """The ``allowCredentials`` ids of a hinted login: *real* padded with decoys to *count*, in an
     order keyed by *login*. Past *count*, which concurrent registrations can overrun, only the
@@ -257,18 +372,25 @@ def hinted_credential_ids(
     Decoy ``i`` is keyed by the pepper, the login and the slot, stretched with HKDF to a length
     chosen from *lengths* the same way, so every answer for one login is the same across calls
     and processes whether it holds a real id or not.
+
+    :param rp_id: An extra relying party's id, added to every key, so two relying parties never
+        share a decoy and comparing their answers singles out no real id; ``None`` for the
+        primary, whose keys stay as they were before relying parties were told apart.
     """
 
+    scope = "" if rp_id is None else f"{rp_id}:"
     real = real[:count]
     decoys = []
 
     for slot in range(count - len(real)):
-        pick = _keyed(pepper, f"decoy-length:{slot}", login)
+        pick = _keyed(pepper, f"decoy-length:{scope}{slot}", login)
         length = lengths[int.from_bytes(pick[:4], "big") % len(lengths)]
         hkdf = HKDF(algorithm=hashes.SHA256(), length=length, salt=None, info=b"forze:webauthn")
-        decoys.append(b64url(hkdf.derive(_keyed(pepper, f"decoy:{slot}", login))))
+        decoys.append(b64url(hkdf.derive(_keyed(pepper, f"decoy:{scope}{slot}", login))))
+
+    order = "decoy-order" if rp_id is None else f"decoy-order:{rp_id}"
 
     return sorted(
         [*real, *decoys],
-        key=lambda cid: _keyed(pepper, "decoy-order", login, cid.encode("ascii")),
+        key=lambda cid: _keyed(pepper, order, login, cid.encode("ascii")),
     )

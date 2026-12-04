@@ -109,7 +109,7 @@ logs in with a `WebAuthnAssertionCredentials` (a `ceremony_id` and the browser's
 | Port | Dep key | Methods |
 |------|---------|---------|
 | `WebAuthnVerifierPort` | `WebAuthnVerifierDepKey` | `verify_webauthn(credentials)` consumes the ceremony and returns a `VerifiedAssertion` whose context carries `hwk` or `swk`, plus `mfa` with user verification; every failure is `invalid_credentials` |
-| `WebAuthnCeremonyPort` | `WebAuthnCeremonyDepKey` | `begin_registration(identity, *, label=None)` and `begin_login(login_hint)` return a `WebAuthnCeremony` (`ceremony_id`, `options`); `finish_registration(identity, credentials)` takes `WebAuthnRegistrationCredentials` and returns a `WebAuthnCredentialInfo` |
+| `WebAuthnCeremonyPort` | `WebAuthnCeremonyDepKey` | `begin_registration(identity, *, label=None, origin=None)` and `begin_login(login_hint, *, origin=None)` return a `WebAuthnCeremony` (`ceremony_id`, `options`); `finish_registration(identity, credentials)` takes `WebAuthnRegistrationCredentials` and returns a `WebAuthnCredentialInfo`, with the `rp_id` it works at. `origin`, which `MfaPort.challenge` and `ReauthenticationPort.begin_reauthentication` take too, picks the relying party where the configuration serves several; refusals `webauthn_origin_required`, `webauthn_origin_unknown` |
 | `WebAuthnCredentialLifecyclePort` | `WebAuthnCredentialLifecycleDepKey` | `list(identity)`, `rename(identity, credential_id, label)`, `revoke(identity, credential_id)`; `list_principal(principal_id)` and `revoke_principal(credential_id)` for an administrator |
 
 ### Principal state and events

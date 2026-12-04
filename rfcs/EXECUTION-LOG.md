@@ -11278,6 +11278,170 @@ D-461: two `discovery`, three `spec-gap`, two `drift`.
 
 ---
 
+# Unit 55 · RFC 0096 P1 — the edge guard (#1062)
+
+Branch `feat/edge-guard`, PR #1062. §5.1–§5.3 and §5.5–§5.7: the guard, its `Host` and `Origin`
+checks, the headers, the refusal rendering, the construction checks and `check_edge_guard`. Row
+16 was `OPEN` and is settled here. No `LOCKED` row was departed from.
+
+**Drift count: 1**, a parameter's name. Twelve entries, D-462 to D-470, D-516, D-570 and
+D-571: one `irreducible`, three `discovery`, seven `spec-gap`, one `drift`.
+
+## D-462 — The Scalar docs page sends its own Content-Security-Policy
+
+- **Touches:** row 16 (`OPEN`), §5.5 "No default CSP", §9's risk that a strict CSP breaks the
+  docs page, and §10.
+- **Built:** `scalar_docs()` sets a policy naming Scalar's CDN path, its inline scripts by
+  sha256 hash, `fonts.scalar.com`, `data:` and `https:` images, and the origin of an absolute
+  `openapi_url`. The guard only fills a missing header, so the page keeps it under an app's strict
+  policy. Restricting where the docs are served would leave the page blank under the guard's own
+  policy, with no way to scope a policy per path.
+- **Evidence:** `TestTheDocsPage` (two tests). In headless Chromium against uvicorn, under an app
+  policy of `default-src 'self'; frame-ancestors 'none'`, the page rendered in full with no CSP
+  violation. With the app's policy applied to it instead, it rendered blank. Dropping the fonts
+  host or `https:` images logged 16 violations.
+- **Class:** `irreducible`: which hosts Scalar loads from is known only by loading it.
+- **Proposed row:** `ASSUMED` — **The Scalar docs page sends its own CSP**, naming Scalar's CDN
+  path, `fonts.scalar.com`, its inline scripts by hash and the origin of an absolute document URL;
+  the guard keeps it. A Scalar release loading from another host needs it widened. Supersedes row
+  16. Awaiting the maintainer.
+
+## D-463 — An `origins` entry with its default port is refused
+
+- **Touches:** §5.7 and rows 3 and 5.
+- **Built:** `https://app.example:443` or `http://…:80` in `origins` raises `configuration`.
+  `OriginAllowlist` keeps an explicit default port in its normalized entry, while a browser
+  serializes `Origin` without it, so the entry would match no browser and every unsafe request
+  from the app's own pages would be refused.
+- **Evidence:** `test_origins_must_be_exact_distinct_web_origins`, two cases.
+- **Class:** `spec-gap`.
+- **Proposed row:** `ASSUMED` — **An `origins` entry names no default port**; one that does is a
+  configuration error. Awaiting the maintainer.
+
+## D-464 — Only `http` and `https` origins are the app's own
+
+- **Touches:** §5.7 and row 3.
+- **Built:** an `origins` entry with another scheme, such as `ws://app.example`, raises
+  `configuration`. `OriginAllowlist.parse` accepts any scheme, and the guard cannot derive the
+  default-port `Host` for a scheme with no default port.
+- **Evidence:** `test_origins_must_be_exact_distinct_web_origins`, one case.
+- **Class:** `spec-gap`.
+- **Proposed row:** `ASSUMED` — **`origins` entries are exact `http` or `https` origins.** Narrows
+  row 3. Awaiting the maintainer.
+
+## D-465 — `Origin` must be exactly a serialized origin before it can match
+
+- **Touches:** row 4 (`LOCKED`), its "malformed origins never match". This implements it.
+- **Built:** the header must appear once and equal its own normalized form
+  (`scheme://host[:port]`, lowercase, no path, slash, userinfo or empty port) before it is compared
+  with `origins` and `cross_origins`. `OriginAllowlist.allows` drops a path or userinfo first,
+  because it also reads a `Referer`, so without this `http://localhost:5180/path` passed a loopback
+  range.
+- **Evidence:** `test_anything_else_is_refused`.
+- **Class:** `discovery`.
+- **Proposed row:** none; row 4 says it.
+
+## D-466 — A template is checked against a route by sampling its parameters
+
+- **Touches:** row 9 and §5.7's third startup check.
+- **Built:** a `no_origin_paths` template matches a route when it matches the route's effective
+  path with each `{param}` replaced by a sample (`1`, or a zero UUID for a `uuid` convertor), under
+  every reading the guard uses: the full path, and the path relative to the root path.
+- **Evidence:** `test_an_exempt_template_must_match_a_route` and
+  `test_a_mounted_app_is_checked_at_its_own_level`.
+- **Class:** `spec-gap`: the RFC says a template must match a route, not how two templates
+  compare.
+- **Proposed row:** `ASSUMED` — **A template matches a route when it matches the route's path
+  with a sample value per parameter.** A template with a narrower convertor than its route
+  (`{id:uuid}` against `{id}`) is refused, though it matches some requests. Awaiting the
+  maintainer.
+
+## D-467 — `no_store_prefixes` read the path as the templates do
+
+- **Touches:** nothing in the table covers this; §5.5 says "segment boundary" only.
+- **Built:** a prefix matches the full path or the path relative to `root_path`, on a segment
+  boundary.
+- **Evidence:** `test_no_store_reads_the_path_relative_to_the_mount`.
+- **Class:** `spec-gap`.
+- **Proposed row:** `ASSUMED` — **`no_store_prefixes` match the full path or the path relative to
+  the root path, on a segment boundary.** Awaiting the maintainer.
+
+## D-468 — `no-referrer` is refused anywhere in a policy list
+
+- **Touches:** row 15.
+- **Built:** `referrer_policy` is refused when any comma-separated token is `no-referrer`, in any
+  case, since a header may list fallbacks.
+- **Evidence:** `test_header_settings_are_checked`, three cases.
+- **Class:** `spec-gap`.
+- **Proposed row:** none.
+
+## D-469 — A WebSocket refusal names its code as the close reason
+
+- **Touches:** row 8, which fixes the close code only.
+- **Built:** the 1008 close carries `edge_host_refused` or `edge_origin_refused` as its reason.
+- **Evidence:** `test_a_wrong_host_or_a_foreign_origin_is_closed_before_accept`.
+- **Class:** `spec-gap`.
+- **Proposed row:** none.
+
+## D-470 — `build_core_exception_response` keeps its first parameter's name
+
+- **Touches:** §5.6, which writes `build_core_exception_response(error, scope, *, status=None)`,
+  and row 13.
+- **Built:** `build_core_exception_response(exc, scope=None, *, status=None)`: renaming `exc` to
+  `error` would break a keyword caller for nothing.
+- **Evidence:** `TestStatusKeyword`.
+- **Class:** `drift`.
+- **Proposed row:** none.
+
+## D-516 — The docs page may connect to the app's API servers
+
+- **Touches:** row 16 (`OPEN`), D-462.
+- **Built:** the docs page's `connect-src` also names the origin of each absolute URL in the
+  app's `servers`, which FastAPI writes into the document and Scalar's requests go to. Before
+  it, the page's own policy blocked a request to an API server on another origin, where the
+  page had sent no policy at all. A templated URL, or one whose host is not a plain host and
+  port, is left out, so a server entry cannot extend or end the source list.
+- **Evidence:** `test_edge_guard.py::test_the_apps_api_servers_are_allowed_to_connect` failed
+  before the change.
+- **Class:** `discovery`, from a review of the PR.
+- **Proposed row:** none; D-462's row gains "and the app's API servers" if accepted.
+
+## D-570 — The docs page may connect to its document's sign-in endpoints
+
+- **Touches:** row 16 (`OPEN`), D-462, D-516.
+- **Built:** `connect-src` also names the origins of each OAuth flow's `tokenUrl` and
+  `refreshUrl`, and of each OpenID Connect discovery URL, in the security schemes of the app's
+  own document. Before it, an OAuth password flow with a token endpoint on another origin could
+  not sign in from the page, where the page had sent no policy at all. Arbitrary `https:` origins
+  stay out. A token endpoint the page learns only from a discovery document is still blocked when
+  it is on another origin, since the page's policy is written before the browser reads that
+  document.
+- **Evidence:** `test_edge_guard.py::test_the_token_endpoints_of_the_documents_oauth_schemes_are_allowed_to_connect`
+  failed before the change; dropping the call, the `refreshUrl` key or the OpenID Connect branch
+  each failed it.
+- **Class:** `discovery`, from a review of the PR.
+- **Proposed row:** none; D-462's row gains "and its document's sign-in endpoints" if accepted.
+
+## D-571 — `connect_origins=` names origins the page cannot read from the app's document
+
+- **Touches:** row 16 (`OPEN`), D-570.
+- **Built:** `register_scalar_docs` and `scalar_docs` take `connect_origins`, more origins the
+  page's `connect-src` names. The page reads security schemes from the app's own document only,
+  so a page pointed at a document served elsewhere, or an OpenID Connect provider whose token
+  endpoint is on another origin, had no way to sign in. Each entry must be a plain `http` or
+  `https` origin; a path, another scheme, a template or a source-list separator is refused at
+  registration as `configuration` (`scalar_docs_connect_origin`), since a silently dropped entry
+  would leave the operator with a sign-in that fails in the browser.
+- **Evidence:** `test_origins_named_for_another_document_are_allowed_to_connect` and
+  `test_a_connect_origin_that_is_not_a_plain_origin_is_refused` (six entries) failed before the
+  change. Dropping the origins from the policy, loosening the check to any parseable URL, or not
+  passing them from the registration each failed a test.
+- **Class:** `spec-gap`, from a review of the PR.
+- **Proposed row:** none; D-462's row gains "and the origins `connect_origins=` names" if
+  accepted.
+
+---
+
 # Unit 56 · RFC 0097 P1 — a session token with static credentials (#1063)
 
 Branch `feat/s3-session-token`, PR #1063. §5.1, its tests and the S3 docs paragraph.
@@ -11306,6 +11470,131 @@ Branch `feat/s3-session-token`, PR #1063. §5.1, its tests and the S3 docs parag
 - **Evidence:** `test_temporary_credentials_upload_download_and_list` and
   `test_the_pair_without_its_token_is_refused`.
 - **Class:** `discovery`: only probing the servers showed which one checks the token.
+
+---
+
+# Unit 57 · RFC 0094 — several WebAuthn relying parties on one authn route (#1064)
+
+Branch `feat/webauthn-relying-parties`, PR #1064. The RFC in full, in one PR: §5, the tests in §6
+and the docs in §7. Row 8 was `OPEN` and is settled here. No `LOCKED` row was departed from. Row
+22's claim that Firestore reads a missing `rp_id` as `None` has no test: Firestore has no passkey
+battery to extend.
+
+**Drift count: 0.** Seven entries, D-473 to D-479: two `discovery`, five `spec-gap`.
+
+## D-473 — `/reauthenticate/options` takes an optional body holding `origin`
+
+- **Touches:** row 8 (`OPEN`), rows 6 and 7.
+- **Built:** the operation's input is a new `AuthnReauthenticateBeginRequestDTO(origin: str | None
+  = None)`, exported from `forze_kits.aggregates.authn`. The route accepts no body, an empty one,
+  `{}` or `null`, as before, and fills `origin` from the `Origin` header when the body leaves it
+  unset. A body value wins, as on the other three start routes. The handler takes
+  `AuthnReauthenticateBeginRequestDTO | None`, so a direct `run_operation(..., None)` keeps
+  working.
+- **Evidence:** `tests/unit/test_forze_fastapi/test_routes_authn_passkeys.py::test_the_ceremony_starts_take_the_origin_header_when_the_body_has_none`
+  (no body and `{}`) and `::test_an_origin_in_the_body_wins_over_the_header`. The existing no-body
+  recheck test still passes. A handler that stops passing `origin` fails the body-wins test.
+- **Class:** `spec-gap`: the row left the shape open and asked only that today's no-body call keep
+  working.
+- **Proposed row:** `ASSUMED` — **`reauthenticate_begin` takes an optional body
+  `AuthnReauthenticateBeginRequestDTO(origin)`**; no body, `{}` or `null` is still accepted, and
+  the `Origin` header fills it as on the other start routes. Supersedes row 8. Awaiting the
+  maintainer.
+
+## D-474 — The passkey listing learns the primary's id from the wiring
+
+- **Touches:** row 19.
+- **Built:** `WebAuthnCredentialLifecycleAdapter` holds no `WebAuthnConfig`, so it cannot read a
+  `NULL` `rp_id` as the primary's id on its own. It and `ConfigurableWebAuthnCredentialLifecycle`
+  gain an optional `primary_rp_id: str | None = None`, which `AuthnDepsModule` wires from the
+  passkey config's `rp_id`. `WebAuthnCredentialInfo.rp_id` and `AuthnWebAuthnCredentialDTO.rp_id`
+  are `str | None`: `None` only for a hand-built lifecycle adapter without `primary_rp_id`, over a
+  row that predates the column. A required field would have broken every hand-built adapter.
+- **Evidence:** `tests/unit/test_forze_identity/authn/test_webauthn_mock_store.py::test_each_passkey_keeps_its_relying_party_and_a_row_without_one_is_the_primarys`,
+  and the same scenario on Postgres and Mongo (`run_relying_party_scenario` in
+  `tests/support/webauthn_conformance.py`). Listing `row.rp_id` as stored fails it.
+- **Class:** `discovery`: the RFC assumed the listing could see the primary's id, and the adapter
+  that lists has no config.
+- **Proposed row:** `ASSUMED` — **The deps module passes the primary's id to the passkey listing
+  as `primary_rp_id`**, which reads `NULL` as it; `rp_id` is `str | None` on the info and DTO, and
+  `None` only from a hand-built adapter without it. Amends row 19. Awaiting the maintainer.
+
+## D-475 — The relying-party checks open each verification, and close the credential lookup
+
+- **Touches:** rows 1, 12 and 20.
+- **Built:** `finish_registration` and `verify_webauthn` first resolve the ceremony's relying party
+  from the ceremony row, where an absent `rp_id` reads as the primary. A relying party no longer
+  configured is refused at step `relying_party`, before the client data is read. Step 4 checks the
+  origin against that relying party's origins only, and step 5 its RP id hash. The stored
+  passkey's relying party is compared right after the lookup by credential id; a mismatch is
+  refused at step `relying_party`, and a `NULL` stored `rp_id` reads as the primary. Every refusal
+  stays the uniform `invalid_credentials`.
+- **Evidence:** `tests/unit/test_forze_identity/authn/test_webauthn_relying_parties.py::TestCeremonies`:
+  a passkey of another relying party, nested ids, another relying party's hash, a registration
+  answered from another relying party, a ceremony begun before the upgrade, and a removed
+  relying party. Checking step 4 against every relying party's origins fails the nested-ids test;
+  dropping the stored passkey's comparison fails the cross-relying-party test and the store
+  scenario.
+- **Class:** `spec-gap`: the RFC fixes what is checked, not the order or the step names.
+- **Proposed row:** none.
+
+## D-476 — The origin reaches the adapter verbatim, which alone reads `null` and empty as absent
+
+- **Touches:** rows 5 and 6.
+- **Built:** the route copies the `Origin` header as it arrives, or `None` without one, into the
+  DTO. `WebAuthnConfig.relying_party(origin)` is the one place that reads `None`, `""` and
+  `"null"` as absent (`webauthn_origin_required`) and an unlisted origin as
+  `webauthn_origin_unknown`. With no extra relying parties it returns the primary without reading
+  the origin. Every start resolves its relying party before it writes a ceremony, so a refused
+  start leaves no row.
+- **Evidence:** `test_webauthn_relying_parties.py::TestSelection` (all three starts, no ceremony
+  written), `test_webauthn_config.py::test_with_extra_relying_parties_no_origin_or_an_unknown_one_is_refused`
+  and `test_routes_authn_passkeys.py::test_a_null_or_missing_origin_counts_as_none`. A selection
+  that ignores the origin fails them.
+- **Class:** `spec-gap`: the RFC names the absent values, not which layer reads them.
+- **Proposed row:** none.
+
+## D-477 — An extra relying party checks itself, and shows the primary's name without its own
+
+- **Touches:** rows 3 and 18.
+- **Built:** `WebAuthnRelyingParty` (attrs, frozen) runs the primary's RP id and origin checks
+  against its own id in its own `__attrs_post_init__`, and refuses an empty `rp_name`.
+  `WebAuthnConfig` also refuses a value in `extra_relying_parties` that is not a
+  `WebAuthnRelyingParty`, an id named twice (the primary's included), and an origin under two
+  relying parties. Every refusal is `configuration` with code `webauthn_config_invalid`, the code
+  the primary's checks already use. An extra relying party's `rp_name` stays `None` on the object,
+  and the options show the configuration's `rp_name` in its place.
+- **Evidence:** `test_webauthn_config.py` (duplicate id, duplicate origin, a value of another type,
+  each relying party's own checks, nested ids with disjoint origins) and
+  `test_webauthn_relying_parties.py::TestCeremonies::test_an_extra_relying_partys_own_name_is_shown`.
+  Allowing a duplicate id, allowing a duplicate origin and skipping an extra's own checks each
+  fail a test.
+- **Class:** `spec-gap`: the rows list the refusals, not where they run or their code.
+- **Proposed row:** none.
+
+## D-478 — The software authenticator refuses a foreign RP id as a `SecurityError`
+
+- **Touches:** row 21.
+- **Built:** `SoftwareAuthenticator.create` and `get` refuse options whose RP id is neither the host
+  of the origin nor a parent of it, raising `ValueError("SecurityError: ...")`, as its existing
+  refusal of an excluded credential raises `ValueError("InvalidStateError ...")`. No Public Suffix
+  List.
+- **Evidence:** `tests/unit/test_forze_identity/authn/test_software_authenticator.py`: its own host
+  and a parent pass; `other.example.com`, `ample.com`, `example.co` and `localhost` are refused on
+  both create and get. Turning the rule off fails it.
+- **Class:** `spec-gap`: the RFC does not name the exception.
+- **Proposed row:** none.
+
+## D-479 — A registration start reads the principal's passkeys once
+
+- **Touches:** rows 13 and 14.
+- **Built:** `begin_registration` reads every passkey of the principal once, and derives from that
+  read both the active count at the relying party and the handle (its first passkey there, revoked
+  or not). It used to query twice.
+- **Evidence:** `test_webauthn_relying_parties.py::TestPerRelyingParty::test_the_handle_is_the_first_passkeys_at_that_relying_party`
+  and `::test_the_most_passkeys_are_counted_at_each_relying_party`. A handle not kept per relying
+  party, and a count over every relying party, each fail one.
+- **Class:** `discovery`: filtering per relying party made the second query redundant.
 
 ---
 

@@ -1185,8 +1185,10 @@ class MockReauthenticationPort(ReauthenticationPort):
             session_id=identity.context.session_id if identity.context is not None else None,
         )
 
-    async def begin_reauthentication(self, identity: AuthnIdentity) -> WebAuthnCeremony:
-        _ = identity
+    async def begin_reauthentication(
+        self, identity: AuthnIdentity, *, origin: str | None = None
+    ) -> WebAuthnCeremony:
+        _ = identity, origin
 
         # The mock holds no passkeys, as a route checking none answers.
         raise exc.precondition(
