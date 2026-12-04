@@ -409,6 +409,12 @@ class SealedFile:
 
             return None
 
+        # Checked first, so a file missing the table reads as damage, not as a failing store.
+        columns = {name for _, name, *_ in conn.execute("PRAGMA table_info(forze_store)")}
+
+        if not {"key", "value"} <= columns:
+            raise self._unopenable("it holds no token key")
+
         row = conn.execute("SELECT value FROM forze_store WHERE key = 'token_key'").fetchone()
 
         if row is None or not isinstance(row[0], bytes):

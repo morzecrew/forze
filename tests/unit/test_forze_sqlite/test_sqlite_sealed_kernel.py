@@ -971,11 +971,20 @@ async def test_a_file_whose_structure_check_fails_is_refused_untouched(tmp_path:
     await _refused_untouched(tmp_path, "Freelist")
 
 
-async def test_a_file_with_no_token_key_is_refused_untouched(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "damage",
+    [
+        "DELETE FROM forze_store WHERE key = 'token_key'",
+        "DROP TABLE forze_store",
+        "ALTER TABLE forze_store RENAME COLUMN value TO sealed",
+    ],
+    ids=["no row", "no table", "no column"],
+)
+async def test_a_file_with_no_token_key_is_refused_untouched(tmp_path: Path, damage: str) -> None:
     await _sealed_file(tmp_path)
 
     with sqlite3.connect(tmp_path / "state.db") as conn:
-        conn.execute("DELETE FROM forze_store WHERE key = 'token_key'")
+        conn.execute(damage)
     conn.close()
 
     await _refused_untouched(tmp_path, "it holds no token key")
