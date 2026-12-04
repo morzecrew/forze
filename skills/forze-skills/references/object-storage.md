@@ -1,6 +1,6 @@
 # Object storage
 
-Blobs through a `StorageSpec`: S3 and GCS wiring, tenant-aware buckets, presigned and multipart uploads, and the mock. Object semantics only — never transactional state.
+Blobs through a `StorageSpec`: S3, GCS and local-directory wiring, tenant-aware buckets, presigned and multipart uploads, and the mock. Object semantics only — never transactional state.
 
 ## Spec and deps route
 
@@ -64,6 +64,23 @@ lifecycle = LifecyclePlan.from_steps(
 ```
 
 For local `fake-gcs-server`, set `STORAGE_EMULATOR_HOST=http://localhost:4443` before startup.
+
+### Local directory
+
+For an app that runs with no object store at all — a single host, an air-gapped install. Each bucket is a directory under one absolute root, which must exist; the startup step checks it is writable and reaps files a crashed write left behind. POSIX only, and not over NFS. Presigned URLs and upload sessions are refused at wiring, so a route that hands them out needs S3 or GCS. Unit tests still use the mock.
+
+```python
+from forze_localfs import LocalFsClient, LocalFsDepsModule, LocalFsStorageConfig, localfs_lifecycle_step
+from forze.application.execution import LifecyclePlan
+
+localfs_module = LocalFsDepsModule(
+    client=LocalFsClient(root="/var/lib/my-app/storage"),
+    storages={
+        ResourceName.PROJECT_ATTACHMENTS: LocalFsStorageConfig(bucket="project-files", tenant_aware=True),
+    },
+)
+lifecycle = LifecyclePlan.from_steps(localfs_lifecycle_step())
+```
 
 ## Consuming storage
 
@@ -163,5 +180,6 @@ With `tenant_aware=True`, the adapter derives the tenant from `ExecutionContext`
 
 - [S3 integration](https://morzecrew.github.io/forze/latest/integrations/s3/)
 - [GCS integration](https://morzecrew.github.io/forze/latest/integrations/gcs/)
+- [Local directory integration](https://morzecrew.github.io/forze/latest/integrations/localfs/)
 - [Storage contracts](https://morzecrew.github.io/forze/latest/reference/contracts/stores/)
 - [FastAPI route generators](https://morzecrew.github.io/forze/latest/reference/fastapi-routes/)

@@ -69,6 +69,7 @@ names = [
   "inngest",
   "kafka",
   "load",
+  "localfs",
   "mcp",
   "meilisearch",
   "mongo",
@@ -149,6 +150,7 @@ names = ["observability", "webauthn", "zstd"]
 "forze_mcp" = { doctrine = "D1" }
 "forze_duckdb" = { doctrine = "D2" }
 "forze_sqlite" = { doctrine = "D1" }
+"forze_localfs" = { doctrine = "D1" }
 
 # Sub-units the extras rule makes visible.
 "forze_identity.authn" = { doctrine = "D1" }
