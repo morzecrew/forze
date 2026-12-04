@@ -578,6 +578,38 @@ class TestTheDocsPage:
             "connect-src 'self' https://auth.example https://refresh.example https://idp.example"
         )
 
+    def test_origins_named_for_another_document_are_allowed_to_connect(self) -> None:
+        app = FastAPI(docs_url=None, redoc_url=None)
+        register_scalar_docs(
+            app,
+            openapi_url="https://specs.example/openapi.json",
+            connect_origins=["https://auth.example", "https://idp.example:8443"],
+        )
+
+        policy = _client(app).get("/docs").headers["content-security-policy"]
+
+        assert policy.endswith(
+            "connect-src 'self' https://specs.example https://auth.example https://idp.example:8443"
+        )
+
+    @pytest.mark.parametrize(
+        "origin",
+        [
+            "https://auth.example/token",
+            "auth.example",
+            "ftp://auth.example",
+            "https://{tenant}.example",
+            "https://auth.example; script-src *",
+            "*",
+        ],
+    )
+    def test_a_connect_origin_that_is_not_a_plain_origin_is_refused(self, origin: str) -> None:
+        with pytest.raises(CoreException) as caught:
+            register_scalar_docs(FastAPI(), connect_origins=[origin])
+
+        assert caught.value.kind is ExceptionKind.CONFIGURATION
+        assert caught.value.code == "scalar_docs_connect_origin"
+
 
 # ....................... #
 

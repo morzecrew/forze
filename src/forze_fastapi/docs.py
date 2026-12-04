@@ -138,6 +138,26 @@ def _origin(url: str) -> str | None:
     return f"{parts.scheme}://{parts.netloc}"
 
 
+def _plain_origins(origins: Iterable[str]) -> list[str]:
+    """*origins* as given, each a plain ``http`` or ``https`` origin.
+
+    :raises CoreException: ``configuration`` for an entry with a path, another scheme, a
+        template or anything else a CSP source list would read as more than one origin.
+    """
+
+    checked = list(origins)
+
+    for origin in checked:
+        if _origin(origin) != origin:
+            raise exc.configuration(
+                f"connect_origins entry {origin!r} is not a plain origin such as "
+                "'https://auth.example' or 'https://auth.example:8443'.",
+                code="scalar_docs_connect_origin",
+            )
+
+    return checked
+
+
 def _auth_urls(app: Any) -> list[str]:
     """The URLs the page's sign-in fetches, as *app*'s document declares them: each OAuth
     flow's ``tokenUrl`` and ``refreshUrl``, and each OpenID Connect discovery URL."""
@@ -218,6 +238,7 @@ def scalar_docs(
     persist_auth: bool = False,
     trust_forwarded_host: bool = False,
     openapi_url: str = "/openapi.json",
+    connect_origins: Iterable[str] = (),
 ) -> HTMLResponse:
     """Return a Scalar API reference HTML page for the current OpenAPI spec.
 
@@ -226,8 +247,13 @@ def scalar_docs(
 
     :param openapi_url: Where Scalar fetches the document. A path is prefixed with the
         request's ``root_path``; an absolute URL is used as given.
+    :param connect_origins: More origins the page may connect to, such as the token endpoint
+        of a document other than the app's own, whose security schemes the page cannot read.
+    :raises CoreException: ``configuration`` for a ``connect_origins`` entry that is not a
+        plain origin.
     """
 
+    extra_origins = _plain_origins(connect_origins)
     root_path = request.scope.get("root_path")
     servers = _scalar_servers_from_request(
         request,
@@ -264,7 +290,9 @@ def scalar_docs(
     )
     api_servers = [str(server.get("url", "")) for server in getattr(request.app, "servers", [])]
     res.headers["Content-Security-Policy"] = _content_security_policy(
-        bytes(res.body).decode(), document_url, api_servers + _auth_urls(request.app)
+        bytes(res.body).decode(),
+        document_url,
+        api_servers + _auth_urls(request.app) + extra_origins,
     )
 
     return res
@@ -288,14 +316,20 @@ def register_scalar_docs(
     persist_auth: bool = False,
     trust_forwarded_host: bool = False,
     openapi_url: str | None = None,
+    connect_origins: Iterable[str] = (),
 ) -> None:
     """Register a Scalar docs route on *app* at *path*.
 
     :param openapi_url: Where Scalar fetches the document; defaults to the URL *app* serves
         it at (``app.openapi_url``). A path is prefixed with the request's ``root_path``.
+    :param connect_origins: More origins the page may connect to, such as the token endpoint
+        of a document other than *app*'s own, whose security schemes the page cannot read.
     :raises CoreException: ``configuration`` when *app* serves no document (a falsy
-        ``openapi_url``, which FastAPI reads as "serve none") and none is given.
+        ``openapi_url``, which FastAPI reads as "serve none") and none is given, or for a
+        ``connect_origins`` entry that is not a plain origin.
     """
+
+    extra_origins = tuple(_plain_origins(connect_origins))
 
     document_url = openapi_url if openapi_url is not None else app.openapi_url
 
@@ -324,4 +358,5 @@ def register_scalar_docs(
             persist_auth=persist_auth,
             trust_forwarded_host=trust_forwarded_host,
             openapi_url=document_url,
+            connect_origins=extra_origins,
         )
