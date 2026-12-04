@@ -89,12 +89,12 @@ the boundary, the refusal comes from the store itself, so its error kind is the 
 own. What is uniform is that it refuses and changes nothing.
 
 Allocations also **never join the caller's transaction** — on every backend (Redis,
-Postgres, Mongo, Firestore) the statement runs on its own connection, so a rolled-back
+Postgres, Mongo, Firestore, SQLite) the statement runs on its own connection, so a rolled-back
 transaction does not hand the number back. A sequence that could roll back would
 reissue a number already given out; gaps are the correct trade. Implementers of the
 Postgres, Mongo and Firestore client ports must preserve this.
 
-Backends: Redis, Postgres, Mongo, Firestore, mock. Postgres needs an app-migrated
+Backends: Redis, Postgres, Mongo, Firestore, SQLite, mock. Postgres needs an app-migrated
 counter table.
 
 ### Lifetimes (`ttl`)
@@ -127,8 +127,8 @@ Expiry is a capability. `counter_capabilities(port).expiry` says whether a backe
 rather than storing a counter that outlives what you asked for. Every shipped backend
 reports it. Postgres reports `False` only for a table it has just found without the
 `expires_at` column; until then a `ttl` call there can still be refused. Reclaiming lapsed
-storage is the backend's own business, and on Postgres, Mongo and Firestore it needs a step
-from you:
+storage is the backend's own business, and on Postgres, Mongo, Firestore and SQLite it needs a
+step from you:
 
 | Backend | How a lapsed counter is reclaimed | Clock |
 |---------|-----------------------------------|-------|
@@ -136,6 +136,7 @@ from you:
 | Postgres | `postgres_counter_purge_lifecycle_step`, or a scheduled `DELETE` | database `clock_timestamp()` |
 | Mongo | a TTL index on `expires_at` | application `utcnow()` |
 | Firestore | a TTL policy on `expires_at` | application `utcnow()` |
+| SQLite | each write deletes up to 100 lapsed counters of its spec; `SqliteCounter.purge_expired()` deletes those of every spec | application `utcnow()` |
 | mock | dropped when next touched | bound time source |
 
 Postgres and Mongo need a schema step; see [Postgres](../../integrations/postgres.md) and
@@ -287,7 +288,7 @@ no proof that setup is missing. See
 | Contract | Backend | Integration |
 |----------|---------|-------------|
 | Cache | Redis | [Redis](../../integrations/redis.md) |
-| Counter | Redis, Postgres, Mongo, Firestore | [Redis](../../integrations/redis.md) · [Postgres](../../integrations/postgres.md) · [Mongo](../../integrations/mongo.md) · [Firestore](../../integrations/firestore.md) |
+| Counter | Redis, Postgres, Mongo, Firestore, SQLite | [Redis](../../integrations/redis.md) · [Postgres](../../integrations/postgres.md) · [Mongo](../../integrations/mongo.md) · [Firestore](../../integrations/firestore.md) · [SQLite](../../integrations/sqlite.md#documents-and-counters) |
 | Series | SQLite | [SQLite](../../integrations/sqlite.md) |
 | Object storage | S3, GCS | [S3](../../integrations/s3.md) · [GCS](../../integrations/gcs.md) |
 
