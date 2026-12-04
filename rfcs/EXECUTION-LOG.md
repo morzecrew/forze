@@ -11284,8 +11284,8 @@ Branch `feat/edge-guard`, PR #1062. §5.1–§5.3 and §5.5–§5.7: the guard, 
 checks, the headers, the refusal rendering, the construction checks and `check_edge_guard`. Row
 16 was `OPEN` and is settled here. No `LOCKED` row was departed from.
 
-**Drift count: 1**, a parameter's name. Ten entries, D-462 to D-470 and D-516: one
-`irreducible`, two `discovery`, six `spec-gap`, one `drift`.
+**Drift count: 1**, a parameter's name. Eleven entries, D-462 to D-470, D-516 and D-570: one
+`irreducible`, three `discovery`, six `spec-gap`, one `drift`.
 
 ## D-462 — The Scalar docs page sends its own Content-Security-Policy
 
@@ -11405,6 +11405,22 @@ checks, the headers, the refusal rendering, the construction checks and `check_e
   before the change.
 - **Class:** `discovery`, from a review of the PR.
 - **Proposed row:** none; D-462's row gains "and the app's API servers" if accepted.
+
+## D-570 — The docs page may connect to its document's sign-in endpoints
+
+- **Touches:** row 16 (`OPEN`), D-462, D-516.
+- **Built:** `connect-src` also names the origins of each OAuth flow's `tokenUrl` and
+  `refreshUrl`, and of each OpenID Connect discovery URL, in the security schemes of the app's
+  own document. Before it, an OAuth password flow with a token endpoint on another origin could
+  not sign in from the page, where the page had sent no policy at all. Arbitrary `https:` origins
+  stay out. A token endpoint the page learns only from a discovery document is still blocked when
+  it is on another origin, since the page's policy is written before the browser reads that
+  document.
+- **Evidence:** `test_edge_guard.py::test_the_token_endpoints_of_the_documents_oauth_schemes_are_allowed_to_connect`
+  failed before the change; dropping the call, the `refreshUrl` key or the OpenID Connect branch
+  each failed it.
+- **Class:** `discovery`, from a review of the PR.
+- **Proposed row:** none; D-462's row gains "and its document's sign-in endpoints" if accepted.
 
 ---
 
