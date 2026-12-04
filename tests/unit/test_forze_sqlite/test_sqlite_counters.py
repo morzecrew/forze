@@ -7,7 +7,7 @@ import sqlite3
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from uuid import uuid4
 
 import pytest
@@ -22,7 +22,7 @@ from forze.application.contracts.counter import (
 from forze.application.contracts.crypto.deps import KeyringDepKey
 from forze.base.exceptions import CoreException, ExceptionKind, exc
 from forze.base.primitives import FrozenTimeSource, bind_time_source
-from forze_sqlite.adapters.counters import SqliteCountersFile
+from forze_sqlite.adapters.counters import SWEEP_BATCH, SqliteCounter, SqliteCountersFile
 from forze_sqlite.kernel.payload import encode_payload
 from tests.support.counter_conformance import COUNTER_BATTERY, Check, CounterHarness
 from tests.support.sqlite_store import TX, SqliteStoreHarness, sqlite_store
@@ -142,6 +142,35 @@ async def test_a_write_sweeps_lapsed_counters_of_its_spec_only(
     assert sorted(rows) == [("lockout", 1), ("other", 1)]
 
 
+async def test_a_purge_deletes_the_lapsed_counters_of_every_spec(
+    store: SqliteStoreHarness, tmp_path: Path, clock: FrozenTimeSource
+) -> None:
+    lockout, other = store.ctx.counter(SPEC), store.ctx.counter(CounterSpec(name="other"))
+    admin = cast(SqliteCounter, store.ctx.counter.admin(SPEC))
+
+    with bind_time_source(clock):
+        # More than one batch, and a spec that is never written again.
+        for index in range(SWEEP_BATCH + 5):
+            await lockout.incr(suffix=f"old-{index}", ttl=timedelta(minutes=1))
+
+        await lockout.incr(suffix="forever")
+        await other.incr(suffix="old", ttl=timedelta(minutes=1))
+        await other.incr(suffix="live", ttl=timedelta(hours=1))
+        clock.instant += timedelta(minutes=2)
+
+        assert await admin.purge_expired() == SWEEP_BATCH + 6
+        assert await admin.purge_expired() == 0
+        assert await other.incr(by=0, suffix="live") == 1
+
+    await store.close()
+
+    with sqlite3.connect(tmp_path / "state.counters.db") as conn:
+        rows = conn.execute("SELECT spec, count(*) FROM counters GROUP BY spec").fetchall()
+    conn.close()
+
+    assert sorted(rows) == [("lockout", 1), ("other", 1)]
+
+
 async def test_a_sub_millisecond_ttl_outlives_the_write_that_sets_it(
     store: SqliteStoreHarness, clock: FrozenTimeSource
 ) -> None:
@@ -209,6 +238,7 @@ async def test_locked_keys_refuse_counter_calls(tmp_path: Path) -> None:
         lambda: harness.ctx.counter(SPEC).incr(by=0),
         lambda: harness.ctx.counter(SPEC).incr(),
         lambda: harness.ctx.counter.admin(SPEC).list_counters(),
+        lambda: cast(SqliteCounter, harness.ctx.counter.admin(SPEC)).purge_expired(),
     ):
         with pytest.raises(CoreException) as locked:
             await call()

@@ -33,7 +33,7 @@ from ..kernel.sealed import ROW_UNREADABLE_CODE, SealedFile, token_ref
 # ----------------------- #
 
 SWEEP_BATCH: Final = 100
-"""Lapsed counters of the spec each write deletes."""
+"""Lapsed counters of the spec each write deletes, and of any spec each purge batch deletes."""
 
 _EPOCH: Final = datetime(1970, 1, 1, tzinfo=UTC)
 _MS: Final = timedelta(milliseconds=1)
@@ -81,7 +81,8 @@ class SqliteCounter(CounterPort, CounterAdminPort):
 
     Lifetimes run on the application's clock (:func:`~forze.base.primitives.utcnow`). A
     lapsed counter reads as absent and is overwritten by the next increment; each write also
-    deletes up to :data:`SWEEP_BATCH` lapsed counters of the spec.
+    deletes up to :data:`SWEEP_BATCH` lapsed counters of the spec, and :meth:`purge_expired`
+    deletes those of every spec.
     """
 
     file: SqliteCountersFile
@@ -287,3 +288,36 @@ class SqliteCounter(CounterPort, CounterAdminPort):
             out.append(CounterEntry(suffix=suffix, value=value))
 
         return out
+
+    # ....................... #
+
+    async def purge_expired(self) -> int:
+        """Delete the lapsed counters of every spec in the file and return how many.
+
+        A lapsed counter already reads as absent, so this reclaims space and changes no answer.
+        A write sweeps its own spec only, so a spec no longer written keeps its lapsed counters
+        until this runs: call it on a schedule. Rows are found by their expiry, which is in
+        clear, so none is opened; they go :data:`SWEEP_BATCH` at a time, each batch in a
+        transaction of its own, so other calls on the file run between batches.
+        """
+
+        await self.file.ready(self.cipher, self.lockable)
+        cutoff = _ms(utcnow())
+        purged = 0
+
+        while True:
+            async with self.file.transaction():
+                deleted: int = await self.file.run(
+                    lambda conn: (
+                        conn.execute(
+                            "DELETE FROM counters WHERE (spec, ref) IN (SELECT spec, ref FROM "
+                            "counters WHERE expires_at <= ? LIMIT ?)",
+                            (cutoff, SWEEP_BATCH),
+                        ).rowcount
+                    )
+                )
+
+            purged += deleted
+
+            if deleted < SWEEP_BATCH:
+                return purged

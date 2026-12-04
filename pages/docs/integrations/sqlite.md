@@ -184,7 +184,9 @@ transaction manager. The identity stack over such a store is a recipe:
   transaction, its commit included, is refused (`sqlite_transaction_ended`).
 - **Counters never join a transaction.** They run on their own file, so a rolled-back
   transaction does not hand a number back, as on every backend. A counter's `ttl` runs on the
-  application clock, and each write deletes up to 100 lapsed counters of its spec.
+  application clock, and each write deletes up to 100 lapsed counters of its spec. A spec no
+  longer written keeps its lapsed counters until `SqliteCounter.purge_expired()`, on any
+  counter route's admin port, deletes those of every spec in the store: call it on a schedule.
 - **Unique `required_indexes` hold.** A write that gives a second row a unique tuple is refused
   with `conflict`.
 - **A query reads every row of its spec.** Filters, sorts and pages run in the process, over
