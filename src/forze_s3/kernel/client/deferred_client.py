@@ -628,6 +628,11 @@ class DeferredS3Client(_ForwardingS3Client):
             # Leased again, so a task the scope started keeps the client past the scope's exit;
             # its own hold keeps its nested calls on that client once the parent's closes.
             inner = parent.inner
+
+            # The scope keeps its set, so a set past its expiry refuses instead of switching.
+            if _expired(inner):
+                raise _unavailable()
+
             inner.users += 1
 
         elif ctx is None:

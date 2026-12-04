@@ -370,6 +370,27 @@ class TestStaleness:
         assert provider.calls == 2
         assert [i.calls for i in fake_inner] == [1, 1]
 
+    async def test_a_nested_call_in_a_scope_past_its_sets_expiry_refuses(
+        self, ctx: ExecutionContext, fake_inner: list[_FakeInner]
+    ):
+        expiring = S3ClientCredentials(
+            access_key_id="ASIA-1", secret_access_key="s", expires_at=_NOW + timedelta(hours=1)
+        )
+        provider = _Provider(expiring)
+        port = _client(provider, refresh_margin=timedelta(0)).bound(ctx)
+        clock = FrozenTimeSource(instant=_NOW)
+
+        with bind_time_source(clock):
+            async with port.client():
+                await port.list_objects("b")
+                clock.instant = _NOW + timedelta(hours=1)
+
+                with pytest.raises(CoreException) as info:
+                    await port.list_objects("b")
+
+        assert info.value.code == CREDENTIALS_UNAVAILABLE_CODE
+        assert (provider.calls, fake_inner[0].calls) == (1, 1)
+
     async def test_a_rejection_resolves_once_without_retrying_the_call(
         self, ctx: ExecutionContext, fake_inner: list[_FakeInner]
     ):
