@@ -338,9 +338,6 @@ class SqliteReadGateway[M: BaseModel](ReadValidationCodecMixin[M], _SqliteGatewa
     # ....................... #
 
     async def get_many(self, pks: Sequence[UUID]) -> list[M]:
-        if not pks:
-            return []
-
         found = await self._stored_by_ids(pks)
         missing = [pk for pk in pks if pk not in found]
 
@@ -681,10 +678,6 @@ class SqliteWriteGateway[D: Document, C: BaseDTO, U: BaseDTO](
 
     async def create_many(self, payloads: Sequence[C], *, batch_size: int = 200) -> Sequence[D]:
         _ = batch_size
-
-        if not payloads:
-            return []
-
         models = domains_from_create_payloads(self.create_codec, payloads)
         await self._key()
 
@@ -938,9 +931,6 @@ class SqliteWriteGateway[D: Document, C: BaseDTO, U: BaseDTO](
 
     async def kill_many(self, pks: Sequence[UUID], *, batch_size: int = 200) -> None:
         _ = batch_size
-
-        if not pks:
-            return
 
         if len(pks) != len(set(pks)):
             raise exc.precondition("Primary keys must be unique")
