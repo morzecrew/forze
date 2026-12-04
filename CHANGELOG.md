@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A purge of expired authn sessions.** `authn_session_purge_lifecycle_step()` deletes `authn_token_sessions` rows a `retention` (30 days) after they expire, so a replayed rotated refresh token is still caught as reuse until then; a retention of zero or less is refused. The table declares an `expires_at` index, which `forze schema diff --specs` prints.
 - **A limit per source on failed logins.** `AuthnDepsModule(source_limit=SourceLimitConfig(...))`, and `MockDepsModule` alike, counts failed password and passkey checks per client address, in process or on `source_limit_counter_route`, and refuses a source over it with `source_limited` (429) and `SOURCE_LIMITED`. With `lockout` set too, the lockout counts per (login, source), with a backstop per login that familiar sources skip. `InvocationMetadataMiddleware(trusted_proxies=...)` binds the address from `X-Forwarded-For` for `ctx.inv_ctx.get_client_address()`; an app's own checks use `SourceLimitDepKey`.
 - **An app's documents and counters can live sealed in local SQLite files.** `SqliteDepsModule` gains `store`, `documents`, `counters` and `tx`: the document and counter contracts, with transactions, over `<store>.db` and `<store>.counters.db`, each row sealed whole by the keyring, so the identity plane runs on one machine with no database server (`SqliteDocumentAdapter`, `SqliteCounter`, `SqliteTxManager`).
+- **The edge guard caps request bodies.** `EdgeGuardMiddleware` takes `max_body` and `body_limits`, a cap per route template where the smallest match wins. A `Content-Length` over the cap is refused before the app runs, and a chunked body is counted, never buffered, and cut off where it passes the cap: 413 `edge_body_too_large`, with `Connection: close` on HTTP/1.x.
 
 - **`forze schema --deps` and `--specs` take a factory.** Either may name a callable taking no arguments that returns the deps module, or the spec registry, as `forze dst`, `mock serve`, `ops` and `load run` already allow.
 
@@ -38,6 +39,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`WebAuthnCeremonyPort.begin_registration`/`begin_login`, `MfaPort.challenge` and `ReauthenticationPort.begin_reauthentication` take an `origin` keyword** (**Breaking** for implementers). The passkey store records `rp_id`; a passkey without one belongs to the primary. **Required migration** on Postgres `authn_webauthn_credentials`: run `forze schema diff --specs` before upgrading, which adds the nullable `rp_id` column. Before making another relying party the primary, set `rp_id` to the old primary's id where it is null.
 
 ### Fixed
+
+- **`LoggingMiddleware` logs a client disconnect as one.** A `ClientDisconnect` raised below it is logged at `info` as `Client disconnected` and answered with nothing; it was logged as a critical unhandled exception and answered with a 500.
 
 - **A routed Postgres transaction refuses a call for another ambient tenant.** Such a call ran on that tenant's database, outside the transaction, and committed on its own. It now raises `postgres_tenant_changed_in_transaction`.
 

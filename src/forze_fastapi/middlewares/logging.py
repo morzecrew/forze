@@ -9,7 +9,7 @@ import urllib.parse
 from typing import Any
 
 import attrs
-from starlette.requests import Request
+from starlette.requests import ClientDisconnect, Request
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from forze.base.exceptions import CoreException
@@ -95,6 +95,15 @@ class LoggingMiddleware:
         try:
             await self.app(scope, receive, send_wrapper)
 
+        except ClientDisconnect:
+            # The client is gone, or the edge guard cut its body off: nothing failed here,
+            # and there is no one to answer.
+            process_time_ms = int((time.perf_counter() - start_time) * 1000)
+            log_extra = self._prepare_log_extra(
+                request, scope, status_code if response_started else None, process_time_ms
+            )
+            logger.info("Client disconnected", **log_extra)
+
         except CoreException as exc:
             if response_started:
                 # The response already started: nothing can be sent anymore.
@@ -121,7 +130,7 @@ class LoggingMiddleware:
         self,
         request: Request,
         scope: Scope,
-        status_code: int,
+        status_code: int | None,
         process_time_ms: int,
     ) -> dict[str, Any]:
         url = _get_path_with_query_string(scope)  # type: ignore
