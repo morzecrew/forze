@@ -13,6 +13,7 @@ from forze.application.contracts.authn import (
     AuthnEventSinkDepKey,
     AuthnEventSinkDepPort,
     AuthnMethod,
+    KnowledgeFactorDepPort,
     MfaDepKey,
     PasswordAccountProvisioningDepKey,
     PasswordLifecycleDepKey,
@@ -107,7 +108,8 @@ class AuthnDepsModule(DepsModule):
 
     External integrations override individual verifiers/resolvers by merging additional
     :class:`Deps` after the module's output, or through the per-route override mappings,
-    whose keys must be routes in ``authn``: any other key is refused at construction.
+    whose keys must be routes in ``authn`` (in ``reauthentication`` or ``mfa`` for
+    :attr:`knowledge_factors`): any other key is refused at construction.
     """
 
     kernel: AuthnKernelConfig | None = attrs.field(default=None)
@@ -142,6 +144,15 @@ class AuthnDepsModule(DepsModule):
         converter=MappingConverter.to_str_key_frozen,  # type: ignore[misc]
     )
     """Optional per-route API key verifier overrides; routes without an entry get :class:`HmacApiKeyVerifier`."""
+
+    knowledge_factors: StrKeyMapping[KnowledgeFactorDepPort] | None = attrs.field(
+        default=None,
+        converter=MappingConverter.to_str_key_frozen,  # type: ignore[misc]
+    )
+    """Optional per-route knowledge factors for the ``password`` second factor and the
+    password re-check; routes without an entry check the password account. A route with an
+    entry, and a ``password_verifiers`` entry if it logs in with a password, needs no
+    ``kernel.password``."""
 
     # Route sets are copied at construction: freezing reads posture_findings() before it
     # builds the Deps, and a caller's set changed in between must move neither.
@@ -187,9 +198,10 @@ class AuthnDepsModule(DepsModule):
         converter=_normalize_route_set,
     )
     """Authn routes that check a factor again for step-up (``reauthenticate``; requires
-    ``kernel.password``, and each route in :attr:`token_lifecycle`). Re-checks count on
-    :attr:`lockout` per principal and on the account's login keys, as failed logins do; without
-    one the module refuses construction unless :attr:`acknowledge_no_lockout`."""
+    ``kernel.password`` unless the route is in :attr:`knowledge_factors`, and each route in
+    :attr:`token_lifecycle`). Re-checks count on :attr:`lockout` per principal and on the
+    login keys the password opens, as failed logins do; without one the module refuses
+    construction unless :attr:`acknowledge_no_lockout`."""
     totp: Collection[StrKey] | None = attrs.field(
         default=None,
         converter=_normalize_route_set,
@@ -226,8 +238,8 @@ class AuthnDepsModule(DepsModule):
     ``off``; requires ``kernel.challenge_token_pepper``, and each route in
     :attr:`token_lifecycle`, and in :attr:`totp` or :attr:`webauthn` or enabling the
     ``webauthn`` method). Each factor the route's policy offers needs its own wiring: the route
-    in :attr:`totp`, :attr:`webauthn` or :attr:`recovery_codes`, and ``kernel.password`` for
-    ``password``. The module does not see policies, so a factor offered without its wiring, such
+    in :attr:`totp`, :attr:`webauthn` or :attr:`recovery_codes`, and ``kernel.password`` or a
+    :attr:`knowledge_factors` entry for ``password``. The module does not see policies, so a factor offered without its wiring, such
     as ``webauthn`` on a route that only enables the method, is refused
     (``mfa_factor_unwired``) when the route's operations are built. Failed second factors
     count on :attr:`lockout`; without one the module refuses construction unless
@@ -458,6 +470,12 @@ class AuthnDepsModule(DepsModule):
         refuse_undeclared_overrides(
             self.resolvers, self.authn, field="resolvers", declared_field="authn"
         )
+        refuse_undeclared_overrides(
+            self.knowledge_factors,
+            _normalize_route_set(self.reauthentication) | _normalize_route_set(self.mfa),
+            field="knowledge_factors",
+            declared_field="reauthentication or mfa",
+        )
         verifiers: tuple[tuple[str, AuthnMethod, StrKeyMapping[object] | None], ...] = (
             ("token_verifiers", "token", self.token_verifiers),
             ("password_verifiers", "password", self.password_verifiers),
@@ -573,6 +591,7 @@ class AuthnDepsModule(DepsModule):
         api_key_overrides_keys = frozenset((self.api_key_verifiers or {}).keys())
         token_overrides_keys = frozenset((self.token_verifiers or {}).keys())
         resolver_overrides_keys = frozenset((self.resolvers or {}).keys())
+        knowledge_overrides = dict(self.knowledge_factors or {})
 
         # An external token verifier paired with the default JwtNativeUuidResolver
         # would trust the external IdP's ``sub`` as an internal principal UUID —
@@ -603,8 +622,10 @@ class AuthnDepsModule(DepsModule):
             recovery_codes=rc,
             webauthn=wa,
             mfa=mfa,
+            password_verifier_overrides=frozenset((self.password_verifiers or {}).keys()),
             api_key_verifier_overrides=api_key_overrides_keys,
             token_verifier_overrides=token_overrides_keys,
+            knowledge_factor_overrides=frozenset(knowledge_overrides),
         )
 
         merged: Deps = Deps()
@@ -811,6 +832,7 @@ class AuthnDepsModule(DepsModule):
                                 acknowledge_no_lockout=self.acknowledge_no_lockout,
                                 totp=totp_factories.get(name),
                                 webauthn=passkeys if name in wa else None,
+                                knowledge=knowledge_overrides.get(name),
                             )
                             for name in ra
                         },
@@ -880,6 +902,7 @@ class AuthnDepsModule(DepsModule):
                                 totp=totp_factories.get(name),
                                 recovery_codes=recovery_factories.get(name),
                                 webauthn=passkeys if name in wa else None,
+                                knowledge=knowledge_overrides.get(name),
                             )
                             for name in mfa
                         },
