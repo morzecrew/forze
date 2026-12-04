@@ -134,6 +134,23 @@ class TestParsing:
         with pytest.raises(CoreException, match="allowed_origins"):
             OriginAllowlist.parse([entry])
 
+    @pytest.mark.parametrize(
+        "entry",
+        [
+            "https://*.example.com",
+            "https://*",
+            "*",
+            "http://*.example.com:8080",
+            "https://app.*",
+        ],
+    )
+    def test_a_wildcard_is_refused_rather_than_matching_nothing(self, entry: str) -> None:
+        with pytest.raises(CoreException, match="allowed_origins entry .* names a wildcard"):
+            OriginAllowlist.parse([entry])
+
+    def test_a_wildcard_port_on_a_loopback_host_is_still_a_range(self) -> None:
+        assert OriginAllowlist.parse(["http://localhost:*"]).allows("http://localhost:5173")
+
 
 class TestTheCookieGate:
     def test_a_dev_server_in_the_range_may_use_the_cookie(self) -> None:

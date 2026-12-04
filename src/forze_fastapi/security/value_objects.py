@@ -63,7 +63,7 @@ class OriginAllowlist:
     (``localhost``, ``127.0.0.1``, ``::1``) — a port range or any port:
     ``http://localhost:5173-5199``, ``http://localhost:*``. A dev server picks a free port
     from a range; a public host never needs one, and a pattern there would admit every
-    service on the machine.
+    service on the machine. Any other wildcard, such as ``https://*.example.com``, is refused.
 
     A scheme's default port is dropped on both sides, from an entry and from the origin it is
     compared with: ``https://app.example.com:443`` and ``https://app.example.com`` are one
@@ -85,7 +85,8 @@ class OriginAllowlist:
         """Validate and normalize *entries*.
 
         :raises CoreException: ``configuration`` for an entry that is not an origin, a pattern
-            on a non-loopback host, or a port range that is empty or out of bounds.
+            on a non-loopback host, a port range that is empty or out of bounds, or any other
+            wildcard (``https://*.example.com``).
         """
 
         exact: set[str] = set()
@@ -114,6 +115,14 @@ class OriginAllowlist:
 
                 ranges.append((match["scheme"].lower(), host, first, last))
                 continue
+
+            # `urlsplit` takes `*` as a host character, so `https://*.example` would parse as an
+            # exact origin that no browser sends.
+            if "*" in entry:
+                raise exc.configuration(
+                    f"{setting} entry {entry!r} names a wildcard, which is not supported "
+                    "outside a loopback port: list each origin",
+                )
 
             normalized = _normalize_origin(entry)
             # Split only once normalization has parsed it: an unmatched bracket raises here.

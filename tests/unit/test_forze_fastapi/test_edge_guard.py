@@ -184,6 +184,7 @@ class TestConfiguration:
             {"ws://app.example"},
             {"https://app.example:443"},
             {"http://app.example:80"},
+            {"https://*.app.example"},
             {"https://app.example", "http://app.example"},
         ],
     )

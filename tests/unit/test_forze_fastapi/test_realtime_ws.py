@@ -869,7 +869,13 @@ class TestOriginAllowlist:
         assert caught.value.code == 1008
 
     @pytest.mark.parametrize(
-        "entry", ["app.example.com", "https://app.example.com:*", "http://localhost:9-1"]
+        "entry",
+        [
+            "app.example.com",
+            "https://app.example.com:*",
+            "http://localhost:9-1",
+            "https://*.example.com",
+        ],
     )
     def test_a_malformed_entry_is_refused_at_attach(self, entry: str) -> None:
         # It would otherwise never match, refusing the frontend it was meant to admit.
