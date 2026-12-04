@@ -7,6 +7,8 @@ import os
 import sqlite3
 import stat
 from datetime import UTC, datetime
+from enum import Enum
+from ipaddress import IPv4Address
 from pathlib import Path
 from uuid import uuid4
 from zoneinfo import ZoneInfo
@@ -95,6 +97,28 @@ LOWERING = DocumentSpec(
     write=DocumentWriteTypes(domain=LoweringThing, create_cmd=ThingCreate, update_cmd=ThingUpdate),
     required_indexes=UNIQUE.required_indexes,
 )
+
+
+class Shade(Enum):
+    RED = "red"
+    BLUE = "blue"
+
+
+class _Shaded(BaseModel):
+    shade: Shade
+    address: IPv4Address
+
+
+class ShadedCreate(CreateDocumentCmd, _Shaded):
+    pass
+
+
+class Shaded(Document, _Shaded):
+    pass
+
+
+class ShadedRead(ReadDocument, _Shaded):
+    pass
 
 
 @pytest.fixture
@@ -242,6 +266,28 @@ async def test_a_unique_index_refuses_a_second_holder_and_skips_nulls_when_asked
 
     with pytest.raises(CoreException):
         await notes.create(ThingCreate(login="w", note="n"))
+
+
+@pytest.mark.parametrize("field", ["shade", "address"])
+async def test_a_value_stored_in_another_form_still_holds_its_unique_value(
+    store: SqliteStoreHarness, field: str
+) -> None:
+    spec = DocumentSpec(
+        name="things",
+        read=ShadedRead,
+        write=DocumentWriteTypes(domain=Shaded, create_cmd=ShadedCreate),
+        required_indexes=(DocumentIndex(fields=(field,), unique=True),),
+    )
+    command = store.ctx.document.command(spec)
+    # Written as an enum member and an address object, stored as "red" and "10.0.0.1".
+    await command.create(ShadedCreate(shade=Shade.RED, address=IPv4Address("10.0.0.1")))
+
+    with pytest.raises(CoreException) as duplicate:
+        await command.create(ShadedCreate(shade=Shade.RED, address=IPv4Address("10.0.0.1")))
+
+    assert duplicate.value.kind is ExceptionKind.CONFLICT
+    await command.create(ShadedCreate(shade=Shade.BLUE, address=IPv4Address("10.0.0.2")))
+    assert await store.ctx.document.query(spec).count() == 2
 
 
 def test_equal_mappings_in_another_key_order_hold_one_unique_value() -> None:

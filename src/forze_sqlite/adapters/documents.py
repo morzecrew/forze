@@ -596,6 +596,11 @@ class SqliteWriteGateway[D: Document, C: BaseDTO, U: BaseDTO](
         """Refuse a written row whose tuple another row already holds, for each unique index
         the write sets or changes."""
 
+        if not self.unique_indexes:
+            return
+
+        # Compared as stored: a row read back holds an enum member's value, an address's text.
+        written = {rid: decode_payload(encode_payload(row)) for rid, row in written.items()}
         changed = [
             index
             for index in self.unique_indexes
