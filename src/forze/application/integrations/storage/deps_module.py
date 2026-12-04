@@ -22,6 +22,7 @@ from forze.application.contracts.tenancy import (
     TenantIsolationMode,
     warn_integration_routes,
 )
+from forze.base.exceptions import exc
 from forze.base.primitives import MappingConverter, StrKeyMapping
 
 from .encryption import validate_storage_encryption_wiring
@@ -43,9 +44,10 @@ class ObjectStorageDepsModule(DepsModule, Generic[ClientT, ConfigT]):
     warning, tenancy/encryption wiring validation, and ``Deps`` assembly live here once.
     """
 
-    client: ClientT
+    client: ClientT | None = None
     """Pre-constructed client (single endpoint or routed; session initialized via the
-    backend's lifecycle step before usecases run)."""
+    backend's lifecycle step before usecases run). Serves every storage that names no
+    client of its own; ``None`` when each storage names one."""
 
     storages: StrKeyMapping[ConfigT] | None = attrs.field(
         default=None,
@@ -59,7 +61,8 @@ class ObjectStorageDepsModule(DepsModule, Generic[ClientT, ConfigT]):
     Object storage spans the full ladder: ``tagged`` (per-tenant path prefix via
     ``tenant_aware``), ``namespace`` (a per-tenant ``bucket`` resolver), ``dedicated`` (a
     routed per-tenant client / credentials). Wiring fails closed if the derived tier is
-    weaker than the declared floor.
+    weaker than the declared floor. The tier is derived per storage: one that names its own
+    client reaches ``namespace`` at most, even in a module whose client is routed.
     """
 
     required_encryption: EncryptionTier | None = attrs.field(default=None)
@@ -105,6 +108,7 @@ class ObjectStorageDepsModule(DepsModule, Generic[ClientT, ConfigT]):
         # bridge with a single Any-typed view rather than bounding ConfigT to a private
         # protocol.
         routes: Any = self.storages
+        tenancy_code = f"{label.lower()}_storage_tenancy_validation_failed"
 
         warn_integration_routes(
             integration=label,
@@ -112,14 +116,49 @@ class ObjectStorageDepsModule(DepsModule, Generic[ClientT, ConfigT]):
             warning=self.route_warning,
             log_warning=self.log_warning,
         )
-        validate_storage_tenancy_wiring(
-            integration=label,
-            client_is_routed=isinstance(self.client, self.routed_client_type),
-            storages=routes,
-            required_isolation=self.required_tenant_isolation,
-            validation_failed_code=f"{label.lower()}_storage_tenancy_validation_failed",
-            log_warning=self.log_warning,
-        )
+
+        # A storage may name its own client (a backend whose config has no such field never
+        # does). Routing by tenant stays the module client's job: a routed client per storage
+        # would need ``dedicated`` derived per storage, so it is refused.
+        own = {n: c for n, c in (routes or {}).items() if getattr(c, "client", None) is not None}
+        shared = {n: c for n, c in (routes or {}).items() if n not in own}
+
+        for name, config in own.items():
+            if isinstance(config.client, self.routed_client_type):
+                raise exc.configuration(
+                    f"{label} storage {name!r} names a client routed per tenant as its own. "
+                    "Route by tenant with the module's client.",
+                    code=tenancy_code,
+                    details={"storage": str(name)},
+                )
+
+        if shared and self.client is None:
+            raise exc.configuration(
+                f"{label} storages {sorted(map(str, shared))} name no client, and the "
+                "module has none. Pass client= to the module or to each storage.",
+            )
+
+        # The module's client sets the tier of the storages it serves; a storage with its
+        # own client is never ``dedicated``. A module with no storages keeps today's check.
+        if shared or not own:
+            validate_storage_tenancy_wiring(
+                integration=label,
+                client_is_routed=isinstance(self.client, self.routed_client_type),
+                storages=shared,
+                required_isolation=self.required_tenant_isolation,
+                validation_failed_code=tenancy_code,
+                log_warning=self.log_warning,
+            )
+
+        if own:
+            validate_storage_tenancy_wiring(
+                integration=label,
+                client_is_routed=False,
+                storages=own,
+                required_isolation=self.required_tenant_isolation,
+                validation_failed_code=tenancy_code,
+                log_warning=self.log_warning,
+            )
         validate_storage_encryption_wiring(
             integration=label,
             storages=routes,
@@ -139,5 +178,5 @@ class ObjectStorageDepsModule(DepsModule, Generic[ClientT, ConfigT]):
                     (StorageUploadSessionDepKey, self.storage_uploads_factory),
                 ],
             ),
-            plain={self.client_dep_key: self.client},
+            plain=None if self.client is None else {self.client_dep_key: self.client},
         )

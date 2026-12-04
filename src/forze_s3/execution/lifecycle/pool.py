@@ -16,7 +16,7 @@ from forze.application.execution.lifecycle.builtin import (
 from forze.base.exceptions import exc
 from forze.base.serialization.pydantic import pydantic_secret_converter
 
-from ...kernel.client import S3Client, S3Config
+from ...kernel.client import DeferredS3Client, S3Client, S3Config
 from ..deps import S3ClientDepKey
 
 # ----------------------- #
@@ -32,9 +32,9 @@ S3_CLIENT_CAPABILITY: Final = "s3.client"
 class S3StartupHook(LifecycleHook):
     """Startup hook that initializes the S3 client from the deps container.
 
-    Resolves :data:`S3ClientDepKey` and calls :meth:`S3Client.initialize`
-    with endpoint and credentials. The client must be registered before
-    startup runs.
+    Resolves :data:`S3ClientDepKey` (or takes :attr:`client` when set) and calls
+    :meth:`S3Client.initialize` with endpoint and credentials. A resolved client must be
+    registered before startup runs.
     """
 
     endpoint: str
@@ -62,10 +62,17 @@ class S3StartupHook(LifecycleHook):
     config: S3Config | None = attrs.field(default=None, repr=False)
     """Optional botocore config for retries, timeouts, etc."""
 
+    client: S3Client | None = attrs.field(default=None, repr=False)
+    """The instance to initialize, such as a storage's own client; ``None`` resolves
+    :data:`S3ClientDepKey`."""
+
     # ....................... #
 
     async def __call__(self, ctx: ExecutionContext) -> None:
-        s3_client = cast(S3Client, ctx.deps.provide(S3ClientDepKey))
+        s3_client = self.client
+
+        if s3_client is None:
+            s3_client = cast(S3Client, ctx.deps.provide(S3ClientDepKey))
 
         await s3_client.initialize(
             self.endpoint,
@@ -84,10 +91,23 @@ class S3StartupHook(LifecycleHook):
 class S3ShutdownHook(ClientShutdownHook):
     """Shutdown hook that closes the S3 client session.
 
-    Resolves :data:`S3ClientDepKey` and awaits :meth:`S3Client.close`.
+    Resolves :data:`S3ClientDepKey` (or takes :attr:`client` when set) and awaits
+    :meth:`S3Client.close`.
     """
 
     dep_key: DepKey[Any] = attrs.field(default=S3ClientDepKey, init=False)
+
+    client: S3Client | None = attrs.field(default=None, repr=False)
+    """The instance to close; ``None`` resolves :data:`S3ClientDepKey`."""
+
+    # ....................... #
+
+    async def __call__(self, ctx: ExecutionContext) -> None:
+        if self.client is None:
+            await super().__call__(ctx)
+
+        else:
+            await self.client.close()
 
 
 # ....................... #
@@ -101,6 +121,7 @@ def s3_lifecycle_step(
     secret_access_key: str | SecretStr | None = None,
     session_token: str | SecretStr | None = None,
     config: S3Config | None = None,
+    client: S3Client | None = None,
 ) -> LifecycleStep:
     """Build a lifecycle step for S3 client init and shutdown.
 
@@ -114,6 +135,10 @@ def s3_lifecycle_step(
         Requires both keys, and is not refreshed: once it expires, calls fail with
         the store's ``ExpiredToken``.
     :param config: Optional botocore config.
+    :param client: The instance to initialize and close, such as a second endpoint's
+        storage client; ``None`` uses the one registered under :data:`S3ClientDepKey`. A
+        step for a named instance provides no capability, so it can sit beside the step for
+        the registered one.
     :returns: Lifecycle step with startup and shutdown hooks.
     """
     startup_hook = S3StartupHook(
@@ -122,13 +147,14 @@ def s3_lifecycle_step(
         secret_access_key=secret_access_key,
         session_token=session_token,
         config=config,
+        client=client,
     )
-    shutdown_hook = S3ShutdownHook()
+    shutdown_hook = S3ShutdownHook(client=client)
     return LifecycleStep(
         id=name,
         startup=startup_hook,
         shutdown=shutdown_hook,
-        provides=(S3_CLIENT_CAPABILITY,),
+        provides=(S3_CLIENT_CAPABILITY,) if client is None else (),
     )
 
 
@@ -149,6 +175,13 @@ class S3BucketStartupHook(LifecycleHook):
         s3_client = ctx.deps.provide(S3ClientDepKey)
         # Startup binds no tenant, so a client routed per tenant has nothing to route by.
         require_tenant_global(s3_client, what="The S3 bucket step")
+
+        # Nor does it have credentials for a client that gets them at runtime.
+        if isinstance(s3_client, DeferredS3Client):
+            raise exc.configuration(
+                "The S3 bucket step runs at startup, before a DeferredS3Client has "
+                "credentials. Its buckets are created on first write.",
+            )
 
         async with s3_client.client():
             for bucket in self.buckets:
@@ -171,7 +204,8 @@ def s3_bucket_lifecycle_step(
     ``FLEET`` profile wrap it with a singleton lifecycle step. It needs a plain
     :class:`S3Client`: a tenant-routed client has no tenant at startup, so its buckets are
     created on first write, and the step fails startup over one with a ``configuration``
-    error (``tenant_global_required``).
+    error (``tenant_global_required``). A :class:`DeferredS3Client` has no credentials at
+    startup and is refused the same way.
 
     :param name: Step name for collision detection.
     :param buckets: Bucket names to ensure.

@@ -1,4 +1,4 @@
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
 import pytest
@@ -20,7 +20,7 @@ from forze_s3.execution.deps import (
     S3DepsModule,
     S3StorageConfig,
 )
-from forze_s3.kernel.client import S3Client
+from forze_s3.kernel.client import DeferredS3Client, RoutedS3Client, S3Client
 from tests.support.execution_context import (
     context_from_deps,
 )
@@ -140,3 +140,105 @@ def test_no_isolation_floor_allows_any_wiring() -> None:
         client=_shared_client(),
         storages={"r": S3StorageConfig(bucket="static", tenant_aware=True)},
     )
+
+
+# ----------------------- #
+# per-storage clients
+
+
+def _routed() -> RoutedS3Client:
+    return RoutedS3Client(secrets=Mock(), secret_ref_for_tenant={}, tenant_provider=lambda: None)
+
+
+def test_a_storage_uses_its_own_client() -> None:
+    module_client = Mock(spec=S3Client)
+    own = Mock(spec=S3Client)
+    module = S3DepsModule(
+        client=module_client,
+        storages={
+            "main": S3StorageConfig(bucket="main"),
+            "mirror": S3StorageConfig(bucket="mirror", client=own),
+        },
+    )
+    context = context_from_deps(module())
+
+    assert unguarded(context.storage.command(StorageSpec(name="main"))).client is module_client
+    assert unguarded(context.storage.command(StorageSpec(name="mirror"))).client is own
+
+
+def test_a_module_whose_storages_all_name_a_client_needs_none() -> None:
+    own = Mock(spec=S3Client)
+    deps = S3DepsModule(storages={"r": S3StorageConfig(bucket="b", client=own)})()
+
+    assert not deps.exists(S3ClientDepKey)
+    storage = unguarded(context_from_deps(deps).storage.query(StorageSpec(name="r")))
+    assert storage.client is own
+
+
+def test_a_storage_without_a_client_in_a_module_without_one_is_refused() -> None:
+    from forze.base.exceptions import CoreException
+
+    with pytest.raises(CoreException, match="name no client"):
+        S3DepsModule(
+            storages={
+                "with": S3StorageConfig(bucket="a", client=Mock(spec=S3Client)),
+                "without": S3StorageConfig(bucket="b"),
+            },
+        )
+
+
+def test_a_deferred_client_reaches_the_adapter_bound_to_the_call() -> None:
+    deferred = DeferredS3Client(endpoint="http://e", credentials=AsyncMock())
+    deps = S3DepsModule(storages={"r": S3StorageConfig(bucket="b", client=deferred)})()
+    context = context_from_deps(deps)
+
+    storage = unguarded(context.storage.command(StorageSpec(name="r")))
+
+    assert storage.client is not deferred
+    assert storage.client.owner is deferred  # type: ignore[attr-defined]
+    assert storage.client.ctx is context  # type: ignore[attr-defined]
+
+
+def test_a_storage_with_its_own_client_in_a_routed_module_is_not_dedicated() -> None:
+    from forze.base.exceptions import CoreException
+
+    # The routed module client alone meets a dedicated floor.
+    S3DepsModule(
+        client=_routed(),
+        required_tenant_isolation="dedicated",
+        storages={"r": S3StorageConfig(bucket="b")},
+    )
+
+    with pytest.raises(CoreException, match="s3_storage_tenancy_validation_failed") as caught:
+        S3DepsModule(
+            client=_routed(),
+            required_tenant_isolation="dedicated",
+            storages={
+                "r": S3StorageConfig(bucket="b"),
+                "mirror": S3StorageConfig(bucket="m", tenant_aware=True, client=_shared_client()),
+            },
+        )
+
+    assert "mirror" in str(caught.value)
+
+
+def test_a_storage_with_its_own_client_derives_namespace_from_its_bucket() -> None:
+    S3DepsModule(
+        client=_routed(),
+        required_tenant_isolation="namespace",
+        storages={
+            "mirror": S3StorageConfig(bucket=lambda t: f"tenant-{t}", client=_shared_client()),
+        },
+    )
+
+
+def test_a_routed_client_named_per_storage_is_refused() -> None:
+    from forze.base.exceptions import CoreException
+
+    with pytest.raises(CoreException, match="routed per tenant") as caught:
+        S3DepsModule(
+            client=_shared_client(),
+            storages={"r": S3StorageConfig(bucket="b", client=_routed())},
+        )
+
+    assert caught.value.code == "s3_storage_tenancy_validation_failed"
