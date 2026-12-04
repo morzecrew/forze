@@ -4,7 +4,7 @@ import asyncio
 import os
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, NoReturn, final
 
@@ -237,7 +237,14 @@ class LocalFsClient(ObjectStorageClientPort):
         if_modified_since: datetime | None = None,
     ) -> ObjectBody | None:
         """``None`` when the ETag matches *if_none_match*, or, without one, when the object was
-        last modified at or before *if_modified_since*."""
+        last modified at or before *if_modified_since*. A naive *if_modified_since* is UTC, as
+        botocore and the GCS client send it."""
+
+        since = (
+            if_modified_since.replace(tzinfo=UTC)
+            if if_modified_since is not None and if_modified_since.tzinfo is None
+            else if_modified_since
+        )
 
         def read() -> ObjectBody | None:
             record, blob = disk.open_object(self._bucket(bucket), key)
@@ -248,7 +255,7 @@ class LocalFsClient(ObjectStorageClientPort):
 
                 else:
                     modified = datetime.fromisoformat(record["last_modified"])
-                    unchanged = if_modified_since is not None and modified <= if_modified_since
+                    unchanged = since is not None and modified <= since
 
                 if unchanged:
                     return None

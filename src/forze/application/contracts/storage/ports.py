@@ -179,7 +179,7 @@ class StorageQueryPort(Protocol):
         :param key: Storage key of the object (validated against traversal).
         :param if_none_match: ETag the caller holds; ``None`` when not used.
         :param if_modified_since: Last-modified time the caller holds; ``None``
-            when not used.
+            when not used. A naive datetime is read as UTC.
         :returns: The downloaded object, or ``None`` when it has not changed.
         """
         ...  # pragma: no cover

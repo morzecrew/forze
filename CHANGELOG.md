@@ -57,6 +57,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **A snapshot metrics scrape no longer answers 503 with every worker alive.** A scrape that landed while its worker swept the snapshot directory could find no snapshot, or each one twice and so withheld as shared.
 
+- **The mock storage reads a naive `if_modified_since` as UTC.** `download_if_changed` raised `TypeError` on one; S3 and GCS read it as UTC.
+
 ### Security
 
 - **A cancelled request no longer stalls the process during a shared document load.** Only that request stops now; the load and the other requests waiting on it finish.

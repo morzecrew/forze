@@ -13507,16 +13507,18 @@ Branch `feat/localfs-storage`, PR #1082. §12's P3: §5.4, the battery seat, the
 localfs page. None of P3's rows (16 to 24) was `OPEN`, so none is settled here. No `LOCKED` row
 was departed from.
 
-**Drift count: 1.** Sixteen entries, D-602 to D-617: thirteen `spec-gap`, two `discovery`, one
-`drift`. The drift is row 18's shared lock for readers, dropped because `flock` let a stream of
+**Drift count: 1.** Seventeen entries, D-602 to D-618: fourteen `spec-gap`, two `discovery`,
+one `drift`. The drift is row 18's shared lock for readers, dropped because `flock` let a stream of
 readers hold off every writer (D-614). One `discovery` is a window the sweep rule leaves between a
 writer creating its temp file and locking it (D-604); the other is a sweep that reaped files the
 store never wrote (D-606). An independent review of the branch found both D-606 and D-614, and
 a review of the PR found symlinks that led writes and the sweep out of the root (D-616) and
-upload files whose directory entries were never fsynced (D-617). Most
+upload files whose directory entries were never fsynced (D-617), and a naive
+`if_modified_since` that raised `TypeError` here and in the mock (D-618). Most
 of the gaps are names and lifetimes for files the RFC implies but does not name: the lock file,
-the temp files and the upload directory's contents. Thirty-seven deliberate breaks of
-`src/forze_localfs`, one per behaviour, each failed a test.
+the temp files and the upload directory's contents. Sixty deliberate breaks, one per
+behaviour, each failed a test: fifty-eight of `src/forze_localfs` and two of the mock's
+conditional read.
 
 ## D-602 — The lock file sits beside the record, and delete removes it
 
@@ -13783,6 +13785,22 @@ the temp files and the upload directory's contents. Thirty-seven deliberate brea
 - **Class:** `spec-gap`, from a review of the PR: row 18 says how a blob and a record land, and
   D-610 added files that did not follow it.
 - **Proposed row:** 20 amendment `ASSUMED` — an upload's manifest and parts land as a record does.
+
+## D-618 — A naive `if_modified_since` is UTC
+
+- **Touches:** the battery seat (§12's P3); the conditional download contract.
+- **Built:** the localfs client and the mock compared the stored, aware modification time with
+  the caller's `if_modified_since`, so a naive one raised `TypeError`. botocore stamps a naive
+  header datetime as UTC (`parse_to_aware_datetime` sets `tzinfo=tzutc()`), and the GCS client's
+  `_http_date` does the same, so both read it as UTC wall time. Localfs and the mock now do too,
+  the port's docstring says so, and the shared battery pins it on every leg: the mock, localfs,
+  S3 (RustFS and floci) and GCS.
+- **Evidence:** `storage_conformance.py::check_a_naive_if_modified_since_reads_as_utc` failed on
+  the mock and localfs legs with `TypeError: can't compare offset-naive and offset-aware
+  datetimes`, and passed on S3 and GCS before any change.
+- **Class:** `spec-gap`, from a review of the PR: the contract never said what a naive time
+  means. The mock fix is user-facing, so it has a changelog entry.
+- **Proposed row:** none; the port's docstring carries the rule.
 
 ## Close-out: `LOCKED` rows
 
