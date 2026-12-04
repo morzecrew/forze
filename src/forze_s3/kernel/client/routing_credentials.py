@@ -20,3 +20,5 @@ class S3RoutingCredentials(BaseModel):
     endpoint: str = Field(..., min_length=1)
     access_key_id: str = Field(..., min_length=1)
     secret_access_key: SecretStr = Field(..., min_length=1)
+    session_token: SecretStr | None = None
+    """Session token of a temporary key pair. A changed token reads as a rotation."""

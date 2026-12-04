@@ -111,6 +111,8 @@ class S3Client(S3ClientPort):
         access_key_id: str | None = None,
         secret_access_key: str | SecretStr | None = None,
         config: S3Config | None = None,
+        *,
+        session_token: str | SecretStr | None = None,
     ) -> None:
         """Configure the client and open a long-lived ``aioboto3`` client.
 
@@ -130,12 +132,17 @@ class S3Client(S3ClientPort):
         EKS IRSA). Passing explicit static credentials keeps the previous
         behavior. Providing only one of the two raises a configuration error.
 
+        *session_token* accompanies temporary credentials and requires the key pair.
+        It is passed as given and never refreshed: once it expires, calls fail with
+        the store's ``ExpiredToken``.
+
         :param endpoint: S3-compatible endpoint URL.
         :param access_key_id: AWS access key identifier, or ``None`` to defer
             to the default credential chain.
         :param secret_access_key: AWS secret access key (plain or
             :class:`SecretStr`), or ``None`` to defer to the chain.
         :param config: Optional botocore configuration overrides.
+        :param session_token: Session token of a temporary key pair, or ``None``.
         """
 
         async with self.__init_lock:
@@ -149,6 +156,7 @@ class S3Client(S3ClientPort):
                 endpoint=endpoint,
                 access_key_id=access_key_id,
                 secret_access_key=secret_access_key,
+                session_token=session_token,
                 config=aio_config,
             )
             self.__session = aioboto3.Session()
@@ -242,6 +250,9 @@ class S3Client(S3ClientPort):
         if opts.access_key_id is not None and opts.secret_access_key is not None:
             kwargs["aws_access_key_id"] = opts.access_key_id
             kwargs["aws_secret_access_key"] = opts.secret_access_key.get_secret_value()
+
+            if opts.session_token is not None:
+                kwargs["aws_session_token"] = opts.session_token.get_secret_value()
 
         cm = session.client("s3", **kwargs)  # type: ignore
 

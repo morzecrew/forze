@@ -49,6 +49,10 @@ class S3Settings(BaseModel):
     """Both unset defers to botocore's default credential chain — environment, shared
     config, container or instance role. Setting one and not the other is refused."""
 
+    session_token: SecretStr | None = None
+    """Session token of a temporary key pair. Refused without both keys, and not
+    refreshed: once it expires, calls fail with the store's ``ExpiredToken``."""
+
     connect_timeout: timedelta | None = None
     read_timeout: timedelta | None = None
     max_pool_connections: int | None = None
@@ -70,6 +74,17 @@ class S3Settings(BaseModel):
             raise ValueError(
                 "S3 static credentials require both access_key_id and secret_access_key; "
                 "set both or neither (neither uses the credential chain)"
+            )
+
+        if self.session_token is not None and self.access_key_id is None:
+            raise ValueError(
+                "S3 session_token requires access_key_id and secret_access_key; "
+                "a session token cannot sign without its key pair"
+            )
+
+        if self.session_token is not None and not self.session_token.get_secret_value().strip():
+            raise ValueError(
+                "S3 session_token is blank; set the token issued with the key pair, or leave it unset"
             )
 
         return self
