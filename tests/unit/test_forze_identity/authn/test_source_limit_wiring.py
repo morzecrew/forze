@@ -29,6 +29,7 @@ from forze.application.contracts.authn import (
     TotpLifecycleDepKey,
     VerifiedAssertion,
     login_digest,
+    principal_digest,
 )
 from forze.application.contracts.counter import CounterDepKey, CounterSpec
 from forze.application.contracts.crypto import KeyringDepKey
@@ -906,6 +907,20 @@ async def test_without_an_address_the_check_counts_as_before(
         counters.append(dict(run.ctx.deps.provide(MockStateDepKey).counters))
 
     assert counters[0] == counters[1]
+
+
+@pytest.mark.parametrize("check", ["totp_confirmation", "reauthenticate_code", "second_factor_code"])
+async def test_a_code_still_counts_on_the_unpaired_principal_key(
+    check: str, clock: FrozenTimeSource
+) -> None:
+    run = await _prepared(check, "identity", clock, **LIMITED)
+    principal = principal_digest(PRINCIPAL)
+
+    with run.ctx.inv_ctx.bind_client_address(ADDRESS):
+        assert await run(right=False) == "wrong"
+
+    assert await _failures(run.ctx, principal) == 1
+    assert await _failures(run.ctx, pair_lockout_key(principal, _limiter(run.ctx).source(ADDRESS))) == 0
 
 
 @EVERY_CHECK
