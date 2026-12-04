@@ -1,3 +1,5 @@
+from collections.abc import Callable
+from ipaddress import IPv4Address, IPv6Address
 from typing import Any, final
 
 import attrs
@@ -15,6 +17,8 @@ from forze.application.integrations.authn import (
     LOCKED_LOGIN_CODE,
     LOCKED_LOGIN_MSG,
     LoginLockoutGuard,
+    SourceLimiter,
+    login_backstops,
 )
 from forze.base.exceptions import exc
 from forze_identity._secure_spec import forbid_cache_and_history
@@ -96,7 +100,20 @@ class PasswordLifecycleAdapter(PasswordLifecyclePort):
     accepts, its username and its email, so failed logins and wrong current passwords
     share a budget whichever form the login used: a valid session buys no more guesses
     than logging in allows. A check locked through either raises the login's ``throttled``
-    error before the password is verified."""
+    error before the password is verified.
+
+    With :attr:`source_limit` set and a client address, the only key a login counts the
+    login alone on is its backstop, so the check counts on each login's backstop, with the
+    limit's ``login_backstop``, instead of the bare key. Like a login, a passed check never
+    resets a backstop; a familiar source does not skip it here."""
+
+    source_limit: SourceLimiter | None = None
+    """The source limit the password login runs under, beside :attr:`lockout`; ``None``
+    without one. Only its ``login_backstop`` is read: the check reserves nothing."""
+
+    client_address: Callable[[], IPv4Address | IPv6Address | None] = lambda: None
+    """Reads the client address of the current call, once per check; only read with
+    :attr:`lockout` and :attr:`source_limit`."""
 
     # ....................... #
 
@@ -142,24 +159,25 @@ class PasswordLifecycleAdapter(PasswordLifecyclePort):
             raise exc.authentication("Password account not found")
 
         # The login lockout counts the login string as typed, and a login accepts the
-        # username or the email. Counting on every one the account accepts means this check
-        # adds no guesses beyond what logging in already allows (see ``lockout``). Each key
-        # once: a username equal to the email up to case is one login.
+        # username or the email. Counting on every one the account accepts, on the key a login
+        # from this call's address counts the login alone on (the bare key, or with a source
+        # limit the backstop), means this check adds no guesses beyond what logging in already
+        # allows (see ``lockout``). Each key once: a username equal to the email up to case is
+        # one login.
         digests = list(
             dict.fromkeys(login_digest(login) for login in (pa.username, pa.email) if login)
         )
+        lockout = self.lockout
+        backstops = login_backstops(lockout, self.source_limit, self.client_address, digests)
+        keys = backstops or ([(lockout, d) for d in digests] if lockout is not None else [])
+        ends = [until for guard, k in keys if (until := await guard.locked_until(k)) is not None]
 
-        if self.lockout is not None:
-            ends = [
-                until for d in digests if (until := await self.lockout.locked_until(d)) is not None
-            ]
-
-            if ends:
-                raise exc.throttled(
-                    LOCKED_LOGIN_MSG,
-                    code=LOCKED_LOGIN_CODE,
-                    details={"retry_at": max(ends)},
-                )
+        if ends:
+            raise exc.throttled(
+                LOCKED_LOGIN_MSG,
+                code=LOCKED_LOGIN_CODE,
+                details={"retry_at": max(ends)},
+            )
 
         # Re-authenticate with the current password before allowing the change, so a
         # hijacked session (a valid bearer identity) cannot escalate to a full account
@@ -168,18 +186,18 @@ class PasswordLifecycleAdapter(PasswordLifecyclePort):
             password_hash=pa.password_hash,
             password=current_password,
         ):
-            if self.lockout is not None:
-                for d in digests:
-                    await self.lockout.record_failure(d)
+            for guard, k in keys:
+                await guard.record_failure(k)
 
             raise exc.authentication(
                 "Current password is incorrect",
                 code="invalid_credentials",
             )
 
-        if self.lockout is not None:
-            for d in digests:
-                await self.lockout.record_success(d)
+        # A backstop is never reset, as a login never resets it.
+        if not backstops:
+            for guard, k in keys:
+                await guard.record_success(k)
 
         new_pwd_hash = await self.password_svc.hash_password(new_password)
         upd_cmd = UpdatePasswordAccountCmd(password_hash=new_pwd_hash)

@@ -48,6 +48,12 @@ class AuthnEventKind(StrEnum):
     LOGIN_LOCKED = "login_locked"
     """A login attempt was rejected by the lockout guard before verification."""
 
+    SOURCE_LIMITED = "source_limited"
+    """A credential check was refused because its source used up its failures for the window,
+    before any account was read; re-emitted on every refused attempt. ``details["source"]``
+    carries the first 16 hex characters of the source's pseudonymous digest, never the
+    address."""
+
     REAUTHENTICATED = "reauthenticated"
     """An authenticated principal checked a factor again (``details["factor"]``)."""
 

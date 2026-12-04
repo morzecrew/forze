@@ -101,6 +101,50 @@ reported. Capped, because per-tenant tables are unbounded."""
 # ....................... #
 
 
+async def write_counter_key(
+    counter: CounterPort,
+    write: Callable[..., Awaitable[int]],
+    value: int,
+    suffix: str,
+    ttl: timedelta,
+) -> int:
+    """Write one key of *counter* with its lifetime, or without one if the counter refuses it.
+
+    The ``ttl`` is left out, rather than passed as ``None``, on a backend that does not report
+    expiry, so a counter port written before the keyword existed keeps working. Only the
+    ``counter_ttl_unsupported`` refusal is absorbed, and only here: a caller that asks a counter
+    for a ttl directly still gets the ``configuration`` error. The retry is warned about once per
+    refusing table.
+
+    :param write: The bound write verb (``counter.incr``, ``counter.reset``, ...).
+    :returns: The counter's value after the write.
+    """
+
+    lifetime = {"ttl": ttl} if counter_capabilities(counter).expiry else {}
+
+    try:
+        return await write(value, suffix=suffix, **lifetime)
+
+    except CoreException as error:
+        if not lifetime or error.code != COUNTER_TTL_UNSUPPORTED_CODE:
+            raise
+
+        reported = (error.summary, repr(sorted((error.details or {}).items())))
+
+        if _TTL_REFUSALS_REPORTED.lookup(reported) is None:
+            _TTL_REFUSALS_REPORTED.store(reported, True)
+            _logger.warning(
+                "Authn counter refused a ttl; writing window keys without one, "
+                "so old windows stay stored until the counter can expire them",
+                reason=str(error),
+            )
+
+        return await write(value, suffix=suffix)
+
+
+# ....................... #
+
+
 @final
 @attrs.define(slots=True, kw_only=True, frozen=True)
 class LockoutConfig:
@@ -199,20 +243,6 @@ class LoginLockoutGuard:
 
     # ....................... #
 
-    def _lifetime(self, ttl: timedelta) -> dict[str, timedelta]:
-        """The ``ttl`` keyword for a write, or none on a backend that cannot expire.
-
-        Left out rather than passed as ``None`` there, so a counter port written before the
-        keyword existed keeps working.
-        """
-
-        if not counter_capabilities(self.counter).expiry:
-            return {}
-
-        return {"ttl": ttl}
-
-    # ....................... #
-
     def _bucket(self) -> int:
         """The current fixed-window bucket number."""
 
@@ -298,47 +328,11 @@ class LoginLockoutGuard:
 
         # Rounded up, so the lock never ends before lock_for has passed.
         locked = math.ceil((utcnow() + lock_for).timestamp())
-        await self._write_key(self.counter.reset, locked, suffix, lock_for + LOCKOUT_TTL_SKEW)
+        await write_counter_key(
+            self.counter, self.counter.reset, locked, suffix, lock_for + LOCKOUT_TTL_SKEW
+        )
 
         return locked
-
-    # ....................... #
-
-    async def _write_key(
-        self,
-        write: Callable[..., Awaitable[int]],
-        value: int,
-        suffix: str,
-        ttl: timedelta,
-    ) -> int:
-        """Write one key with its lifetime, or without one if the counter refuses it.
-
-        Only the ``counter_ttl_unsupported`` refusal is absorbed, and only here: a caller
-        that asks a counter for a ttl directly still gets the ``configuration`` error.
-
-        :returns: The counter's value after the write.
-        """
-
-        lifetime = self._lifetime(ttl)
-
-        try:
-            return await write(value, suffix=suffix, **lifetime)
-
-        except CoreException as error:
-            if not lifetime or error.code != COUNTER_TTL_UNSUPPORTED_CODE:
-                raise
-
-            reported = (error.summary, repr(sorted((error.details or {}).items())))
-
-            if _TTL_REFUSALS_REPORTED.lookup(reported) is None:
-                _TTL_REFUSALS_REPORTED.store(reported, True)
-                _logger.warning(
-                    "Login lockout counter refused a ttl; writing window keys without one, "
-                    "so old windows stay stored until the counter can expire them",
-                    reason=str(error),
-                )
-
-            return await write(value, suffix=suffix)
 
     # ....................... #
 
@@ -352,7 +346,8 @@ class LoginLockoutGuard:
         """
 
         bucket = self._bucket()
-        failures = await self._write_key(
+        failures = await write_counter_key(
+            self.counter,
             self.counter.incr,
             1,
             self._suffix(login_digest, bucket),
@@ -373,7 +368,8 @@ class LoginLockoutGuard:
         started it, since the gate rejects every attempt while it runs.
         """
 
-        await self._write_key(
+        await write_counter_key(
+            self.counter,
             self.counter.reset,
             0,
             self._suffix(login_digest),

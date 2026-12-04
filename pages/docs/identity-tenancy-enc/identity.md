@@ -415,8 +415,9 @@ sends as `Retry-After`; the body still withholds the details. It counts
 **login strings, not accounts**, so a nonexistent login locks exactly like a real one —
 preserving the no-enumeration posture. The unlock instant is the same for every login
 string, so the header discloses nothing either. The current-password check of a password
-change counts toward the lockout of the account's username, so a valid session gets no more
-guesses than the login does.
+change counts toward the lockout of the account's username and email, or, with a
+[source limit](../integrations/authn.md#limits-per-source) and a client address, toward their
+backstop, so a valid session gets no more guesses than the login does.
 
 Set `lock_for` to keep a locked login locked past its window, for example
 `LockoutConfig(threshold=5, window=timedelta(minutes=15), lock_for=timedelta(hours=1))`. The

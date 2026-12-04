@@ -17,6 +17,7 @@ from forze.application.integrations.authn import (
     LockoutConfig,
     LoggingAuthnEventSink,
     LoginLockoutGuard,
+    SourceLimitConfig,
 )
 
 from .execution import (
@@ -111,6 +112,7 @@ __all__ = [
     "LockoutConfig",
     "LoggingAuthnEventSink",
     "LoginLockoutGuard",
+    "SourceLimitConfig",
     "MappingTableResolver",
     "RevocationStates",
     "StateMacKeys",

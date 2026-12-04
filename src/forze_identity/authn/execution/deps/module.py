@@ -27,6 +27,7 @@ from forze.application.contracts.authn import (
     PrincipalResolverDepPort,
     ReauthenticationDepKey,
     RecoveryCodesDepKey,
+    SourceLimitDepKey,
     TokenLifecycleDepKey,
     TokenVerifierDepKey,
     TokenVerifierDepPort,
@@ -37,7 +38,12 @@ from forze.application.contracts.authn import (
 )
 from forze.application.contracts.deps import Deps, DepsModule
 from forze.application.execution import WiringFinding
-from forze.application.integrations.authn import LOCKOUT_COUNTER_ROUTE, LockoutConfig
+from forze.application.integrations.authn import (
+    LOCKOUT_COUNTER_ROUTE,
+    ConfigurableSourceLimit,
+    LockoutConfig,
+    SourceLimitConfig,
+)
 from forze.base.exceptions import exc
 from forze.base.primitives import MappingConverter, StrKey, StrKeyMapping
 from forze_identity._routes import normalize_route_set as _normalize_route_set
@@ -194,8 +200,9 @@ class AuthnDepsModule(DepsModule):
     """Authn routes that check a factor again for step-up (``reauthenticate``; requires
     ``kernel.password`` unless the route is in :attr:`knowledge_factors`, and each route in
     :attr:`token_lifecycle`). Re-checks count on :attr:`lockout` per principal and on the
-    login keys the password opens, as failed logins do; without one the module refuses
-    construction unless :attr:`acknowledge_no_lockout`."""
+    login keys the password opens, as failed logins do (with :attr:`source_limit` and an
+    address, on their backstops); without one the module refuses construction unless
+    :attr:`acknowledge_no_lockout`."""
     totp: Collection[StrKey] | None = attrs.field(
         default=None,
         converter=_normalize_route_set,
@@ -307,6 +314,39 @@ class AuthnDepsModule(DepsModule):
     that a stolen session can then guess the password there unthrottled, and a password holder
     can guess second factors bounded only by each ticket's attempts."""
 
+    source_limit: SourceLimitConfig | None = attrs.field(default=None)
+    """Optional limit on failed password and passkey logins per request source (a client
+    address, IPv6 by /64). ``None`` (default) disables it. Registers ``SourceLimitDepKey`` for
+    the application's own checks, which share the budget.
+
+    With :attr:`lockout` set too, a login with a client address counts its lockout per (login,
+    source), the login alone on ``login_backstop``, and a source the account logged in from
+    within ``familiar_for`` skips the backstop. A password checked outside a login, by a
+    password change, a reauthentication or a ``password`` second factor, counts its login keys
+    on that backstop too, with no familiar skip. A call without an address (no HTTP edge) is
+    counted exactly as without a source limit."""
+
+    source_limit_counter_route: StrKey | None = attrs.field(default=None)
+    """Counter route of a store shared by the fleet; ``None`` keeps the sources in this process,
+    which gives every replica its own budget. The route must not be tenant-aware."""
+
+    _source_limiter: ConfigurableSourceLimit | None = attrs.field(
+        init=False,
+        repr=False,
+        eq=False,
+        default=attrs.Factory(
+            lambda self: (
+                ConfigurableSourceLimit(
+                    config=self.source_limit, counter_route=self.source_limit_counter_route
+                )
+                if self.source_limit is not None
+                else None
+            ),
+            takes_self=True,
+        ),
+    )
+    """The one limiter every route and ``SourceLimitDepKey`` hand out, built with the module."""
+
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
@@ -335,6 +375,13 @@ class AuthnDepsModule(DepsModule):
                     "not stop its authentication; a production posture refuses it unless an "
                     "Exempt names authn_eligibility:<route>"
                 ),
+            )
+
+        if self.source_limit_counter_route is not None and self.source_limit is None:
+            raise exc.configuration(
+                "source_limit_counter_route is set without source_limit, which would wire no "
+                "source limit at all: pass source_limit=SourceLimitConfig(...).",
+                code="source_limit_route_without_config",
             )
 
         if self.totp:
@@ -533,6 +580,10 @@ class AuthnDepsModule(DepsModule):
         )
 
         if not has_registrations:
+            # An app may limit only its own checks, such as a key unlock, with no authn route.
+            if self._source_limiter is not None:
+                return Deps.plain({SourceLimitDepKey: self._source_limiter})
+
             return Deps()
 
         if self.kernel is None:
@@ -581,6 +632,9 @@ class AuthnDepsModule(DepsModule):
         )
 
         merged: Deps = Deps()
+
+        if self._source_limiter is not None:
+            merged = merged.merge(Deps.plain({SourceLimitDepKey: self._source_limiter}))
 
         eligibility_routes = self._eligibility_routes()
         if eligibility_routes:
@@ -692,6 +746,9 @@ class AuthnDepsModule(DepsModule):
                     actor_claim=self.actor_claim,
                     lockout=self.lockout if {"password", "webauthn"} & methods_fs else None,
                     lockout_counter_route=self.lockout_counter_route,
+                    source_limit=(
+                        self._source_limiter if {"password", "webauthn"} & methods_fs else None
+                    ),
                 )
 
             routed_map: dict[object, dict[StrKey, object]] = {AuthnDepKey: authn_routes}
@@ -736,6 +793,7 @@ class AuthnDepsModule(DepsModule):
                                 ),
                                 lockout=self.lockout,
                                 lockout_counter_route=self.lockout_counter_route,
+                                source_limit=self._source_limiter,
                             )
                             for name in pl
                         },
@@ -779,6 +837,7 @@ class AuthnDepsModule(DepsModule):
                                 totp=totp_factories.get(name),
                                 webauthn=passkeys if name in wa else None,
                                 knowledge=knowledge_overrides.get(name),
+                                source_limit=self._source_limiter,
                             )
                             for name in ra
                         },
@@ -849,6 +908,7 @@ class AuthnDepsModule(DepsModule):
                                 recovery_codes=recovery_factories.get(name),
                                 webauthn=passkeys if name in wa else None,
                                 knowledge=knowledge_overrides.get(name),
+                                source_limit=self._source_limiter,
                             )
                             for name in mfa
                         },
