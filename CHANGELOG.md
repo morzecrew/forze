@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Embeddings from any `/v1/embeddings` server.** `HttpEmbeddingsDepsModule` serves `ctx.embeddings.provider(spec)`, and so vector search, from OpenAI, DashScope's compatible mode, vLLM, TEI or Ollama, with its own client and `embeddings_http_lifecycle_step`. A reply that does not fit the spec's dimensions is refused.
 
+- **S3 takes temporary credentials.** `session_token` on `s3_lifecycle_step`, `S3Client.initialize`, `S3Settings` and `S3RoutingCredentials` goes with the key pair, which it requires. A token passed this way is not refreshed.
 - **An app's documents and counters can live sealed in local SQLite files.** `SqliteDepsModule` gains `store`, `documents`, `counters` and `tx`: the document and counter contracts, with transactions, over `<store>.db` and `<store>.counters.db`, each row sealed whole by the keyring, so the identity plane runs on one machine with no database server (`SqliteDocumentAdapter`, `SqliteCounter`, `SqliteTxManager`).
 
 - **`forze schema --deps` and `--specs` take a factory.** Either may name a callable taking no arguments that returns the deps module, or the spec registry, as `forze dst`, `mock serve`, `ops` and `load run` already allow.

@@ -52,6 +52,13 @@ class S3StartupHook(LifecycleHook):
     """Secret key for authentication; ``None`` defers to the default
     botocore credential chain."""
 
+    session_token: SecretStr | None = attrs.field(
+        default=None,
+        converter=attrs.converters.optional(pydantic_secret_converter),
+        repr=False,
+    )
+    """Session token of a temporary key pair; requires both keys and is not refreshed."""
+
     config: S3Config | None = attrs.field(default=None, repr=False)
     """Optional botocore config for retries, timeouts, etc."""
 
@@ -65,6 +72,7 @@ class S3StartupHook(LifecycleHook):
             self.access_key_id,
             self.secret_access_key,
             config=self.config,
+            session_token=self.session_token,
         )
 
 
@@ -91,6 +99,7 @@ def s3_lifecycle_step(
     endpoint: str,
     access_key_id: str | None = None,
     secret_access_key: str | SecretStr | None = None,
+    session_token: str | SecretStr | None = None,
     config: S3Config | None = None,
 ) -> LifecycleStep:
     """Build a lifecycle step for S3 client init and shutdown.
@@ -101,6 +110,9 @@ def s3_lifecycle_step(
         defer to botocore's default credential chain.
     :param secret_access_key: Secret key for authentication, or ``None`` to
         defer to the chain.
+    :param session_token: Session token of a temporary key pair, or ``None``.
+        Requires both keys, and is not refreshed: once it expires, calls fail with
+        the store's ``ExpiredToken``.
     :param config: Optional botocore config.
     :returns: Lifecycle step with startup and shutdown hooks.
     """
@@ -108,6 +120,7 @@ def s3_lifecycle_step(
         endpoint=endpoint,
         access_key_id=access_key_id,
         secret_access_key=secret_access_key,
+        session_token=session_token,
         config=config,
     )
     shutdown_hook = S3ShutdownHook()
