@@ -3432,6 +3432,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#temporary-credentials" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Temporary credentials
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -6800,6 +6811,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#temporary-credentials" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Temporary credentials
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -6954,6 +6976,16 @@ keys.</p>
 <p><code>S3Settings</code> holds the endpoint, region and static credentials, refusing a half-set pair
 (an incomplete pair cannot sign, and refusing it here names the missing variable) — see
 <a href="../#connection-settings">connection settings</a>.</p>
+<h3 id="temporary-credentials">Temporary credentials<a class="headerlink" href="#temporary-credentials" title="Permanent link">&para;</a></h3>
+<p>A key pair issued with a session token (STS <code>AssumeRole</code>, or a store that copies it) passes the
+token as <code>session_token</code> to <code>s3_lifecycle_step</code>, <code>S3Client.initialize</code>, <code>S3Settings</code> or
+<code>S3RoutingCredentials</code>. A token without the pair, or a blank one, is refused.</p>
+<p>The token is not refreshed: once it expires, calls fail with the store's <code>ExpiredToken</code>. That
+suits short-lived processes and tests. A long-running process can leave the pair unset and let
+botocore's default chain find its credentials. The chain refreshes them only when it resolves a
+role, such as an assume-role profile, a web identity token or instance or container metadata.
+Static keys it finds first, in the environment, or in a shared credentials file ahead of
+instance or container metadata, are never refreshed.</p>
 <h2 id="wire-it">Wire it<a class="headerlink" href="#wire-it" title="Permanent link">&para;</a></h2>
 <p>Each storage route names a <strong>bucket</strong> and is keyed by <code>StorageSpec.name</code>:</p>
 <div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">forze.application.execution</span><span class="w"> </span><span class="kn">import</span> <span class="n">DepsRegistry</span><span class="p">,</span> <span class="n">LifecyclePlan</span>

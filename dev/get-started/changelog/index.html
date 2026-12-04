@@ -11712,6 +11712,9 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 <p><strong>Embeddings from any <code>/v1/embeddings</code> server.</strong> <code>HttpEmbeddingsDepsModule</code> serves <code>ctx.embeddings.provider(spec)</code>, and so vector search, from OpenAI, DashScope's compatible mode, vLLM, TEI or Ollama, with its own client and <code>embeddings_http_lifecycle_step</code>. A reply that does not fit the spec's dimensions is refused.</p>
 </li>
 <li>
+<p><strong>S3 takes temporary credentials.</strong> <code>session_token</code> on <code>s3_lifecycle_step</code>, <code>S3Client.initialize</code>, <code>S3Settings</code> and <code>S3RoutingCredentials</code> goes with the key pair, which it requires. A token passed this way is not refreshed.</p>
+</li>
+<li>
 <p><strong><code>forze schema --deps</code> and <code>--specs</code> take a factory.</strong> Either may name a callable taking no arguments that returns the deps module, or the spec registry, as <code>forze dst</code>, <code>mock serve</code>, <code>ops</code> and <code>load run</code> already allow.</p>
 </li>
 </ul>
