@@ -8,6 +8,7 @@ The software authenticator plays the browser.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Awaitable, Callable
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -35,7 +36,7 @@ from forze_identity.authn.adapters.webauthn_credentials import (
 )
 from forze_identity.authn.application.specs import challenge_spec, webauthn_credential_spec
 from forze_identity.authn.domain.models.webauthn import CreateWebAuthnCredentialCmd
-from forze_identity.authn.services import WebAuthnConfig
+from forze_identity.authn.services import WebAuthnConfig, WebAuthnRelyingParty
 from forze_identity.authn.testing import SoftwareAuthenticator
 from tests.support.second_factor_conformance import (
     MFA_ROUTE,
@@ -54,6 +55,15 @@ ORIGIN = "https://app.example.com"
 
 CONFIG = WebAuthnConfig(rp_id="example.com", rp_name="Example", origins={ORIGIN})
 """The test relying party: UV required, attestation ``none``."""
+
+LOCAL = "http://localhost:8400"
+"""The origin of the second relying party in :data:`TWO_RPS`."""
+
+TWO_RPS = attrs.evolve(
+    CONFIG,
+    extra_relying_parties=(WebAuthnRelyingParty(rp_id="localhost", origins={LOCAL}),),
+)
+""":data:`CONFIG` as the primary relying party, and ``localhost`` beside it."""
 
 
 def webauthn_adapter(ctx: ExecutionContext, **kwargs: Any) -> WebAuthnAdapter:
@@ -86,11 +96,12 @@ async def register(
     principal: UUID,
     *,
     label: str | None = None,
+    origin: str | None = None,
 ) -> WebAuthnCredentialInfo:
-    """Register a passkey on *device* for *principal*."""
+    """Register a passkey on *device* for *principal*, at the relying party *origin* picks."""
 
     identity = AuthnIdentity(principal_id=principal)
-    ceremony = await adapter.begin_registration(identity, label=label)
+    ceremony = await adapter.begin_registration(identity, label=label, origin=origin)
 
     return await adapter.finish_registration(
         identity,
@@ -105,10 +116,12 @@ async def assertion(
     adapter: WebAuthnAdapter,
     device: SoftwareAuthenticator,
     hint: str | None = None,
+    *,
+    origin: str | None = None,
 ) -> WebAuthnAssertionCredentials:
     """Begin a login and answer it on *device*, without verifying the answer."""
 
-    ceremony = await adapter.begin_login(hint)
+    ceremony = await adapter.begin_login(hint, origin=origin)
 
     return WebAuthnAssertionCredentials(
         ceremony_id=ceremony.ceremony_id,
@@ -120,8 +133,34 @@ async def login(
     adapter: WebAuthnAdapter,
     device: SoftwareAuthenticator,
     hint: str | None = None,
+    *,
+    origin: str | None = None,
 ) -> VerifiedAssertion:
-    return await adapter.verify_webauthn(await assertion(adapter, device, hint))
+    return await adapter.verify_webauthn(await assertion(adapter, device, hint, origin=origin))
+
+
+async def forged_at(
+    adapter: WebAuthnAdapter,
+    device: SoftwareAuthenticator,
+    origin: str,
+) -> WebAuthnAssertionCredentials:
+    """A login begun at the relying party *origin* picks, answered by *device*'s passkey of
+    another one, as a client that is not a browser writes it: the client data names *origin*
+    and the authenticator data hashes that relying party's id, so only the passkey's own
+    relying party tells the two apart."""
+
+    ceremony = await adapter.begin_login(None, origin=origin)
+    rp_id = ceremony.options["rpId"]
+    held = next(iter(device.credentials.values())).rp_id
+    device.rp_id, device.client_data = rp_id, {"origin": origin}
+
+    try:
+        credential = device.get({**ceremony.options, "rpId": held})
+
+    finally:
+        device.rp_id, device.client_data = None, {}
+
+    return WebAuthnAssertionCredentials(ceremony_id=ceremony.ceremony_id, credential=credential)
 
 
 async def outcome(call: Any) -> str:
@@ -394,3 +433,49 @@ async def run_refused_enrolment_registration_scenario(ctx: ExecutionContext, tx_
 
         right = answer(kept.options)  # type: ignore[union-attr]
         assert await outcome(mfa.verify(pending.ticket, right, registration_tx=registration_tx)) == after
+
+
+async def run_relying_party_scenario(
+    ctx: ExecutionContext,
+    forget_rp_id: Callable[[str], Awaitable[None]],
+) -> None:
+    """Each passkey stores the relying party it was registered at and reads it back. A row the
+    store holds without one, as *forget_rp_id* leaves a passkey registered before relying
+    parties were recorded, reads as the primary's: it logs in there, is listed there, and is
+    refused at another."""
+
+    adapter = webauthn_adapter(ctx, config=TWO_RPS)
+    lifecycle = lifecycle_adapter(ctx, primary_rp_id=TWO_RPS.rp_id)
+    qry = ctx.doc.query(webauthn_credential_spec)
+    principal = uuid4()
+    phone, laptop = authenticator(), authenticator(origin=LOCAL)
+
+    public = await register(adapter, phone, principal, origin=ORIGIN)
+    local = await register(adapter, laptop, principal, origin=LOCAL)
+
+    async def stored(credential_id: str) -> str | None:
+        row = await qry.find(filters={"$values": {"credential_id": credential_id}})
+        assert row is not None
+
+        return row.rp_id
+
+    async def listed() -> dict[str, str | None]:
+        return {
+            info.credential_id: info.rp_id for info in await lifecycle.list_principal(principal)
+        }
+
+    assert (await stored(public.credential_id), await stored(local.credential_id)) == (
+        "example.com",
+        "localhost",
+    )
+    assert (public.rp_id, local.rp_id) == ("example.com", "localhost")
+
+    await forget_rp_id(public.credential_id)
+
+    assert await stored(public.credential_id) is None
+    assert await listed() == {public.credential_id: "example.com", local.credential_id: "localhost"}
+    assert (await login(adapter, phone, origin=ORIGIN)).subject == str(principal)
+    assert await outcome(adapter.verify_webauthn(await forged_at(adapter, phone, LOCAL))) == (
+        "invalid_credentials"
+    )
+    assert (await login(adapter, laptop, origin=LOCAL)).subject == str(principal)

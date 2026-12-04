@@ -23,6 +23,7 @@ from forze.application.integrations.authn import webauthn_lockout_key
 
 from ..dto import (
     AuthnPrincipalRefDTO,
+    AuthnReauthenticateBeginRequestDTO,
     AuthnRenameWebAuthnCredentialDTO,
     AuthnTokenResponseDTO,
     AuthnWebAuthnCeremonyDTO,
@@ -61,6 +62,7 @@ def _credential(info: WebAuthnCredentialInfo) -> AuthnWebAuthnCredentialDTO:
         backup_state=info.backup_state,
         transports=list(info.transports),
         is_active=info.is_active,
+        rp_id=info.rp_id,
     )
 
 
@@ -86,7 +88,9 @@ class AuthnWebAuthnRegisterBegin(
     async def __call__(self, args: AuthnWebAuthnRegistrationRequestDTO) -> AuthnWebAuthnCeremonyDTO:
         identity = require_own_identity(self.resolver)
 
-        return _ceremony(await self.ceremonies.begin_registration(identity, label=args.label))
+        return _ceremony(
+            await self.ceremonies.begin_registration(identity, label=args.label, origin=args.origin)
+        )
 
 
 # ....................... #
@@ -132,7 +136,7 @@ class AuthnWebAuthnLoginBegin(Handler[AuthnWebAuthnLoginRequestDTO, AuthnWebAuth
     """Passkey ceremonies port."""
 
     async def __call__(self, args: AuthnWebAuthnLoginRequestDTO) -> AuthnWebAuthnCeremonyDTO:
-        return _ceremony(await self.ceremonies.begin_login(args.login_hint))
+        return _ceremony(await self.ceremonies.begin_login(args.login_hint, origin=args.origin))
 
 
 # ....................... #
@@ -273,8 +277,11 @@ class AuthnRevokePrincipalWebAuthnCredential(Handler[AuthnWebAuthnCredentialRefD
 
 
 @attrs.define(slots=True, kw_only=True, frozen=True)
-class AuthnReauthenticateBegin(Handler[None, AuthnWebAuthnCeremonyDTO]):
-    """Start a passkey check of the caller's own session for ``reauthenticate``.
+class AuthnReauthenticateBegin(
+    Handler[AuthnReauthenticateBeginRequestDTO | None, AuthnWebAuthnCeremonyDTO]
+):
+    """Start a passkey check of the caller's own session for ``reauthenticate``, at the relying
+    party the request's origin picks; without a request, at the only one.
 
     Refuses what ``reauthenticate`` refuses: no identity (401), a delegated one
     (``delegate_denied``), a credential naming no session (``reauthentication_unavailable``).
@@ -286,9 +293,12 @@ class AuthnReauthenticateBegin(Handler[None, AuthnWebAuthnCeremonyDTO]):
     reauthentication: ReauthenticationPort
     """Factor re-check port."""
 
-    async def __call__(self, args: None) -> AuthnWebAuthnCeremonyDTO:
-        _ = args
-
+    async def __call__(
+        self, args: AuthnReauthenticateBeginRequestDTO | None
+    ) -> AuthnWebAuthnCeremonyDTO:
         identity = require_session_identity(self.resolver)
+        origin = args.origin if args is not None else None
 
-        return _ceremony(await self.reauthentication.begin_reauthentication(identity))
+        return _ceremony(
+            await self.reauthentication.begin_reauthentication(identity, origin=origin)
+        )

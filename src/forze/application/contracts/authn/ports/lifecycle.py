@@ -55,10 +55,16 @@ class ReauthenticationPort(Protocol):  # pragma: no cover
         """
         ...
 
-    def begin_reauthentication(self, identity: AuthnIdentity) -> Awaitable[WebAuthnCeremony]:
+    def begin_reauthentication(
+        self,
+        identity: AuthnIdentity,
+        *,
+        origin: str | None = None,
+    ) -> Awaitable[WebAuthnCeremony]:
         """Start a passkey check of *identity*'s principal, bound to its session: request
-        options listing the principal's passkeys, answered to :meth:`reauthenticate` with
-        :class:`WebAuthnAssertionCredentials`.
+        options listing the principal's passkeys at the relying party *origin* picks (see
+        :meth:`WebAuthnCeremonyPort.begin_registration`), answered to :meth:`reauthenticate`
+        with :class:`WebAuthnAssertionCredentials`.
 
         :raises CoreException: ``precondition`` (``factor_unavailable``) when the route checks
             no passkeys or the principal holds none; ``authorization``
