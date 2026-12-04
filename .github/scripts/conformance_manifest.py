@@ -53,6 +53,10 @@ Usage (from the repo root):
     # after the run — did every manifested leg actually pass something?
     pytest <shard> --conformance-executed conformance-<shard>.json
     python .github/scripts/conformance_manifest.py --executed conformance-*.json
+
+    # after a partial run — only the legs declared under the shards that ran
+    python .github/scripts/conformance_manifest.py --executed conformance-data \
+        --shards tests/unit,tests/integration/test_forze_redis
 """
 
 from __future__ import annotations
@@ -66,6 +70,7 @@ import subprocess  # nosec B404 — fixed argv, no shell, used only to run pytes
 import sys
 import tempfile
 import tomllib
+import warnings
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -76,6 +81,7 @@ _CONFIG_TABLE = "conformance_manifest"
 _PACKAGE_PREFIX = "forze_"
 _CONTRACTS_PACKAGE = "forze.application.contracts"
 _MOCK_ENGINE = "mock"
+_MARKER = "conformance"
 
 _SINGLE_ENGINE = "single-engine"
 _NO_ENGINE_MATRIX = "no-engine-matrix"
@@ -342,10 +348,45 @@ def load_runs(paths: list[Path]) -> dict[tuple[str, str], LegRun]:
     return runs
 
 
+def legs_declared_under(paths: list[Path]) -> set[tuple[str, str]]:
+    """Every ``(plane, engine)`` a ``conformance`` mark spells out in the source under ``paths``.
+
+    Read from the files, not from a collection: the execution gate runs on a bare runner.
+    A mark whose keywords are not literals is invisible here, which is why a guard checks
+    that this finds every manifested leg somewhere under CI's shards.
+    """
+
+    legs: set[tuple[str, str]] = set()
+
+    for root in paths:
+        for source in sorted(root.rglob("*.py")):
+            with warnings.catch_warnings():
+                # Parsed to be read, not run: an invalid escape in a docstring is noise here.
+                warnings.simplefilter("ignore", SyntaxWarning)
+                tree = ast.parse(source.read_bytes(), filename=str(source))
+
+            for node in ast.walk(tree):
+                if not (
+                    isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Attribute)
+                    and node.func.attr == _MARKER
+                ):
+                    continue
+
+                keywords = {keyword.arg: keyword.value for keyword in node.keywords}
+                plane, engine = keywords.get("plane"), keywords.get("engine")
+
+                if isinstance(plane, ast.Constant) and isinstance(engine, ast.Constant):
+                    legs.add((str(plane.value), str(engine.value)))
+
+    return legs
+
+
 def check_legs_actually_ran(
     manifest: Manifest,
     runs: dict[tuple[str, str], LegRun],
     report: Report,
+    in_scope: set[tuple[str, str]] | None = None,
 ) -> None:
     """Every manifested leg passed at least one test somewhere.
 
@@ -357,10 +398,19 @@ def check_legs_actually_ran(
 
     Individual skips inside a leg are fine and deliberate: a check that cannot apply to an
     engine skips with a reason naming it. What must not happen is the whole leg vanishing.
+
+    ``in_scope`` narrows the check to those legs, for a partial run whose other shards
+    never started.
     """
+
+    out_of_scope = 0
 
     for plane in sorted(manifest.planes.values(), key=lambda entry: entry.name):
         for engine in plane.engines:
+            if in_scope is not None and (plane.name, engine) not in in_scope:
+                out_of_scope += 1
+                continue
+
             run = runs.get((plane.name, engine))
 
             if run is None:
@@ -382,6 +432,9 @@ def check_legs_actually_ran(
                 report.notes.append(
                     f"leg {plane.name}/{engine}: {run.passed} passed, {run.skipped} skipped"
                 )
+
+    if out_of_scope:
+        report.notes.append(f"partial run: {out_of_scope} leg(s) outside the shards that ran")
 
 
 def collect_census(destination: Path, tests_root: Path) -> Census:
@@ -828,13 +881,16 @@ def run_checks(
     return report
 
 
-def _check_executed(manifest: Manifest, paths: list[Path]) -> Report:
+def _check_executed(
+    manifest: Manifest, paths: list[Path], shards: list[Path] | None = None
+) -> Report:
     """The post-run half of the gate: did every manifested leg actually run?"""
 
     report = Report()
     runs = load_runs(paths)
+    in_scope = None if shards is None else legs_declared_under(shards)
 
-    check_legs_actually_ran(manifest, runs, report)
+    check_legs_actually_ran(manifest, runs, report, in_scope)
 
     width = max((len(plane) for plane, _ in runs), default=0)
 
@@ -917,6 +973,15 @@ def main(argv: list[str] | None = None) -> int:
             "quietly. Runs on its own — no imports, so it works on a runner without extras."
         ),
     )
+    parser.add_argument(
+        "--shards",
+        default=None,
+        metavar="DIRS",
+        help=(
+            "with --executed: comma-separated test directories of the shards that ran, for "
+            "a partial run. Only the legs a conformance mark declares under them are checked."
+        ),
+    )
     args = parser.parse_args(argv)
 
     # Scenarios live in tests/support as often as in src/, and `tests` is only importable
@@ -930,7 +995,16 @@ def main(argv: list[str] | None = None) -> int:
     manifest = load_manifest(args.pyproject)
 
     if args.executed:
-        return _report(_check_executed(manifest, args.executed), banner="Conformance execution")
+        shards = (
+            None if args.shards is None else [Path(path) for path in args.shards.split(",") if path]
+        )
+
+        if shards is not None and not all(path.is_dir() for path in shards):
+            parser.error(f"--shards names a directory that does not exist: {args.shards}")
+
+        return _report(
+            _check_executed(manifest, args.executed, shards), banner="Conformance execution"
+        )
 
     declared = contract_dep_keys()
     providers = provider_census(args.src_root)

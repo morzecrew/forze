@@ -18,8 +18,11 @@ has not gotten around to it.
 
 from __future__ import annotations
 
+import importlib.util
 import re
+import sys
 from pathlib import Path
+from types import ModuleType
 
 import yaml
 
@@ -27,7 +30,25 @@ import yaml
 
 _REPO = Path(__file__).resolve().parents[2]
 _WORKFLOW = _REPO / ".github" / "workflows" / "ci.yml"
+_SELECTOR = _REPO / ".github" / "scripts" / "ci_select_shards.py"
 _INTEGRATION = _REPO / "tests" / "integration"
+
+
+def _load_selector() -> ModuleType:
+    spec = importlib.util.spec_from_file_location("ci_select_shards", _SELECTOR)
+
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"cannot load selector script at {_SELECTOR}")
+
+    module = importlib.util.module_from_spec(spec)
+    # dataclass processing resolves the defining module via sys.modules.
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+
+    return module
+
+
+selector = _load_selector()
 
 _EXEMPTIONS: dict[str, str] = {
     "test_forze_identity_live": (
@@ -40,12 +61,9 @@ _EXEMPTIONS: dict[str, str] = {
 
 
 def _matrix_paths() -> set[str]:
-    """Every `tests/...` path the CI test matrix names."""
+    """Every `tests/...` path a CI test shard runs: the selector's list, the matrix's source."""
 
-    workflow = yaml.safe_load(_WORKFLOW.read_text(encoding="utf-8"))
-    included = workflow["jobs"]["test"]["strategy"]["matrix"]["include"]
-
-    return {str(entry["path"]) for entry in included}
+    return set(selector.SHARDS.values())
 
 
 def _integration_suites() -> set[str]:
@@ -66,8 +84,27 @@ def test_every_integration_suite_is_in_the_ci_matrix_or_triaged() -> None:
     assert not unrun, (
         "Integration suite(s) no CI job runs: "
         + ", ".join(unrun)
-        + ". Add a matrix entry in .github/workflows/ci.yml, or add an entry to "
-        "_EXEMPTIONS naming why the suite is deliberately not run there."
+        + ". Add a shard to SHARDS in .github/scripts/ci_select_shards.py, or add an entry "
+        "to _EXEMPTIONS naming why the suite is deliberately not run there."
+    )
+
+
+def test_the_test_matrix_is_the_selectors_output() -> None:
+    """The guards above check the selector's list; the matrix has to be that list.
+
+    A hand-written ``include`` beside it would be a second copy, free to drop a suite while
+    every check here still passes against the first.
+    """
+
+    workflow = yaml.safe_load(_WORKFLOW.read_text(encoding="utf-8"))
+    include = workflow["jobs"]["test"]["strategy"]["matrix"]["include"]
+    outputs = workflow["jobs"]["changes"]["outputs"]
+
+    assert include == "${{ fromJSON(needs.changes.outputs.shards) }}"
+    assert outputs["shards"] == "${{ steps.select.outputs.shards }}"
+    assert any(
+        step.get("id") == "select" and "ci_select_shards.py" in step.get("run", "")
+        for step in workflow["jobs"]["changes"]["steps"]
     )
 
 
