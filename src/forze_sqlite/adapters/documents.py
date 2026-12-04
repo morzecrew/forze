@@ -738,9 +738,9 @@ class SqliteWriteGateway[D: Document, C: BaseDTO, U: BaseDTO](
         same = written is diff
         diff[REV_FIELD] = current.rev + 1
         written = diff if same else {**written, REV_FIELD: current.rev + 1}
-        merged = await self._encode_domain_one(current)
-        merged.update(written)
-        merged = self._stored(merged)
+        # Onto the row as stored, not as read: a codec that normalizes on read would otherwise
+        # rewrite every field the write leaves alone.
+        merged = self._stored({**stored, **written})
         await self._put({pk: merged}, {pk: stored})
 
         return await self._adecode_row(merged), diff

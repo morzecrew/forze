@@ -11,7 +11,7 @@ from pathlib import Path
 from uuid import uuid4
 
 import pytest
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 
 from forze.application.contracts.crypto import FieldEncryption
 from forze.application.contracts.crypto.deps import KeyringDepKey
@@ -76,6 +76,23 @@ def _spec(name: str = "things", **kwargs: object) -> DocumentSpec[ThingRead, Thi
 UNIQUE = _spec(required_indexes=(DocumentIndex(fields=("login",), unique=True),))
 SKIP_NULL = _spec(
     "notes", required_indexes=(DocumentIndex(fields=("note",), unique=True, skip_null=True),)
+)
+
+
+class LoweringThing(Document, _Fields):
+    """Reads a login in lower case, as a codec that normalizes on read does."""
+
+    @field_validator("login")
+    @classmethod
+    def _lower(cls, value: str) -> str:
+        return value.lower()
+
+
+LOWERING = DocumentSpec(
+    name="things",
+    read=ThingRead,
+    write=DocumentWriteTypes(domain=LoweringThing, create_cmd=ThingCreate, update_cmd=ThingUpdate),
+    required_indexes=UNIQUE.required_indexes,
 )
 
 
@@ -153,6 +170,24 @@ async def test_a_stale_revision_is_refused_with_no_driver_error_behind_it(store:
         cause = cause.__cause__ or cause.__context__
 
     assert (await store.ctx.document.query(_spec()).get(created.id)).note == "1"
+
+
+async def test_a_touch_or_an_update_leaves_the_fields_it_does_not_change_as_stored(
+    store: SqliteStoreHarness,
+) -> None:
+    plain = store.ctx.document.command(UNIQUE)
+    row = await plain.create(ThingCreate(login="A", note="kept"))
+    await plain.create(ThingCreate(login="a"))
+    lowering = store.ctx.document.command(LOWERING)
+
+    # Writing back the login as read would give this row "a", which the other row holds.
+    await lowering.touch(row.id)
+    stored = await store.ctx.document.query(UNIQUE).get(row.id)
+    assert (stored.login, stored.note, stored.rev) == ("A", "kept", row.rev + 1)
+
+    await lowering.update(row.id, stored.rev, ThingUpdate(note="changed"))
+    stored = await store.ctx.document.query(UNIQUE).get(row.id)
+    assert (stored.login, stored.note, stored.rev) == ("A", "changed", row.rev + 2)
 
 
 async def test_a_batch_with_one_stale_row_writes_nothing(store: SqliteStoreHarness) -> None:
