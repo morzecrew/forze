@@ -11320,8 +11320,8 @@ attempt's unit, where row 2 gives it back. D-499 implements row 3 more fully tha
 did.
 
 Known limits, not built: an operator's `forget`, or an eviction from the in-process store, while
-a check is in flight lets that check's give-back land on the new count when it succeeds, so the
-window admits up to `threshold` extra failed attempts. IPv4
+a check is in flight lets that check's give-back land on the new count when it succeeds: up to
+`threshold` extra failed attempts per clearing, adding up over repeated clearings in a window. IPv4
 clients translated into one NAT64 /96 share one /64 source. An `AuthnOrchestrator` built by hand
 with a limiter and no `client_address` limits nothing, without a warning.
 
