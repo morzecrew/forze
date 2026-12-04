@@ -16,7 +16,8 @@ from typing import Any
 
 import pytest
 import structlog
-from fastapi import FastAPI, Response, WebSocket
+from fastapi import Depends, FastAPI, Response, WebSocket
+from fastapi.security import OAuth2AuthorizationCodeBearer, OAuth2PasswordBearer, OpenIdConnect
 from starlette.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
@@ -550,6 +551,32 @@ class TestTheDocsPage:
         policy = _client(app).get("/docs").headers["content-security-policy"]
 
         assert policy.endswith("connect-src 'self' https://api.example")
+
+    def test_the_token_endpoints_of_the_documents_oauth_schemes_are_allowed_to_connect(
+        self,
+    ) -> None:
+        app = FastAPI(docs_url=None, redoc_url=None)
+        password = OAuth2PasswordBearer(tokenUrl="https://auth.example/token")
+        code = OAuth2AuthorizationCodeBearer(
+            authorizationUrl="https://login.example/authorize",
+            tokenUrl="/token",
+            refreshUrl="https://refresh.example/token",
+        )
+        oidc = OpenIdConnect(openIdConnectUrl="https://idp.example/.well-known/openid-configuration")
+
+        @app.get("/me")
+        async def me(
+            a: str = Depends(password), b: str = Depends(code), c: str = Depends(oidc)
+        ) -> None:
+            return None
+
+        register_scalar_docs(app)
+
+        policy = _client(app).get("/docs").headers["content-security-policy"]
+
+        assert policy.endswith(
+            "connect-src 'self' https://auth.example https://refresh.example https://idp.example"
+        )
 
 
 # ....................... #

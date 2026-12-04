@@ -967,6 +967,9 @@ from the schema.
 document another route serves; an app with `openapi_url=None` must pass one. The page sends
 its own `Content-Security-Policy`, which allows Scalar's CDN and fonts, its inline script by
 hash, the origin of an absolute `openapi_url`, and the origins of the app's `servers`, which
-Scalar's requests go to, so an app's stricter policy does not blank it. A server URL with a
+Scalar's requests go to, so an app's stricter policy does not blank it. It also allows the
+token and refresh URLs of the OAuth schemes in the app's document, and each OpenID Connect
+discovery URL, which the page's sign-in fetches. A token endpoint known only from a discovery
+document is not allowed when it is on another origin. A server URL with a
 template variable, such as `https://{region}.example.com`, is left out, so the page's requests
 cannot reach it.

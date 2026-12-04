@@ -8,7 +8,7 @@ import base64
 import hashlib
 import re
 from collections.abc import Iterable
-from typing import Literal
+from typing import Any, Literal
 from urllib.parse import quote, urlsplit
 
 from fastapi import FastAPI, Request
@@ -138,10 +138,29 @@ def _origin(url: str) -> str | None:
     return f"{parts.scheme}://{parts.netloc}"
 
 
+def _auth_urls(app: Any) -> list[str]:
+    """The URLs the page's sign-in fetches, as *app*'s document declares them: each OAuth
+    flow's ``tokenUrl`` and ``refreshUrl``, and each OpenID Connect discovery URL."""
+
+    schema = app.openapi() if callable(getattr(app, "openapi", None)) else {}
+    schemes = (schema.get("components") or {}).get("securitySchemes") or {}
+    urls: list[str] = []
+
+    for scheme in schemes.values():
+        if scheme.get("type") == "openIdConnect":
+            urls.append(str(scheme.get("openIdConnectUrl", "")))
+
+        elif scheme.get("type") == "oauth2":
+            for flow in (scheme.get("flows") or {}).values():
+                urls += [str(flow[key]) for key in ("tokenUrl", "refreshUrl") if flow.get(key)]
+
+    return urls
+
+
 def _content_security_policy(html: str, document_url: str, servers: Iterable[str] = ()) -> str:
     """The page's own ``Content-Security-Policy``: Scalar from its CDN, the page's inline
     blocks by hash, Scalar's fonts, and connections to this origin, the document's, and the
-    app's API servers, which the page's requests go to.
+    origins of *servers*, which the page's requests go to.
 
     The page sets it itself, so an app's stricter policy, which an edge guard adds only to a
     response without one, does not break it.
@@ -245,7 +264,7 @@ def scalar_docs(
     )
     api_servers = [str(server.get("url", "")) for server in getattr(request.app, "servers", [])]
     res.headers["Content-Security-Policy"] = _content_security_policy(
-        bytes(res.body).decode(), document_url, api_servers
+        bytes(res.body).decode(), document_url, api_servers + _auth_urls(request.app)
     )
 
     return res
