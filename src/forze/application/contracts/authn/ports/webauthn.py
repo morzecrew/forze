@@ -20,13 +20,21 @@ class WebAuthnCeremonyPort(Protocol):  # pragma: no cover
         identity: AuthnIdentity,
         *,
         label: str | None = None,
+        origin: str | None = None,
     ) -> Awaitable[WebAuthnCeremony]:
         """Start registering a passkey for the identity's principal.
 
         :param label: Human label stored with the passkey.
-        :returns: Creation options whose ``excludeCredentials`` lists the principal's passkeys.
+        :param origin: The origin of the page the ceremony is for, as the browser sends it in
+            ``Origin``; it picks the relying party when the configuration serves several, and
+            is not read otherwise. It only selects: the answer is checked against the relying
+            party picked.
+        :returns: Creation options whose ``excludeCredentials`` lists the principal's passkeys
+            at the relying party.
         :raises CoreException: ``validation`` (``webauthn_registration_failed``) when the
-            principal holds the most passkeys allowed.
+            principal holds the most passkeys allowed there; ``validation``
+            (``webauthn_origin_required``, ``webauthn_origin_unknown``) for no origin, or one no
+            relying party serves, while the configuration serves several.
         """
         ...
 
@@ -43,14 +51,25 @@ class WebAuthnCeremonyPort(Protocol):  # pragma: no cover
         """
         ...
 
-    def begin_login(self, login_hint: str | None) -> Awaitable[WebAuthnCeremony]:
+    def begin_login(
+        self,
+        login_hint: str | None,
+        *,
+        origin: str | None = None,
+    ) -> Awaitable[WebAuthnCeremony]:
         """Start a passkey login.
 
         :param login_hint: ``None`` for a usernameless login with a discoverable passkey;
             otherwise the login whose passkeys the options list, when the configuration allows
             hints.
+        :param origin: The origin of the page the ceremony is for, as the browser sends it in
+            ``Origin``; it picks the relying party when the configuration serves several, and
+            is not read otherwise. It only selects: the answer is checked against the relying
+            party picked.
         :raises CoreException: ``validation`` (``webauthn_login_hint_disabled``) for a hint
-            while hints are off, whatever the login.
+            while hints are off, whatever the login; ``validation``
+            (``webauthn_origin_required``, ``webauthn_origin_unknown``) as
+            :meth:`begin_registration`.
         """
         ...
 
