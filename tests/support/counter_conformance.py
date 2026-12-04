@@ -322,6 +322,32 @@ async def check_the_value_domain_is_int64(h: CounterHarness) -> None:
 # ....................... #
 
 
+async def check_a_non_integer_is_never_a_counter_value(h: CounterHarness) -> None:
+    """``bool`` is an ``int`` to Python and ``True`` sits inside the range, so a range check
+    alone lets a counter hold ``True``. Refused as a precondition, before anything is stored,
+    as a float is."""
+
+    suffix = h.suffix("bool")
+    await h.counter.reset(5, suffix=suffix)
+
+    for write in (
+        lambda: h.counter.reset(True, suffix=suffix),
+        lambda: h.counter.reset(False, suffix=suffix),
+        lambda: h.counter.reset(1.5, suffix=suffix),
+    ):
+        with pytest.raises(CoreException) as refused:
+            await write()
+
+        assert refused.value.kind is ExceptionKind.PRECONDITION
+
+    value = await h.counter.incr(by=0, suffix=suffix)
+
+    assert (value, type(value)) == (5, int), "nothing was stored"
+
+
+# ....................... #
+
+
 async def check_suffixes_are_independent_partitions(h: CounterHarness) -> None:
     one, two = h.suffix("part1"), h.suffix("part2")
 
@@ -640,6 +666,7 @@ COUNTER_BATTERY: tuple[Check, ...] = (
     check_a_reset_outside_the_domain_is_refused_before_it_is_stored,
     check_the_value_domain_is_int64,
     check_crossing_the_ceiling_is_refused_whole,
+    check_a_non_integer_is_never_a_counter_value,
     check_suffixes_are_independent_partitions,
     check_tenants_and_suffixes_are_four_disjoint_sequences,
     check_the_frozen_allocation_script_gives_one_answer,

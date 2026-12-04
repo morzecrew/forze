@@ -212,6 +212,36 @@ COUNTER_DIVERGENCES: tuple[PlaneDivergence, ...] = (
     ),
     PlaneDivergence(
         plane="counter",
+        name="boolean-is-not-a-counter-value",
+        observed=(
+            EngineBehaviour(engine="mock", behaviour="reset(True) stored and returned True"),
+            EngineBehaviour(
+                engine="mongo",
+                behaviour="reset(True) stored a BSON boolean, which a later $inc refuses",
+            ),
+            EngineBehaviour(
+                engine="firestore", behaviour="reset(True) stored a boolean and returned True"
+            ),
+            EngineBehaviour(engine="postgres", behaviour="reset(True) raised internal"),
+            EngineBehaviour(engine="redis", behaviour="reset(True) raised infrastructure"),
+            EngineBehaviour(
+                engine="sqlite",
+                behaviour="refused a bool as precondition, with a guard of its own",
+            ),
+        ),
+        resolution=DivergenceResolution.UNIFIED,
+        reason=(
+            "A bool is an int to Python and True is inside the range, so the shared range "
+            "check let it through. The shared check now refuses it as a precondition, so "
+            "every adapter refuses reset(True) before anything is stored."
+        ),
+        probe=(
+            "tests/unit/test_forze_mock/test_mock_counter_conformance.py::"
+            "test_counter_battery[check_a_non_integer_is_never_a_counter_value]"
+        ),
+    ),
+    PlaneDivergence(
+        plane="counter",
         name="tenant-and-route-live-in-the-key",
         observed=(
             EngineBehaviour(

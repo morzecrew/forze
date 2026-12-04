@@ -56,7 +56,16 @@ def validate_counter_value(value: int, *, operation: str) -> None:
     translate the backend's own overflow refusal; this is the half that can be checked
     early, and checking it early is what stops a backend accepting a write that only breaks
     the *next* caller.
+
+    A ``bool`` is refused as a precondition too: it is an ``int`` to Python and inside the
+    range, so without this a counter could hold ``True``.
     """
+
+    if type(value) is bool or not isinstance(value, int):
+        raise exc.precondition(
+            f"Counter {operation} was given {value!r}; a counter holds an integer.",
+            details={"operation": operation},
+        )
 
     if not COUNTER_MIN_VALUE <= value <= COUNTER_MAX_VALUE:
         raise counter_out_of_range(value, operation=operation)

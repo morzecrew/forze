@@ -185,14 +185,6 @@ class SqliteCounter(CounterPort, CounterAdminPort):
             current = await self._live_value(ref, row, now)
             value, expires, keep = compute(current)
             validate_counter_value(value, operation=operation)
-
-            # A bool passes the range check as 0 or 1, and would be stored as JSON true.
-            if isinstance(value, bool):
-                raise exc.precondition(
-                    f"Counter {operation} would store {value!r}; a counter holds an integer",
-                    details={"operation": operation},
-                )
-
             expires_ms = row[0] if keep else (None if expires is None else _deadline_ms(expires))
             blob = await self.cipher.encrypt(
                 encode_payload({"suffix": suffix, "value": value}),

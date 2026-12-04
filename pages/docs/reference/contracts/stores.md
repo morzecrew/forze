@@ -75,7 +75,8 @@ because one shared conformance battery asserts them against each:
 - an untouched counter reads as **0**, so the first `incr()` returns 1;
 - values are **signed 64-bit**. An allocation or reset that would leave that range is
   refused and the stored value is unchanged — never wrapped, never clamped. A `reset`
-  is checked before it is stored, so it cannot succeed and break the *next* allocation;
+  is checked before it is stored, so it cannot succeed and break the *next* allocation.
+  A counter holds an integer, never a `bool`: `reset(True)` is refused (`precondition`);
 - counters are **not** required to be non-negative: `decr` below zero is legal, and a
   negative `by` is an ordinary decrease;
 - `incr(by=0)` returns the current value without moving it — the one read the port offers.
