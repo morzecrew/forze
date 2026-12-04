@@ -102,11 +102,21 @@ class S3ConnectionOpts:
     *secret_access_key* are ``None``, the client defers to botocore's default
     credential chain (environment variables, shared config/credentials files,
     container/instance roles). Providing only one of the two is rejected.
+
+    *session_token* goes with a temporary key pair (STS ``AssumeRole`` and stores
+    that copy it) and is refused without the pair: it cannot sign alone, and the
+    chain would pair it with credentials it does not belong to. It is not
+    refreshed; once it expires, calls fail with the store's ``ExpiredToken``.
     """
 
     endpoint: str
     access_key_id: str | None = attrs.field(default=None, repr=False)
     secret_access_key: SecretStr | None = attrs.field(
+        default=None,
+        repr=False,
+        converter=attrs.converters.optional(pydantic_secret_converter),
+    )
+    session_token: SecretStr | None = attrs.field(
         default=None,
         repr=False,
         converter=attrs.converters.optional(pydantic_secret_converter),
@@ -120,4 +130,15 @@ class S3ConnectionOpts:
             raise exc.configuration(
                 "S3 static credentials require both access_key_id and "
                 "secret_access_key; provide both or neither (credential chain)"
+            )
+
+        if self.session_token is not None and self.access_key_id is None:
+            raise exc.configuration(
+                "S3 session_token requires access_key_id and secret_access_key; "
+                "a session token cannot sign without its key pair"
+            )
+
+        if self.session_token is not None and not self.session_token.get_secret_value().strip():
+            raise exc.configuration(
+                "S3 session_token is blank; pass the token issued with the key pair, or None"
             )

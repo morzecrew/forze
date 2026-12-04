@@ -107,7 +107,7 @@ only in the code, which is the failure this log exists to prevent.
 | [0094](0094-several-webauthn-relying-parties.md) | Several WebAuthn relying parties on one authn route | 📝 Draft | Passkeys at several names of one app, such as `localhost` and a public host: the page's origin picks the relying party, and each passkey is stored, offered and accepted only at its own. |
 | [0095](0095-per-source-limits-on-credential-checks.md) | Per-source limits on credential checks | 🚧 In progress | A cap on failed credential checks per client address (IPv6 by /64), reserved before each check, and a first-factor lockout counted per (login, source) so a stranger cannot lock the account owner out. |
 | [0096](0096-edge-guard.md) | Edge guard: Host allowlist, Origin on every unsafe request, body caps and secure headers | 📝 Draft | An edge guard for a browser-facing app: a Host allowlist, Origin on every unsafe request, per-route body caps and secure headers, each refusal rendered with its own code. |
-| [0097](0097-storage-credentials-at-runtime-and-a-directory-backend.md) | Storage credentials at runtime, per named storage, and a directory backend | 📝 Draft | Object storage whose credentials arrive after boot: a client per named storage with a credentials provider and a clear refusal, S3 session tokens, and RFC 0012's directory backend un-parked. |
+| [0097](0097-storage-credentials-at-runtime-and-a-directory-backend.md) | Storage credentials at runtime, per named storage, and a directory backend | 🚧 In progress | Object storage whose credentials arrive after boot: a client per named storage with a credentials provider and a clear refusal, S3 session tokens, and RFC 0012's directory backend un-parked. |
 
 ## Status legend
 
