@@ -12434,9 +12434,11 @@ nineteen `discovery`, six `spec-gap`, one `irreducible`.
   versioned in one transaction; a higher version is refused (`sqlite_store_newer`) untouched;
   version 0 holding tables is refused, and so is a negative version (`sqlite_store_unopenable`,
   untouched). There are no migrations yet: format 1 is the first.
-- **Row 16, honored.** A store that does not open is refused (`sqlite_store_unopenable`) and
-  its bytes are unchanged (`test_a_store_sealed_under_a_recreated_key_file_is_refused_untouched`);
-  nothing is renamed or set aside.
+- **Row 16, honored.** A store whose key or format does not open is refused
+  (`sqlite_store_unopenable`) and its bytes are unchanged
+  (`test_a_store_sealed_under_a_recreated_key_file_is_refused_untouched`); nothing is renamed or
+  set aside. An I/O failure, such as a store path that is a directory, is `sqlite_store_failed`
+  instead (D-569, `test_a_store_path_that_is_a_directory_is_a_store_failure`).
 - **Row 28, met by its own change.** The purge of expired sessions is #1065 (Unit 58). P1
   should not ship in a release before it merges; until then the docs here say that nothing
   deletes expired sessions.
