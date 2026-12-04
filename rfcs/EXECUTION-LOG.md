@@ -11180,7 +11180,10 @@ runtime's handling, the Postgres contribution and expectations, the lifecycle mo
 `documents`/`specs`, the refusal message, tests and docs. Rows 5 and 8 were `OPEN` and are settled
 here; rows 4 and 14 are departed from. No `LOCKED` row was departed from.
 
-**Drift count: 0.** Six entries, D-523 to D-528: three `spec-gap`, three `discovery`.
+**Drift count: 2.** Eleven entries, D-523 to D-528 and D-542 to D-546: six `spec-gap`, three
+`discovery`, two `drift`. An independent review of the PR found nine issues, among them a runtime
+that no longer built when its client was opened outside the plan, and a partitioned introspector
+whose routes passed the production check unvalidated; D-542 to D-546 record the fixes.
 
 ## D-523 — A contributed step orders after the pool through the existing `postgres.client` capability
 
@@ -11268,6 +11271,125 @@ here; rows 4 and 14 are departed from. No `LOCKED` row was departed from.
 - **Class:** `discovery`: the runtime is frozen, and every reader of `runtime.lifecycle` would
   otherwise miss a step that runs.
 - **Proposed row:** none.
+
+## D-542 — A contributor sees the plan, and decides which of its checks the plan meets
+
+- **Touches:** rows 2, 4, 12; review findings 1 (no step provides `postgres.client`) and 2 (a
+  partitioned introspector behind a step that claims its routes).
+- **Built:** `LifecycleContributor.lifecycle_steps(specs, plan)` and
+  `startup_expectations(specs, plan)`. The first gets the plan as passed; the second gets the
+  plan with every contributed step, and returns only the findings that stand: the runtime no
+  longer filters them by `covers`, so a module can refuse to trust a step. `PostgresDepsModule`
+  adds no step when no step of the plan provides `postgres.client`; its framework routes then
+  carry the rule `not validated at startup: no startup step provides postgres.client`, which
+  row 6 handles (logged outside production, refused in it unless exempted). Behind a partitioned
+  introspector every route is a finding whatever a step covers, which closes both the
+  `documents=` path and a hand-built `schema_specs=` on such a client: the fail-closed option
+  for the latter, since `PostgresLifecycleModule` cannot see the partition key without
+  `documents=`. With `documents=` on a partitioned module the step also covers nothing, so its
+  `covers` stays truthful.
+- **Evidence:** `tests/unit/test_forze_postgres/test_startup_schema_checks.py::TestAClientOpenedOutsideThePlan`, `::TestAPartitionedIntrospector`, `::TestTheFrameworkStep::test_none_when_no_step_provides_the_client`; `tests/unit/test_forze/application/execution/test_lifecycle_contributors.py::TestContributedSteps::test_a_contributed_step_joins_the_plan_after_the_step_it_requires` (the plan a contributor is given).
+- **Class:** `spec-gap`, from a review of the PR: the RFC's protocol passes only the specs, and its expectations are
+  filtered by `covers` alone; neither the client a check runs after nor a step that covers a
+  route it will skip was considered.
+- **Proposed row:** amend row 2: "`LifecycleContributor.lifecycle_steps(specs, plan)` gets the
+  plan as passed; a module adds no step whose requirements the plan cannot meet, and reports its
+  routes instead." Amend row 4: "`startup_expectations(specs, plan)` returns the findings that
+  stand for the plan with every contributed step; the module decides which `covers` it trusts."
+  Amend row 12: "...its routes are findings whatever a step covers."
+
+## D-543 — One check after the migrations; a rebuilt runtime adds no second one
+
+- **Touches:** rows 2, 5, 7; review findings 5 (a hand-built hook step without `covers`),
+  6 (`ExecutionRuntime(lifecycle=rt.lifecycle, ...)` refused a duplicate id) and 7 (framework
+  and application routes in separate steps; no way to order the checks after a migration step).
+- **Built:** `PostgresDepsModule` adds a step over the framework routes the plan does not
+  already cover. So `PostgresLifecycleModule(documents=, specs=)` now validates every bound
+  route, framework ones included, in one step, and the deps module adds nothing; one boot names
+  every drifted table. A runtime rebuilt from `rt.lifecycle` finds the framework routes covered
+  by the step it carries and adds no second one, so `runtime.lifecycle` keeps returning the
+  merged plan (the round-trip option, not a separate property). Ordering: new
+  `GraphStep.after`, capabilities a step runs after when some step provides them, with no error
+  when none does; the schema-check builder sets `after=(POSTGRES_MIGRATIONS_CAPABILITY,)`
+  (`"postgres.migrations"`, exported from `forze_postgres`), so an application's migration step
+  that provides it runs first on every path (contributed, `documents=`, `schema_specs=`), in
+  concurrent waves too. A soft edge in the graph builder was preferred over a contributor that
+  adds `requires` only when it sees a provider: the `documents=` and `schema_specs=` steps are
+  built by a lifecycle module that never sees the plan. Finding 5: no builder change; a
+  migration step providing the capability removes the reason to hand-build the step (adding
+  `depends_on`), and the docs and the builder's docstring say a hand-built step sets `covers`.
+  The owned-table check and the catalog warmup do not take `after`; out of this scope.
+- **Evidence:** `tests/unit/test_forze_postgres/test_startup_schema_checks.py::TestOneCheckAfterTheMigrations` (one step, one boot naming both, the check after `migrate` for the framework and `documents=` paths, the rebuilt runtime); `tests/unit/test_forze/application/execution/test_planning_builders.py::TestGraphFromSequence::test_after_*`; `tests/integration/test_forze_postgres/test_pg_startup_schema_checks.py::test_one_boot_names_a_drifted_framework_table_and_an_application_one`. The rebuilt-runtime test passed once the previous group's coverage skip landed; it fails when that skip is reverted (sabotage pass).
+- **Class:** `drift` and `spec-gap`, from a review of the PR: `spec-gap` for rows 5 and 7 (a migration step and a plan read back were not
+  considered; row 7's split made one boot stop at the first step) and drift for row 2, whose
+  "a duplicate step id is refused" still holds for a genuine collision but no longer for a
+  contributed step whose routes are already covered.
+- **Proposed row:** amend row 5: "The contributed step requires `postgres.client` and runs
+  `after` `postgres.migrations` when a step provides it." Amend row 7: "`documents=` validates
+  every bound route, framework ones included, in one step; the deps module adds a step only
+  for framework routes no step covers." Amend row 2: "...A duplicate step id is refused; a
+  module adds no step for checks the plan already makes."
+
+## D-544 — The refusal names both fixes; a per-request relation has its own rule
+
+- **Touches:** rows 6 (`LOCKED`, honoured: the posture's handling is unchanged, only the text),
+  11, 12, 13; review findings 3 (the refusal ended "Fix the settings, or declare the
+  environment non-production") and 4 (a route on a per-tenant relation got the generic rule,
+  whose fix cannot clear it).
+- **Built:** `refuse_findings` now ends "Fix each one, exempt it by its target with
+  `Exempt(target=..., reason=...)`, or declare the environment non-production", for every
+  posture refusal. The other fix is in the Postgres rule itself: the generic rule is now
+  `not validated at startup; wire PostgresLifecycleModule(documents=, specs=)`. Two rules name
+  causes no wiring fixes and say so: `...: the introspector is partitioned, so only an Exempt
+  accepts it` and the new `...: its relation is resolved per request, so only an Exempt accepts
+  it`, for a route whose read, write or history relation is dynamic and that no step covers.
+  Rule order: partitioned, covered (no finding), per-request, no registry, no client step,
+  generic. The docs table lists all five.
+- **Evidence:** `tests/unit/test_forze_postgres/test_startup_schema_checks.py::TestEveryRouteIsExpected::test_the_refusal_names_both_fixes`, `::test_a_route_on_a_per_request_relation_names_why_only_an_exemption_accepts_it`, `::test_one_finding_per_route_naming_the_cause`; `tests/unit/test_forze/application/execution/test_lifecycle_contributors.py::TestExpectationsNoStepCovers::test_production_refuses_each_one` (seen failing against the previous refusal text).
+- **Class:** `spec-gap`, from a review of the PR: row 13 fixes the target, but no row says what a refusal or a rule tells
+  the operator to do, and row 12's cause list omits the dynamic relation that
+  `postgres_document_schema_specs` already skipped.
+- **Proposed row:** amend row 13: "...Each rule names its cause; a cause no wiring fixes says
+  that only an `Exempt` accepts it, and the posture refusal names `Exempt`." Add to row 12:
+  "A route on a dynamic relation that no step covers is a finding with its own rule."
+
+## D-545 — The release table is keyed by read model, and lists every later column
+
+- **Touches:** row 8 (`OPEN`, settled again); review finding 8 (the audit table's 0.25.0
+  columns were missing, and a key by spec name misses a renamed spec).
+- **Built:** `FRAMEWORK_COLUMNS_SINCE` is keyed by the read model's import path, matched over
+  the model's MRO by `framework_columns_since`, so a renamed spec and a subclassed model keep the
+  hint; it no longer depends on the spec being catalogued `FRAMEWORK`. A CHANGELOG sweep for
+  columns added to a forze-owned document table after its first release found three: the
+  role-binding table's `scope_tenant_id` (0.25.0), the audit table's `actor_ids` (0.10.0; the
+  trail shipped in 0.9.0) and `surface`, `execution_id`, `correlation_id` (0.25.0), and the API-key
+  account table's `actor_principal_id`, `hint`, `label` (0.4.0; releases checked with
+  `git tag --contains`). Columns added to store tables (durable runs, outbox, idempotency,
+  counters) are out of scope: store tables keep their opt-in check (row 9). The versioned
+  correction's `subject_id`/`actor_ids` (0.10.0) were left out: its read model is the
+  application's, not forze's. The refusal now names columns one release added together
+  (`a, b were added in forze 0.25.0; ...`) instead of one sentence per column.
+- **Evidence:** `tests/unit/test_forze_postgres/test_startup_schema_checks.py::TestTheReleaseAFrameworkColumnArrivedIn` (each key imports and names fields of its model; role bindings, API keys, audit; a renamed audit spec catalogued `AUTHOR`; an application model carries none; columns named together).
+- **Class:** `drift`, from a review of the PR: row 8 was settled as "keyed by spec name" in D-524, which misses a
+  renamed spec; the table also missed entries.
+- **Proposed row:** settle row 8: "The release each later column of a forze-owned document table
+  arrived in is recorded in `forze_postgres`, keyed by the import path of the read model and
+  matched over its MRO."
+
+## D-546 — `check_wiring` on a context without a runtime carries no startup-check finding
+
+- **Touches:** row 14; review finding 9 (`check_wiring` through
+  `forze.testing.context_from_modules` misses the findings, and its docstring suggested that
+  route for tests).
+- **Built:** docs only, as the review allowed. The `check_wiring` docstring keeps
+  `runtime.scope_deps` as the example and says a context built without a runtime checks
+  resolution only; the production-posture page and the wiring page say the same. A code fix is
+  not trivial: `context_from_modules` has no lifecycle plan to judge a check against.
+- **Evidence:** `src/forze/application/execution/operations/wiring.py` (`check_wiring` docstring), `pages/docs/running-in-prod/production-posture.md`, `pages/docs/writing-operation/wiring.md`.
+- **Class:** `spec-gap`, from a review of the PR: row 14 carries the findings on the frozen registry, but no row says
+  which contexts see them.
+- **Proposed row:** amend row 14: "...Only a context resolved from the runtime's `scope_deps`
+  carries the unmet expectations; one built from modules alone has no plan."
 
 ## Close-out: `LOCKED` rows
 
