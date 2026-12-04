@@ -12046,7 +12046,7 @@ that passed the first factor. Wrong second factors count toward no backstop, as 
 A `TotpAdapter`, `ReauthenticationAdapter`, `PasswordLifecycleAdapter` or `MfaAdapter` built by
 hand with a limiter and no `client_address` limits nothing, as the orchestrator does (Unit 59).
 
-**Drift count: 0.** Five entries, D-585 to D-589: three `spec-gap`, two `discovery`.
+**Drift count: 0.** Six entries, D-585 to D-590: three `spec-gap`, three `discovery`.
 
 ## D-585 — A ticket counts on its login's pair, in a field of its own, and the completing step resets and marks it
 
@@ -12156,3 +12156,45 @@ hand with a limiter and no `client_address` limits nothing, as the orchestrator 
   failed five tests each.
 - **Class:** `discovery`.
 - **Proposed row:** none.
+
+## D-590 — A passed check's lockout bookkeeping never undoes the check
+
+- **Touches:** §5.7 "Success" and "MFA tickets", row 16 (`ASSUMED`, kept: a counter error at
+  the gate still refuses), RFC 0086 row 75.
+- **Built:** `settle_success(check)`, exported from `forze.application.integrations.authn`,
+  wraps the bookkeeping a passed check runs: an `infrastructure` or `timeout` error is logged
+  as one warning and swallowed, so the check stands and its keys keep their failures until
+  their window ends; any other error propagates. Three paths use it:
+  - `MfaAdapter._complete` resets the ticket's key or pair and marks the pair familiar after
+    the ticket is spent and the factor used: a TOTP step, a recovery code, a TOTP credential or
+    a passkey stored at enrolment. The reset predates this PR, and the familiar mark made it two
+    writes. Before, an outage there raised in place of the login, and neither the ticket nor
+    the factor could be presented again. `begin`'s immediate completion shares the method.
+  - `MockPasswordLifecyclePort.change_password` reset its keys after it stored the new
+    password.
+  - `PasswordLifecycleAdapter.change_password` resets before it commits, so a retry worked
+    there. It uses the helper too, so both planes answer an outage the same way.
+
+  Left as it was, because a retry works:
+  - Reauthentication's password re-check spends nothing before its reset.
+  - Its TOTP and passkey re-checks spend the code's step or the ceremony, but run no success
+    bookkeeping. A recovery code is refused and never spent.
+  - The TOTP confirmation stores its credential and runs no success bookkeeping.
+  - The login orchestrator's single-factor success spends nothing a retry needs: a password
+    login can be repeated, and a passkey login is one new ceremony away.
+- **Evidence:** the tests below failed before the fix, seven cases in all:
+  - `test_mfa_adapter.py::TestCompletionOutage::test_an_outage_resetting_the_keys_still_completes_the_login`
+    (TOTP, recovery code, TOTP enrolment);
+  - `test_passkey_factors.py::test_an_outage_resetting_the_keys_still_completes_a_passkey_enrolment`;
+  - `test_source_limit_wiring.py::test_an_outage_resetting_the_keys_still_changes_the_password`
+    (identity and mock);
+  - `::test_an_outage_marking_the_pair_familiar_still_completes_the_login`.
+
+  Guards that passed before the fix: `::test_any_other_error_resetting_the_keys_propagates`
+  (identity and mock) and its MFA twin. Sabotage: the helper swallowing nothing, swallowing
+  every error or logging nothing, and each of the four writes moved outside it, failed one to
+  seven tests each.
+- **Class:** `discovery`, from a review of the PR.
+- **Proposed row:** new, `ASSUMED` — a passed check's lockout bookkeeping (key resets, the
+  familiar mark) is best-effort: an `infrastructure` or `timeout` error is logged once and the
+  check stands; any other error propagates. A counter that is down still refuses at the gate.
