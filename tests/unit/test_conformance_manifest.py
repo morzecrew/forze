@@ -449,6 +449,84 @@ def test_the_executed_mode_needs_no_project_imports() -> None:
     assert "provider_census" not in body
 
 
+# ....................... #
+# Partial runs: --shards
+
+
+def _write_marks(directory: Path, *legs: tuple[str, str]) -> Path:
+    directory.mkdir(parents=True, exist_ok=True)
+    body = "import pytest\n\n" + "".join(
+        f'@pytest.mark.conformance(plane="{plane}", engine="{engine}")\n'
+        f"def test_{plane}_{engine}():\n    pass\n\n"
+        for plane, engine in legs
+    )
+    (directory / "test_legs.py").write_text(body, encoding="utf-8")
+
+    return directory
+
+
+def test_the_static_scan_reads_marks_in_decorators_and_pytestmark(tmp_path: Path) -> None:
+    shard = _write_marks(tmp_path / "decorated", ("counter", "postgres"))
+    (shard / "test_module.py").write_text(
+        'import pytest\npytestmark = pytest.mark.conformance(engine="redis", plane="counter")\n',
+        encoding="utf-8",
+    )
+
+    assert checker.legs_declared_under([shard]) == {("counter", "postgres"), ("counter", "redis")}
+
+
+def test_a_partial_run_checks_only_the_legs_its_shards_declare() -> None:
+    """The postgres leg lives in a shard that did not run: not a finding on this run."""
+
+    report = checker.Report()
+    checker.check_legs_actually_ran(
+        _manifest(planes=[_plane()]),
+        {("counter", "mock"): _run(passed=12)},
+        report,
+        in_scope={("counter", "mock")},
+    )
+
+    assert not report.violations
+    assert any("1 leg(s) outside the shards that ran" in note for note in report.notes)
+
+
+def test_a_partial_run_still_fails_an_in_scope_leg_that_did_not_run() -> None:
+    report = checker.Report()
+    checker.check_legs_actually_ran(
+        _manifest(planes=[_plane()]),
+        {("counter", "mock"): _run(passed=12)},
+        report,
+        in_scope={("counter", "mock"), ("counter", "postgres")},
+    )
+
+    assert "engine 'postgres': no shard ran this leg" in _violations(report)
+
+
+def test_main_shards_narrows_the_executed_check(tmp_path: Path) -> None:
+    pyproject = tmp_path / "pyproject.toml"
+    pyproject.write_text(
+        "[tool.conformance_manifest.planes.counter]\n"
+        'scenario = "x:y"\ndep_keys = ["counter"]\nengines = ["mock", "postgres"]\n',
+        encoding="utf-8",
+    )
+    unit = _write_marks(tmp_path / "unit", ("counter", "mock"))
+    postgres = _write_marks(tmp_path / "postgres", ("counter", "postgres"))
+    data = tmp_path / "data"
+    data.mkdir()
+    (data / "conformance-unit.json").write_text(
+        json.dumps({"legs": [{"plane": "counter", "engine": "mock", "passed": 4}]}),
+        encoding="utf-8",
+    )
+    argv = ["--executed", str(data), "--pyproject", str(pyproject)]
+
+    assert checker.main([*argv, "--shards", str(unit)]) == 0
+    assert checker.main([*argv, "--shards", f"{unit},{postgres}"]) == 1
+    assert checker.main(argv) == 1, "without --shards every leg is required, as before"
+
+    with pytest.raises(SystemExit):
+        checker.main([*argv, "--shards", str(tmp_path / "missing")])
+
+
 # ----------------------- #
 # Divergence probes
 

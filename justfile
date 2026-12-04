@@ -290,7 +290,7 @@ quality strict="false":
     just _uv_cmd "Sealed sort" {{ strict }} pytest "tests/unit/test_sealed_sort_guard.py" -q
     just _uv_cmd "Mock coverage" {{ strict }} pytest "tests/unit/test_mock_coverage_guard.py" -q
     just _uv_cmd "Conformance" {{ strict }} python .github/scripts/conformance_manifest.py --collect
-    just _uv_cmd "CI matrix" {{ strict }} pytest "tests/unit/test_ci_matrix_guard.py" -q
+    just _uv_cmd "CI matrix" {{ strict }} pytest "tests/unit/test_ci_matrix_guard.py" "tests/unit/test_ci_select_shards.py" -q
     just _uv_cmd "Gitmoji excerpt" {{ strict }} pytest "tests/unit/test_gitmoji_excerpt_guard.py" -q
     just _uv_cmd "Docs floors" {{ strict }} python .github/scripts/docs_floors.py
     just _uv_cmd "Docs snippets" {{ strict }} python -m tools.docs_snippets
