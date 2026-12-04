@@ -1,4 +1,5 @@
 from collections.abc import Awaitable, Sequence
+from datetime import datetime
 from typing import Protocol, final
 from uuid import UUID
 
@@ -185,6 +186,22 @@ class TokenLifecyclePort(Protocol):  # pragma: no cover
         family_id: UUID,
     ) -> Awaitable[None]:
         """Revoke every live session of one rotation family."""
+        ...
+
+
+# ....................... #
+
+
+class SessionPurgePort(Protocol):  # pragma: no cover
+    """Delete expired sessions a token lifecycle keeps outside the ``session_spec`` documents.
+
+    Registered by such a lifecycle so the session purge reaches its sessions as it reaches
+    those documents, by the same retention past expiry.
+    """
+
+    def purge_expired_sessions(self, *, limit: int, before: datetime) -> Awaitable[int]:
+        """Delete up to *limit* sessions whose expiry is at or before *before*, earliest first;
+        how many were deleted."""
         ...
 
 

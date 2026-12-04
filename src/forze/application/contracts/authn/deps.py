@@ -19,6 +19,7 @@ from .ports import (
     ReauthenticationPort,
     RecoveryCodesPort,
     RevocationStatesPort,
+    SessionPurgePort,
     SourceLimitPort,
     TokenLifecyclePort,
     TokenVerifierPort,
@@ -174,6 +175,13 @@ PrincipalEpochDepPort = SimpleDepPort[PrincipalEpochPort]
 
 PrincipalEpochDepKey = DepKey[PrincipalEpochDepPort]("authn_principal_epoch")
 """Key used to register the `PrincipalEpochPort` builder."""
+
+SessionPurgeDepPort = SimpleDepPort[SessionPurgePort]
+"""Session purge dependency port: one per deployment, for sessions kept outside documents."""
+
+SessionPurgeDepKey = DepKey[SessionPurgeDepPort]("authn_session_purge")
+"""Key used to register the `SessionPurgePort` builder; the session purge step also purges
+through it when one is registered."""
 
 SourceLimitDepPort = SimpleDepPort[SourceLimitPort]
 """Source limit dependency port: one limiter per deployment, shared by every route."""

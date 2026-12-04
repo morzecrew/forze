@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import timedelta
+from typing import Any
 from uuid import uuid4
 
 import pytest
@@ -19,7 +20,8 @@ from forze.testing import context_from_deps
 from forze_identity.authn.application.specs import session_spec
 from forze_identity.authn.domain.models.session import CreateSessionCmd
 from forze_identity.authn.execution import authn_session_purge_lifecycle_step
-from forze_mock import MockDepsModule
+from forze_mock import MockDepsModule, MockState
+from forze_mock.adapters.identity import MockTokenLifecyclePort
 from tests.support.session_purge_conformance import run_session_purge_scenario
 
 pytestmark = pytest.mark.unit
@@ -29,6 +31,29 @@ pytestmark = pytest.mark.unit
 
 async def test_the_purge_keeps_a_rotated_row_for_its_retention() -> None:
     await run_session_purge_scenario(context_from_deps(MockDepsModule()()))
+
+
+async def test_the_purge_reaches_the_mocks_stand_in_token_lifecycle() -> None:
+    state = MockState()
+
+    def store() -> dict[str, Any]:
+        return state.identity["authn"]["main"]
+
+    async def rows() -> list[tuple[Any, bool]]:
+        return [
+            (sid, session["revoked_at"] is None and session["rotated_at"] is None)
+            for sid, session in store()["sessions"].items()
+        ]
+
+    await run_session_purge_scenario(
+        context_from_deps(MockDepsModule(state=state)()),
+        lifecycle=MockTokenLifecyclePort(state=state),
+        rows=rows,
+    )
+
+    sessions = store()["sessions"]
+
+    assert all(issued["session_id"] in sessions for issued in store()["access_tokens"].values())
 
 
 @pytest.mark.parametrize("retention", [timedelta(0), timedelta(seconds=-1)], ids=["zero", "neg"])
