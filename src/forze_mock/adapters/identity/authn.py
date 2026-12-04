@@ -73,6 +73,7 @@ from forze.application.integrations.authn import (
     LoginLockoutGuard,
     SourceLimiter,
     login_backstops,
+    settle_success,
     source_attempt,
 )
 from forze.base.exceptions import CoreException, exc
@@ -1037,9 +1038,12 @@ class MockPasswordLifecyclePort(PasswordLifecyclePort):
                     code="invalid_credentials",
                 )
 
+        # The new password is already stored: an outage of the lockout's counter here is
+        # logged, and the change stands, as the real adapter's does.
         if not backstops:
-            for guard, k in keys:
-                await guard.record_success(k)
+            async with settle_success("password_change"):
+                for guard, k in keys:
+                    await guard.record_success(k)
 
         if self.events is not None:
             await self.events.emit(

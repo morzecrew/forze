@@ -44,11 +44,13 @@ from forze.application.integrations.authn import (
     SourceLimitConfig,
     SourceLimiter,
 )
+from forze.application.integrations.authn import lockout as lockout_module
 from forze.application.integrations.authn.source_limit import is_familiar, pair_lockout_key
 from forze.base.exceptions import CoreException, ExceptionKind, exc
 from forze.base.primitives import FrozenTimeSource, bind_time_source, utcnow
 from forze.testing.context import frozen_deps_from_deps
 from forze_identity.authn import AuthnDepsModule, AuthnKernelConfig
+from forze_identity.authn.adapters import mfa as mfa_module
 from forze_identity.authn.application.specs import (
     challenge_spec,
     password_account_spec,
@@ -1039,3 +1041,67 @@ async def test_a_login_completed_at_begin_resets_its_pair_and_marks_it_familiar(
 
     assert await _failures(ctx, pair) == 0
     assert await is_familiar(counter, pair)
+
+
+# ....................... #
+# A passed check's lockout bookkeeping (a key reset, a familiar mark) can run after the check
+# spent something: a ticket, a recovery code, a stored credential, a new password. An outage
+# there is logged and the check stands; any other error propagates.
+
+
+def _failing_bookkeeping(monkeypatch: pytest.MonkeyPatch, error: CoreException) -> list[str]:
+    """Make every key reset and familiar mark raise *error*; returns the warnings logged."""
+
+    warnings: list[str] = []
+
+    async def record_success(self: LoginLockoutGuard, key: str) -> None:
+        raise error
+
+    async def mark_familiar(*args: Any) -> None:
+        raise error
+
+    monkeypatch.setattr(LoginLockoutGuard, "record_success", record_success)
+    monkeypatch.setattr(mfa_module, "mark_familiar", mark_familiar)
+    monkeypatch.setattr(
+        lockout_module,
+        "_logger",
+        SimpleNamespace(warning=lambda event, **extras: warnings.append(event)),
+    )
+
+    return warnings
+
+
+@PLANES
+async def test_an_outage_resetting_the_keys_still_changes_the_password(
+    plane: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ctx, spec = await _plane(plane, lockout=LockoutConfig(threshold=5))
+    warnings = _failing_bookkeeping(monkeypatch, exc.infrastructure("counter down"))
+
+    assert await _change(ctx, spec, "pw-1") is None
+    # The new password holds: the old one is now the wrong one.
+    assert await _change(ctx, spec, "pw-1") == "wrong"
+    assert len(warnings) == 1
+
+
+@PLANES
+async def test_any_other_error_resetting_the_keys_propagates(
+    plane: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ctx, spec = await _plane(plane, lockout=LockoutConfig(threshold=5))
+    error = exc.internal("a defect")
+    _failing_bookkeeping(monkeypatch, error)
+
+    assert await _change(ctx, spec, "pw-1") == error.code
+
+
+async def test_an_outage_marking_the_pair_familiar_still_completes_the_login(
+    clock: FrozenTimeSource, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run = await _prepared("second_factor_code", "identity", clock, **LIMITED)
+    warnings = _failing_bookkeeping(monkeypatch, exc.infrastructure("counter down"))
+
+    with run.ctx.inv_ctx.bind_client_address(ADDRESS):
+        assert await run(right=True) is None
+
+    assert len(warnings) == 1

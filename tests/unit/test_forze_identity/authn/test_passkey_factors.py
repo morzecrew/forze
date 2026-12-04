@@ -36,7 +36,7 @@ from forze.application.contracts.authn import (
 from forze.application.contracts.authn.admission import current_authn_admission
 from forze.application.execution import ExecutionContext
 from forze.application.integrations.authn import LockoutConfig, LoginLockoutGuard
-from forze.base.exceptions import CoreException
+from forze.base.exceptions import CoreException, exc
 from forze.base.primitives import FrozenTimeSource, bind_time_source, monotonic, utcnow
 from forze.testing import context_from_deps
 from forze_identity.authn import AuthnDepsModule
@@ -652,3 +652,31 @@ class TestMockRecheck:
                 identity, WebAuthnAssertionCredentials(ceremony_id="x", credential={})
             )
         )
+
+
+async def test_an_outage_resetting_the_keys_still_completes_a_passkey_enrolment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The passkey is stored and the ticket spent before the completing step resets its keys.
+    ctx = _ctx()
+    adapter = webauthn_adapter(ctx)
+    mfa = mfa_adapter(ctx, policy=_REQUIRED, webauthn=adapter, lockout=_guard())
+    principal = uuid4()
+    pending = await mfa.begin(_password_first(principal), lockout_key="login")
+    assert pending is not None and pending.enrolment_required
+    ceremony = await mfa.challenge(pending.ticket, "webauthn")
+
+    async def record_success(self: LoginLockoutGuard, key: str) -> None:
+        raise exc.infrastructure("counter down")
+
+    monkeypatch.setattr(LoginLockoutGuard, "record_success", record_success)
+
+    result = await mfa.verify(
+        pending.ticket,
+        WebAuthnRegistrationCredentials(
+            ceremony_id=ceremony.ceremony_id, credential=authenticator().create(ceremony.options)
+        ),
+    )
+
+    assert result.identity.principal_id == principal
+    assert len(await lifecycle_adapter(ctx).list(AuthnIdentity(principal_id=principal))) == 1

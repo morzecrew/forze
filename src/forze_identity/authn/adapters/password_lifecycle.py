@@ -19,6 +19,7 @@ from forze.application.integrations.authn import (
     LoginLockoutGuard,
     SourceLimiter,
     login_backstops,
+    settle_success,
     source_attempt,
 )
 from forze.base.exceptions import exc
@@ -215,10 +216,12 @@ class PasswordLifecycleAdapter(PasswordLifecyclePort):
                     code="invalid_credentials",
                 )
 
-        # A backstop is never reset, as a login never resets it.
+        # A backstop is never reset, as a login never resets it. The current password passed,
+        # so an outage of the lockout's counter here does not refuse the change.
         if not backstops:
-            for guard, k in keys:
-                await guard.record_success(k)
+            async with settle_success("password_change"):
+                for guard, k in keys:
+                    await guard.record_success(k)
 
         new_pwd_hash = await self.password_svc.hash_password(new_password)
         upd_cmd = UpdatePasswordAccountCmd(password_hash=new_pwd_hash)

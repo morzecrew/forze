@@ -737,3 +737,66 @@ class TestConstruction:
             _Env().adapter(policy=policy, webauthn=None)
 
         assert refused.value.code == "mfa_factor_unwired"
+
+
+def _failing_reset(monkeypatch: pytest.MonkeyPatch, error: CoreException) -> None:
+    async def record_success(self: LoginLockoutGuard, key: str) -> None:
+        raise error
+
+    monkeypatch.setattr(LoginLockoutGuard, "record_success", record_success)
+
+
+class TestCompletionOutage:
+    """The completing step resets the ticket's keys after the factor is spent: an outage there
+    leaves the login completed, since the ticket and the factor cannot be presented again."""
+
+    @pytest.mark.parametrize("factor", ["totp", "recovery_code", "totp_enrolment"])
+    async def test_an_outage_resetting_the_keys_still_completes_the_login(
+        self, factor: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        env = _Env(policy=_REQUIRED if factor == "totp_enrolment" else _OPTIONAL)
+        principal = uuid4()
+        enrolment_id: str | None = None
+
+        with frozen_clock() as clock:
+            if factor == "totp_enrolment":
+                ticket = await env.ticket(principal, clock)
+                enrolment = await env.mfa.challenge(ticket, "totp")
+                enrolment_id = enrolment.enrolment_id
+                credentials: Any = TotpFactor(code=code_for(enrolment, clock.instant))
+
+            else:
+                enrolment = await enrol(totp_adapter(env.ctx), principal, clock.instant)
+                codes = await recovery_adapter(env.ctx).generate(AuthnIdentity(principal_id=principal))
+                ticket = await env.ticket(principal, clock)
+                clock.instant += timedelta(seconds=30)
+                credentials = (
+                    TotpFactor(code=code_for(enrolment, clock.instant))
+                    if factor == "totp"
+                    else RecoveryCodeFactor(code=codes[0])
+                )
+
+            _failing_reset(monkeypatch, exc.infrastructure("counter down"))
+
+            result = await env.mfa.verify(ticket, credentials, enrolment_id=enrolment_id)
+
+        assert result.identity.principal_id == principal
+        assert env.sink.kinds()[-1] is AuthnEventKind.LOGIN_SUCCEEDED
+
+    async def test_any_other_error_resetting_the_keys_propagates(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        env = _Env()
+        principal = uuid4()
+        error = exc.internal("a defect")
+
+        with frozen_clock() as clock:
+            enrolment = await enrol(totp_adapter(env.ctx), principal, clock.instant)
+            ticket = await env.ticket(principal, clock)
+            clock.instant += timedelta(seconds=30)
+            _failing_reset(monkeypatch, error)
+
+            await _refused(
+                env.mfa.verify(ticket, TotpFactor(code=code_for(enrolment, clock.instant))),
+                error.code,
+            )

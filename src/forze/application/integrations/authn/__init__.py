@@ -7,6 +7,7 @@ from .lockout import (
     LOCKOUT_TTL_SKEW,
     LockoutConfig,
     LoginLockoutGuard,
+    settle_success,
 )
 from .orchestrator import AuthnOrchestrator, webauthn_lockout_key
 from .sinks import LoggingAuthnEventSink
@@ -39,6 +40,7 @@ __all__ = [
     "login_backstops",
     "mark_familiar",
     "pair_lockout_key",
+    "settle_success",
     "source_attempt",
     "webauthn_lockout_key",
 ]

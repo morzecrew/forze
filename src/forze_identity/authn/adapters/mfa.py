@@ -41,6 +41,7 @@ from forze.application.integrations.authn import (
     login_backstops,
     mark_familiar,
     pair_lockout_key,
+    settle_success,
     source_attempt,
 )
 from forze.base.exceptions import CoreException, exc
@@ -730,18 +731,21 @@ class MfaAdapter(MfaPort):
         ``LOGIN_SUCCEEDED`` with *key*.
 
         The principal's key is shared with the re-checks and only expires with its window, even
-        when it is the first factor's, as for a first factor with no login string.
+        when it is the first factor's, as for a first factor with no login string. In ``verify``
+        this runs after the ticket and the factor are spent, so an outage of the lockout's
+        counter is logged and the login completes (:func:`settle_success`).
         """
 
         if self.lockout is not None:
-            for k in dict.fromkeys([pair or key, *also]):
-                if k != principal_digest(principal_id):
-                    await self.lockout.record_success(k)
+            async with settle_success("second_factor"):
+                for k in dict.fromkeys([pair or key, *also]):
+                    if k != principal_digest(principal_id):
+                        await self.lockout.record_success(k)
 
-            if pair is not None and self.source_limit is not None:
-                await mark_familiar(
-                    self.lockout.counter, pair, self.source_limit.config.familiar_for
-                )
+                if pair is not None and self.source_limit is not None:
+                    await mark_familiar(
+                        self.lockout.counter, pair, self.source_limit.config.familiar_for
+                    )
 
         if self.events is not None:
             await self.events.emit(

@@ -418,7 +418,9 @@ string, so the header discloses nothing either. The current-password check of a 
 change counts toward the lockout of the account's username and email, or, with a
 [source limit](../integrations/authn.md#limits-per-source) and a client address, toward their
 backstop, so a valid session gets no more guesses than the login does; with the source limit
-it also spends the client address's budget.
+it also spends the client address's budget. A counter that is down refuses checks at the gate,
+but once a check has passed, an outage while its keys are reset is logged and the check
+stands: a second factor or a new password already spent or stored is never undone by it.
 
 Set `lock_for` to keep a locked login locked past its window, for example
 `LockoutConfig(threshold=5, window=timedelta(minutes=15), lock_for=timedelta(hours=1))`. The

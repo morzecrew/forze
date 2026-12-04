@@ -36,6 +36,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A passed second factor or password change survives a lockout counter outage.** A counter failing while it reset the lockout keys raised, though the ticket, recovery code or new password was already spent or stored. Now the outage is logged and the check stands (`settle_success`).
+
 - **A routed Postgres transaction refuses a call for another ambient tenant.** Such a call ran on that tenant's database, outside the transaction, and committed on its own. It now raises `postgres_tenant_changed_in_transaction`.
 
 - **A delete a deferred foreign key refuses reads as `conflict`.** `kill_many`, and `kill` when it opens its own transaction, met a `DEFERRABLE INITIALLY DEFERRED` key's refusal at commit and returned `not_found`.
