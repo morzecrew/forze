@@ -11325,7 +11325,7 @@ a check is in flight lets that check's give-back land on the new count when it s
 clients translated into one NAT64 /96 share one /64 source. An `AuthnOrchestrator` built by hand
 with a limiter and no `client_address` limits nothing, without a warning.
 
-**Drift count: 1.** Nineteen entries, D-486 to D-503 and D-562: twelve `discovery`, five
+**Drift count: 1.** Twenty entries, D-486 to D-503, D-562 and D-580: thirteen `discovery`, five
 `spec-gap`, one `irreducible`, one `drift`. The drift is the maintainer's: a refused attempt keeps
 its unit (D-562).
 
@@ -11580,3 +11580,60 @@ its unit (D-562).
   before it runs and gives it back on success, on the lockout's refusal, on a non-credential
   error and on cancellation; an attempt the source limit refuses keeps its unit. Settled by the
   maintainer, 2026-12-04.
+
+## D-580 — A password checked outside a login counts on the login backstop
+
+- **Touches:** §5.7 ("Second factors are untouched"; "a password after a passkey pairs and
+  backstops the account's login keys"), row 22 (`OPEN`, the same clause), row 23 (first-factor
+  keys pair; "without `source_limit`, or without an address, the keys are today's"), row 21
+  (P2 consults the limiter in the MFA, reauthentication and password-change checks; unchanged
+  here), row 1 (`LOCKED`, kept).
+- **Built:** with `lockout` and `source_limit` set and a client address, every password check
+  outside a login that shared the bare login keys with the login before this PR now checks and
+  counts on `backstop_lockout_key` of each login the account accepts, under `login_backstop`,
+  and a pass never resets them. That covers the current-password check of a password change,
+  the password re-check of reauthentication, and a `password` second factor after a passkey.
+  No familiar-pair skip applies, and none of them reserves anything from the limiter. The
+  principal key, the ticket's key and every other factor are unchanged. Before, a login with an
+  address counted only on its pair and the backstop while these checks still counted on the
+  bare keys, so a session holder (or a passkey holder at the second factor) had extra password
+  guesses per window beyond the backstop: the bare key's threshold for a password change, the
+  principal key's for a re-check. Without an address or without `source_limit`, each check
+  counts on the bare keys as before. The key choice lives in one helper,
+  `login_backstops(lockout, limit, client_address, digests)`, exported from
+  `forze.application.integrations.authn`; it reads the address only when there is something to
+  backstop. `PasswordLifecycleAdapter`, `ReauthenticationAdapter`, `MfaAdapter`,
+  `MockPasswordLifecyclePort` and `MockReauthenticationPort` gain `source_limit` and
+  `client_address`; every factory passes the module's one limiter and the address reader the
+  login uses. The mock has no MFA port. The once-per-process no-address warning now says the
+  check runs as without a source limit, not only a login. Docs: the adapters' docstrings,
+  `AuthnDepsModule.source_limit` and `reauthentication`, `integrations/authn.md` (Lockout for
+  reauthentication, Lockout for MFA, Which logins to name, Limits per source), `identity.md`
+  (Lockout).
+- **Evidence:** `tests/unit/test_forze_identity/authn/test_source_limit_wiring.py`. Password
+  change and reauthentication run on the identity plane and the mock; the MFA tests run on the
+  identity plane. For each check: `test_failed_logins_from_many_sources_lock_…` and
+  `test_wrong_…_count_toward_the_login_backstop` failed before the change (on both planes where
+  the mock has the check); `test_a_passed_…_never_resets_the_backstop` and
+  `test_without_an_address_…_counts_as_before` (the same counter keys and values as with
+  `lockout` alone) pin the rest, and
+  `test_a_failing_knowledge_factor_counts_toward_the_login_backstop` pins the path where a
+  knowledge factor that errors is counted as a wrong password. Sabotage, 28 distinct breaks in all,
+  each failed at least one test: in each adapter (bare keys; a backstop reset on a pass; the
+  address ignored; a failure, or for re-checks a knowledge error, not counted on the backstop;
+  the backstop not checked), in the helper, and in each factory (no address reader). The
+  knowledge-error test was added after the first sabotage round left that path untested.
+- **Class:** `discovery`, from a review of the PR, which flagged the password change; the same
+  class was then found in reauthentication and the MFA password factor. The RFC named no keys
+  for these checks in P1 and the docs said they counted "as before", which left them on bare
+  keys that logins with an address no longer share. The backstop was chosen over having a login
+  check the bare keys too, which would bring back the login-wide lock pair keys exist to avoid. Row 22 says a password after a passkey "pairs and backstops" the login keys; this
+  backstops them and does not pair them, and the ticket still carries the passkey's bare key
+  (already noted as P2's to move).
+- **Proposed row:** new, `ASSUMED` — with `lockout` and `source_limit` set and a client
+  address, a password checked outside a login (the current password of a password change, a
+  reauthentication, a `password` second factor) checks and counts on the backstop key of each
+  login the account accepts, under `login_backstop`, in place of their bare keys; a pass never
+  resets it and no source is familiar there. Principal and ticket keys are unchanged. Without
+  an address or without `source_limit`, the bare keys as today (row 1). Consulting the limiter
+  itself stays in P2 (row 21). Settled by the maintainer, 2026-12-04.
