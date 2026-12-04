@@ -165,16 +165,20 @@ def _render_envelope(
     rendering: ErrorRendering = _DEFAULT_RENDERING,
     *,
     instance: str | None = None,
+    status: int | None = None,
 ) -> JSONResponse:
     """Render *envelope* in *rendering*'s shape, plus the error-code header.
 
     The default is ``{detail, code, kind, context?}``, the shape the Socket.IO ack and the
     WebSocket error frame carry. Every field comes from the envelope, which has already
     masked server-side errors and sanitized the context, so nothing here decides what a
-    client may see.
+    client may see. The status is the one ``status_by_code`` maps the code to, else
+    *status*, else the kind's.
     """
 
-    status = rendering.status_by_code.get(envelope.code, envelope.status)
+    status = rendering.status_by_code.get(
+        envelope.code, envelope.status if status is None else status
+    )
     headers = {ERROR_CODE_HEADER: envelope.code}
 
     if not rendering.problem_documents:
@@ -267,7 +271,12 @@ def _path(scope: Scope | None) -> str | None:
     return None if path is None else quote(path, safe=_URI_PATH_SAFE)
 
 
-def build_core_exception_response(exc: CoreException, scope: Scope | None = None) -> JSONResponse:
+def build_core_exception_response(
+    exc: CoreException,
+    scope: Scope | None = None,
+    *,
+    status: int | None = None,
+) -> JSONResponse:
     """Build the standard JSON response for a :class:`CoreException`.
 
     Renders the shared core :func:`~forze.base.exceptions.error_envelope`
@@ -280,6 +289,9 @@ def build_core_exception_response(exc: CoreException, scope: Scope | None = None
     Given the request's *scope*, the response follows the :class:`ErrorRendering` its app
     registered (see :func:`error_rendering`), and a problem document names the request path
     as its ``instance``. Without it, the default envelope.
+
+    *status* is the error status for this response when the app's ``status_by_code`` does not
+    map the code; without either, the kind's status.
     """
 
     envelope = error_envelope(exc)
@@ -289,7 +301,9 @@ def build_core_exception_response(exc: CoreException, scope: Scope | None = None
 
     log_withheld_details(error_logger, exc)
 
-    response = _render_envelope(envelope, error_rendering(scope), instance=_path(scope))
+    response = _render_envelope(
+        envelope, error_rendering(scope), instance=_path(scope), status=status
+    )
 
     if (when := _retry_after_header(exc)) is not None:
         response.headers["Retry-After"] = when
