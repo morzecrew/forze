@@ -1,11 +1,12 @@
-"""Background purge of expired authn challenges."""
+"""Background purges of expired authn challenges and sessions."""
 
 import asyncio
 from datetime import timedelta
-from typing import final
+from typing import Any, final
 
 import attrs
 
+from forze.application.contracts.document import DocumentSpec
 from forze.application.contracts.execution import LifecycleHook, LifecycleStep
 from forze.application.contracts.tenancy import require_tenant_global
 from forze.application.execution import ExecutionContext
@@ -14,11 +15,11 @@ from forze.application.execution.background import (
     BackgroundLoopControl,
 )
 from forze.base.exceptions import CoreException, ExceptionKind, exc
-from forze.base.primitives import StrKey, current_entropy_source
+from forze.base.primitives import StrKey, current_entropy_source, utcnow
 from forze_identity.authn._logger import logger
 
-from ..adapters.challenge_store import purge_expired_challenges
-from ..application.specs import challenge_spec
+from ..adapters._utils import purge_expired
+from ..application.specs import challenge_spec, session_spec
 
 # ----------------------- #
 
@@ -26,7 +27,20 @@ from ..application.specs import challenge_spec
 @final
 @attrs.define(slots=True, kw_only=True)
 class _PurgeStartup(LifecycleHook):
-    """Delete expired challenges on an interval until the runtime drains."""
+    """Delete the rows of one spec *retention* past their expiry, on an interval, until the
+    runtime drains."""
+
+    spec: DocumentSpec[Any, Any, Any, Any]
+    """Spec whose rows are deleted by their ``expires_at``."""
+
+    name: str
+    """Loop name."""
+
+    label: str
+    """What runs, for logs and errors."""
+
+    retention: timedelta
+    """How long a row outlives its expiry."""
 
     interval: timedelta
     jitter: float
@@ -34,7 +48,10 @@ class _PurgeStartup(LifecycleHook):
     max_batches_per_tick: int
 
     control: BackgroundLoopControl = attrs.field(
-        default=attrs.Factory(lambda: BackgroundLoopControl(name="authn_challenge_purge")),
+        default=attrs.Factory(
+            lambda self: BackgroundLoopControl(name=self.name),
+            takes_self=True,
+        ),
         init=False,
     )
 
@@ -60,29 +77,30 @@ class _PurgeStartup(LifecycleHook):
     # ....................... #
 
     async def _tick(self, ctx: ExecutionContext) -> None:
-        qry, cmd = ctx.doc.query(challenge_spec), ctx.doc.command(challenge_spec)
+        qry, cmd = ctx.doc.query(self.spec), ctx.doc.command(self.spec)
         purged = 0
 
         for _ in range(self.max_batches_per_tick):
-            deleted = await purge_expired_challenges(qry, cmd, limit=self.limit)
+            before = utcnow() - self.retention
+            deleted = await purge_expired(qry, cmd, limit=self.limit, before=before)
             purged += deleted
 
             if deleted < self.limit:
                 break
 
         if purged:
-            logger.info("Purged expired authn challenges", purged=purged)
+            logger.info("%s deleted expired rows", self.label, purged=purged)
 
     # ....................... #
 
     async def __call__(self, ctx: ExecutionContext) -> None:
         if self.control.running:
-            logger.warning("Authn challenge purge already running; ignoring duplicate startup")
+            logger.warning("%s already running; ignoring duplicate startup", self.label)
             return
 
         # Resolved now, so a missing or tenant-scoped route fails startup rather than each tick.
-        require_tenant_global(ctx.doc.query(challenge_spec), what="Authn challenge purge")
-        require_tenant_global(ctx.doc.command(challenge_spec), what="Authn challenge purge")
+        require_tenant_global(ctx.doc.query(self.spec), what=self.label)
+        require_tenant_global(ctx.doc.command(self.spec), what=self.label)
 
         self.control.arm()
 
@@ -97,15 +115,16 @@ class _PurgeStartup(LifecycleHook):
                 except CoreException as error:
                     if error.kind is ExceptionKind.CONFIGURATION:
                         logger.exception(
-                            "Authn challenge purge hit a configuration error; loop stopped — "
-                            "fix the wiring and restart"
+                            "%s hit a configuration error; loop stopped — "
+                            "fix the wiring and restart",
+                            self.label,
                         )
                         return
 
-                    logger.exception("Authn challenge purge failed")
+                    logger.exception("%s failed", self.label)
 
                 except Exception:
-                    logger.exception("Authn challenge purge failed")
+                    logger.exception("%s failed", self.label)
 
                 # Concurrent purges are safe (one finding its rows gone ends its tick); jitter
                 # only spreads them.
@@ -179,16 +198,107 @@ def authn_challenge_purge_lifecycle_step(
         ``[0, 1)``, or a *limit* or *max_batches_per_tick* below 1.
     """
 
+    return _purge_step(
+        spec=challenge_spec,
+        name="authn_challenge_purge",
+        label="Authn challenge purge",
+        retention=timedelta(0),
+        interval=interval,
+        jitter=jitter,
+        limit=limit,
+        max_batches_per_tick=max_batches_per_tick,
+        step_id=step_id,
+    )
+
+
+# ....................... #
+
+
+def authn_session_purge_lifecycle_step(
+    *,
+    retention: timedelta = timedelta(days=30),
+    interval: timedelta = timedelta(minutes=10),
+    jitter: float = 0.2,
+    limit: int = 500,
+    max_batches_per_tick: int = 10,
+    step_id: StrKey = "authn_session_purge",
+) -> LifecycleStep:
+    """Delete ``authn_token_sessions`` rows *retention* after their expiry, on an interval.
+
+    Each refresh adds a session row, and nothing else deletes one. A row is kept past its
+    expiry because a rotated refresh token presented again is caught as reuse, and revokes its
+    family, only while its row exists. So a replay is caught until the token's refresh
+    lifetime plus *retention* have passed since it was issued (37 days with the default 7-day
+    lifetime). Once the next tick after that deletes the row, the token is refused as an
+    invalid refresh token, revoking nothing. Every row waits the same *retention*, whether it
+    was rotated, revoked or left to expire.
+
+    Ticks run as :func:`authn_challenge_purge_lifecycle_step`'s do: up to *limit* rows a
+    batch, until a batch comes back short or *max_batches_per_tick* have run, then *interval*
+    with multiplicative *jitter*. Run it unwrapped on every replica. The session route must
+    not be tenant-scoped; a missing or tenant-scoped route fails startup, and a configuration
+    error stops the loop.
+
+    :param retention: How long a row outlives its expiry.
+    :param interval: Time between ticks.
+    :param jitter: Multiplicative jitter on *interval*, in ``[0, 1)``.
+    :param limit: Rows deleted per batch.
+    :param max_batches_per_tick: Batches one tick runs at most.
+    :param step_id: Lifecycle step id.
+    :returns: The lifecycle step.
+    :raises CoreException: ``configuration`` for a non-positive *retention* or *interval*, a
+        *jitter* outside ``[0, 1)``, or a *limit* or *max_batches_per_tick* below 1.
+    """
+
+    if retention <= timedelta(0):
+        # At zero an expired rotated row goes at once, and its replay stops being reuse.
+        raise exc.configuration(
+            "Authn session purge retention must be positive: a rotated refresh token is "
+            "caught as reuse only while its row is kept"
+        )
+
+    return _purge_step(
+        spec=session_spec,
+        name="authn_session_purge",
+        label="Authn session purge",
+        retention=retention,
+        interval=interval,
+        jitter=jitter,
+        limit=limit,
+        max_batches_per_tick=max_batches_per_tick,
+        step_id=step_id,
+    )
+
+
+# ....................... #
+
+
+def _purge_step(
+    *,
+    spec: DocumentSpec[Any, Any, Any, Any],
+    name: str,
+    label: str,
+    retention: timedelta,
+    interval: timedelta,
+    jitter: float,
+    limit: int,
+    max_batches_per_tick: int,
+    step_id: StrKey,
+) -> LifecycleStep:
     if interval <= timedelta(0):
-        raise exc.configuration("Authn challenge purge interval must be positive")
+        raise exc.configuration(f"{label} interval must be positive")
 
     if not 0.0 <= jitter < 1.0:
         raise exc.configuration("Jitter must be in [0, 1)")
 
     if limit < 1 or max_batches_per_tick < 1:
-        raise exc.configuration("Authn challenge purge limit and batches must be >= 1")
+        raise exc.configuration(f"{label} limit and batches must be >= 1")
 
     startup = _PurgeStartup(
+        spec=spec,
+        name=name,
+        label=label,
+        retention=retention,
         interval=interval,
         jitter=jitter,
         limit=limit,
