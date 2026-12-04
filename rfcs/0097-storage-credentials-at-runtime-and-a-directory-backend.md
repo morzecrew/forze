@@ -1,6 +1,6 @@
 # RFC 0097 — Storage credentials at runtime, per named storage, and a directory backend
 
-- **Status:** 🚧 In progress — P1 shipped (#1063), P2 shipped (#1070). P3 is next (§12, row 24).
+- **Status:** ✅ Complete — P1 shipped (#1063), P2 shipped (#1070), P3 shipped (#1082).
 - **Scope:** Three pieces of object storage work, in three phases. **P1** adds an S3 session
   token to every place S3 takes static credentials: the connection options, the client, the
   lifecycle step, the settings and the per-tenant routing credentials. **P2** lets each named
@@ -531,4 +531,5 @@ racing a conditional overwrite: one wins, one gets the precondition code.
   suite, the two-endpoint integration test, the battery leg and the docs. Needs P1 only for
   `S3ClientCredentials.session_token`.
 - **P3, scheduled after P2 (row 24):** §5.4, the battery seat, the crash cases and the localfs
-  page.
+  page. Shipped (#1082); the execution log's Unit 66 records what the build settled, including
+  readers that take no lock, a departure from row 18 (D-614).
