@@ -90,6 +90,38 @@ class TestLeaderFollowerLane:
             await leader
 
     @pytest.mark.asyncio
+    @pytest.mark.timeout(10)  # the defect spins the event loop, so the run never yields again
+    async def test_a_cancelled_follower_leaves_the_leader_and_other_followers_their_result(
+        self,
+    ) -> None:
+        lane = LeaderFollowerLane[int]()
+        gate = asyncio.Event()
+        calls = 0
+
+        async def factory() -> int:
+            nonlocal calls
+            calls += 1
+            await gate.wait()
+            return 9
+
+        leader = asyncio.create_task(lane.run("k", factory))
+        await asyncio.sleep(0)
+        cancelled = asyncio.create_task(lane.run("k", factory))
+        survivor = asyncio.create_task(lane.run("k", factory))
+        await asyncio.sleep(0)
+
+        cancelled.cancel()
+        await asyncio.sleep(0)
+        gate.set()
+
+        assert await leader == 9
+        assert await survivor == 9
+        assert calls == 1  # nobody re-led: the leader's run was never in doubt
+
+        with pytest.raises(asyncio.CancelledError):
+            await cancelled
+
+    @pytest.mark.asyncio
     async def test_on_result_runs_for_leader_only_after_the_result(self) -> None:
         lane = LeaderFollowerLane[int]()
         gate = asyncio.Event()
