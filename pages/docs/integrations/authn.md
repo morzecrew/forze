@@ -872,8 +872,9 @@ async with limiter.attempt(ctx.inv_ctx.get_client_address()) as attempt:
 
 `limiter.forget(address)` clears a source's current window, for an operator unblocking an
 office. A check in flight when its source is cleared, or dropped from the in-process store,
-returns its reservation to the new count when it succeeds, so that window can admit as many
-extra failed attempts as there were such checks, at most `threshold`. `MockDepsModule(source_limit=..., source_limit_counter_route=...)` wires the same
+returns its reservation to the new count when it succeeds. At most `threshold` checks are in
+flight at a clearing, so each clearing can admit up to `threshold` extra failed attempts in that
+window, and repeated clearings add up. `MockDepsModule(source_limit=..., source_limit_counter_route=...)` wires the same
 limiter around the mock's password logins.
 
 **What an address costs.** A source is stored only as a pseudonymous digest, in counter keys and
