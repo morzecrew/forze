@@ -4,11 +4,11 @@ icon: lucide/hard-drive
 summary: An app's own sealed state and history in local files — documents, counters and series under one master key, no server
 ---
 
-`forze[sqlite]` keeps an app's own state in SQLite files on the machine it runs on, every row
-sealed under a master key:
+`forze[sqlite]` keeps an app's own state in SQLite files on the machine it runs on, sealed under
+a master key:
 
 - **series**: numbers over time, such as latencies, ratios and counts, read back as per-step
-  summaries for charts and trend checks;
+  summaries for charts and trend checks; sealed unless the spec sets `encryption="none"`;
 - **documents and counters**: the document and counter contracts, with transactions, for state
   such as the identity plane's accounts, sessions and lockout counters.
 
