@@ -57,6 +57,22 @@ _DECODE: Final[dict[str, Callable[[Any], Any]]] = {
     "m": lambda v: {_decode(k): _decode(x) for k, x in v},
 }
 
+_BODY: Final[dict[str, type[Any]]] = {
+    "u": str,
+    "dt": str,
+    "d": str,
+    "t": str,
+    "td": list,
+    "n": str,
+    "b": str,
+    "fs": list,
+    "s": list,
+    "tp": list,
+    "o": dict,
+    "m": list,
+}
+"""The JSON type of the value the encoder writes under each tag."""
+
 # ....................... #
 
 
@@ -92,6 +108,25 @@ def _encode(value: Any) -> Any:
 # ....................... #
 
 
+def _written_shape(tag: Any, inner: Any) -> bool:
+    """Whether *inner* is shaped as the encoder writes *tag*'s value: a string is never read
+    as a tuple, nor a number as a Decimal."""
+
+    if not isinstance(inner, _BODY[tag]):
+        return False
+
+    if tag == "td":
+        return len(inner) == 3 and all(type(x) is int for x in inner)
+
+    if tag == "m":
+        return all(isinstance(p, list) and len(p) == 2 for p in inner)
+
+    return True
+
+
+# ....................... #
+
+
 def _decode(value: Any) -> Any:
     if isinstance(value, list):
         return [_decode(x) for x in value]  # pyright: ignore[reportUnknownVariableType]
@@ -99,6 +134,9 @@ def _decode(value: Any) -> Any:
     if isinstance(value, dict):
         if list(value) == [_TAG]:  # pyright: ignore[reportUnknownArgumentType]
             tag, inner = value[_TAG]
+
+            if not _written_shape(tag, inner):
+                raise TypeError(f"a {tag!r} tag holds a value of another shape")
 
             return _DECODE[tag](inner)
 
@@ -157,8 +195,9 @@ def decode_payload(payload: bytes) -> JsonDict:
     try:
         data = _decode(json.loads(payload))
 
-    # A tag's value of the wrong shape fails each decoder its own way: an "o" list has no
-    # items, a "u" number no replace, a "n" word is no Decimal, a "td" day count overflows.
+    # An unknown tag, or a value not shaped as its tag's, fails the shape check; one of the
+    # right shape can still fail its decoder: a "n" word is no Decimal, a "td" day count
+    # overflows.
     except (KeyError, TypeError, IndexError, AttributeError, ArithmeticError) as error:
         raise ValueError(f"malformed tag: {error}") from None
 

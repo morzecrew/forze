@@ -107,11 +107,26 @@ def test_payload_round_trips_every_stored_type() -> None:
         b'{"a": {"$": ["u", 5]}}',
         b'{"a": {"$": ["n", "x"]}}',
         b'{"a": {"$": ["td", [1e308, 0, 0]]}}',
+        b'{"a": {"$": ["tp", "ab"]}}',
+        b'{"a": {"$": ["s", "ab"]}}',
+        b'{"a": {"$": ["fs", "ab"]}}',
+        b'{"a": {"$": ["m", ["ab"]]}}',
+        b'{"a": {"$": ["m", {"ab": 1}]}}',
+        b'{"a": {"$": ["n", 5]}}',
+        b'{"a": {"$": ["td", [1, 2, 3, 4]]}}',
+        b'{"a": {"$": ["td", [true, 0, 0]]}}',
     ],
 )
 def test_a_payload_it_did_not_write_is_refused(payload: bytes) -> None:
     with pytest.raises(ValueError):
         decode_payload(payload)
+
+
+def test_an_empty_container_tag_still_decodes() -> None:
+    mapping = {"tp": (), "s": set(), "fs": frozenset(), "m": {1: "a"}, "e": {}}
+
+    assert decode_payload(encode_payload(mapping)) == mapping
+    assert decode_payload(b'{"m": {"$": ["m", []]}}') == {"m": {}}
 
 
 def test_a_token_tells_none_from_empty_and_where_parts_split() -> None:
