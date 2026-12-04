@@ -449,6 +449,39 @@ uv run forze schema sql --deps tests.support.schema_snapshots:deps \
     > tests/support/schema_snapshots/X.Y.Z.sql
 ```
 
+## Continuous integration
+
+`Required Continuous Integration` is the one required check. A pull request that changes
+code runs `just quality -s`, the Python compatibility matrix, the perf gate below, and a test
+matrix of up to 29 shards: `unit`, plus one per `tests/integration/test_*` directory.
+
+The test matrix holds only the shards the change can reach.
+[`.github/scripts/ci_select_shards.py`](.github/scripts/ci_select_shards.py) reads the changed
+paths against the import graph of each shard's tests and of `src/`:
+
+- `unit` always runs.
+- A change under `src/forze_<x>/` adds every shard whose tests import `forze_<x>`, directly or
+  through other packages and `tests/support`.
+- A change inside a shard's directory adds that shard, plus every shard that imports the
+  changed file. A change under `examples/` adds the examples shard.
+- `CONTRIBUTING.md`, the gitmoji skill, `skills/` and `tools/` add nothing beyond `unit`.
+
+The whole matrix runs instead when the change touches core `src/forze/`, `tests/support/`, a
+`conftest.py` above a shard directory, `pyproject.toml`, `uv.lock`, `.python-version`,
+`ci.yml` or `.github/scripts/`, or any path the script cannot place. The summary of the
+`Detect relevant changes` job names the scope, the reason, and the shards picked.
+
+To run everything on a pull request, add the `ci-full` label and re-run all jobs: the label
+is read when the job runs, not when the pull request was opened. Every push to `main` runs
+the whole matrix, so an edge the selection misses is caught at merge.
+
+On a partial run, the coverage gate skips the 80% overall threshold and checks per-package
+floors only for packages whose every importing shard ran, and coverage goes to Codecov only
+from full runs. The conformance gate checks only the legs declared under the shards that ran.
+
+The shard list is `SHARDS` in that script. A new `tests/integration/test_*` directory goes
+there, or into the exemptions in `tests/unit/test_ci_matrix_guard.py` with its reason.
+
 ## Performance regression gate
 
 The in-process benchmark subset (marked `perf_gate`) is compared in CI against
