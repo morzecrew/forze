@@ -543,7 +543,9 @@ class DeferredS3Client(_ForwardingS3Client):
 
         Never calls the provider: a probe that held traffic until credentials were resolved
         would block the only path that resolves them. A stale set counts as none for the same
-        reason: probing with it fails until a call resolves a new one.
+        reason: probing with it fails until a call resolves a new one. A probe the store
+        rejects (:data:`REJECTION_CODES`) marks the set stale, as any call does; any other
+        failure reports not ready.
         """
 
         inner = self._live
@@ -554,11 +556,23 @@ class DeferredS3Client(_ForwardingS3Client):
         inner.users += 1
 
         try:
-            async with inner.client.client():
-                return await inner.client.health()
+            # Probed here, not through S3Client.health(), which keeps only the error's text.
+            async with inner.client.client() as c:
+                await c.list_buckets()
+
+        except Exception as error:
+            self._note_rejection(inner, error)
+
+            if self._is_stale(inner):
+                return "deferred", True
+
+            logger.debug("S3 health check failed", exc_info=True)
+            return str(error), False
 
         finally:
             await self._release(inner)
+
+        return "ok", True
 
     # ....................... #
 

@@ -79,8 +79,11 @@ class _FakeInner:
 
         return [], 0
 
-    async def health(self) -> tuple[str, bool]:
-        return "ok", True
+    async def list_buckets(self) -> dict[str, Any]:
+        if self.fail_with is not None:
+            raise self.fail_with
+
+        return {"Buckets": []}
 
     async def _presign(self, *_: Any, expires_in: timedelta, **__: Any) -> PresignedUrl:
         return PresignedUrl(url="https://signed", method="GET", expires_at=utcnow() + expires_in)
@@ -423,6 +426,47 @@ class TestStaleness:
             assert await client.health() == ("deferred", True)
             assert await client.bound(ctx).health() == ("deferred", True)
 
+        assert provider.calls == 1
+
+    async def test_a_probe_the_store_rejects_marks_the_set_stale(
+        self, ctx: ExecutionContext, fake_inner: list[_FakeInner]
+    ):
+        # A revoked key that never expires: without traffic, only the probe meets the store.
+        provider = _Provider(_A, _B)
+        client = _client(provider)
+
+        await client.bound(ctx).list_objects("b")
+        fake_inner[0].fail_with = ClientError({"Error": {"Code": "InvalidAccessKeyId"}}, "ListBuckets")
+
+        assert await client.health() == ("deferred", True)
+        assert provider.calls == 1  # the probe calls no provider
+
+        await client.bound(ctx).list_objects("b")
+        assert provider.calls == 2
+        assert await client.health() == ("ok", True)
+
+    @pytest.mark.parametrize(
+        "failure",
+        [
+            ClientError({"Error": {"Code": "AccessDenied"}}, "ListBuckets"),
+            ConnectionError("store unreachable"),
+        ],
+    )
+    async def test_a_probe_failing_otherwise_keeps_the_set(
+        self, ctx: ExecutionContext, fake_inner: list[_FakeInner], failure: Exception
+    ):
+        provider = _Provider(_A)
+        client = _client(provider)
+
+        await client.bound(ctx).list_objects("b")
+        fake_inner[0].fail_with = failure
+        reason, ready = await client.health()
+
+        assert ready is False
+        assert reason == str(failure)
+
+        fake_inner[0].fail_with = None
+        await client.bound(ctx).list_objects("b")
         assert provider.calls == 1
 
     async def test_invalidate_while_resolving_resolves_again(self, ctx: ExecutionContext):

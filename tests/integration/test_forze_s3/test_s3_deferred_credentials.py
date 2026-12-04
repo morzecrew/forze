@@ -10,6 +10,7 @@ import time
 import urllib.error
 import urllib.request
 from collections.abc import AsyncIterator, Iterator
+from datetime import timedelta
 from typing import Any
 from uuid import uuid4
 
@@ -202,3 +203,26 @@ async def test_two_endpoints_with_runtime_credentials_rotate_independently(
     downloaded = await ctx.storage.query(StorageSpec(name="snapshots")).download(second.key)
     assert downloaded.data == b"two"
     assert (await primary.health())[1] is True
+
+
+async def test_a_probe_the_store_rejects_lets_the_next_call_resolve(
+    wiring: dict[str, Any],
+) -> None:
+    ctx: ExecutionContext = wiring["ctx"]
+    mirror, mirror_provider = wiring["mirror"]
+
+    # Presigning signs locally, so the unknown first set goes live without meeting the store,
+    # as a set revoked after its last call would sit there with no traffic.
+    await mirror.bound(ctx).presign_download_url(
+        f"mirror-{wiring['run']}", "k", expires_in=timedelta(minutes=1)
+    )
+    assert mirror_provider.calls == 1
+
+    assert await mirror.health() == ("deferred", True)
+    assert mirror_provider.calls == 1
+
+    mirror_cmd = ctx.storage.command(StorageSpec(name="mirror"))
+    await mirror_cmd.upload(UploadedObject(filename="one.bin", data=b"one"))
+
+    assert mirror_provider.calls == 2
+    assert await mirror.health() == ("ok", True)
