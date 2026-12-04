@@ -12,8 +12,11 @@ from uuid import uuid4
 import pytest
 
 from forze.application.contracts.counter import CounterSpec, counter_capabilities
-from forze.base.exceptions import CoreException
+from forze.application.contracts.crypto.deps import KeyringDepKey
+from forze.base.exceptions import CoreException, ExceptionKind, exc
 from forze.base.primitives import FrozenTimeSource, bind_time_source
+from forze_sqlite.adapters.counters import SqliteCountersFile
+from forze_sqlite.kernel.payload import encode_payload
 from tests.support.counter_conformance import COUNTER_BATTERY, Check, CounterHarness
 from tests.support.sqlite_store import TX, SqliteStoreHarness, sqlite_store
 
@@ -168,3 +171,70 @@ async def test_locked_keys_refuse_counter_calls(tmp_path: Path) -> None:
         assert locked.value.code == "core.crypto.locked"
 
     await harness.close()
+
+
+def _counters_file(store: SqliteStoreHarness) -> SqliteCountersFile:
+    client = store.client
+
+    return client.store(
+        "state.counters", SqliteCountersFile, lambda path: SqliteCountersFile(client=client, path=path)
+    )
+
+
+@pytest.mark.parametrize(
+    ("damage", "reason"),
+    [
+        ("text", "a cell is not a blob"),
+        (b"{not json", "its payload is malformed"),
+        (encode_payload({"suffix": "a"}), "its payload is malformed"),
+        (encode_payload({"suffix": "a", "value": "1"}), "its payload is malformed"),
+        (encode_payload({"suffix": 7, "value": 1}), "its payload is malformed"),
+    ],
+    ids=["a text cell", "not json", "no value", "a text value", "a number suffix"],
+)
+async def test_a_counter_that_does_not_open_fails_the_call_and_names_why(
+    tmp_path: Path, damage: str | bytes, reason: str
+) -> None:
+    first = sqlite_store(tmp_path, counters=["lockout"])
+    await first.ctx.counter(SPEC).incr(by=1, suffix="a")
+
+    file = _counters_file(first)
+    (ref,) = await file.fetch(lambda conn: conn.execute("SELECT ref FROM counters").fetchone())
+    # Sealed under the right key and place, so only the payload itself is wrong.
+    blob = damage
+
+    if isinstance(damage, bytes):
+        aad = file.aad("counter", SPEC.name, ref.hex())
+        blob = await first.ctx.deps.provide(KeyringDepKey).encrypt(damage, tenant=None, aad=aad)
+
+    await first.close()
+
+    with sqlite3.connect(tmp_path / "state.counters.db") as conn:
+        conn.execute("UPDATE counters SET blob = ?", (blob,))
+    conn.close()
+    second = sqlite_store(tmp_path, counters=["lockout"])
+
+    with pytest.raises(CoreException) as unreadable:
+        await second.ctx.counter.admin(SPEC).list_counters()
+
+    assert unreadable.value.code == "sqlite_row_unreadable"
+    assert unreadable.value.kind is ExceptionKind.INTERNAL
+    assert unreadable.value.details["reason"] == reason
+    await second.close()
+
+
+async def test_a_key_service_failure_opening_a_counter_is_not_called_damage(
+    store: SqliteStoreHarness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await store.ctx.counter(SPEC).incr(by=1, suffix="a")
+    cipher = store.ctx.deps.provide(KeyringDepKey)
+
+    async def unreachable(*args: object, **kwargs: object) -> bytes:
+        raise exc.infrastructure("the key service is unreachable", code="kms_unreachable")
+
+    monkeypatch.setattr(type(cipher), "decrypt", unreachable)
+
+    with pytest.raises(CoreException) as failed:
+        await store.ctx.counter.admin(SPEC).list_counters()
+
+    assert failed.value.code == "kms_unreachable"

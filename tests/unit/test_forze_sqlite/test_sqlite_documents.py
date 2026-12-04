@@ -13,6 +13,7 @@ import pytest
 from pydantic import BaseModel
 
 from forze.application.contracts.crypto import FieldEncryption
+from forze.application.contracts.crypto.deps import KeyringDepKey
 from forze.application.contracts.document import (
     DocumentIndex,
     KeyedUpdate,
@@ -22,9 +23,13 @@ from forze.application.contracts.document import (
 from forze.application.contracts.deps import backend_of
 from forze.application.contracts.guarantees import UniqueTogether
 from forze.application.contracts.querying import QueryExpr
+from forze.application.contracts.querying.pagination.cursor_token import (
+    CursorTokenSigner,
+    bind_cursor_signer,
+)
 from forze.application.contracts.querying.internal import QueryAnd, QueryField, QueryOr
 from forze.application.contracts.transaction import IsolationLevel, ReadOnlyAware, TxCapabilities
-from forze.base.exceptions import CoreException, ExceptionKind
+from forze.base.exceptions import CoreException, ExceptionKind, exc
 from forze.domain.models import BaseDTO, CreateDocumentCmd, Document, ReadDocument
 from forze.testing import context_from_modules
 from forze_sqlite import SqliteClient, SqliteDepsModule, SqliteTxManager
@@ -325,6 +330,14 @@ async def test_the_manager_and_ports_report_enlistment_and_capabilities(store: S
 
     tx = SqliteTxManager(file=adapter.read_gw.client, cipher=adapter.read_gw.cipher)  # type: ignore[attr-defined]
     assert tx.capabilities() == TxCapabilities(isolation=frozenset(IsolationLevel), savepoints=True)
+    assert tx.is_transactionally_enlisted() is False
+
+    async with store.ctx.tx_ctx.scope(TX):
+        assert tx.is_transactionally_enlisted() is True
+
+    # Every route is deployment-wide: no port asks for a tenant.
+    assert query.tenant_aware is False
+    assert store.ctx.document.command(_spec()).tenant_aware is False
 
 
 async def test_the_manager_reports_only_a_read_only_root_as_enforced(store: SqliteStoreHarness) -> None:
@@ -579,3 +592,130 @@ async def test_a_damaged_row_cell_fails_the_read_of_its_spec(tmp_path: Path) -> 
 
     assert unreadable.value.code == "sqlite_row_unreadable"
     await second.close()
+
+
+async def test_a_signed_cursor_is_bound_to_the_filter_it_was_minted_for(
+    store: SqliteStoreHarness,
+) -> None:
+    command, query = store.ctx.document.command(_spec()), store.ctx.document.query(_spec())
+
+    for login in ("a", "b", "c"):
+        await command.create(ThingCreate(login=login, note="n"))
+
+    with bind_cursor_signer(CursorTokenSigner(secret=b"k" * 32)):
+        first = await query.find_cursor({"$values": {"note": "n"}}, cursor={"limit": 1})
+        nxt = await query.find_cursor(
+            {"$values": {"note": "n"}}, cursor={"limit": 1, "after": first.next_cursor}
+        )
+
+        with pytest.raises(CoreException) as refused:
+            await query.find_cursor(
+                {"$values": {"note": "other"}}, cursor={"limit": 1, "after": first.next_cursor}
+            )
+
+    assert [row.login for row in [*first.hits, *nxt.hits]] == ["a", "b"]
+    assert (refused.value.kind, refused.value.code) == (ExceptionKind.VALIDATION, "core.validation")
+
+
+async def test_a_spec_with_no_update_command_refuses_updates_as_the_other_stores_do(
+    store: SqliteStoreHarness,
+) -> None:
+    spec = DocumentSpec(
+        name="things", read=ThingRead, write=DocumentWriteTypes(domain=Thing, create_cmd=ThingCreate)
+    )
+    command = store.ctx.document.command(spec)
+    row = await command.create(ThingCreate(login="a"))
+
+    for call in (
+        lambda: command.update(row.id, row.rev, ThingUpdate(note="n")),
+        lambda: command.upsert(row.id, ThingCreate(login="a"), ThingUpdate(note="n")),
+    ):
+        with pytest.raises(CoreException) as refused:
+            await call()
+
+        assert refused.value.kind is ExceptionKind.INTERNAL
+        assert "Update command type is not supported" in refused.value.summary
+
+    assert (await store.ctx.document.query(_spec()).get(row.id)).note is None
+
+
+async def test_a_read_only_spec_reads_the_rows_and_has_no_command_port(
+    store: SqliteStoreHarness,
+) -> None:
+    row = await store.ctx.document.command(_spec()).create(ThingCreate(login="a"))
+    read_only = DocumentSpec(name="things", read=ThingRead)
+
+    assert (await store.ctx.document.query(read_only).get(row.id)).login == "a"
+
+    with pytest.raises(CoreException) as refused:
+        await store.ctx.document.command(read_only).create(ThingCreate(login="b"))
+
+    assert refused.value.kind is ExceptionKind.CONFIGURATION
+
+
+async def test_a_row_whose_payload_does_not_decode_fails_the_read_of_its_spec(
+    tmp_path: Path,
+) -> None:
+    first = sqlite_store(tmp_path, documents=["things"])
+    row = await first.ctx.document.command(_spec()).create(ThingCreate(login="a"))
+    aad = documents_file(first.client, "state").aad("doc", "things", str(row.id))
+    # Sealed under the right key and place, so only the payload itself is wrong.
+    blob = await first.ctx.deps.provide(KeyringDepKey).encrypt(b"{not json", tenant=None, aad=aad)
+    await first.close()
+
+    with sqlite3.connect(tmp_path / "state.db") as conn:
+        conn.execute("UPDATE documents SET blob = ?", (blob,))
+    conn.close()
+    second = sqlite_store(tmp_path, documents=["things"])
+
+    with pytest.raises(CoreException) as unreadable:
+        await second.ctx.document.query(_spec()).find_many()
+
+    assert unreadable.value.code == "sqlite_row_unreadable"
+    assert unreadable.value.details["reason"] == "its payload is malformed"
+    await second.close()
+
+
+async def test_a_key_service_failure_opening_a_row_is_not_called_damage(
+    store: SqliteStoreHarness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await store.ctx.document.command(_spec()).create(ThingCreate(login="a"))
+    cipher = store.ctx.deps.provide(KeyringDepKey)
+
+    async def unreachable(*args: object, **kwargs: object) -> bytes:
+        raise exc.infrastructure("the key service is unreachable", code="kms_unreachable")
+
+    monkeypatch.setattr(type(cipher), "decrypt", unreachable)
+
+    with pytest.raises(CoreException) as failed:
+        await store.ctx.document.query(_spec()).find_many()
+
+    assert failed.value.code == "kms_unreachable"
+
+
+async def test_the_gateways_refuse_calls_their_ports_never_make(store: SqliteStoreHarness) -> None:
+    command = store.ctx.document.command(_spec())
+    row = await command.create(ThingCreate(login="a"))
+    adapter = backend_of(command)
+    read, write = adapter.read_gw, adapter.write_gw  # type: ignore[attr-defined]
+    groups = {"$groups": {"login": "login"}, "$computed": {"n": {"$count": None}}}
+    note = ThingUpdate(note="n")
+    unsupported = (ExceptionKind.PRECONDITION, "query_feature_unsupported")
+    precondition = (ExceptionKind.PRECONDITION, "core.precondition")
+    refusals = [
+        (lambda: read.find_many(aggregates=groups), unsupported),
+        (lambda: read.count_aggregates(None, aggregates=groups), unsupported),
+        (lambda: read.find_many(return_model=ThingRead, return_fields=["login"]), precondition),
+        (lambda: write.update_many([row.id, row.id], [note, note], revs=[1, 1]), precondition),
+        (lambda: write.update_many([row.id], [], revs=[1]), (ExceptionKind.INTERNAL, "core.internal")),
+        (lambda: write.touch_many([row.id], revs=[]), precondition),
+    ]
+
+    for call, expected in refusals:
+        with pytest.raises(CoreException) as refused:
+            await call()
+
+        assert (refused.value.kind, refused.value.code) == expected
+
+    stored = await store.ctx.document.query(_spec()).get(row.id)
+    assert (stored.rev, stored.note) == (1, None), "no refused call wrote anything"

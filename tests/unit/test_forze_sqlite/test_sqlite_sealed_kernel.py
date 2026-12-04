@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import gc
 import os
+import signal
 import sqlite3
 import stat
 import subprocess
@@ -15,6 +16,7 @@ import threading
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 from enum import StrEnum
+from ipaddress import IPv4Address
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -878,4 +880,183 @@ async def test_a_scope_finalized_in_another_context_leaves_the_file_usable(
     asyncio.get_running_loop().set_exception_handler(None)
     assert [k for k, _ in await _rows(file)] == ["later"]
     assert not reported, reported
+    await client.close()
+
+
+def test_a_value_json_has_no_tag_for_is_stored_as_its_json_form() -> None:
+    stored = decode_payload(
+        encode_payload({"ip": IPv4Address("192.0.2.1"), "at": [IPv4Address("10.0.0.1")]})
+    )
+
+    assert stored == {"ip": "192.0.2.1", "at": ["10.0.0.1"]}
+
+
+async def _sealed_file(tmp_path: Path) -> bytes:
+    """A store holding one row, closed; its bytes."""
+
+    kms, cipher = _keys()
+    client = SqliteClient(directory=tmp_path)
+    file = _file(client)
+    await file.ready(cipher, kms)
+
+    async with file.transaction():
+        await file.run(_put("a"))
+
+    await client.close()
+
+    return (tmp_path / "state.db").read_bytes()
+
+
+async def _refused_untouched(tmp_path: Path, reason: str) -> None:
+    before = (tmp_path / "state.db").read_bytes()
+    kms, cipher = _keys()
+    client = SqliteClient(directory=tmp_path)
+
+    with pytest.raises(CoreException) as refused:
+        await _file(client).ready(cipher, kms)
+
+    await client.close()
+    assert refused.value.code == "sqlite_store_unopenable"
+    assert refused.value.kind is ExceptionKind.UNAVAILABLE
+    assert reason in refused.value.details["reason"], refused.value.details
+    assert (tmp_path / "state.db").read_bytes() == before
+
+
+async def test_a_file_whose_structure_check_fails_is_refused_untouched(tmp_path: Path) -> None:
+    image = bytearray(await _sealed_file(tmp_path))
+    # The header's freelist count, off by three: SQLite opens the file, its check does not pass.
+    image[36:40] = (int.from_bytes(image[36:40], "big") + 3).to_bytes(4, "big")
+    (tmp_path / "state.db").write_bytes(bytes(image))
+
+    await _refused_untouched(tmp_path, "Freelist")
+
+
+async def test_a_file_with_no_token_key_is_refused_untouched(tmp_path: Path) -> None:
+    await _sealed_file(tmp_path)
+
+    with sqlite3.connect(tmp_path / "state.db") as conn:
+        conn.execute("DELETE FROM forze_store WHERE key = 'token_key'")
+    conn.close()
+
+    await _refused_untouched(tmp_path, "it holds no token key")
+
+
+async def test_a_token_key_of_the_wrong_size_is_refused_untouched(tmp_path: Path) -> None:
+    await _sealed_file(tmp_path)
+    _, cipher = _keys()
+    client = SqliteClient(directory=tmp_path)
+    short = await cipher.encrypt(b"k" * 16, tenant=None, aad=_file(client).aad("token_key"))
+    await client.close()
+
+    with sqlite3.connect(tmp_path / "state.db") as conn:
+        conn.execute("UPDATE forze_store SET value = ? WHERE key = 'token_key'", (short,))
+    conn.close()
+
+    await _refused_untouched(tmp_path, "its token key is malformed")
+
+
+async def test_a_store_another_process_holds_is_refused_busy(tmp_path: Path) -> None:
+    await _sealed_file(tmp_path)
+    holder = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            textwrap.dedent(
+                f"""
+                import sqlite3, sys, time
+                conn = sqlite3.connect({str(tmp_path / "state.db")!r}, isolation_level=None)
+                conn.execute("PRAGMA locking_mode = EXCLUSIVE")
+                conn.execute("BEGIN EXCLUSIVE")
+                conn.execute("COMMIT")
+                print("held", flush=True)
+                time.sleep(60)
+                """
+            ),
+        ],
+        stdout=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+    )
+
+    try:
+        assert holder.stdout is not None and holder.stdout.readline().strip() == "held"
+        kms, cipher = _keys()
+        client = SqliteClient(directory=tmp_path)
+
+        with pytest.raises(CoreException) as refused:
+            await _file(client).ready(cipher, kms)
+
+        await client.close()
+
+    finally:
+        os.killpg(holder.pid, signal.SIGKILL)
+        holder.wait(timeout=30)
+
+    assert refused.value.code == "sqlite_store_busy"
+    assert refused.value.kind is ExceptionKind.UNAVAILABLE
+
+
+async def test_a_store_path_that_is_a_directory_is_a_store_failure(tmp_path: Path) -> None:
+    (tmp_path / "state.db").mkdir(mode=0o700)
+    kms, cipher = _keys()
+    client = SqliteClient(directory=tmp_path)
+
+    with pytest.raises(CoreException) as failed:
+        await _file(client).ready(cipher, kms)
+
+    await client.close()
+    assert failed.value.code == "sqlite_store_failed"
+    assert failed.value.kind is ExceptionKind.INFRASTRUCTURE
+
+
+async def test_a_new_file_whose_creation_fails_is_left_to_create_again(tmp_path: Path) -> None:
+    class _Broken(SealedFile):
+        # The second statement fails, after the first ran inside the creating transaction.
+        schema = ("CREATE TABLE things (k TEXT PRIMARY KEY)", "CREATE TABLE things (k TEXT)")
+
+    kms, cipher = _keys()
+    client = SqliteClient(directory=tmp_path)
+    file = client.store("state", _Broken, lambda path: _Broken(client=client, path=path))
+
+    for _ in range(2):
+        # Rolled back each time, so the retry fails on the schema again, not on a transaction
+        # the first attempt left open.
+        with pytest.raises(CoreException) as failed:
+            await file.ready(cipher, kms)
+
+        assert "already exists" in str(failed.value), failed.value
+
+    await client.close()
+
+    with sqlite3.connect(tmp_path / "state.db") as conn:
+        assert conn.execute("SELECT name FROM sqlite_master").fetchall() == []
+        assert conn.execute("PRAGMA user_version").fetchone() == (0,)
+    conn.close()
+
+
+async def test_a_caller_error_after_sqlite_lost_the_transaction_is_the_one_raised(
+    tmp_path: Path,
+) -> None:
+    client = SqliteClient(directory=tmp_path)
+    file = _file(client)
+    await file.ready(*_keys()[::-1])
+    await file.run(
+        lambda conn: conn.execute(
+            f"PRAGMA max_page_count = {conn.execute('PRAGMA page_count').fetchone()[0] + 20}"
+        )
+    )
+
+    # Nothing is left to roll back by the time the caller gives up: its own error surfaces.
+    with pytest.raises(RuntimeError, match="the caller gives up"):
+        async with file.transaction():
+            with pytest.raises(CoreException):
+                async with file.transaction():
+                    await file.run(_put("big", "x" * 400_000))
+
+            raise RuntimeError("the caller gives up")
+
+    async with file.transaction():
+        await file.run(_put("later"))
+
+    assert [k for k, _ in await _rows(file)] == ["later"]
     await client.close()

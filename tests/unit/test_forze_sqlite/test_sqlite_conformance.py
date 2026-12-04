@@ -7,18 +7,22 @@ import asyncio
 from collections.abc import AsyncIterator, Iterable
 from pathlib import Path
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import attrs
 import pytest
+from pydantic import BaseModel
 
 from forze.application.contracts.cache import CacheSpec
-from forze.application.contracts.document import DocumentSpec, DocumentWriteTypes
+from forze.application.contracts.document import DocumentSpec, DocumentWriteTypes, KeyedCreate
 from forze.application.contracts.querying import FULL_QUERY_CAPABILITIES
 from forze.application.execution import Deps
 from forze.base.exceptions import CoreException, ExceptionKind
+from forze.domain.models import BaseDTO, CreateDocumentCmd, Document, ReadDocument
+from forze.testing import context_from_modules
 from forze_identity.authn.application.specs import totp_credential_spec
 from forze_identity.authn.domain.models.factors import CreateTotpCredentialCmd
+from forze_mock import MockDepsModule
 from forze_mock.adapters import MockDocumentAdapter, MockState
 from tests.support.cursor_parity import CursorCreate, CursorDoc, CursorRead, assert_cursor_parity
 from tests.support.document_merge_update import (
@@ -376,3 +380,99 @@ async def test_a_mirror_and_skip_none_write_what_the_other_stores_write(
         [uuid4() for _ in range(3)],
         set_based=set_based,
     )
+
+
+class _ItemFields(BaseModel):
+    login: str
+    note: str | None = None
+
+
+class ItemCreate(CreateDocumentCmd, _ItemFields):
+    pass
+
+
+class Item(Document, _ItemFields):
+    pass
+
+
+class ItemRead(ReadDocument, _ItemFields):
+    pass
+
+
+class ItemUpdate(BaseDTO):
+    note: str | None = None
+
+
+ITEMS = DocumentSpec(
+    name="items",
+    read=ItemRead,
+    write=DocumentWriteTypes(domain=Item, create_cmd=ItemCreate, update_cmd=ItemUpdate),
+)
+A, B, C, D, E = (UUID(int=index) for index in range(1, 6))
+
+
+async def _write_steps(ctx: Any) -> list[Any]:
+    """Every step's outcome, rows as ``(id, rev, login, note)`` and refusals as kind and code."""
+
+    command, query = ctx.document.command(ITEMS), ctx.document.query(ITEMS)
+    names = {A: "A", B: "B", C: "C", D: "D", E: "E"}
+    out: list[Any] = []
+
+    def shape(value: Any) -> Any:
+        if value is None:
+            return None
+
+        if isinstance(value, list | tuple):
+            return [shape(item) for item in value]
+
+        if hasattr(value, "hits"):
+            return shape(list(value.hits))
+
+        return names.get(value.id, "new"), value.rev, value.login, value.note
+
+    async def step(label: str, call: Any) -> None:
+        try:
+            out.append((label, shape(await call())))
+
+        except CoreException as error:
+            out.append((label, "refused", error.kind, error.code))
+
+    await step("create a", lambda: command.create(ItemCreate(login="a"), id=A))
+    await step("create b", lambda: command.create(ItemCreate(login="b"), id=B))
+    await step("create at a taken id", lambda: command.create(ItemCreate(login="a2"), id=A))
+    await step("touch both", lambda: command.touch_many([A, B]))
+    await step("touch with one stale rev", lambda: command.touch_many([A, B], revs=[1, 2]))
+    await step("touch one id twice", lambda: command.touch_many([A, A]))
+    await step("after the touches", lambda: query.get_many([A, B]))
+    await step("ensure a new id", lambda: command.ensure(C, ItemCreate(login="c")))
+    await step("ensure it again", lambda: command.ensure(C, ItemCreate(login="c2")))
+    await step(
+        "ensure one old, one new",
+        lambda: command.ensure_many(
+            [KeyedCreate(C, ItemCreate(login="c3")), KeyedCreate(D, ItemCreate(login="d"))]
+        ),
+    )
+    await step("upsert a new id", lambda: command.upsert(E, ItemCreate(login="e"), ItemUpdate(note="u")))
+    await step("upsert it again", lambda: command.upsert(E, ItemCreate(login="e2"), ItemUpdate(note="u2")))
+    await step("update a missing id", lambda: command.update(UUID(int=99), 1, ItemUpdate(note="n")))
+    await step("kill a", lambda: command.kill(A))
+    await step("read a", lambda: query.get(A))
+    await step("kill b twice in one call", lambda: command.kill_many([B, B]))
+    await step("read b", lambda: query.get(B))
+    await step("every row", lambda: query.find_many(sorts={"login": "asc"}))
+
+    return out
+
+
+async def test_writes_leave_what_the_mock_leaves_step_by_step(open_store: Any) -> None:
+    mine = await _write_steps(open_store(["items"]).ctx)
+    theirs = await _write_steps(context_from_modules(MockDepsModule()))
+
+    assert mine == theirs
+    # The oracle agreeing is not enough on its own: the steps must have done something.
+    assert mine[-1] == (
+        "every row",
+        [("B", 2, "b", None), ("C", 1, "c", None), ("D", 1, "d", None), ("E", 2, "e", "u2")],
+    )
+    assert ("touch one id twice", "refused", ExceptionKind.PRECONDITION, "core.precondition") in mine
+    assert ("kill b twice in one call", "refused", ExceptionKind.PRECONDITION, "core.precondition") in mine
