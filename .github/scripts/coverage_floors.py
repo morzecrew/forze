@@ -30,6 +30,10 @@ Usage (from the repo root, after ``coverage combine``/a coverage run):
 
     coverage json -o coverage.json
     python .github/scripts/coverage_floors.py
+
+A partial CI run combines only the shards a change can reach, so most packages' numbers
+are short of the full run's. ``--only forze_a,forze_b`` gates just the named packages: the
+ones every importing shard ran, which ``ci_select_shards.py`` reports.
 """
 
 from __future__ import annotations
@@ -143,20 +147,31 @@ def check_floors(
     measured: dict[str, PackageCoverage],
     floors: Floors,
     src_packages: set[str],
+    only: set[str] | None = None,
 ) -> list[str]:
-    """Return one violation message per failure; empty means the gate passes."""
-    violations: list[str] = []
+    """Return one violation message per failure; empty means the gate passes.
+
+    ``only`` limits the measurement checks to those packages; the exceptions table is
+    still checked whole, since it does not depend on what ran.
+    """
+    violations: list[str] = [
+        f"{package}: stale exceptions entry — package not found under src/; "
+        f"delete it from [tool.{_CONFIG_TABLE}.exceptions]"
+        for package in sorted(floors.exceptions.keys() - src_packages - measured.keys())
+    ]
+
+    if only is not None:
+        violations.extend(
+            f"{package}: --only names a package not found under src/"
+            for package in sorted(only - src_packages)
+        )
+        src_packages = src_packages & only
+        measured = {name: value for name, value in measured.items() if name in only}
 
     for package in sorted(src_packages - measured.keys()):
         violations.append(
             f"{package}: no coverage data recorded — every src/ package must be "
             f"measured and gated (floor {floors.floor_for(package):.1f}%)"
-        )
-
-    for package in sorted(floors.exceptions.keys() - src_packages - measured.keys()):
-        violations.append(
-            f"{package}: stale exceptions entry — package not found under src/; "
-            f"delete it from [tool.{_CONFIG_TABLE}.exceptions]"
         )
 
     for package in sorted(measured):
@@ -195,6 +210,11 @@ def main(argv: list[str] | None = None) -> int:
         type=Path,
         help="source root whose top-level forze* packages are gated (default: src)",
     )
+    parser.add_argument(
+        "--only",
+        default=None,
+        help="comma-separated packages to gate, for a partial run (default: every package)",
+    )
     args = parser.parse_args(argv)
 
     floors = load_floors(args.pyproject)
@@ -202,8 +222,13 @@ def main(argv: list[str] | None = None) -> int:
         report = json.load(fh)
     measured = aggregate_packages(report)
     src_packages = discover_src_packages(args.src_root)
+    only = None if args.only is None else {name for name in args.only.split(",") if name}
 
-    violations = check_floors(measured, floors, src_packages)
+    violations = check_floors(measured, floors, src_packages, only)
+
+    if only is not None:
+        measured = {name: value for name, value in measured.items() if name in only}
+        print(f"Partial run: gating {len(measured)} package(s) named by --only.")
 
     width = max((len(name) for name in measured), default=0)
     for package in sorted(measured, key=lambda name: measured[name].percent):
