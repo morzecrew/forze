@@ -11760,8 +11760,9 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 </ul>
 <h3 id="changed">Changed<a class="headerlink" href="#changed" title="Permanent link">&para;</a></h3>
 <ul>
+<li><strong>The Scalar docs page sends its own <code>Content-Security-Policy</code>.</strong> It allows Scalar's CDN, its fonts and the page's inline script, so an app's stricter policy no longer blanks it, and connections to the app's API servers and its document's sign-in endpoints; <code>connect_origins=</code> names more.</li>
 <li>
-<p><strong>The Scalar docs page sends its own <code>Content-Security-Policy</code>.</strong> It allows Scalar's CDN, its fonts and the page's inline script, so an app's stricter policy no longer blanks it, and connections to the app's API servers and its document's sign-in endpoints; <code>connect_origins=</code> names more.</p>
+<p><strong>Startup checks Postgres document tables</strong> (<strong>Breaking</strong> for production deployments with unvalidated document routes): a runtime with a spec registry validates forze's own document tables once a startup step opens the Postgres client, naming the release that added a missing column, and under a production posture a document route no startup step validates refuses the boot as <code>postgres_document:&lt;route&gt;</code>. Wire <code>PostgresLifecycleModule(documents=..., specs=...)</code>, or exempt the route with <code>Exempt</code>. A step providing <code>POSTGRES_MIGRATIONS_CAPABILITY</code> runs before every schema check. New: <code>LifecycleContributor</code>, <code>LifecycleStep.covers</code>, <code>GraphStep.after</code>, <code>ExecutionRuntime.scope_deps</code>.</p>
 </li>
 <li>
 <p><strong><code>DurableRunAdminPort</code> gains <code>get_run(run_id)</code></strong> (<strong>Breaking</strong> for implementers): one run, scoped and decrypted as <code>list_runs</code> is, or <code>None</code>.</p>

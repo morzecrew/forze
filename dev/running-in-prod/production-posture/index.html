@@ -7034,6 +7034,22 @@ registry to check yet writes that down:</p>
 <p>The finding is collected however the wiring is passed: from an <code>AuthnDepsModule</code> given to
 <code>build_runtime</code> as a module, and from the gate it registers on each route, so wiring handed over
 as built <code>Deps</code>, as the identity presets build it, is covered too.</p>
+<p>A Postgres document route that no startup step validates against its table is a finding too,
+named <code>postgres_document:&lt;route&gt;</code>. With a spec registry, forze validates its own tables by
+default; your routes need <code>PostgresLifecycleModule(documents=..., specs=...)</code>, as
+<a href="../../integrations/postgres/#schema-checks-at-startup">Schema checks at startup</a> describes.
+Outside production the runtime logs each unchecked route once, as a warning, when it is built.
+The finding depends on the lifecycle plan as well as the deps, so <code>check_wiring</code> reports it for a
+context resolved from the runtime's <code>scope_deps</code>. A context built without a runtime, such as
+<code>forze.testing.context_from_modules</code>, has no plan and carries none of these findings:</p>
+<div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">forze.application.execution</span><span class="w"> </span><span class="kn">import</span> <span class="n">ExecutionContext</span><span class="p">,</span> <span class="n">check_wiring</span>
+
+<span class="n">report</span> <span class="o">=</span> <span class="n">check_wiring</span><span class="p">(</span>
+    <span class="n">operations</span><span class="p">,</span>
+    <span class="k">lambda</span><span class="p">:</span> <span class="n">ExecutionContext</span><span class="p">(</span><span class="n">deps</span><span class="o">=</span><span class="n">runtime</span><span class="o">.</span><span class="n">scope_deps</span><span class="o">.</span><span class="n">resolve</span><span class="p">()),</span>
+    <span class="n">posture</span><span class="o">=</span><span class="n">posture</span><span class="p">,</span>
+<span class="p">)</span>
+</code></pre></div>
 <div class="admonition warning">
 <p class="admonition-title">Adopting a posture can refuse a deployment that boots today</p>
 <p>That is the point, and it is still a break. Run <code>check_wiring</code> with the posture in CI first,
