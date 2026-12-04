@@ -4944,6 +4944,35 @@
   
   
     <li class="md-nav__item">
+      <a href="../../../recipes/identity-on-one-machine/" class="md-nav__link">
+        
+  
+  
+    <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-hard-drive" viewBox="0 0 24 24"><path d="M10 16h.01M2.212 11.577a2 2 0 0 0-.212.896V18a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-5.527a2 2 0 0 0-.212-.896L18.55 5.11A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11zM21.946 12.013H2.054M6 16h.01"/></svg>
+  
+  <span class="md-ellipsis">
+    
+  
+  Keep identity on one machine
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../../recipes/password-reset/" class="md-nav__link">
         
   
@@ -7196,11 +7225,11 @@ One residue is deliberate and worth knowing — when an <em>allocation</em> (not
 the boundary, the refusal comes from the store itself, so its error kind is the backend's
 own. What is uniform is that it refuses and changes nothing.</p>
 <p>Allocations also <strong>never join the caller's transaction</strong> — on every backend (Redis,
-Postgres, Mongo, Firestore) the statement runs on its own connection, so a rolled-back
+Postgres, Mongo, Firestore, SQLite) the statement runs on its own connection, so a rolled-back
 transaction does not hand the number back. A sequence that could roll back would
 reissue a number already given out; gaps are the correct trade. Implementers of the
 Postgres, Mongo and Firestore client ports must preserve this.</p>
-<p>Backends: Redis, Postgres, Mongo, Firestore, mock. Postgres needs an app-migrated
+<p>Backends: Redis, Postgres, Mongo, Firestore, SQLite, mock. Postgres needs an app-migrated
 counter table.</p>
 <h3 id="lifetimes-ttl">Lifetimes (<code>ttl</code>)<a class="headerlink" href="#lifetimes-ttl" title="Permanent link">&para;</a></h3>
 <p>A counter keyed by period — a lockout window, a daily quota (<code>quota:{user}:{date}</code>), a
@@ -7228,8 +7257,8 @@ instead of staying in the store forever:</p>
 rather than storing a counter that outlives what you asked for. Every shipped backend
 reports it. Postgres reports <code>False</code> only for a table it has just found without the
 <code>expires_at</code> column; until then a <code>ttl</code> call there can still be refused. Reclaiming lapsed
-storage is the backend's own business, and on Postgres, Mongo and Firestore it needs a step
-from you:</p>
+storage is the backend's own business, and on Postgres, Mongo, Firestore and SQLite it needs a
+step from you:</p>
 <table>
 <thead>
 <tr>
@@ -7257,6 +7286,11 @@ from you:</p>
 <tr>
 <td>Firestore</td>
 <td>a TTL policy on <code>expires_at</code></td>
+<td>application <code>utcnow()</code></td>
+</tr>
+<tr>
+<td>SQLite</td>
+<td>each write deletes up to 100 lapsed counters of its spec; <code>SqliteCounter.purge_expired()</code> deletes those of every spec</td>
 <td>application <code>utcnow()</code></td>
 </tr>
 <tr>
@@ -7522,8 +7556,8 @@ sliced and refuses with <code>core.storage.range_whole_payload_unsupported</code
 </tr>
 <tr>
 <td>Counter</td>
-<td>Redis, Postgres, Mongo, Firestore</td>
-<td><a href="../../../integrations/redis/">Redis</a> · <a href="../../../integrations/postgres/">Postgres</a> · <a href="../../../integrations/mongo/">Mongo</a> · <a href="../../../integrations/firestore/">Firestore</a></td>
+<td>Redis, Postgres, Mongo, Firestore, SQLite</td>
+<td><a href="../../../integrations/redis/">Redis</a> · <a href="../../../integrations/postgres/">Postgres</a> · <a href="../../../integrations/mongo/">Mongo</a> · <a href="../../../integrations/firestore/">Firestore</a> · <a href="../../../integrations/sqlite/#documents-and-counters">SQLite</a></td>
 </tr>
 <tr>
 <td>Series</td>

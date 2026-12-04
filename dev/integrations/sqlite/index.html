@@ -3649,6 +3649,67 @@
   
 </li>
       
+        <li class="md-nav__item">
+  <a href="#documents-and-counters" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Documents and counters
+      </span>
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Documents and counters">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#what-is-in-clear-for-documents-and-counters" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        What is in clear, for documents and counters
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-store-that-does-not-open" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        A store that does not open
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#one-process" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        One process
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#upgrades" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Upgrades
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
     </ul>
   
 </nav>
@@ -5075,6 +5136,35 @@
     
   
   Provision identity tables on Postgres
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../recipes/identity-on-one-machine/" class="md-nav__link">
+        
+  
+  
+    <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-hard-drive" viewBox="0 0 24 24"><path d="M10 16h.01M2.212 11.577a2 2 0 0 0-.212.896V18a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-5.527a2 2 0 0 0-.212-.896L18.55 5.11A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11zM21.946 12.013H2.054M6 16h.01"/></svg>
+  
+  <span class="md-ellipsis">
+    
+  
+  Keep identity on one machine
 
     
   </span>
@@ -6848,6 +6938,67 @@
   
 </li>
       
+        <li class="md-nav__item">
+  <a href="#documents-and-counters" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Documents and counters
+      </span>
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Documents and counters">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#what-is-in-clear-for-documents-and-counters" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        What is in clear, for documents and counters
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-store-that-does-not-open" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        A store that does not open
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#one-process" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        One process
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#upgrades" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Upgrades
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
     </ul>
   
 </nav>
@@ -6945,10 +7096,16 @@
 
   <h1>SQLite</h1>
 
-<p><code>forze[sqlite]</code> stores an app's own <strong>series</strong> in SQLite: numbers over time, such as
-latencies, ratios and counts, read back as per-step summaries for charts and trend checks.
-It is for a single-process app, such as a local-first tool or an operator console, that keeps
-its state sealed under a master key and needs its history sealed beside it.</p>
+<p><code>forze[sqlite]</code> keeps an app's own state in SQLite files on the machine it runs on, sealed under
+a master key:</p>
+<ul>
+<li><strong>series</strong>: numbers over time, such as latencies, ratios and counts, read back as per-step
+  summaries for charts and trend checks; sealed unless the spec sets <code>encryption="none"</code>;</li>
+<li><strong>documents and counters</strong>: the document and counter contracts, with transactions, for state
+  such as the identity plane's accounts, sessions and lockout counters.</li>
+</ul>
+<p>It is for a single-process app, such as a local-first tool or an operator console, that keeps
+its state sealed and has no database server to run.</p>
 <p>The extra installs nothing, because <code>sqlite3</code> is in Python's standard library. What a series is,
 and what every backend guarantees, is on the <a href="../../reference/contracts/stores/#series">series contract</a>
 page.</p>
@@ -7069,6 +7226,88 @@ but nothing about what it recorded.</p>
 </table>
 <p>At 40 rounds an hour, 7 days of raw rounds take about 17 MB and 90 days of hourly rollups
 about 33 MB. <code>raw_keep</code>, the tiers and the round rate are the knobs.</p>
+<h2 id="documents-and-counters">Documents and counters<a class="headerlink" href="#documents-and-counters" title="Permanent link">&para;</a></h2>
+<p>A <strong>store</strong> is two files beside the series files: <code>&lt;store&gt;.db</code> holds the documents of every
+spec routed to it, so one transaction spans them, and <code>&lt;store&gt;.counters.db</code> holds their
+counters. The default store is <code>state</code>:</p>
+<div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">forze.application.contracts.crypto</span><span class="w"> </span><span class="kn">import</span> <span class="n">KeyRef</span><span class="p">,</span> <span class="n">StaticKeyDirectory</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">forze.application.execution</span><span class="w"> </span><span class="kn">import</span> <span class="n">CryptoDepsModule</span><span class="p">,</span> <span class="n">DepsRegistry</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">forze.application.integrations.authn</span><span class="w"> </span><span class="kn">import</span> <span class="n">LOCKOUT_COUNTER_ROUTE</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">forze_identity.authn.application.specs</span><span class="w"> </span><span class="kn">import</span> <span class="n">password_account_spec</span><span class="p">,</span> <span class="n">session_spec</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">forze_identity.authz.application.specs</span><span class="w"> </span><span class="kn">import</span> <span class="n">policy_principal_spec</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">forze_sqlite</span><span class="w"> </span><span class="kn">import</span> <span class="n">SqliteClient</span><span class="p">,</span> <span class="n">SqliteDepsModule</span>
+
+<span class="n">deps</span> <span class="o">=</span> <span class="n">DepsRegistry</span><span class="o">.</span><span class="n">from_modules</span><span class="p">(</span>
+    <span class="n">CryptoDepsModule</span><span class="p">(</span><span class="n">kms</span><span class="o">=</span><span class="n">kms</span><span class="p">,</span> <span class="n">directory</span><span class="o">=</span><span class="n">StaticKeyDirectory</span><span class="p">(</span><span class="n">KeyRef</span><span class="p">(</span><span class="n">key_id</span><span class="o">=</span><span class="s2">"k1"</span><span class="p">))),</span>
+    <span class="n">SqliteDepsModule</span><span class="p">(</span>
+        <span class="n">client</span><span class="o">=</span><span class="n">SqliteClient</span><span class="p">(</span><span class="n">directory</span><span class="o">=</span><span class="s2">"/var/lib/app/state"</span><span class="p">),</span>
+        <span class="n">documents</span><span class="o">=</span><span class="p">[</span><span class="n">password_account_spec</span><span class="o">.</span><span class="n">name</span><span class="p">,</span> <span class="n">session_spec</span><span class="o">.</span><span class="n">name</span><span class="p">,</span> <span class="n">policy_principal_spec</span><span class="o">.</span><span class="n">name</span><span class="p">],</span>
+        <span class="n">counters</span><span class="o">=</span><span class="p">[</span><span class="n">LOCKOUT_COUNTER_ROUTE</span><span class="p">],</span>
+        <span class="n">tx</span><span class="o">=</span><span class="p">[</span><span class="s2">"identity"</span><span class="p">],</span>
+    <span class="p">),</span>
+<span class="p">)</span>
+</code></pre></div>
+<p><code>documents</code>, <code>counters</code> and <code>tx</code> are route names, as for <code>series</code>; <code>tx</code> routes get the store's
+transaction manager. The identity stack over such a store is a recipe:
+<a href="../../recipes/identity-on-one-machine/">keep identity on one machine</a>.</p>
+<ul>
+<li><strong>Transactions run one at a time.</strong> A scope on a <code>tx</code> route begins once the store's previous
+  transaction has committed, so every isolation level holds; a nested scope is a savepoint. The
+  manager offers no transaction-scoped lock (<code>tx_lock_unsupported</code>).</li>
+<li><strong>Write from one task at a time inside a transaction.</strong> A task writing while another task's
+  write is still open in the same transaction is refused (<code>sqlite_transaction_concurrent_write</code>).
+  A call still running when its transaction ends is refused (<code>sqlite_transaction_ended</code>), and
+  the transaction keeps none of it.</li>
+<li><strong>A full disk ends the transaction.</strong> SQLite rolls the whole transaction back, not just the
+  failed write: the write raises <code>sqlite_store_failed</code>, and every later statement in that
+  transaction, its commit included, is refused (<code>sqlite_transaction_ended</code>).</li>
+<li><strong>Counters never join a transaction.</strong> They run on their own file, so a rolled-back
+  transaction does not hand a number back, as on every backend. A counter's <code>ttl</code> runs on the
+  application clock, and each write deletes up to 100 lapsed counters of its spec. A spec no
+  longer written keeps its lapsed counters until <code>SqliteCounter.purge_expired()</code>, on any
+  counter route's admin port, deletes those of every spec in the store: call it on a schedule.</li>
+<li><strong>Unique <code>required_indexes</code> hold.</strong> A write that gives a second row a unique tuple is refused
+  with <code>conflict</code>.</li>
+<li><strong>A query reads every row of its spec.</strong> Filters, sorts and pages run in the process, over
+  the opened rows; only a lookup by id reads one row. The store suits an app's own state, not a
+  large table.</li>
+</ul>
+<p>Refused when the port is built: a spec with history, with field encryption (each row is
+sealed whole already), or with a storage guarantee, and a context with no keyring
+(<code>core.crypto.payload_cipher_missing</code>). Refused when called: aggregates
+(<code>query_feature_unsupported</code>) and <code>update_matching</code>. Every route is deployment-wide: there are
+no tenant-aware routes.</p>
+<h3 id="what-is-in-clear-for-documents-and-counters">What is in clear, for documents and counters<a class="headerlink" href="#what-is-in-clear-for-documents-and-counters" title="Permanent link">&para;</a></h3>
+<p>Each document row is one sealed blob of the whole stored document. Its key in the file is a
+token of its id under a key sealed inside the file, so the file shows neither ids nor when rows
+were created. A counter's key is a token of its suffix, and its value and suffix are sealed;
+its expiry is in clear, so lapsed counters are deleted without being opened. A reader of the
+files learns the spec names, how many rows each holds, their sizes and the counters' expiries.</p>
+<p>A blob copied to another row, spec or file does not open, and a row that does not open fails
+the read (<code>sqlite_row_unreadable</code>); it is never skipped.</p>
+<p>Sealing does not stop a rollback: an older copy of the files restores spent recovery codes and
+revoked sessions as valid rows. Keep the files where nobody can put an old copy back.</p>
+<p>Nothing deletes expired sessions yet, on any backend: every refresh adds a session row, and on
+this store every refresh then reads one more row.</p>
+<h3 id="a-store-that-does-not-open">A store that does not open<a class="headerlink" href="#a-store-that-does-not-open" title="Permanent link">&para;</a></h3>
+<p>Unlike a series file, a store is never set aside. Setting it aside would erase every account
+and enrolled factor. A store that does not open under the current keys, such as one sealed
+under a key file recreated after a lost passphrase, or a damaged file, is refused with
+<code>unavailable</code> (<code>sqlite_store_unopenable</code>) and left as it is. Restoring the right key file opens
+it again.</p>
+<p>Locked keys refuse every document and counter call with <code>core.crypto.locked</code>, as for series.
+Never remove a master key a store was sealed under: there is no re-encryption for documents
+and counters yet.</p>
+<h3 id="one-process">One process<a class="headerlink" href="#one-process" title="Permanent link">&para;</a></h3>
+<p>The process that opens a store holds it until it closes: a second process, or a second
+client in the same process, is refused with <code>unavailable</code> (<code>sqlite_store_busy</code>). The lock goes
+with the process, <code>kill -9</code> included. Each commit is on disk when it returns; a transaction cut
+short by a crash is rolled back by the next open.</p>
+<h3 id="upgrades">Upgrades<a class="headerlink" href="#upgrades" title="Permanent link">&para;</a></h3>
+<p>Each file records its format. A later forze release that changes the format migrates a file
+when it opens, in one transaction, so a crash midway leaves the file as it was. A file written
+by a newer release is refused with <code>configuration</code> (<code>sqlite_store_newer</code>) and left as it is:
+downgrades are not supported.</p>
 
 
 
