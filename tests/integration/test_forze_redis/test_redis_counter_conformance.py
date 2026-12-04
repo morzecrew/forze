@@ -39,7 +39,7 @@ async def harness(redis_client) -> CounterHarness:
         suffix=lambda name: f"{name}-{run}",
         admin=RedisCounterAdminAdapter(client=redis_client, namespace=namespace),
         for_tenant=_for_tenant,
-        # The store, not the adapter, refuses a bad step, with a kind of its own.
+        # The store, not the adapter, refuses a step out of range, with a kind of its own.
         checks_steps=False,
     )
 

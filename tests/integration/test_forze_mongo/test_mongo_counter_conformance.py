@@ -50,7 +50,7 @@ async def harness(mongo_client) -> CounterHarness:
         admin=MongoCounterAdminAdapter(client=mongo_client, config=config, route="conformance"),
         legacy=_legacy,
         for_tenant=_for_tenant,
-        # The store, not the adapter, refuses a bad step, with a kind of its own.
+        # The store, not the adapter, refuses a step out of range, with a kind of its own.
         checks_steps=False,
     )
 

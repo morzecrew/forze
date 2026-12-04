@@ -77,8 +77,9 @@ because one shared conformance battery asserts them against each:
   refused and the stored value is unchanged — never wrapped, never clamped. A `reset`
   is checked before it is stored, so it cannot succeed and break the *next* allocation.
   A step (`by`, `size`) outside the range is refused too, even when the sum would land
-  inside. A counter holds an integer, never a `bool`: `reset(True)` is refused
-  (`precondition`);
+  inside. A value or step must be a Python `int`, so a `bool`, a `float` or a numpy
+  integer, such as `reset(True)`, `incr(by=1.5)` or `decr(by=True)`, is refused
+  (`precondition`) on every backend (convert a numpy value with `int(...)` first);
 - counters are **not** required to be non-negative: `decr` below zero is legal, and a
   negative `by` is an ordinary decrease;
 - `incr(by=0)` returns the current value without moving it — the one read the port offers.
@@ -90,9 +91,9 @@ that accepts allocations no real store can hold certifies bugs instead of catchi
 One residue is deliberate and worth knowing — when an *allocation* (not a reset) crosses
 the boundary, the refusal comes from the store itself, so its error kind is the backend's
 own. What is uniform is that it refuses and changes nothing. A second residue is a known
-gap, not a choice: Postgres, Redis and Mongo leave a step out of range, or a `bool` step,
-to the store, which refuses it with its own kind. The mock, Firestore and SQLite refuse it
-with `counter_value_out_of_range`, or `precondition` for a `bool`.
+gap, not a choice: Postgres, Redis and Mongo leave a step out of range to the store, which
+refuses it with its own kind. The mock, Firestore and SQLite refuse it with
+`counter_value_out_of_range`.
 
 Allocations also **never join the caller's transaction** — on every backend (Redis,
 Postgres, Mongo, Firestore, SQLite) the statement runs on its own connection, so a rolled-back

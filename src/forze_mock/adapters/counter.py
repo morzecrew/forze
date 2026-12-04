@@ -15,6 +15,7 @@ from forze.application.contracts.counter import (
     CounterCapabilities,
     CounterEntry,
     CounterPort,
+    validate_counter_integer,
     validate_counter_ttl,
     validate_counter_value,
 )
@@ -128,6 +129,9 @@ class MockCounterAdapter(_MockCounterBase, CounterPort):
         suffix: str | None = None,
         ttl: timedelta | None = None,
     ) -> int:
+        # Before negating it: -True is the int -1.
+        validate_counter_integer(by, operation="decrement")
+
         return self._bump(-by, suffix, ttl, "decrement")
 
     # ....................... #

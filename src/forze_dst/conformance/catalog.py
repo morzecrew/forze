@@ -214,26 +214,43 @@ COUNTER_DIVERGENCES: tuple[PlaneDivergence, ...] = (
         plane="counter",
         name="boolean-is-not-a-counter-value",
         observed=(
-            EngineBehaviour(engine="mock", behaviour="reset(True) stored and returned True"),
+            EngineBehaviour(
+                engine="mock",
+                behaviour="reset(True) stored and returned True; a bool step moved it by one",
+            ),
             EngineBehaviour(
                 engine="mongo",
-                behaviour="reset(True) stored a BSON boolean, which a later $inc refuses",
+                behaviour=(
+                    "reset(True) stored a BSON boolean, which a later $inc refuses; "
+                    "incr(by=True) raised infrastructure"
+                ),
             ),
             EngineBehaviour(
-                engine="firestore", behaviour="reset(True) stored a boolean and returned True"
+                engine="firestore",
+                behaviour="reset(True) stored a boolean and returned True; a bool step moved it by one",
             ),
-            EngineBehaviour(engine="postgres", behaviour="reset(True) raised internal"),
-            EngineBehaviour(engine="redis", behaviour="reset(True) raised infrastructure"),
+            EngineBehaviour(
+                engine="postgres", behaviour="reset(True) and incr(by=True) raised internal"
+            ),
+            EngineBehaviour(
+                engine="redis", behaviour="reset(True) and incr(by=True) raised infrastructure"
+            ),
             EngineBehaviour(
                 engine="sqlite",
-                behaviour="refused a bool as precondition, with a guard of its own",
+                behaviour=(
+                    "refused reset(True) as precondition, with a guard of its own; a bool step "
+                    "on a stored counter moved it by one"
+                ),
             ),
         ),
         resolution=DivergenceResolution.UNIFIED,
         reason=(
             "A bool is an int to Python and True is inside the range, so the shared range "
-            "check let it through. The shared check now refuses it as a precondition, so "
-            "every adapter refuses reset(True) before anything is stored."
+            "check let it through, and decr(by=True) decremented by one on every engine, "
+            "since -True is the int -1. validate_counter_integer now refuses a bool or "
+            "non-integer value or step as a precondition, and every adapter calls it on a "
+            "step before negating it, so every engine refuses the same way before anything "
+            "is stored."
         ),
         probe=(
             "tests/unit/test_forze_mock/test_mock_counter_conformance.py::"
@@ -258,10 +275,7 @@ COUNTER_DIVERGENCES: tuple[PlaneDivergence, ...] = (
             ),
             EngineBehaviour(
                 engine="postgres",
-                behaviour=(
-                    "the store refuses: precondition (core.precondition) for a step out of "
-                    "range, internal (postgres_schema_mismatch) for a bool step, value unchanged"
-                ),
+                behaviour=("the store refuses: precondition (core.precondition), value unchanged"),
             ),
             EngineBehaviour(
                 engine="redis",

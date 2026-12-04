@@ -16,6 +16,7 @@ from forze.application.contracts.counter import (
     CounterEntry,
     CounterPort,
     counter_ttl_unsupported,
+    validate_counter_integer,
     validate_counter_ttl,
     validate_counter_value,
 )
@@ -317,6 +318,7 @@ class PostgresCounterAdapter(_PostgresCounterBase, CounterPort):
 
     async def _bump(self, by: int, suffix: str | None, ttl: timedelta | None) -> int:
         validate_counter_ttl(ttl)
+        validate_counter_integer(by, operation="increment")
 
         table = await self._table()
         expiry = await self._has_expiry(table, required=ttl is not None)
@@ -430,6 +432,9 @@ class PostgresCounterAdapter(_PostgresCounterBase, CounterPort):
         ttl: timedelta | None = None,
     ) -> int:
         logger.debug("Decrementing counter suffix '%s' by %s", suffix, by)
+
+        # Before negating it: -True is the int -1.
+        validate_counter_integer(by, operation="decrement")
 
         return await self._bump(-by, suffix, ttl)
 

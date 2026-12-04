@@ -43,7 +43,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **Counters refuse a `bool` as a value.** `reset(True)` stored a boolean on the mock, Mongo and Firestore; `validate_counter_value`, and so every counter, now refuses it, and a float, as `precondition`.
+- **Counters refuse a `bool` or a non-integer value or step.** `reset(True)` stored a boolean on the mock, Mongo and Firestore, and `decr(by=True)` decremented by one. A counter value or step must now be a Python `int`, checked by the new `validate_counter_integer`: a `bool`, a `float` or a numpy integer is refused as `precondition` (convert a numpy value with `int(...)` first).
 - **The mock and Firestore counters check a step against the range.** `incr(by=2**63)` on a counter at -1 stored the largest value, where every other backend refuses the step; it is now refused with `counter_value_out_of_range` and nothing is stored.
 - **`LoggingMiddleware` logs a client disconnect as one.** A `ClientDisconnect` raised below it is logged at `info` as `Client disconnected` and answered with nothing; it was logged as a critical unhandled exception and answered with a 500.
 - **The mock model ports refuse a tenant-aware route with no tenant bound.** The mock inference, embeddings and rerank ports served such a call; they now raise `tenant_required`, as the HTTP adapters do, so a test catches a route left without its tenant.

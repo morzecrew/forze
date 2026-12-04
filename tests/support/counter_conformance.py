@@ -133,8 +133,8 @@ class CounterHarness:
     that needs it skips elsewhere."""
 
     checks_steps: bool = True
-    """Whether the adapter checks a step (``by``, ``size``) against the domain before the store
-    sees it, and so refuses an out-of-range or ``bool`` step the shared way.
+    """Whether the adapter checks a step (``by``, ``size``) against the range before the store
+    sees it, and so refuses an out-of-range step the shared way.
 
     Postgres, Redis and Mongo hand the step to the store, which refuses it and changes nothing,
     but with a kind of its own; their legs set this ``False``. That is a known gap, not a
@@ -333,9 +333,9 @@ async def check_the_value_domain_is_int64(h: CounterHarness) -> None:
 
 async def check_a_non_integer_is_never_a_counter_value(h: CounterHarness) -> None:
     """``bool`` is an ``int`` to Python and ``True`` sits inside the range, so a range check
-    alone lets a counter hold ``True``. A ``reset`` to one, or to a float, is refused as a
-    precondition before anything is stored; a ``bool`` step is refused too, as a precondition
-    where the adapter checks steps (:attr:`CounterHarness.checks_steps`)."""
+    alone lets a counter hold ``True``. A ``bool`` or a float, as a value or as a step, is
+    refused with the shared precondition on every engine, before anything is stored. A
+    ``decr`` checks its step before negating it: ``-True`` is the ``int`` -1."""
 
     suffix = h.suffix("bool")
     await h.counter.reset(5, suffix=suffix)
@@ -344,21 +344,16 @@ async def check_a_non_integer_is_never_a_counter_value(h: CounterHarness) -> Non
         lambda: h.counter.reset(True, suffix=suffix),
         lambda: h.counter.reset(False, suffix=suffix),
         lambda: h.counter.reset(1.5, suffix=suffix),
+        lambda: h.counter.incr(by=True, suffix=suffix),
+        lambda: h.counter.incr(by=1.5, suffix=suffix),
+        lambda: h.counter.incr_batch(size=True, suffix=suffix),
+        lambda: h.counter.decr(by=True, suffix=suffix),
+        lambda: h.counter.decr(by=1.5, suffix=suffix),
     ):
-        with pytest.raises(CoreException) as refused:
+        with pytest.raises(CoreException, match="a counter holds an integer") as refused:
             await write()
 
         assert refused.value.kind is ExceptionKind.PRECONDITION
-
-    for step in (
-        lambda: h.counter.incr(by=True, suffix=suffix),
-        lambda: h.counter.incr_batch(size=True, suffix=suffix),
-    ):
-        with pytest.raises(CoreException) as refused:
-            await step()
-
-        if h.checks_steps:
-            assert refused.value.kind is ExceptionKind.PRECONDITION
 
     value = await h.counter.incr(by=0, suffix=suffix)
 

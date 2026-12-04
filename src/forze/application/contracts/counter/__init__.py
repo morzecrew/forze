@@ -4,6 +4,7 @@ from .bounds import (
     COUNTER_MIN_VALUE,
     COUNTER_VALUE_OUT_OF_RANGE_CODE,
     counter_out_of_range,
+    validate_counter_integer,
     validate_counter_value,
 )
 from .deps import (
@@ -42,6 +43,7 @@ __all__ = [
     "COUNTER_MIN_VALUE",
     "COUNTER_VALUE_OUT_OF_RANGE_CODE",
     "counter_out_of_range",
+    "validate_counter_integer",
     "validate_counter_value",
     # expiry
     "COUNTER_MAX_TTL",

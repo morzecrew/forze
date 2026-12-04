@@ -19,6 +19,7 @@ from forze.application.contracts.counter import (
     CounterCapabilities,
     CounterEntry,
     CounterPort,
+    validate_counter_integer,
     validate_counter_ttl,
     validate_counter_value,
 )
@@ -254,6 +255,9 @@ class SqliteCounter(CounterPort, CounterAdminPort):
     async def decr(
         self, by: int = 1, *, suffix: str | None = None, ttl: timedelta | None = None
     ) -> int:
+        # Before negating it: -True is the int -1.
+        validate_counter_integer(by, operation="decr")
+
         return await self._bump(-by, suffix, ttl, "decr")
 
     # ....................... #

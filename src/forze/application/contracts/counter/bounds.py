@@ -48,17 +48,12 @@ def counter_out_of_range(value: int, *, operation: str) -> CoreException:
     )
 
 
-def validate_counter_value(value: int, *, operation: str) -> None:
-    """Refuse a value outside the domain *before* it reaches a backend.
+def validate_counter_integer(value: int, *, operation: str) -> None:
+    """Refuse a value or step that is not an ``int``, as a precondition.
 
-    Usable wherever the resulting value is known up front — ``reset``, and the ``by`` of an
-    allocation. An atomic increment's result is not known without a read, so adapters also
-    translate the backend's own overflow refusal; this is the half that can be checked
-    early, and checking it early is what stops a backend accepting a write that only breaks
-    the *next* caller.
-
-    A ``bool`` is refused as a precondition too: it is an ``int`` to Python and inside the
-    range, so without this a counter could hold ``True``.
+    A ``bool`` is one to Python and inside the range, so a range check alone lets a counter
+    hold ``True``. A ``decr`` checks its step with this before negating it, since ``-True``
+    is the ``int`` -1.
     """
 
     if type(value) is bool or not isinstance(value, int):
@@ -66,6 +61,19 @@ def validate_counter_value(value: int, *, operation: str) -> None:
             f"Counter {operation} was given {value!r}; a counter holds an integer.",
             details={"operation": operation},
         )
+
+
+def validate_counter_value(value: int, *, operation: str) -> None:
+    """Refuse a value outside the domain *before* it reaches a backend.
+
+    Usable wherever the resulting value is known up front — ``reset``, and the ``by`` of an
+    allocation. An atomic increment's result is not known without a read, so adapters also
+    translate the backend's own overflow refusal; this is the half that can be checked
+    early, and checking it early is what stops a backend accepting a write that only breaks
+    the *next* caller. A non-``int`` is refused first, by :func:`validate_counter_integer`.
+    """
+
+    validate_counter_integer(value, operation=operation)
 
     if not COUNTER_MIN_VALUE <= value <= COUNTER_MAX_VALUE:
         raise counter_out_of_range(value, operation=operation)

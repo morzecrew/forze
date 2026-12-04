@@ -21,6 +21,7 @@ from forze.application.contracts.counter import (
     CounterCapabilities,
     CounterEntry,
     CounterPort,
+    validate_counter_integer,
     validate_counter_ttl,
     validate_counter_value,
 )
@@ -326,6 +327,7 @@ class MongoCounterAdapter(_MongoCounterBase, CounterPort):
 
     async def _bump(self, by: int, suffix: str | None, ttl: timedelta | None) -> int:
         validate_counter_ttl(ttl)
+        validate_counter_integer(by, operation="increment")
 
         if by == 0:
             return await self._read(suffix)
@@ -383,6 +385,9 @@ class MongoCounterAdapter(_MongoCounterBase, CounterPort):
         ttl: timedelta | None = None,
     ) -> int:
         logger.debug("Decrementing counter suffix '%s' by %s", suffix, by)
+
+        # Before negating it: -True is the int -1.
+        validate_counter_integer(by, operation="decrement")
 
         return await self._bump(-by, suffix, ttl)
 
