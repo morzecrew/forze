@@ -12029,9 +12029,9 @@ its unit (D-562).
   an address or without `source_limit`, the bare keys as today (row 1). Consulting the limiter
   itself stays in P2 (row 21).
 
-# Unit 65 · RFC 0095 P2 — the other credential checks (#TBD)
+# Unit 65 · RFC 0095 P2 — the other credential checks (#1074)
 
-Branch `feat/source-limits-p2`, PR #TBD. §5.6's P2 paragraph: the current-password check of a
+Branch `feat/source-limits-p2`, PR #1074. §5.6's P2 paragraph: the current-password check of a
 password change, reauthentication with any factor, the TOTP confirmation and MFA verification
 each run inside the limiter's attempt, around their existing lockout gate, on the identity plane
 and, for the password change and reauthentication, on the mock, which has no TOTP or MFA port.

@@ -1,6 +1,6 @@
 # RFC 0095 — Per-source limits on credential checks
 
-- **Status:** ✅ Complete — P1 (#1066) and P2 (#TBD) shipped; P3 is demand-gated (§12).
+- **Status:** ✅ Complete — P1 (#1066) and P2 (#1074) shipped; P3 is demand-gated (§12).
 - **Scope:** Adds a limit on failed credential checks per request **source**: a client address,
   with IPv6 grouped by its /64. It sits beside the per-account lockout and does not replace it.
   The FastAPI edge works out the client address: the direct peer, or the address named by
