@@ -649,13 +649,12 @@ class DeferredS3Client(_ForwardingS3Client):
             raise
 
         fingerprint = _fingerprint(creds)
-        stale = epoch != self._epoch  # invalidated while the provider ran
         now = utcnow()
 
         if previous is not None and not previous.retired and previous.fingerprint == fingerprint:
             previous.expires_at = creds.expires_at
             previous.resolved_at = now
-            previous.stale = stale
+            previous.stale = epoch != self._epoch  # invalidated while the provider ran
             return previous
 
         client = S3Client()
@@ -676,7 +675,7 @@ class DeferredS3Client(_ForwardingS3Client):
             fingerprint=fingerprint,
             expires_at=creds.expires_at,
             resolved_at=now,
-            stale=stale,
+            stale=epoch != self._epoch,  # invalidated while resolving, initialize included
         )
         await self._replace(previous, inner)
 

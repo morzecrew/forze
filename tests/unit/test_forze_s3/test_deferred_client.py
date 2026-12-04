@@ -33,6 +33,7 @@ class _FakeInner:
     """Stands in for the inner ``S3Client`` a deferred client builds per credential set."""
 
     built: ClassVar[list["_FakeInner"]] = []
+    init_gate: ClassVar[asyncio.Event | None] = None
 
     def __init__(self) -> None:
         self.init_args: dict[str, Any] = {}
@@ -44,6 +45,9 @@ class _FakeInner:
 
     async def initialize(self, endpoint: str, access_key_id: str, secret: SecretStr, **kw: Any):
         self.init_args = {"endpoint": endpoint, "key": access_key_id, "secret": secret, **kw}
+
+        if self.init_gate is not None:
+            await self.init_gate.wait()
 
     async def close(self) -> None:
         self.closed = True
@@ -100,6 +104,7 @@ class _Provider:
 @pytest.fixture(autouse=True)
 def fake_inner(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[_FakeInner]]:
     _FakeInner.built = []
+    _FakeInner.init_gate = None
     monkeypatch.setattr(deferred_module, "S3Client", _FakeInner)
     yield _FakeInner.built
 
@@ -419,6 +424,27 @@ class TestStaleness:
         await asyncio.sleep(0)
         client.invalidate()
         provider.gate.set()
+        await first
+        await port.list_objects("b")
+
+        assert provider.calls == 2
+
+    async def test_invalidate_while_the_client_initializes_resolves_again(
+        self, ctx: ExecutionContext, fake_inner: list[_FakeInner]
+    ):
+        provider = _Provider(_A)
+        client = _client(provider)
+        port = client.bound(ctx)
+        _FakeInner.init_gate = asyncio.Event()
+
+        async def _initializing() -> None:
+            while not fake_inner:
+                await asyncio.sleep(0)
+
+        first = asyncio.create_task(port.list_objects("b"))
+        await asyncio.wait_for(_initializing(), timeout=1)
+        client.invalidate()
+        _FakeInner.init_gate.set()
         await first
         await port.list_objects("b")
 
