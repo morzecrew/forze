@@ -4440,6 +4440,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#rerank-v1rerank" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Rerank (<code>/v1/rerank</code>)
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#sagemaker" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -5961,6 +5972,35 @@
   
   
     <li class="md-nav__item">
+      <a href="../../reference/contracts/rerank/" class="md-nav__link">
+        
+  
+  
+    <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-list-ordered" viewBox="0 0 24 24"><path d="M11 5h10M11 12h10M11 19h10M4 4h1v5M4 9h2M6.5 20H3.4c0-1 2.6-1.925 2.6-3.5a1.5 1.5 0 0 0-2.6-1.02"/></svg>
+  
+  <span class="md-ellipsis">
+    
+  
+  Rerank
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../reference/contracts/procedure/" class="md-nav__link">
         
   
@@ -6934,6 +6974,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#rerank-v1rerank" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Rerank (<code>/v1/rerank</code>)
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#sagemaker" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -7477,6 +7528,57 @@ an application can embed against one server and generate against another.</p>
   <code>ctx.inference.metered()</code>, a route refuses to wire until <code>acknowledge_data_egress=True</code>,
   <code>model</code> may be a per-tenant resolver, and a <code>RoutedInferenceHttpClient</code> gives each tenant
   its own endpoint.</li>
+</ul>
+<h2 id="rerank-v1rerank">Rerank (<code>/v1/rerank</code>)<a class="headerlink" href="#rerank-v1rerank" title="Permanent link">&para;</a></h2>
+<p>A rerank model orders the candidates a search found by their relevance to the query. It
+serves the <a href="../../reference/contracts/rerank/">rerank port</a>, <code>ctx.rerank.model(spec)</code>, which
+takes one query and many texts and returns their indices, best first. <code>HttpRerankDepsModule</code>
+serves it from a Cohere-style endpoint: <code>protocol="cohere"</code> posts to <code>/v1/rerank</code> (Cohere v1,
+Jina, vLLM and several gateways), and <code>protocol="dashscope_compatible"</code> posts the same request
+to DashScope's <code>/v1/reranks</code>.</p>
+<div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">forze.application.contracts.rerank</span><span class="w"> </span><span class="kn">import</span> <span class="n">RerankSpec</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">forze_inference.http</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
+    <span class="n">HttpRerankConfig</span><span class="p">,</span>
+    <span class="n">HttpRerankDepsModule</span><span class="p">,</span>
+    <span class="n">InferenceHttpClient</span><span class="p">,</span>
+    <span class="n">rerank_http_lifecycle_step</span><span class="p">,</span>
+<span class="p">)</span>
+
+<span class="n">module</span> <span class="o">=</span> <span class="n">HttpRerankDepsModule</span><span class="p">(</span>
+    <span class="n">client</span><span class="o">=</span><span class="n">InferenceHttpClient</span><span class="p">(),</span>
+    <span class="n">models</span><span class="o">=</span><span class="p">{</span>
+        <span class="s2">"rerank"</span><span class="p">:</span> <span class="n">HttpRerankConfig</span><span class="p">(</span>
+            <span class="n">model</span><span class="o">=</span><span class="s2">"qwen3-rerank"</span><span class="p">,</span>
+            <span class="n">protocol</span><span class="o">=</span><span class="s2">"dashscope_compatible"</span><span class="p">,</span>
+            <span class="n">max_documents_per_request</span><span class="o">=</span><span class="mi">500</span><span class="p">,</span>   <span class="c1"># DashScope's limit per request</span>
+            <span class="n">acknowledge_data_egress</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
+        <span class="p">),</span>
+    <span class="p">},</span>
+<span class="p">)</span>
+<span class="n">steps</span> <span class="o">=</span> <span class="p">[</span><span class="n">rerank_http_lifecycle_step</span><span class="p">(</span><span class="s2">"https://dashscope-intl.aliyuncs.com/compatible-api"</span><span class="p">)]</span>
+
+<span class="n">hits</span> <span class="o">=</span> <span class="k">await</span> <span class="n">ctx</span><span class="o">.</span><span class="n">rerank</span><span class="o">.</span><span class="n">model</span><span class="p">(</span><span class="n">RerankSpec</span><span class="p">(</span><span class="n">name</span><span class="o">=</span><span class="s2">"rerank"</span><span class="p">))</span><span class="o">.</span><span class="n">rerank</span><span class="p">(</span><span class="n">query</span><span class="p">,</span> <span class="n">passages</span><span class="p">,</span> <span class="n">top_n</span><span class="o">=</span><span class="mi">5</span><span class="p">)</span>
+</code></pre></div>
+<p>The base URL leaves out <code>/v1</code>. Like the embeddings module, this one has its own client and
+lifecycle step, so reranking can use a different server from embedding and generation.</p>
+<ul>
+<li><strong>Every score, then the cut.</strong> Each request asks for a score for every text it sends, and
+  the provider orders them, by descending score and then by index, before cutting to the
+  caller's <code>top_n</code>. The server's own order never decides which of two tied texts survives.</li>
+<li><strong>Scores order texts within one call.</strong> They are not probabilities, and many models
+  normalize them per request.</li>
+<li><strong>Large calls.</strong> Over <code>max_documents_per_request</code>, a call is sent in groups and merged
+  only when <code>scores_comparable_across_requests=True</code>, for a model whose scores are absolute.
+  Without it, such a call is refused before it is sent (<code>validation</code>,
+  <code>rerank_request_too_large</code>); smaller calls on the route still work. A <code>RerankSpec</code> can cap
+  its own calls with <code>max_documents</code>.</li>
+<li><strong>A reply that does not fit is refused</strong>: a missing, repeated or out-of-range index, or a
+  score that is not a finite number, is <code>infrastructure</code>, code <code>rerank_reply_mismatch</code>.</li>
+<li><strong>Cost, egress and tenancy</strong> work as for embeddings. <code>usage.prompt_tokens</code>, or
+  <code>usage.total_tokens</code> when that is all the server reports, reaches
+  <code>ctx.inference.metered()</code>. A route refuses to wire until <code>acknowledge_data_egress=True</code>.
+  <code>model</code> may be a per-tenant resolver. <code>extra_body</code> adds a server's own fields, such as
+  DashScope's <code>instruct</code>, and may not name <code>model</code>, <code>query</code>, <code>documents</code> or <code>top_n</code>.</li>
 </ul>
 <h2 id="sagemaker">SageMaker<a class="headerlink" href="#sagemaker" title="Permanent link">&para;</a></h2>
 <div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">forze_inference.sagemaker</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
