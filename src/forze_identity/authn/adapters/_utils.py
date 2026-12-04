@@ -1,4 +1,5 @@
 from collections.abc import Mapping
+from datetime import datetime
 from typing import Any
 from uuid import UUID
 
@@ -340,3 +341,39 @@ async def find_outstanding_password_resets(
     )
 
     return list(page.hits)
+
+
+# ....................... #
+
+
+async def purge_expired[R: ReadDocument](
+    qry: DocumentQueryPort[R],
+    cmd: DocumentCommandPort[R, Any, Any, Any],
+    *,
+    limit: int,
+    before: datetime,
+) -> int:
+    """Delete up to *limit* rows whose ``expires_at`` is at or before *before*; how many were
+    deleted.
+
+    ``0`` when another purge deleted some of them first: they are left to it, so the tick ends.
+    """
+
+    page = await qry.find_many(
+        filters={"$values": {"expires_at": {"$lte": before}}},
+        pagination={"limit": limit},
+        sorts={"expires_at": "asc"},
+    )
+
+    if page.hits:
+        try:
+            await cmd.kill_many([row.id for row in page.hits])
+
+        except CoreException as error:
+            # Another replica's purge deleted some of these first; the rest are left to it.
+            if error.kind is not ExceptionKind.NOT_FOUND:
+                raise
+
+            return 0
+
+    return len(page.hits)
