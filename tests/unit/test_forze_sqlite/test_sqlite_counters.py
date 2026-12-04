@@ -3,6 +3,7 @@ from the documents file's transactions."""
 
 from __future__ import annotations
 
+import asyncio
 import sqlite3
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
@@ -184,6 +185,34 @@ async def test_a_sub_millisecond_ttl_outlives_the_write_that_sets_it(
 
         clock.instant += timedelta(milliseconds=1)
         assert await counter.incr(by=0, suffix="s") == 0
+
+
+async def test_a_counter_lapsing_while_the_listing_waits_for_the_file_is_not_listed(
+    store: SqliteStoreHarness, clock: FrozenTimeSource
+) -> None:
+    counter, admin = store.ctx.counter(SPEC), store.ctx.counter.admin(SPEC)
+    file = _counters_file(store)
+    held, release = asyncio.Event(), asyncio.Event()
+
+    async def hold() -> None:
+        async with file.transaction():
+            held.set()
+            await release.wait()
+
+    with bind_time_source(clock):
+        await counter.incr(suffix="brief", ttl=timedelta(seconds=1))
+        await counter.incr(suffix="kept")
+        holder = asyncio.create_task(hold())
+        await held.wait()
+        listing = asyncio.create_task(admin.list_counters())
+        await asyncio.sleep(0.05)
+        assert not listing.done(), "the listing waits for the file"
+
+        clock.instant += timedelta(seconds=1)
+        release.set()
+        await holder
+
+        assert [e.suffix for e in await listing] == ["kept"]
 
 
 @pytest.mark.parametrize(

@@ -282,14 +282,18 @@ class SqliteCounter(CounterPort, CounterAdminPort):
 
     async def list_counters(self) -> Sequence[CounterEntry]:
         await self.file.ready(self.cipher, self.lockable)
-        spec, now = self.spec_name, _ms(utcnow())
-        rows = await self.file.fetch(
-            lambda conn: conn.execute(
+        spec = self.spec_name
+
+        # The clock is read once the file is held: a counter lapsing while the read waits for
+        # another call is not listed.
+        def select(conn: sqlite3.Connection) -> list[Any]:
+            return conn.execute(
                 "SELECT ref, blob FROM counters WHERE spec = ? "
                 "AND (expires_at IS NULL OR expires_at > ?)",
-                (spec, now),
+                (spec, _ms(utcnow())),
             ).fetchall()
-        )
+
+        rows = await self.file.fetch(select)
         out: list[CounterEntry] = []
 
         for ref, blob in rows:
