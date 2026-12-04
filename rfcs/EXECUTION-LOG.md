@@ -11315,16 +11315,19 @@ Branch `feat/source-limits`, PR #1066. §5.1–§5.7 for the password and passke
 derivation and `trusted_proxies`, the context accessor, the port with both stores, the module and
 mock wiring, `SOURCE_LIMITED`, the pair-keyed lockout with its backstop and familiar sources, the
 concurrency witness, and the docs with the KMS unlock. Rows 22 and 25 were `OPEN` and are settled
-here. No `LOCKED` row was departed from; D-499 implements row 3 more fully than the first build
+here. One `LOCKED` row was departed from, by the maintainer's decision: D-562 keeps a refused
+attempt's unit, where row 2 gives it back. D-499 implements row 3 more fully than the first build
 did.
 
-Known limits, not built: an operator's `forget` while a check is in flight lets that check's
-give-back push a counter-store bucket below zero, so the source gets one extra attempt. IPv4
+Known limits, not built: an operator's `forget`, or an eviction from the in-process store, while
+a check is in flight lets that check's give-back land on the new count when it succeeds, so the
+window admits up to `threshold` extra failed attempts. IPv4
 clients translated into one NAT64 /96 share one /64 source. An `AuthnOrchestrator` built by hand
 with a limiter and no `client_address` limits nothing, without a warning.
 
-**Drift count: 0.** Eighteen entries, D-486 to D-503: twelve `discovery`, five `spec-gap`, one
-`irreducible`.
+**Drift count: 1.** Nineteen entries, D-486 to D-503 and D-562: twelve `discovery`, five
+`spec-gap`, one `irreducible`, one `drift`. The drift is the maintainer's: a refused attempt keeps
+its unit (D-562).
 
 ## D-486 — Under a multi-factor policy a passed first factor makes its pair familiar; the ticket keeps the bare key
 
@@ -11550,3 +11553,30 @@ with a limiter and no `client_address` limits nothing, without a warning.
   failed before the change.
 - **Class:** `discovery`, from a review of the PR.
 - **Proposed row:** none.
+
+## D-562 — A refused attempt keeps its unit
+
+- **Touches:** row 2 (`LOCKED`): "gives it back ... on a refusal (its own or the lockout's)"; §5.2
+  "A success, a refusal ... give it back"; §5.3's round trips ("a refusal costs two writes").
+- **Built:** `SourceLimiter.attempt` no longer returns the unit of an attempt it refuses: the
+  refusal counts against the window like a failure. A lockout refusal, a success, an
+  infrastructure error and a cancellation still give the unit back. Before, a refused attempt's
+  return could still be in flight on a shared counter when an operator's `forget` cleared the
+  source, land on the new count, and free a failed attempt there; a flood of refused attempts
+  at that moment freed one per pending return, without limit. Now only checks in flight return
+  anything, and at most `threshold` are in flight. The cost: a burst past the limit, honest or
+  not, uses the rest of the window's budget, so the source stays refused until the window ends
+  even if its checks in flight succeed. A refusal costs one write.
+- **Evidence:** `tests/unit/test_forze/application/integrations/test_authn_source_limit.py::TestReservation::test_a_refusal_returning_nothing_cannot_undo_a_failure_after_a_reset`
+  (the refusal sends no `decr`; a failure after `forget` still refuses the next attempt),
+  `test_a_source_over_its_limit_is_refused_until_the_window_ends` (the count holds the refusal),
+  `test_fifty_concurrent_wrong_passwords_reach_the_verifier_five_times` (50 units kept, both
+  counters); all failed before the change.
+- **Class:** `drift`, from a review of the PR: row 2 is `LOCKED`, and a reviewer showed that a
+  refusal's give-back lets a reset admit failures without bound. The maintainer chose this
+  option on 2026-12-04 over documenting the race or versioning each source's count (one more
+  counter round trip a check).
+- **Proposed row:** supersedes row 2's refusal clause, `LOCKED` — a check reserves its failure
+  before it runs and gives it back on success, on the lockout's refusal, on a non-credential
+  error and on cancellation; an attempt the source limit refuses keeps its unit. Settled by the
+  maintainer, 2026-12-04.

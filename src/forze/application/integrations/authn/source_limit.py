@@ -8,10 +8,10 @@ as one source.
 
 **Reservation.** :meth:`SourceLimiter.attempt` increments the source's fixed-window bucket
 *before* the check runs and refuses the attempt (``throttled``, code ``source_limited``) when
-that increment goes past the threshold. A failed credential keeps the unit; a success, a
-refusal and an error give it back, on the same bucket even after the window rolled over.
-The count is therefore failures plus checks in flight, so no number of concurrent requests from
-one source gets more than ``threshold`` failed checks a window, on one process or, over a
+that increment goes past the threshold. A failed credential and a refusal keep the unit; a
+success and an error give it back, on the same bucket even after the window rolled over. The
+count is therefore failures, refusals and checks in flight, so no number of concurrent requests
+from one source gets more than ``threshold`` failed checks a window, on one process or, over a
 shared counter, across a fleet. A success never resets a source: returning a reservation is not
 a reset.
 
@@ -254,10 +254,10 @@ class SourceLimiter(SourceLimitPort):
         reserved = await write_counter_key(self.counter, self.counter.incr, 1, suffix, self._ttl())
 
         if reserved > self.config.threshold:
-            # The count holds checks in flight too: keeping this unit would count a check that
-            # never ran as a failure for the rest of the window.
-            await self._give_back(suffix)
-
+            # The unit is kept, so a refusal counts against the window like a failure: the
+            # source is at its limit already. Returning it would leave a return in flight that
+            # lands on the new count when an operator clears the source, and frees a failed
+            # attempt there.
             raise exc.throttled(
                 SOURCE_LIMITED_MSG,
                 code=SOURCE_LIMITED_CODE,

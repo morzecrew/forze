@@ -259,7 +259,9 @@ class TestTheConcurrencyWitness:
 
         assert codes.count("invalid_credentials") == 5
         assert codes.count("source_limited") == 45
-        assert await _count(limiter, OWNER) == 5, "the failures are kept, the refusals are not"
+        # A refusal keeps its unit too: nothing it reserved is left to return to a count an
+        # operator has cleared since.
+        assert await _count(limiter, OWNER) == 50, "the failures and the refusals are kept"
 
 
 # ....................... #
@@ -292,10 +294,38 @@ class TestReservation:
         assert refused.value.kind is ExceptionKind.THROTTLED
         assert refused.value.code == "source_limited"
         assert refused.value.details == {"retry_at": datetime(2026, 6, 12, 12, 15, tzinfo=UTC)}
-        assert await _count(limiter, OWNER) == 2, "the refusal gave its unit back"
+        assert await _count(limiter, OWNER) == 3, "the refusal keeps its unit"
 
         clock.instant = datetime(2026, 6, 12, 12, 15, tzinfo=UTC)
         await orchestrator.authenticate_with_password(GOOD)
+
+    async def test_a_refusal_returning_nothing_cannot_undo_a_failure_after_a_reset(self) -> None:
+        # On a shared counter a refusal's return could still be in flight when an operator
+        # clears the source, and land on the new count. A refusal keeps its unit, so nothing
+        # lands: the failure after the reset still counts.
+        counter = _Recording(_mock_counter())
+        limiter = _limiter(counter, threshold=1)
+
+        async with limiter.attempt(OWNER) as first:
+            first.fail()
+
+        with pytest.raises(CoreException) as refused:
+            async with limiter.attempt(OWNER):
+                pass
+
+        assert refused.value.code == "source_limited"
+        assert [verb for verb, _, _ in counter.calls] == ["incr", "incr"], "the refusal returned nothing"
+
+        await limiter.forget(OWNER)
+
+        async with limiter.attempt(OWNER) as after:
+            after.fail()
+
+        with pytest.raises(CoreException) as again:
+            async with limiter.attempt(OWNER):
+                pass
+
+        assert again.value.code == "source_limited"
 
     async def test_a_lockout_refusal_gives_the_unit_back(self) -> None:
         counter = _mock_counter()

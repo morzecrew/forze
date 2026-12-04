@@ -810,8 +810,9 @@ nowhere, so it behaves exactly as without a source limit.
 
 **How it counts.** Each password and passkey login reserves one failure for its source before
 the check runs, and the check is refused when the reservation would pass `threshold`. A wrong
-credential keeps its unit. A success, a refusal and an infrastructure error give it back, so
-the count holds only failures. Because the count goes up first, no number of concurrent
+credential keeps its unit, and so does a refused attempt: the source is at its limit already,
+and a burst past it stays refused until the window ends. A success, a lockout refusal and an
+infrastructure error give the unit back. Because the count goes up first, no number of concurrent
 requests from one source gets more than `threshold` failed checks in a window, on one process
 or across a fleet. Windows are fixed. A success never resets a source.
 
@@ -870,11 +871,9 @@ async with limiter.attempt(ctx.inv_ctx.get_client_address()) as attempt:
 ```
 
 `limiter.forget(address)` clears a source's current window, for an operator unblocking an
-office. Every reservation still to be returned when a source is cleared, or dropped from the
-in-process store, is returned to the new count: one per check in flight that then succeeds, and
-one per refused attempt still returning its own. That window can admit as many extra failed
-attempts as there were, and on a shared counter a flood of refused attempts raises the number.
-The per-login lockout still applies to each login. `MockDepsModule(source_limit=..., source_limit_counter_route=...)` wires the same
+office. A check in flight when its source is cleared, or dropped from the in-process store,
+returns its reservation to the new count when it succeeds, so that window can admit as many
+extra failed attempts as there were such checks, at most `threshold`. `MockDepsModule(source_limit=..., source_limit_counter_route=...)` wires the same
 limiter around the mock's password logins.
 
 **What an address costs.** A source is stored only as a pseudonymous digest, in counter keys and
