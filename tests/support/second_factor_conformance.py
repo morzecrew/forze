@@ -30,11 +30,9 @@ from forze.application.execution import ExecutionContext
 from forze.application.integrations.crypto import Keyring
 from forze.base.crypto import AesGcmAead
 from forze.base.exceptions import CoreException
-from forze.base.primitives import FrozenTimeSource, bind_time_source
-from forze_identity.authn.adapters.challenge_store import (
-    AuthnChallengeStore,
-    purge_expired_challenges,
-)
+from forze.base.primitives import FrozenTimeSource, bind_time_source, utcnow
+from forze_identity.authn.adapters._utils import purge_expired
+from forze_identity.authn.adapters.challenge_store import AuthnChallengeStore
 from forze_identity.authn.adapters.mfa import MfaAdapter
 from forze_identity.authn.adapters.recovery_codes import RecoveryCodesAdapter
 from forze_identity.authn.adapters.totp import TotpAdapter
@@ -251,7 +249,9 @@ async def run_challenge_store_scenario(ctx: ExecutionContext) -> None:
             "totp_enrolment", principal_id=principal, ttl=timedelta(hours=1)
         )
         clock.instant += timedelta(minutes=11)
-        purged = [await purge_expired_challenges(store.qry, store.cmd, limit=1) for _ in range(3)]
+        purged = [
+            await purge_expired(store.qry, store.cmd, limit=1, before=utcnow()) for _ in range(3)
+        ]
 
         assert purged == [1, 1, 0]
         assert await store.find_live("totp_enrolment", live) is not None

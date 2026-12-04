@@ -142,10 +142,11 @@ session_spec = DocumentSpec(
         "update_cmd": UpdateSessionCmd,
     },
     sensitive=True,
-    # Every refresh finds its session by the token's digest.
+    # Every refresh finds its session by the token's digest; the purge deletes by expiry.
     required_indexes=(
         DocumentIndex(fields=("refresh_digest",)),
         DocumentIndex(fields=("principal_id",)),
+        DocumentIndex(fields=("expires_at",)),
     ),
 )
 
