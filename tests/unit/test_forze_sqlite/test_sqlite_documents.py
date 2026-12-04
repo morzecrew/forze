@@ -6,9 +6,10 @@ import asyncio
 import os
 import sqlite3
 import stat
-from datetime import UTC, datetime, timedelta, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 import pytest
 from pydantic import BaseModel, field_validator
@@ -282,11 +283,16 @@ def test_a_unique_index_over_an_instant_and_an_unhashable_value_keys_both() -> N
     from forze_sqlite.adapters.documents import _index_key  # pyright: ignore[reportPrivateUsage]
 
     index = DocumentIndex(fields=("at", "tags"), unique=True)
-    at = datetime(2026, 1, 1, tzinfo=UTC)
-    same = datetime(2026, 1, 1, 3, tzinfo=timezone(timedelta(hours=3)))
+    # 02:30 came twice that night: Python calls the two equal, and they are an hour apart.
+    first = datetime(2025, 10, 26, 2, 30, tzinfo=ZoneInfo("Europe/Berlin"))
+    second, same = first.replace(fold=1), first.astimezone(UTC)
 
-    assert _index_key({"at": at, "tags": [1]}, index) == _index_key({"at": same, "tags": [1]}, index)
-    assert _index_key({"at": at, "tags": [1]}, index) != _index_key({"at": at, "tags": [2]}, index)
+    def key(at: datetime, tags: list[int]) -> object:
+        return _index_key({"at": at, "tags": tags}, index)
+
+    assert key(first, [1]) != key(second, [1])
+    assert key(first, [1]) == key(same, [1])
+    assert key(first, [1]) != key(first, [2])
 
 
 async def test_concurrent_creates_of_one_unique_value_leave_one_row(store: SqliteStoreHarness) -> None:
