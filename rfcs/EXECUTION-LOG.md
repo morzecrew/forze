@@ -13293,7 +13293,7 @@ record the fixes.
 - **Built:** the constant's docstring and the storage contract reference said the code means no credentials entered yet, and the docstring told a frontend it could key a setup screen on it. The code is also raised when a lease's set runs out before a presign (D-561), which consults no provider, and now when the provider hands over an expired set (D-577). The docstring, `pages/docs/reference/contracts/stores.md` and `pages/docs/integrations/s3.md` now name every cause and say the code alone cannot tell them apart, so a setup screen asks the app whether credentials were ever entered. The CHANGELOG entry ("with none, calls refuse with ...") describes the `None` case without claiming it is the only one, so it stays.
 - **Evidence:** docs only; the causes the old text missed are pinned by `TestPresign::test_a_scope_that_outlived_its_set_refuses_to_sign`, `TestPresign::test_less_than_a_second_left_refuses_to_sign` and `TestStaleness::test_a_set_handed_over_expired_refuses_and_touches_no_store`, each raising the code without the provider returning `None`.
 - **Class:** `drift`, from a review of the PR: row 6 ties the code to `None` from the provider, and the built client raises it on two more paths.
-- **Proposed row:** 6 amendment `ASSUMED` — `core.storage.credentials_unavailable` means no usable credentials: the provider returned `None` or a set already expired, or a lease's set ran out before a presign. It does not by itself mean setup is missing.
+- **Proposed row:** 6 amendment `ASSUMED` — `core.storage.credentials_unavailable` means no usable credentials: the provider returned `None` or a set already expired, or a lease's set ran out before a presign. It does not by itself mean setup is missing. Accepted by the maintainer on 2026-12-05 as RFC 0097 row 25.
 
 ## D-579 — A caller never leases a set that went stale while it resolved
 
@@ -13402,7 +13402,7 @@ hand with a limiter and no `client_address` limits nothing, as the orchestrator 
   the maintainer reads it as a non-credential error, the counting path needs one flag.
 - **Proposed row:** amends row 14, `ASSUMED` — a check calls `fail()` exactly where its lockout
   counts a failure: an `authentication`-kind error, and for a knowledge factor any error but an
-  outage; anything else gives the reservation back.
+  outage; anything else gives the reservation back. Accepted by the maintainer on 2026-12-05 as RFC 0095 row 30.
 
 ## D-587 — `SOURCE_LIMITED` from a check beyond the login names its stage and principal
 
