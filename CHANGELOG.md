@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A limit per source on failed logins.** `AuthnDepsModule(source_limit=SourceLimitConfig(...))`, and `MockDepsModule` alike, counts failed password and passkey checks per client address, in process or on `source_limit_counter_route`, and refuses a source over it with `source_limited` (429) and `SOURCE_LIMITED`. With `lockout` set too, the lockout counts per (login, source), with a backstop per login that familiar sources skip. `InvocationMetadataMiddleware(trusted_proxies=...)` binds the address from `X-Forwarded-For` for `ctx.inv_ctx.get_client_address()`; an app's own checks use `SourceLimitDepKey`.
 - **An app's documents and counters can live sealed in local SQLite files.** `SqliteDepsModule` gains `store`, `documents`, `counters` and `tx`: the document and counter contracts, with transactions, over `<store>.db` and `<store>.counters.db`, each row sealed whole by the keyring, so the identity plane runs on one machine with no database server (`SqliteDocumentAdapter`, `SqliteCounter`, `SqliteTxManager`).
 - **The edge guard caps request bodies.** `EdgeGuardMiddleware` takes `max_body` and `body_limits`, a cap per route template where the smallest match wins. A `Content-Length` over the cap is refused before the app runs, and a chunked body is counted, never buffered, and cut off where it passes the cap: 413 `edge_body_too_large`, with `Connection: close` on HTTP/1.x.
+- **A rerank port.** `ctx.rerank.model(RerankSpec(...)).rerank(query, documents, top_n=...)` returns `RerankHit`s best first, ties by index, on a read-plane `RerankDepKey`. `HttpRerankDepsModule` serves it from a Cohere-style `/v1/rerank` or DashScope's compatible endpoint, with its own client and `rerank_http_lifecycle_step`; `MockRerank` scores by query-word overlap, and `MockRerankRegistry` programs a scorer.
 - **A limit per source on failed credential checks.** `AuthnDepsModule(source_limit=SourceLimitConfig(...))`, and `MockDepsModule` alike, counts failed checks per client address (password and passkey logins, a password change's current password, reauthentication, the TOTP confirmation and second factors), in process or on `source_limit_counter_route`, and refuses a source over it with `source_limited` (429) and `SOURCE_LIMITED`. With `lockout` set too, the lockout counts per (login, source), with a backstop per login that familiar sources skip, and a multi-factor ticket counts on its login's pair. `InvocationMetadataMiddleware(trusted_proxies=...)` binds the address from `X-Forwarded-For` for `ctx.inv_ctx.get_client_address()`; an app's own checks use `SourceLimitDepKey`.
 
 - **`forze schema --deps` and `--specs` take a factory.** Either may name a callable taking no arguments that returns the deps module, or the spec registry, as `forze dst`, `mock serve`, `ops` and `load run` already allow.
@@ -41,6 +42,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **`LoggingMiddleware` logs a client disconnect as one.** A `ClientDisconnect` raised below it is logged at `info` as `Client disconnected` and answered with nothing; it was logged as a critical unhandled exception and answered with a 500.
+- **The mock model ports refuse a tenant-aware route with no tenant bound.** The mock inference, embeddings and rerank ports served such a call; they now raise `tenant_required`, as the HTTP adapters do, so a test catches a route left without its tenant.
 - **A passed second factor or password change survives a lockout counter outage.** A counter failing while it reset the lockout keys raised, though the ticket, recovery code or new password was already spent or stored. Now the outage is logged and the check stands (`settle_success`).
 
 - **A routed Postgres transaction refuses a call for another ambient tenant.** Such a call ran on that tenant's database, outside the transaction, and committed on its own. It now raises `postgres_tenant_changed_in_transaction`.
@@ -48,6 +50,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A delete a deferred foreign key refuses reads as `conflict`.** `kill_many`, and `kill` when it opens its own transaction, met a `DEFERRABLE INITIALLY DEFERRED` key's refusal at commit and returned `not_found`.
 
 - **A fine series step after a gap.** A read at a step only raw rows serve is no longer refused once a gap longer than `raw_keep` leaves hourly rows before it; it answers the rounds since. Each tier is now cut at a bucket boundary of the next, so it may keep up to one bucket longer.
+
+- **A snapshot metrics scrape no longer answers 503 with every worker alive.** A scrape that landed while its worker swept the snapshot directory could find no snapshot, or each one twice and so withheld as shared.
 
 ### Security
 

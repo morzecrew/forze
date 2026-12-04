@@ -428,6 +428,20 @@ def single_instance(
 # ....................... #
 
 
+def usage_count(value: object) -> int | None:
+    """*value* as a token count, or ``None`` when it is not one.
+
+    A count that is missing, null, a bool (which is an ``int`` in Python), a fraction or
+    **negative** is not a count: an adapter sums counts across a fan-out, so one malformed
+    reply would otherwise reduce what the whole call is recorded as having spent.
+    """
+
+    if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+        return value
+
+    return None
+
+
 def token_usage(
     body: Mapping[str, Any],
     *,
@@ -437,10 +451,8 @@ def token_usage(
     """Span attributes for the token counts *body* reports under the two given keys.
 
     Both dialects report them in a ``usage`` object and differ only in what they call the
-    two counts. A count that is missing, null, a bool (which is an ``int`` in Python) or
-    **negative** contributes no attribute, rather than one claiming zero tokens were spent
-    or fewer than none: the adapter sums these across a fan-out, so one malformed response
-    would otherwise reduce what the whole call is recorded as having spent.
+    two counts. A value that is not a count (:func:`usage_count`) contributes no attribute,
+    rather than one claiming zero tokens were spent or fewer than none.
     """
 
     usage = body.get("usage")
@@ -455,10 +467,8 @@ def token_usage(
         (USAGE_INPUT_TOKENS_ATTRIBUTE, input_key),
         (USAGE_OUTPUT_TOKENS_ATTRIBUTE, output_key),
     ):
-        value = counts.get(key)
-
-        if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
-            attributes[attribute] = value
+        if (count := usage_count(counts.get(key))) is not None:
+            attributes[attribute] = count
 
     return attributes
 

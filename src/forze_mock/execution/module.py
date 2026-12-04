@@ -108,6 +108,7 @@ from forze.application.contracts.queue import (
     QueueCommandDepKey,
     QueueQueryDepKey,
 )
+from forze.application.contracts.rerank import RerankDepKey
 from forze.application.contracts.resilience import ResilienceExecutorDepKey
 from forze.application.contracts.sandbox import SandboxDepKey
 from forze.application.contracts.search import (
@@ -182,6 +183,7 @@ from forze_mock.adapters import (
     MockKeyManagement,
     MockProcedureRegistry,
     MockQueryParamsRegistry,
+    MockRerankRegistry,
     MockSandboxRegistry,
     MockState,
 )
@@ -251,6 +253,7 @@ from forze_mock.execution.factories import (
     ConfigurableMockPubSub,
     ConfigurableMockQueue,
     ConfigurableMockReauthentication,
+    ConfigurableMockRerank,
     ConfigurableMockRevocationStates,
     ConfigurableMockSandbox,
     ConfigurableMockSearch,
@@ -321,6 +324,13 @@ class MockDepsModule(DepsModule):
     ``None`` registers the port but leaves every route unprogrammed (any call raises
     ``code="mock.inference.unprogrammed"``); pass a :class:`MockInferenceRegistry` with a
     deterministic function per route — purity keeps simulation replays exact."""
+
+    rerank: MockRerankRegistry | None = attrs.field(default=None)
+    """Programmable pure scoring functions answering ``RerankPort`` routes.
+
+    ``None`` scores every route by the share of the query's words each text holds
+    (:func:`~forze_mock.adapters.rerank.word_overlap_scores`); pass a
+    :class:`MockRerankRegistry` to program a route's own scorer."""
 
     sandboxes: MockSandboxRegistry | None = attrs.field(default=None)
     """Programmable pure answers for ``SandboxPort`` routes (out-of-process execution).
@@ -604,6 +614,7 @@ class MockDepsModule(DepsModule):
             ProcedureCommandDepKey: ConfigurableMockProcedure(module=self),
             DynamicReadDepKey: ConfigurableMockDynamicRead(module=self),
             InferenceDepKey: ConfigurableMockInference(module=self),
+            RerankDepKey: ConfigurableMockRerank(module=self),
             SandboxDepKey: ConfigurableMockSandbox(module=self),
             CounterDepKey: ConfigurableMockCounter(module=self),
             CounterAdminDepKey: ConfigurableMockCounterAdmin(module=self),
