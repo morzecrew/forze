@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Embeddings from any `/v1/embeddings` server.** `HttpEmbeddingsDepsModule` serves `ctx.embeddings.provider(spec)`, and so vector search, from OpenAI, DashScope's compatible mode, vLLM, TEI or Ollama, with its own client and `embeddings_http_lifecycle_step`. A reply that does not fit the spec's dimensions is refused.
 
+- **S3 takes temporary credentials.** `session_token` on `s3_lifecycle_step`, `S3Client.initialize`, `S3Settings` and `S3RoutingCredentials` goes with the key pair, which it requires. A token passed this way is not refreshed.
 - **A purge of expired authn sessions.** `authn_session_purge_lifecycle_step()` deletes `authn_token_sessions` rows a `retention` (30 days) after they expire, so a replayed rotated refresh token is still caught as reuse until then; a retention of zero or less is refused. The table declares an `expires_at` index, which `forze schema diff --specs` prints.
 
 - **`forze schema --deps` and `--specs` take a factory.** Either may name a callable taking no arguments that returns the deps module, or the spec registry, as `forze dst`, `mock serve`, `ops` and `load run` already allow.
