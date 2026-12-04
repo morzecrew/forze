@@ -53,6 +53,7 @@ from tests.integration.test_forze_authn.test_pg_authn_integration import (
     session_spec,
 )
 from tests.support.authn_pg_fixtures import create_authn_tables, insert_policy_principal_row
+from tests.support.session_purge_conformance import run_session_purge_scenario
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
@@ -476,3 +477,10 @@ async def test_reauthenticate_rotates_the_session_and_passes_step_up(
     assert old_access.value.code == "session_revoked"
     assert superseded.value.code == "refresh_superseded"
     assert fresh.context is not None and fresh.context.amr == frozenset({"pwd"})
+
+
+async def test_the_session_purge_keeps_a_rotated_row_for_its_retention(
+    pg_client: PostgresClient,
+) -> None:
+    # The mock leg is tests/unit/test_forze_identity/authn/test_session_purge_step.py.
+    await run_session_purge_scenario(await _authn_pg_setup(pg_client, suffix=uuid4().hex[:12]))
