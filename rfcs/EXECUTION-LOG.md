@@ -12043,10 +12043,13 @@ transaction; D-513 to D-515 record the fixes. A review of the PR and a second in
 review found six more, recorded in D-517 to D-522, and D-557 records one more from a later
 review. A further review of the PR found nine, among them counters in an idle spec that were never
 reclaimed and unique-index keys that confused a serialized value with stored bytes; D-563 to D-569
-record the fixes.
+record the fixes. A later review of the PR found seven: a close-out row that named one refusal
+code for an I/O failure too, corrected in place, and six recorded in D-591 to D-596, among them
+another task's write undone with a savepoint it did not own and unique values compared in a form
+other than the stored one.
 
-**Drift count: 0.** Twenty-six entries, D-504 to D-515, D-517 to D-522, D-557 and D-563 to D-569:
-nineteen `discovery`, six `spec-gap`, one `irreducible`.
+**Drift count: 0.** Thirty-two entries, D-504 to D-515, D-517 to D-522, D-557, D-563 to D-569
+and D-591 to D-596: twenty-five `discovery`, six `spec-gap`, one `irreducible`.
 
 ## D-504 — A document row's `ref` is a keyed, reversible token of its id (AES-SIV), not an HMAC
 
@@ -12417,6 +12420,91 @@ nineteen `discovery`, six `spec-gap`, one `irreducible`.
 - **Evidence:** `test_a_file_with_no_token_key_is_refused_untouched` (no row, no table, no column);
   `test_a_store_path_that_is_a_directory_is_a_store_failure` keeps the I/O case distinct.
 - **Class:** `discovery`, from a review of the PR.
+- **Proposed row:** none.
+
+## D-591 — A counter holds an integer, never a bool
+
+- **Touches:** the counters file's payload; the counter bounds contract (`validate_counter_value`).
+- **Built:** a write whose value would be a bool (`reset(True)`, or `incr(by=True)` and
+  `incr_batch(size=True)` creating the counter) is refused with `precondition` inside its
+  transaction, so nothing is stored. A stored JSON `true` fails the read as `sqlite_row_unreadable`
+  ("its payload is malformed"). An `incr(by=True)` on a live counter stores the integer sum.
+- **Evidence:** `test_a_boolean_is_never_stored_as_a_counter_value[reset|incr|incr_batch]`,
+  `test_a_counter_that_does_not_open_fails_the_call_and_names_why[a boolean value]` (all red
+  before). Sabotage of each guard, both killed.
+- **Class:** `discovery`, from a review of the PR: a bool passes the range check and `isinstance(…,
+  int)`. The shared `validate_counter_value` and the mock accept a bool too. Reported, not changed
+  here.
+- **Proposed row:** none.
+
+## D-592 — A counter listing reads the clock once it holds the file
+
+- **Touches:** `SqliteCounter.list_counters`.
+- **Built:** the expiry cutoff is read inside the query, after the file's lock is taken, not
+  before the wait for it. A purge still takes its one cutoff at the start: a counter it misses
+  already reads as absent.
+- **Evidence:** `test_a_counter_lapsing_while_the_listing_waits_for_the_file_is_not_listed` (red
+  before: the counter that lapsed during the wait was listed). Sabotage, the pre-lock time in the
+  query, killed.
+- **Class:** `discovery`, from a review of the PR.
+- **Proposed row:** none.
+
+## D-593 — A written unique value is compared in its stored form
+
+- **Touches:** unique `required_indexes` on the SQLite store, §5.5.
+- **Built:** the unique check runs the written rows through the payload encoding first, so they
+  hold what a row read back holds: a plain `Enum` member's value, an address's text, any value
+  kept in its JSON form. Before, the pending member never equalled the stored value, and a second
+  row took a unique value already stored. `StrEnum` and `IntEnum` members already compared equal.
+- **Evidence:** `test_a_value_stored_in_another_form_still_holds_its_unique_value[shade|address]`
+  (both red before). Sabotage killed.
+- **Class:** `discovery`, from a review of the PR. The class covers every type the encoder turns
+  into another form, not only enums.
+- **Proposed row:** none.
+
+## D-594 — A payload tag's value must have the shape the encoder writes
+
+- **Touches:** §5.3 "Payload"; D-505.
+- **Built:** each tag's value is checked against the JSON type the encoder writes for it before
+  it decodes: a string for `u`, `dt`, `d`, `t`, `n`, `b`; a list for `fs`, `s`, `tp`; an object
+  for `o`; a list of two-item lists for `m`; three integers for `td`. A string under a tuple, set
+  or mapping tag, or a number under `n`, is refused (`sqlite_row_unreadable`) instead of decoding
+  as its characters or as a Decimal. Empty containers still decode.
+- **Evidence:** eight new cases in `test_a_payload_it_did_not_write_is_refused` (all red before);
+  `test_an_empty_container_tag_still_decodes`. Sabotage of the type check and of the `td` and `m`
+  checks, each killed.
+- **Class:** `discovery`, from a review of the PR, which named the tuple tag.
+- **Proposed row:** none.
+
+## D-595 — An escaped mapping is plain data in the comparison encoding
+
+- **Touches:** the comparison encoding of unique keys (D-566).
+- **Built:** under the `o` tag, which escapes a stored mapping whose only key is `"$"`, the
+  values are canonicalized as data, never read as a tag. `{"$": ["s", [2, 1]]}` and
+  `{"$": ["s", [1, 2]]}` are now two unique values, and `{"$": 5}`, `{"$": None}`, `{"$": []}` or
+  `{"$": {"x": 1}}` in a unique field no longer raise `TypeError`, `IndexError` or `KeyError` out
+  of the write. A real set inside the mapping is still ordered.
+- **Evidence:** `test_a_mapping_holding_the_tag_key_keeps_its_own_unique_value` (red before).
+  Sabotage killed.
+- **Class:** `discovery`, from a review of the PR, which named the collision; the crashes are
+  the same defect.
+- **Proposed row:** none.
+
+## D-596 — Another task's bare write inside an open savepoint is refused
+
+- **Touches:** row 11 (`ASSUMED`); D-514, D-568; `SealedFile.run`.
+- **Built:** `run()` refuses a call from a task that does not own the innermost open savepoint
+  (`sqlite_transaction_concurrent_write`), the check a nested scope already made. Before, the
+  root's statement landed inside a child's savepoint, returned normally, and was undone with it.
+  Reads through `fetch()` still run, the shielded RELEASE (a task of its own) skips the check,
+  same-task nesting is unchanged, an unscoped call still waits for the lock, and a call of an
+  ended transaction is still refused as ended.
+- **Evidence:** `test_a_write_from_outside_an_open_savepoint_is_refused` (both directions; red
+  before: the root's write returned, and the committed file held none of it). The existing
+  nesting, waiting, ended and cancelled-release tests pass unchanged. Sabotage of the check, of
+  the read path and of the RELEASE path, each killed.
+- **Class:** `discovery`, from a review of the PR. No adapter reached it: every adapter write
+  opens a nested scope first, which was already refused.
 - **Proposed row:** none.
 
 ## Close-out: `LOCKED` rows
