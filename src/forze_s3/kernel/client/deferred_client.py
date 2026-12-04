@@ -535,9 +535,12 @@ class DeferredS3Client(_ForwardingS3Client):
         self._draining.clear()
         failures: list[BaseException] = []
 
+        # Every set is retired before the first await: a caller waking during a close below
+        # would otherwise lease one not yet reached.
         for inner in inners:
             inner.retired = True
 
+        for inner in inners:
             try:
                 await inner.client.close()
 

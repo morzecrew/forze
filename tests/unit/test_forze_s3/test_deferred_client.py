@@ -44,6 +44,7 @@ class _FakeInner:
         self.calls = 0
         self.fail_with: BaseException | None = None
         self.close_with: BaseException | None = None
+        self.close_gate: asyncio.Event | None = None
         self.gate: asyncio.Event | None = None
         self.built.append(self)
 
@@ -54,6 +55,9 @@ class _FakeInner:
             await self.init_gate.wait()
 
     async def close(self) -> None:
+        if self.close_gate is not None:
+            await self.close_gate.wait()
+
         if self.close_with is not None:
             raise self.close_with
 
@@ -762,6 +766,42 @@ class TestRotationScopes:
         assert info.value.kind is ExceptionKind.INTERNAL
         assert provider.calls == 1
         assert len(fake_inner) == 1
+
+    async def test_a_caller_waking_while_close_drains_takes_no_lease(
+        self, ctx: ExecutionContext, fake_inner: list[_FakeInner]
+    ):
+        client = _client(_Provider(_A, _B))
+        port = client.bound(ctx)
+
+        async with port.client():  # keeps the first set draining once it is replaced
+            client.invalidate()
+            _FakeInner.init_gate = asyncio.Event()
+            leader = _elsewhere(port.list_objects("b"))
+            follower = _elsewhere(port.list_objects("b"))  # waits on the leader's result
+
+            while len(fake_inner) < 2:
+                await asyncio.sleep(0)
+
+            draining, live = fake_inner
+            draining.close_gate = asyncio.Event()
+            _FakeInner.init_gate.set()
+            # Scheduled now, the close starts once the leader has installed the new set, and
+            # waits on the draining client while the follower wakes up holding the live one.
+            closing = asyncio.create_task(client.close())
+            await leader
+
+            while not follower.done():
+                await asyncio.sleep(0)
+
+            draining.close_gate.set()
+            await closing
+
+            with pytest.raises(CoreException) as info:
+                await follower
+
+        assert info.value.kind is ExceptionKind.INTERNAL
+        assert live.calls == 1  # the leader's call, leased before the close began
+        assert live.closed is True
 
 
 _PRESIGNS: dict[str, dict[str, Any]] = {
