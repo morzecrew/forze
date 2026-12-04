@@ -209,6 +209,29 @@ async def test_a_step_outside_the_range_is_refused_even_when_the_sum_is_inside(
     assert await counter.incr(by=0, suffix="s") == -1
 
 
+@pytest.mark.parametrize(
+    "write",
+    [
+        lambda counter: counter.reset(True, suffix="s"),
+        lambda counter: counter.incr(by=True, suffix="new"),
+        lambda counter: counter.incr_batch(size=True, suffix="new"),
+    ],
+    ids=["reset", "incr", "incr_batch"],
+)
+async def test_a_boolean_is_never_stored_as_a_counter_value(
+    store: SqliteStoreHarness, write: Any
+) -> None:
+    counter = store.ctx.counter(SPEC)
+    await counter.reset(5, suffix="s")
+
+    with pytest.raises(CoreException) as refused:
+        await write(counter)
+
+    assert refused.value.kind is ExceptionKind.PRECONDITION
+    entries = await store.ctx.counter.admin(SPEC).list_counters()
+    assert [(e.suffix, e.value, type(e.value)) for e in entries] == [("s", 5, int)]
+
+
 async def test_a_counter_moved_to_another_ref_does_not_open(tmp_path: Path) -> None:
     first = sqlite_store(tmp_path, counters=["lockout"])
     counter = first.ctx.counter(SPEC)
@@ -264,8 +287,9 @@ def _counters_file(store: SqliteStoreHarness) -> SqliteCountersFile:
         (encode_payload({"suffix": "a"}), "its payload is malformed"),
         (encode_payload({"suffix": "a", "value": "1"}), "its payload is malformed"),
         (encode_payload({"suffix": 7, "value": 1}), "its payload is malformed"),
+        (encode_payload({"suffix": "a", "value": True}), "its payload is malformed"),
     ],
-    ids=["a text cell", "not json", "no value", "a text value", "a number suffix"],
+    ids=["a text cell", "not json", "no value", "a text value", "a number suffix", "a boolean value"],
 )
 async def test_a_counter_that_does_not_open_fails_the_call_and_names_why(
     tmp_path: Path, damage: str | bytes, reason: str
