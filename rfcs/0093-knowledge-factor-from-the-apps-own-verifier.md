@@ -1,6 +1,6 @@
 # RFC 0093 — The knowledge factor from the app's own verifier
 
-- **Status:** 📝 Draft (execution-ready — one PR)
+- **Status:** ✅ Complete — shipped (#1061).
 - **Scope:** Lets an app check the secret behind the `password` factor itself, for the
   multi-factor login and for reauthentication, instead of forze reading a
   `password_account_spec` row and running `kernel.password` on it. A new port,
