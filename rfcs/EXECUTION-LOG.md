@@ -11202,3 +11202,98 @@ Branch `feat/s3-session-token`, PR #1063. §5.1, its tests and the S3 docs parag
   `test_the_pair_without_its_token_is_refused`.
 - **Class:** `discovery`: only probing the servers showed which one checks the token.
 - **Proposed row:** none.
+
+# Unit 63 · RFC 0097 P2 — a client per storage, with credentials at runtime (#1070)
+
+Branch `feat/s3-runtime-credentials`, PR #1070. §12's P2: §5.2–§5.3, the refusal code, the
+per-storage tier derivation, the unit suite, the two-endpoint integration test, the battery leg and
+the docs. Row 10 was `OPEN` and is settled here. No `LOCKED` row was departed from.
+
+**Drift count: 1.** Ten entries, D-547 to D-556: six `spec-gap`, two `discovery`, one `drift`, one
+`irreducible`. The drift is row 7's list of rejection codes, which a live store showed to miss the
+bare `403` of a refused `HEAD`.
+
+## D-547 — Row 10 decided: a small holder, not `GuardedLruRegistry`
+
+- **Touches:** row 10 (`OPEN`), row 9.
+- **Built:** `DeferredS3Client` keeps one live inner `S3Client` and a set of draining ones. A scope leases the live one (`users += 1`) and binds it to a per-client context variable, so nested calls and tasks the scope starts reuse it; a replaced client is marked retired and closes when its last scope exits, at once if none holds it. Single-flight resolution reuses `LeaderFollowerLane` (leader runs the provider inline, followers share its result or its error). `GuardedLruRegistry` was not used: keyed by fingerprint, a set that returns while its old client still drains (A → B → A) waits on `_await_not_draining`; its `create` callback takes only the key, so the credentials would ride in a side map; and `health()` needs "the live client if any" without creating one, which `use()` cannot give.
+- **Evidence:** `tests/unit/test_forze_s3/test_deferred_client.py::TestRotationScopes::test_a_scope_on_the_old_set_outlives_a_rotation` (a scope on the old set survives a rotation, a call from another request uses the new set within a 1 s timeout, the old client closes after the scope exits), `test_close_closes_live_and_draining_clients`.
+- **Class:** `discovery`: the row was left for this test to settle.
+- **Proposed row:** 10 `ASSUMED` — one live inner client per `DeferredS3Client` plus a draining set with per-client lease counts; single-flight through `LeaderFollowerLane`. Not `GuardedLruRegistry`, whose slot-keyed drain wait and create-by-key shape do not fit one rotating slot.
+
+## D-548 — A refused `HEAD` (bare `403`) counts as a rejection
+
+- **Touches:** row 7 (`ASSUMED`): the four rejection codes.
+- **Built:** `REJECTION_CODES` = `ExpiredToken`, `InvalidAccessKeyId`, `InvalidToken`, `SignatureDoesNotMatch` and `"403"`. A `HEAD` response has no body, so botocore reports a refused `HEAD` as the bare status. Every adapter write starts with `ensure_bucket` → `HEAD` bucket, so with the four codes only, an upload signed with credentials the store no longer takes fails as `S3 client error (403)` forever and never marks the set stale. A `403` for another reason (a bucket policy) costs one provider call per refused `HEAD`; an equal fingerprint builds no client. `AccessDenied` (a `GET`'s policy refusal, which has a body) is not a rejection.
+- **Evidence:** reproduced against RustFS: `tests/integration/test_forze_s3/test_s3_deferred_credentials.py` — the mirror's first upload with an unknown key failed with `S3 client error (403)` from `ensure_bucket`, and with the four codes the next upload failed the same way (run before the change); with `"403"` it resolves a working set. Unit: `test_deferred_client.py::TestStaleness::test_a_refused_head_counts_as_a_rejection`.
+- **Class:** `drift`: row 7 names four codes, and only a live store showed that the write path's first request carries no error code.
+- **Proposed row:** 7 `ASSUMED` — rejection codes `ExpiredToken`, `InvalidAccessKeyId`, `InvalidToken`, `SignatureDoesNotMatch`, and a bodiless `403` (a refused `HEAD`).
+
+## D-549 — `DeferredS3Client`'s own port methods refuse outside a bound scope
+
+- **Touches:** row 4 (`ASSUMED`, `DeferredS3Client(S3ClientPort)` with `bound(ctx)`); the RFC is silent on what the client's own port methods do.
+- **Built:** `DeferredS3Client` is an `S3ClientPort` (so `S3StorageConfig.client: S3ClientPort | None` and the module's `client` both accept it), and `_build_adapter` hands the adapter `client.bound(ctx)` whichever of the two it came from. Its own port methods, called with no execution context, reuse a lease a bound scope holds in the same context, and otherwise raise `configuration` ("reach it through a storage port, or through bound(ctx)") without calling the provider. `health()`, `startup()`, `close()` and `invalidate()` work on the client itself. The bound view's `close()` does nothing: the client that made it closes the inner clients.
+- **Evidence:** `test_deferred_client.py::TestRefusal::test_own_port_methods_refuse_outside_a_bound_scope`; `test_deps.py::test_a_deferred_client_reaches_the_adapter_bound_to_the_call`.
+- **Class:** `spec-gap`: the provider needs the call's context, which the client's own methods do not have.
+- **Proposed row:** 4 addendum `ASSUMED` — the client's own port methods run only inside a scope a bound view opened; outside one they refuse with `configuration`.
+
+## D-550 — `invalidate()` marks stale; the stale client closes at the next resolution
+
+- **Touches:** row 7 trigger 1, row 8, §1 "a re-lock drops the clients built from unsealed credentials".
+- **Built:** `invalidate()` is sync and only marks the live set stale (and bumps an epoch, so an invalidation during an in-flight resolution makes its result stale too). The next call resolves: an equal fingerprint keeps the client (the §6 test "an equal fingerprint builds no client" needs the client kept until then); a new set replaces it; a provider that raises or returns `None` retires it. So after a re-lock the inner client holding the unsealed secret closes at the next call, which fails with `core.crypto.locked`, or at `close()`, not at `lock()` itself. Scheduling a close from the sync callback would need a detached task and would break the equal-fingerprint rule.
+- **Evidence:** `test_deferred_client.py::TestStaleness::test_invalidate_resolves_once_and_an_equal_set_builds_nothing`, `test_stale_credentials_are_never_used_once_the_provider_has_none` (old client unused and closed), `test_invalidate_while_resolving_resolves_again`.
+- **Class:** `spec-gap`: the RFC's "drops" and "equal fingerprint builds nothing" meet at `invalidate()` without saying when the client closes.
+- **Proposed row:** 8 addendum `ASSUMED` — a failed resolution of a stale set closes the client built from it (after its scopes exit); `invalidate()` itself closes nothing.
+
+## D-551 — The per-storage tier derivation runs the module validator twice
+
+- **Touches:** rows 3 and 15.
+- **Built:** `ObjectStorageDepsModule` splits storages into those naming a client (`getattr(config, "client", None)`, so GCS configs without the field are unaffected) and those using the module's. The first group is validated with `client_is_routed=False`; the second with the module client's routing, and also when there are no storages at all (today's check). A routed client (`routed_client_type`) as a storage's own client is refused with `configuration`, code `s3_storage_tenancy_validation_failed`. A module whose storages lack a client while it has none is refused. The module's `client` is optional and is not registered when `None`.
+- **Evidence:** `tests/unit/test_forze_s3/test_deps.py::test_a_storage_with_its_own_client_in_a_routed_module_is_not_dedicated`, `test_a_storage_with_its_own_client_derives_namespace_from_its_bucket`, `test_a_routed_client_named_per_storage_is_refused`, `test_a_storage_without_a_client_in_a_module_without_one_is_refused`, `test_a_module_whose_storages_all_name_a_client_needs_none`.
+- **Class:** `spec-gap`: the RFC fixes the rule, not the mechanism.
+- **Proposed row:** none.
+
+## D-552 — `s3_lifecycle_step(client=...)` provides no capability
+
+- **Touches:** row 2.
+- **Built:** with `client=` the startup hook initializes that instance and the shutdown hook closes it; neither resolves `S3ClientDepKey`. The step then declares no `provides`: `LifecyclePlan` refuses a capability provided by two steps (`builders.py:39`), and `S3_CLIENT_CAPABILITY` means "the client under `S3ClientDepKey` is initialized", which the bucket step relies on.
+- **Evidence:** `tests/unit/test_forze_s3/test_s3_lifecycle.py::test_s3_lifecycle_step_initializes_and_closes_a_named_client` (builds a plan holding both steps).
+- **Class:** `discovery`: the duplicate-capability refusal showed up only when wiring two steps.
+- **Proposed row:** none.
+
+## D-553 — Refusal message and details
+
+- **Touches:** row 6.
+- **Built:** `exc.unavailable("Storage credentials are not available.", code=CREDENTIALS_UNAVAILABLE_CODE)`, no details: the `unavailable` kind shows its summary and code to the client, so the summary stays generic and names no endpoint or storage.
+- **Evidence:** `test_deferred_client.py::TestRefusal::test_no_credentials_refuse_with_the_storage_code`.
+- **Class:** `spec-gap`: wording only.
+- **Proposed row:** none.
+
+## D-554 — `refresh_margin` default kept at five minutes
+
+- **Touches:** §10 "refresh_margin's default", row 7.
+- **Built:** `timedelta(minutes=5)`, validated non-negative; `refresh_after` validated positive. RustFS's `AssumeRole` accepted `DurationSeconds=900` (STS's 15-minute minimum), which leaves ten minutes of use per set at the default.
+- **Evidence:** `test_deferred_client.py::TestStaleness::test_expiry_inside_the_margin_resolves_once`, `TestCredentials::test_bad_client_settings_are_refused`; integration sets carry RustFS's `Expiration` as `expires_at`.
+- **Class:** `spec-gap`: left for P2 by the RFC.
+- **Proposed row:** none (§10 answered: five minutes).
+
+## D-555 — Known adjacent issue (`RoutedS3Client` unleased access) is outside this phase
+
+- **Touches:** §8 "`RoutedS3Client`'s unleased client access. Raised separately."
+- **Built:** nothing. `DeferredS3Client` does not go through `RoutedTenantClientBase`, and a `RoutedS3Client` named as a storage's own client is refused, so P2 adds no path to the unleased `_get_client()` (`routed_client.py` storage base, every forwarded method) and does not make `guarded=True`'s "Unleased get()" refusal reachable.
+- **Evidence:** `test_deps.py::test_a_routed_client_named_per_storage_is_refused`; `src/forze/application/contracts/tenancy/registry.py:243` (`get` raises on a guarded registry), `src/forze/application/integrations/storage/routed_client.py` (every method calls `_get_client()`).
+- **Class:** `irreducible`: a pre-existing defect the RFC already parks.
+- **Proposed row:** none.
+
+## D-556 — A task a scope started keeps the replaced client until its call ends
+
+- **Touches:** row 9 (`ASSUMED`): "a replaced client drains and closes after its last scope".
+- **Built:** a call that reuses the lease its scope holds now takes a lease of its own, and
+  releases it when the call ends. Before, a task the scope started with `asyncio.create_task`
+  reused the scope's client without a lease, so when the scope exited after a rotation, the client
+  closed under the task's call.
+- **Evidence:** `tests/unit/test_forze_s3/test_deferred_client.py::TestRotationScopes::test_a_task_the_scope_started_keeps_the_old_client_until_its_call_ends`
+  (seen failing before the change).
+- **Class:** `spec-gap`: row 9 counts scopes, and a task a scope started outlives it.
+- **Proposed row:** 9 addendum `ASSUMED` — every call on a leased client holds its own lease, so a
+  task a scope started keeps the client past the scope's exit.
