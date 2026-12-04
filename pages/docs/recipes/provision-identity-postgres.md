@@ -233,12 +233,29 @@ CREATE TABLE app.authn_webauthn_credentials (
     backup_eligible    boolean     NOT NULL,
     uv_at_registration boolean     NOT NULL,
     user_handle        text        NOT NULL,
+    rp_id              text,
     PRIMARY KEY (id)
 );
 -- required: authn_webauthn_credentials relies on it over (credential_id)
 CREATE UNIQUE INDEX ON app.authn_webauthn_credentials (credential_id);
 -- recommended: authn_webauthn_credentials relies on it over (principal_id)
 CREATE INDEX ON app.authn_webauthn_credentials (principal_id);
+```
+
+`rp_id` is the relying party a passkey was registered at. An existing table gains it before
+the release that reads it boots: until then every passkey read and write fails. Existing rows
+keep `NULL`, which reads as the primary relying party, so no backfill is needed:
+
+```sql title="Migration: rp_id"
+ALTER TABLE app.authn_webauthn_credentials ADD COLUMN rp_id text;
+```
+
+Before you make another relying party the primary, give the old one's id to the rows that
+have none, or their passkeys stop working where they were registered
+([several names](../integrations/authn.md#several-names)):
+
+```sql title="Migration: before changing the primary relying party"
+UPDATE app.authn_webauthn_credentials SET rp_id = 'example.com' WHERE rp_id IS NULL;
 ```
 
 ## Authz

@@ -121,7 +121,9 @@ class ReauthenticationAdapter(ReauthenticationPort):
 
         return await self._recheck_password(principal_id, credentials, session_id)
 
-    async def begin_reauthentication(self, identity: AuthnIdentity) -> WebAuthnCeremony:
+    async def begin_reauthentication(
+        self, identity: AuthnIdentity, *, origin: str | None = None
+    ) -> WebAuthnCeremony:
         if self.webauthn is None:
             raise exc.precondition(
                 "This factor is not available for this login", code="factor_unavailable"
@@ -137,7 +139,7 @@ class ReauthenticationAdapter(ReauthenticationPort):
             )
 
         return await self.webauthn.begin_assertion(
-            identity.principal_id, binding=_binding(session_id)
+            identity.principal_id, binding=_binding(session_id), origin=origin
         )
 
     # ....................... #

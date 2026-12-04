@@ -322,6 +322,51 @@ def _anonymous_endpoint(build: EndpointBuilder) -> EndpointBuilder:
     return wrapped
 
 
+def _origin_endpoint(*, optional: bool = False) -> EndpointBuilder:
+    """Builder for a passkey ceremony's start: the input DTO as the body, its ``origin`` taken
+    from the request's ``Origin`` header when the body leaves it unset.
+
+    The origin picks the relying party when the passkey configuration serves several, and is
+    not read otherwise. It only selects: the browser's answer is checked against the relying
+    party picked, so a forged one can make a ceremony fail, never pass. A body value wins, as a
+    backend-for-frontend forwards the browser's origin. ``Host`` and ``X-Forwarded-Host`` are
+    never read: a proxy may rewrite them, and an API served apart from its page has another.
+    With *optional*, no body, an empty one or ``{}`` is accepted too.
+    """
+
+    def build(
+        runner: OperationRunner,
+        input_type: type[BaseModel] | None,
+        op: str,
+    ) -> Callable[..., Awaitable[Any]]:
+        dto_type = require_input_type(input_type, op)
+        payload_type: Any = (
+            Annotated[dto_type | None, BeforeValidator(_empty_object_as_none)]  # type: ignore[valid-type]
+            if optional
+            else dto_type
+        )
+
+        async def endpoint(*, request: Request, payload: Any = None) -> Any:
+            body: Any = payload if payload is not None else dto_type()
+
+            if body.origin is None:
+                body = dto_type.model_validate(
+                    {**body.model_dump(exclude_unset=True), "origin": request.headers.get("origin")}
+                )
+
+            return await runner(body)
+
+        _signed(
+            endpoint,
+            _param("request", Request),
+            _param("payload", payload_type, None if optional else inspect.Parameter.empty),
+        )
+
+        return endpoint
+
+    return build
+
+
 def _cookie_logout_endpoint(
     cookies: AuthnCookieCarrier,
     logout_by_refresh_token: OperationRunner,
@@ -402,14 +447,14 @@ def _cookie_bindings(
         bindings[AuthnKernelOp.REAUTHENTICATE], build=_cookie_token_endpoint(cookies)
     )
     bindings[AuthnKernelOp.MFA_CHALLENGE] = attrs.evolve(
-        bindings[AuthnKernelOp.MFA_CHALLENGE], build=_anonymous_endpoint(body_endpoint)
+        bindings[AuthnKernelOp.MFA_CHALLENGE], build=_anonymous_endpoint(_origin_endpoint())
     )
     bindings[AuthnKernelOp.MFA_VERIFY] = attrs.evolve(
         bindings[AuthnKernelOp.MFA_VERIFY],
         build=_cookie_token_endpoint(cookies, anonymous=True),
     )
     bindings[AuthnKernelOp.WEBAUTHN_LOGIN_BEGIN] = attrs.evolve(
-        bindings[AuthnKernelOp.WEBAUTHN_LOGIN_BEGIN], build=_anonymous_endpoint(body_endpoint)
+        bindings[AuthnKernelOp.WEBAUTHN_LOGIN_BEGIN], build=_anonymous_endpoint(_origin_endpoint())
     )
     bindings[AuthnKernelOp.WEBAUTHN_LOGIN_FINISH] = attrs.evolve(
         bindings[AuthnKernelOp.WEBAUTHN_LOGIN_FINISH],
@@ -515,22 +560,24 @@ _AUTHN_BINDINGS: Mapping[str, RouteBinding] = {
         method="GET", path="/recovery-codes", build=_no_body_endpoint
     ),
     # Registered only with a multi-factor policy; anonymous, like login.
+    # The passkey ceremonies' starts take ``origin`` from the ``Origin`` header unless the body
+    # sets it: it picks the relying party where the passkey configuration serves several.
     AuthnKernelOp.MFA_CHALLENGE: RouteBinding(
-        method="POST", path="/mfa/challenge", build=body_endpoint
+        method="POST", path="/mfa/challenge", build=_origin_endpoint()
     ),
     AuthnKernelOp.MFA_VERIFY: RouteBinding(method="POST", path="/mfa/verify", build=body_endpoint),
     AuthnKernelOp.REAUTHENTICATE_BEGIN: RouteBinding(
-        method="POST", path="/reauthenticate/options", build=_no_body_endpoint
+        method="POST", path="/reauthenticate/options", build=_origin_endpoint(optional=True)
     ),
     # Registered on a route that enables or offers passkeys; the login, only where enabled.
     AuthnKernelOp.WEBAUTHN_REGISTER_BEGIN: RouteBinding(
-        method="POST", path="/webauthn/register/options", build=body_endpoint
+        method="POST", path="/webauthn/register/options", build=_origin_endpoint()
     ),
     AuthnKernelOp.WEBAUTHN_REGISTER_FINISH: RouteBinding(
         method="POST", path="/webauthn/register", build=body_endpoint, status_code=201
     ),
     AuthnKernelOp.WEBAUTHN_LOGIN_BEGIN: RouteBinding(
-        method="POST", path="/webauthn/login/options", build=body_endpoint
+        method="POST", path="/webauthn/login/options", build=_origin_endpoint()
     ),
     AuthnKernelOp.WEBAUTHN_LOGIN_FINISH: RouteBinding(
         method="POST", path="/webauthn/login", build=body_endpoint

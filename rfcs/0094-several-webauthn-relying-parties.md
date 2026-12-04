@@ -1,6 +1,6 @@
 # RFC 0094 — Several WebAuthn relying parties on one authn route
 
-- **Status:** 📝 Draft
+- **Status:** ✅ Complete — shipped (#1064).
 - **Scope:** Lets one passkey configuration serve several relying parties (RPs), each with its
   own RP id and origins. An app answering at `http://localhost:<port>` and at a public
   `https://` name then has passkeys at both, and a passkey enrolled at one works only at that
