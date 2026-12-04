@@ -732,7 +732,7 @@ class TestPairKeys:
         assert await counter.incr(0, suffix=lockout._suffix(pair)) == 1  # pyright: ignore[reportPrivateUsage]
         assert await counter.incr(0, suffix=lockout._suffix(webauthn_lockout_key("cred-1"))) == 0  # pyright: ignore[reportPrivateUsage]
 
-    async def test_mfa_first_factor_marks_the_pair_familiar_and_leaves_the_bare_key(self) -> None:
+    async def test_mfa_first_factor_leaves_its_pair_to_the_completing_step(self) -> None:
         address = _Address(OWNER)
         orchestrator, counter, limiter = self._wired(address, completes_login=False)
         sink = _Sink()
@@ -743,17 +743,15 @@ class TestPairKeys:
             completes_login=False,
             sink=sink,
         )
-        digest = login_digest("alice")
-        pair = _pair(digest, OWNER, limiter)
+        pair = _pair(login_digest("alice"), OWNER, limiter)
         lockout = LoginLockoutGuard(counter=counter, config=LockoutConfig(threshold=3))
-        await lockout.record_failure(digest)  # a second-factor failure on the ticket's bare key
+        await lockout.record_failure(pair)  # a second-factor failure on the ticket's pair
 
         await _code(orchestrator.authenticate_with_password(BAD))
         await orchestrator.authenticate_with_password(GOOD)
 
-        assert await counter.incr(0, suffix=lockout._suffix(pair)) == 0  # pyright: ignore[reportPrivateUsage]
-        assert await is_familiar(counter, pair)
-        assert await counter.incr(0, suffix=lockout._suffix(digest)) == 1, (  # pyright: ignore[reportPrivateUsage]
-            "the bare key, which second factors count on, is not reset"
+        assert await counter.incr(0, suffix=lockout._suffix(pair)) == 2, (  # pyright: ignore[reportPrivateUsage]
+            "a right first factor between wrong second factors clears none of them"
         )
+        assert not await is_familiar(counter, pair), "the step completing the login marks it"
         assert not [e for e in sink.events if e.kind is AuthnEventKind.LOGIN_SUCCEEDED]

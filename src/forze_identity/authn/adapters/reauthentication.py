@@ -15,6 +15,7 @@ from forze.application.contracts.authn import (
     PasswordFactor,
     ReauthenticationPort,
     RecoveryCodeFactor,
+    SourceAttempt,
     TotpFactor,
     TotpVerifierPort,
     WebAuthnAssertionCredentials,
@@ -28,6 +29,7 @@ from forze.application.integrations.authn import (
     LoginLockoutGuard,
     SourceLimiter,
     login_backstops,
+    source_attempt,
 )
 from forze.base.exceptions import CoreException, exc
 from forze.base.primitives import utcnow
@@ -71,6 +73,11 @@ class ReauthenticationAdapter(ReauthenticationPort):
     returns ``hwk`` or ``swk``, with ``mfa`` when it verified its user. The methods are
     replaced, not merged, since one ``auth_time`` cannot say which of several methods was
     recent.
+
+    Every check runs under :attr:`source_limit`, before its lockout gate: a source over its
+    limit is refused ``source_limited`` and emits ``SOURCE_LIMITED`` with
+    ``details={"stage": "reauthenticate"}``. A failure counted on the lockout keeps its
+    reservation, and anything else gives it back.
     """
 
     knowledge: KnowledgeFactorPort
@@ -93,12 +100,13 @@ class ReauthenticationAdapter(ReauthenticationPort):
     """The route's passkeys, for a passkey re-check; ``None`` refuses every passkey."""
 
     source_limit: SourceLimiter | None = None
-    """The source limit the password login runs under, beside :attr:`lockout`; ``None``
-    without one. Only its ``login_backstop`` is read: a re-check reserves nothing."""
+    """The source limit the password login runs under; ``None`` without one. With a client
+    address each re-check reserves a failure from it, and beside :attr:`lockout` a password
+    counts on the limit's ``login_backstop``."""
 
     client_address: Callable[[], IPv4Address | IPv6Address | None] = lambda: None
-    """Reads the client address of the current call, once per password re-check; only read
-    with :attr:`lockout` and :attr:`source_limit`."""
+    """Reads the client address of the current call, per re-check; only read with
+    :attr:`source_limit`."""
 
     # ....................... #
 
@@ -121,20 +129,29 @@ class ReauthenticationAdapter(ReauthenticationPort):
         principal_id = identity.principal_id
         session_id = identity.context.session_id if identity.context is not None else None
 
-        if isinstance(credentials, TotpFactor):
-            return await self._recheck_totp(principal_id, credentials.code, session_id)
+        # The source first, so a source over its limit reads no lockout counter.
+        async with source_attempt(
+            self.source_limit,
+            self.client_address,
+            self.events,
+            principal_id=principal_id,
+            login_digest=principal_digest(principal_id),
+            details={"stage": "reauthenticate"},
+        ) as attempt:
+            if isinstance(credentials, TotpFactor):
+                return await self._recheck_totp(principal_id, credentials.code, session_id, attempt)
 
-        if isinstance(credentials, WebAuthnAssertionCredentials):
-            return await self._recheck_passkey(principal_id, credentials, session_id)
+            if isinstance(credentials, WebAuthnAssertionCredentials):
+                return await self._recheck_passkey(principal_id, credentials, session_id, attempt)
 
-        if isinstance(credentials, RecoveryCodeFactor):
-            # Codes replace a lost device at login; spending them on re-checks would empty
-            # the set.
-            digests = [principal_digest(principal_id)]
-            await self._refuse_if_locked(principal_id, digests)
-            await self._refuse(principal_id, digests, "recovery_code")
+            if isinstance(credentials, RecoveryCodeFactor):
+                # Codes replace a lost device at login; spending them on re-checks would empty
+                # the set.
+                digests = [principal_digest(principal_id)]
+                await self._refuse_if_locked(principal_id, digests)
+                await self._refuse(principal_id, digests, "recovery_code", attempt)
 
-        return await self._recheck_password(principal_id, credentials, session_id)
+            return await self._recheck_password(principal_id, credentials, session_id, attempt)
 
     async def begin_reauthentication(
         self, identity: AuthnIdentity, *, origin: str | None = None
@@ -196,10 +213,13 @@ class ReauthenticationAdapter(ReauthenticationPort):
         principal_id: UUID,
         digests: list[str],
         factor: str,
+        attempt: SourceAttempt,
         backstops: Sequence[tuple[LoginLockoutGuard, str]] = (),
     ) -> None:
-        """Count a failed check on every key of *digests* and of *backstops*, and emit
-        ``LOGIN_FAILED``."""
+        """Count a failed check on every key of *digests* and of *backstops*, keep the source's
+        reservation, and emit ``LOGIN_FAILED``."""
+
+        attempt.fail()
 
         if self.lockout is not None:
             for d in digests:
@@ -221,24 +241,24 @@ class ReauthenticationAdapter(ReauthenticationPort):
         principal_id: UUID,
         digests: list[str],
         factor: str,
+        attempt: SourceAttempt,
         backstops: Sequence[tuple[LoginLockoutGuard, str]] = (),
     ) -> NoReturn:
-        """Count a failed check on every key of *digests* and of *backstops*, and raise
-        ``invalid_credentials``."""
+        """Count a failed check as :meth:`_count` does, and raise ``invalid_credentials``."""
 
-        await self._count(principal_id, digests, factor, backstops)
+        await self._count(principal_id, digests, factor, attempt, backstops)
 
         raise exc.authentication("Invalid credentials", code="invalid_credentials")
 
     async def _recheck_totp(
-        self, principal_id: UUID, code: str, session_id: str | None
+        self, principal_id: UUID, code: str, session_id: str | None, attempt: SourceAttempt
     ) -> AuthnContext:
         # The code's own key is the principal's: TOTP has no login string to share.
         digests = [principal_digest(principal_id)]
         await self._refuse_if_locked(principal_id, digests)
 
         if self.totp is None:
-            await self._refuse(principal_id, digests, "totp")
+            await self._refuse(principal_id, digests, "totp", attempt)
 
         try:
             await self.totp.verify_totp(principal_id, code)
@@ -247,7 +267,7 @@ class ReauthenticationAdapter(ReauthenticationPort):
             if error.code != "invalid_credentials":
                 raise
 
-            await self._refuse(principal_id, digests, "totp")
+            await self._refuse(principal_id, digests, "totp", attempt)
 
         # When the code matched: the event takes time of its own.
         now = utcnow()
@@ -266,13 +286,14 @@ class ReauthenticationAdapter(ReauthenticationPort):
         principal_id: UUID,
         credentials: WebAuthnAssertionCredentials,
         session_id: str | None,
+        attempt: SourceAttempt,
     ) -> AuthnContext:
         # A passkey has no login string either: its re-checks count on the principal's key.
         digests = [principal_digest(principal_id)]
         await self._refuse_if_locked(principal_id, digests)
 
         if self.webauthn is None:
-            await self._refuse(principal_id, digests, "webauthn")
+            await self._refuse(principal_id, digests, "webauthn", attempt)
 
         try:
             assertion = await self.webauthn.verify_assertion(
@@ -283,7 +304,7 @@ class ReauthenticationAdapter(ReauthenticationPort):
             if error.code != "invalid_credentials":
                 raise
 
-            await self._refuse(principal_id, digests, "webauthn")
+            await self._refuse(principal_id, digests, "webauthn", attempt)
 
         now = utcnow()
 
@@ -299,7 +320,11 @@ class ReauthenticationAdapter(ReauthenticationPort):
         return AuthnContext(amr=amr, auth_time=now, session_id=session_id)
 
     async def _recheck_password(
-        self, principal_id: UUID, credentials: PasswordFactor, session_id: str | None
+        self,
+        principal_id: UUID,
+        credentials: PasswordFactor,
+        session_id: str | None,
+        attempt: SourceAttempt,
     ) -> AuthnContext:
         digest = principal_digest(principal_id)
         logins = [
@@ -321,11 +346,11 @@ class ReauthenticationAdapter(ReauthenticationPort):
             self.knowledge,
             principal_id,
             credentials.password,
-            count=lambda: self._count(principal_id, digests, "password", backstops),
+            count=lambda: self._count(principal_id, digests, "password", attempt, backstops),
         )
 
         if not verified:
-            await self._refuse(principal_id, digests, "password", backstops)
+            await self._refuse(principal_id, digests, "password", attempt, backstops)
 
         # When the password matched: the resets and the event below take time of their own.
         now = utcnow()

@@ -24,6 +24,7 @@ from forze.application.contracts.authn import (
     RecoveryCodeFactor,
     RecoveryCodesPort,
     SecondFactor,
+    SourceAttempt,
     TotpEnrolment,
     TotpFactor,
     WebAuthnAssertionCredentials,
@@ -38,6 +39,9 @@ from forze.application.integrations.authn import (
     LoginLockoutGuard,
     SourceLimiter,
     login_backstops,
+    mark_familiar,
+    pair_lockout_key,
+    source_attempt,
 )
 from forze.base.exceptions import CoreException, exc
 
@@ -161,6 +165,15 @@ class MfaAdapter(MfaPort):
     Only a completed login resets the first; the principal's key, shared with the re-checks,
     only expires.
 
+    With :attr:`lockout`, :attr:`source_limit` and a client address, :meth:`begin` pairs the
+    first factor's key with the address's source, as the login from that address counted it,
+    and the ticket counts on that pair in its place: wrong second factors lock that login from
+    that source, and the step completing the login resets the pair and marks it familiar.
+    Events still carry the first factor's own key. Each verification runs under the source
+    limit, before the lockout gate: a source over its limit is refused ``source_limited`` and
+    emits ``SOURCE_LIMITED`` with ``details={"stage": "second_factor"}``; a failure counted on
+    the lockout keeps its reservation, and anything else gives it back.
+
     For ``webauthn``, :meth:`challenge` starts a passkey assertion bound to the ticket. On an
     enrolment ticket, it starts a TOTP enrolment or a passkey registration for the ticket's
     principal, and :meth:`verify` confirms the first with its ``enrolment_id`` and first code,
@@ -206,12 +219,13 @@ class MfaAdapter(MfaPort):
     """Optional authn event emitter (best-effort; ``None`` disables emission)."""
 
     source_limit: SourceLimiter | None = None
-    """The source limit the password login runs under, beside :attr:`lockout`; ``None``
-    without one. Only its ``login_backstop`` is read: a ``password`` factor reserves nothing."""
+    """The source limit the logins run under; ``None`` without one. With a client address each
+    verification reserves a failure from it, and beside :attr:`lockout` a ticket counts on the
+    first factor's pair and a ``password`` factor on the limit's ``login_backstop``."""
 
     client_address: Callable[[], IPv4Address | IPv6Address | None] = lambda: None
-    """Reads the client address of the current call, once per ``password`` factor; only read
-    with :attr:`lockout` and :attr:`source_limit`."""
+    """Reads the client address of the current call, per ticket and per verification; only
+    read with :attr:`source_limit`."""
 
     # ....................... #
 
@@ -250,10 +264,25 @@ class MfaAdapter(MfaPort):
 
     # ....................... #
 
+    def _pair(self, lockout_key: str | None) -> str | None:
+        """The pair the first factor's login counted *lockout_key* on from this call's address,
+        or ``None`` when it counted on the key itself."""
+
+        if lockout_key is None or self.lockout is None or self.source_limit is None:
+            return None
+
+        address = self.client_address()
+
+        if address is None:
+            return None
+
+        return pair_lockout_key(lockout_key, self.source_limit.source(address))
+
     async def begin(self, result: AuthnResult, *, lockout_key: str | None) -> MfaPending | None:
         identity = result.identity
         principal_id = identity.principal_id
         key = lockout_key or principal_digest(principal_id)
+        pair = self._pair(lockout_key)
         context = identity.context or AuthnContext()
         first = _first_factor(context.amr)
 
@@ -266,7 +295,7 @@ class MfaAdapter(MfaPort):
 
         # A passkey that verified its user is two factors in one check.
         if first == "webauthn" and "mfa" in context.amr and self.policy.passkey_uv_satisfies_mfa:
-            await self._complete(principal_id, key, amr=context.amr)
+            await self._complete(principal_id, key, pair=pair, amr=context.amr)
 
             return None
 
@@ -275,7 +304,7 @@ class MfaAdapter(MfaPort):
 
         # Recovery codes alone stand in for nothing: they never ask.
         if not asked and self.policy.mode == "optional":
-            await self._complete(principal_id, key)
+            await self._complete(principal_id, key, pair=pair)
 
             return None
 
@@ -306,6 +335,7 @@ class MfaAdapter(MfaPort):
                 "amr": sorted(context.amr),
                 "auth_time": context.auth_time.isoformat() if context.auth_time else None,
                 "lockout_key": key,
+                **({"pair_key": pair} if pair is not None else {}),
                 "factors": list(factors),
                 "enrol": enrol,
                 "route": self.route,
@@ -396,6 +426,27 @@ class MfaAdapter(MfaPort):
         registration_tx: Callable[[], AbstractAsyncContextManager[object]] | None = None,
     ) -> AuthnResult:
         row = await self._live(ticket)
+        principal_id = self._principal(row)
+
+        # The source first, so a source over its limit reads no lockout counter.
+        async with source_attempt(
+            self.source_limit,
+            self.client_address,
+            self.events,
+            principal_id=principal_id,
+            login_digest=row.payload["lockout_key"],
+            details={"stage": "second_factor"},
+        ) as attempt:
+            return await self._verify(row, credentials, attempt, enrolment_id, registration_tx)
+
+    async def _verify(
+        self,
+        row: ReadAuthnChallenge,
+        credentials: FactorCredentials | WebAuthnRegistrationCredentials,
+        attempt: SourceAttempt,
+        enrolment_id: str | None,
+        registration_tx: Callable[[], AbstractAsyncContextManager[object]] | None,
+    ) -> AuthnResult:
         factor = _factor_of(credentials)
         principal_id = self._principal(row)
         # A password also counts on the logins the same secret opens, as a failed login does:
@@ -411,14 +462,13 @@ class MfaAdapter(MfaPort):
         )
         also = [] if backstops else logins
         keys = await self._admit(row, factor, also, backstops)
-        key = keys[0]
         claimed = await self.challenges.claim_attempt(row, budget=self.policy.ticket_attempts)
 
         if claimed is None:
             raise _ticket_invalid()
 
         if isinstance(credentials, PasswordFactor):
-            added = await self._check_password(principal_id, credentials.password, keys, backstops)
+            added = await self._check_password(row, credentials.password, keys, attempt, backstops)
 
         else:
             try:
@@ -428,7 +478,7 @@ class MfaAdapter(MfaPort):
                 if error.code not in _WRONG_FACTOR_CODES:
                     raise
 
-                await self._refuse(principal_id, keys, factor)
+                await self._refuse(row, keys, factor, attempt)
 
         # A registration spent the ticket before it stored its passkey (_check).
         if not isinstance(credentials, WebAuthnRegistrationCredentials):
@@ -438,7 +488,13 @@ class MfaAdapter(MfaPort):
         context = _completed(
             claimed.payload["amr"], datetime.fromisoformat(stamped) if stamped else None, added
         )
-        await self._complete(principal_id, key, amr=context.amr, also=also)
+        await self._complete(
+            principal_id,
+            row.payload["lockout_key"],
+            pair=row.payload.get("pair_key"),
+            amr=context.amr,
+            also=also,
+        )
         # The request now authenticates with the ticket's factors, not with any token before.
         remember_admitted_session(None)
 
@@ -512,9 +568,10 @@ class MfaAdapter(MfaPort):
 
     async def _check_password(
         self,
-        principal_id: UUID,
+        row: ReadAuthnChallenge,
         password: str,
         keys: list[str],
+        attempt: SourceAttempt,
         backstops: Sequence[tuple[LoginLockoutGuard, str]] = (),
     ) -> frozenset[str]:
         """Check *password* with the knowledge factor; a wrong one is refused on *keys* and
@@ -530,13 +587,13 @@ class MfaAdapter(MfaPort):
 
         verified = await verify_knowledge(
             self.knowledge,
-            principal_id,
+            self._principal(row),
             password,
-            count=lambda: self._count(principal_id, keys, "password", backstops),
+            count=lambda: self._count(row, keys, "password", attempt, backstops),
         )
 
         if not verified:
-            await self._refuse(principal_id, keys, "password", backstops)
+            await self._refuse(row, keys, "password", attempt, backstops)
 
         return frozenset({_AMR["password"]})
 
@@ -581,9 +638,9 @@ class MfaAdapter(MfaPort):
         :param also: Further keys the factor counts on: a password's login keys.
         :param backstops: Keys checked with a guard of their own: a password's login
             backstops, in place of *also*.
-        :returns: The ticket's lockout keys: the first factor's, then the principal's, which
-            every login of the account shares, so starting tickets under the username and the
-            email in turn buys no extra guesses; then *also*.
+        :returns: The ticket's lockout keys: the first factor's, or its pair, then the
+            principal's, which every login of the account shares, so starting tickets under the
+            username and the email in turn buys no extra guesses; then *also*.
         """
 
         if factor not in row.payload["factors"] or factor not in self.policy.factors:
@@ -593,7 +650,8 @@ class MfaAdapter(MfaPort):
             raise _ticket_invalid()
 
         first: str = row.payload["lockout_key"]
-        keys = list(dict.fromkeys([first, principal_digest(self._principal(row)), *also]))
+        counted: str = row.payload.get("pair_key") or first
+        keys = list(dict.fromkeys([counted, principal_digest(self._principal(row)), *also]))
 
         if self.lockout is None:
             return keys
@@ -620,13 +678,16 @@ class MfaAdapter(MfaPort):
 
     async def _count(
         self,
-        principal_id: UUID,
+        row: ReadAuthnChallenge,
         keys: list[str],
         factor: SecondFactor,
+        attempt: SourceAttempt,
         backstops: Sequence[tuple[LoginLockoutGuard, str]] = (),
     ) -> None:
-        """Count a failed check on every key of *keys* and of *backstops*, and emit
-        ``LOGIN_FAILED``."""
+        """Count a failed check on every key of *keys* and of *backstops*, keep the source's
+        reservation, and emit ``LOGIN_FAILED`` with the first factor's key."""
+
+        attempt.fail()
 
         if self.lockout is not None:
             for k in keys:
@@ -638,19 +699,20 @@ class MfaAdapter(MfaPort):
         if self.events is not None:
             await self.events.emit(
                 AuthnEventKind.LOGIN_FAILED,
-                principal_id=principal_id,
-                login_digest=keys[0],
+                principal_id=row.principal_id,
+                login_digest=row.payload["lockout_key"],
                 details={"stage": "second_factor", "factor": factor},
             )
 
     async def _refuse(
         self,
-        principal_id: UUID,
+        row: ReadAuthnChallenge,
         keys: list[str],
         factor: SecondFactor,
+        attempt: SourceAttempt,
         backstops: Sequence[tuple[LoginLockoutGuard, str]] = (),
     ) -> NoReturn:
-        await self._count(principal_id, keys, factor, backstops)
+        await self._count(row, keys, factor, attempt, backstops)
 
         raise _wrong_factor()
 
@@ -659,20 +721,27 @@ class MfaAdapter(MfaPort):
         principal_id: UUID,
         key: str,
         *,
+        pair: str | None = None,
         amr: frozenset[str] | None = None,
         also: Iterable[str] = (),
     ) -> None:
-        """Reset the first factor's key, and the keys of *also*, and emit the login's one
-        ``LOGIN_SUCCEEDED``.
+        """Reset the first factor's key *key*, or its *pair* when the ticket counted on one, and
+        the keys of *also*, mark the pair familiar, and emit the login's one
+        ``LOGIN_SUCCEEDED`` with *key*.
 
         The principal's key is shared with the re-checks and only expires with its window, even
         when it is the first factor's, as for a first factor with no login string.
         """
 
         if self.lockout is not None:
-            for k in dict.fromkeys([key, *also]):
+            for k in dict.fromkeys([pair or key, *also]):
                 if k != principal_digest(principal_id):
                     await self.lockout.record_success(k)
+
+            if pair is not None and self.source_limit is not None:
+                await mark_familiar(
+                    self.lockout.counter, pair, self.source_limit.config.familiar_for
+                )
 
         if self.events is not None:
             await self.events.emit(

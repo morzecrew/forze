@@ -11,7 +11,6 @@ user-facing facade and re-exports it permanently.
 
 import hashlib
 from collections.abc import Awaitable, Callable, Mapping
-from contextlib import AsyncExitStack
 from ipaddress import IPv4Address, IPv6Address
 from typing import Any, Final, cast, final
 
@@ -46,13 +45,13 @@ from forze.base.primitives import utcnow
 
 from .lockout import LOCKED_LOGIN_CODE, LOCKED_LOGIN_MSG, LoginLockoutGuard
 from .source_limit import (
-    SOURCE_LIMITED_CODE,
     SourceLimiter,
     backstop_guard,
     backstop_lockout_key,
     is_familiar,
     mark_familiar,
     pair_lockout_key,
+    source_attempt,
 )
 
 # ----------------------- #
@@ -175,8 +174,8 @@ class AuthnOrchestrator(AuthnPort):
     under a multi-factor policy: either path then still checks the lockout and counts failures,
     but neither resets the window nor emits ``LOGIN_SUCCEEDED``, which the step completing the
     login does, so a right first factor between wrong second factors never clears their
-    count. A pair key (see :attr:`source_limit`) is still reset and marked familiar there, since
-    no second factor counts on it."""
+    count. The same holds for a pair key (see :attr:`source_limit`): the multi-factor ticket
+    counts on it, and the step completing the login resets it and marks it familiar."""
 
     source_limit: SourceLimiter | None = attrs.field(default=None)
     """Optional limit on failed checks per request source. ``None`` (default) disables it.
@@ -249,35 +248,6 @@ class AuthnOrchestrator(AuthnPort):
 
     # ....................... #
 
-    async def _enter_source(
-        self,
-        stack: AsyncExitStack,
-        address: IPv4Address | IPv6Address | None,
-        *,
-        login: str | None,
-        details: Mapping[str, str] | None,
-    ) -> SourceAttempt | None:
-        """Reserve the check's failure for *address*'s source, emitting ``SOURCE_LIMITED`` on
-        a refusal; the reservation is given back when *stack* closes without ``fail()``."""
-
-        if self.source_limit is None:
-            return None
-
-        try:
-            return await stack.enter_async_context(self.source_limit.attempt(address))
-
-        except CoreException as error:
-            if error.code == SOURCE_LIMITED_CODE and address is not None and self.events:
-                await self.events.emit(
-                    AuthnEventKind.SOURCE_LIMITED,
-                    login_digest=login,
-                    details={**(details or {}), "source": self.source_limit.source(address)[:16]},
-                )
-
-            raise
-
-    # ....................... #
-
     async def _lockout_keys(
         self,
         key: str,
@@ -345,7 +315,7 @@ class AuthnOrchestrator(AuthnPort):
         self,
         error: CoreException,
         keys: _LockoutKeys,
-        attempt: SourceAttempt | None,
+        attempt: SourceAttempt,
         *,
         login: str | None,
         details: Mapping[str, str] | None,
@@ -361,8 +331,7 @@ class AuthnOrchestrator(AuthnPort):
         if error.kind is not ExceptionKind.AUTHENTICATION:
             return
 
-        if attempt is not None:
-            attempt.fail()
+        attempt.fail()
 
         if self.lockout is not None:
             await self.lockout.record_failure(keys.count)
@@ -387,21 +356,20 @@ class AuthnOrchestrator(AuthnPort):
         login: str | None,
         details: Mapping[str, str] | None,
     ) -> None:
-        """Reset *keys*' window and emit ``LOGIN_SUCCEEDED`` when the login is complete.
+        """Reset *keys*' window, mark a pair familiar and emit ``LOGIN_SUCCEEDED`` when the
+        login is complete.
 
-        A pair key is reset and marked familiar on any passed first factor; the backstop is
-        never reset, so the owner logging in hands guessers on other sources no fresh budget.
+        The backstop is never reset, so the owner logging in hands guessers on other sources no
+        fresh budget.
         """
 
-        if self.lockout is not None:
+        if self.lockout is not None and self.completes_login:
+            await self.lockout.record_success(keys.count)
+
             if keys.backstop is not None and self.source_limit is not None:
-                await self.lockout.record_success(keys.count)
                 await mark_familiar(
                     self.lockout.counter, keys.count, self.source_limit.config.familiar_for
                 )
-
-            elif self.completes_login:
-                await self.lockout.record_success(keys.count)
 
         if self.completes_login and self.events is not None:
             await self.events.emit(
@@ -430,8 +398,9 @@ class AuthnOrchestrator(AuthnPort):
 
         address = self.client_address() if self.source_limit is not None else None
 
-        async with AsyncExitStack() as stack:
-            attempt = await self._enter_source(stack, address, login=login, details=details)
+        async with source_attempt(
+            self.source_limit, lambda: address, self.events, login_digest=login, details=details
+        ) as attempt:
             keys = await self._lockout_keys(key, address)
 
             # Lockout gates BEFORE verification on the key — nonexistent logins lock

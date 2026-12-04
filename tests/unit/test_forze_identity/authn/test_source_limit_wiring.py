@@ -3,16 +3,19 @@ per module, shared by every route and the application's own checks."""
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
 from ipaddress import ip_address
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 from uuid import UUID, uuid4
 
+import attrs
 import pytest
 
 from forze.application.contracts.authn import (
     AuthnContext,
+    AuthnEventKind,
     AuthnIdentity,
     AuthnResult,
     AuthnSpec,
@@ -21,18 +24,28 @@ from forze.application.contracts.authn import (
     PasswordCredentials,
     PasswordFactor,
     SourceLimitDepKey,
+    TotpEnrolment,
+    TotpFactor,
+    TotpLifecycleDepKey,
     VerifiedAssertion,
     login_digest,
 )
-from forze.application.contracts.counter import CounterDepKey
+from forze.application.contracts.counter import CounterDepKey, CounterSpec
 from forze.application.contracts.crypto import KeyringDepKey
 from forze.application.contracts.document import DocumentCommandDepKey, DocumentQueryDepKey
 from forze.application.contracts.tenancy import TenantIdentity
 from forze.application.execution import Deps, ExecutionContext
 from forze.application.execution.context import InvocationMetadata, InvocationSurface
-from forze.application.integrations.authn import LockoutConfig, SourceLimitConfig
+from forze.application.integrations.authn import (
+    LOCKOUT_COUNTER_ROUTE,
+    LockoutConfig,
+    LoginLockoutGuard,
+    SourceLimitConfig,
+    SourceLimiter,
+)
+from forze.application.integrations.authn.source_limit import is_familiar, pair_lockout_key
 from forze.base.exceptions import CoreException, ExceptionKind, exc
-from forze.base.primitives import FrozenTimeSource, bind_time_source
+from forze.base.primitives import FrozenTimeSource, bind_time_source, utcnow
 from forze.testing.context import frozen_deps_from_deps
 from forze_identity.authn import AuthnDepsModule, AuthnKernelConfig
 from forze_identity.authn.application.specs import (
@@ -46,10 +59,11 @@ from forze_identity.authn.execution.deps import deps as deps_module
 from forze_identity.authn.services import PasswordConfig, PasswordService, TotpConfig
 from forze_mock import MockDepsModule, MockStateDepKey
 from forze_mock.adapters.counter import MockCounterAdapter
+from forze_mock.adapters.events import RecordingAuthnEventSink
 from forze_mock.adapters.identity import seed_password_account
 from forze_mock.execution.factories import ConfigurableMockCounter, ConfigurableMockDocument
 from tests.support.knowledge_factor import AppKnowledge
-from tests.support.second_factor_conformance import keyring
+from tests.support.second_factor_conformance import code_for, first_factor, keyring, wrong_code
 
 pytestmark = pytest.mark.unit
 
@@ -567,3 +581,446 @@ async def test_a_failing_knowledge_factor_counts_toward_the_login_backstop(check
 
         with ctx.inv_ctx.bind_client_address(SOURCES[0]):
             assert await _login(ctx, spec, "pw-1") == "login_locked"
+
+
+# ....................... #
+# Every check beyond the login runs under the same source limit: the current-password check of a
+# password change, reauthentication (a password or a code), the TOTP confirmation and a second
+# factor (a password after a passkey, or a code after a password). The source comes first, then
+# the lockout gate, then the check. A wrong credential keeps its unit; a pass, a lockout refusal
+# and an infrastructure error give theirs back.
+
+LIMITED: dict[str, Any] = {
+    "lockout": LockoutConfig(threshold=5),
+    "source_limit": SourceLimitConfig(threshold=3),
+}
+CHECKS: dict[str, tuple[str, ...]] = {
+    "password_change": ("identity", "mock"),
+    "reauthenticate": ("identity", "mock"),
+    "reauthenticate_code": ("identity",),
+    "totp_confirmation": ("identity",),
+    "second_factor_password": ("identity",),
+    "second_factor_code": ("identity",),
+}
+"""Each check P2 wraps, and the planes that have it: the mock has no TOTP and no multi-factor
+login."""
+
+STAGES = {
+    "password_change": "password_change",
+    "reauthenticate": "reauthenticate",
+    "reauthenticate_code": "reauthenticate",
+    "totp_confirmation": "totp_confirmation",
+    "second_factor_password": "second_factor",
+    "second_factor_code": "second_factor",
+}
+EVERY_CHECK = pytest.mark.parametrize(
+    ("check", "plane"), [(check, plane) for check, planes in CHECKS.items() for plane in planes]
+)
+
+# A password route that asks for a code after the password: the route the identity plane's
+# ``_plane`` registers, with a multi-factor policy.
+CODE_SPEC = AuthnSpec(
+    name="a",
+    enabled_methods=frozenset({"password"}),
+    mfa=MfaPolicy(mode="optional", factors=frozenset({"totp"})),
+)
+
+
+@pytest.fixture
+def clock() -> Iterator[FrozenTimeSource]:
+    clock = FrozenTimeSource(T0)
+
+    with bind_time_source(clock):
+        yield clock
+
+
+def _totp(ctx: ExecutionContext) -> Any:
+    return ctx.deps.resolve_configurable(ctx, TotpLifecycleDepKey, CODE_SPEC, route="a")
+
+
+async def _enrol(ctx: ExecutionContext) -> TotpEnrolment:
+    """Enrol alice's TOTP, confirmed with the code of the current step."""
+
+    totp = _totp(ctx)
+    identity = AuthnIdentity(principal_id=PRINCIPAL)
+    enrolment = await totp.begin_enrolment(identity)
+    await totp.confirm_enrolment(identity, enrolment.enrolment_id, code_for(enrolment, utcnow()))
+
+    return enrolment
+
+
+async def _confirm(ctx: ExecutionContext, *, right: bool) -> str | None:
+    totp = _totp(ctx)
+    identity = AuthnIdentity(principal_id=PRINCIPAL)
+    enrolment = await totp.begin_enrolment(identity)
+    now = utcnow()
+    code = code_for(enrolment, now) if right else wrong_code(enrolment.secret, now)
+
+    return await _outcome(totp.confirm_enrolment(identity, enrolment.enrolment_id, code))
+
+
+@attrs.define
+class _Check:
+    """One kind of credential check on a context, run right or wrong. Where it reads a code,
+    alice's TOTP is enrolled first, with no address."""
+
+    name: str
+    ctx: ExecutionContext
+    spec: AuthnSpec
+    clock: FrozenTimeSource
+    enrolment: TotpEnrolment | None = None
+
+    async def prepare(self) -> _Check:
+        if self.name.endswith("_code"):
+            self.enrolment = await _enrol(self.ctx)
+
+        return self
+
+    def _code(self, *, right: bool) -> str:
+        if self.enrolment is None:
+            raise AssertionError("no TOTP enrolled")
+
+        # Each code is checked at a later step than the last one accepted.
+        self.clock.instant += timedelta(seconds=30)
+
+        if right:
+            return code_for(self.enrolment, self.clock.instant)
+
+        return wrong_code(self.enrolment.secret, self.clock.instant)
+
+    async def __call__(self, *, right: bool) -> str | None:
+        password = "pw-1" if right else "nope"
+
+        if self.name == "password_change":
+            return await _change(self.ctx, self.spec, password)
+
+        if self.name == "reauthenticate":
+            return await _reauthenticate(self.ctx, self.spec, password)
+
+        if self.name == "second_factor_password":
+            return await _second_password(self.ctx, password)
+
+        if self.name == "totp_confirmation":
+            return await _confirm(self.ctx, right=right)
+
+        code = TotpFactor(code=self._code(right=right))
+
+        if self.name == "reauthenticate_code":
+            identity = AuthnIdentity(principal_id=PRINCIPAL, context=AuthnContext(session_id="s"))
+            port = self.ctx.authn.reauthentication(CODE_SPEC)
+
+            return await _outcome(port.reauthenticate(identity, code))
+
+        mfa = self.ctx.deps.resolve_configurable(self.ctx, MfaDepKey, CODE_SPEC, route="a")
+        pending = await mfa.begin(first_factor(PRINCIPAL, T0), lockout_key=login_digest("alice"))
+
+        if pending is None:
+            raise AssertionError("expected a ticket")
+
+        return await _outcome(mfa.verify(pending.ticket, code))
+
+
+def _recording(ctx: ExecutionContext, spec: AuthnSpec) -> RecordingAuthnEventSink:
+    return RecordingAuthnEventSink(state=ctx.deps.provide(MockStateDepKey))
+
+
+async def _prepared(
+    check: str, plane: str, clock: FrozenTimeSource, *, record: bool = False, **module: Any
+) -> _Check:
+    if record:
+        module["authn_events" if plane == "mock" else "events"] = (
+            True if plane == "mock" else _recording
+        )
+
+    ctx, spec = await _plane(plane, **module)
+
+    return await _Check(check, ctx, spec, clock).prepare()
+
+
+def _limiter(ctx: ExecutionContext) -> SourceLimiter:
+    return cast("SourceLimiter", ctx.deps.provide(SourceLimitDepKey)(ctx))
+
+
+async def _reserved(ctx: ExecutionContext, address: Any = ADDRESS) -> int:
+    """The units *address*'s source holds in the current window."""
+
+    limiter = _limiter(ctx)
+    bucket = int(utcnow().timestamp() // limiter.config.window.total_seconds())
+
+    return await limiter.counter.incr(0, suffix=f"authn_source:{limiter.source(address)}:{bucket}")
+
+
+def _gate(monkeypatch: pytest.MonkeyPatch, ctx: ExecutionContext, answer: Any) -> list[int]:
+    """Answer every lockout gate with *answer*, recording the source's units at each read."""
+
+    during: list[int] = []
+
+    async def locked_until(self: LoginLockoutGuard, key: str) -> datetime | None:
+        during.append(await _reserved(ctx))
+
+        return answer()
+
+    monkeypatch.setattr(LoginLockoutGuard, "locked_until", locked_until)
+
+    return during
+
+
+def _lockout_reads(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    reads: list[str] = []
+    real = LoginLockoutGuard.locked_until
+
+    async def locked_until(self: LoginLockoutGuard, key: str) -> datetime | None:
+        reads.append(key)
+
+        return await real(self, key)
+
+    monkeypatch.setattr(LoginLockoutGuard, "locked_until", locked_until)
+
+    return reads
+
+
+async def _failures(ctx: ExecutionContext, key: str) -> int:
+    """Failures on the lockout key *key* in the current window."""
+
+    counter = ctx.counter(CounterSpec(name=LOCKOUT_COUNTER_ROUTE))
+    guard = LoginLockoutGuard(counter=counter)
+
+    return await counter.incr(0, suffix=guard._suffix(key))  # pyright: ignore[reportPrivateUsage]
+
+
+@EVERY_CHECK
+async def test_a_wrong_check_keeps_its_unit_and_a_pass_gives_its_back(
+    check: str, plane: str, clock: FrozenTimeSource
+) -> None:
+    run = await _prepared(check, plane, clock, **LIMITED)
+
+    with run.ctx.inv_ctx.bind_client_address(ADDRESS):
+        assert await run(right=False) == "wrong"
+        assert await _reserved(run.ctx) == 1
+
+        assert await run(right=True) is None
+        assert await _reserved(run.ctx) == 1
+
+
+@EVERY_CHECK
+async def test_a_source_over_its_limit_is_refused_before_the_lockout_and_the_check(
+    check: str, plane: str, clock: FrozenTimeSource, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run = await _prepared(check, plane, clock, **LIMITED)
+
+    with run.ctx.inv_ctx.bind_client_address(ADDRESS):
+        for _ in range(3):
+            assert await run(right=False) == "wrong"
+
+        reads = _lockout_reads(monkeypatch)
+
+        assert await run(right=True) == "source_limited"
+
+    assert reads == [], "a source over its limit reads no lockout counter"
+
+
+@EVERY_CHECK
+async def test_a_lockout_refusal_gives_the_unit_back(
+    check: str, plane: str, clock: FrozenTimeSource, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run = await _prepared(check, plane, clock, **LIMITED)
+    during = _gate(monkeypatch, run.ctx, lambda: utcnow() + timedelta(minutes=5))
+
+    with run.ctx.inv_ctx.bind_client_address(ADDRESS):
+        assert await run(right=True) == "login_locked"
+        assert await _reserved(run.ctx) == 0
+
+    assert during and set(during) == {1}, "the unit was reserved while the gate ran"
+
+
+@EVERY_CHECK
+async def test_an_infrastructure_error_gives_the_unit_back(
+    check: str, plane: str, clock: FrozenTimeSource, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def down() -> None:
+        raise exc.infrastructure("Counter store unavailable", code="counter_down")
+
+    run = await _prepared(check, plane, clock, **LIMITED)
+    during = _gate(monkeypatch, run.ctx, down)
+
+    with run.ctx.inv_ctx.bind_client_address(ADDRESS):
+        assert await run(right=True) == "counter_down"
+        assert await _reserved(run.ctx) == 0
+
+    assert during == [1]
+
+
+@pytest.mark.parametrize("check", ["reauthenticate", "second_factor_password"])
+async def test_a_knowledge_factor_outage_gives_the_unit_back(
+    check: str, clock: FrozenTimeSource
+) -> None:
+    down = AppKnowledge(
+        secret="pw-1",
+        names=("alice",),
+        error=exc.infrastructure("Key store unavailable", code="key_store_down"),
+    )
+    run = await _prepared(
+        check, "identity", clock, knowledge_factors={"a": lambda ctx, spec: down}, **LIMITED
+    )
+
+    with run.ctx.inv_ctx.bind_client_address(ADDRESS):
+        assert await run(right=True) == "key_store_down"
+        assert await _reserved(run.ctx) == 0
+
+    assert down.checked == [PRINCIPAL]
+
+
+@pytest.mark.parametrize("check", ["reauthenticate", "second_factor_password"])
+async def test_a_knowledge_factor_error_counted_as_a_wrong_password_keeps_its_unit(
+    check: str, clock: FrozenTimeSource
+) -> None:
+    # The lockout counts a check that errors as a wrong password, so the source does too.
+    broken = AppKnowledge(secret="pw-1", names=("alice",), error=ValueError("MAC check failed"))
+    run = await _prepared(
+        check, "identity", clock, knowledge_factors={"a": lambda ctx, spec: broken}, **LIMITED
+    )
+
+    with run.ctx.inv_ctx.bind_client_address(ADDRESS):
+        with pytest.raises(ValueError):
+            await run(right=True)
+
+        assert await _reserved(run.ctx) == 1
+
+
+@EVERY_CHECK
+async def test_without_an_address_the_check_counts_as_before(
+    check: str, plane: str, clock: FrozenTimeSource
+) -> None:
+    counters: list[dict[Any, Any]] = []
+    # Over a counter route, so a reservation would show in the mock counters.
+    limited = {**LIMITED, "source_limit_counter_route": "authn_source_limit"}
+
+    for module in ({"lockout": LIMITED["lockout"]}, limited):
+        clock.instant = T0
+        run = await _prepared(check, plane, clock, **module)
+
+        assert await run(right=False) == "wrong"
+        assert await run(right=False) == "wrong"
+        assert await run(right=True) is None
+
+        counters.append(dict(run.ctx.deps.provide(MockStateDepKey).counters))
+
+    assert counters[0] == counters[1]
+
+
+@EVERY_CHECK
+async def test_a_refused_check_emits_source_limited(
+    check: str, plane: str, clock: FrozenTimeSource
+) -> None:
+    run = await _prepared(
+        check,
+        plane,
+        clock,
+        record=True,
+        lockout=LockoutConfig(),
+        source_limit=SourceLimitConfig(threshold=1),
+    )
+
+    with run.ctx.inv_ctx.bind_client_address(ADDRESS):
+        assert await run(right=False) == "wrong"
+        assert await run(right=True) == "source_limited"
+
+    events = run.ctx.deps.provide(MockStateDepKey).authn_events
+    limited = [e for e in events if e.kind is AuthnEventKind.SOURCE_LIMITED]
+
+    assert [(e.principal_id, dict(e.details)) for e in limited] == [
+        (PRINCIPAL, {"stage": STAGES[check], "source": _limiter(run.ctx).source(ADDRESS)[:16]})
+    ]
+
+
+# ....................... #
+# A ticket begun from an address counts on the first factor's pair, as the login from that
+# address does, and the step completing the login resets the pair and marks it familiar.
+
+
+async def test_wrong_second_factors_lock_the_login_from_their_source_alone(
+    clock: FrozenTimeSource,
+) -> None:
+    run = await _prepared(
+        "second_factor_code",
+        "identity",
+        clock,
+        lockout=LockoutConfig(threshold=2),
+        source_limit=SourceLimitConfig(),
+    )
+
+    with run.ctx.inv_ctx.bind_client_address(ADDRESS):
+        assert await run(right=False) == "wrong"
+        assert await run(right=False) == "wrong"
+        assert await _login(run.ctx, run.spec, "pw-1") == "login_locked"
+
+    with run.ctx.inv_ctx.bind_client_address(SOURCES[0]):
+        assert await _login(run.ctx, run.spec, "pw-1") is None
+
+
+async def test_the_completing_step_resets_the_ticket_pair_and_marks_it_familiar(
+    clock: FrozenTimeSource,
+) -> None:
+    run = await _prepared(
+        "second_factor_code",
+        "identity",
+        clock,
+        lockout=LockoutConfig(threshold=3),
+        source_limit=SourceLimitConfig(),
+    )
+    pair = pair_lockout_key(login_digest("alice"), _limiter(run.ctx).source(ADDRESS))
+    counter = run.ctx.counter(CounterSpec(name=LOCKOUT_COUNTER_ROUTE))
+
+    with run.ctx.inv_ctx.bind_client_address(ADDRESS):
+        assert await run(right=False) == "wrong"
+        assert await _failures(run.ctx, pair) == 1
+        assert await _failures(run.ctx, login_digest("alice")) == 0
+        assert not await is_familiar(counter, pair)
+
+        assert await run(right=True) is None
+
+    assert await _failures(run.ctx, pair) == 0
+    assert await is_familiar(counter, pair)
+
+
+async def test_a_passed_first_factor_leaves_the_ticket_pair_to_the_completing_step(
+    clock: FrozenTimeSource,
+) -> None:
+    # A right password between wrong codes clears neither of them.
+    run = await _prepared(
+        "second_factor_code",
+        "identity",
+        clock,
+        lockout=LockoutConfig(threshold=2),
+        source_limit=SourceLimitConfig(),
+    )
+
+    with run.ctx.inv_ctx.bind_client_address(ADDRESS):
+        assert await run(right=False) == "wrong"
+        assert await _login(run.ctx, CODE_SPEC, "pw-1") is None
+        assert await run(right=False) == "wrong"
+        assert await _login(run.ctx, run.spec, "pw-1") == "login_locked"
+
+
+async def test_a_login_completed_at_begin_resets_its_pair_and_marks_it_familiar(
+    clock: FrozenTimeSource,
+) -> None:
+    ctx, _ = await _plane("identity", lockout=LockoutConfig(), source_limit=SourceLimitConfig())
+    mfa = ctx.deps.resolve_configurable(ctx, MfaDepKey, MFA_SPEC, route="a")
+    pair = pair_lockout_key("passkey-key", _limiter(ctx).source(ADDRESS))
+    counter = ctx.counter(CounterSpec(name=LOCKOUT_COUNTER_ROUTE))
+    await LoginLockoutGuard(counter=counter).record_failure(pair)
+    # A passkey that verified its user is both factors.
+    verified = AuthnContext(amr=frozenset({"hwk", "mfa"}), auth_time=T0)
+
+    with ctx.inv_ctx.bind_client_address(ADDRESS):
+        assert (
+            await mfa.begin(
+                AuthnResult(identity=AuthnIdentity(principal_id=PRINCIPAL, context=verified)),
+                lockout_key="passkey-key",
+            )
+            is None
+        )
+
+    assert await _failures(ctx, pair) == 0
+    assert await is_familiar(counter, pair)

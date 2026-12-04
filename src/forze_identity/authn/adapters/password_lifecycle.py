@@ -19,6 +19,7 @@ from forze.application.integrations.authn import (
     LoginLockoutGuard,
     SourceLimiter,
     login_backstops,
+    source_attempt,
 )
 from forze.base.exceptions import exc
 from forze_identity._secure_spec import forbid_cache_and_history
@@ -47,7 +48,13 @@ from ._utils import (
 @final
 @attrs.define(slots=True, kw_only=True, frozen=True)
 class PasswordLifecycleAdapter(PasswordLifecyclePort):
-    """Password lifecycle adapter."""
+    """Password lifecycle adapter.
+
+    The current-password check runs under :attr:`source_limit`, before its lockout gate: a
+    source over its limit is refused ``source_limited`` and emits ``SOURCE_LIMITED`` with
+    ``details={"stage": "password_change"}``; a wrong password keeps its unit, and anything
+    else gives it back.
+    """
 
     password_svc: PasswordService
     """Password service."""
@@ -108,12 +115,13 @@ class PasswordLifecycleAdapter(PasswordLifecyclePort):
     resets a backstop; a familiar source does not skip it here."""
 
     source_limit: SourceLimiter | None = None
-    """The source limit the password login runs under, beside :attr:`lockout`; ``None``
-    without one. Only its ``login_backstop`` is read: the check reserves nothing."""
+    """The source limit the password login runs under; ``None`` without one. With a client
+    address the check reserves a failure from it, and beside :attr:`lockout` counts on the
+    limit's ``login_backstop``."""
 
     client_address: Callable[[], IPv4Address | IPv6Address | None] = lambda: None
-    """Reads the client address of the current call, once per check; only read with
-    :attr:`lockout` and :attr:`source_limit`."""
+    """Reads the client address of the current call, per check; only read with
+    :attr:`source_limit`."""
 
     # ....................... #
 
@@ -170,29 +178,42 @@ class PasswordLifecycleAdapter(PasswordLifecyclePort):
         lockout = self.lockout
         backstops = login_backstops(lockout, self.source_limit, self.client_address, digests)
         keys = backstops or ([(lockout, d) for d in digests] if lockout is not None else [])
-        ends = [until for guard, k in keys if (until := await guard.locked_until(k)) is not None]
 
-        if ends:
-            raise exc.throttled(
-                LOCKED_LOGIN_MSG,
-                code=LOCKED_LOGIN_CODE,
-                details={"retry_at": max(ends)},
-            )
+        # The source first, so a source over its limit reads no lockout counter.
+        async with source_attempt(
+            self.source_limit,
+            self.client_address,
+            self.events,
+            principal_id=identity.principal_id,
+            details={"stage": "password_change"},
+        ) as attempt:
+            ends = [
+                until for guard, k in keys if (until := await guard.locked_until(k)) is not None
+            ]
 
-        # Re-authenticate with the current password before allowing the change, so a
-        # hijacked session (a valid bearer identity) cannot escalate to a full account
-        # takeover by silently resetting the password.
-        if not await self.password_svc.verify_password(
-            password_hash=pa.password_hash,
-            password=current_password,
-        ):
-            for guard, k in keys:
-                await guard.record_failure(k)
+            if ends:
+                raise exc.throttled(
+                    LOCKED_LOGIN_MSG,
+                    code=LOCKED_LOGIN_CODE,
+                    details={"retry_at": max(ends)},
+                )
 
-            raise exc.authentication(
-                "Current password is incorrect",
-                code="invalid_credentials",
-            )
+            # Re-authenticate with the current password before allowing the change, so a
+            # hijacked session (a valid bearer identity) cannot escalate to a full account
+            # takeover by silently resetting the password.
+            if not await self.password_svc.verify_password(
+                password_hash=pa.password_hash,
+                password=current_password,
+            ):
+                attempt.fail()
+
+                for guard, k in keys:
+                    await guard.record_failure(k)
+
+                raise exc.authentication(
+                    "Current password is incorrect",
+                    code="invalid_credentials",
+                )
 
         # A backstop is never reset, as a login never resets it.
         if not backstops:

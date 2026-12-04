@@ -180,7 +180,7 @@ SourceLimitDepPort = SimpleDepPort[SourceLimitPort]
 
 SourceLimitDepKey = DepKey[SourceLimitDepPort]("authn_source_limit")
 """Key used to register the `SourceLimitPort` builder; an application resolves it for its own
-credential checks, so they share the budget of forze's logins."""
+credential checks, so they share the budget of forze's checks."""
 
 AuthnEventSinkDepKey = DepKey[AuthnEventSinkDepPort]("authn_event_sink")
 """Key used to register an `AuthnEventSink` builder implementation.

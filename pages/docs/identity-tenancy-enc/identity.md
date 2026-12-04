@@ -417,7 +417,8 @@ preserving the no-enumeration posture. The unlock instant is the same for every 
 string, so the header discloses nothing either. The current-password check of a password
 change counts toward the lockout of the account's username and email, or, with a
 [source limit](../integrations/authn.md#limits-per-source) and a client address, toward their
-backstop, so a valid session gets no more guesses than the login does.
+backstop, so a valid session gets no more guesses than the login does; with the source limit
+it also spends the client address's budget.
 
 Set `lock_for` to keep a locked login locked past its window, for example
 `LockoutConfig(threshold=5, window=timedelta(minutes=15), lock_for=timedelta(hours=1))`. The

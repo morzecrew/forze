@@ -73,6 +73,7 @@ from forze.application.integrations.authn import (
     LoginLockoutGuard,
     SourceLimiter,
     login_backstops,
+    source_attempt,
 )
 from forze.base.exceptions import CoreException, exc
 from forze.base.primitives import StrKey, utcnow, uuid4
@@ -945,7 +946,9 @@ class MockPasswordLifecyclePort(PasswordLifecyclePort):
     :attr:`source_limit` and a client address toward each one's backstop, never reset."""
 
     source_limit: SourceLimiter | None = None
-    """The module's source limit, beside :attr:`lockout` (mirrors the real adapter)."""
+    """The module's source limit, which the current-password check reserves a failure from for
+    the client address, and beside :attr:`lockout` counts on the login backstops of (mirrors
+    the real adapter)."""
 
     client_address: Callable[[], IPv4Address | IPv6Address | None] = lambda: None
     """Reads the client address of the current call (mirrors the real adapter)."""
@@ -988,37 +991,51 @@ class MockPasswordLifecyclePort(PasswordLifecyclePort):
         lockout = self.lockout
         backstops = login_backstops(lockout, self.source_limit, self.client_address, digests)
         keys = backstops or ([(lockout, d) for d in digests] if lockout is not None else [])
-        ends = [until for guard, k in keys if (until := await guard.locked_until(k)) is not None]
 
-        if ends:
-            raise exc.throttled(
-                LOCKED_LOGIN_MSG,
-                code=LOCKED_LOGIN_CODE,
-                details={"retry_at": max(ends)},
-            )
+        # The source first, as the real adapter, so a source over its limit reads no lockout
+        # counter.
+        async with source_attempt(
+            self.source_limit,
+            self.client_address,
+            self.events,
+            principal_id=identity.principal_id,
+            details={"stage": "password_change"},
+        ) as attempt:
+            ends = [
+                until for guard, k in keys if (until := await guard.locked_until(k)) is not None
+            ]
 
-        with self.state.lock:
-            verified = entry.get("password") == current_password
-
-            if verified:
-                entry["password"] = new_password
-
-                # "Log out everywhere": a password change revokes every session of the
-                # principal (round-5 semantics of the real adapter).
-                _revoke_sessions_matching(
-                    store,
-                    principal_id=principal_id,
-                    now=utcnow(),
+            if ends:
+                raise exc.throttled(
+                    LOCKED_LOGIN_MSG,
+                    code=LOCKED_LOGIN_CODE,
+                    details={"retry_at": max(ends)},
                 )
 
-        if not verified:
-            for guard, k in keys:
-                await guard.record_failure(k)
+            with self.state.lock:
+                verified = entry.get("password") == current_password
 
-            raise exc.authentication(
-                "Current password is incorrect",
-                code="invalid_credentials",
-            )
+                if verified:
+                    entry["password"] = new_password
+
+                    # "Log out everywhere": a password change revokes every session of the
+                    # principal (round-5 semantics of the real adapter).
+                    _revoke_sessions_matching(
+                        store,
+                        principal_id=principal_id,
+                        now=utcnow(),
+                    )
+
+            if not verified:
+                attempt.fail()
+
+                for guard, k in keys:
+                    await guard.record_failure(k)
+
+                raise exc.authentication(
+                    "Current password is incorrect",
+                    code="invalid_credentials",
+                )
 
         if not backstops:
             for guard, k in keys:
@@ -1063,8 +1080,9 @@ class MockReauthenticationPort(ReauthenticationPort):
     ``LOGIN_FAILED`` with ``stage="reauthenticate"``, ``REAUTHENTICATED`` on success."""
 
     source_limit: SourceLimiter | None = None
-    """The module's source limit: with :attr:`lockout` and a client address, a password counts
-    on the login keys' backstops, never reset (mirrors the real adapter)."""
+    """The module's source limit: with a client address each re-check reserves a failure from
+    it, and with :attr:`lockout` a password counts on the login keys' backstops, never reset
+    (mirrors the real adapter)."""
 
     client_address: Callable[[], IPv4Address | IPv6Address | None] = lambda: None
     """Reads the client address of the current call (mirrors the real adapter)."""
@@ -1119,71 +1137,85 @@ class MockReauthenticationPort(ReauthenticationPort):
         )
         digests = list(dict.fromkeys([digest, *([] if backstops else logins)]))
 
-        if self.lockout is not None:
-            ends = [
-                until for d in digests if (until := await self.lockout.locked_until(d)) is not None
-            ]
-            ends += [
-                until
-                for guard, k in backstops
-                if (until := await guard.locked_until(k)) is not None
-            ]
+        # The source first, as the real adapter, so a source over its limit reads no lockout
+        # counter.
+        async with source_attempt(
+            self.source_limit,
+            self.client_address,
+            self.events,
+            principal_id=principal_id,
+            login_digest=digest,
+            details={"stage": "reauthenticate"},
+        ) as attempt:
+            if self.lockout is not None:
+                ends = [
+                    until
+                    for d in digests
+                    if (until := await self.lockout.locked_until(d)) is not None
+                ]
+                ends += [
+                    until
+                    for guard, k in backstops
+                    if (until := await guard.locked_until(k)) is not None
+                ]
 
-            if ends:
-                if self.events is not None:
-                    await self.events.emit(
-                        AuthnEventKind.LOGIN_LOCKED,
-                        principal_id=principal_id,
-                        login_digest=digest,
-                        details={"stage": "reauthenticate"},
+                if ends:
+                    if self.events is not None:
+                        await self.events.emit(
+                            AuthnEventKind.LOGIN_LOCKED,
+                            principal_id=principal_id,
+                            login_digest=digest,
+                            details={"stage": "reauthenticate"},
+                        )
+
+                    raise exc.throttled(
+                        LOCKED_LOGIN_MSG,
+                        code=LOCKED_LOGIN_CODE,
+                        details={"retry_at": max(ends)},
                     )
 
-                raise exc.throttled(
-                    LOCKED_LOGIN_MSG,
-                    code=LOCKED_LOGIN_CODE,
-                    details={"retry_at": max(ends)},
-                )
+            if password is None or seeded is None or seeded != password:
+                attempt.fail()
 
-        if password is None or seeded is None or seeded != password:
+                if self.lockout is not None:
+                    for d in digests:
+                        await self.lockout.record_failure(d)
+
+                for guard, k in backstops:
+                    await guard.record_failure(k)
+
+                if self.events is not None:
+                    await self.events.emit(
+                        AuthnEventKind.LOGIN_FAILED,
+                        principal_id=principal_id,
+                        login_digest=digest,
+                        details={"stage": "reauthenticate", "factor": factor},
+                    )
+
+                raise exc.authentication("Invalid credentials", code="invalid_credentials")
+
+            now = utcnow()
+
+            # A success resets the password's own login keys. The principal key is shared with
+            # the other factors and only expires with its window, so a right password never clears
+            # another factor's guessing run.
             if self.lockout is not None:
                 for d in digests:
-                    await self.lockout.record_failure(d)
-
-            for guard, k in backstops:
-                await guard.record_failure(k)
+                    if d != digest:
+                        await self.lockout.record_success(d)
 
             if self.events is not None:
                 await self.events.emit(
-                    AuthnEventKind.LOGIN_FAILED,
+                    AuthnEventKind.REAUTHENTICATED,
                     principal_id=principal_id,
-                    login_digest=digest,
-                    details={"stage": "reauthenticate", "factor": factor},
+                    details={"factor": "password"},
                 )
 
-            raise exc.authentication("Invalid credentials", code="invalid_credentials")
-
-        now = utcnow()
-
-        # A success resets the password's own login keys. The principal key is shared with
-        # the other factors and only expires with its window, so a right password never clears
-        # another factor's guessing run.
-        if self.lockout is not None:
-            for d in digests:
-                if d != digest:
-                    await self.lockout.record_success(d)
-
-        if self.events is not None:
-            await self.events.emit(
-                AuthnEventKind.REAUTHENTICATED,
-                principal_id=principal_id,
-                details={"factor": "password"},
+            return AuthnContext(
+                amr=frozenset({"pwd"}),
+                auth_time=now,
+                session_id=identity.context.session_id if identity.context is not None else None,
             )
-
-        return AuthnContext(
-            amr=frozenset({"pwd"}),
-            auth_time=now,
-            session_id=identity.context.session_id if identity.context is not None else None,
-        )
 
     async def begin_reauthentication(
         self, identity: AuthnIdentity, *, origin: str | None = None
