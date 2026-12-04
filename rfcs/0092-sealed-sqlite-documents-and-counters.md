@@ -1,6 +1,6 @@
 # RFC 0092 — Sealed SQLite documents and counters for a single-process app
 
-- **Status:** 📝 Draft
+- **Status:** 🚧 In progress — P1 shipped (#1067). P2 is demand-gated (§12).
 - **Scope:** Document and counter stores in `forze_sqlite`, beside the series store, for an app
   that runs as one process with no database server.
   - **What it serves:** the existing `document` and `counter` contracts, so the identity plane's

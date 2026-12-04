@@ -5,7 +5,8 @@ and the dotted :func:`_path_get` / :data:`_MISSING` sentinel — now live in
 ``forze.application.contracts.querying.internal.matching`` (the public entry is ``evaluate_filter``)
 so the mock and the DST predicate oracle share one evaluator and can never silently diverge. They
 are re-imported here so the adapters' existing ``from forze_mock.query.matching import …`` imports
-keep working. The sort, projection, and aggregate folds below remain mock-local.
+keep working. The sort lives in ``...querying.internal.ordering`` beside it, re-imported here
+too; the projection and aggregate folds below remain mock-local.
 """
 
 from __future__ import annotations
@@ -15,7 +16,6 @@ import statistics
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from decimal import MAX_PREC, Decimal, localcontext
-from functools import cmp_to_key
 from typing import (
     Any,
     cast,
@@ -30,10 +30,7 @@ from forze.application.contracts.querying import (
     GroupTrunc,
     QueryExpr,
     QueryFilterExpressionParser,
-    QuerySortExpression,
     coerce_query_ord_operands,
-    ordered_compare,
-    resolve_sort_keys,
     validate_query_field_types,
 )
 from forze.application.contracts.querying.internal.matching import (
@@ -49,6 +46,9 @@ from forze.application.contracts.querying.internal.matching import (
     compile_expr,
     instant_key,
 )
+from forze.application.contracts.querying.internal.ordering import (
+    sort_rows as _sort_docs,
+)
 from forze.application.contracts.querying.internal.time_bucket import (
     floor_to_time_bucket,
     tzinfo_from_resolved,
@@ -59,7 +59,7 @@ from forze.base.primitives.projection import MISSING as _MISSING
 from forze.base.primitives.projection import build_projection
 from forze.base.primitives.projection import path_get as _path_get
 
-# The matcher privates are re-exported (sourced from core) so existing
+# The matcher privates and the sort are re-exported (sourced from core) so existing
 # ``from forze_mock.query.matching import …`` imports — adapters and the matcher coverage test —
 # keep resolving after the move.
 __all__ = [
@@ -103,50 +103,6 @@ def _project(doc: JsonDict, return_fields: Sequence[str] | None) -> JsonDict:  #
     # same nested shape as the real backends: a dotted path like ``contract.reg_number`` yields
     # ``{"contract": {"reg_number": ...}}`` rather than a flat ``contract.reg_number`` key.
     return build_projection(doc, return_fields)
-
-
-def _sort_docs(  # pyright: ignore[reportPrivateUsage]
-    docs: list[JsonDict],
-    sorts: QuerySortExpression | None,
-) -> list[JsonDict]:
-    keys = resolve_sort_keys(sorts)
-
-    if not keys:
-        return docs
-
-    def _val(d: JsonDict, field: str) -> Any:
-        v = _path_get(d, field)
-        return None if v is _MISSING else v
-
-    # Resolve each sort key's value once per document (one dotted-path walk each)
-    # rather than re-walking it on every pairwise comparison the sort performs.
-    decorated = [([_val(doc, field) for field, _, _ in keys], doc) for doc in docs]
-
-    def _cmp(
-        a: tuple[list[Any], JsonDict],
-        b: tuple[list[Any], JsonDict],
-    ) -> int:
-        # Same canonical key comparison as keyset pagination: type-aware, per-key
-        # direction, and null = smallest unless an explicit ``nulls`` overrides — so
-        # offset and cursor sorts agree, and a missing field sorts like a null.
-        a_values, b_values = a[0], b[0]
-
-        for index, (_field, direction, nulls) in enumerate(keys):
-            c = ordered_compare(
-                a_values[index],
-                b_values[index],
-                direction=direction,
-                nulls=nulls,
-            )
-
-            if c:
-                return c
-
-        return 0
-
-    decorated.sort(key=cmp_to_key(_cmp))
-
-    return [doc for _values, doc in decorated]
 
 
 def _require_numeric(value: Any, *, function: str, field: str) -> int | float:
