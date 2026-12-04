@@ -25,7 +25,11 @@ from forze.application.hooks.authn import RecentAuthRequired
 from forze.base.exceptions import CoreException, ExceptionKind
 from forze.base.primitives import utcnow
 from forze.testing import context_from_deps
-from forze_identity.authn.adapters import ReauthenticationAdapter, TokenLifecycleAdapter
+from forze_identity.authn.adapters import (
+    PasswordAccountKnowledgeFactor,
+    ReauthenticationAdapter,
+    TokenLifecycleAdapter,
+)
 from forze_identity.authn.application.specs import password_account_spec
 from forze_identity.authn.domain.models.account import CreatePasswordAccountCmd
 from forze_identity.authn.domain.models.session import CreateSessionCmd
@@ -414,8 +418,9 @@ async def test_reauthenticate_rotates_the_session_and_passes_step_up(
     secret = secrets.token_urlsafe(12)
     hasher = PasswordService(config=PasswordConfig(time_cost=1, memory_cost=8, parallelism=1))
     recheck = ReauthenticationAdapter(
-        password_svc=hasher,
-        pa_qry=ctx.document.query(password_account_spec),
+        knowledge=PasswordAccountKnowledgeFactor(
+            password_svc=hasher, pa_qry=ctx.document.query(password_account_spec)
+        ),
         acknowledge_no_lockout=True,
     )
     adapter, access_svc = _token_services(

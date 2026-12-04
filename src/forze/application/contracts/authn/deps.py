@@ -6,6 +6,7 @@ from .ports import (
     ApiKeyLifecyclePort,
     ApiKeyVerifierPort,
     AuthnPort,
+    KnowledgeFactorPort,
     MfaPort,
     PasswordAccountProvisioningPort,
     PasswordLifecyclePort,
@@ -37,6 +38,10 @@ AuthnDepPort = ConfigurableDepPort[AuthnSpec, AuthnPort]
 
 PasswordVerifierDepPort = ConfigurableDepPort[AuthnSpec, PasswordVerifierPort]
 """Password verifier dependency port."""
+
+KnowledgeFactorDepPort = ConfigurableDepPort[AuthnSpec, KnowledgeFactorPort]
+"""Knowledge factor dependency port: handed to the factories that check the ``password``
+factor rather than registered under a dep key."""
 
 TokenVerifierDepPort = ConfigurableDepPort[AuthnSpec, TokenVerifierPort]
 """Token verifier dependency port (one per route)."""

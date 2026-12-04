@@ -17,6 +17,7 @@ import pytest
 
 from forze.application.contracts.authn import (
     AccessTokenCredentials,
+    AuthnContext,
     AuthnEvent,
     AuthnEventKind,
     AuthnEventSink,
@@ -29,7 +30,7 @@ from forze.application.execution import ExecutionContext, InvocationMetadata
 from forze.application.execution.operations import FrozenOperationRegistry, run_operation
 from forze.application.hooks.authn import RecentAuthRequired
 from forze.base.exceptions import CoreException
-from forze.base.primitives import FrozenTimeSource, bind_time_source
+from forze.base.primitives import FrozenTimeSource, bind_time_source, utcnow
 from forze_identity.authn.adapters import ApiKeyLifecycleAdapter
 from forze_identity.authn.adapters.webauthn import WebAuthnAdapter
 from forze_identity.authn.services.webauthn import b64url_decode
@@ -57,6 +58,7 @@ from tests.support.authn_stacks import (
     identity_authn_context,
     stack_principal,
 )
+from tests.support.knowledge_factor import AppKnowledge
 
 pytest.importorskip("jwt")
 pytest.importorskip("argon2")
@@ -593,6 +595,36 @@ async def test_a_passkey_that_verified_its_user_completes_a_required_login_alone
     )
     identity = await _bound(ctx, tokens)
 
+    assert identity.context is not None
+    assert identity.context.amr == frozenset({"hwk", "pwd", "mfa"})
+
+
+async def test_the_apps_own_secret_completes_a_passkey_login_without_a_password_account() -> None:
+    spec = attrs.evolve(
+        REQUIRED, mfa=attrs.evolve(REQUIRED.mfa, passkey_uv_satisfies_mfa=False)
+    )
+    knowledge = AppKnowledge(secret="passphrase")
+    ctx = _context(knowledge_factors={AUTHN_ROUTE: lambda ctx, spec: knowledge})
+    device = _device()
+    principal = await stack_principal(ctx)
+    recent = AuthnContext(amr=frozenset({"otp"}), auth_time=utcnow())
+    await _register(ctx, AuthnIdentity(principal_id=principal, context=recent), device)
+
+    answer = await _passkey_login(ctx, spec, device)
+
+    # Asked for the secret the app checks, though no password account exists.
+    assert answer.mfa_required is True
+    assert answer.factors == ["password"]
+
+    tokens = await _run(
+        ctx,
+        spec,
+        AuthnKernelOp.MFA_VERIFY,
+        AuthnMfaVerifyRequestDTO(ticket=answer.ticket, password="passphrase"),
+    )
+    identity = await _bound(ctx, tokens)
+
+    assert knowledge.checked == [principal]
     assert identity.context is not None
     assert identity.context.amr == frozenset({"hwk", "pwd", "mfa"})
 
