@@ -509,15 +509,17 @@ class DeferredS3Client(_ForwardingS3Client):
     # ....................... #
 
     async def health(self) -> tuple[str, bool]:
-        """The live inner client's answer, or ``("deferred", True)`` when there is none.
+        """The live inner client's answer, or ``("deferred", True)`` when there is none or
+        its credentials are stale.
 
         Never calls the provider: a probe that held traffic until credentials were resolved
-        would block the only path that resolves them.
+        would block the only path that resolves them. A stale set counts as none for the same
+        reason: probing with it fails until a call resolves a new one.
         """
 
         inner = self._live
 
-        if inner is None or inner.retired:
+        if inner is None or inner.retired or self._is_stale(inner):
             return "deferred", True
 
         inner.users += 1

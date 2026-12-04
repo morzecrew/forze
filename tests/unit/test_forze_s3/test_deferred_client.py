@@ -382,6 +382,33 @@ class TestStaleness:
         assert fake_inner[0].calls == 1
         assert fake_inner[0].closed is True
 
+    @pytest.mark.parametrize("staleness", ["expired", "invalidated"])
+    async def test_health_reports_deferred_once_the_set_is_stale(
+        self, ctx: ExecutionContext, staleness: str
+    ):
+        # A probe with dead credentials would hold traffic, and with it the call that resolves.
+        expiring = S3ClientCredentials(
+            access_key_id="ASIA", secret_access_key="s", expires_at=_NOW + timedelta(hours=1)
+        )
+        provider = _Provider(expiring)
+        client = _client(provider)
+        clock = FrozenTimeSource(instant=_NOW)
+
+        with bind_time_source(clock):
+            await client.bound(ctx).list_objects("b")
+            assert await client.health() == ("ok", True)
+
+            if staleness == "expired":
+                clock.instant += timedelta(hours=2)
+
+            else:
+                client.invalidate()
+
+            assert await client.health() == ("deferred", True)
+            assert await client.bound(ctx).health() == ("deferred", True)
+
+        assert provider.calls == 1
+
     async def test_invalidate_while_resolving_resolves_again(self, ctx: ExecutionContext):
         provider = _Provider(_A)
         provider.gate = asyncio.Event()
