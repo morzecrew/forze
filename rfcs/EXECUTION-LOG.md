@@ -12887,8 +12887,8 @@ Branch `feat/s3-runtime-credentials`, PR #1070. §12's P2: §5.2–§5.3, the re
 per-storage tier derivation, the unit suite, the two-endpoint integration test, the battery leg and
 the docs. Row 10 was `OPEN` and is settled here. No `LOCKED` row was departed from.
 
-**Drift count: 2.** Twenty-one entries, D-547 to D-556, D-558 to D-561 and D-573 to D-579:
-thirteen `spec-gap`, five `discovery`, two `drift`, one `irreducible`. One drift is row 7's list of rejection
+**Drift count: 2.** Twenty-two entries, D-547 to D-556, D-558 to D-561, D-573 to D-579 and
+D-599: thirteen `spec-gap`, six `discovery`, two `drift`, one `irreducible`. One drift is row 7's list of rejection
 codes, which a live store showed to miss the bare `403` of a refused `HEAD`; the other is row 6,
 whose code a lease that runs out or an expired set also raises (D-578). An independent review of the PR found
 a readiness check that never recovered once its credentials went stale, a client that reopened
@@ -13069,3 +13069,11 @@ record the fixes.
 - **Evidence:** `tests/unit/test_forze_s3/test_deferred_client.py::TestStaleness::test_a_call_waiting_on_a_resolution_invalidated_meanwhile_runs_on_the_next_set` (during the provider and during `initialize`) failed before the change: one provider call, and the call ran on the first set.
 - **Class:** `discovery`, from a review of the PR: D-560 moved where the invalidation is seen but left the lease after it unchecked.
 - **Proposed row:** none — row 8 already requires it.
+
+## D-599 — `close()` retires every set before it waits on any
+
+- **Touches:** D-559 (a closed `DeferredS3Client` refuses calls) and D-573 (`close()` closes every inner client).
+- **Built:** `close()` set `_closed` and then retired each set just before awaiting that set's `close()`. A caller already waiting on a resolution could wake during an earlier set's close, find the live set not yet retired, and lease it after shutdown had begun; `_acquire` checks `_closed` only before it waits. Every set is now retired before the first await, so that caller loops, finds the client closed, and refuses with `internal`.
+- **Evidence:** `tests/unit/test_forze_s3/test_deferred_client.py::TestRotationScopes::test_a_caller_waking_while_close_drains_takes_no_lease` failed before the change: the waiting caller's call ran on the live set while `close()` waited on the draining one.
+- **Class:** `discovery`, from a review of the PR: D-573 kept every close running but left the retirement inside the loop of awaits.
+- **Proposed row:** none.
