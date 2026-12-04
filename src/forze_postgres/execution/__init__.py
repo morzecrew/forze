@@ -32,6 +32,7 @@ from .deps import (
 )
 from .lifecycle import (
     POSTGRES_CLIENT_CAPABILITY,
+    POSTGRES_MIGRATIONS_CAPABILITY,
     DeliveryLogRotation,
     PostgresLifecycleModule,
     postgres_catalog_warmup_lifecycle_step,
@@ -56,6 +57,7 @@ __all__ = [
     "PostgresQueryConfig",
     "ConfigurablePostgresAnalytics",
     "POSTGRES_CLIENT_CAPABILITY",
+    "POSTGRES_MIGRATIONS_CAPABILITY",
     "PostgresLifecycleModule",
     "postgres_lifecycle_step",
     "routed_postgres_lifecycle_step",

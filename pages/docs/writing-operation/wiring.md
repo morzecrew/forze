@@ -119,12 +119,14 @@ a real call takes, and collects every failure instead of stopping at the first:
 ```python
 from forze.application.execution import ExecutionContext, check_wiring
 
-report = check_wiring(operations, lambda: ExecutionContext(deps=runtime.deps.resolve()))
+report = check_wiring(operations, lambda: ExecutionContext(deps=runtime.scope_deps.resolve()))
 report.raise_if_failed()
 ```
 
 Run it as a startup gate in dev and staging, or as a test against your mock
-wiring, and a missing dependency surfaces before traffic does.
+wiring, and a missing dependency surfaces before traffic does. Only a context
+from `runtime.scope_deps` carries the findings of the startup checks the
+lifecycle plan leaves unmet; a context built from the modules alone has no plan.
 
 ## Routed clients
 

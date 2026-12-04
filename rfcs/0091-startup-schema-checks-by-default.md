@@ -1,6 +1,6 @@
 # RFC 0091 — Startup schema checks by default
 
-- **Status:** 📝 Draft
+- **Status:** ✅ Complete — shipped (#1068).
 - **Scope:** Two defaults for Postgres document tables, through one small core mechanism.
   (1) **forze checks its own tables at startup.** On a runtime with a spec registry, a document route
   whose spec is catalogued as a framework spec (identity, authz, audit, progress, realtime, stored

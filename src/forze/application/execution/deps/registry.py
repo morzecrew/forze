@@ -23,7 +23,7 @@ from forze.application.contracts.deps import (
 from forze.base.exceptions import exc
 
 from ..interception import PortInterceptor, PortInterceptorChain
-from ..posture import PostureAware, WiringFinding
+from ..posture import LifecycleContributor, PostureAware, WiringFinding
 from ..tracing import RuntimeTracer, runtime_tracer_from_flag
 from .frozen import FrozenDepsRegistry
 from .resolution import (
@@ -371,6 +371,9 @@ class DepsRegistry:
             if isinstance(module, PostureAware)
             for finding in module.posture_findings()
         )
+        contributors = tuple(
+            module for module in self.modules if isinstance(module, LifecycleContributor)
+        )
 
         for i, module in enumerate(self.modules, 1):
             module_deps = module()
@@ -411,4 +414,5 @@ class DepsRegistry:
             interceptors=self.interceptors,
             otel_port_tracer=self.otel_port_tracer,
             posture_findings=findings,
+            lifecycle_contributors=contributors,
         )
