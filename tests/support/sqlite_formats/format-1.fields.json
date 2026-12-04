@@ -136,6 +136,7 @@
     "principal_id": "UUID",
     "public_key": "str",
     "rev": "int",
+    "rp_id": "str | None",
     "sign_count": "int",
     "transports": "list[str]",
     "user_handle": "str",
