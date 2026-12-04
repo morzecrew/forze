@@ -10,17 +10,19 @@ from __future__ import annotations
 import asyncio
 from datetime import timedelta
 from typing import Any
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
 
 from forze.application.contracts.authn import AuthnIdentity
-from forze.base.exceptions import CoreException, ExceptionKind
+from forze.base.exceptions import CoreException, ExceptionKind, exc
 from forze.base.primitives import utcnow
 from forze.testing import context_from_deps
 from forze_identity.authn.application.specs import session_spec
 from forze_identity.authn.domain.models.session import CreateSessionCmd
 from forze_identity.authn.execution import authn_session_purge_lifecycle_step
+from forze_identity.authn.execution import lifecycle as lifecycle_module
 from forze_mock import MockDepsModule, MockState
 from forze_mock.adapters.identity import MockSessionPurgePort, MockTokenLifecyclePort
 from tests.support.second_factor_conformance import START, frozen_clock
@@ -82,6 +84,26 @@ async def test_the_stand_in_purge_takes_the_earliest_expired_sessions_of_every_r
 
     assert await purge.purge_expired_sessions(limit=5, before=before) == 1
     assert left("main") == 1
+
+
+@pytest.mark.parametrize(
+    "error", [exc.internal("store down"), RuntimeError("driver bug")], ids=["core", "other"]
+)
+async def test_a_failing_document_purge_leaves_the_stand_in_purged(
+    monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    documents = AsyncMock(side_effect=error)
+    monkeypatch.setattr(lifecycle_module, "purge_expired", documents)
+    state = MockState()
+    ctx = context_from_deps(MockDepsModule(state=state)())
+
+    with frozen_clock() as clock:
+        await MockTokenLifecyclePort(state=state).issue_tokens(AuthnIdentity(principal_id=uuid4()))
+        clock.instant += timedelta(days=40)
+        await authn_session_purge_lifecycle_step().startup._tick(ctx)  # type: ignore[attr-defined]
+
+    assert documents.await_count == 1
+    assert state.identity["authn"]["main"]["sessions"] == {}
 
 
 @pytest.mark.parametrize("retention", [timedelta(0), timedelta(seconds=-1)], ids=["zero", "neg"])

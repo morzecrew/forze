@@ -84,22 +84,37 @@ class _PurgeStartup(LifecycleHook):
     # ....................... #
 
     async def _tick(self, ctx: ExecutionContext) -> None:
-        purges: list[Callable[..., Awaitable[int]]] = [
-            partial(purge_expired, ctx.doc.query(self.spec), ctx.doc.command(self.spec))
+        # Each store's purge, resolved inside its own handling so one failing store, even at
+        # resolution, leaves the other purged this tick.
+        stores: list[Callable[[], Callable[..., Awaitable[int]]]] = [
+            lambda: partial(purge_expired, ctx.doc.query(self.spec), ctx.doc.command(self.spec))
         ]
 
-        if self.elsewhere is not None and ctx.deps.exists(self.elsewhere):
-            purges.append(ctx.deps.provide(self.elsewhere)(ctx).purge_expired_sessions)
+        if (key := self.elsewhere) is not None and ctx.deps.exists(key):
+            stores.append(lambda: ctx.deps.provide(key)(ctx).purge_expired_sessions)
 
         purged = 0
 
-        for purge in purges:
-            for _ in range(self.max_batches_per_tick):
-                deleted = await purge(limit=self.limit, before=utcnow() - self.retention)
-                purged += deleted
+        for store in stores:
+            try:
+                purge = store()
 
-                if deleted < self.limit:
-                    break
+                for _ in range(self.max_batches_per_tick):
+                    deleted = await purge(limit=self.limit, before=utcnow() - self.retention)
+                    purged += deleted
+
+                    if deleted < self.limit:
+                        break
+
+            except CoreException as error:
+                # The loop stops on it, as wiring a later tick cannot fix.
+                if error.kind is ExceptionKind.CONFIGURATION:
+                    raise
+
+                logger.exception("%s failed", self.label)
+
+            except Exception:
+                logger.exception("%s failed", self.label)
 
         if purged:
             logger.info("%s deleted expired rows", self.label, purged=purged)
@@ -248,17 +263,18 @@ def authn_session_purge_lifecycle_step(
     as the mock's stand-in, is purged by the same rule through
     :data:`~forze.application.contracts.authn.SessionPurgeDepKey` when it registers one.
 
-    Ticks run as :func:`authn_challenge_purge_lifecycle_step`'s do: up to *limit* rows a
-    batch, until a batch comes back short or *max_batches_per_tick* have run, then *interval*
-    with multiplicative *jitter*. Run it unwrapped on every replica. The session route must
-    not be tenant-scoped; a missing or tenant-scoped route fails startup, and a configuration
-    error stops the loop.
+    Ticks run as :func:`authn_challenge_purge_lifecycle_step`'s do, once for each store (the
+    documents, then the one registered under the key): up to *limit* rows a batch, until a
+    batch comes back short or *max_batches_per_tick* have run, then *interval* with
+    multiplicative *jitter*. A store that fails is logged and leaves the other purged. Run it
+    unwrapped on every replica. The session route must not be tenant-scoped; a missing or
+    tenant-scoped route fails startup, and a configuration error stops the loop.
 
     :param retention: How long a row outlives its expiry.
     :param interval: Time between ticks.
     :param jitter: Multiplicative jitter on *interval*, in ``[0, 1)``.
     :param limit: Rows deleted per batch.
-    :param max_batches_per_tick: Batches one tick runs at most.
+    :param max_batches_per_tick: Batches one tick runs at most for each store.
     :param step_id: Lifecycle step id.
     :returns: The lifecycle step.
     :raises CoreException: ``configuration`` for a non-positive *retention* or *interval*, a
