@@ -65,6 +65,12 @@ def _ms(at: datetime) -> int:
     return (at - _EPOCH) // _MS
 
 
+def _deadline_ms(at: datetime) -> int:
+    # Rounded up: a deadline floored to its millisecond could fall at the millisecond the
+    # write runs in, where reads and the sweep already count the counter as lapsed.
+    return -((_EPOCH - at) // _MS)
+
+
 # ....................... #
 
 
@@ -177,7 +183,7 @@ class SqliteCounter(CounterPort, CounterAdminPort):
             current = await self._live_value(ref, row, now)
             value, expires, keep = compute(current)
             validate_counter_value(value, operation=operation)
-            expires_ms = row[0] if keep else (None if expires is None else _ms(expires))
+            expires_ms = row[0] if keep else (None if expires is None else _deadline_ms(expires))
             blob = await self.cipher.encrypt(
                 encode_payload({"suffix": suffix, "value": value}),
                 tenant=None,

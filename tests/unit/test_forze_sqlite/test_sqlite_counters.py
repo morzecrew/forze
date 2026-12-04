@@ -135,6 +135,21 @@ async def test_a_write_sweeps_lapsed_counters_of_its_spec_only(
     assert sorted(rows) == [("lockout", 1), ("other", 1)]
 
 
+async def test_a_sub_millisecond_ttl_outlives_the_write_that_sets_it(
+    store: SqliteStoreHarness, clock: FrozenTimeSource
+) -> None:
+    counter, admin = store.ctx.counter(SPEC), store.ctx.counter.admin(SPEC)
+
+    # On an exact millisecond, the deadline is a microsecond on, inside that millisecond.
+    with bind_time_source(clock):
+        assert await counter.incr(suffix="s", ttl=timedelta(microseconds=1)) == 1
+        assert await counter.incr(by=0, suffix="s") == 1
+        assert [e.value for e in await admin.list_counters()] == [1]
+
+        clock.instant += timedelta(milliseconds=1)
+        assert await counter.incr(by=0, suffix="s") == 0
+
+
 async def test_a_counter_moved_to_another_ref_does_not_open(tmp_path: Path) -> None:
     first = sqlite_store(tmp_path, counters=["lockout"])
     counter = first.ctx.counter(SPEC)
