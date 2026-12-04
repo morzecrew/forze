@@ -239,6 +239,26 @@ class TestEveryRouteIsExpected:
             {"source": "forze_postgres", "target": "postgres_document:orders", "rule": _PER_REQUEST}
         ]
 
+    def test_a_step_claiming_a_per_request_route_does_not_accept_it(self) -> None:
+        def per_tenant(tenant_id: object) -> tuple[str, str]:
+            return ("public", f"orders_{tenant_id}")
+
+        registry = SpecRegistry().register(DocumentSpec(name="orders", read=_Read))
+        deps = PostgresDepsModule(
+            client=MagicMock(),
+            ro_documents={"orders": PostgresReadOnlyDocumentConfig(read=per_tenant)},
+        )
+        claims = LifecycleStep(id="by-hand", covers=frozenset({"postgres_document:orders"}))
+
+        with pytest.raises(CoreException) as caught:
+            build_runtime(
+                deps, lifecycle_steps=(_pool(), claims), specs=registry, posture=_production()
+            )
+
+        assert caught.value.details["findings"] == [  # type: ignore[index]
+            {"source": "forze_postgres", "target": "postgres_document:orders", "rule": _PER_REQUEST}
+        ]
+
 
 def _pool() -> LifecycleStep:
     return LifecycleStep(id="pool", provides=(POSTGRES_CLIENT_CAPABILITY,))

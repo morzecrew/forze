@@ -171,7 +171,7 @@ warning. The rule says why the route is unchecked:
 | `not validated at startup; wire PostgresLifecycleModule(documents=, specs=)` | nothing checks this route |
 | `not validated at startup: the runtime has no spec registry` | without one forze has no model to compare a table with, so framework routes are findings too; pass the registry to the runtime |
 | `not validated at startup: the introspector is partitioned, so only an Exempt accepts it` | a database per tenant has no catalog to read before a tenant is bound, so every route is a finding whatever a step covers |
-| `not validated at startup: its relation is resolved per request, so only an Exempt accepts it` | a per-tenant relation resolver names the table only inside a request, so no startup step can check it |
+| `not validated at startup: its relation is resolved per request, so only an Exempt accepts it` | a per-tenant relation resolver names the table only inside a request, so no startup step can check it, and it is a finding whatever a step covers |
 | `not validated at startup: no startup step provides postgres.client` | the client is opened outside the lifecycle plan, so the framework routes' check has nothing to run after; open it in a step that provides `POSTGRES_CLIENT_CAPABILITY` |
 
 A route you check some other way is an exemption, with its reason:

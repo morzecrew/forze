@@ -1152,7 +1152,8 @@ class PostgresDepsModule(DepsModule):
 
         Behind a partitioned introspector every route is a finding, whatever a step covers:
         no step can read a catalog before a tenant is bound. A route on a dynamic relation is
-        known only per request, so no startup step checks it either.
+        known only per request, so no startup step checks it either, and it too is a finding
+        whatever a step covers.
         """
 
         from ..lifecycle.capabilities import POSTGRES_CLIENT_CAPABILITY
@@ -1175,9 +1176,6 @@ class PostgresDepsModule(DepsModule):
             if partitioned:
                 rule = _UNVALIDATED_PARTITIONED
 
-            elif target in covered:
-                continue
-
             elif not all(
                 is_static_relation(relation)
                 for relation in (
@@ -1188,6 +1186,9 @@ class PostgresDepsModule(DepsModule):
                 if relation is not None
             ):
                 rule = _UNVALIDATED_PER_REQUEST
+
+            elif target in covered:
+                continue
 
             elif specs is None:
                 rule = _UNVALIDATED_NO_REGISTRY
