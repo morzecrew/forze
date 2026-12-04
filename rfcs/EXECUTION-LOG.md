@@ -13507,12 +13507,13 @@ Branch `feat/localfs-storage`, PR #1082. §12's P3: §5.4, the battery seat, the
 localfs page. None of P3's rows (16 to 24) was `OPEN`, so none is settled here. No `LOCKED` row
 was departed from.
 
-**Drift count: 1.** Fifteen entries, D-602 to D-616: twelve `spec-gap`, two `discovery`, one
+**Drift count: 1.** Sixteen entries, D-602 to D-617: thirteen `spec-gap`, two `discovery`, one
 `drift`. The drift is row 18's shared lock for readers, dropped because `flock` let a stream of
 readers hold off every writer (D-614). One `discovery` is a window the sweep rule leaves between a
 writer creating its temp file and locking it (D-604); the other is a sweep that reaped files the
 store never wrote (D-606). An independent review of the branch found both D-606 and D-614, and
-a review of the PR found symlinks that led writes and the sweep out of the root (D-616). Most
+a review of the PR found symlinks that led writes and the sweep out of the root (D-616) and
+upload files whose directory entries were never fsynced (D-617). Most
 of the gaps are names and lifetimes for files the RFC implies but does not name: the lock file,
 the temp files and the upload directory's contents. Thirty-seven deliberate breaks of
 `src/forze_localfs`, one per behaviour, each failed a test.
@@ -13764,6 +13765,24 @@ the temp files and the upload directory's contents. Thirty-seven deliberate brea
   stands below it.
 - **Proposed row:** 22 amendment `ASSUMED` — every directory below the root must be a real
   directory; a symlink there is refused with `configuration`. The root may be a symlink.
+
+## D-617 — Every file lands the same way, upload files included
+
+- **Touches:** row 18 (`ASSUMED`): blob and record land by temp file, `fsync`, rename, then a
+  directory `fsync`; D-610 (the upload directory).
+- **Built:** records landed that way, but an upload's `upload.json` was written in place, its
+  bytes fsynced and its directory entry not, and a part was renamed into place with no directory
+  `fsync`. A host crash after `create_multipart_upload` or `upload_multipart_part` returned could
+  lose the upload or the part, and a manifest torn mid-write would have failed every
+  `list_multipart_uploads` in the bucket with a JSON error. One helper now lands records,
+  manifests and parts alike: a temp file beside the target, `fsync`, `os.replace`, then an
+  `fsync` of the directory. Nothing else writes a file in place.
+- **Evidence:** `test_localfs_crash.py::test_an_upload_and_its_parts_are_durable_once_acknowledged`
+  records each directory `fsync` with the entries present at that moment; before the change no
+  `fsync` of the upload's directory followed either the manifest or the part.
+- **Class:** `spec-gap`, from a review of the PR: row 18 says how a blob and a record land, and
+  D-610 added files that did not follow it.
+- **Proposed row:** 20 amendment `ASSUMED` — an upload's manifest and parts land as a record does.
 
 ## Close-out: `LOCKED` rows
 

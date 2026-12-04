@@ -363,20 +363,27 @@ def _write_blob(obj: _Object, chunks: Iterable[bytes]) -> _Blob:
 # ....................... #
 
 
-def _land_record(obj: _Object, record: Record) -> None:
-    """Replace *obj*'s record: temp file, ``fsync``, ``os.replace``, ``fsync`` of the directory."""
+def _land(path: Path, data: bytes) -> None:
+    """Put *data* at *path* whole or not at all, and durably once this returns: a temp file
+    beside it, ``fsync``, ``os.replace``, then an ``fsync`` of the directory."""
 
-    temp = obj.dir / f"{obj.digest}.json.{uuid7().hex}.tmp"
+    temp = path.with_name(f"{path.name}.{uuid7().hex}.tmp")
 
     try:
-        _write_new(temp, json.dumps(record).encode())
-        os.replace(temp, obj.record)
+        _write_new(temp, data)
+        os.replace(temp, path)
 
     except BaseException:
         _unlink(temp)
         raise
 
-    _fsync_dir(obj.dir)
+    _fsync_dir(path.parent)
+
+
+def _land_record(obj: _Object, record: Record) -> None:
+    """Replace *obj*'s record (see :func:`_land`)."""
+
+    _land(obj.record, json.dumps(record).encode())
 
 
 # ....................... #
@@ -662,7 +669,7 @@ def create_upload(bucket: Path, key: str) -> str:
     upload = bucket / "uploads" / upload_id
     _mkdir(upload.parent)
     _mkdir(upload)
-    _write_new(upload / "upload.json", json.dumps({"key": key}).encode())
+    _land(upload / "upload.json", json.dumps({"key": key}).encode())
 
     return upload_id
 
@@ -678,9 +685,7 @@ def put_part(bucket: Path, key: str, upload_id: str, part_number: int, data: byt
         raise exc.validation(f"Multipart part_number must be >= 1, got {part_number}")
 
     upload = _upload_dir(bucket, key, upload_id)
-    temp = upload / f"{part_number}.{uuid7().hex}.tmp"
-    _write_new(temp, data)
-    os.replace(temp, upload / str(part_number))
+    _land(upload / str(part_number), data)
 
     return hashlib.sha256(data).hexdigest()
 

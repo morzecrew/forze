@@ -331,3 +331,26 @@ def test_a_read_does_not_wait_for_a_writer(bucket: Path) -> None:
 
     finally:
         os.close(held)
+
+
+def test_an_upload_and_its_parts_are_durable_once_acknowledged(
+    bucket: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A host crash after the call returns must not lose what it wrote: each new directory entry
+    # is fsynced into its directory once the file is in place.
+    synced: list[tuple[Path, list[str]]] = []
+    fsync_dir = disk._fsync_dir
+
+    def spy(path: Path) -> None:
+        synced.append((path, sorted(entry.name for entry in path.iterdir())))
+        fsync_dir(path)
+
+    monkeypatch.setattr(disk, "_fsync_dir", spy)
+
+    upload_id = disk.create_upload(bucket, "k")
+    upload = bucket / "uploads" / upload_id
+    assert (upload, ["upload.json"]) in synced
+
+    synced.clear()
+    disk.put_part(bucket, "k", upload_id, 1, b"part")
+    assert (upload, ["1", "upload.json"]) in synced
