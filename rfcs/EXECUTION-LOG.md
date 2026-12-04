@@ -11314,12 +11314,15 @@ Branch `feat/s3-runtime-credentials`, PR #1070. §12's P2: §5.2–§5.3, the re
 per-storage tier derivation, the unit suite, the two-endpoint integration test, the battery leg and
 the docs. Row 10 was `OPEN` and is settled here. No `LOCKED` row was departed from.
 
-**Drift count: 1.** Fourteen entries, D-547 to D-556 and D-558 to D-561: nine `spec-gap`, three
-`discovery`, one `drift`, one `irreducible`. The drift is row 7's list of rejection codes, which a
-live store showed to miss the bare `403` of a refused `HEAD`. An independent review of the PR found
+**Drift count: 2.** Twenty entries, D-547 to D-556, D-558 to D-561 and D-573 to D-578: thirteen
+`spec-gap`, four `discovery`, two `drift`, one `irreducible`. One drift is row 7's list of rejection
+codes, which a live store showed to miss the bare `403` of a refused `HEAD`; the other is row 6,
+whose code a lease that runs out or an expired set also raises (D-578). An independent review of the PR found
 a readiness check that never recovered once its credentials went stale, a client that reopened
 after `close()`, an invalidation lost during `initialize`, and presigned URLs that outlived their
-credentials; D-558 to D-561 record the fixes.
+credentials; D-558 to D-561 record the fixes. A later review of the PR found six more, among them a shutdown that left
+clients open after one close failed and a scope that mixed two credential sets; D-573 to D-578
+record the fixes.
 
 ## D-547 — Row 10 decided: a small holder, not `GuardedLruRegistry`
 
@@ -11437,3 +11440,51 @@ credentials; D-558 to D-561 record the fixes.
 - **Evidence:** `tests/unit/test_forze_s3/test_deferred_client.py::TestPresign::test_a_url_ends_no_later_than_its_credentials` (parametrized over the three methods; a 6-minute set under `FrozenTimeSource` caps a 1-hour request to `_NOW + 6 min` and leaves a 2-minute one alone), `test_credentials_without_expiry_keep_the_window`, `test_an_out_of_range_window_is_still_refused`, `test_a_scope_that_outlived_its_set_refuses_to_sign`. All but the no-expiry test seen failing before the change. Sabotage: no cap fails the three parametrized cases; no window validation fails the out-of-range test; no expired-scope refusal fails the outlived-scope test.
 - **Class:** `spec-gap`, from an independent review of the PR: the RFC introduces `expires_at` without saying what it does to URLs signed with the set, and `S3Client`'s own presign docstrings already note that temporary credentials bound a URL's life.
 - **Proposed row:** new `ASSUMED` — a `DeferredS3Client`'s presigned URL lasts at most until the signing set's `expires_at`: `expires_in` is validated, then cut to the time left; a lease whose set has expired refuses to sign with `core.storage.credentials_unavailable`; early revocation is documented as unpredictable.
+
+## D-573 — `close()` closes every inner client even when one close fails
+
+- **Touches:** row 11 (`ASSUMED`): `startup()` and `close()`; D-559's row 11 addendum (what `close()` leaves behind).
+- **Built:** `DeferredS3Client.close()` cleared `_live` and `_draining`, then awaited each inner `close()` in a plain loop, so one that raised or was cancelled left the rest open with no reference left to close them. Each inner is now retired and closed in turn with its failure (any `BaseException`, cancellation included) collected; once all have run, the first failure is raised. A loop rather than `AsyncExitStack`, because the stack raises the last failure, which can replace a cancellation with an ordinary error.
+- **Evidence:** `tests/unit/test_forze_s3/test_deferred_client.py::TestRotationScopes::test_close_closes_every_client_when_one_close_fails[failure0]` (`RuntimeError`) and `[failure1]` (`CancelledError`), both seen failing before the change with `new.closed is True` false: the draining client's close raised first and the live one never closed.
+- **Class:** `spec-gap`, from a review of the PR: row 11 names `close()` without saying what a failing inner close does to the others.
+- **Proposed row:** 11 addendum `ASSUMED` — `close()` closes every inner client even when one close fails or is cancelled, then raises the first failure.
+
+## D-574 — A readiness probe the store rejects marks the set stale
+
+- **Touches:** row 12 (`ASSUMED`): `health()` reports ready until a live inner client says otherwise; row 7 (`ASSUMED`): a store rejection marks the credentials stale; D-558's row 12 amendment.
+- **Built:** `health()` probed through `S3Client.health()`, which flattens any error to `str(e)`, so a non-expiring key revoked after its last call failed every probe with `InvalidAccessKeyId` and was never marked stale; with readiness gating traffic, no call ever came to resolve a new set. `health()` now runs `list_buckets` on the leased inner client itself and passes a failure to `_note_rejection`, as every port call does. A rejection code makes the set stale and the probe returns `("deferred", True)` at once (a stale set counts as none, D-558), still without calling the provider. Any other failure, such as `AccessDenied` for a policy without `s3:ListAllMyBuckets` or a connection error, keeps the set and returns `(str(error), False)` as before. Chosen: the probe reports deferred on the rejection it finds, rather than not ready once and deferred from the next probe, so a revoked key never takes a pod out of traffic.
+- **Evidence:** `tests/unit/test_forze_s3/test_deferred_client.py::TestStaleness::test_a_probe_the_store_rejects_marks_the_set_stale` (seen failing before with `('An error occurred (InvalidAccessKeyId) ...', False) == ('deferred', True)`; the fake's `health()` mimicked `S3Client.health()` for the red run), and `tests/integration/test_forze_s3/test_s3_deferred_credentials.py::test_a_probe_the_store_rejects_lets_the_next_call_resolve` against RustFS (seen failing the same way, the store answering `InvalidAccessKeyId ... does not exist in our records`; a presign signs locally, so the unknown set goes live without meeting the store). Guard, green before and after: `test_a_probe_failing_otherwise_keeps_the_set[AccessDenied, ConnectionError]`.
+- **Class:** `spec-gap`, from a review of the PR: row 7 lists rejection as a trigger for calls, row 12 has the probe use the live client, and neither says what a rejection seen by the probe does.
+- **Proposed row:** 12 amendment `ASSUMED` — a probe the store rejects (row 7's codes) marks the set stale and reports `("deferred", True)`; any other probe failure reports not ready; the probe never calls the provider.
+
+## D-575 — A presigned URL's window is floored to whole seconds
+
+- **Touches:** D-561's proposed row (a presigned URL lasts at most until the signing set's `expires_at`).
+- **Built:** `_url_lifetime` returned `min(expires_in, expires_at - now)` with the fraction kept, and `presign_expiry_seconds` in `S3Client` then rounds the window up, so 5.5 s left became a 6 s URL whose `expires_at` falls after the credentials'. The time left is now floored to whole seconds (`(expires_at - now) // timedelta(seconds=1)`), and with no whole second left the presign refuses with `core.storage.credentials_unavailable`, as an expired lease already did. A caller's own fractional window under the floor still rounds up, which stays within it because the floor is a whole number. Not addressed: the cut and `S3Client`'s returned `expires_at` read the clock separately, so on a real clock the reported expiry can pass the set's by the time between the two reads, when that exceeds the fraction the floor dropped (microseconds); the store refuses a request signed with expired credentials either way.
+- **Evidence:** `tests/unit/test_forze_s3/test_deferred_client.py::TestPresign::test_a_url_ends_on_a_whole_second_before_its_credentials` (seen failing before: `_NOW + 6 s`, expected `_NOW + 5 s`) and `test_less_than_a_second_left_refuses_to_sign` (seen failing: no refusal). The fake's presign now rounds as `S3Client` does, through `presign_expiry_seconds`.
+- **Class:** `discovery`, from a review of the PR: the rounding lives in `presign_expiry_seconds`, a shared helper the deferred client's cut runs before.
+- **Proposed row:** D-561's new row, amended `ASSUMED` — `expires_in` is validated, then cut to the whole seconds the signing set has left; with less than one second left, or a lease past its set's expiry, the presign refuses with `core.storage.credentials_unavailable`.
+
+## D-576 — Every scope binds a hold of its own
+
+- **Touches:** row 9 (`ASSUMED`): a `client()` scope leases the live client and binds it for the whole adapter operation; D-557's row 9 addendum (a task a scope started keeps the client past the scope's exit).
+- **Built:** a scope opened inside an open one, such as a task's `bound.client()` inside its parent's, took a lease on the parent's inner client but bound no hold, so it saw the parent's. Once the parent exited, its closed hold sent the task's next port call through `_acquire` to whichever set was live, while the task's scope was still open on the old one: one operation on two sets. `_use` now binds a new `_Hold` for every scope, a reused lease included, and closes and resets it on exit; the lease count is unchanged, so the old client stays open until the task's last use. The two branches of `_use` became one body.
+- **Evidence:** `tests/unit/test_forze_s3/test_deferred_client.py::TestRotationScopes::test_a_scope_a_task_opens_inside_another_keeps_its_client_after_the_parent` (seen failing before: the task's call ran on the new set, `(old.calls, new.calls) == (0, 2)` against `(1, 1)`).
+- **Class:** `spec-gap`, from a review of the PR: D-557 counted a nested scope's lease but not its binding; a scope that outlives its parent is knowable from row 9.
+- **Proposed row:** 9 addendum `ASSUMED` — every scope, nested or not, binds its own lease for its life, so its calls stay on the client it entered after an enclosing scope exits.
+
+## D-577 — A set is never leased at or past its `expires_at`
+
+- **Touches:** row 7 (`ASSUMED`): expiry is `expires_at` within `refresh_margin`; row 8 (`ASSUMED`): stale credentials are never used again, the next call resolves anew or fails; row 6 (`ASSUMED`): the refusal code.
+- **Built:** `_is_stale` tested only `expires_at - now < refresh_margin`, and `_acquire` leased whatever a resolution returned. A provider handing over a set that had already expired got the call leased on it, and with `refresh_margin=0` a cached set was leased at its exact `expires_at`. Now `_is_stale` also reports a set at or past `expires_at`, whatever the margin, and `_acquire` refuses a freshly resolved set at or past `expires_at` with `unavailable`, `core.storage.credentials_unavailable`, for the leader and every follower sharing the result. Decided: refuse rather than resolve again. A cached expired set already resolves anew (row 8's first branch); a set the provider has just handed over expired would only be handed over again, so resolving again in the same call would loop on the provider. The dead set stays `_live` but stale, so `health()` reports deferred and the next call asks the provider again; it is not closed at once, because retiring it would send every waiting follower into a resolution of its own.
+- **Evidence:** `tests/unit/test_forze_s3/test_deferred_client.py::TestStaleness::test_a_set_handed_over_expired_refuses_and_touches_no_store[past0]` (at `expires_at`) and `[past1]` (one second past), both seen failing before (the call succeeded on the dead set); `test_a_cached_set_is_not_leased_at_its_expiry_with_no_margin` (seen failing before: one provider call, the call leased at the instant of expiry).
+- **Class:** `spec-gap`, from a review of the PR: row 7 makes the margin the only expiry test, and a zero margin or a provider handing over a dead set is knowable at design time.
+- **Proposed row:** 7 amendment `ASSUMED` — the margin is when to resolve early; no set is leased at or past its `expires_at`, whatever the margin, and one the provider hands over already expired refuses the call with `core.storage.credentials_unavailable`, as `None` does.
+
+## D-578 — `credentials_unavailable` does not mean setup is missing
+
+- **Touches:** row 6 (`ASSUMED`): `None` from the provider raises `unavailable`, code `core.storage.credentials_unavailable`.
+- **Built:** the constant's docstring and the storage contract reference said the code means no credentials entered yet, and the docstring told a frontend it could key a setup screen on it. The code is also raised when a lease's set runs out before a presign (D-561), which consults no provider, and now when the provider hands over an expired set (D-577). The docstring, `pages/docs/reference/contracts/stores.md` and `pages/docs/integrations/s3.md` now name every cause and say the code alone cannot tell them apart, so a setup screen asks the app whether credentials were ever entered. The CHANGELOG entry ("with none, calls refuse with ...") describes the `None` case without claiming it is the only one, so it stays.
+- **Evidence:** docs only; the causes the old text missed are pinned by `TestPresign::test_a_scope_that_outlived_its_set_refuses_to_sign`, `TestPresign::test_less_than_a_second_left_refuses_to_sign` and `TestStaleness::test_a_set_handed_over_expired_refuses_and_touches_no_store`, each raising the code without the provider returning `None`.
+- **Class:** `drift`, from a review of the PR: row 6 ties the code to `None` from the provider, and the built client raises it on two more paths.
+- **Proposed row:** 6 amendment `ASSUMED` — `core.storage.credentials_unavailable` means no usable credentials: the provider returned `None` or a set already expired, or a lease's set ran out before a presign. It does not by itself mean setup is missing.
