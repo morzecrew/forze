@@ -311,6 +311,20 @@ class _MockFactoryBase:
 
         return None if routes is None else routes.get(spec_name)
 
+    def _route_tenant(self, ctx: ExecutionContext, spec_name: StrKey) -> UUID | None:
+        """The tenant bound for *spec_name*'s route, refusing a tenant-aware route with none.
+
+        :raises CoreException: ``tenant_required`` when the route is tenant-aware and the
+            caller has no tenant bound.
+        """
+
+        cfg = self._route(spec_name)
+
+        return TenancyMixin(
+            tenant_aware=cfg.tenant_aware if cfg else False,
+            tenant_provider=_tenant_provider(ctx),
+        ).require_tenant_if_aware()
+
     def _snapshot(
         self,
         context: ExecutionContext,
@@ -437,11 +451,7 @@ class _MockFactoryBase:
         tenant-aware document route with no tenant bound refuses here, as it refuses there.
         """
 
-        cfg = self._route(spec_name)
-        tenant_id = TenancyMixin(
-            tenant_aware=cfg.tenant_aware if cfg else False,
-            tenant_provider=_tenant_provider(ctx),
-        ).require_tenant_if_aware()
+        tenant_id = self._route_tenant(ctx, spec_name)
 
         return (
             partition_namespace(tenant_id, self._namespace_for(ctx, spec_name, default=spec_name)),
@@ -571,7 +581,10 @@ class ConfigurableMockInference(_MockFactoryBase):
         context: ExecutionContext,
         spec: InferenceSpec[Any, Any],
     ) -> MockInferenceAdapter[Any, Any]:
-        _ = context
+        # The HTTP adapters resolve their model per tenant and refuse a tenant-aware route
+        # with no tenant bound; so do the model mocks.
+        self._route_tenant(context, spec.name)
+
         return MockInferenceAdapter(
             spec=spec,
             registry=self.module.inference or MockInferenceRegistry(),
@@ -582,7 +595,8 @@ class ConfigurableMockInference(_MockFactoryBase):
 @attrs.define(slots=True, kw_only=True)
 class ConfigurableMockRerank(_MockFactoryBase):
     def __call__(self, context: ExecutionContext, spec: RerankSpec) -> MockRerank:
-        _ = context
+        self._route_tenant(context, spec.name)
+
         return MockRerank(spec=spec, registry=self.module.rerank or MockRerankRegistry())
 
 
@@ -1288,7 +1302,8 @@ class ConfigurableMockEmbeddings(_MockFactoryBase):
         context: ExecutionContext,
         spec: EmbeddingsSpec,
     ) -> MockHashEmbeddingsProvider:
-        _ = context, spec
+        self._route_tenant(context, spec.name)
+
         return MockHashEmbeddingsProvider(dimensions=self.dimensions)
 
 
