@@ -274,9 +274,12 @@ page. Ranged reads work over chunked-AEAD encrypted objects (only the covering
 chunks are fetched and decrypted); a legacy whole-payload envelope cannot be
 sliced and refuses with `core.storage.range_whole_payload_unsupported`.
 
-A storage whose credentials arrive at runtime and are not there yet refuses every call with
+A storage whose credentials arrive at runtime and has none it can use refuses the call with
 `unavailable` (503, retryable), code `core.storage.credentials_unavailable`
-(`CREDENTIALS_UNAVAILABLE_CODE`); it never falls back to an ambient identity. See
+(`CREDENTIALS_UNAVAILABLE_CODE`); it never falls back to an ambient identity. That covers
+credentials not entered yet, credentials handed over already expired, and an operation whose
+credentials run out before it presigns a URL. The code alone cannot tell these apart, so it is
+no proof that setup is missing. See
 [credentials at runtime](../../integrations/s3.md#credentials-at-runtime).
 
 ## Implemented by
