@@ -104,30 +104,86 @@ lifecycle = LifecyclePlan.from_modules(
 )
 ```
 
-To check every bound document's relations at startup, build the schema specs from the spec
-registry and the deps module:
+### Schema checks at startup
+
+When the runtime has a spec registry, forze checks its own document tables before it serves.
+Each route whose spec the registry catalogues as framework-owned (the identity, audit, progress,
+realtime and stored-file documents) is compared with its table once the lifecycle step that
+opens the pool has run, and a missing column refuses the boot. A column that a later release added names that release, whose
+upgrade notes say how to add it. The check refuses what a spec requires of its table, which is the
+columns, their types and nullability, and the index behind each declared guarantee; the other
+indexes a spec relies on are `forze schema diff`'s to report.
+
+```text
+Postgres schema validation failed for 'authz_principal_role_bindings read'
+(app.authz_principal_role_bindings): missing columns ['scope_tenant_id'].
+scope_tenant_id was added in forze 0.25.0; see that release's upgrade notes.
+```
+
+To check your own document routes as well, pass the deps module and the spec registry:
 
 ```python
-from forze_postgres import postgres_document_schema_specs
-
 pg_deps = PostgresDepsModule(client=pg, rw_documents={"orders": orders_pg}, tx={"orders"})
 
 PostgresLifecycleModule(
     client=pg,
     dsn="postgresql://…",
-    schema_specs=postgres_document_schema_specs(spec_registry, pg_deps),
+    documents=pg_deps,
+    specs=spec_registry,
 )
 ```
 
 Each route in `ro_documents` and `rw_documents` is paired with the `DocumentSpec` of the same
-name, so a document added later is validated too. A bound route with no spec in the registry
-is refused with `postgres_schema_spec_uncatalogued`. Pass `exclude=` for routes you leave
-unvalidated on purpose. A route on a per-tenant relation resolver is skipped with a warning,
-because its relation names are known only per request. A catalogued document that nothing
-binds is refused by the inventory reconciliation when the runtime is built with the registry.
+name, so a document added later is validated too. The framework-owned routes are checked in the
+same step, which then stands in for the check above. A bound route with no spec in the registry is refused
+with `postgres_schema_spec_uncatalogued`. A route on a per-tenant relation resolver is skipped
+with a warning, because its relation names are known only per request. A catalogued document
+that nothing binds is refused by the inventory reconciliation when the runtime is built with the
+registry. To check a list you build yourself, pass `schema_specs=` instead, built with
+`postgres_document_schema_specs(spec_registry, pg_deps, exclude=...)`; it cannot be combined
+with `documents=`. A step you build yourself around `PostgresDocumentSchemaValidationHook` sets
+`covers` to the targets it validates, `postgres_document:<route>`, or its routes stay findings.
 
-Validation checks every document before startup fails, so one boot names all that need a
-migration. One refused document raises its own error. Several raise one
+A startup step that migrates the schema provides `POSTGRES_MIGRATIONS_CAPABILITY`. Every
+schema check, the owned-table check and the catalog warmup run after it, even when the plan runs
+its waves concurrently, so none of them reads a table as it was before the migration:
+
+```python
+from forze.application.contracts.execution import LifecycleStep
+from forze_postgres import POSTGRES_CLIENT_CAPABILITY, POSTGRES_MIGRATIONS_CAPABILITY
+
+migrate = LifecycleStep(
+    id="migrate",
+    startup=run_migrations,
+    requires=(POSTGRES_CLIENT_CAPABILITY,),
+    provides=(POSTGRES_MIGRATIONS_CAPABILITY,),
+)
+```
+
+A document route that no startup step validates is a
+[production posture](../running-in-prod/production-posture.md) finding named
+`postgres_document:<route>`. Under a production posture it refuses the boot in production;
+in an environment the posture names non-production, or with no posture, the runtime logs it as a
+warning. The rule says why the route is unchecked:
+
+| Rule | Cause |
+|------|-------|
+| `not validated at startup; wire PostgresLifecycleModule(documents=, specs=)` | nothing checks this route |
+| `not validated at startup: the runtime has no spec registry` | without one forze has no model to compare a table with, so framework routes are findings too; pass the registry to the runtime |
+| `not validated at startup: the introspector is partitioned, so only an Exempt accepts it` | a database per tenant has no catalog to read before a tenant is bound, so every route is a finding whatever a step covers |
+| `not validated at startup: its relation is resolved per request, so only an Exempt accepts it` | a per-tenant relation resolver names the table only inside a request, so no startup step can check it, and it is a finding whatever a step covers |
+| `not validated at startup: no startup step provides postgres.client` | the client is opened outside the lifecycle plan, so the framework routes' check has nothing to run after; open it in a step that provides `POSTGRES_CLIENT_CAPABILITY` |
+
+A route you check some other way is an exemption, with its reason:
+
+```python
+from forze.application.execution import Exempt
+
+Exempt(target="postgres_document:orders", reason="the migration job validates it")
+```
+
+A check validates every document it holds before startup fails, and `documents=` puts every
+bound route in one check, so one boot names all that need a migration. One refused document raises its own error. Several raise one
 `postgres_schema_documents_refused` error whose summary names each, with `details["failures"]`
 holding each document's `code`, `summary` and `details`. An error that concerns no single
 document, such as a lost connection or a missing tenant partition, stops the checks at once.
@@ -179,6 +235,8 @@ skipped with a warning. `owned_relations(pg_deps, specs=registry)` also binds th
 framework-owned document specs, for `forze schema`; the step leaves those to document schema
 validation, which already checks them. The step reads every table in one snapshot, and is skipped when the
 introspector needs a tenant that startup has not bound.
+
+### Catalog warmup
 
 Catalog warmup takes the search configs the deps module already holds. Pass its mappings, so a
 search added later is warmed too:

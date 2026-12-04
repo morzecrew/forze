@@ -144,6 +144,10 @@ class PostgresDocumentSchemaSpec:
     :attr:`DocumentSpec.required_indexes
     <forze.application.contracts.document.DocumentSpec.required_indexes>`)."""
 
+    columns_since: Mapping[str, str] = attrs.field(factory=dict)
+    """The forze release that added each later column of a framework-owned table, so a refusal
+    over a missing one names the release whose upgrade notes add it."""
+
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
@@ -171,19 +175,33 @@ async def _require_columns(
     relation: str,
     required: frozenset[str],
     label: str,
+    since: Mapping[str, str] | None = None,
 ) -> None:
     types = await introspector.get_column_types(schema=schema, relation=relation)
 
     if missing := required - frozenset(types.keys()):
+        added = {column: since[column] for column in sorted(missing) if since and column in since}
+        by_release: dict[str, list[str]] = {}
+
+        for column, release in added.items():
+            by_release.setdefault(release, []).append(column)
+
+        releases = "".join(
+            f" {', '.join(columns)} {'was' if len(columns) == 1 else 'were'} added in forze "
+            f"{release}; see that release's upgrade notes."
+            for release, columns in sorted(by_release.items())
+        )
+
         raise exc.internal(
             f"Postgres schema validation failed for {label!r} ({schema}.{relation}): "
-            f"missing columns {sorted(missing)}.",
+            f"missing columns {sorted(missing)}.{releases}",
             code="postgres_schema_validation_failed",
             details={
                 "document": label,
                 "schema": schema,
                 "relation": relation,
                 "missing": sorted(missing),
+                **({"added_in": added} if added else {}),
             },
         )
 
@@ -1566,6 +1584,7 @@ async def _validate_document(
         relation=spec.read_relation[1],
         required=read_need,
         label=f"{spec.name} read",
+        since=spec.columns_since,
     )
 
     await _validate_relation_models(
@@ -1608,6 +1627,7 @@ async def _validate_document(
             relation=spec.write_relation[1],
             required=write_need,
             label=f"{spec.name} write",
+            since=spec.columns_since,
         )
 
         write_models: list[tuple[type[BaseModel], frozenset[str], str]] = [

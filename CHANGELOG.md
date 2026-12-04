@@ -30,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - **The Scalar docs page sends its own `Content-Security-Policy`.** It allows Scalar's CDN, its fonts and the page's inline script, so an app's stricter policy no longer blanks it, and connections to the app's API servers and its document's sign-in endpoints; `connect_origins=` names more.
+- **Startup checks Postgres document tables** (**Breaking** for production deployments with unvalidated document routes): a runtime with a spec registry validates forze's own document tables once a startup step opens the Postgres client, naming the release that added a missing column, and under a production posture a document route no startup step validates refuses the boot as `postgres_document:<route>`. Wire `PostgresLifecycleModule(documents=..., specs=...)`, or exempt the route with `Exempt`. A step providing `POSTGRES_MIGRATIONS_CAPABILITY` runs before every schema check. New: `LifecycleContributor`, `LifecycleStep.covers`, `GraphStep.after`, `ExecutionRuntime.scope_deps`.
 
 - **`DurableRunAdminPort` gains `get_run(run_id)`** (**Breaking** for implementers): one run, scoped and decrypted as `list_runs` is, or `None`.
 

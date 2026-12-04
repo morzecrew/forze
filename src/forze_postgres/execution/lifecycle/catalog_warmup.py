@@ -19,7 +19,7 @@ from ..deps.configs import (
     PostgresSearchConfig,
 )
 from ..deps.keys import PostgresIntrospectorDepKey
-from .capabilities import POSTGRES_CLIENT_CAPABILITY
+from .capabilities import POSTGRES_CLIENT_CAPABILITY, POSTGRES_MIGRATIONS_CAPABILITY
 
 # ----------------------- #
 
@@ -210,4 +210,5 @@ def postgres_catalog_warmup_lifecycle_step(
             federated_searches=federated_searches,
         ),
         requires=(POSTGRES_CLIENT_CAPABILITY,),
+        after=(POSTGRES_MIGRATIONS_CAPABILITY,),
     )

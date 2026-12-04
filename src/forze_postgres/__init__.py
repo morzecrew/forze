@@ -14,6 +14,7 @@ from .adapters import (
 )
 from .execution import (
     POSTGRES_CLIENT_CAPABILITY,
+    POSTGRES_MIGRATIONS_CAPABILITY,
     DeliveryLogRotation,
     FtsEngine,
     PgroongaAuto,
@@ -87,6 +88,7 @@ __all__ = [
     "RoutedPostgresClient",
     "PostgresClientDepKey",
     "POSTGRES_CLIENT_CAPABILITY",
+    "POSTGRES_MIGRATIONS_CAPABILITY",
     "PostgresLifecycleModule",
     "postgres_lifecycle_step",
     "routed_postgres_lifecycle_step",

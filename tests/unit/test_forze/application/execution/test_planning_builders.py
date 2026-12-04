@@ -55,6 +55,19 @@ class TestGraphFromSequence:
         with pytest.raises(CoreException, match="not found"):
             steps_graph_from_sequence(_graph_seq(step))
 
+    def test_after_orders_a_step_behind_the_provider_of_a_capability(self) -> None:
+        migrate = GraphStep(id="migrate", provides=("schema",))
+        check = GraphStep(id="check", priority=1, after=("schema",))
+
+        g = steps_graph_from_sequence(_graph_seq(check, migrate))
+
+        assert g.waves == (("migrate",), ("check",))
+
+    def test_after_a_capability_nothing_provides_adds_no_edge(self) -> None:
+        g = steps_graph_from_sequence(_graph_seq(GraphStep(id="check", after=("schema",))))
+
+        assert g.waves == (("check",),)
+
     def test_missing_required_capability_raises(self) -> None:
         step = GraphStep(id="b", requires=("missing",))
 

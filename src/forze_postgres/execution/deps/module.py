@@ -36,9 +36,11 @@ from forze.application.contracts.durable.function import (
     DurableScheduleStoreDepKey,
 )
 from forze.application.contracts.dynamic_read import DynamicReadDepKey
+from forze.application.contracts.execution import LifecycleStep
 from forze.application.contracts.hlc import HlcCheckpointDepKey
 from forze.application.contracts.idempotency import IdempotencyDepKey
 from forze.application.contracts.inbox import InboxDepKey
+from forze.application.contracts.inventory import FrozenSpecRegistry
 from forze.application.contracts.outbox import (
     OutboxAdminDepKey,
     OutboxCommandDepKey,
@@ -56,6 +58,8 @@ from forze.application.contracts.secrets import (
 )
 from forze.application.contracts.tenancy import resolves_per_tenant
 from forze.application.contracts.transaction import TransactionManagerDepKey
+from forze.application.execution.lifecycle import FrozenLifecyclePlan
+from forze.application.execution.posture import WiringFinding
 from forze.base.exceptions import exc
 from forze.base.primitives import MappingConverter, StrKey, StrKeyMapping
 
@@ -70,6 +74,7 @@ from ...kernel.catalog.validation.validate_tenancy import (
     validate_postgres_tenancy_wiring,
 )
 from ...kernel.client import PostgresClientPort, RoutedPostgresClient
+from ...kernel.relation import is_static_relation
 from .configs import (
     PostgresAnalyticsConfig,
     PostgresCounterConfig,
@@ -92,6 +97,7 @@ from .configs import (
     PostgresRotatingCredentialsConfig,
     PostgresSearchConfig,
 )
+from .document_binding import postgres_document_target
 from .factories import (
     ConfigurablePostgresAnalytics,
     ConfigurablePostgresCounter,
@@ -178,6 +184,28 @@ def _validate_dynamic_read_route(
             code="dynamic_read_untrusted_unconfined",
             details={"route": route},
         )
+
+
+# ....................... #
+# The rules of a document route no startup step validates, one per cause.
+
+_UNVALIDATED = "not validated at startup; wire PostgresLifecycleModule(documents=, specs=)"
+_UNVALIDATED_NO_REGISTRY = "not validated at startup: the runtime has no spec registry"
+_UNVALIDATED_PARTITIONED = (
+    "not validated at startup: the introspector is partitioned, so only an Exempt accepts it"
+)
+_UNVALIDATED_PER_REQUEST = (
+    "not validated at startup: its relation is resolved per request, so only an Exempt accepts it"
+)
+_UNVALIDATED_NO_CLIENT = "not validated at startup: no startup step provides postgres.client"
+
+
+def _covered(plan: FrozenLifecyclePlan) -> frozenset[str]:
+    return frozenset(target for step in plan.graph.steps.values() for target in step.covers)
+
+
+def _provided(plan: FrozenLifecyclePlan) -> frozenset[str]:
+    return frozenset(str(cap) for step in plan.graph.steps.values() for cap in step.provides)
 
 
 # ....................... #
@@ -1083,3 +1111,94 @@ class PostgresDepsModule(DepsModule):
             durable_run_deps,
             durable_schedule_deps,
         )
+
+    # ....................... #
+
+    def lifecycle_steps(
+        self, specs: FrozenSpecRegistry | None, plan: FrozenLifecyclePlan
+    ) -> tuple[LifecycleStep, ...]:
+        """Validation of the framework-owned document routes *plan* leaves unchecked, run at
+        startup after the pool.
+
+        A route counts when *specs* catalogues its spec as ``FRAMEWORK``: forze ships the model,
+        so it knows the table a release needs. Nothing is added without a spec registry, which
+        holds the models a table is checked against; with a partitioned introspector, which
+        cannot read a catalog before a tenant is bound; or when no step of *plan* provides
+        ``postgres.client``, which the check needs to run. :meth:`startup_expectations` reports
+        those routes instead.
+        """
+
+        # The lifecycle package builds on this module, so it is imported on use.
+        from ..lifecycle.capabilities import POSTGRES_CLIENT_CAPABILITY
+        from ..lifecycle.document_schema import framework_document_schema_step
+
+        if (
+            specs is None
+            or self.introspector_cache_partition_key is not None
+            or POSTGRES_CLIENT_CAPABILITY not in _provided(plan)
+        ):
+            return ()
+
+        step = framework_document_schema_step(specs, self, covered=_covered(plan))
+
+        return () if step is None else (step,)
+
+    def startup_expectations(
+        self, specs: FrozenSpecRegistry | None, plan: FrozenLifecyclePlan
+    ) -> tuple[WiringFinding, ...]:
+        """One finding per bound document route no step of *plan* validates,
+        ``postgres_document:<route>``, its rule naming why and, where wiring cannot fix it, that
+        only an :class:`~forze.application.execution.Exempt` accepts it.
+
+        Behind a partitioned introspector every route is a finding, whatever a step covers:
+        no step can read a catalog before a tenant is bound. A route on a dynamic relation is
+        known only per request, so no startup step checks it either, and it too is a finding
+        whatever a step covers.
+        """
+
+        from ..lifecycle.capabilities import POSTGRES_CLIENT_CAPABILITY
+        from ..lifecycle.document_schema import framework_document_routes
+
+        partitioned = self.introspector_cache_partition_key is not None
+        covered = _covered(plan)
+        framework = framework_document_routes(specs, self) if specs is not None else frozenset()
+        no_client = POSTGRES_CLIENT_CAPABILITY not in _provided(plan)
+        bound: dict[str, PostgresReadOnlyDocumentConfig | PostgresDocumentConfig] = {
+            str(name): config
+            for mapping in (self.ro_documents, self.rw_documents)
+            for name, config in (mapping or {}).items()
+        }
+        findings: list[WiringFinding] = []
+
+        for route, config in sorted(bound.items()):
+            target = postgres_document_target(route)
+
+            if partitioned:
+                rule = _UNVALIDATED_PARTITIONED
+
+            elif not all(
+                is_static_relation(relation)
+                for relation in (
+                    (config.read, config.write, config.history)
+                    if isinstance(config, PostgresDocumentConfig)
+                    else (config.read,)
+                )
+                if relation is not None
+            ):
+                rule = _UNVALIDATED_PER_REQUEST
+
+            elif target in covered:
+                continue
+
+            elif specs is None:
+                rule = _UNVALIDATED_NO_REGISTRY
+
+            elif route in framework and no_client:
+                rule = _UNVALIDATED_NO_CLIENT
+
+            else:
+                rule = _UNVALIDATED
+
+            findings.append(WiringFinding(source="forze_postgres", target=target, rule=rule))
+
+        return tuple(findings)
