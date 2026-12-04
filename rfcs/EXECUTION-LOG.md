@@ -13119,8 +13119,8 @@ Branch `feat/s3-runtime-credentials`, PR #1070. §12's P2: §5.2–§5.3, the re
 per-storage tier derivation, the unit suite, the two-endpoint integration test, the battery leg and
 the docs. Row 10 was `OPEN` and is settled here. No `LOCKED` row was departed from.
 
-**Drift count: 2.** Twenty-two entries, D-547 to D-556, D-558 to D-561, D-573 to D-579 and
-D-599: thirteen `spec-gap`, six `discovery`, two `drift`, one `irreducible`. One drift is row 7's list of rejection
+**Drift count: 2.** Twenty-four entries, D-547 to D-556, D-558 to D-561, D-573 to D-579 and
+D-599 to D-601: thirteen `spec-gap`, eight `discovery`, two `drift`, one `irreducible`. One drift is row 7's list of rejection
 codes, which a live store showed to miss the bare `403` of a refused `HEAD`; the other is row 6,
 whose code a lease that runs out or an expired set also raises (D-578). An independent review of the PR found
 a readiness check that never recovered once its credentials went stale, a client that reopened
@@ -13309,3 +13309,19 @@ record the fixes.
 - **Evidence:** `tests/unit/test_forze_s3/test_deferred_client.py::TestRotationScopes::test_a_caller_waking_while_close_drains_takes_no_lease` failed before the change: the waiting caller's call ran on the live set while `close()` waited on the draining one.
 - **Class:** `discovery`, from a review of the PR: D-573 kept every close running but left the retirement inside the loop of awaits.
 - **Proposed row:** none.
+
+## D-600 — A nested call refuses once its scope's set has expired
+
+- **Touches:** D-577 (no set is leased at or past its `expires_at`) and D-576 (every scope binds a hold of its own).
+- **Built:** a call inside an open `client()` scope reused the scope's set without going through `_acquire`, so a scope that outlived its set's `expires_at` sent nested calls with dead credentials. The nested path now refuses with `core.storage.credentials_unavailable` when the set has expired. It does not switch sets inside the scope, and a set that is still valid is reused as before, including one an `invalidate()` has since marked stale.
+- **Evidence:** `tests/unit/test_forze_s3/test_deferred_client.py::TestStaleness::test_a_nested_call_in_a_scope_past_its_sets_expiry_refuses` failed before the change: the nested call ran on the expired set.
+- **Class:** `discovery`, from a review of the PR: D-577 checked expiry where a set is leased, and the nested path takes no lease of that kind.
+- **Proposed row:** none — D-577's amendment to row 7 already requires it.
+
+## D-601 — A store rejection during a refresh is not cleared by the same set
+
+- **Touches:** row 8 (`ASSUMED`): stale credentials are never used again; D-579.
+- **Built:** a refresh that found the provider returning the live set's credentials cleared the set's staleness unless an `invalidate()` had run meanwhile. A rejection recorded by another scope while the provider ran was cleared with it, so the refreshing caller leased the rejected set and its call failed. Rejections of the live set are now counted beside invalidations, and either one during the provider call leaves the returned set stale, so the caller resolves again. A rejection recorded before the refresh started still lets the same credentials be reused.
+- **Evidence:** `tests/unit/test_forze_s3/test_deferred_client.py::TestStaleness::test_a_rejection_during_a_refresh_is_not_cleared_by_the_same_set` failed before the change: the refreshing call ran on the rejected set and failed.
+- **Class:** `discovery`, from a review of the PR: D-579 checked staleness after a resolution, but the same-credentials path reset what a rejection had set.
+- **Proposed row:** none — row 8 already requires it.
