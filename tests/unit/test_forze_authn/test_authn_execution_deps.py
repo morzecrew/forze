@@ -350,6 +350,38 @@ class TestAuthnDepsModule:
         assert excinfo.value.kind is ExceptionKind.CONFIGURATION
         assert field in excinfo.value.summary
 
+    @pytest.mark.parametrize("declared", [{}, {"reauthentication": {"other"}}])
+    def test_a_knowledge_factor_for_a_route_that_checks_no_password_is_refused(
+        self, declared: dict[str, set[str]]
+    ) -> None:
+        with pytest.raises(CoreException, match="'main'") as excinfo:
+            AuthnDepsModule(
+                kernel=_kernel_min_access(),
+                authn={"main": frozenset({"token"}), "other": frozenset({"token"})},
+                token_lifecycle={"main", "other"},
+                acknowledge_no_lockout=True,
+                knowledge_factors={"main": MagicMock()},
+                **declared,  # type: ignore[arg-type]
+            )
+
+        assert excinfo.value.kind is ExceptionKind.CONFIGURATION
+        assert "knowledge_factors" in excinfo.value.summary
+
+    def test_a_password_route_with_its_own_verifier_needs_no_kernel_password(self) -> None:
+        routes = {"main": frozenset({"token", "password"})}
+
+        with pytest.raises(CoreException, match=r"'password' method requires kernel\.password"):
+            AuthnDepsModule(kernel=_kernel_min_access(), authn=routes)()
+
+        verifier = MagicMock()
+        deps = AuthnDepsModule(
+            kernel=_kernel_min_access(), authn=routes, password_verifiers={"main": verifier}
+        )()
+
+        ctx = context_from_deps(deps.merge(_document_deps_only()))
+
+        assert ctx.deps.provide(PasswordVerifierDepKey, route="main") is verifier
+
     def test_a_resolver_override_serves_every_method(self) -> None:
         # Every credential family resolves its principal through the route's one resolver.
         module = AuthnDepsModule(

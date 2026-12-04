@@ -9,6 +9,7 @@ from forze.application.contracts.authn import (
     AuthnEventKind,
     AuthnIdentity,
     FactorCredentials,
+    KnowledgeFactorPort,
     PasswordFactor,
     ReauthenticationPort,
     RecoveryCodeFactor,
@@ -19,7 +20,6 @@ from forze.application.contracts.authn import (
     login_digest,
     principal_digest,
 )
-from forze.application.contracts.document import DocumentQueryPort
 from forze.application.integrations.authn import (
     LOCKED_LOGIN_CODE,
     LOCKED_LOGIN_MSG,
@@ -27,11 +27,8 @@ from forze.application.integrations.authn import (
 )
 from forze.base.exceptions import CoreException, exc
 from forze.base.primitives import utcnow
-from forze_identity._secure_spec import forbid_cache_and_history
 
-from ..domain.models.account import ReadPasswordAccount
-from ..services import PasswordService
-from ._utils import find_password_account_by_principal_id
+from .knowledge_factor import verify_knowledge
 
 if TYPE_CHECKING:
     from .webauthn import WebAuthnAdapter  # fido2, behind the webauthn extra
@@ -51,28 +48,26 @@ class ReauthenticationAdapter(ReauthenticationPort):
     """Check an authenticated principal's password, TOTP code or passkey again, for step-up.
 
     Every check counts on one lockout key per principal (:func:`principal_digest`), which no
-    login string shares. A password check also counts on the login keys of every login the
-    active password account accepts (its username and email), so a valid session gets no
-    password guesses beyond what logging in already allows. Any locked key raises the login's
-    ``throttled`` error, retrying at the latest end, before the factor is read. A wrong
-    password, or a principal with no active password account (checked against the timing dummy
-    hash, as an unknown login is, and counted on the principal key alone), records a failure on
-    every key, emits ``LOGIN_FAILED`` and raises the uniform ``invalid_credentials``; so does a
-    wrong, replayed or unenrolled TOTP code, or any code without :attr:`totp`; and a recovery
-    code, which is never a re-check factor, counted on the principal key alone. A right password
-    resets the login keys (the principal key, shared with the other factors, only expires with
-    its window), emits ``REAUTHENTICATED`` and returns ``amr={"pwd"}`` stamped now; a right
-    code returns ``amr={"otp"}``. A passkey answers a ceremony :meth:`begin_reauthentication`
+    login string shares. A password check, which :attr:`knowledge` answers, also counts on the
+    login keys of every login the same secret opens (:meth:`KnowledgeFactorPort.logins`), so a
+    valid session gets no password guesses beyond what logging in already allows. Any locked
+    key raises the login's ``throttled`` error, retrying at the latest end, before the factor is
+    read. A wrong password records a failure on every key, emits ``LOGIN_FAILED`` and raises the
+    uniform ``invalid_credentials``; so does a wrong, replayed or unenrolled TOTP code, or any
+    code without :attr:`totp`; and a recovery code, which is never a re-check factor, counted on
+    the principal key alone. A password check failing with an ``infrastructure`` or ``timeout``
+    error propagates uncounted; failing with any other error but ``authentication``, it is
+    counted as a wrong password, then propagates unchanged. A right password resets the login
+    keys (the principal key, shared with the other factors, only expires with its window),
+    emits ``REAUTHENTICATED`` and returns ``amr={"pwd"}`` stamped now; a right code returns
+    ``amr={"otp"}``. A passkey answers a ceremony :meth:`begin_reauthentication`
     bound to the session, counts on the principal key alone, and returns ``hwk`` or ``swk``,
     with ``mfa`` when it verified its user. The methods are replaced, not merged, since one
     ``auth_time`` cannot say which of several methods was recent.
     """
 
-    password_svc: PasswordService
-    """Password service."""
-
-    pa_qry: DocumentQueryPort[ReadPasswordAccount]
-    """Password account query port."""
+    knowledge: KnowledgeFactorPort
+    """The secret a password re-check checks, such as :class:`PasswordAccountKnowledgeFactor`."""
 
     lockout: LoginLockoutGuard | None = None
     """Lockout guard the checks count on; required unless :attr:`acknowledge_no_lockout`."""
@@ -93,8 +88,6 @@ class ReauthenticationAdapter(ReauthenticationPort):
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
-        forbid_cache_and_history(self.pa_qry.spec, label="Password account")
-
         if self.lockout is None and not self.acknowledge_no_lockout:
             raise exc.configuration(
                 "Reauthentication without a lockout guard lets a stolen session guess the "
@@ -172,8 +165,8 @@ class ReauthenticationAdapter(ReauthenticationPort):
             LOCKED_LOGIN_MSG, code=LOCKED_LOGIN_CODE, details={"retry_at": max(ends)}
         )
 
-    async def _refuse(self, principal_id: UUID, digests: list[str], factor: str) -> NoReturn:
-        """Count a failed check on every key of *digests* and raise ``invalid_credentials``."""
+    async def _count(self, principal_id: UUID, digests: list[str], factor: str) -> None:
+        """Count a failed check on every key of *digests* and emit ``LOGIN_FAILED``."""
 
         if self.lockout is not None:
             for d in digests:
@@ -186,6 +179,11 @@ class ReauthenticationAdapter(ReauthenticationPort):
                 login_digest=principal_digest(principal_id),
                 details={"stage": "reauthenticate", "factor": factor},
             )
+
+    async def _refuse(self, principal_id: UUID, digests: list[str], factor: str) -> NoReturn:
+        """Count a failed check on every key of *digests* and raise ``invalid_credentials``."""
+
+        await self._count(principal_id, digests, factor)
 
         raise exc.authentication("Invalid credentials", code="invalid_credentials")
 
@@ -261,28 +259,23 @@ class ReauthenticationAdapter(ReauthenticationPort):
         self, principal_id: UUID, credentials: PasswordFactor, session_id: str | None
     ) -> AuthnContext:
         digest = principal_digest(principal_id)
-        account = await find_password_account_by_principal_id(self.pa_qry, principal_id)
-        active = account is not None and account.is_active
+        logins = await self.knowledge.logins(principal_id)
 
-        # The principal's key, and the login keys of every login the account accepts: an
-        # inactive account accepts none. Each key once: a username equal to the email up to
-        # case is one login, and charging it twice would lock it at half the threshold.
-        logins = (account.username, account.email) if account is not None and active else ()
+        # The principal's key, and the login keys of every login the same secret opens. Each
+        # key once: a username equal to the email up to case is one login, and charging it
+        # twice would lock it at half the threshold.
         digests = list(dict.fromkeys([digest, *(login_digest(login) for login in logins if login)]))
 
         await self._refuse_if_locked(principal_id, digests)
 
-        password_hash = (
-            account.password_hash
-            if account is not None and active
-            else await self.password_svc.timing_dummy_hash()
-        )
-        verified = await self.password_svc.verify_password(
-            password_hash=password_hash,
-            password=credentials.password,
+        verified = await verify_knowledge(
+            self.knowledge,
+            principal_id,
+            credentials.password,
+            count=lambda: self._count(principal_id, digests, "password"),
         )
 
-        if not verified or not active:
+        if not verified:
             await self._refuse(principal_id, digests, "password")
 
         # When the password matched: the resets and the event below take time of their own.

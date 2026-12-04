@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Embeddings from any `/v1/embeddings` server.** `HttpEmbeddingsDepsModule` serves `ctx.embeddings.provider(spec)`, and so vector search, from OpenAI, DashScope's compatible mode, vLLM, TEI or Ollama, with its own client and `embeddings_http_lifecycle_step`. A reply that does not fit the spec's dimensions is refused.
 
 - **S3 takes temporary credentials.** `session_token` on `s3_lifecycle_step`, `S3Client.initialize`, `S3Settings` and `S3RoutingCredentials` goes with the key pair, which it requires. A token passed this way is not refreshed.
+- **An app can check the `password` factor's secret itself.** A route in `AuthnDepsModule(knowledge_factors=...)` answers the password re-check and the `password` second factor through its own `KnowledgeFactorPort` (`KnowledgeFactorDepPort`); forze keeps the lockout, the events and `amr=pwd`. Such a route, and a password route with a `password_verifiers` entry, needs no `kernel.password`.
 - **An edge guard for apps that browsers reach directly.** `EdgeGuardMiddleware` refuses a `Host` the app does not serve (421 `edge_host_refused`) and an unsafe request whose `Origin` is not in `origins` or `cross_origins`, cookie or not (403 `edge_origin_refused`), except an absent one on `no_origin_paths`; it sets `SecureHeaders` on every response. `check_edge_guard`, run by `run_startup_checks`, refuses a forze middleware other than CORS outside it. `build_core_exception_response` takes `status=`.
 
 - **`forze schema --deps` and `--specs` take a factory.** Either may name a callable taking no arguments that returns the deps module, or the spec registry, as `forze dst`, `mock serve`, `ops` and `load run` already allow.
@@ -25,6 +26,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The Scalar docs page sends its own `Content-Security-Policy`.** It allows Scalar's CDN, its fonts and the page's inline script, so an app's stricter policy no longer blanks it.
 
 - **`DurableRunAdminPort` gains `get_run(run_id)`** (**Breaking** for implementers): one run, scoped and decrypted as `list_runs` is, or `None`.
+
+- **`ReauthenticationAdapter` and `MfaAdapter` take `knowledge` in place of `password_svc` and `pa_qry`** (**Breaking** for code constructing them): pass `knowledge=PasswordAccountKnowledgeFactor(password_svc=..., pa_qry=...)`, from `forze_identity.authn.adapters`, for the password-account check.
 
 ### Fixed
 
