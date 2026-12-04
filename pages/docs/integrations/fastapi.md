@@ -337,8 +337,8 @@ An app that browsers reach directly answers two kinds of request it should not. 
 attacker's domain that later resolves to `127.0.0.1` reaches an app on a loopback address
 under the attacker's name, and every route that needs no cookie answers it. A cross-site form
 post to sign-in or first-run setup carries no cookie either, so the cookie CSRF gate never
-sees it. `EdgeGuardMiddleware` refuses both before any session is resolved, and sets security
-headers on every response:
+sees it. `EdgeGuardMiddleware` refuses both before any session is resolved, caps how large a
+request body may be, and sets security headers on every response:
 
 ```python
 from forze_fastapi.middlewares import (
@@ -358,6 +358,8 @@ app.add_middleware(
     origins={"https://app.example", "http://localhost:8000"},
     cross_origins={"http://localhost:5173-5199"},  # a dev front end
     no_origin_paths={"/api/hooks/{name}"},  # for a sender that sends no Origin
+    max_body=64 * 1024,
+    body_limits={"/api/restore": 32 * 1024 * 1024},  # a route taking large uploads
     headers=SecureHeaders(
         content_security_policy="default-src 'self'; frame-ancestors 'none'",
         no_store_prefixes=("/api",),
@@ -378,6 +380,12 @@ You name the origins the app is served at, and the guard derives the rest:
   `Origin` that is exactly one of `origins`, or one `cross_origins` allows: an exact origin,
   or a port range on a loopback host. That holds whether it carries a cookie or not. `null`
   and malformed values never pass. Anything else answers `403 edge_origin_refused`.
+- **Body.** `max_body` caps the body of every request, in bytes. `body_limits` gives a route
+  template its own cap, above or below that one; when several match a path, the smallest
+  wins. Without `max_body`, only the paths `body_limits` names are capped. A `Content-Length`
+  over the cap answers `413 edge_body_too_large`, with the cap in its `context` as
+  `max_body`, before the app runs. A body sent in chunks is counted as it arrives, never
+  buffered, and the guard answers the same 413 the moment it passes the cap.
 - **Headers.** Every response through the guard, its own refusals included, gets
   `X-Content-Type-Options: nosniff`, `Referrer-Policy: same-origin`, your
   `content_security_policy` when you give one, and `Cache-Control: no-store` under
@@ -397,8 +405,9 @@ echoes the header it refused.
 allowed front end then carries the CORS headers, and the front end can read its code. Every
 other middleware runs only for a request the guard passed, and what it answers, a 401 or a
 500, still gets the headers. `check_edge_guard`, which `run_startup_checks` runs, fails the
-boot on a second guard, on a forze middleware outside it, and on a `no_origin_paths` template
-that matches no route. Middlewares from other packages are yours to place.
+boot on a second guard, on a forze middleware outside it, and on a `no_origin_paths` or
+`body_limits` template that matches no route. Middlewares from other packages are yours to
+place.
 
 **Requests with no `Origin`.** Browsers send `Origin` on every request that is neither GET
 nor HEAD, so an unsafe request without one comes from a non-browser client: a webhook sender,
@@ -408,6 +417,17 @@ prefix included, or the path relative to the mount. Even there, a foreign or `nu
 refused. The catch-all `/{rest:path}` turns the refusal into a check of the origin only when
 one is present. That still blocks cross-site forgery from any browser that sends `Origin`, as
 current browsers do, but no longer covers one that predates the rule.
+
+**A body cut off at the cap.** Once a chunked body passes the cap, the app reads a client
+disconnect, and anything it sends after that is dropped. `LoggingMiddleware` logs a
+`ClientDisconnect` at `info` as `Client disconnected`, not as an unhandled exception, whether
+the guard cut the body off or the client went away. A route whose body FastAPI reads into its
+parameters turns the disconnect into a 400, so the access log shows that 400 while the client
+gets the 413. On HTTP/1.1 the 413 carries `Connection: close`, and uvicorn closes the
+connection instead of reading the rest of the upload to discard it. HTTP/2 forbids that
+header, and there the cap only stops the app reading further. If the app had already started
+its response, the guard cannot answer 413: the app reads the disconnect, and the server ends
+the unfinished response.
 
 **Probes and proxies.** A Kubernetes probe sends the pod's address as `Host`. Set the probe's
 `Host` header (`httpHeaders` in the probe spec), or list the address in `extra_hosts`. A
@@ -1078,7 +1098,7 @@ runs them. The surface, at a glance:
 | `serve_uvicorn` | an embedded uvicorn whose `SIGTERM` drains the runtime before the server stops |
 | `drain_ahead_of_uvicorn` | the `SIGTERM` drain `runtime_lifespan` installs, for a lifespan that does not use `runtime_lifespan` |
 | `InvocationMetadataMiddleware` / `SecurityContextMiddleware` | bind per-request context, identity, and tenant |
-| `EdgeGuardMiddleware` / `SecureHeaders` | refuse a request for a host the app does not serve, and an unsafe one from an origin it does not accept; security headers on every response |
+| `EdgeGuardMiddleware` / `SecureHeaders` | refuse a request for a host the app does not serve, an unsafe one from an origin it does not accept, and a body over its route's cap; security headers on every response |
 | `CustomHeadersMiddleware` / `LoggingMiddleware` | inject response headers; sampled, probe-excluded access logs |
 | `register_exception_handlers` / `ErrorRendering` | map a `CoreException` to an HTTP response by kind; optionally as RFC 9457 problem documents, with a status per error code |
 | `attach_readiness_route` | a drain-aware `GET /readyz` probe, optionally sweeping dependency `health()` |
