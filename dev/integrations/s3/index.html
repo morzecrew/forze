@@ -3457,6 +3457,34 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Wire it">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#a-client-per-storage" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        A client per storage
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#credentials-at-runtime" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Credentials at runtime
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -6894,6 +6922,34 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Wire it">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#a-client-per-storage" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        A client per storage
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#credentials-at-runtime" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Credentials at runtime
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -7043,7 +7099,9 @@ suits short-lived processes and tests. A long-running process can leave the pair
 botocore's default chain find its credentials. The chain refreshes them only when it resolves a
 role, such as an assume-role profile, a web identity token or instance or container metadata.
 Static keys it finds first, in the environment, or in a shared credentials file ahead of
-instance or container metadata, are never refreshed.</p>
+instance or container metadata, are never refreshed. A process that gets temporary credentials
+some other way uses a <code>DeferredS3Client</code> whose provider returns the token with its <code>expires_at</code>
+(see <a href="#credentials-at-runtime">credentials at runtime</a>).</p>
 <h2 id="wire-it">Wire it<a class="headerlink" href="#wire-it" title="Permanent link">&para;</a></h2>
 <p>Each storage route names a <strong>bucket</strong> and is keyed by <code>StorageSpec.name</code>:</p>
 <div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">forze.application.execution</span><span class="w"> </span><span class="kn">import</span> <span class="n">DepsRegistry</span><span class="p">,</span> <span class="n">LifecyclePlan</span>
@@ -7066,6 +7124,98 @@ instance or container metadata, are never refreshed.</p>
 <p><code>s3_bucket_lifecycle_step</code> runs after the client starts and leaves an existing bucket alone; a
 bucket it cannot create fails startup. It writes shared infrastructure, so under a <code>FLEET</code>
 profile wrap it in a singleton lifecycle step.</p>
+<h3 id="a-client-per-storage">A client per storage<a class="headerlink" href="#a-client-per-storage" title="Permanent link">&para;</a></h3>
+<p>A storage can name its own client, for a bucket at a second endpoint with its own credentials.
+Storages that name none use the module's <code>client</code>, which can be left out when every storage
+names one. A plain <code>S3Client</code> there needs its own lifecycle step: <code>s3_lifecycle_step(...,
+client=mirror)</code> initializes that instance instead of the registered one.</p>
+<div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">forze_s3</span><span class="w"> </span><span class="kn">import</span> <span class="n">S3Client</span><span class="p">,</span> <span class="n">S3DepsModule</span><span class="p">,</span> <span class="n">S3StorageConfig</span><span class="p">,</span> <span class="n">s3_lifecycle_step</span>
+
+<span class="n">mirror</span> <span class="o">=</span> <span class="n">S3Client</span><span class="p">()</span>
+
+<span class="n">deps</span> <span class="o">=</span> <span class="n">DepsRegistry</span><span class="o">.</span><span class="n">from_modules</span><span class="p">(</span>
+    <span class="n">S3DepsModule</span><span class="p">(</span>
+        <span class="n">client</span><span class="o">=</span><span class="n">s3</span><span class="p">,</span>
+        <span class="n">storages</span><span class="o">=</span><span class="p">{</span>
+            <span class="s2">"snapshots"</span><span class="p">:</span> <span class="n">S3StorageConfig</span><span class="p">(</span><span class="n">bucket</span><span class="o">=</span><span class="s2">"snapshots"</span><span class="p">),</span>
+            <span class="s2">"mirror"</span><span class="p">:</span> <span class="n">S3StorageConfig</span><span class="p">(</span><span class="n">bucket</span><span class="o">=</span><span class="s2">"snapshots-mirror"</span><span class="p">,</span> <span class="n">client</span><span class="o">=</span><span class="n">mirror</span><span class="p">),</span>
+        <span class="p">},</span>
+    <span class="p">),</span>
+<span class="p">)</span>
+<span class="n">lifecycle</span> <span class="o">=</span> <span class="n">LifecyclePlan</span><span class="o">.</span><span class="n">from_steps</span><span class="p">(</span>
+    <span class="n">s3_lifecycle_step</span><span class="p">(</span><span class="n">endpoint</span><span class="o">=</span><span class="s2">"https://storage.provider-a.example"</span><span class="p">),</span>
+    <span class="n">s3_lifecycle_step</span><span class="p">(</span><span class="s2">"s3_mirror"</span><span class="p">,</span> <span class="n">endpoint</span><span class="o">=</span><span class="s2">"https://s3.provider-b.example"</span><span class="p">,</span> <span class="n">client</span><span class="o">=</span><span class="n">mirror</span><span class="p">),</span>
+<span class="p">)</span>
+</code></pre></div>
+<p>A storage with its own client takes its tenancy tier from its own <code>tenant_aware</code> and <code>bucket</code>,
+so it is never <code>dedicated</code>, even when the module's client is routed per tenant. A
+<code>RoutedS3Client</code> as a storage's own client is refused: routing by tenant stays the module
+client's job.</p>
+<h3 id="credentials-at-runtime">Credentials at runtime<a class="headerlink" href="#credentials-at-runtime" title="Permanent link">&para;</a></h3>
+<p>When the credentials exist only after boot, for instance sealed in the app's own state until
+an operator unlocks it, the storage names a <code>DeferredS3Client</code>. Its endpoint is fixed; its
+credentials come from a provider the app supplies, on the first call and again whenever they
+go stale:</p>
+<div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">forze.application.execution</span><span class="w"> </span><span class="kn">import</span> <span class="n">ExecutionContext</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">forze.application.execution.lifecycle.builtin</span><span class="w"> </span><span class="kn">import</span> <span class="n">routed_client_lifecycle_step</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">forze_s3</span><span class="w"> </span><span class="kn">import</span> <span class="n">DeferredS3Client</span><span class="p">,</span> <span class="n">S3ClientCredentials</span><span class="p">,</span> <span class="n">S3DepsModule</span><span class="p">,</span> <span class="n">S3StorageConfig</span>
+
+
+<span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">primary_credentials</span><span class="p">(</span><span class="n">ctx</span><span class="p">:</span> <span class="n">ExecutionContext</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">S3ClientCredentials</span> <span class="o">|</span> <span class="kc">None</span><span class="p">:</span>
+    <span class="n">sealed</span> <span class="o">=</span> <span class="k">await</span> <span class="n">read_sealed_settings</span><span class="p">(</span><span class="n">ctx</span><span class="p">)</span>  <span class="c1"># the app's own read</span>
+    <span class="k">if</span> <span class="n">sealed</span><span class="o">.</span><span class="n">primary</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="k">return</span> <span class="kc">None</span>
+    <span class="k">return</span> <span class="n">S3ClientCredentials</span><span class="p">(</span>
+        <span class="n">access_key_id</span><span class="o">=</span><span class="n">sealed</span><span class="o">.</span><span class="n">primary</span><span class="o">.</span><span class="n">key_id</span><span class="p">,</span>
+        <span class="n">secret_access_key</span><span class="o">=</span><span class="n">sealed</span><span class="o">.</span><span class="n">primary</span><span class="o">.</span><span class="n">secret</span><span class="p">,</span>
+    <span class="p">)</span>
+
+
+<span class="n">primary</span> <span class="o">=</span> <span class="n">DeferredS3Client</span><span class="p">(</span>
+    <span class="n">endpoint</span><span class="o">=</span><span class="s2">"https://storage.provider-a.example"</span><span class="p">,</span>
+    <span class="n">credentials</span><span class="o">=</span><span class="n">primary_credentials</span><span class="p">,</span>
+<span class="p">)</span>
+
+<span class="n">deps</span> <span class="o">=</span> <span class="n">DepsRegistry</span><span class="o">.</span><span class="n">from_modules</span><span class="p">(</span>
+    <span class="n">S3DepsModule</span><span class="p">(</span><span class="n">storages</span><span class="o">=</span><span class="p">{</span><span class="s2">"snapshots"</span><span class="p">:</span> <span class="n">S3StorageConfig</span><span class="p">(</span><span class="n">bucket</span><span class="o">=</span><span class="s2">"snapshots"</span><span class="p">,</span> <span class="n">client</span><span class="o">=</span><span class="n">primary</span><span class="p">)}),</span>
+<span class="p">)</span>
+<span class="n">lifecycle</span> <span class="o">=</span> <span class="n">LifecyclePlan</span><span class="o">.</span><span class="n">from_steps</span><span class="p">(</span><span class="n">routed_client_lifecycle_step</span><span class="p">(</span><span class="s2">"s3_primary"</span><span class="p">,</span> <span class="n">client</span><span class="o">=</span><span class="n">primary</span><span class="p">))</span>
+<span class="n">kms</span><span class="o">.</span><span class="n">on_lock</span><span class="p">(</span><span class="n">primary</span><span class="o">.</span><span class="n">invalidate</span><span class="p">)</span>  <span class="c1"># a re-lock makes the unsealed credentials stale</span>
+</code></pre></div>
+<ul>
+<li><strong>Nothing happens at boot.</strong> Startup builds no client and calls no provider.
+  <code>s3_bucket_lifecycle_step</code> refuses a deferred client; its buckets are created on first write.</li>
+<li><strong>The provider reads as the system.</strong> It runs once for all concurrent callers, with no
+  principal and no tenant bound, and its result serves every later call. A tenant-aware read
+  inside it refuses rather than caching one caller's tenant.</li>
+<li><strong>No credentials, no call.</strong> A provider returning <code>None</code> refuses the call with <code>unavailable</code>
+  (503, retryable), code <code>core.storage.credentials_unavailable</code>. An error the provider raises
+  reaches the caller unchanged: while the keys are locked that is <code>core.crypto.locked</code>, which an
+  unlock screen can key on. A deferred client never falls back to botocore's default chain.
+  Expired credentials, below, refuse with the same code, so on its own it does not mean setup
+  is missing: before showing a setup screen, ask the app whether credentials were ever entered.</li>
+<li><strong>Stale credentials are resolved again</strong>, never reused: after <code>invalidate()</code>, once
+  <code>expires_at</code> is less than <code>refresh_margin</code> (five minutes) away, every <code>refresh_after</code> when
+  set, and after the store rejects them (<code>ExpiredToken</code>, <code>InvalidAccessKeyId</code>, <code>InvalidToken</code>,
+  <code>SignatureDoesNotMatch</code>, or a <code>403</code> to a <code>HEAD</code>, which carries no error code). A rejected call
+  fails and is not retried. A set is never used at or past its <code>expires_at</code>, whatever the
+  margin; one the provider hands over already expired refuses the call with
+  <code>core.storage.credentials_unavailable</code>, and the next call asks again.</li>
+<li><strong>Rotation does not fail calls in flight.</strong> A new set builds a new inner client; an operation
+  already running, such as a long download stream, finishes on the old one, which closes when
+  its last call ends. Calls in flight across a re-lock keep the credentials they started with.</li>
+<li><strong>A presigned URL ends with its credentials.</strong> When the set has an <code>expires_at</code>, a presign's
+  <code>expires_in</code> is cut to the whole seconds the set has left, so the returned <code>expires_at</code> is when
+  the URL really stops working; a scope whose set has less than a second left refuses to sign,
+  with <code>core.storage.credentials_unavailable</code>. Credentials revoked before their <code>expires_at</code> take
+  their URLs with them early, and nothing can predict that.</li>
+<li><strong><code>health()</code> stays ready.</strong> It never calls the provider, and reports <code>("deferred", True)</code>
+  unless a live inner client with current credentials answers instead: a readiness probe that
+  held traffic until the first resolution would block the only path that resolves. Credentials
+  that expired, were invalidated or were rejected, by a call or by the probe itself, count as
+  none, so a quiet pod whose set lapsed or was revoked stays in traffic and resolves on its next
+  call. Any other probe failure reports not ready. The <abbr title="Key Management Service">KMS</abbr>'s own <code>health()</code> reports locked keys.</li>
+</ul>
 <h2 id="what-it-provides">What it provides<a class="headerlink" href="#what-it-provides" title="Permanent link">&para;</a></h2>
 <table>
 <thead>
@@ -7106,7 +7256,8 @@ serves by default.</p>
   <code>s3_bucket_lifecycle_step</code> after <code>s3_lifecycle_step</code>. The step needs a plain <code>S3Client</code>: a
   tenant-routed client has no tenant at startup, so its buckets are created on first write.</li>
 <li>The bucket can be a static name or a per-tenant resolver; <code>RoutedS3Client</code> +
-  <code>S3RoutingCredentials</code> cover per-tenant endpoints/credentials.</li>
+  <code>S3RoutingCredentials</code> cover per-tenant endpoints/credentials. Credentials per storage,
+  arriving at runtime, are <code>DeferredS3Client</code>'s.</li>
 <li>Downloads return raw bytes — register the <a href="../fastapi/">FastAPI</a> exception
   handlers so a missing object maps to a 404.</li>
 </ul>

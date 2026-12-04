@@ -11770,6 +11770,9 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 <p><strong>Embeddings from any <code>/v1/embeddings</code> server.</strong> <code>HttpEmbeddingsDepsModule</code> serves <code>ctx.embeddings.provider(spec)</code>, and so vector search, from OpenAI, DashScope's compatible mode, vLLM, TEI or Ollama, with its own client and <code>embeddings_http_lifecycle_step</code>. A reply that does not fit the spec's dimensions is refused.</p>
 </li>
 <li>
+<p><strong>S3 storages can each name a client, with credentials that arrive at runtime.</strong> <code>S3StorageConfig(client=...)</code> serves one storage from another endpoint (the module's <code>client</code> becomes optional; <code>s3_lifecycle_step(client=...)</code> starts a named one). <code>DeferredS3Client</code> asks an app-supplied provider for <code>S3ClientCredentials</code> on first use and again after <code>invalidate()</code>, near <code>expires_at</code>, or after the store rejects them; with none, calls refuse with <code>unavailable</code>, code <code>core.storage.credentials_unavailable</code> (<code>CREDENTIALS_UNAVAILABLE_CODE</code>). Its presigned URLs expire no later than the credentials that signed them.</p>
+</li>
+<li>
 <p><strong>S3 takes temporary credentials.</strong> <code>session_token</code> on <code>s3_lifecycle_step</code>, <code>S3Client.initialize</code>, <code>S3Settings</code> and <code>S3RoutingCredentials</code> goes with the key pair, which it requires. A token passed this way is not refreshed.</p>
 </li>
 <li><strong>An app can check the <code>password</code> factor's secret itself.</strong> A route in <code>AuthnDepsModule(knowledge_factors=...)</code> answers the password re-check and the <code>password</code> second factor through its own <code>KnowledgeFactorPort</code> (<code>KnowledgeFactorDepPort</code>); forze keeps the lockout, the events and <code>amr=pwd</code>. Such a route, and a password route with a <code>password_verifiers</code> entry, needs no <code>kernel.password</code>.</li>
@@ -11816,6 +11819,9 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 </li>
 <li>
 <p><strong>A fine series step after a gap.</strong> A read at a step only raw rows serve is no longer refused once a gap longer than <code>raw_keep</code> leaves hourly rows before it; it answers the rounds since. Each tier is now cut at a bucket boundary of the next, so it may keep up to one bucket longer.</p>
+</li>
+<li>
+<p><strong>A snapshot metrics scrape no longer answers 503 with every worker alive.</strong> A scrape that landed while its worker swept the snapshot directory could find no snapshot, or each one twice and so withheld as shared.</p>
 </li>
 </ul>
 <h3 id="security">Security<a class="headerlink" href="#security" title="Permanent link">&para;</a></h3>

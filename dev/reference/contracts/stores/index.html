@@ -7568,6 +7568,13 @@ on the <a href="../../fastapi-routes/#direct-resumable-uploads">FastAPI route ge
 page. Ranged reads work over chunked-AEAD encrypted objects (only the covering
 chunks are fetched and decrypted); a legacy whole-payload envelope cannot be
 sliced and refuses with <code>core.storage.range_whole_payload_unsupported</code>.</p>
+<p>A storage whose credentials arrive at runtime and has none it can use refuses the call with
+<code>unavailable</code> (503, retryable), code <code>core.storage.credentials_unavailable</code>
+(<code>CREDENTIALS_UNAVAILABLE_CODE</code>); it never falls back to an ambient identity. That covers
+credentials not entered yet, credentials handed over already expired, and an operation whose
+credentials run out before it presigns a URL. The code alone cannot tell these apart, so it is
+no proof that setup is missing. See
+<a href="../../../integrations/s3/#credentials-at-runtime">credentials at runtime</a>.</p>
 <h2 id="implemented-by">Implemented by<a class="headerlink" href="#implemented-by" title="Permanent link">&para;</a></h2>
 <table>
 <thead>
