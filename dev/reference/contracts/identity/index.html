@@ -7250,7 +7250,7 @@ resolves the last:</p>
 <tr>
 <td><code>SourceLimitPort</code></td>
 <td><code>SourceLimitDepKey</code></td>
-<td>the application, for checks of its own: <code>ctx.deps.provide(SourceLimitDepKey)(ctx)</code>, one unrouted limiter per module, the one its password and passkey logins use</td>
+<td>the application, for checks of its own: <code>ctx.deps.provide(SourceLimitDepKey)(ctx)</code>, one unrouted limiter per module, the one its own credential checks use</td>
 </tr>
 </tbody>
 </table>
@@ -7295,7 +7295,7 @@ and then checks eligibility.</p>
 <tr>
 <td><code>SourceLimitPort</code></td>
 <td><code>attempt(address)</code> · <code>forget(address)</code></td>
-<td><code>attempt</code> is an async context manager reserving one failure for the address's source before a check; the yielded <code>SourceAttempt.fail()</code> keeps it, anything else gives it back, and an address of <code>None</code> admits and counts nothing. Refusal: <code>source_limited</code> (<code>throttled</code>, <code>details["retry_at"]</code>); a login refused this way emits <code>SOURCE_LIMITED</code> with <code>details["source"]</code>. <code>forget</code> clears the source's current window</td>
+<td><code>attempt</code> is an async context manager reserving one failure for the address's source before a check; the yielded <code>SourceAttempt.fail()</code> keeps it, anything else gives it back, and an address of <code>None</code> admits and counts nothing. Refusal: <code>source_limited</code> (<code>throttled</code>, <code>details["retry_at"]</code>); a forze check refused this way emits <code>SOURCE_LIMITED</code> with <code>details["source"]</code>, and a check other than a login <code>details["stage"]</code>. <code>forget</code> clears the source's current window</td>
 </tr>
 </tbody>
 </table>
@@ -7776,7 +7776,7 @@ the shipped default and yours never race:</p>
 <tr>
 <td><code>SourceLimitDepKey</code></td>
 <td><code>AuthnDepsModule.source_limit</code>, unrouted</td>
-<td>the module's logins keep its own limiter; register another only for checks of your own, with <code>source_limit</code> unset</td>
+<td>the module's checks keep its own limiter; register another only for checks of your own, with <code>source_limit</code> unset</td>
 </tr>
 <tr>
 <td><code>RevocationStatesDepKey</code> · <code>PrincipalEpochDepKey</code></td>

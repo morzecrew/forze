@@ -7624,7 +7624,10 @@ instead of the password account, see <a href="#your-own-knowledge-factor">Your o
 A principal
 without a password account counts on its principal key alone, and so do a TOTP code and a
 passkey, which have no login string: wrong ones lock re-checks, not the password login. A code is accepted
-once, so one already used to confirm or re-check is refused. <code>AuthnDepsModule</code> refuses
+once, so one already used to confirm or re-check is refused. With a
+<a href="#limits-per-source">source limit</a> and a client address, every re-check, whatever its factor,
+also spends its source's budget, ahead of the lockout: a wrong one keeps its unit, and a source
+over its limit answers 429 <code>source_limited</code> before any lockout key is read. <code>AuthnDepsModule</code> refuses
 <code>reauthentication</code> routes without <code>lockout</code> (<code>reauthentication_lockout_missing</code>) unless you pass
 <code>acknowledge_no_lockout=True</code>, and routes missing from <code>token_lifecycle</code>
 (<code>reauthentication_token_lifecycle_missing</code>).</p>
@@ -7672,6 +7675,10 @@ once, so one already used to confirm or re-check is refused. <code>AuthnDepsModu
 <tr>
 <td>a locked principal</td>
 <td><code>login_locked</code> (429)</td>
+</tr>
+<tr>
+<td>a source over its <a href="#limits-per-source">limit</a></td>
+<td><code>source_limited</code> (429)</td>
 </tr>
 <tr>
 <td>a session revoked, rotated or expired since the token was issued</td>
@@ -7801,8 +7808,10 @@ stores secrets in the clear. A sealing adapter refuses a plain row and the rever
 (<code>totp_secret_unreadable</code>), so a development row never reaches production silently.</p>
 <p><strong>Lockout.</strong> A code holds about 20 bits, so wrong confirmations count on the module's
 <code>lockout</code>, keyed per principal. Once locked, a confirmation answers <code>login_locked</code> (429)
-before the code is checked. Without <code>lockout</code> the module is refused, unless
-<code>TotpConfig(acknowledge_no_lockout=True)</code>.</p>
+before the code is checked. With a <a href="#limits-per-source">source limit</a> and a client address, a
+confirmation spends its source's budget first: a wrong code keeps its unit, and a source over
+its limit answers <code>source_limited</code> (429) before the lockout is read. Without <code>lockout</code> the
+module is refused, unless <code>TotpConfig(acknowledge_no_lockout=True)</code>.</p>
 <p><strong>Storage.</strong> Three tenant-unaware, sensitive documents: <code>authn_challenges</code> (pending
 enrolments), <code>authn_totp_credentials</code> and <code>authn_recovery_codes</code>; on Postgres, create them
 from <a href="../../recipes/provision-identity-postgres/#second-factors">the recipe</a>. Catalogue them with
@@ -7952,13 +7961,19 @@ whoever holds that password can enrol their own authenticator and get in. Have u
 before you switch the mode to <code>required</code>.</p>
 <p><strong>Lockout.</strong> A ticket carries the first factor's lockout key, the password login's or the
 passkey's, so wrong second factors count on the same key as wrong first factors, and enough
-of them lock that login itself. A wrong password after a passkey also counts on the keys of
+of them lock that login itself. With a <a href="#limits-per-source">source limit</a> and a client
+address, that login counted on its (login, source) pair, so the ticket counts on the pair
+instead: wrong second factors lock that login from that source, as wrong first factors from it
+would, and events still carry the login's own key. A wrong password after a passkey also counts on the keys of
 the account's logins, as a failed login does, or with a <a href="#limits-per-source">source limit</a> and
 a client address on their backstops, which completing the login never resets. They
 also count on the principal's own key, which every login of the account shares, as
 <code>reauthenticate</code> does, so starting tickets under the username and then the email buys no more
-guesses. Only the step that completes the login resets the login key: a right password between
-wrong codes does not. The principal's key only expires with its window. Without
+guesses. Only the step that completes the login resets the login key, or its pair, which it
+also makes familiar: a right password between wrong codes does not. The principal's key only
+expires with its window. Each verification also spends its source's budget, ahead of the
+lockout: a wrong factor keeps its unit, and a source over its limit answers <code>source_limited</code>
+(429). Without
 <code>lockout</code> the module is refused (<code>mfa_lockout_missing</code>) unless you pass
 <code>acknowledge_no_lockout=True</code>, and so are <code>mfa</code> routes missing from <code>token_lifecycle</code>
 (<code>mfa_token_lifecycle_missing</code>) or from both <code>totp</code> and <code>webauthn</code> without enabling the
@@ -8488,17 +8503,22 @@ behind a proxy it needs <a href="../fastapi/#the-client-address"><code>trusted_p
 address or an IPv6 /64 (<code>ipv4_prefix</code>, <code>ipv6_prefix</code>), after an IPv4-mapped address is
 unmapped. A call with no address, such as any surface other than HTTP, is admitted and counted
 nowhere, so it behaves exactly as without a source limit.</p>
-<p><strong>How it counts.</strong> Each password and passkey login reserves one failure for its source before
-the check runs, and the check is refused when the reservation would pass <code>threshold</code>. A wrong
-credential keeps its unit, and so does a refused attempt: the source is at its limit already,
+<p><strong>How it counts.</strong> Each credential check forze runs reserves one failure for its source before
+the check runs: a password or passkey login, the current password of a password change, a
+reauthentication with any factor, a TOTP confirmation and a second factor. The check is refused
+when the reservation would pass <code>threshold</code>. A failure the lockout counts keeps its unit, a
+wrong credential above all, and so does a refused attempt: the source is at its limit already,
 and a burst past it stays refused until the window ends. A success, a lockout refusal and an
-infrastructure error give the unit back. Because the count goes up first, no number of concurrent
+infrastructure error give the unit back. API keys, access tokens and reset tokens are not
+limited: each carries far more entropy than a guesser could cover. Because the count goes up first, no number of concurrent
 requests from one source gets more than <code>threshold</code> failed checks in a window, on one process
 or across a fleet. Windows are fixed. A success never resets a source.</p>
 <p><strong>The refusal.</strong> A source over its limit gets <code>throttled</code>, code <code>source_limited</code> (HTTP 429), with
 <code>details["retry_at"]</code> at the window's end, which the edge sends as <code>Retry-After</code>. The refusal
 runs before the lockout and the verifier, so it reads no account counter. It emits
-<code>SOURCE_LIMITED</code> with <code>details["source"]</code>, the first 16 hex characters of the source's digest.
+<code>SOURCE_LIMITED</code> with <code>details["source"]</code>, the first 16 hex characters of the source's digest;
+a check other than a login adds <code>details["stage"]</code>: <code>password_change</code>, <code>reauthenticate</code>,
+<code>totp_confirmation</code> or <code>second_factor</code>.
 The default threshold of 20 is four lockouts' worth: a carrier NAT, an office or a VPN exit
 puts many people behind one IPv4 address, and a stranger there spends their budget.</p>
 <p><strong>What it changes in the lockout.</strong> With <code>lockout</code> set too, a login with an address counts its
@@ -8508,9 +8528,10 @@ sources still cannot guess one login without limit. A completed login resets its
 the backstop, and makes the pair familiar for <code>familiar_for</code> (30 days, restarted by each
 completed login). A familiar pair skips the backstop check, though its failures still count
 toward it, so the owner keeps logging in from a known network while strangers fill the
-backstop. On a route with a multi-factor policy the first factor's pass resets the pair and makes
-it familiar, since the second factor completes the login on another call; second-factor failures
-count on the ticket's keys as before. On a new network during such an attack the owner meets the
+backstop. On a route with a multi-factor policy the ticket counts on the first factor's pair, so
+wrong second factors lock that login from their source alone, and the step completing the login
+resets the pair and makes it familiar; a right first factor between wrong second factors clears
+neither. On a new network during such an attack the owner meets the
 backstop; a passkey is the way in, since it counts on its own credential, not the login. Counts already on bare login
 keys stop applying to calls with an address, and anything reading lockout counters directly
 sees new keys. A password checked outside a login with an address (the current password of a
@@ -8518,8 +8539,8 @@ password change, a reauthentication, a password second factor after a passkey) c
 backstop of each login the account accepts, not on their bare keys, so a valid session or a
 passkey holder gets no guesses beyond the backstop. A pass never resets it, and no source is
 familiar there: while strangers hold the backstop, the owner still logs in from a known
-network but passes those checks only after the window. Principal keys, ticket keys and the
-other second factors count on the lockout as before.</p>
+network but passes those checks only after the window. Principal keys and the other second
+factors count on the lockout as before.</p>
 <p><strong>Stores.</strong> Without <code>source_limit_counter_route</code> the counts live in a bounded in-process store,
 one per module, holding up to <code>max_sources</code> sources (65,536 by default) and dropping the least
 recently used. It suits one process and a modest population: a client rotating through more
@@ -8553,7 +8574,7 @@ office. A check in flight when its source is cleared, or dropped from the in-pro
 returns its reservation to the newest count when it succeeds, and frees one failed attempt
 there. Each clearing lets up to <code>threshold</code> more checks start, so repeated clearings in one
 window add up. <code>MockDepsModule(source_limit=..., source_limit_counter_route=...)</code> wires the same
-limiter around the mock's password logins.</p>
+limiter around the mock's password logins, password changes and re-checks.</p>
 <p><strong>What an address costs.</strong> A source is stored only as a pseudonymous digest, in counter keys and
 in events. The source limit adds no log field; the access log already records the raw address.</p>
 <h2 id="check-sessions-and-api-keys-from-redis">Check sessions and API keys from Redis<a class="headerlink" href="#check-sessions-and-api-keys-from-redis" title="Permanent link">&para;</a></h2>
