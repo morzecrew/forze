@@ -109,6 +109,19 @@ async def test_another_origin_is_not_answered(origin: str) -> None:
     assert (await _preflight(_app(), origin)).status_code == 400
 
 
+async def test_an_entry_with_its_default_port_answers_the_browsers_origin() -> None:
+    app = FastAPI()
+    app.add_middleware(
+        AllowlistCORSMiddleware,  # type: ignore[arg-type]
+        allowed_origins=["https://app.example.com:443"],
+    )
+
+    preflight = await _preflight(app, "https://app.example.com")
+
+    assert preflight.status_code == 200
+    assert preflight.headers["access-control-allow-origin"] == "https://app.example.com"
+
+
 async def test_an_error_response_exposes_its_code() -> None:
     response = await _get(_app(), "/boom", "https://app.example.com")
 

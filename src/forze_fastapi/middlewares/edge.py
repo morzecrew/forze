@@ -26,6 +26,7 @@ from ..security.value_objects import (
     _SAFE_METHODS,  # pyright: ignore[reportPrivateUsage]
     OriginAllowlist,
     _normalize_origin,  # pyright: ignore[reportPrivateUsage]
+    _scheme_of,  # pyright: ignore[reportPrivateUsage]
     origin_authority,
 )
 from ._routes import iter_effective_routes, iter_mounted_apps, request_paths
@@ -186,6 +187,16 @@ def _own_origins(origins: frozenset[str]) -> frozenset[str]:
             "Host. List a dev server's range in cross_origins."
         )
 
+    # Parsing drops a default port, so only the entry as written still shows one.
+    for entry in sorted(origins):
+        _, port = cast("tuple[str, int | None]", origin_authority(entry))
+
+        if port is not None and port == _DEFAULT_PORTS.get(_scheme_of(entry)):
+            raise exc.configuration(
+                f"EdgeGuardMiddleware.origins entry {entry!r} names its default port, and a "
+                "browser never sends it in Origin: write it without the port"
+            )
+
     default_port_hosts: dict[str, str] = {}
 
     for origin in sorted(parsed.exact):
@@ -195,12 +206,6 @@ def _own_origins(origins: frozenset[str]) -> frozenset[str]:
         if scheme not in _DEFAULT_PORTS:
             raise exc.configuration(
                 f"EdgeGuardMiddleware.origins entry {origin!r} is not an http or https origin"
-            )
-
-        if port == _DEFAULT_PORTS[scheme]:
-            raise exc.configuration(
-                f"EdgeGuardMiddleware.origins entry {origin!r} names its default port, and a "
-                "browser never sends it in Origin: write it without the port"
             )
 
         if port is None:
