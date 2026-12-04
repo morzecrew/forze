@@ -213,14 +213,14 @@ def test_the_identity_indexes_render_as_required() -> None:
     ("name", "keys"),
     [
         ("authn_api_key_accounts", [("key_hash",), ("principal_id",)]),
-        ("authn_token_sessions", [("refresh_digest",), ("principal_id",)]),
+        ("authn_token_sessions", [("refresh_digest",), ("principal_id",), ("expires_at",)]),
     ],
 )
 def test_a_table_read_by_a_lookup_renders_its_index(
     name: str, keys: list[tuple[str, ...]]
 ) -> None:
-    # Every API-key request and token refresh finds its row by these columns. Recommended:
-    # a table without one is slower, never wrong.
+    # Every API-key request and token refresh finds its row by these columns, and the purge of
+    # expired sessions by `expires_at`. Recommended: a table without one is slower, never wrong.
     shape = document_shape(_schema_spec({str(spec.name): spec for spec in _SPECS}[name]))
 
     assert [(i.keys, i.unique, i.required) for i in shape.indexes] == [

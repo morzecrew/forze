@@ -7,7 +7,7 @@ from uuid import UUID
 import attrs
 
 from forze.application.contracts.document import DocumentCommandPort, DocumentQueryPort
-from forze.base.exceptions import CoreException, ExceptionKind
+from forze.base.exceptions import CoreException
 from forze.base.primitives import utcnow
 from forze_identity._secure_spec import forbid_cache_and_history
 
@@ -154,37 +154,3 @@ class AuthnChallengeStore:
                 return None
 
             raise
-
-
-# ....................... #
-
-
-async def purge_expired_challenges(
-    qry: DocumentQueryPort[ReadAuthnChallenge],
-    cmd: ChallengeCommands,
-    *,
-    limit: int,
-) -> int:
-    """Delete up to *limit* challenges past their expiry; how many were deleted.
-
-    ``0`` when another purge deleted some of them first: they are left to it, so the tick ends.
-    """
-
-    page = await qry.find_many(
-        filters={"$values": {"expires_at": {"$lte": utcnow()}}},
-        pagination={"limit": limit},
-        sorts={"expires_at": "asc"},
-    )
-
-    if page.hits:
-        try:
-            await cmd.kill_many([row.id for row in page.hits])
-
-        except CoreException as error:
-            # Another replica's purge deleted some of these first; the rest are left to it.
-            if error.kind is not ExceptionKind.NOT_FOUND:
-                raise
-
-            return 0
-
-    return len(page.hits)
