@@ -12,6 +12,7 @@ import attrs
 from forze.application._logger import logger
 from forze.application.contracts.inventory import (
     FrozenSpecRegistry,
+    InventoryRouteGuard,
     inventory_route_guard,
     reconcile_specs,
 )
@@ -40,7 +41,7 @@ from .context.transaction import AfterCommitErrorHandler
 from .deps import FrozenDepsRegistry
 from .lifecycle import FrozenLifecyclePlan
 from .lifecycle.run import DRAIN_PHASE_CANCEL_GRACE_SECONDS, run_drain_phases
-from .posture import ProductionPosture
+from .posture import ProductionPosture, WiringFinding
 
 # ----------------------- #
 
@@ -108,8 +109,9 @@ class ExecutionRuntime:
     deps: FrozenDepsRegistry = attrs.field(factory=FrozenDepsRegistry)
     """Registry for building and freezing dependency providers."""
 
-    lifecycle: FrozenLifecyclePlan = attrs.field(factory=FrozenLifecyclePlan)
-    """Plan for startup and shutdown hooks."""
+    _lifecycle: FrozenLifecyclePlan = attrs.field(factory=FrozenLifecyclePlan, alias="lifecycle")
+    """Plan for startup and shutdown hooks, as passed; :attr:`lifecycle` reads it with the steps
+    the deps modules contribute."""
 
     cache_resolved_operations: bool = True
     """Memoize resolved operations per scope (build once per op, then reuse).
@@ -137,8 +139,10 @@ class ExecutionRuntime:
     by its author (``forze_identity`` alone binds nineteen document specs it inherits), so
     "did I forget one?" is a question no author can answer by eye.
 
-    ``None`` (default) skips the check entirely, so existing apps are untouched. Portable
-    export refuses to run without an inventory: it cannot export what it cannot enumerate.
+    ``None`` (default) skips the check entirely. Portable export refuses to run without an
+    inventory: it cannot export what it cannot enumerate. Deps modules that add startup steps
+    are given it (see :class:`~forze.application.execution.LifecycleContributor`): with it,
+    Postgres validates forze's own document tables at startup.
 
     Declaring one also installs the **resolve-time guard**: every configurable resolution
     of an inventoried plane must name a catalogued route, whatever the provider's shape —
@@ -294,8 +298,8 @@ class ExecutionRuntime:
 
     posture: ProductionPosture | None = None
     """Optional :class:`~forze.application.execution.ProductionPosture`, evaluated when the runtime
-    is constructed — together with the deps modules' own safety findings — and refusing it on any
-    finding. The floor under :func:`~forze.application.execution.check_wiring`, which an
+    is constructed — together with the deps modules' own safety findings and the startup checks
+    they expect that no lifecycle step covers — and refusing it on any finding. The floor under :func:`~forze.application.execution.check_wiring`, which an
     application may never call. ``None`` (default) checks nothing."""
 
     # ....................... #
@@ -307,22 +311,46 @@ class ExecutionRuntime:
     )
     """Per-scope execution context."""
 
-    __guarded_deps: OnceCell[FrozenDepsRegistry] = attrs.field(
+    __scope_deps: OnceCell[FrozenDepsRegistry] = attrs.field(
         factory=OnceCell,
         repr=False,
         init=False,
         eq=False,
     )
-    """The deps registry with the resolve-time inventory guard attached (set at
-    construction when :attr:`spec_registry` is declared; unset otherwise — scopes then
-    resolve from :attr:`deps` as-is). A cell, not a rebound field: the runtime is frozen."""
+    """The deps registry scopes resolve from (see :attr:`scope_deps`), set at construction.
+    A cell, not a rebound field: the runtime is frozen."""
+
+    __plan: FrozenLifecyclePlan = attrs.field(
+        default=attrs.Factory(lambda self: self._contributed_plan(), takes_self=True),
+        repr=False,
+        init=False,
+        eq=False,
+    )
+    """The lifecycle plan with the steps the deps modules contribute (see :attr:`lifecycle`)."""
+
+    __unmet: tuple[WiringFinding, ...] = attrs.field(
+        default=attrs.Factory(lambda self: self._unmet_expectations(), takes_self=True),
+        repr=False,
+        init=False,
+        eq=False,
+    )
+    """The deps modules' startup expectations no step of :attr:`lifecycle` covers."""
 
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
+        findings = (*self.deps.posture_findings, *self.__unmet)
+
         # First: a deployment the posture refuses should not get as far as the lifecycle checks.
         if self.posture is not None:
-            self.posture.enforce(self.deps.posture_findings)
+            self.posture.enforce(findings)
+
+        if self.__unmet and (self.posture is None or not self.posture.is_production):
+            logger.warning(
+                "Startup leaves %s check(s) unwired, which a production posture refuses:\n%s",
+                len(self.__unmet),
+                "\n".join(f"  - {finding.render()}" for finding in self.__unmet),
+            )
 
         if self.deployment is DeploymentProfile.FLEET:
             if offending := sorted(
@@ -353,11 +381,66 @@ class ExecutionRuntime:
                 + ". Run each as a separate long-running worker instead.",
             )
 
-        self._reconcile_spec_registry()
+        guard = self._reconcile_spec_registry()
+        scope_deps = self.deps
+
+        if guard is not None:
+            scope_deps = attrs.evolve(scope_deps, inventory_guard=guard)
+
+        if self.__unmet:
+            # Carried to every scope's deps, where check_wiring reads module findings.
+            scope_deps = attrs.evolve(scope_deps, posture_findings=findings)
+
+        self.__scope_deps.set(scope_deps)
 
     # ....................... #
 
-    def _reconcile_spec_registry(self) -> None:
+    def _contributed_plan(self) -> FrozenLifecyclePlan:
+        """The plan passed, with each contributing deps module's steps added."""
+
+        return self._lifecycle.with_steps(
+            *(
+                step
+                for contributor in self.deps.lifecycle_contributors
+                for step in contributor.lifecycle_steps(self.spec_registry, self._lifecycle)
+            )
+        )
+
+    def _unmet_expectations(self) -> tuple[WiringFinding, ...]:
+        """Each contributing module's findings for the plan with every contributed step."""
+
+        unmet: dict[tuple[str, str], WiringFinding] = {}
+
+        for contributor in self.deps.lifecycle_contributors:
+            for finding in contributor.startup_expectations(self.spec_registry, self.__plan):
+                unmet.setdefault((finding.target, finding.rule), finding)
+
+        return tuple(unmet.values())
+
+    # ....................... #
+
+    @property
+    def lifecycle(self) -> FrozenLifecyclePlan:
+        """Plan for startup and shutdown hooks: the plan passed, with the steps the deps modules
+        contribute (see :class:`~forze.application.execution.LifecycleContributor`)."""
+
+        return self.__plan
+
+    @property
+    def scope_deps(self) -> FrozenDepsRegistry:
+        """The deps registry every scope resolves from: :attr:`deps`, with the inventory guard
+        when :attr:`spec_registry` is declared, and with the startup checks no lifecycle step
+        provides among its findings.
+
+        Resolve this one for a :func:`~forze.application.execution.check_wiring` context, so the
+        check reports what a scope would see.
+        """
+
+        return self.__scope_deps.peek() or self.deps
+
+    # ....................... #
+
+    def _reconcile_spec_registry(self) -> InventoryRouteGuard | None:
         """Check the declared inventory against what is actually bound.
 
         Runs at construction because this is the only place that holds both halves: the frozen
@@ -368,7 +451,7 @@ class ExecutionRuntime:
         """
 
         if self.spec_registry is None:
-            return
+            return None
 
         warnings = reconcile_specs(
             self.spec_registry,
@@ -381,17 +464,10 @@ class ExecutionRuntime:
 
         # The resolve-time half: registration-time reconciliation cannot see per-route
         # completeness through a plain (routeless) provider, so the guard checks every
-        # configurable resolution's route against the inventory instead. Memoized into
-        # the cell here — construction is the one place holding both halves — and read
-        # by ``create_context``, so every scope this runtime mints resolves guarded.
-        self.__guarded_deps.set(
-            attrs.evolve(
-                self.deps,
-                inventory_guard=inventory_route_guard(
-                    self.spec_registry, allow_unregistered=self.allow_unregistered
-                ),
-            )
-        )
+        # configurable resolution's route against the inventory instead. Attached to the
+        # scope deps at construction — the one place holding both halves — so every scope
+        # this runtime mints resolves guarded.
+        return inventory_route_guard(self.spec_registry, allow_unregistered=self.allow_unregistered)
 
     # ....................... #
 
@@ -537,8 +613,7 @@ class ExecutionRuntime:
 
         logger.info("Creating execution context")
 
-        # The guarded registry when an inventory is declared, the plain one otherwise.
-        resolved_deps = (self.__guarded_deps.peek() or self.deps).resolve()
+        resolved_deps = self.scope_deps.resolve()
 
         ctx = ExecutionContext(
             deps=resolved_deps,

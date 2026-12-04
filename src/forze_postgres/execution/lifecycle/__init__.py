@@ -2,7 +2,7 @@
 counter purge, delivery log retention)."""
 
 from ..deps.document_binding import postgres_document_schema_spec_for_binding
-from .capabilities import POSTGRES_CLIENT_CAPABILITY
+from .capabilities import POSTGRES_CLIENT_CAPABILITY, POSTGRES_MIGRATIONS_CAPABILITY
 from .catalog_warmup import (
     PostgresCatalogWarmupHook,
     postgres_catalog_warmup_lifecycle_step,
@@ -35,6 +35,7 @@ from .pool import (
 
 __all__ = [
     "POSTGRES_CLIENT_CAPABILITY",
+    "POSTGRES_MIGRATIONS_CAPABILITY",
     "DeliveryLogRotation",
     "PostgresLifecycleModule",
     "PostgresCatalogWarmupHook",

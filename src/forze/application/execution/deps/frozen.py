@@ -28,7 +28,7 @@ from forze.application.execution.tracing import (
 from forze.base.primitives import StrKey
 
 from ..interception import PortInterceptorChain
-from ..posture import WiringFinding
+from ..posture import LifecycleContributor, WiringFinding
 from .port_instrumentation import (
     maybe_wrap_configurable,
     maybe_wrap_document_hook,
@@ -84,6 +84,11 @@ class FrozenDepsRegistry:
     """Safety findings the registry's deps modules reported when it was frozen (see
     :class:`~forze.application.execution.posture.PostureAware`) — warnings until a production
     posture reads them, refusals after."""
+
+    lifecycle_contributors: tuple[LifecycleContributor, ...] = ()
+    """The deps modules that add startup steps and expectations (see
+    :class:`~forze.application.execution.posture.LifecycleContributor`), collected when the
+    registry was frozen. Wiring passed as built ``Deps`` carries no module, so it adds none."""
 
     # ....................... #
 
