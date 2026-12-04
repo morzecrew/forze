@@ -14,6 +14,7 @@ from .ports import (
 )
 from .specs import StorageSpec
 from .value_objects import (
+    CREDENTIALS_UNAVAILABLE_CODE,
     OVERWRITE_PRECONDITION_FAILED_CODE,
     RANGE_NOT_SATISFIABLE_CODE,
     RANGE_WHOLE_PAYLOAD_UNSUPPORTED_CODE,
@@ -47,6 +48,7 @@ __all__ = [
     "StoredObjectPage",
     "DownloadedObject",
     "ObjectHead",
+    "CREDENTIALS_UNAVAILABLE_CODE",
     "OVERWRITE_PRECONDITION_FAILED_CODE",
     "RANGE_NOT_SATISFIABLE_CODE",
     "READ_PRECONDITION_FAILED_CODE",
