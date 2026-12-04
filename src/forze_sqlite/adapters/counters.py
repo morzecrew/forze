@@ -210,6 +210,8 @@ class SqliteCounter(CounterPort, CounterAdminPort):
 
     async def _bump(self, by: int, suffix: str | None, ttl: timedelta | None, op: str) -> int:
         validate_counter_ttl(ttl)
+        # The step too, not only the sum: -1 plus a step past the largest value lands inside.
+        validate_counter_value(by, operation=op)
 
         if by == 0:
             ref = await self._ref(suffix)

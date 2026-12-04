@@ -7,11 +7,18 @@ import sqlite3
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 from uuid import uuid4
 
 import pytest
 
-from forze.application.contracts.counter import CounterSpec, counter_capabilities
+from forze.application.contracts.counter import (
+    COUNTER_MAX_VALUE,
+    COUNTER_MIN_VALUE,
+    COUNTER_VALUE_OUT_OF_RANGE_CODE,
+    CounterSpec,
+    counter_capabilities,
+)
 from forze.application.contracts.crypto.deps import KeyringDepKey
 from forze.base.exceptions import CoreException, ExceptionKind, exc
 from forze.base.primitives import FrozenTimeSource, bind_time_source
@@ -148,6 +155,29 @@ async def test_a_sub_millisecond_ttl_outlives_the_write_that_sets_it(
 
         clock.instant += timedelta(milliseconds=1)
         assert await counter.incr(by=0, suffix="s") == 0
+
+
+@pytest.mark.parametrize(
+    "step",
+    [
+        lambda counter: counter.incr(by=COUNTER_MAX_VALUE + 1, suffix="s"),
+        lambda counter: counter.incr_batch(size=COUNTER_MAX_VALUE + 1, suffix="s"),
+        lambda counter: counter.decr(by=COUNTER_MIN_VALUE, suffix="s"),
+    ],
+    ids=["incr", "incr_batch", "decr"],
+)
+async def test_a_step_outside_the_range_is_refused_even_when_the_sum_is_inside(
+    store: SqliteStoreHarness, step: Any
+) -> None:
+    counter = store.ctx.counter(SPEC)
+    await counter.reset(-1, suffix="s")
+
+    # -1 plus the step is the largest value, so only checking the step itself refuses it.
+    with pytest.raises(CoreException) as refused:
+        await step(counter)
+
+    assert refused.value.code == COUNTER_VALUE_OUT_OF_RANGE_CODE
+    assert await counter.incr(by=0, suffix="s") == -1
 
 
 async def test_a_counter_moved_to_another_ref_does_not_open(tmp_path: Path) -> None:
