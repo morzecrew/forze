@@ -825,6 +825,15 @@ class TestOriginAllowlist:
 
         assert frame["type"] == "error"
 
+    def test_an_entry_with_its_default_port_admits_the_browsers_origin(self) -> None:
+        client, _ = _build(allowed_origins=["https://app.example.com:443"])
+
+        with client.websocket_connect(
+            "/realtime/ws", headers={"Origin": "https://app.example.com"}
+        ) as ws:
+            ws.send_text(json.dumps({"type": "nope"}))
+            assert ws.receive_json()["type"] == "error"
+
     def test_missing_origin_is_a_non_browser_client_and_passes(self) -> None:
         client, _ = _build(allowed_origins=["https://app.example.com"])
 
@@ -860,7 +869,13 @@ class TestOriginAllowlist:
         assert caught.value.code == 1008
 
     @pytest.mark.parametrize(
-        "entry", ["app.example.com", "https://app.example.com:*", "http://localhost:9-1"]
+        "entry",
+        [
+            "app.example.com",
+            "https://app.example.com:*",
+            "http://localhost:9-1",
+            "https://*.example.com",
+        ],
     )
     def test_a_malformed_entry_is_refused_at_attach(self, entry: str) -> None:
         # It would otherwise never match, refusing the frontend it was meant to admit.
