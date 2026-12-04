@@ -25,6 +25,9 @@ from forze.base.primitives import JsonDict
 
 _TAG: Final = "$"
 
+_UNORDERED: Final = frozenset({"s", "fs", "m"})
+"""Tags whose members are listed in whatever order the value iterated in."""
+
 # Checked in order: a datetime is a date, and an enum may also be a str or an int.
 _ENCODE: Final[tuple[tuple[type[Any], str, Callable[[Any], Any]], ...]] = (
     (UUID, "u", str),
@@ -107,13 +110,39 @@ def _decode(value: Any) -> Any:
 # ....................... #
 
 
+def _canonical(value: Any) -> Any:
+    """Encoded *value* with the members of each set, and the pairs of each mapping with keys
+    that are not strings, in one order."""
+
+    if isinstance(value, list):
+        return [_canonical(x) for x in value]  # pyright: ignore[reportUnknownVariableType]
+
+    if isinstance(value, dict):
+        if list(value) == [_TAG] and value[_TAG][0] in _UNORDERED:  # pyright: ignore[reportUnknownArgumentType]
+            tag, inner = value[_TAG]
+            members = [_canonical(x) for x in inner]
+
+            return {_TAG: [tag, sorted(members, key=lambda x: json.dumps(x, sort_keys=True))]}
+
+        return {k: _canonical(x) for k, x in value.items()}  # pyright: ignore[reportUnknownVariableType]
+
+    return value
+
+
+# ....................... #
+
+
 def encode_payload(mapping: Mapping[str, Any], *, sort_keys: bool = False) -> bytes:
     """*mapping* as compact JSON, each value tagged with its type where JSON has none.
 
-    :param sort_keys: Write every mapping's keys in order, so equal mappings give equal bytes.
+    :param sort_keys: Write every mapping's keys, every set's members and the pairs of every
+        mapping with keys that are not strings in order, so equal values give equal bytes:
+        for comparing values, as a stored payload keeps the order it was given.
     """
 
-    return json.dumps(_encode(mapping), separators=(",", ":"), sort_keys=sort_keys).encode()
+    encoded = _canonical(_encode(mapping)) if sort_keys else _encode(mapping)
+
+    return json.dumps(encoded, separators=(",", ":"), sort_keys=sort_keys).encode()
 
 
 # ....................... #

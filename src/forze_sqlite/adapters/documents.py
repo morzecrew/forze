@@ -61,6 +61,9 @@ from ..kernel.sealed import ROW_UNREADABLE_CODE, SealedFile, id_ref, ref_id
 _CHUNK: Final = 500
 """Refs bound in one ``IN (...)``, under SQLite's limit on bound parameters."""
 
+_SERIALIZED: Final = object()
+"""Tags a unique key's member held as its canonical bytes; equal to no stored value."""
+
 
 # ....................... #
 
@@ -512,15 +515,23 @@ def _index_key(row: Mapping[str, Any], index: DocumentIndex) -> tuple[Any, ...] 
     if index.skip_null and any(value is None for value in values):
         return None
 
-    key = tuple(instant_key(value) for value in values)
+    return tuple(_hashable(instant_key(value)) for value in values)
+
+
+# ....................... #
+
+
+def _hashable(value: Any) -> Any:
+    """*value*, or when it does not hash its canonical bytes, tagged so that they never equal a
+    stored ``bytes`` value."""
 
     try:
-        hash(key)
+        hash(value)
 
     except TypeError:
-        return (encode_payload({"k": list(key)}, sort_keys=True),)
+        return (_SERIALIZED, encode_payload({"v": value}, sort_keys=True))
 
-    return key
+    return value
 
 
 # ....................... #

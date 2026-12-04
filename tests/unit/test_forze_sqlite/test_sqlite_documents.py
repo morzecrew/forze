@@ -6,6 +6,7 @@ import asyncio
 import os
 import sqlite3
 import stat
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 from uuid import uuid4
 
@@ -215,6 +216,42 @@ def test_equal_mappings_in_another_key_order_hold_one_unique_value() -> None:
     second = _index_key({"meta": {"b": [{"y": 2, "x": 1}], "a": 1}}, index)
 
     assert first == second
+
+
+def test_equal_unhashable_values_in_another_order_hold_one_unique_value() -> None:
+    from forze_sqlite.adapters.documents import _index_key  # pyright: ignore[reportPrivateUsage]
+
+    index = DocumentIndex(fields=("meta",), unique=True)
+    # 1 and 9 share a slot in a small set, so each set lists them in the order they were added.
+    pairs = [
+        ({1: "a", 2: "b", "c": [3]}, {"c": [3], 2: "b", 1: "a"}),
+        ({"tags": {1, 9}}, {"tags": {9, 1}}),
+        ([frozenset({1, 9})], [frozenset({9, 1})]),
+    ]
+
+    for first, second in pairs:
+        assert _index_key({"meta": first}, index) == _index_key({"meta": second}, index), first
+
+
+def test_an_unhashable_value_never_takes_the_unique_value_of_a_stored_one() -> None:
+    from forze_sqlite.adapters.documents import _index_key  # pyright: ignore[reportPrivateUsage]
+
+    index = DocumentIndex(fields=("key",), unique=True)
+
+    # Each bytes value is what serializing the list next to it once wrote.
+    assert _index_key({"key": [1]}, index) != _index_key({"key": b'{"k":[[1]]}'}, index)
+    assert _index_key({"key": {"a": 1}}, index) != _index_key({"key": b'{"v":{"a":1}}'}, index)
+
+
+def test_a_unique_index_over_an_instant_and_an_unhashable_value_keys_both() -> None:
+    from forze_sqlite.adapters.documents import _index_key  # pyright: ignore[reportPrivateUsage]
+
+    index = DocumentIndex(fields=("at", "tags"), unique=True)
+    at = datetime(2026, 1, 1, tzinfo=UTC)
+    same = datetime(2026, 1, 1, 3, tzinfo=timezone(timedelta(hours=3)))
+
+    assert _index_key({"at": at, "tags": [1]}, index) == _index_key({"at": same, "tags": [1]}, index)
+    assert _index_key({"at": at, "tags": [1]}, index) != _index_key({"at": at, "tags": [2]}, index)
 
 
 async def test_concurrent_creates_of_one_unique_value_leave_one_row(store: SqliteStoreHarness) -> None:
