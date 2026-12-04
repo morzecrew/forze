@@ -77,3 +77,7 @@ class WebAuthnCredentialInfo:
 
     is_active: bool = True
     """Whether the passkey is still usable (revocation flips this off)."""
+
+    rp_id: str | None = None
+    """The relying party the passkey works at, the primary's for one registered before relying
+    parties were recorded; ``None`` only where the primary is not known to the adapter."""

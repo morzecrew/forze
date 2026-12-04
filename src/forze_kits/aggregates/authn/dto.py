@@ -186,6 +186,12 @@ class AuthnMfaChallengeRequestDTO(BaseDTO):
     """The factor to prepare: ``webauthn`` starts a passkey assertion, or on an enrolment ticket
     a passkey registration; on an enrolment ticket, ``totp`` starts a TOTP enrolment."""
 
+    origin: str | None = None
+    """The origin of the page the ceremony is for; it picks the relying party when the passkey
+    configuration serves several. The routes fill it from the request's ``Origin`` header when
+    it is unset. It only selects: the browser's answer is checked against the relying party
+    picked."""
+
 
 # ....................... #
 
@@ -437,6 +443,12 @@ class AuthnWebAuthnRegistrationRequestDTO(BaseDTO):
     label: str | None = None
     """Optional human label stored with the passkey (e.g. "Work laptop")."""
 
+    origin: str | None = None
+    """The origin of the page the ceremony is for; it picks the relying party when the passkey
+    configuration serves several. The routes fill it from the request's ``Origin`` header when
+    it is unset. It only selects: the browser's answer is checked against the relying party
+    picked."""
+
 
 # ....................... #
 
@@ -447,6 +459,25 @@ class AuthnWebAuthnLoginRequestDTO(BaseDTO):
     login_hint: str | None = None
     """The login whose passkeys the options list, on a route allowing hints; ``None`` for a
     usernameless login with a discoverable passkey."""
+
+    origin: str | None = None
+    """The origin of the page the ceremony is for; it picks the relying party when the passkey
+    configuration serves several. The routes fill it from the request's ``Origin`` header when
+    it is unset. It only selects: the browser's answer is checked against the relying party
+    picked."""
+
+
+# ....................... #
+
+
+class AuthnReauthenticateBeginRequestDTO(BaseDTO):
+    """DTO starting a passkey check of the current session; a request may also carry none."""
+
+    origin: str | None = None
+    """The origin of the page the ceremony is for; it picks the relying party when the passkey
+    configuration serves several. The routes fill it from the request's ``Origin`` header when
+    it is unset. It only selects: the browser's answer is checked against the relying party
+    picked."""
 
 
 # ....................... #
@@ -505,6 +536,10 @@ class AuthnWebAuthnCredentialDTO(BaseDTO):
 
     is_active: bool
     """Whether the passkey is still usable."""
+
+    rp_id: str | None = None
+    """The relying party the passkey works at; a passkey works only at the one it was
+    registered at."""
 
 
 # ....................... #
