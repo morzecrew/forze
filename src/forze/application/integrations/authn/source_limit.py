@@ -329,8 +329,9 @@ class _InProcessCounter(CounterPort):
     :func:`~forze.base.primitives.utcnow`. Eviction is plain LRU: a source still sending is
     touched by every attempt, and a key from an earlier window is older than any key touched in
     this one. Unlike a counter backend it never goes below zero and a ``decr`` creates nothing,
-    so the give-back of a count evicted while its check was in flight cannot hand the source
-    extra attempts. Single event loop, no awaits inside a verb.
+    so the give-back of a count evicted while its check was in flight lands nowhere, unless the
+    source has a new entry by then: that entry loses one unit, as after a ``forget``. Single
+    event loop, no awaits inside a verb.
     """
 
     max_entries: int
