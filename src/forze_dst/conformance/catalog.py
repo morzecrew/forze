@@ -242,6 +242,52 @@ COUNTER_DIVERGENCES: tuple[PlaneDivergence, ...] = (
     ),
     PlaneDivergence(
         plane="counter",
+        name="step-checked-before-the-write",
+        observed=(
+            EngineBehaviour(
+                engine="mock",
+                behaviour=(
+                    "checked only the sum: incr(by=2**63) from -1 stored 2**63-1, and "
+                    "incr_batch(size=2**63) stored it, then raised OverflowError"
+                ),
+            ),
+            EngineBehaviour(engine="firestore", behaviour="checked only the sum, as the mock did"),
+            EngineBehaviour(
+                engine="sqlite",
+                behaviour="refused the step with counter_value_out_of_range, value unchanged",
+            ),
+            EngineBehaviour(
+                engine="postgres",
+                behaviour=(
+                    "the store refuses: precondition (core.precondition) for a step out of "
+                    "range, internal (postgres_schema_mismatch) for a bool step, value unchanged"
+                ),
+            ),
+            EngineBehaviour(
+                engine="redis",
+                behaviour="the store refuses: infrastructure (core.infrastructure), value unchanged",
+            ),
+            EngineBehaviour(
+                engine="mongo",
+                behaviour="the store refuses: infrastructure (core.infrastructure), value unchanged",
+            ),
+        ),
+        resolution=DivergenceResolution.DECLARED,
+        reason=(
+            "The mock and Firestore add the step in Python, so they now check it before the "
+            "write, as SQLite does, and refuse with the shared code. Postgres, Redis and Mongo "
+            "hand the step to the store, which refuses it and changes nothing, so the battery "
+            "holds there; the kind is the store's own. Unlike a crossing of the ceiling, the "
+            "step is known up front, so those adapters could refuse it the shared way without "
+            "reading error text. Left as a known gap."
+        ),
+        probe=(
+            "tests/unit/test_forze_mock/test_mock_counter_conformance.py::"
+            "test_counter_battery[check_a_step_outside_the_range_is_refused_even_when_the_sum_is_inside]"
+        ),
+    ),
+    PlaneDivergence(
+        plane="counter",
         name="tenant-and-route-live-in-the-key",
         observed=(
             EngineBehaviour(

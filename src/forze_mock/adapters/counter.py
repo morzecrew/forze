@@ -65,6 +65,8 @@ class MockCounterAdapter(_MockCounterBase, CounterPort):
 
     def _bump(self, by: int, suffix: str | None, ttl: timedelta | None, operation: str) -> int:
         validate_counter_ttl(ttl)
+        # The step too, not only the sum: -1 plus a step past the largest value lands inside.
+        validate_counter_value(by, operation=operation)
 
         with self.state.lock:
             key = self._key(suffix)

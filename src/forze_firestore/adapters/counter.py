@@ -286,6 +286,8 @@ class FirestoreCounterAdapter(_FirestoreCounterBase, CounterPort):
 
     async def _step(self, by: int, suffix: str | None, ttl: timedelta | None) -> int:
         validate_counter_ttl(ttl)
+        # The step too, not only the sum: -1 plus a step past the largest value lands inside.
+        validate_counter_value(by, operation="increment" if by >= 0 else "decrement")
 
         if by == 0:
             return await self._read(suffix)
