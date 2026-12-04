@@ -1,3 +1,5 @@
+from collections.abc import Callable, Sequence
+from ipaddress import IPv4Address, IPv6Address
 from typing import TYPE_CHECKING, NoReturn, final
 from uuid import UUID
 
@@ -24,6 +26,8 @@ from forze.application.integrations.authn import (
     LOCKED_LOGIN_CODE,
     LOCKED_LOGIN_MSG,
     LoginLockoutGuard,
+    SourceLimiter,
+    login_backstops,
 )
 from forze.base.exceptions import CoreException, exc
 from forze.base.primitives import utcnow
@@ -50,20 +54,23 @@ class ReauthenticationAdapter(ReauthenticationPort):
     Every check counts on one lockout key per principal (:func:`principal_digest`), which no
     login string shares. A password check, which :attr:`knowledge` answers, also counts on the
     login keys of every login the same secret opens (:meth:`KnowledgeFactorPort.logins`), so a
-    valid session gets no password guesses beyond what logging in already allows. Any locked
-    key raises the login's ``throttled`` error, retrying at the latest end, before the factor is
-    read. A wrong password records a failure on every key, emits ``LOGIN_FAILED`` and raises the
-    uniform ``invalid_credentials``; so does a wrong, replayed or unenrolled TOTP code, or any
-    code without :attr:`totp`; and a recovery code, which is never a re-check factor, counted on
-    the principal key alone. A password check failing with an ``infrastructure`` or ``timeout``
-    error propagates uncounted; failing with any other error but ``authentication``, it is
-    counted as a wrong password, then propagates unchanged. A right password resets the login
-    keys (the principal key, shared with the other factors, only expires with its window),
-    emits ``REAUTHENTICATED`` and returns ``amr={"pwd"}`` stamped now; a right code returns
-    ``amr={"otp"}``. A passkey answers a ceremony :meth:`begin_reauthentication`
-    bound to the session, counts on the principal key alone, and returns ``hwk`` or ``swk``,
-    with ``mfa`` when it verified its user. The methods are replaced, not merged, since one
-    ``auth_time`` cannot say which of several methods was recent.
+    valid session gets no password guesses beyond what logging in already allows; with
+    :attr:`source_limit` and a client address, on their backstops instead
+    (:func:`~forze.application.integrations.authn.login_backstops`), which a pass never resets.
+    Any locked key raises the login's ``throttled`` error, retrying at the latest end, before
+    the factor is read. A wrong password records a failure on every key, emits ``LOGIN_FAILED``
+    and raises the uniform ``invalid_credentials``; so does a wrong, replayed or unenrolled TOTP
+    code, or any code without :attr:`totp`; and a recovery code, which is never a re-check
+    factor, counted on the principal key alone. A password check failing with an
+    ``infrastructure`` or ``timeout`` error propagates uncounted; failing with any other error
+    but ``authentication``, it is counted as a wrong password, then propagates unchanged. A
+    right password resets the login keys (the principal key, shared with the other factors, only
+    expires with its window), emits ``REAUTHENTICATED`` and returns ``amr={"pwd"}`` stamped now;
+    a right code returns ``amr={"otp"}``. A passkey answers a ceremony
+    :meth:`begin_reauthentication` bound to the session, counts on the principal key alone, and
+    returns ``hwk`` or ``swk``, with ``mfa`` when it verified its user. The methods are
+    replaced, not merged, since one ``auth_time`` cannot say which of several methods was
+    recent.
     """
 
     knowledge: KnowledgeFactorPort
@@ -84,6 +91,14 @@ class ReauthenticationAdapter(ReauthenticationPort):
 
     webauthn: "WebAuthnAdapter | None" = None
     """The route's passkeys, for a passkey re-check; ``None`` refuses every passkey."""
+
+    source_limit: SourceLimiter | None = None
+    """The source limit the password login runs under, beside :attr:`lockout`; ``None``
+    without one. Only its ``login_backstop`` is read: a re-check reserves nothing."""
+
+    client_address: Callable[[], IPv4Address | IPv6Address | None] = lambda: None
+    """Reads the client address of the current call, once per password re-check; only read
+    with :attr:`lockout` and :attr:`source_limit`."""
 
     # ....................... #
 
@@ -142,13 +157,22 @@ class ReauthenticationAdapter(ReauthenticationPort):
 
     # ....................... #
 
-    async def _refuse_if_locked(self, principal_id: UUID, digests: list[str]) -> None:
-        """Raise the login's ``throttled`` error while any of *digests* is locked."""
+    async def _refuse_if_locked(
+        self,
+        principal_id: UUID,
+        digests: list[str],
+        backstops: Sequence[tuple[LoginLockoutGuard, str]] = (),
+    ) -> None:
+        """Raise the login's ``throttled`` error while any of *digests*, or of *backstops*
+        under its guard, is locked."""
 
         if self.lockout is None:
             return
 
         ends = [until for d in digests if (until := await self.lockout.locked_until(d)) is not None]
+        ends += [
+            until for guard, k in backstops if (until := await guard.locked_until(k)) is not None
+        ]
 
         if not ends:
             return
@@ -165,12 +189,22 @@ class ReauthenticationAdapter(ReauthenticationPort):
             LOCKED_LOGIN_MSG, code=LOCKED_LOGIN_CODE, details={"retry_at": max(ends)}
         )
 
-    async def _count(self, principal_id: UUID, digests: list[str], factor: str) -> None:
-        """Count a failed check on every key of *digests* and emit ``LOGIN_FAILED``."""
+    async def _count(
+        self,
+        principal_id: UUID,
+        digests: list[str],
+        factor: str,
+        backstops: Sequence[tuple[LoginLockoutGuard, str]] = (),
+    ) -> None:
+        """Count a failed check on every key of *digests* and of *backstops*, and emit
+        ``LOGIN_FAILED``."""
 
         if self.lockout is not None:
             for d in digests:
                 await self.lockout.record_failure(d)
+
+        for guard, k in backstops:
+            await guard.record_failure(k)
 
         if self.events is not None:
             await self.events.emit(
@@ -180,10 +214,17 @@ class ReauthenticationAdapter(ReauthenticationPort):
                 details={"stage": "reauthenticate", "factor": factor},
             )
 
-    async def _refuse(self, principal_id: UUID, digests: list[str], factor: str) -> NoReturn:
-        """Count a failed check on every key of *digests* and raise ``invalid_credentials``."""
+    async def _refuse(
+        self,
+        principal_id: UUID,
+        digests: list[str],
+        factor: str,
+        backstops: Sequence[tuple[LoginLockoutGuard, str]] = (),
+    ) -> NoReturn:
+        """Count a failed check on every key of *digests* and of *backstops*, and raise
+        ``invalid_credentials``."""
 
-        await self._count(principal_id, digests, factor)
+        await self._count(principal_id, digests, factor, backstops)
 
         raise exc.authentication("Invalid credentials", code="invalid_credentials")
 
@@ -259,31 +300,37 @@ class ReauthenticationAdapter(ReauthenticationPort):
         self, principal_id: UUID, credentials: PasswordFactor, session_id: str | None
     ) -> AuthnContext:
         digest = principal_digest(principal_id)
-        logins = await self.knowledge.logins(principal_id)
+        logins = [
+            login_digest(login) for login in await self.knowledge.logins(principal_id) if login
+        ]
 
-        # The principal's key, and the login keys of every login the same secret opens. Each
-        # key once: a username equal to the email up to case is one login, and charging it
-        # twice would lock it at half the threshold.
-        digests = list(dict.fromkeys([digest, *(login_digest(login) for login in logins if login)]))
+        # The principal's key, and the login keys of every login the same secret opens, or with
+        # a source limit and an address their backstops, where a login from this call counts the
+        # login alone. Each key once: a username equal to the email up to case is one login, and
+        # charging it twice would lock it at half the threshold.
+        backstops = login_backstops(
+            self.lockout, self.source_limit, self.client_address, dict.fromkeys(logins)
+        )
+        digests = list(dict.fromkeys([digest, *([] if backstops else logins)]))
 
-        await self._refuse_if_locked(principal_id, digests)
+        await self._refuse_if_locked(principal_id, digests, backstops)
 
         verified = await verify_knowledge(
             self.knowledge,
             principal_id,
             credentials.password,
-            count=lambda: self._count(principal_id, digests, "password"),
+            count=lambda: self._count(principal_id, digests, "password", backstops),
         )
 
         if not verified:
-            await self._refuse(principal_id, digests, "password")
+            await self._refuse(principal_id, digests, "password", backstops)
 
         # When the password matched: the resets and the event below take time of their own.
         now = utcnow()
 
-        # A success resets the password's own login keys. The principal key is shared with
-        # the other factors and only expires with its window, so a right password never clears
-        # another factor's guessing run.
+        # A success resets the password's own login keys, never their backstops. The principal
+        # key is shared with the other factors and only expires with its window, so a right
+        # password never clears another factor's guessing run.
         if self.lockout is not None:
             for d in digests:
                 if d != digest:

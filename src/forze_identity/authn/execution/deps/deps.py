@@ -494,8 +494,10 @@ def _warn_http_check_without_address() -> None:
     logger.warning(
         "authn.source_limit.no_client_address",
         detail=(
-            "a credential check on the http surface found no client address, so its source "
-            "limit admits it uncounted; bind the address with InvocationMetadataMiddleware"
+            "a credential check on the http surface found no client address, so it runs as "
+            "without a source limit: a login or re-check reserves nothing for its source and "
+            "counts on the bare lockout keys; bind the address with "
+            "InvocationMetadataMiddleware"
         ),
     )
 
@@ -1045,6 +1047,10 @@ class ConfigurableReauthentication:
     """The route's passkeys, so one can be checked again; ``None``, or a spec that neither
     enables nor offers ``webauthn``, refuses passkeys."""
 
+    source_limit: ConfigurableSourceLimit | None = attrs.field(default=None)
+    """The module's one source limit, the login's; with :attr:`lockout` and a client address a
+    password re-check counts on the login keys' backstops. ``None`` without one."""
+
     # ....................... #
 
     def __call__(self, ctx: ExecutionContext, spec: AuthnSpec) -> ReauthenticationPort:
@@ -1079,6 +1085,8 @@ class ConfigurableReauthentication:
                 and "webauthn" in spec.enabled_methods | spec.mfa.factors
                 else None
             ),
+            source_limit=self.source_limit(ctx) if self.source_limit is not None else None,
+            client_address=_client_address_reader(ctx),
         )
 
 
@@ -1350,6 +1358,10 @@ class ConfigurableMfa:
     ``kernel.password`` is set and its document is wired, and otherwise wires no ``password``
     factor."""
 
+    source_limit: ConfigurableSourceLimit | None = None
+    """The module's one source limit, the login's; with :attr:`lockout` and a client address a
+    ``password`` factor counts on the login keys' backstops. ``None`` without one."""
+
     # ....................... #
 
     def _knowledge(self, ctx: ExecutionContext, spec: AuthnSpec) -> KnowledgeFactorPort | None:
@@ -1384,6 +1396,8 @@ class ConfigurableMfa:
             ),
             acknowledge_no_lockout=self.acknowledge_no_lockout,
             events=_resolve_events(ctx, spec),
+            source_limit=self.source_limit(ctx) if self.source_limit is not None else None,
+            client_address=_client_address_reader(ctx),
         )
 
 

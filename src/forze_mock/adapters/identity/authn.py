@@ -72,8 +72,7 @@ from forze.application.integrations.authn import (
     LOCKED_LOGIN_MSG,
     LoginLockoutGuard,
     SourceLimiter,
-    backstop_guard,
-    backstop_lockout_key,
+    login_backstops,
 )
 from forze.base.exceptions import CoreException, exc
 from forze.base.primitives import StrKey, utcnow, uuid4
@@ -985,26 +984,18 @@ class MockPasswordLifecyclePort(PasswordLifecyclePort):
         # Every login seeded for the principal, as the real adapter counts its username and email,
         # each key once: logins differing only in case share one. With a source limit and an
         # address, on each one's backstop, as the real adapter.
-        keys = list(dict.fromkeys(login_digest(seeded) for seeded, _ in mine))
-        guard, resets = self.lockout, True
+        digests = list(dict.fromkeys(login_digest(seeded) for seeded, _ in mine))
+        lockout = self.lockout
+        backstops = login_backstops(lockout, self.source_limit, self.client_address, digests)
+        keys = backstops or ([(lockout, d) for d in digests] if lockout is not None else [])
+        ends = [until for guard, k in keys if (until := await guard.locked_until(k)) is not None]
 
-        if (
-            self.lockout is not None
-            and self.source_limit is not None
-            and self.client_address() is not None
-        ):
-            guard = backstop_guard(self.lockout, self.source_limit)
-            keys, resets = [backstop_lockout_key(k) for k in keys], False
-
-        if guard is not None:
-            ends = [until for k in keys if (until := await guard.locked_until(k)) is not None]
-
-            if ends:
-                raise exc.throttled(
-                    LOCKED_LOGIN_MSG,
-                    code=LOCKED_LOGIN_CODE,
-                    details={"retry_at": max(ends)},
-                )
+        if ends:
+            raise exc.throttled(
+                LOCKED_LOGIN_MSG,
+                code=LOCKED_LOGIN_CODE,
+                details={"retry_at": max(ends)},
+            )
 
         with self.state.lock:
             verified = entry.get("password") == current_password
@@ -1021,17 +1012,16 @@ class MockPasswordLifecyclePort(PasswordLifecyclePort):
                 )
 
         if not verified:
-            if guard is not None:
-                for k in keys:
-                    await guard.record_failure(k)
+            for guard, k in keys:
+                await guard.record_failure(k)
 
             raise exc.authentication(
                 "Current password is incorrect",
                 code="invalid_credentials",
             )
 
-        if guard is not None and resets:
-            for k in keys:
+        if not backstops:
+            for guard, k in keys:
                 await guard.record_success(k)
 
         if self.events is not None:
@@ -1071,6 +1061,13 @@ class MockReauthenticationPort(ReauthenticationPort):
     events: AuthnEventEmitter | None = None
     """Optional authn event emitter (mirrors the real adapter): ``LOGIN_LOCKED`` and
     ``LOGIN_FAILED`` with ``stage="reauthenticate"``, ``REAUTHENTICATED`` on success."""
+
+    source_limit: SourceLimiter | None = None
+    """The module's source limit: with :attr:`lockout` and a client address, a password counts
+    on the login keys' backstops, never reset (mirrors the real adapter)."""
+
+    client_address: Callable[[], IPv4Address | IPv6Address | None] = lambda: None
+    """Reads the client address of the current call (mirrors the real adapter)."""
 
     # ....................... #
 
@@ -1115,15 +1112,21 @@ class MockReauthenticationPort(ReauthenticationPort):
             if isinstance(credentials, WebAuthnAssertionCredentials)
             else "totp"
         )
-        digests = (
-            [digest]
-            if password is None
-            else list(dict.fromkeys([digest, *(login_digest(login) for login, _ in mine)]))
+        logins = [] if password is None else [login_digest(login) for login, _ in mine]
+        # With a source limit and an address, the login keys' backstops, as the real adapter.
+        backstops = login_backstops(
+            self.lockout, self.source_limit, self.client_address, dict.fromkeys(logins)
         )
+        digests = list(dict.fromkeys([digest, *([] if backstops else logins)]))
 
         if self.lockout is not None:
             ends = [
                 until for d in digests if (until := await self.lockout.locked_until(d)) is not None
+            ]
+            ends += [
+                until
+                for guard, k in backstops
+                if (until := await guard.locked_until(k)) is not None
             ]
 
             if ends:
@@ -1145,6 +1148,9 @@ class MockReauthenticationPort(ReauthenticationPort):
             if self.lockout is not None:
                 for d in digests:
                     await self.lockout.record_failure(d)
+
+            for guard, k in backstops:
+                await guard.record_failure(k)
 
             if self.events is not None:
                 await self.events.emit(

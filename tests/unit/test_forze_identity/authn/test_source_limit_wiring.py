@@ -12,14 +12,20 @@ from uuid import UUID, uuid4
 import pytest
 
 from forze.application.contracts.authn import (
+    AuthnContext,
     AuthnIdentity,
+    AuthnResult,
     AuthnSpec,
+    MfaDepKey,
+    MfaPolicy,
     PasswordCredentials,
+    PasswordFactor,
     SourceLimitDepKey,
     VerifiedAssertion,
     login_digest,
 )
 from forze.application.contracts.counter import CounterDepKey
+from forze.application.contracts.crypto import KeyringDepKey
 from forze.application.contracts.document import DocumentCommandDepKey, DocumentQueryDepKey
 from forze.application.contracts.tenancy import TenantIdentity
 from forze.application.execution import Deps, ExecutionContext
@@ -29,14 +35,21 @@ from forze.base.exceptions import CoreException, ExceptionKind, exc
 from forze.base.primitives import FrozenTimeSource, bind_time_source
 from forze.testing.context import frozen_deps_from_deps
 from forze_identity.authn import AuthnDepsModule, AuthnKernelConfig
-from forze_identity.authn.application.specs import password_account_spec
+from forze_identity.authn.application.specs import (
+    challenge_spec,
+    password_account_spec,
+    session_spec,
+    totp_credential_spec,
+)
 from forze_identity.authn.domain.models.account import CreatePasswordAccountCmd
 from forze_identity.authn.execution.deps import deps as deps_module
-from forze_identity.authn.services import PasswordConfig, PasswordService
+from forze_identity.authn.services import PasswordConfig, PasswordService, TotpConfig
 from forze_mock import MockDepsModule, MockStateDepKey
 from forze_mock.adapters.counter import MockCounterAdapter
 from forze_mock.adapters.identity import seed_password_account
 from forze_mock.execution.factories import ConfigurableMockCounter, ConfigurableMockDocument
+from tests.support.knowledge_factor import AppKnowledge
+from tests.support.second_factor_conformance import keyring
 
 pytestmark = pytest.mark.unit
 
@@ -48,6 +61,7 @@ ADDRESS = ip_address("198.51.100.7")
 KERNEL = AuthnKernelConfig(
     access_token_secret=b"k" * 32,
     refresh_token_pepper=b"p" * 32,
+    challenge_token_pepper=b"c" * 32,
     password=PasswordConfig(time_cost=1, memory_cost=8, parallelism=1),
 )
 BAD = PasswordCredentials(login="alice", password="nope")
@@ -88,14 +102,20 @@ def _context(*, counter: Any = None, accounts: bool = False, **module: Any) -> E
 
     if accounts:
         document = ConfigurableMockDocument(module=mock)
+        names = (
+            password_account_spec.name,
+            session_spec.name,
+            challenge_spec.name,
+            totp_credential_spec.name,
+        )
         deps = deps.merge(
             Deps.routed(
                 {
-                    DocumentQueryDepKey: {password_account_spec.name: document},
-                    DocumentCommandDepKey: {password_account_spec.name: document},
+                    DocumentQueryDepKey: dict.fromkeys(names, document),
+                    DocumentCommandDepKey: dict.fromkeys(names, document),
                 }
             )
-        )
+        ).merge(Deps.plain({KeyringDepKey: keyring()}))
 
     # Nothing cached: the budget must live in the module, not in a resolved port.
     return ExecutionContext(deps=frozen_deps_from_deps(deps), cache_ports=False)
@@ -247,8 +267,9 @@ async def test_the_mock_refuses_with_the_same_code() -> None:
 
 
 # ....................... #
-# The current-password check of a password change counts where a login with the call's address
-# counts the login alone: its backstop.
+# A password re-check counts where a login with the call's address counts the login alone: its
+# backstop. The current-password check of a password change, reauthentication and the password
+# factor of a multi-factor login.
 
 LIMITS: dict[str, Any] = {
     "lockout": LockoutConfig(threshold=5),
@@ -272,6 +293,12 @@ async def _plane(plane: str, **module: Any) -> tuple[ExecutionContext, AuthnSpec
         accounts=True,
         password_lifecycle={"a"},
         revoke_sessions_on_password_change=False,
+        token_lifecycle={"a"},
+        reauthentication={"a"},
+        # A multi-factor route needs TOTP or passkeys wired; its tickets here list the password.
+        mfa={"a"},
+        totp={"a"},
+        totp_config=TotpConfig(issuer="Forze"),
         **module,
     )
     await ctx.doc.command(password_account_spec).create(
@@ -368,3 +395,175 @@ async def test_without_an_address_the_password_change_counts_as_before(plane: st
 
     assert counters[0] == counters[1]
     assert [key for key in counters[0] if login_digest("alice") in str(key)], "the bare key"
+
+
+async def _reauthenticate(ctx: ExecutionContext, spec: AuthnSpec, password: str) -> str | None:
+    identity = AuthnIdentity(principal_id=PRINCIPAL, context=AuthnContext(session_id="sid-1"))
+    port = ctx.authn.reauthentication(spec)
+
+    return await _outcome(port.reauthenticate(identity, PasswordFactor(password=password)))
+
+
+@PLANES
+async def test_failed_logins_from_many_sources_lock_reauthentication(plane: str) -> None:
+    ctx, spec = await _plane(plane, **LIMITS)
+
+    for source in SOURCES[:2]:
+        with ctx.inv_ctx.bind_client_address(source):
+            assert await _login(ctx, spec, "nope") == "wrong"
+
+    with ctx.inv_ctx.bind_client_address(SOURCES[2]):
+        assert await _reauthenticate(ctx, spec, "pw-1") == "login_locked"
+
+
+@PLANES
+async def test_wrong_reauthentications_count_toward_the_login_backstop(plane: str) -> None:
+    ctx, spec = await _plane(plane, **LIMITS)
+
+    with ctx.inv_ctx.bind_client_address(ADDRESS):
+        assert await _reauthenticate(ctx, spec, "nope") == "wrong"
+        assert await _reauthenticate(ctx, spec, "nope") == "wrong"
+        assert await _reauthenticate(ctx, spec, "pw-1") == "login_locked"
+
+    with ctx.inv_ctx.bind_client_address(SOURCES[0]):
+        assert await _login(ctx, spec, "pw-1") == "login_locked"
+
+
+@PLANES
+async def test_a_passed_reauthentication_never_resets_the_backstop(plane: str) -> None:
+    ctx, spec = await _plane(plane, **LIMITS)
+
+    with ctx.inv_ctx.bind_client_address(SOURCES[0]):
+        assert await _login(ctx, spec, "nope") == "wrong"
+
+    with ctx.inv_ctx.bind_client_address(SOURCES[1]):
+        assert await _reauthenticate(ctx, spec, "pw-1") is None
+
+    with ctx.inv_ctx.bind_client_address(SOURCES[2]):
+        assert await _login(ctx, spec, "nope") == "wrong"
+
+    with ctx.inv_ctx.bind_client_address(SOURCES[3]):
+        assert await _login(ctx, spec, "pw-1") == "login_locked"
+
+
+@PLANES
+async def test_without_an_address_reauthentication_counts_as_before(plane: str) -> None:
+    counters: list[dict[Any, Any]] = []
+
+    with bind_time_source(FrozenTimeSource(T0)):
+        for module in ({"lockout": LIMITS["lockout"]}, LIMITS):
+            ctx, spec = await _plane(plane, **module)
+
+            assert await _reauthenticate(ctx, spec, "nope") == "wrong"
+            assert await _reauthenticate(ctx, spec, "pw-1") is None
+            assert await _reauthenticate(ctx, spec, "nope") == "wrong"
+
+            counters.append(dict(ctx.deps.provide(MockStateDepKey).counters))
+
+    assert counters[0] == counters[1]
+    assert [key for key in counters[0] if login_digest("alice") in str(key)], "the bare key"
+
+
+# The mock has no multi-factor login: these run on the identity plane alone. A password second
+# factor follows a passkey, whose own key the ticket carries; the spec is a passkey route's, the
+# only kind that offers a password second factor.
+
+MFA_SPEC = AuthnSpec(
+    name="a",
+    enabled_methods=frozenset({"webauthn"}),
+    mfa=MfaPolicy(mode="optional", factors=frozenset({"password", "totp"})),
+)
+
+
+async def _second_password(ctx: ExecutionContext, password: str) -> str | None:
+    mfa = ctx.deps.resolve_configurable(ctx, MfaDepKey, MFA_SPEC, route="a")
+    passkey = AuthnContext(amr=frozenset({"hwk"}), auth_time=T0)
+    pending = await mfa.begin(
+        AuthnResult(identity=AuthnIdentity(principal_id=PRINCIPAL, context=passkey)),
+        lockout_key="passkey-key",
+    )
+
+    if pending is None:
+        raise AssertionError("expected a ticket")
+
+    return await _outcome(mfa.verify(pending.ticket, PasswordFactor(password=password)))
+
+
+async def test_failed_logins_from_many_sources_lock_a_second_factor_password() -> None:
+    ctx, spec = await _plane("identity", **LIMITS)
+
+    with bind_time_source(FrozenTimeSource(T0)):
+        for source in SOURCES[:2]:
+            with ctx.inv_ctx.bind_client_address(source):
+                assert await _login(ctx, spec, "nope") == "wrong"
+
+        with ctx.inv_ctx.bind_client_address(SOURCES[2]):
+            assert await _second_password(ctx, "pw-1") == "login_locked"
+
+
+async def test_wrong_second_factor_passwords_count_toward_the_login_backstop() -> None:
+    ctx, spec = await _plane("identity", **LIMITS)
+
+    with bind_time_source(FrozenTimeSource(T0)):
+        with ctx.inv_ctx.bind_client_address(ADDRESS):
+            assert await _second_password(ctx, "nope") == "wrong"
+            assert await _second_password(ctx, "nope") == "wrong"
+            assert await _second_password(ctx, "pw-1") == "login_locked"
+
+        with ctx.inv_ctx.bind_client_address(SOURCES[0]):
+            assert await _login(ctx, spec, "pw-1") == "login_locked"
+
+
+async def test_a_passed_second_factor_password_never_resets_the_backstop() -> None:
+    ctx, spec = await _plane("identity", **LIMITS)
+
+    with bind_time_source(FrozenTimeSource(T0)):
+        with ctx.inv_ctx.bind_client_address(SOURCES[0]):
+            assert await _login(ctx, spec, "nope") == "wrong"
+
+        with ctx.inv_ctx.bind_client_address(SOURCES[1]):
+            assert await _second_password(ctx, "pw-1") is None
+
+        with ctx.inv_ctx.bind_client_address(SOURCES[2]):
+            assert await _login(ctx, spec, "nope") == "wrong"
+
+        with ctx.inv_ctx.bind_client_address(SOURCES[3]):
+            assert await _login(ctx, spec, "pw-1") == "login_locked"
+
+
+async def test_without_an_address_a_second_factor_password_counts_as_before() -> None:
+    counters: list[dict[Any, Any]] = []
+
+    with bind_time_source(FrozenTimeSource(T0)):
+        for module in ({"lockout": LIMITS["lockout"]}, LIMITS):
+            ctx, _ = await _plane("identity", **module)
+
+            assert await _second_password(ctx, "nope") == "wrong"
+            assert await _second_password(ctx, "pw-1") is None
+            assert await _second_password(ctx, "nope") == "wrong"
+
+            counters.append(dict(ctx.deps.provide(MockStateDepKey).counters))
+
+    assert counters[0] == counters[1]
+    assert [key for key in counters[0] if login_digest("alice") in str(key)], "the bare key"
+
+
+@pytest.mark.parametrize("check", ["reauthenticate", "second_factor"])
+async def test_a_failing_knowledge_factor_counts_toward_the_login_backstop(check: str) -> None:
+    # A check that errors is counted as a wrong password, then raised as it is.
+    broken = AppKnowledge(secret="pw-1", names=("alice",), error=ValueError("MAC check failed"))
+    ctx, spec = await _plane(
+        "identity", knowledge_factors={"a": lambda ctx, spec: broken}, **LIMITS
+    )
+
+    with bind_time_source(FrozenTimeSource(T0)):
+        with ctx.inv_ctx.bind_client_address(ADDRESS):
+            for _ in range(2):
+                with pytest.raises(ValueError):
+                    if check == "reauthenticate":
+                        await _reauthenticate(ctx, spec, "pw-1")
+                    else:
+                        await _second_password(ctx, "pw-1")
+
+        with ctx.inv_ctx.bind_client_address(SOURCES[0]):
+            assert await _login(ctx, spec, "pw-1") == "login_locked"

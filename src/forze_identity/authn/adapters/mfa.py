@@ -1,8 +1,9 @@
 """The second step of a multi-factor login: tickets, their factors, and enrolment at login."""
 
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, nullcontext
 from datetime import datetime
+from ipaddress import IPv4Address, IPv6Address
 from typing import TYPE_CHECKING, Final, NoReturn, final
 from uuid import UUID
 
@@ -35,6 +36,8 @@ from forze.application.integrations.authn import (
     LOCKED_LOGIN_CODE,
     LOCKED_LOGIN_MSG,
     LoginLockoutGuard,
+    SourceLimiter,
+    login_backstops,
 )
 from forze.base.exceptions import CoreException, exc
 
@@ -148,14 +151,15 @@ class MfaAdapter(MfaPort):
     the policy no longer offers (``factor_unavailable``, before anything is claimed); a ticket
     whose attempts ran out; a locked key (``login_locked``). It then claims an attempt by a
     revision-checked write, so concurrent guesses never exceed the budget, checks the factor,
-    and consumes the row the claim returned. A wrong factor counts on the ticket's key, which
-    is the first factor's, so it locks that login too, and on the principal's key, so
-    alternating the account's logins buys no extra guesses; a wrong password also counts on the
-    login keys of the logins the same secret opens, as a failed login does. A password check
-    failing with an ``infrastructure`` or ``timeout`` error propagates uncounted; failing with
-    any other error but ``authentication``, it is counted as a wrong password, then propagates
-    unchanged. Only a completed login resets the first; the principal's key, shared with the
-    re-checks, only expires.
+    and consumes the row the claim returned. A wrong factor counts on the ticket's key, which is
+    the first factor's, so it locks that login too, and on the principal's key, so alternating
+    the account's logins buys no extra guesses; a wrong password also counts on the login keys
+    of the logins the same secret opens, as a failed login does, or with :attr:`source_limit`
+    and a client address on their backstops, which a pass never resets. A password check failing
+    with an ``infrastructure`` or ``timeout`` error propagates uncounted; failing with any other
+    error but ``authentication``, it is counted as a wrong password, then propagates unchanged.
+    Only a completed login resets the first; the principal's key, shared with the re-checks,
+    only expires.
 
     For ``webauthn``, :meth:`challenge` starts a passkey assertion bound to the ticket. On an
     enrolment ticket, it starts a TOTP enrolment or a passkey registration for the ticket's
@@ -200,6 +204,14 @@ class MfaAdapter(MfaPort):
 
     events: AuthnEventEmitter | None = None
     """Optional authn event emitter (best-effort; ``None`` disables emission)."""
+
+    source_limit: SourceLimiter | None = None
+    """The source limit the password login runs under, beside :attr:`lockout`; ``None``
+    without one. Only its ``login_backstop`` is read: a ``password`` factor reserves nothing."""
+
+    client_address: Callable[[], IPv4Address | IPv6Address | None] = lambda: None
+    """Reads the client address of the current call, once per ``password`` factor; only read
+    with :attr:`lockout` and :attr:`source_limit`."""
 
     # ....................... #
 
@@ -382,14 +394,19 @@ class MfaAdapter(MfaPort):
         row = await self._live(ticket)
         factor = _factor_of(credentials)
         principal_id = self._principal(row)
-        # A password also counts on the logins the same secret opens, as a failed login does.
-        # Each once (_admit): a username equal to the email is one login.
+        # A password also counts on the logins the same secret opens, as a failed login does:
+        # on their keys, or with a source limit and an address on their backstops, which a pass
+        # never resets. Each once (_admit): a username equal to the email is one login.
         logins = (
             [login_digest(login) for login in await self.knowledge.logins(principal_id) if login]
             if factor == "password" and self.knowledge is not None
             else []
         )
-        keys = await self._admit(row, factor, logins)
+        backstops = login_backstops(
+            self.lockout, self.source_limit, self.client_address, dict.fromkeys(logins)
+        )
+        also = [] if backstops else logins
+        keys = await self._admit(row, factor, also, backstops)
         key = keys[0]
         claimed = await self.challenges.claim_attempt(row, budget=self.policy.ticket_attempts)
 
@@ -397,7 +414,7 @@ class MfaAdapter(MfaPort):
             raise _ticket_invalid()
 
         if isinstance(credentials, PasswordFactor):
-            added = await self._check_password(principal_id, credentials.password, keys)
+            added = await self._check_password(principal_id, credentials.password, keys, backstops)
 
         else:
             try:
@@ -417,7 +434,7 @@ class MfaAdapter(MfaPort):
         context = _completed(
             claimed.payload["amr"], datetime.fromisoformat(stamped) if stamped else None, added
         )
-        await self._complete(principal_id, key, amr=context.amr, also=logins)
+        await self._complete(principal_id, key, amr=context.amr, also=also)
         # The request now authenticates with the ticket's factors, not with any token before.
         remember_admitted_session(None)
 
@@ -490,9 +507,14 @@ class MfaAdapter(MfaPort):
         raise exc.internal("No check is wired for this second factor")
 
     async def _check_password(
-        self, principal_id: UUID, password: str, keys: list[str]
+        self,
+        principal_id: UUID,
+        password: str,
+        keys: list[str],
+        backstops: Sequence[tuple[LoginLockoutGuard, str]] = (),
     ) -> frozenset[str]:
-        """Check *password* with the knowledge factor; a wrong one is refused on *keys*.
+        """Check *password* with the knowledge factor; a wrong one is refused on *keys* and
+        *backstops*.
 
         :returns: The methods it adds to the login's ``amr``.
         """
@@ -506,11 +528,11 @@ class MfaAdapter(MfaPort):
             self.knowledge,
             principal_id,
             password,
-            count=lambda: self._count(principal_id, keys, "password"),
+            count=lambda: self._count(principal_id, keys, "password", backstops),
         )
 
         if not verified:
-            await self._refuse(principal_id, keys, "password")
+            await self._refuse(principal_id, keys, "password", backstops)
 
         return frozenset({_AMR["password"]})
 
@@ -547,11 +569,14 @@ class MfaAdapter(MfaPort):
         row: ReadAuthnChallenge,
         factor: SecondFactor,
         also: Iterable[str] = (),
+        backstops: Sequence[tuple[LoginLockoutGuard, str]] = (),
     ) -> list[str]:
         """Refuse what needs no attempt: an unlisted or no longer offered factor, a ticket out
         of attempts, a locked key.
 
         :param also: Further keys the factor counts on: a password's login keys.
+        :param backstops: Keys checked with a guard of their own: a password's login
+            backstops, in place of *also*.
         :returns: The ticket's lockout keys: the first factor's, then the principal's, which
             every login of the account shares, so starting tickets under the username and the
             email in turn buys no extra guesses; then *also*.
@@ -570,6 +595,9 @@ class MfaAdapter(MfaPort):
             return keys
 
         ends = [until for k in keys if (until := await self.lockout.locked_until(k)) is not None]
+        ends += [
+            until for guard, k in backstops if (until := await guard.locked_until(k)) is not None
+        ]
 
         if ends:
             if self.events is not None:
@@ -586,12 +614,22 @@ class MfaAdapter(MfaPort):
 
         return keys
 
-    async def _count(self, principal_id: UUID, keys: list[str], factor: SecondFactor) -> None:
-        """Count a failed check on every key of *keys* and emit ``LOGIN_FAILED``."""
+    async def _count(
+        self,
+        principal_id: UUID,
+        keys: list[str],
+        factor: SecondFactor,
+        backstops: Sequence[tuple[LoginLockoutGuard, str]] = (),
+    ) -> None:
+        """Count a failed check on every key of *keys* and of *backstops*, and emit
+        ``LOGIN_FAILED``."""
 
         if self.lockout is not None:
             for k in keys:
                 await self.lockout.record_failure(k)
+
+        for guard, k in backstops:
+            await guard.record_failure(k)
 
         if self.events is not None:
             await self.events.emit(
@@ -601,8 +639,14 @@ class MfaAdapter(MfaPort):
                 details={"stage": "second_factor", "factor": factor},
             )
 
-    async def _refuse(self, principal_id: UUID, keys: list[str], factor: SecondFactor) -> NoReturn:
-        await self._count(principal_id, keys, factor)
+    async def _refuse(
+        self,
+        principal_id: UUID,
+        keys: list[str],
+        factor: SecondFactor,
+        backstops: Sequence[tuple[LoginLockoutGuard, str]] = (),
+    ) -> NoReturn:
+        await self._count(principal_id, keys, factor, backstops)
 
         raise _wrong_factor()
 

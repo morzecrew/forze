@@ -16,8 +16,7 @@ from .source_limit import (
     ConfigurableSourceLimit,
     SourceLimitConfig,
     SourceLimiter,
-    backstop_guard,
-    backstop_lockout_key,
+    login_backstops,
 )
 
 __all__ = [
@@ -34,7 +33,6 @@ __all__ = [
     "SOURCE_LIMITED_MSG",
     "SourceLimitConfig",
     "SourceLimiter",
-    "backstop_guard",
-    "backstop_lockout_key",
+    "login_backstops",
     "webauthn_lockout_key",
 ]

@@ -200,8 +200,9 @@ class AuthnDepsModule(DepsModule):
     """Authn routes that check a factor again for step-up (``reauthenticate``; requires
     ``kernel.password`` unless the route is in :attr:`knowledge_factors`, and each route in
     :attr:`token_lifecycle`). Re-checks count on :attr:`lockout` per principal and on the
-    login keys the password opens, as failed logins do; without one the module refuses
-    construction unless :attr:`acknowledge_no_lockout`."""
+    login keys the password opens, as failed logins do (with :attr:`source_limit` and an
+    address, on their backstops); without one the module refuses construction unless
+    :attr:`acknowledge_no_lockout`."""
     totp: Collection[StrKey] | None = attrs.field(
         default=None,
         converter=_normalize_route_set,
@@ -320,9 +321,10 @@ class AuthnDepsModule(DepsModule):
 
     With :attr:`lockout` set too, a login with a client address counts its lockout per (login,
     source), the login alone on ``login_backstop``, and a source the account logged in from
-    within ``familiar_for`` skips the backstop. The current-password check of
-    :attr:`password_lifecycle` routes counts on that backstop too, with no familiar skip. A call
-    without an address (no HTTP edge) is counted exactly as without a source limit."""
+    within ``familiar_for`` skips the backstop. A password checked outside a login, by a
+    password change, a reauthentication or a ``password`` second factor, counts its login keys
+    on that backstop too, with no familiar skip. A call without an address (no HTTP edge) is
+    counted exactly as without a source limit."""
 
     source_limit_counter_route: StrKey | None = attrs.field(default=None)
     """Counter route of a store shared by the fleet; ``None`` keeps the sources in this process,
@@ -835,6 +837,7 @@ class AuthnDepsModule(DepsModule):
                                 totp=totp_factories.get(name),
                                 webauthn=passkeys if name in wa else None,
                                 knowledge=knowledge_overrides.get(name),
+                                source_limit=self._source_limiter,
                             )
                             for name in ra
                         },
@@ -905,6 +908,7 @@ class AuthnDepsModule(DepsModule):
                                 recovery_codes=recovery_factories.get(name),
                                 webauthn=passkeys if name in wa else None,
                                 knowledge=knowledge_overrides.get(name),
+                                source_limit=self._source_limiter,
                             )
                             for name in mfa
                         },

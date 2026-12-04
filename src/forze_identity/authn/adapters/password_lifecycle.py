@@ -18,8 +18,7 @@ from forze.application.integrations.authn import (
     LOCKED_LOGIN_MSG,
     LoginLockoutGuard,
     SourceLimiter,
-    backstop_guard,
-    backstop_lockout_key,
+    login_backstops,
 )
 from forze.base.exceptions import exc
 from forze_identity._secure_spec import forbid_cache_and_history
@@ -165,28 +164,20 @@ class PasswordLifecycleAdapter(PasswordLifecyclePort):
         # limit the backstop), means this check adds no guesses beyond what logging in already
         # allows (see ``lockout``). Each key once: a username equal to the email up to case is
         # one login.
-        keys = list(
+        digests = list(
             dict.fromkeys(login_digest(login) for login in (pa.username, pa.email) if login)
         )
-        guard, resets = self.lockout, True
+        lockout = self.lockout
+        backstops = login_backstops(lockout, self.source_limit, self.client_address, digests)
+        keys = backstops or ([(lockout, d) for d in digests] if lockout is not None else [])
+        ends = [until for guard, k in keys if (until := await guard.locked_until(k)) is not None]
 
-        if (
-            self.lockout is not None
-            and self.source_limit is not None
-            and self.client_address() is not None
-        ):
-            guard = backstop_guard(self.lockout, self.source_limit)
-            keys, resets = [backstop_lockout_key(k) for k in keys], False
-
-        if guard is not None:
-            ends = [until for k in keys if (until := await guard.locked_until(k)) is not None]
-
-            if ends:
-                raise exc.throttled(
-                    LOCKED_LOGIN_MSG,
-                    code=LOCKED_LOGIN_CODE,
-                    details={"retry_at": max(ends)},
-                )
+        if ends:
+            raise exc.throttled(
+                LOCKED_LOGIN_MSG,
+                code=LOCKED_LOGIN_CODE,
+                details={"retry_at": max(ends)},
+            )
 
         # Re-authenticate with the current password before allowing the change, so a
         # hijacked session (a valid bearer identity) cannot escalate to a full account
@@ -195,9 +186,8 @@ class PasswordLifecycleAdapter(PasswordLifecyclePort):
             password_hash=pa.password_hash,
             password=current_password,
         ):
-            if guard is not None:
-                for k in keys:
-                    await guard.record_failure(k)
+            for guard, k in keys:
+                await guard.record_failure(k)
 
             raise exc.authentication(
                 "Current password is incorrect",
@@ -205,8 +195,8 @@ class PasswordLifecycleAdapter(PasswordLifecyclePort):
             )
 
         # A backstop is never reset, as a login never resets it.
-        if guard is not None and resets:
-            for k in keys:
+        if not backstops:
+            for guard, k in keys:
                 await guard.record_success(k)
 
         new_pwd_hash = await self.password_svc.hash_password(new_password)

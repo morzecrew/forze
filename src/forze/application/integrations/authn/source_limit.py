@@ -27,7 +27,7 @@ it forgets, by design.
 
 import asyncio
 import hashlib
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable, Iterable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from ipaddress import IPv4Address, IPv4Network, IPv6Address, IPv6Network, ip_network
@@ -324,6 +324,31 @@ def backstop_guard(lockout: LoginLockoutGuard, limit: SourceLimiter) -> LoginLoc
     counts with."""
 
     return attrs.evolve(lockout, config=limit.config.login_backstop)
+
+
+def login_backstops(
+    lockout: LoginLockoutGuard | None,
+    limit: SourceLimiter | None,
+    client_address: Callable[[], IPv4Address | IPv6Address | None],
+    digests: Iterable[str],
+) -> list[tuple[LoginLockoutGuard, str]]:
+    """The backstop key of each login of *digests*, with the guard it counts with, for a
+    password check outside a login, such as a re-check: the only key a login from this call
+    counts the login alone on, so the check adds no guesses beyond logging in.
+
+    Empty unless *lockout* and *limit* are set and the call has a client address, which is
+    read only then; the check counts on the bare *digests* under *lockout* instead, as without
+    a source limit. A check never resets a backstop, as a login never does.
+    """
+
+    keys = list(digests)
+
+    if not keys or lockout is None or limit is None or client_address() is None:
+        return []
+
+    guard = backstop_guard(lockout, limit)
+
+    return [(guard, backstop_lockout_key(key)) for key in keys]
 
 
 # ....................... #

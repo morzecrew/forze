@@ -1584,6 +1584,7 @@ class ConfigurableMockReauthentication(_MockFactoryBase):
         spec: AuthnSpec,
     ) -> MockReauthenticationPort:
         lockout = self.module.lockout
+        limiter = self.module.source_limiter
 
         return MockReauthenticationPort(
             state=self._state(context),
@@ -1598,6 +1599,8 @@ class ConfigurableMockReauthentication(_MockFactoryBase):
             ),
             acknowledge_no_lockout=self.module.acknowledge_no_lockout,
             events=resolve_authn_event_emitter(context, spec),
+            source_limit=limiter(context) if limiter is not None else None,
+            client_address=context.inv_ctx.get_client_address,
         )
 
 

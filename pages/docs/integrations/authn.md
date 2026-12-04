@@ -235,7 +235,9 @@ counts as reuse after it. The new session stays in the same family and tenant.
 
 **Lockout.** A valid session gets no password guesses beyond what logging in already allows.
 Every wrong password counts on a lockout key for the principal and on the keys of every login
-the account accepts, its username and its email, which failed logins count on too. Once any of
+the account accepts, its username and its email, which failed logins count on too; with a
+[source limit](#limits-per-source) and a client address, on those logins' backstops, which a
+right password never resets. Once any of
 them is locked, a re-check answers 429 `login_locked`, even with the right password, until the
 latest window ends. So failed logins and wrong re-checks reach the threshold together, and
 guessing here locks the password login as well. A right password resets the login keys; the
@@ -492,7 +494,8 @@ before you switch the mode to `required`.
 **Lockout.** A ticket carries the first factor's lockout key, the password login's or the
 passkey's, so wrong second factors count on the same key as wrong first factors, and enough
 of them lock that login itself. A wrong password after a passkey also counts on the keys of
-the account's logins, as a failed login does. They
+the account's logins, as a failed login does, or with a [source limit](#limits-per-source) and
+a client address on their backstops, which completing the login never resets. They
 also count on the principal's own key, which every login of the account shares, as
 `reauthenticate` does, so starting tickets under the username and then the email buys no more
 guesses. Only the step that completes the login resets the login key: a right password between
@@ -594,7 +597,8 @@ as before. A login whose `amr` holds `pwd`, through your own password verifier t
 asked for it: two secrets the user knows are one factor.
 
 **Which logins to name.** A check counts on the principal's lockout key and on the key of each
-login `logins` returns, which failed logins under that login count on too. Name exactly the
+login `logins` returns, which failed logins under that login count on too (with a source limit
+and an address, its backstop). Name exactly the
 logins the password login opens with this same secret. Naming none when the secret is also
 the login password gives a stolen session a budget of its own on the principal's key, twice
 the guesses per window. Naming another principal's login lets this principal's wrong guesses
@@ -835,12 +839,13 @@ it familiar, since the second factor completes the login on another call; second
 count on the ticket's keys as before. On a new network during such an attack the owner meets the
 backstop; a passkey is the way in, since it counts on its own credential, not the login. Counts already on bare login
 keys stop applying to calls with an address, and anything reading lockout counters directly
-sees new keys. The current-password check of a password change with an address counts on the
-backstop of each login the account accepts, not on their bare keys, so a valid session gets no
-guesses beyond the backstop. A passed check never resets it, and no source is familiar there:
-while strangers hold the backstop, the owner still logs in from a known network but changes
-the password after the window. Second factors and reauthentication count on the lockout as
-before.
+sees new keys. A password checked outside a login with an address (the current password of a
+password change, a reauthentication, a password second factor after a passkey) counts on the
+backstop of each login the account accepts, not on their bare keys, so a valid session or a
+passkey holder gets no guesses beyond the backstop. A pass never resets it, and no source is
+familiar there: while strangers hold the backstop, the owner still logs in from a known
+network but passes those checks only after the window. Principal keys, ticket keys and the
+other second factors count on the lockout as before.
 
 **Stores.** Without `source_limit_counter_route` the counts live in a bounded in-process store,
 one per module, holding up to `max_sources` sources (65,536 by default) and dropping the least
