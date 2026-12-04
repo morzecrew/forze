@@ -25,6 +25,7 @@ from forze.base.exceptions import exc
 
 from .middlewares.authn_cookies import check_authn_cookie_paths
 from .middlewares.bypass import check_bypass_paths
+from .middlewares.edge import check_edge_guard
 from .middlewares.raw_websocket import check_websocket_allowlist
 from .serving import drain_ahead_of_uvicorn
 
@@ -41,8 +42,10 @@ def run_startup_checks(app: Any) -> None:
     a generated operation route, differs between the middlewares or matches no route
     (:func:`~forze_fastapi.middlewares.check_bypass_paths`), and on a cookie-mode authn
     route a security middleware would 401 or a refresh cookie would miss
-    (:func:`~forze_fastapi.middlewares.check_authn_cookie_paths`). A no-op for an app
-    without those middlewares or routes.
+    (:func:`~forze_fastapi.middlewares.check_authn_cookie_paths`), and on an edge guard with a
+    forze middleware outside it, a second guard, or an exempt path that matches no route
+    (:func:`~forze_fastapi.middlewares.check_edge_guard`). A no-op for an app without those
+    middlewares or routes.
 
     ``runtime_lifespan`` calls it at startup. An app with its own lifespan calls it there,
     on the outermost app — Starlette never sends lifespan events to a mounted app, so a
@@ -69,6 +72,9 @@ def run_startup_checks(app: Any) -> None:
 
     # And on a cookie-mode logout route its access cookie never reaches.
     check_authn_cookie_paths(app)
+
+    # And on an edge guard something else wraps, or whose exemptions name no route.
+    check_edge_guard(app)
 
 
 @final

@@ -385,6 +385,45 @@ class TestStatusByCode:
 # ....................... #
 
 
+def _scope(rendering: ErrorRendering | None) -> Scope:
+    app = FastAPI()
+    register_exception_handlers(app, rendering)
+
+    return {"type": "http", "app": app, "path": "/x"}
+
+
+class TestStatusKeyword:
+    def test_it_replaces_the_kinds_status(self) -> None:
+        error = exc.precondition("Wrong host", code="edge_host_refused")
+
+        response = build_core_exception_response(error, _scope(None), status=421)
+
+        assert response.status_code == 421
+
+    def test_a_problem_document_states_it(self) -> None:
+        error = exc.precondition("Wrong host", code="edge_host_refused")
+
+        response = build_core_exception_response(error, _scope(PROBLEMS), status=421)
+        body = json.loads(bytes(response.body))
+
+        assert (response.status_code, body["status"], body["title"]) == (
+            421,
+            421,
+            "Misdirected Request",
+        )
+
+    def test_the_apps_status_by_code_wins_over_it(self) -> None:
+        rendering = ErrorRendering(status_by_code={"edge_host_refused": 400})
+        error = exc.precondition("Wrong host", code="edge_host_refused")
+
+        response = build_core_exception_response(error, _scope(rendering), status=421)
+
+        assert response.status_code == 400
+
+
+# ....................... #
+
+
 class TestOpenApi:
     def test_problem_documents_are_documented_as_such(self) -> None:
         app = _app(PROBLEMS, exc.internal("unused"))
