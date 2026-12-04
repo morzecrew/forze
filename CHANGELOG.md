@@ -22,6 +22,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **`forze schema --deps` and `--specs` take a factory.** Either may name a callable taking no arguments that returns the deps module, or the spec registry, as `forze dst`, `mock serve`, `ops` and `load run` already allow.
 
+- **Passkeys at several names.** `WebAuthnConfig.extra_relying_parties` takes `WebAuthnRelyingParty` values beside the primary `rp_id`; the page's origin picks one per ceremony, and each passkey works only at the relying party it was registered at (`WebAuthnCredentialInfo.rp_id`). Handles, `max_credentials`, listed passkeys and hinted decoys are kept per relying party. With extras, a start with no origin or an unlisted one is refused (`webauthn_origin_required`, `webauthn_origin_unknown`); the FastAPI start routes fill `origin` from the `Origin` header.
+
 ### Changed
 
 - **The Scalar docs page sends its own `Content-Security-Policy`.** It allows Scalar's CDN, its fonts and the page's inline script, so an app's stricter policy no longer blanks it, and connections to the app's API servers and its document's sign-in endpoints; `connect_origins=` names more.
@@ -29,6 +31,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`DurableRunAdminPort` gains `get_run(run_id)`** (**Breaking** for implementers): one run, scoped and decrypted as `list_runs` is, or `None`.
 
 - **`ReauthenticationAdapter` and `MfaAdapter` take `knowledge` in place of `password_svc` and `pa_qry`** (**Breaking** for code constructing them): pass `knowledge=PasswordAccountKnowledgeFactor(password_svc=..., pa_qry=...)`, from `forze_identity.authn.adapters`, for the password-account check.
+- **`WebAuthnCeremonyPort.begin_registration`/`begin_login`, `MfaPort.challenge` and `ReauthenticationPort.begin_reauthentication` take an `origin` keyword** (**Breaking** for implementers). The passkey store records `rp_id`; a passkey without one belongs to the primary. **Required migration** on Postgres `authn_webauthn_credentials`: run `forze schema diff --specs` before upgrading, which adds the nullable `rp_id` column. Before making another relying party the primary, set `rp_id` to the old primary's id where it is null.
 
 ### Fixed
 

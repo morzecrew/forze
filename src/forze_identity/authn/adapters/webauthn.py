@@ -49,6 +49,7 @@ from ..services.revocation_states import remember_admitted_session
 from ..services.webauthn import (
     MAX_CREDENTIAL_ID_BYTES,
     WebAuthnConfig,
+    WebAuthnRelyingParty,
     b64url,
     b64url_decode,
     hinted_credential_ids,
@@ -208,12 +209,14 @@ class WebAuthnAdapter(WebAuthnVerifierPort, WebAuthnCeremonyPort):
     """Passkey ceremonies and the assertion verifier.
 
     Every ceremony is a challenge row, consumed before its response is checked, so it gets one
-    try. An assertion is then checked in this order, every failure the same
-    ``invalid_credentials``: client data type, challenge (constant time), exact origin,
-    ``rpIdHash``, the UP and UV flags, the credential, the signature, and last the counter, so a
-    regression is reported only for an authentic assertion. A registration takes the same first
-    steps with ``webauthn.create``, then the attestation, which must be ``none``, the key's
-    algorithm, the principal's passkey count and the id's uniqueness, every failure the same
+    try. It records the relying party it began for, which every check reads, never the request.
+    An assertion is then checked in this order, every failure the same ``invalid_credentials``:
+    the relying party still served, client data type, challenge (constant time), an origin of
+    that relying party, exactly, its ``rpIdHash``, the UP and UV flags, the credential, stored at
+    that relying party, the signature, and last the counter, so a regression is reported only for
+    an authentic assertion. A registration takes the same first steps with ``webauthn.create``,
+    then the attestation, which must be ``none``, the key's algorithm, the principal's passkey
+    count at the relying party and the id's uniqueness, every failure the same
     ``webauthn_registration_failed``. Logs name the failed step and a digest of the credential
     id, never the raw value.
     """
@@ -270,20 +273,31 @@ class WebAuthnAdapter(WebAuthnVerifierPort, WebAuthnCeremonyPort):
         *,
         label: str | None = None,
         binding: str | None = None,
+        origin: str | None = None,
     ) -> WebAuthnCeremony:
-        """Start registering a passkey. A ceremony begun with *binding*, as an enrolment
+        """Start registering a passkey at the relying party *origin* picks
+        (:meth:`WebAuthnConfig.relying_party`). A ceremony begun with *binding*, as an enrolment
         ticket's registration, is stored only by :meth:`finish_registration` given the same
         binding; one begun without is stored only by a call given none."""
 
         check_label(label)
+        rp = self.config.relying_party(origin)
         principal_id = identity.principal_id
-        active = await principal_credentials(self.qry, principal_id, active=True)
+        rows = self._at(rp.rp_id, await principal_credentials(self.qry, principal_id))
+        active = [row for row in rows if row.is_active]
 
         if len(active) >= self.config.max_credentials:
             logger.info("webauthn.registration_refused", step="max_credentials")
             raise _registration_failed()
 
-        handle = await self._user_handle(principal_id)
+        # The first passkey's handle at the relying party, revoked or not, so a new passkey
+        # replaces one left on the authenticator instead of naming a second account, whatever
+        # the pepper has become; for a principal without one, a handle keyed from both ids.
+        handle = (
+            rows[0].user_handle
+            if rows
+            else user_handle(self.challenges.token_svc.pepper, rp.rp_id, principal_id)
+        )
         challenge = b64url(secure_random_bytes(_RANDOM_BYTES))
         account = (
             await find_password_account_by_principal_id(self.pa_qry, principal_id)
@@ -300,13 +314,14 @@ class WebAuthnAdapter(WebAuthnVerifierPort, WebAuthnCeremonyPort):
                 "user_handle": handle,
                 "label": label,
                 "binding": binding,
+                "rp_id": rp.rp_id,
             },
         )
 
         return WebAuthnCeremony(
             ceremony_id=token,
             options={
-                "rp": {"id": self.config.rp_id, "name": self.config.rp_name},
+                "rp": {"id": rp.rp_id, "name": rp.rp_name or self.config.rp_name},
                 "user": {"id": handle, "name": name, "displayName": name},
                 "challenge": challenge,
                 "pubKeyCredParams": [
@@ -328,35 +343,28 @@ class WebAuthnAdapter(WebAuthnVerifierPort, WebAuthnCeremonyPort):
 
     # ....................... #
 
-    async def _user_handle(self, principal_id: UUID) -> str:
-        """The handle of the principal's first passkey, revoked or not, so a new passkey replaces
-        one left on the authenticator instead of naming a second account, whatever the pepper
-        has become; for a principal without one, a handle keyed from the principal."""
+    def _at(self, rp_id: str, rows: list[ReadWebAuthnCredential]) -> list[ReadWebAuthnCredential]:
+        """The passkeys of *rows* registered at relying party *rp_id*; one stored without a
+        relying party is the primary's."""
 
-        first = await self.qry.find_many(
-            filters={"$values": {"principal_id": principal_id}},
-            pagination={"limit": 1},
-            sorts={"id": "asc"},
-        )
+        return [row for row in rows if (row.rp_id or self.config.rp_id) == rp_id]
 
-        if first.hits:
-            return first.hits[0].user_handle
-
-        return user_handle(self.challenges.token_svc.pepper, self.config.rp_id, principal_id)
-
-    async def begin_login(self, login_hint: str | None) -> WebAuthnCeremony:
+    async def begin_login(
+        self, login_hint: str | None, *, origin: str | None = None
+    ) -> WebAuthnCeremony:
         if login_hint is not None and not self.config.login_hints:
             raise exc.validation(
                 "Passkey login hints are disabled", code="webauthn_login_hint_disabled"
             )
 
+        rp = self.config.relying_party(origin)
         challenge = b64url(secure_random_bytes(_RANDOM_BYTES))
-        payload: dict[str, Any] = {"challenge": challenge}
+        payload: dict[str, Any] = {"challenge": challenge, "rp_id": rp.rp_id}
         principal_id: UUID | None = None
         allowed: list[str] = []
 
         if login_hint is not None:
-            principal_id, allowed = await self._hinted(login_hint)
+            principal_id, allowed = await self._hinted(login_hint, rp)
             # Only an id the options listed may answer (W3C WebAuthn §7.2); a decoy matches none.
             payload["allowed"] = allowed
 
@@ -372,15 +380,16 @@ class WebAuthnAdapter(WebAuthnVerifierPort, WebAuthnCeremonyPort):
             options={
                 "challenge": challenge,
                 "timeout": self._timeout_ms,
-                "rpId": self.config.rp_id,
+                "rpId": rp.rp_id,
                 "userVerification": self.config.user_verification,
                 # No transports: a real id would carry some, and a decoy none.
                 "allowCredentials": [{"type": "public-key", "id": cid} for cid in allowed],
             },
         )
 
-    async def _hinted(self, login: str) -> tuple[UUID | None, list[str]]:
-        """The principal *login* names, if any, and its ids padded with decoys."""
+    async def _hinted(self, login: str, rp: WebAuthnRelyingParty) -> tuple[UUID | None, list[str]]:
+        """The principal *login* names, if any, and its ids at *rp* padded with decoys of
+        *rp*'s own."""
 
         account = (
             await find_password_account_by_login(self.pa_qry, login)
@@ -393,15 +402,16 @@ class WebAuthnAdapter(WebAuthnVerifierPort, WebAuthnCeremonyPort):
         allowed = hinted_credential_ids(
             self.challenges.token_svc.pepper,
             login,
-            [row.credential_id for row in rows],
+            [row.credential_id for row in self._at(rp.rp_id, rows)],
             count=self.config.max_credentials,
             lengths=self.config.decoy_id_lengths,
+            rp_id=None if rp.rp_id == self.config.rp_id else rp.rp_id,
         )
 
         return principal_id, allowed
 
     async def enrolled(self, principal_id: UUID) -> bool:
-        """Whether *principal_id* holds an active passkey."""
+        """Whether *principal_id* holds an active passkey, at any relying party."""
 
         page = await self.qry.find_many(
             filters={"$values": {"principal_id": principal_id, "is_active": True}},
@@ -410,16 +420,24 @@ class WebAuthnAdapter(WebAuthnVerifierPort, WebAuthnCeremonyPort):
 
         return bool(page.hits)
 
-    async def begin_assertion(self, principal_id: UUID, *, binding: str) -> WebAuthnCeremony:
+    async def begin_assertion(
+        self,
+        principal_id: UUID,
+        *,
+        binding: str,
+        origin: str | None = None,
+    ) -> WebAuthnCeremony:
         """Start a passkey check of a principal known already: a login's second factor or a
         re-check, bound to *binding* so that neither answers the other. The options list the
-        principal's active passkeys, and only they may answer.
+        principal's active passkeys at the relying party *origin* picks, and only they may
+        answer.
 
         :raises CoreException: ``precondition`` (``factor_unavailable``) when the principal
-            holds none.
+            holds none there; ``validation`` as :meth:`WebAuthnConfig.relying_party`.
         """
 
-        rows = await principal_credentials(self.qry, principal_id, active=True)
+        rp = self.config.relying_party(origin)
+        rows = self._at(rp.rp_id, await principal_credentials(self.qry, principal_id, active=True))
 
         if not rows:
             raise exc.precondition(
@@ -435,6 +453,7 @@ class WebAuthnAdapter(WebAuthnVerifierPort, WebAuthnCeremonyPort):
                 "challenge": challenge,
                 "allowed": [row.credential_id for row in rows],
                 "binding": binding,
+                "rp_id": rp.rp_id,
             },
         )
 
@@ -443,7 +462,7 @@ class WebAuthnAdapter(WebAuthnVerifierPort, WebAuthnCeremonyPort):
             options={
                 "challenge": challenge,
                 "timeout": self._timeout_ms,
-                "rpId": self.config.rp_id,
+                "rpId": rp.rp_id,
                 "userVerification": self.config.user_verification,
                 "allowCredentials": [
                     {"type": "public-key", "id": row.credential_id, "transports": row.transports}
@@ -478,8 +497,27 @@ class WebAuthnAdapter(WebAuthnVerifierPort, WebAuthnCeremonyPort):
 
         return consumed
 
-    def _check_client_data(self, data_json: bytes, *, kind: str, row: ReadAuthnChallenge) -> None:
-        """Steps 2 to 4: the client data's type, its challenge, and its origin."""
+    def _ceremony_rp(self, row: ReadAuthnChallenge) -> WebAuthnRelyingParty:
+        """The relying party the ceremony began for, the primary for one begun before ceremonies
+        recorded it; refused when the configuration no longer serves it."""
+
+        rp = self.config.by_id(row.payload.get("rp_id") or self.config.rp_id)
+
+        if rp is None:
+            raise _Refused("relying_party")
+
+        return rp
+
+    def _check_client_data(
+        self,
+        data_json: bytes,
+        *,
+        kind: str,
+        row: ReadAuthnChallenge,
+        rp: WebAuthnRelyingParty,
+    ) -> None:
+        """Steps 2 to 4: the client data's type, its challenge, and an origin of the ceremony's
+        relying party, never of another one."""
 
         try:
             data = json.loads(data_json)
@@ -512,16 +550,16 @@ class WebAuthnAdapter(WebAuthnVerifierPort, WebAuthnCeremonyPort):
         # and so is a top origin, which only a cross-origin frame has.
         if (
             not isinstance(origin, str)
-            or origin not in self.config.origins
+            or origin not in rp.origins
             or members.get("crossOrigin", False) is not False
             or "topOrigin" in members
         ):
             raise _Refused("origin")
 
-    def _check_authenticator_data(self, auth: AuthenticatorData) -> None:
-        """Steps 5 and 6: the RP id hash, and the UP and UV flags."""
+    def _check_authenticator_data(self, auth: AuthenticatorData, rp: WebAuthnRelyingParty) -> None:
+        """Steps 5 and 6: the ceremony's RP id hash, and the UP and UV flags."""
 
-        rp_id_hash = hashlib.sha256(self.config.rp_id.encode("ascii")).digest()
+        rp_id_hash = hashlib.sha256(rp.rp_id.encode("ascii")).digest()
 
         if not hmac.compare_digest(auth.rp_id_hash, rp_id_hash):
             raise _Refused("rp_id_hash")
@@ -586,7 +624,7 @@ class WebAuthnAdapter(WebAuthnVerifierPort, WebAuthnCeremonyPort):
                 },
             )
 
-        return credential_info(created)
+        return credential_info(created, self.config.rp_id)
 
     def _attest(
         self,
@@ -596,8 +634,11 @@ class WebAuthnAdapter(WebAuthnVerifierPort, WebAuthnCeremonyPort):
     ) -> CreateWebAuthnCredentialCmd:
         """The checks a registration makes before the store is read."""
 
+        rp = self._ceremony_rp(row)
         response = _response(credentials.credential, "clientDataJSON", "attestationObject")
-        self._check_client_data(response.parts["clientDataJSON"], kind="webauthn.create", row=row)
+        self._check_client_data(
+            response.parts["clientDataJSON"], kind="webauthn.create", row=row, rp=rp
+        )
 
         try:
             decoded = cbor.decode(response.parts["attestationObject"])
@@ -612,7 +653,7 @@ class WebAuthnAdapter(WebAuthnVerifierPort, WebAuthnCeremonyPort):
             raise _Refused("attestation_object") from None
 
         auth = attestation.auth_data
-        self._check_authenticator_data(auth)
+        self._check_authenticator_data(auth, rp)
 
         if attestation.fmt != "none" or attestation.att_stmt != {}:
             raise _Refused("attestation")
@@ -648,6 +689,7 @@ class WebAuthnAdapter(WebAuthnVerifierPort, WebAuthnCeremonyPort):
             user_handle=row.payload["user_handle"],
             sign_count=auth.counter,
             label=row.payload.get("label"),
+            rp_id=rp.rp_id,
         )
 
     async def _store(
@@ -656,8 +698,8 @@ class WebAuthnAdapter(WebAuthnVerifierPort, WebAuthnCeremonyPort):
         before_store: Callable[[], Awaitable[None]] | None = None,
     ) -> ReadWebAuthnCredential:
         """The principal's eligibility, under its row's lock (:attr:`eligibility`), its passkey
-        count, the id's uniqueness across every principal, *before_store*, and the insert, whose
-        unique index decides a race the read could not see."""
+        count at the relying party, the id's uniqueness across every principal, *before_store*,
+        and the insert, whose unique index decides a race the read could not see."""
 
         if self.eligibility is not None:
             await self.eligibility.require_authentication_allowed(
@@ -666,8 +708,9 @@ class WebAuthnAdapter(WebAuthnVerifierPort, WebAuthnCeremonyPort):
             )
 
         active = await principal_credentials(self.qry, create.principal_id, active=True)
+        held = self._at(create.rp_id or self.config.rp_id, active)
 
-        if len(active) >= self.config.max_credentials:
+        if len(held) >= self.config.max_credentials:
             raise _Refused("max_credentials")
 
         if await find_credential(self.qry, create.credential_id) is not None:
@@ -744,10 +787,13 @@ class WebAuthnAdapter(WebAuthnVerifierPort, WebAuthnCeremonyPort):
         row: ReadAuthnChallenge,
         credentials: WebAuthnAssertionCredentials,
     ) -> VerifiedAssertion:
+        rp = self._ceremony_rp(row)
         response = _response(
             credentials.credential, "clientDataJSON", "authenticatorData", "signature"
         )
-        self._check_client_data(response.parts["clientDataJSON"], kind="webauthn.get", row=row)
+        self._check_client_data(
+            response.parts["clientDataJSON"], kind="webauthn.get", row=row, rp=rp
+        )
 
         try:
             auth = AuthenticatorData(response.parts["authenticatorData"])
@@ -755,8 +801,8 @@ class WebAuthnAdapter(WebAuthnVerifierPort, WebAuthnCeremonyPort):
         except _PARSE_ERRORS:
             raise _Refused("authenticator_data") from None
 
-        self._check_authenticator_data(auth)
-        stored = await self._credential(row, response, auth)
+        self._check_authenticator_data(auth, rp)
+        stored = await self._credential(row, response, auth, rp)
         self._check_signature(stored, response)
         await self._check_counter(stored, auth.counter)
         await self._record_use(stored, auth)
@@ -777,9 +823,11 @@ class WebAuthnAdapter(WebAuthnVerifierPort, WebAuthnCeremonyPort):
         row: ReadAuthnChallenge,
         response: _Response,
         auth: AuthenticatorData,
+        rp: WebAuthnRelyingParty,
     ) -> ReadWebAuthnCredential:
-        """Step 7: an active passkey, of the ceremony's principal when it has one, whose user
-        handle matches: required for a usernameless login, checked when present otherwise."""
+        """Step 7: an active passkey, of the ceremony's principal when it has one, registered at
+        the ceremony's relying party, whose user handle matches: required for a usernameless
+        login, checked when present otherwise."""
 
         stored = await find_credential(self.qry, response.raw_id)
 
@@ -792,6 +840,10 @@ class WebAuthnAdapter(WebAuthnVerifierPort, WebAuthnCeremonyPort):
             or (allowed is not None and stored.credential_id not in allowed)
         ):
             raise _Refused("credential")
+
+        # A passkey stored without a relying party is the primary's.
+        if (stored.rp_id or self.config.rp_id) != rp.rp_id:
+            raise _Refused("relying_party")
 
         handle = response.fields.get("userHandle")
 

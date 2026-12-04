@@ -207,7 +207,7 @@ class AuthnMfaChallenge(
     async def __call__(
         self, args: AuthnMfaChallengeRequestDTO
     ) -> AuthnTotpEnrolmentDTO | AuthnMfaChallengeDTO:
-        started = await self.mfa.challenge(args.ticket, args.factor)
+        started = await self.mfa.challenge(args.ticket, args.factor, origin=args.origin)
 
         if isinstance(started, WebAuthnCeremony):
             return AuthnMfaChallengeDTO(
