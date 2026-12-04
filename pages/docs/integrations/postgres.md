@@ -144,8 +144,9 @@ registry. To check a list you build yourself, pass `schema_specs=` instead, buil
 with `documents=`. A step you build yourself around `PostgresDocumentSchemaValidationHook` sets
 `covers` to the targets it validates, `postgres_document:<route>`, or its routes stay findings.
 
-A startup step that migrates the schema provides `POSTGRES_MIGRATIONS_CAPABILITY`, and every
-schema check runs after it, even when the plan runs its waves concurrently:
+A startup step that migrates the schema provides `POSTGRES_MIGRATIONS_CAPABILITY`. Every
+schema check, the owned-table check and the catalog warmup run after it, even when the plan runs
+its waves concurrently, so none of them reads a table as it was before the migration:
 
 ```python
 from forze.application.contracts.execution import LifecycleStep

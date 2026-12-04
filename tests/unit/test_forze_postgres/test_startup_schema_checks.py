@@ -337,6 +337,33 @@ class TestOneCheckAfterTheMigrations:
         wave_of = {step: i for i, wave in enumerate(runtime.lifecycle.graph.waves) for step in wave}
         assert wave_of["migrate"] < wave_of[check]
 
+    @pytest.mark.parametrize("step", ["warmup", "owned"])
+    def test_a_step_that_reads_the_catalog_runs_after_the_step_that_migrates(
+        self, step: str
+    ) -> None:
+        from forze_postgres.execution.lifecycle import (
+            postgres_catalog_warmup_lifecycle_step,
+            postgres_owned_schema_validation_lifecycle_step,
+        )
+
+        reader = (
+            postgres_catalog_warmup_lifecycle_step(searches={})
+            if step == "warmup"
+            else postgres_owned_schema_validation_lifecycle_step(relations=())
+        )
+        migrate = LifecycleStep(
+            id="migrate", requires=(POSTGRES_CLIENT_CAPABILITY,), provides=("postgres.migrations",)
+        )
+
+        runtime = build_runtime(
+            _deps(),
+            lifecycle_steps=[_pool(), migrate, reader],
+            lifecycle_concurrent=True,
+        )
+
+        wave_of = {s: i for i, wave in enumerate(runtime.lifecycle.graph.waves) for s in wave}
+        assert wave_of["migrate"] < wave_of[reader.id]
+
     def test_the_migrations_capability_is_the_one_a_migration_step_provides(self) -> None:
         from forze_postgres.execution.lifecycle import POSTGRES_MIGRATIONS_CAPABILITY
 

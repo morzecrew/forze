@@ -11317,8 +11317,8 @@ runtime's handling, the Postgres contribution and expectations, the lifecycle mo
 `documents`/`specs`, the refusal message, tests and docs. Rows 5 and 8 were `OPEN` and are settled
 here; rows 4 and 14 are departed from. No `LOCKED` row was departed from.
 
-**Drift count: 2.** Eleven entries, D-523 to D-528 and D-542 to D-546: six `spec-gap`, three
-`discovery`, two `drift`. An independent review of the PR found nine issues, among them a runtime
+**Drift count: 2.** Twelve entries, D-523 to D-528, D-542 to D-546 and D-572: six `spec-gap`,
+four `discovery`, two `drift`. An independent review of the PR found nine issues, among them a runtime
 that no longer built when its client was opened outside the plan, and a partitioned introspector
 whose routes passed the production check unvalidated; D-542 to D-546 record the fixes.
 
@@ -11527,6 +11527,21 @@ whose routes passed the production check unvalidated; D-542 to D-546 record the 
   which contexts see them.
 - **Proposed row:** amend row 14: "...Only a context resolved from the runtime's `scope_deps`
   carries the unmet expectations; one built from modules alone has no plan."
+
+## D-572 — The catalog warmup and the owned-table check run after the migrations
+
+- **Touches:** row 2, D-543's limit "the owned-table check and the catalog warmup do not take
+  `after`".
+- **Built:** both step builders set `after=(POSTGRES_MIGRATIONS_CAPABILITY,)`, as the schema-check
+  builder does. In a concurrent plan the warmup could share a wave with the migration step and
+  cache a static search relation's columns as they were before it; the document check reads
+  through the same introspector cache, so it could refuse the boot over a column the migration had
+  just added. The owned-table check could read a table the migration had not created yet. A plan
+  with no step providing the capability orders both as before.
+- **Evidence:** `test_startup_schema_checks.py::test_a_step_that_reads_the_catalog_runs_after_the_step_that_migrates`
+  (warmup and owned) failed before the change, with both in the migration's wave.
+- **Class:** `discovery`, from a review of the PR.
+- **Proposed row:** none.
 
 ## Close-out: `LOCKED` rows
 
