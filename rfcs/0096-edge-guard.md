@@ -1,6 +1,6 @@
 # RFC 0096 — Edge guard: Host allowlist, Origin on every unsafe request, body caps and secure headers
 
-- **Status:** 🚧 In progress — P1 shipped (#1062). P2 next; P3 is demand-gated (§12).
+- **Status:** ✅ Complete — P1 shipped (#1062), P2 shipped (#1072). P3 stays demand-gated (§12).
 - **Scope:** One ASGI middleware in `forze_fastapi`, `EdgeGuardMiddleware`, for an app that
   browsers reach directly. It runs before any session is resolved, and does four things. It
   refuses a request whose `Host` is not one the app serves (421). It refuses an unsafe request
