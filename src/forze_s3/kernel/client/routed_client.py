@@ -60,7 +60,7 @@ class RoutedS3Client(RoutedObjectStorageClientBase[S3Client], S3ClientPort):
 
         return build_routing_fingerprint(
             public=[c.endpoint, c.access_key_id],
-            secret=[c.secret_access_key],
+            secret=[c.secret_access_key, c.session_token],
         )
 
     # ....................... #
@@ -76,6 +76,7 @@ class RoutedS3Client(RoutedObjectStorageClientBase[S3Client], S3ClientPort):
             creds.access_key_id,
             creds.secret_access_key,
             config=self.botocore_config,
+            session_token=creds.session_token,
         )
 
         return client
