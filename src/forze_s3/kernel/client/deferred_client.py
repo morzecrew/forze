@@ -512,17 +512,28 @@ class DeferredS3Client(_ForwardingS3Client):
         """Close the live inner client and every one still draining.
 
         Later calls refuse with ``internal``, as a closed :class:`S3Client` does, and a
-        resolution still running closes the client it builds instead of keeping it.
+        resolution still running closes the client it builds instead of keeping it. A close
+        that fails or is cancelled does not stop the others; the first failure is raised once
+        every client has been closed.
         """
 
         self._closed = True
         inners = [*self._draining, *([self._live] if self._live is not None else [])]
         self._live = None
         self._draining.clear()
+        failures: list[BaseException] = []
 
         for inner in inners:
             inner.retired = True
-            await inner.client.close()
+
+            try:
+                await inner.client.close()
+
+            except BaseException as error:  # nothing else would ever close the rest
+                failures.append(error)
+
+        if failures:
+            raise failures[0]
 
     # ....................... #
 

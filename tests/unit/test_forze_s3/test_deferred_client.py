@@ -42,6 +42,7 @@ class _FakeInner:
         self.closed = False
         self.calls = 0
         self.fail_with: BaseException | None = None
+        self.close_with: BaseException | None = None
         self.gate: asyncio.Event | None = None
         self.built.append(self)
 
@@ -52,6 +53,9 @@ class _FakeInner:
             await self.init_gate.wait()
 
     async def close(self) -> None:
+        if self.close_with is not None:
+            raise self.close_with
+
         self.closed = True
 
     @asynccontextmanager
@@ -526,6 +530,25 @@ class TestRotationScopes:
             assert all(i.closed for i in fake_inner)
 
         assert len(fake_inner) == 2
+
+    @pytest.mark.parametrize("failure", [RuntimeError("close failed"), asyncio.CancelledError()])
+    async def test_close_closes_every_client_when_one_close_fails(
+        self, ctx: ExecutionContext, fake_inner: list[_FakeInner], failure: BaseException
+    ):
+        client = _client(_Provider(_A, _B))
+        port = client.bound(ctx)
+
+        async with port.client():
+            client.invalidate()
+            await _elsewhere(port.list_objects("b"))
+            old, new = fake_inner
+            old.close_with = failure
+
+            with pytest.raises(type(failure)) as info:
+                await client.close()
+
+        assert info.value is failure
+        assert new.closed is True
 
     async def test_calls_after_close_refuse_and_build_nothing(
         self, ctx: ExecutionContext, fake_inner: list[_FakeInner]
