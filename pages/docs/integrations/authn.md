@@ -130,6 +130,7 @@ what is wired.
 | Passkey verifier and ceremonies | `WebAuthnAdapter` | `WebAuthnVerifierDepKey`, `WebAuthnCeremonyDepKey` |
 | Passkey management | `WebAuthnCredentialLifecycleAdapter` | `WebAuthnCredentialLifecycleDepKey` |
 | Multi-factor login | `MfaAdapter` | `MfaDepKey` |
+| Knowledge factor (the password re-check and second factor) | `PasswordAccountKnowledgeFactor` | none: `AuthnDepsModule(knowledge_factors=...)` |
 
 ## Step-up
 
@@ -239,7 +240,9 @@ them is locked, a re-check answers 429 `login_locked`, even with the right passw
 latest window ends. So failed logins and wrong re-checks reach the threshold together, and
 guessing here locks the password login as well. A right password resets the login keys; the
 principal key is shared with the other factors and only expires with its window, so a right
-password never clears another factor's guessing run. A principal
+password never clears another factor's guessing run. To check a secret your app holds
+instead of the password account, see [Your own knowledge factor](#your-own-knowledge-factor).
+A principal
 without a password account counts on its principal key alone, and so do a TOTP code and a
 passkey, which have no login string: wrong ones lock re-checks, not the password login. A code is accepted
 once, so one already used to confirm or re-check is refused. `AuthnDepsModule` refuses
@@ -444,7 +447,8 @@ factor is due they answer them and no tokens:
 ```
 
 `factors` lists what the principal can use: TOTP when it holds one, a passkey when it holds
-an active one, the password after a passkey when the principal has a password account, and
+an active one, the password after a passkey when the principal has a password account (or
+[your own knowledge factor](#your-own-knowledge-factor) holds a secret for it), and
 recovery codes when some are left. A passkey that verified its user completes the login
 alone, unless `passkey_uv_satisfies_mfa=False`. When the login needs nothing more, it answers
 tokens as before. `refresh_tokens`
@@ -498,8 +502,8 @@ wrong codes does not. The principal's key only expires with its window. Without
 (`mfa_token_lifecycle_missing`) or from both `totp` and `webauthn` without enabling the
 `webauthn` method (`mfa_factor_unwired`). A policy offering a factor the route does not wire
 (recovery codes on a route missing from `recovery_codes`, say, passkeys on a route that only
-enables the method, or `password` without `kernel.password`) is refused when the route's
-operations are built.
+enables the method, or `password` with neither `kernel.password` nor a `knowledge_factors`
+entry) is refused when the route's operations are built.
 
 **What it refuses.** Every check runs in this order, and none of the answers says anything
 about the account: the caller already passed the first factor.
@@ -522,6 +526,96 @@ second factor `LOGIN_FAILED` with `details` `stage="second_factor"` and its `fac
 locked one `LOGIN_LOCKED`. `LOGIN_SUCCEEDED` fires once, when the login completes, with the
 `amr` in `details`; a recovery code also emits `RECOVERY_CODE_USED`. The mock module does not
 implement the multi-factor login.
+
+## Your own knowledge factor
+
+The password re-check and the `password` second factor read the principal's password account
+and check its Argon2 hash. If your app checks that secret itself, say a passphrase that opens
+the user's key file, a second hash of it in a password account must change with every
+passphrase change, and a stale one keeps accepting the old passphrase. Implement
+`KnowledgeFactorPort` instead and give the route an entry in `knowledge_factors`:
+
+```python
+from collections.abc import Sequence
+from uuid import UUID
+
+import attrs
+
+from forze.application.contracts.authn import KnowledgeFactorPort
+
+
+@attrs.define(frozen=True, kw_only=True)
+class KeyFileFactor(KnowledgeFactorPort):
+    key_files: KeyFileStore  # your own store
+
+    async def enrolled(self, principal_id: UUID) -> bool:
+        return await self.key_files.exists(principal_id)
+
+    async def logins(self, principal_id: UUID) -> Sequence[str]:
+        # The passphrase is also what the password login takes, under these logins.
+        return await self.key_files.logins_of(principal_id)
+
+    async def verify(self, principal_id: UUID, secret: str) -> bool:
+        return await self.key_files.opens(principal_id, secret)
+```
+
+```python
+module = AuthnDepsModule(
+    kernel=kernel,  # no password section
+    authn={"main": frozenset({"password", "token", "webauthn"})},
+    password_verifiers={"main": key_file_login},
+    knowledge_factors={"main": lambda ctx, spec: KeyFileFactor(key_files=key_files)},
+    token_lifecycle={"main"},
+    reauthentication={"main"},
+    webauthn={"main"},
+    mfa={"main"},
+    webauthn_config=webauthn_config,
+    lockout=LockoutConfig(),
+)
+```
+
+A route with an entry needs no `kernel.password`, and neither does a password login whose
+verifier is in `password_verifiers`. An entry for a route in neither `reauthentication` nor
+`mfa` is refused when the module is built. A route without one checks the password account
+through `PasswordAccountKnowledgeFactor`, from `forze_identity.authn.adapters`, which you can
+wrap, to accept either secret during a migration for example.
+
+| Method | Answers | Asked by |
+|---|---|---|
+| `enrolled(principal_id)` | whether the principal has a secret a check could pass | the multi-factor login, to list `password` on a ticket |
+| `logins(principal_id)` | the logins the password login accepts with this same secret | both checks, to count on those logins' lockout keys |
+| `verify(principal_id, secret)` | whether the secret is the principal's | both checks |
+
+**What stays the same.** forze keeps everything around the check: the lockout keys and what
+resets them, the events, the uniform `invalid_credentials` and the context. The factor is
+still `password` in `MfaPolicy`, in the `reauthenticate` and `mfa_verify` bodies and in event
+`details`, and it still adds `pwd` to `amr`, so `RecentAuthRequired(amr={"pwd"})` guards pass
+as before. A login whose `amr` holds `pwd`, through your own password verifier too, is never
+asked for it: two secrets the user knows are one factor.
+
+**Which logins to name.** A check counts on the principal's lockout key and on the key of each
+login `logins` returns, which failed logins under that login count on too. Name exactly the
+logins the password login opens with this same secret. Naming none when the secret is also
+the login password gives a stolen session a budget of its own on the principal's key, twice
+the guesses per window. Naming another principal's login lets this principal's wrong guesses
+lock it.
+
+**Timing and errors.** forze calls `verify` whatever `enrolled` would say, so take the same
+time for a principal without a secret as for a wrong one. What `verify` answers decides what
+counts:
+
+| `verify` | Counted on every key, with `LOGIN_FAILED` | The caller gets |
+|---|---|---|
+| `True` | no | the check passes |
+| `False`, or a `CoreException` of kind `authentication` | yes | `invalid_credentials` (401) |
+| a `CoreException` of kind `infrastructure` or `timeout` | no | the error as it is |
+| any other exception | yes | the error as it is |
+
+Raise an outage of your store as `exc.infrastructure(...)`, or `exc.timeout(...)` for an
+elapsed deadline. Anything else counts toward the lockout, so a store failing with a driver
+error locks the principal's re-checks and the logins it names for a window; in exchange, an
+adapter that lets a wrong key escape as an exception never gives unthrottled guesses. In the
+multi-factor login the ticket's attempt is spent either way.
 
 ## Passkeys
 

@@ -18,12 +18,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **S3 storages can each name a client, with credentials that arrive at runtime.** `S3StorageConfig(client=...)` serves one storage from another endpoint (the module's `client` becomes optional; `s3_lifecycle_step(client=...)` starts a named one). `DeferredS3Client` asks an app-supplied provider for `S3ClientCredentials` on first use and again after `invalidate()`, near `expires_at`, or after the store rejects them; with none, calls refuse with `unavailable`, code `core.storage.credentials_unavailable` (`CREDENTIALS_UNAVAILABLE_CODE`). Its presigned URLs expire no later than the credentials that signed them.
 
 - **S3 takes temporary credentials.** `session_token` on `s3_lifecycle_step`, `S3Client.initialize`, `S3Settings` and `S3RoutingCredentials` goes with the key pair, which it requires. A token passed this way is not refreshed.
+- **An app can check the `password` factor's secret itself.** A route in `AuthnDepsModule(knowledge_factors=...)` answers the password re-check and the `password` second factor through its own `KnowledgeFactorPort` (`KnowledgeFactorDepPort`); forze keeps the lockout, the events and `amr=pwd`. Such a route, and a password route with a `password_verifiers` entry, needs no `kernel.password`.
 
 - **`forze schema --deps` and `--specs` take a factory.** Either may name a callable taking no arguments that returns the deps module, or the spec registry, as `forze dst`, `mock serve`, `ops` and `load run` already allow.
 
 ### Changed
 
 - **`DurableRunAdminPort` gains `get_run(run_id)`** (**Breaking** for implementers): one run, scoped and decrypted as `list_runs` is, or `None`.
+
+- **`ReauthenticationAdapter` and `MfaAdapter` take `knowledge` in place of `password_svc` and `pa_qry`** (**Breaking** for code constructing them): pass `knowledge=PasswordAccountKnowledgeFactor(password_svc=..., pa_qry=...)`, from `forze_identity.authn.adapters`, for the password-account check.
 
 ### Fixed
 
