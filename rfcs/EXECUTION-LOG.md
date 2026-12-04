@@ -12017,7 +12017,8 @@ its unit (D-562).
   class was then found in reauthentication and the MFA password factor. The RFC named no keys
   for these checks in P1 and the docs said they counted "as before", which left them on bare
   keys that logins with an address no longer share. The backstop was chosen over having a login
-  check the bare keys too, which would bring back the login-wide lock pair keys exist to avoid. Row 22 says a password after a passkey "pairs and backstops" the login keys; this
+  check the bare keys too, which would bring back the login-wide lock pair keys exist to
+  avoid. Row 22 says a password after a passkey "pairs and backstops" the login keys; this
   backstops them and does not pair them, and the ticket still carries the passkey's bare key
   (already noted as P2's to move).
 - **Proposed row:** new, `ASSUMED` — with `lockout` and `source_limit` set and a client
@@ -12026,7 +12027,7 @@ its unit (D-562).
   login the account accepts, under `login_backstop`, in place of their bare keys; a pass never
   resets it and no source is familiar there. Principal and ticket keys are unchanged. Without
   an address or without `source_limit`, the bare keys as today (row 1). Consulting the limiter
-  itself stays in P2 (row 21). Settled by the maintainer, 2026-12-04.
+  itself stays in P2 (row 21).
 
 # Unit 65 · RFC 0095 P2 — the other credential checks (#TBD)
 
