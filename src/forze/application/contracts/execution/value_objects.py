@@ -118,6 +118,10 @@ class GraphStep(Step):
     depends_on: tuple[StrKey, ...] = attrs.field(factory=tuple)
     """Other steps IDs this step depends on."""
 
+    after: tuple[StrKey, ...] = attrs.field(factory=tuple)
+    """Capabilities this step runs after when some step provides them. Unlike :attr:`requires`,
+    a capability no step provides is not an error."""
+
 
 # ....................... #
 
@@ -235,3 +239,9 @@ class LifecycleStep(GraphStep):
     ``SERVERLESS`` deployment profile such a step fails runtime assembly: a function
     that freezes between invocations cannot host it — run it as a separate
     long-running worker instead."""
+
+    covers: frozenset[str] = frozenset()
+    """The startup expectations this step meets, by the target of the finding each would
+    otherwise be (``postgres_document:orders``). A deps module reports each expectation no step
+    covers as that finding when the runtime is built, and may report one a covering step cannot
+    meet in its wiring."""

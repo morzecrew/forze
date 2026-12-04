@@ -24,7 +24,7 @@ from ...kernel.catalog.owned.render import Block
 from ...kernel.client.value_objects import PostgresTransactionOptions
 from ..deps.keys import PostgresIntrospectorDepKey
 from ..deps.owned import OwnedRelations
-from .capabilities import POSTGRES_CLIENT_CAPABILITY
+from .capabilities import POSTGRES_CLIENT_CAPABILITY, POSTGRES_MIGRATIONS_CAPABILITY
 
 # ----------------------- #
 
@@ -193,4 +193,5 @@ def postgres_owned_schema_validation_lifecycle_step(
         id=name,
         startup=PostgresOwnedSchemaValidationHook(relations=relations),
         requires=(POSTGRES_CLIENT_CAPABILITY,),
+        after=(POSTGRES_MIGRATIONS_CAPABILITY,),
     )
