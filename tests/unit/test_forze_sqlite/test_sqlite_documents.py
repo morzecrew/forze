@@ -23,7 +23,7 @@ from forze.application.contracts.deps import backend_of
 from forze.application.contracts.guarantees import UniqueTogether
 from forze.application.contracts.querying import QueryExpr
 from forze.application.contracts.querying.internal import QueryAnd, QueryField, QueryOr
-from forze.application.contracts.transaction import IsolationLevel, TxCapabilities
+from forze.application.contracts.transaction import IsolationLevel, ReadOnlyAware, TxCapabilities
 from forze.base.exceptions import CoreException, ExceptionKind
 from forze.domain.models import BaseDTO, CreateDocumentCmd, Document, ReadDocument
 from forze.testing import context_from_modules
@@ -325,6 +325,29 @@ async def test_the_manager_and_ports_report_enlistment_and_capabilities(store: S
 
     tx = SqliteTxManager(file=adapter.read_gw.client, cipher=adapter.read_gw.cipher)  # type: ignore[attr-defined]
     assert tx.capabilities() == TxCapabilities(isolation=frozenset(IsolationLevel), savepoints=True)
+
+
+async def test_the_manager_reports_only_a_read_only_root_as_enforced(store: SqliteStoreHarness) -> None:
+    # A read-only root runs under query_only, so its commit writes nothing: a cancellation there
+    # stays retryable. A nested scope takes its root's answer.
+    adapter = backend_of(store.ctx.document.query(_spec()))
+    tx = SqliteTxManager(file=adapter.read_gw.client, cipher=adapter.read_gw.cipher)  # type: ignore[attr-defined]
+    assert isinstance(tx, ReadOnlyAware)
+    assert tx.read_only_enforced() is False
+
+    async with store.ctx.tx_ctx.scope(TX, read_only=True):
+        assert tx.read_only_enforced() is True
+
+        async with store.ctx.tx_ctx.scope(TX, read_only=True):
+            assert tx.read_only_enforced() is True
+
+    async with store.ctx.tx_ctx.scope(TX):
+        assert tx.read_only_enforced() is False
+
+        async with store.ctx.tx_ctx.scope(TX):
+            assert tx.read_only_enforced() is False
+
+    assert tx.read_only_enforced() is False
 
 
 async def test_no_identifier_or_value_of_a_stored_row_is_in_the_file(

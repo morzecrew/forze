@@ -11215,7 +11215,8 @@ lock tests, the format-1 fixture and the payload gate, and the docs and the exam
 review found a cancellation during `BEGIN` that left the connection in a transaction, a second
 client in the same process that dropped the first one's file lock, and writes that outlived their
 transaction; D-513 to D-515 record the fixes. A review of the PR and a second independent
-review found six more, recorded in D-517 to D-522.
+review found six more, recorded in D-517 to D-522, and D-557 records one more from a later
+review.
 
 **Drift count: 0.** Eighteen entries, D-504 to D-515 and D-517 to D-522: thirteen `discovery`,
 four `spec-gap`, one `irreducible`.
@@ -11481,6 +11482,19 @@ four `spec-gap`, one `irreducible`.
 - **Not fixed, kernel-only:** a root opened on a brand-new file before its first probe makes
   the probe's create fail ("cannot start a transaction within a transaction"). The
   transaction manager probes before it opens a root, so no wired path reaches it.
+
+## D-557 — The transaction manager says when its root is read-only
+
+- **Touches:** row 11 (`ASSUMED`), §5.6; the RFC does not name `ReadOnlyAware`.
+- **Built:** `SqliteTxManager.read_only_enforced()` answers `True` while the root open on this
+  task began read-only, under `query_only`, which refuses every write to the file whichever port
+  sends it; a nested scope takes its root's answer. Without it the kernel treated a read-only
+  root's commit as a commit point, so a cancellation there was reported `commit_ambiguous`
+  instead of retryable. Counters live in another file and were never part of the transaction.
+- **Evidence:** `tests/unit/test_forze_sqlite/test_sqlite_documents.py::test_the_manager_reports_only_a_read_only_root_as_enforced`
+  (red before: the manager was not `ReadOnlyAware`; red again with the answer inverted).
+- **Class:** `spec-gap`, from a review of the PR.
+- **Proposed row:** none.
 
 ## Close-out: `LOCKED` rows
 

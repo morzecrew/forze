@@ -50,6 +50,18 @@ class SqliteTxManager(TransactionManagerPort):
 
     # ....................... #
 
+    def read_only_enforced(self) -> bool:
+        """Whether the root open on this task began read-only, so the file refuses its writes.
+
+        ``query_only`` refuses every write to the file, whichever port sends it. ``False`` for a
+        scope inside a root that may write. Counters live in another file and were never part
+        of the transaction.
+        """
+
+        return self.file.in_read_only_root()
+
+    # ....................... #
+
     def is_transactionally_enlisted(self) -> bool:
         """Whether a scope opened now joins this task's open transaction on the file."""
 

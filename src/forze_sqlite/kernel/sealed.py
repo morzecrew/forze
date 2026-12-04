@@ -441,6 +441,16 @@ class SealedFile:
 
     # ....................... #
 
+    def in_read_only_root(self) -> bool:
+        """Whether this task's open transaction is the file's current one and its root began
+        read-only, under ``query_only``. A savepoint takes its root's answer."""
+
+        tx = self._open_tx.get()
+
+        return tx is not None and tx is self._current and tx.read_only
+
+    # ....................... #
+
     async def fetch[T](self, call: Callable[[sqlite3.Connection], T]) -> T:
         """Run a read: at once inside this task's transaction, else once no transaction is open,
         so it never sees another task's uncommitted writes on the shared connection."""
