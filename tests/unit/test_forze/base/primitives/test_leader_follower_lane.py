@@ -122,6 +122,36 @@ class TestLeaderFollowerLane:
             await cancelled
 
     @pytest.mark.asyncio
+    @pytest.mark.timeout(10)
+    async def test_a_follower_cancelled_with_its_leader_stays_cancelled(self) -> None:
+        lane = LeaderFollowerLane[int]()
+        gate = asyncio.Event()
+        calls = 0
+
+        async def factory() -> int:
+            nonlocal calls
+            calls += 1
+            await gate.wait()
+            return 3
+
+        leader = asyncio.create_task(lane.run("k", factory))
+        await asyncio.sleep(0)
+        follower = asyncio.create_task(lane.run("k", factory))
+        await asyncio.sleep(0)
+
+        leader.cancel()  # the leader runs first, so the shared future is cancelled
+        follower.cancel()  # by the time the follower sees its own cancellation
+        gate.set()
+
+        with pytest.raises(asyncio.CancelledError):
+            await follower
+
+        with pytest.raises(asyncio.CancelledError):
+            await leader
+
+        assert calls == 1  # the cancelled follower did not lead a second run
+
+    @pytest.mark.asyncio
     async def test_on_result_runs_for_leader_only_after_the_result(self) -> None:
         lane = LeaderFollowerLane[int]()
         gate = asyncio.Event()

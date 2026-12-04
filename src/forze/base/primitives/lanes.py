@@ -246,7 +246,9 @@ class LeaderFollowerLane[T]:
                 return cast(T, await asyncio.shield(existing))
 
             except asyncio.CancelledError:
-                if existing.cancelled():
+                task = asyncio.current_task()
+
+                if existing.cancelled() and not (task is not None and task.cancelling()):
                     # The leader's execution died, not ours: retry for leadership.
                     continue
 
