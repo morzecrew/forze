@@ -12037,8 +12037,8 @@ provider, the mock, docs and tests (§5.2–§5.4). Row 10 was `OPEN` and is set
 second protocol for DashScope's compatible endpoint; row 13 stays unsettled for rerank as it is for
 embeddings (D-446). No `LOCKED` row was departed from.
 
-**Drift count: 4.** Thirteen entries, D-529 to D-541: six `spec-gap`, three `discovery`, four
-`drift`. A review of the PR found the four drifts (D-536 to D-539, each a guarantee the plane or a
+**Drift count: 4.** Fourteen entries, D-529 to D-541 and D-597: six `spec-gap`, four `discovery`,
+four `drift`. A review of the PR found the four drifts (D-536 to D-539, each a guarantee the plane or a
 row already stated and the providers missed, two of them in P1's embeddings provider) and a test
 double that proved less than D-530 claimed (D-540).
 
@@ -12243,4 +12243,20 @@ double that proved less than D-530 claimed (D-540).
   run `check_rerank_call` first, because a negative `top_n` slices hits from the end. No runtime check was added.
 - **Evidence:** documentation only; no test.
 - **Class:** `spec-gap`, from a review of the PR: the helpers' preconditions were not stated.
+- **Proposed row:** none.
+
+## D-597 — The model mocks refuse an untenanted call on a tenant-aware route
+
+- **Touches:** nothing in the table names the mock's tenancy for model routes; row 11's parity
+  between the mock and the providers is the nearest.
+- **Built:** `ConfigurableMockRerank`, `ConfigurableMockInference` and `ConfigurableMockEmbeddings`
+  read the route's `MockRouteConfig` and refuse a tenant-aware route with no tenant bound
+  (`tenant_required`), through one `_route_tenant` helper the document scope now shares. A route
+  that is not tenant-aware, or has no config, needs no tenant, as before.
+- **Evidence:** `tests/unit/test_forze_mock/test_mock_model_tenancy.py`: the refusal, a bound tenant
+  served and an untenanted route served, for each of the three ports. Removing the check from any
+  one factory fails its case.
+- **Class:** `discovery`, from a review of the PR: the rerank mock skipped the refusal the HTTP
+  adapter makes when it resolves its model per tenant, and the inference and embeddings mocks,
+  from P1 and before, skipped it the same way.
 - **Proposed row:** none.
