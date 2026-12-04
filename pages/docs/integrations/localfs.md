@@ -80,10 +80,12 @@ multipart steps they run on.
 - **A write is all or nothing.** An object is a JSON record named by the SHA-256 of its key and
   an immutable blob beside it; the write lands the blob, then replaces the record. A crash leaves
   the old object or the new one, never a mix, plus an orphan file the next startup reaps.
-- **A reader never finds an object missing mid-overwrite.** The old blob is removed only once
-  no reader is between reading the record and opening the blob. `download_stream` reads in
-  ranges pinned to the first ETag, so an object replaced mid-stream fails the next read with
-  `conflict`, as on S3 and GCS.
+- **Reads never wait for writes, and never find an object missing mid-overwrite.** Blobs are
+  never changed in place, so a read whose blob was just replaced reads the newer record instead.
+  `download_stream` reads in ranges pinned to the first ETag, so an object replaced mid-stream
+  fails the next read with `conflict`, as on S3 and GCS.
+- **The root can be shared.** The startup step touches only files under bucket-named
+  directories that carry the names this store gives its own files.
 - **Keys are never paths.** `a/./b` and `a/b`, `Report` and `report`, `a` and `a/b` are distinct
   objects, and no key reaches outside the root.
 - **The ETag is the quoted SHA-256** of the stored bytes, so it changes exactly when they do.
