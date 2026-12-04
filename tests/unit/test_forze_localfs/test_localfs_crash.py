@@ -288,3 +288,28 @@ def test_readers_racing_overwrites_never_find_the_blob_missing(bucket: Path) -> 
 
     assert failures == []
     assert reads[0] > 0
+
+
+def test_a_temp_reaped_before_its_writer_locks_it_is_replaced(
+    bucket: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A sweep can take a fresh temp's flock in the instant between its create and its writer's
+    # flock, and reap it. The writer must notice and start another, not write into the void.
+    temps = disk._Object.of(bucket, "k").dir
+    flock = disk.fcntl.flock
+    reaped: list[Path] = []
+
+    def reap_then_lock(fd: int, operation: int) -> None:
+        if not reaped:
+            reaped.extend(temps.glob("*.tmp"))
+
+            for temp in reaped:
+                temp.unlink()
+
+        flock(fd, operation)
+
+    monkeypatch.setattr(disk.fcntl, "flock", reap_then_lock)
+    _put(bucket, b"data")
+
+    assert reaped
+    assert _read(bucket) == b"data"
