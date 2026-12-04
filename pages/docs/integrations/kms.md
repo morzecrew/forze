@@ -294,11 +294,36 @@ Argon2id, which costs about 0.4 s and 256 MiB per attempt at the default
 parameters (`iterations=3, lanes=4, memory_kib=262144`; measured on an Intel
 i7-11700KF desktop — expect somewhat more on a laptop). That is why the call goes
 through `run_cpu`: on the event loop it would stall every request. The cost makes
-each guess expensive, but forze does not count failed attempts — throttle the
-unlock route yourself. A wrong passphrase and a damaged or edited file give the
+each guess expensive. A wrong passphrase and a damaged or edited file give the
 same answer, `core.crypto.unlock_failed` (`authentication`, 401) — except an edit
 that lowers the KDF parameters, which is refused before any key is derived
 (below).
+
+Count the failures with the [authn limit per source](authn.md#limits-per-source):
+with `AuthnDepsModule(source_limit=...)` wired, run the unlock inside the limiter it
+registers, so each client address gets `threshold` wrong passphrases a window, shared
+with its failed logins, and further attempts are refused `source_limited` (429)
+before any key is derived:
+
+```python
+from forze.application.contracts.authn import SourceLimitDepKey
+from forze.application.execution import ExecutionContext
+from forze.base.exceptions import CoreException, ExceptionKind
+from forze.base.primitives import run_cpu
+
+async def unlock(ctx: ExecutionContext, passphrase: str) -> None:
+    limiter = ctx.deps.provide(SourceLimitDepKey)(ctx)
+
+    async with limiter.attempt(ctx.inv_ctx.get_client_address()) as attempt:
+        try:
+            keys = await run_cpu(key_file.unlock, passphrase)
+        except CoreException as error:
+            if error.kind is ExceptionKind.AUTHENTICATION:
+                attempt.fail()
+            raise
+
+    kms.unlock(keys)
+```
 
 **Report locked as not ready.** `LockableKeyManagement` answers `health()` like
 any client, so naming its key in the

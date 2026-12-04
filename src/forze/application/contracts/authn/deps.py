@@ -19,6 +19,7 @@ from .ports import (
     ReauthenticationPort,
     RecoveryCodesPort,
     RevocationStatesPort,
+    SourceLimitPort,
     TokenLifecyclePort,
     TokenVerifierPort,
     TotpLifecyclePort,
@@ -173,6 +174,13 @@ PrincipalEpochDepPort = SimpleDepPort[PrincipalEpochPort]
 
 PrincipalEpochDepKey = DepKey[PrincipalEpochDepPort]("authn_principal_epoch")
 """Key used to register the `PrincipalEpochPort` builder."""
+
+SourceLimitDepPort = SimpleDepPort[SourceLimitPort]
+"""Source limit dependency port: one limiter per deployment, shared by every route."""
+
+SourceLimitDepKey = DepKey[SourceLimitDepPort]("authn_source_limit")
+"""Key used to register the `SourceLimitPort` builder; an application resolves it for its own
+credential checks, so they share the budget of forze's logins."""
 
 AuthnEventSinkDepKey = DepKey[AuthnEventSinkDepPort]("authn_event_sink")
 """Key used to register an `AuthnEventSink` builder implementation.

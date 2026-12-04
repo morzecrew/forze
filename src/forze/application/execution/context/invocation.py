@@ -3,6 +3,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar, Token
 from enum import StrEnum
+from ipaddress import IPv4Address, IPv6Address
 from typing import Any, Final, final
 from uuid import UUID
 
@@ -156,6 +157,13 @@ class InvocationContext:
     )
     """Whether the current operation is read-only (a ``QUERY`` operation)."""
 
+    __client_address: ContextVar[IPv4Address | IPv6Address | None] = attrs.field(
+        factory=lambda: ContextVar("client_address", default=None),
+        init=False,
+        repr=False,
+    )
+    """Client address of the inbound request, bound by the HTTP edge."""
+
     # ....................... #
 
     def get_metadata(self) -> InvocationMetadata | None:
@@ -200,6 +208,33 @@ class InvocationContext:
         """Return the idempotency key bound by the boundary, if any."""
 
         return self.__idempotency_key.get()
+
+    # ....................... #
+
+    def get_client_address(self) -> IPv4Address | IPv6Address | None:
+        """Return the client address of the inbound request, or ``None`` outside one.
+
+        Only the HTTP edge binds it (``forze_fastapi``'s ``InvocationMetadataMiddleware``).
+        A background job, a relay pass, a durable step, an MCP tool call or a CLI command has
+        none, and no envelope carries it. It is not part of the metadata, so it reaches no log
+        line unless code reads it on purpose.
+        """
+
+        return self.__client_address.get()
+
+    # ....................... #
+
+    @contextmanager
+    def bind_client_address(self, address: IPv4Address | IPv6Address | None) -> Iterator[None]:
+        """Bind the client address of the inbound request for the scope."""
+
+        token = self.__client_address.set(address)
+
+        try:
+            yield
+
+        finally:
+            self.__client_address.reset(token)
 
     # ....................... #
 
