@@ -582,7 +582,7 @@ class DeferredS3Client(_ForwardingS3Client):
     # ....................... #
 
     def _url_lifetime(self, expires_in: timedelta) -> timedelta:
-        """*expires_in* cut to the time the leased set has left: a URL dies with the
+        """*expires_in* cut to the whole seconds the leased set has left: a URL dies with the
         credentials that signed it. Called inside the scope that holds the lease."""
 
         presign_expiry_seconds(expires_in)  # an out-of-range window refuses, not hidden by the cut
@@ -592,9 +592,10 @@ class DeferredS3Client(_ForwardingS3Client):
         if expires_at is None:
             return expires_in
 
-        left = expires_at - utcnow()
+        # Floored: the signer rounds a window up to whole seconds, past the set's expiry.
+        left = timedelta(seconds=(expires_at - utcnow()) // timedelta(seconds=1))
 
-        if left <= timedelta(0):  # a scope outlived its set: the URL would be dead on arrival
+        if left <= timedelta(0):  # no whole second left: the URL would be dead on arrival
             raise exc.unavailable(
                 "Storage credentials are not available.",
                 code=CREDENTIALS_UNAVAILABLE_CODE,

@@ -18,6 +18,7 @@ from forze.application.contracts.authn import AuthnIdentity
 from forze.application.contracts.storage import CREDENTIALS_UNAVAILABLE_CODE, PresignedUrl
 from forze.application.contracts.tenancy import TenantIdentity, require_tenant_id
 from forze.application.execution import Deps, ExecutionContext, InvocationMetadata
+from forze.application.integrations.storage.client import presign_expiry_seconds
 from forze.base.exceptions import CoreException, ExceptionKind, exc
 from forze.base.primitives import utcnow
 from forze.base.primitives.time_source import FrozenTimeSource, bind_time_source
@@ -86,7 +87,9 @@ class _FakeInner:
         return {"Buckets": []}
 
     async def _presign(self, *_: Any, expires_in: timedelta, **__: Any) -> PresignedUrl:
-        return PresignedUrl(url="https://signed", method="GET", expires_at=utcnow() + expires_in)
+        seconds = presign_expiry_seconds(expires_in)  # as S3Client: whole seconds, rounded up
+        expires_at = utcnow() + timedelta(seconds=seconds)
+        return PresignedUrl(url="https://signed", method="GET", expires_at=expires_at)
 
     presign_download_url = presign_upload_url = presign_multipart_part = _presign
 
@@ -655,6 +658,36 @@ class TestPresign:
 
         assert long.expires_at == _NOW + timedelta(minutes=6)
         assert short.expires_at == _NOW + timedelta(minutes=2)
+
+    async def test_a_url_ends_on_a_whole_second_before_its_credentials(
+        self, ctx: ExecutionContext
+    ):
+        # A URL lives whole seconds; rounding the time left up would outlive the set.
+        expiring = S3ClientCredentials(
+            access_key_id="ASIA",
+            secret_access_key="s",
+            expires_at=_NOW + timedelta(seconds=5, milliseconds=500),
+        )
+        port = _client(_Provider(expiring)).bound(ctx)
+
+        with bind_time_source(FrozenTimeSource(instant=_NOW)):
+            url = await port.presign_download_url("b", "k", expires_in=timedelta(hours=1))
+
+        assert url.expires_at == _NOW + timedelta(seconds=5)
+
+    async def test_less_than_a_second_left_refuses_to_sign(self, ctx: ExecutionContext):
+        expiring = S3ClientCredentials(
+            access_key_id="ASIA",
+            secret_access_key="s",
+            expires_at=_NOW + timedelta(milliseconds=500),
+        )
+        port = _client(_Provider(expiring)).bound(ctx)
+
+        with bind_time_source(FrozenTimeSource(instant=_NOW)):
+            with pytest.raises(CoreException) as info:
+                await port.presign_download_url("b", "k", expires_in=timedelta(hours=1))
+
+        assert info.value.code == CREDENTIALS_UNAVAILABLE_CODE
 
     async def test_credentials_without_expiry_keep_the_window(self, ctx: ExecutionContext):
         port = _client(_Provider(_A)).bound(ctx)
