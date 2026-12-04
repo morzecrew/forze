@@ -703,9 +703,10 @@ life of its ticket.
 | `resident_key` | `preferred` | values outside the three; set `required` for usernameless-only logins |
 | `algorithms` | ES256, EdDSA, RS256 | an empty set; an algorithm the verifier cannot check |
 | `timeout`, `challenge_ttl` | 5 minutes each | not a `timedelta`; non-positive, or over 15 minutes |
-| `max_credentials` | 10 | not an integer; below 1 |
+| `max_credentials` | 10, per relying party | not an integer; below 1 |
 | `login_hints` | off | — |
 | `decoy_id_lengths` | 16, 32, 48 and 64 bytes | empty; a length that is not an integer from 16 to 1023 |
+| `extra_relying_parties` | none | an id named twice, the primary's included; an origin under two relying parties; an extra relying party whose id or origins fail the checks above against its own id, or with no origins ([several names](#several-names)) |
 
 A public suffix as `rp_id` (`co.uk`) is not detected; a browser refuses it anyway.
 
@@ -777,8 +778,95 @@ cannot be registered again, and deactivating a principal marks its passkeys inac
 **Testing.** `forze_identity.authn.testing.SoftwareAuthenticator` answers creation and request
 options with the browser's JSON, with knobs for the flags, the counter, the origin, the RP id,
 discoverability and a corrupted signature. Like a browser, it refuses to create a credential
-the options exclude. It encodes CBOR on its own rather than through `fido2`, so the
+the options exclude, and refuses options whose RP id is neither the host of its `origin` nor a
+parent of it. It encodes CBOR on its own rather than through `fido2`, so the
 verifier is checked against an independent encoder.
+
+### Several names
+
+**A passkey works only at the name it was registered at.** One configuration can serve several
+relying parties, each with its own RP id and origins, as an app answering at
+`http://localhost:8400` and at a public `https://` name does. A user then registers a passkey at
+each name they use: one registered at `localhost` is never offered nor accepted at the public
+name, nor the reverse. The browser enforces the same, since a page may use only an RP id equal
+to its own host or a parent of it.
+
+`rp_id`, `rp_name` and `origins` stay the **primary** relying party, and
+`extra_relying_parties` adds the others. Every other setting is shared, so a passkey's `amr`
+means the same at each name:
+
+```python
+from forze_identity.authn import WebAuthnConfig, WebAuthnRelyingParty
+
+webauthn_config = WebAuthnConfig(
+    rp_id="manager.example.com",
+    rp_name="Manager",
+    origins={"https://manager.example.com"},
+    extra_relying_parties=(
+        WebAuthnRelyingParty(rp_id="localhost", origins={"http://localhost:8400"}),
+    ),
+)
+```
+
+An extra relying party's `rp_name` defaults to the primary's.
+
+**The page's origin picks the relying party.** `begin_registration`, `begin_login`,
+`MfaPort.challenge` and `ReauthenticationPort.begin_reauthentication` take an `origin` keyword,
+and the relying party is the one whose `origins` list it exactly. The routes that start a
+ceremony (`/webauthn/register/options`, `/webauthn/login/options`, `/mfa/challenge` and
+`/reauthenticate/options`) fill it from the request's `Origin` header, which a browser's `fetch`
+sends on every `POST`, so a browser front end needs no change. An `origin` in the body wins, for
+a backend-for-frontend that forwards the browser's. `Host` and `X-Forwarded-Host` are never read:
+a proxy may rewrite them, and an API served apart from its page has a host of its own.
+`/reauthenticate/options` still accepts a request with no body. With extra relying parties, a
+start with no origin (none, empty, or `null`) is refused with 422 `webauthn_origin_required`,
+and one no relying party lists with 422 `webauthn_origin_unknown`, before any ceremony is
+written. With none, the origin is not read.
+
+The origin only selects. The ceremony records its relying party, and the answer must carry an
+origin of that relying party, never of another, its RP id hash, and a passkey registered under
+it, or it is the same `invalid_credentials`. A forged origin can make a ceremony fail, never
+pass. Take nested ids, `example.com` beside `app.example.com`: a page at `app.example.com` may
+use the RP id `example.com`, but a ceremony begun for `example.com` refuses its answer, since
+the browser reports the app's origin.
+
+**Each passkey records its relying party.** A passkey registered before relying parties were
+recorded has none, and belongs to the primary, so existing passkeys keep working where they were
+registered. Listing reports each passkey's `rp_id`, and management works from any name. On
+Postgres, add the column before the release boots
+([the recipe](../recipes/provision-identity-postgres.md#passkeys)); Mongo and the mock read a
+missing field as none. Before you make another relying party the primary, give the old
+primary's id to the passkeys that have none, or they stop working at their name:
+
+```sql
+UPDATE app.authn_webauthn_credentials SET rp_id = 'localhost' WHERE rp_id IS NULL;
+```
+
+```javascript
+db.authn_webauthn_credentials.updateMany({ rp_id: null }, { $set: { rp_id: "localhost" } })
+```
+
+Changing the primary also changes the hinted answers at both relying parties once, so comparing
+answers from before and after singles out the real ids.
+
+**What is kept per relying party.** The user handle: the principal's first passkey's at that
+relying party, or an HMAC of its own id. `max_credentials`, at the start and at the store. The
+passkeys `excludeCredentials` and `allowCredentials` list. A hinted login's decoys: the
+primary's are the ones it gave before, and each extra relying party's are keyed by its id, so
+two answers for one login share no id. A ceremony whose relying party has since left the
+configuration is refused, and its passkeys stay stored and listed, neither offered nor accepted.
+
+**A second factor at another name.** The multi-factor ticket is issued before any origin is
+known, so it lists `webauthn` when the principal holds a passkey at any name, and never enrols
+one for a principal who does: a password alone must not plant a second factor at each new name.
+`/mfa/challenge` and `/reauthenticate/options` for a passkey list the principal's passkeys at the
+origin's relying party, and answer `factor_unavailable` when there are none. So a principal whose
+only second factor is a passkey at one name cannot complete a `required` login at another:
+registering there needs a session there. TOTP or a recovery code gets them in, and a passkey for
+that name can be registered from there.
+
+**Trust `localhost` as you trust the host.** Any local process that binds the port is that
+origin, and its page can run ceremonies for the `localhost` passkeys.
 
 ## Purge expired sessions
 

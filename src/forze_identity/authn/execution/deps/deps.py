@@ -1422,6 +1422,9 @@ class ConfigurableWebAuthn:
 class ConfigurableWebAuthnCredentialLifecycle:
     """Build :class:`WebAuthnCredentialLifecycleAdapter`."""
 
+    primary_rp_id: str | None = None
+    """The primary relying party's id, which a passkey stored without one belongs to."""
+
     def requirements(self) -> tuple[Requirement, ...]:
         """The passkeys it manages, so wiring without them refuses the boot."""
 
@@ -1432,6 +1435,7 @@ class ConfigurableWebAuthnCredentialLifecycle:
             qry=ctx.doc.query(webauthn_credential_spec),
             cmd=ctx.doc.command(webauthn_credential_spec),
             events=_resolve_events(ctx, spec),
+            primary_rp_id=self.primary_rp_id,
         )
 
 
