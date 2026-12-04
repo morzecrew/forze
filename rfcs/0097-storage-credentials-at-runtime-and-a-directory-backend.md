@@ -1,6 +1,6 @@
 # RFC 0097 — Storage credentials at runtime, per named storage, and a directory backend
 
-- **Status:** 📝 Draft
+- **Status:** 🚧 In progress — P1 shipped (#1063). P2 next; P3 is scheduled after P2 (§12).
 - **Scope:** Three pieces of object storage work, in three phases. **P1** adds an S3 session
   token to every place S3 takes static credentials: the connection options, the client, the
   lifecycle step, the settings and the per-tenant routing credentials. **P2** lets each named

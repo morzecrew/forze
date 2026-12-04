@@ -145,6 +145,54 @@ def test_routed_s3_credential_fingerprint_detects_secret_rotation() -> None:
     assert "secret-a" not in fp_a  # raw secret never embedded
 
 
+def test_routed_s3_credential_fingerprint_detects_session_token_rotation() -> None:
+    """The routed client captures the token when it builds the inner client, so a new
+    token alone must read as a rotation."""
+
+    routed = RoutedS3Client(
+        secrets=_MemSecrets({}),
+        secret_ref_for_tenant=_ref,
+        tenant_provider=lambda: None,
+    )
+    common = {
+        "endpoint": "http://localhost:9000",
+        "access_key_id": "ASIA",
+        "secret_access_key": "secret",
+    }
+
+    fp_a = routed.credential_fingerprint(S3RoutingCredentials(**common, session_token="tok-a"))
+    fp_b = routed.credential_fingerprint(S3RoutingCredentials(**common, session_token="tok-b"))
+    fp_none = routed.credential_fingerprint(S3RoutingCredentials(**common))
+
+    assert len({fp_a, fp_b, fp_none}) == 3
+    assert fp_a == routed.credential_fingerprint(
+        S3RoutingCredentials(**common, session_token="tok-a")
+    )
+    assert "tok-a" not in fp_a
+
+
+@pytest.mark.asyncio
+async def test_routed_s3_builds_the_inner_client_with_the_session_token() -> None:
+    routed = RoutedS3Client(
+        secrets=_MemSecrets({}),
+        secret_ref_for_tenant=_ref,
+        tenant_provider=lambda: None,
+    )
+    creds = S3RoutingCredentials(
+        endpoint="http://localhost:9000",
+        access_key_id="ASIA",
+        secret_access_key="secret",
+        session_token="tok",
+    )
+    inner = MagicMock()
+    inner.initialize = AsyncMock()
+
+    with patch("forze_s3.kernel.client.routed_client.S3Client", return_value=inner):
+        assert await routed.initialize_client(_T1, creds) is inner
+
+    assert inner.initialize.await_args.kwargs["session_token"] == creds.session_token
+
+
 @pytest.mark.asyncio
 async def test_routed_s3_forwards_list_multipart_uploads() -> None:
     routed = RoutedS3Client(
