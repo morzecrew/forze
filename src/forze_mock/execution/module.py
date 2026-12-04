@@ -474,7 +474,8 @@ class MockDepsModule(DepsModule):
     name allows."""
 
     source_limit: SourceLimitConfig | None = attrs.field(default=None)
-    """Optional limit on failed password logins per request source, as the real
+    """Optional limit on failed password checks per request source (logins, a password
+    change's current password and reauthentication), as the real
     :class:`~forze_identity.authn.AuthnDepsModule`'s knob of the same name: the same refusal
     (``source_limited``), the same pair-keyed lockout beside :attr:`lockout`, and
     ``SourceLimitDepKey`` registered. Tests bind an address with

@@ -51,7 +51,8 @@ it is before the announced ``Retry-After``.
 """
 
 import math
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Final, final
 
@@ -63,7 +64,7 @@ from forze.application.contracts.counter import (
     CounterPort,
     counter_capabilities,
 )
-from forze.base.exceptions import CoreException, exc
+from forze.base.exceptions import CoreException, ExceptionKind, exc
 from forze.base.logging import Logger
 from forze.base.primitives import CacheLane, StrKey, utcnow
 
@@ -92,6 +93,9 @@ unlocks early on the slow node. One minute is far above the spread of NTP-synced
 node off by more already disagrees about which window is current at all."""
 
 _logger = Logger("integrations.authn.lockout")
+
+_OUTAGES: Final = frozenset({ExceptionKind.INFRASTRUCTURE, ExceptionKind.TIMEOUT})
+"""Kinds :func:`settle_success` logs and swallows."""
 
 _TTL_REFUSALS_REPORTED: Final[CacheLane[tuple[str, str], bool]] = CacheLane(max_entries=256)
 """Refusals already warned about, keyed by where they apply (the refusal's summary and
@@ -140,6 +144,34 @@ async def write_counter_key(
             )
 
         return await write(value, suffix=suffix)
+
+
+@asynccontextmanager
+async def settle_success(check: str) -> AsyncIterator[None]:
+    """Run a passed check's lockout bookkeeping (``record_success``, a familiar mark) so that an
+    outage cannot undo the check.
+
+    The bookkeeping can follow a step that cannot be repeated: a spent ticket or recovery code,
+    a stored credential, a committed password. An ``infrastructure`` or ``timeout`` error is
+    logged as a warning and swallowed, so the check stands and the keys keep their failures
+    until their window ends. Any other error propagates.
+
+    :param check: Names the check in the warning.
+    """
+
+    try:
+        yield
+
+    except CoreException as error:
+        if error.kind not in _OUTAGES:
+            raise
+
+        _logger.warning(
+            "Lockout bookkeeping after a passed check failed; the check stands, and its keys "
+            "keep their failures until their window ends",
+            check=check,
+            reason=str(error),
+        )
 
 
 # ....................... #

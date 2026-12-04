@@ -1,6 +1,6 @@
 # RFC 0095 — Per-source limits on credential checks
 
-- **Status:** 🚧 In progress — P1 shipped (#1066). P2 next; P3 is demand-gated (§12).
+- **Status:** ✅ Complete — P1 (#1066) and P2 (#1074) shipped; P3 is demand-gated (§12).
 - **Scope:** Adds a limit on failed credential checks per request **source**: a client address,
   with IPv6 grouped by its /64. It sits beside the per-account lockout and does not replace it.
   The FastAPI edge works out the client address: the direct peer, or the address named by
@@ -629,7 +629,7 @@ route is given.
 | 11 | `ASSUMED` | Fixed windows, as the lockout uses, with `retry_at` at the window's end, a boundary shared by every source. No `lock_for` in P1. |
 | 12 | `ASSUMED` | A refused source raises `throttled` (429), code `source_limited`, a uniform message, and `retry_at` so the edge sends `Retry-After`. It is a different code from `login_locked`; neither discloses whether an account exists. |
 | 13 | `ASSUMED` | Order: the source attempt first, then the lockout gate, then verification. A source over its limit reads no account counter. A `login_locked` refusal inside the attempt gives the reservation back. |
-| 14 | `ASSUMED` | Only `AUTHENTICATION`-kind failures call `fail()`, the rule the lockout already uses (`orchestrator.py:246`); an infrastructure error gives the reservation back. |
+| 14 | `ASSUMED` | Only `AUTHENTICATION`-kind failures call `fail()`, the rule the lockout already uses (`orchestrator.py:246`); an infrastructure error gives the reservation back. **Amended by row 30.** |
 | 15 | `ASSUMED` | Two stores under one limiter: the counter store when `source_limit_counter_route` is set, and otherwise an in-process store, a private bounded counter over `BoundedLruMap` (plain LRU, `max_sources` default 65,536, expiry on `utcnow`). The private counter is never registered as a counter backend. |
 | 16 | `ASSUMED` | A counter error on entry propagates and refuses the check, as the lockout does; an error or cancellation during the give-back is logged and never raised. |
 | 17 | `ASSUMED` | Defaults: `threshold=20`, `window=15 min`. Twenty is four lockouts' worth, to leave room for shared addresses. Accepted by the maintainer on 2026-12-03. |
@@ -645,6 +645,7 @@ route is given.
 | 27 | `ASSUMED` | The mock module gains `source_limit` and `source_limit_counter_route` with the same refusals. Tests bind an address with `ctx.inv_ctx.bind_client_address(...)`, and the DST oracle is "no source exceeds `threshold` verifier calls in a window". |
 | 28 | `ASSUMED` | How the account lockout handles concurrent attempts is out of this RFC and fixed separately; the reservation of row 2 applies to the source limit only. Settled by the maintainer on 2026-12-03. |
 | 29 | `ASSUMED` | On a counter backend without expiry, the counter store keeps working as the lockout does: a retry without a ttl, one warning per route, and every bucket kept. Refusing that backend would make the limit stricter about storage than the lockout on the same route. The docs say to use a backend with expiry. |
+| 30 | `ASSUMED` | **A check calls `fail()` exactly where its lockout counts a failure**: an `authentication`-kind error, and for a knowledge factor any error but an outage (`infrastructure`, `timeout`), since an app's verifier may let a wrong secret escape as an exception; anything else gives the reservation back. Amends row 14. Accepted by the maintainer on 2026-12-05. (D-586) |
 
 ## 12. Phasing
 

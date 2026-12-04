@@ -27,15 +27,21 @@ it forgets, by design.
 
 import asyncio
 import hashlib
-from collections.abc import AsyncIterator, Callable, Iterable
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Callable, Iterable, Mapping
+from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from ipaddress import IPv4Address, IPv4Network, IPv6Address, IPv6Network, ip_network
 from typing import TYPE_CHECKING, Final, final
+from uuid import UUID
 
 import attrs
 
-from forze.application.contracts.authn import SourceAttempt, SourceLimitPort
+from forze.application.contracts.authn import (
+    AuthnEventEmitter,
+    AuthnEventKind,
+    SourceAttempt,
+    SourceLimitPort,
+)
 from forze.application.contracts.counter import (
     COUNTER_MAX_TTL,
     CounterCapabilities,
@@ -44,7 +50,7 @@ from forze.application.contracts.counter import (
     validate_counter_ttl,
 )
 from forze.application.contracts.deps import backend_of
-from forze.base.exceptions import exc
+from forze.base.exceptions import CoreException, exc
 from forze.base.logging import Logger
 from forze.base.primitives import BoundedLruMap, StrKey, utcnow
 
@@ -99,8 +105,8 @@ class SourceLimitConfig:
 
     familiar_for: timedelta = attrs.field(default=timedelta(days=30))
     """How long a completed login keeps its (login, source) pair familiar; each completed login
-    from the pair starts it again. Under a multi-factor policy, a passed first factor counts as
-    completed here."""
+    from the pair starts it again. Under a multi-factor policy the step completing the login
+    marks it."""
 
     # ....................... #
 
@@ -314,6 +320,53 @@ class SourceLimiter(SourceLimitPort):
             self._suffix(self.source(address), self._bucket()),
             self._ttl(),
         )
+
+
+# ....................... #
+
+
+@asynccontextmanager
+async def source_attempt(
+    limit: SourceLimiter | None,
+    client_address: Callable[[], IPv4Address | IPv6Address | None],
+    events: AuthnEventEmitter | None = None,
+    *,
+    principal_id: UUID | None = None,
+    login_digest: str | None = None,
+    details: Mapping[str, str] | None = None,
+) -> AsyncIterator[SourceAttempt]:
+    """Run one credential check under *limit*, for the address *client_address* reads.
+
+    Enter it before the check's lockout gate, so a source over its limit reads no account
+    counter, and call ``fail()`` where the check counts a failure on the lockout. A refusal
+    raises ``source_limited`` and emits ``SOURCE_LIMITED`` with *principal_id*, *login_digest*
+    and *details*, plus ``details["source"]``, the first 16 hex characters of the source's
+    digest. Without *limit* the address is not read, nothing is reserved or emitted, and
+    ``fail()`` does nothing: the check runs as without a source limit.
+    """
+
+    if limit is None:
+        yield _Attempt()
+        return
+
+    address = client_address()
+
+    async with AsyncExitStack() as stack:
+        try:
+            attempt = await stack.enter_async_context(limit.attempt(address))
+
+        except CoreException as error:
+            if error.code == SOURCE_LIMITED_CODE and address is not None and events is not None:
+                await events.emit(
+                    AuthnEventKind.SOURCE_LIMITED,
+                    principal_id=principal_id,
+                    login_digest=login_digest,
+                    details={**(details or {}), "source": limit.source(address)[:16]},
+                )
+
+            raise
+
+        yield attempt
 
 
 # ....................... #

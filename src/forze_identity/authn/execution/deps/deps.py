@@ -495,9 +495,8 @@ def _warn_http_check_without_address() -> None:
         "authn.source_limit.no_client_address",
         detail=(
             "a credential check on the http surface found no client address, so it runs as "
-            "without a source limit: a login or re-check reserves nothing for its source and "
-            "counts on the bare lockout keys; bind the address with "
-            "InvocationMetadataMiddleware"
+            "without a source limit: it reserves nothing for its source and counts on the bare "
+            "lockout keys; bind the address with InvocationMetadataMiddleware"
         ),
     )
 
@@ -1249,6 +1248,10 @@ class ConfigurableTotpLifecycle:
     lockout_counter_route: StrKey = attrs.field(default=LOCKOUT_COUNTER_ROUTE)
     """Counter route the lockout guard resolves its ``CounterPort`` from."""
 
+    source_limit: ConfigurableSourceLimit | None = None
+    """The module's one source limit, which a confirmation reserves a failure from; ``None``
+    without one."""
+
     # ....................... #
 
     def requirements(self) -> tuple[Requirement, ...]:
@@ -1299,6 +1302,8 @@ class ConfigurableTotpLifecycle:
             else None,
             pa_qry=pa_qry,
             events=_resolve_events(ctx, spec),
+            source_limit=self.source_limit(ctx) if self.source_limit is not None else None,
+            client_address=_client_address_reader(ctx),
         )
 
 
