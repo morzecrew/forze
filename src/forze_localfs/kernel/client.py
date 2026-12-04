@@ -136,7 +136,7 @@ class LocalFsClient(ObjectStorageClientPort):
         return await self._run(self._bucket(bucket).is_dir)
 
     async def create_bucket(self, bucket: str) -> None:
-        await self._run(self._bucket(bucket).mkdir, mode=0o700, exist_ok=True)
+        await self._run(disk.make_bucket, self._bucket(bucket))
 
     async def ensure_bucket(self, bucket: str) -> None:
         await self.create_bucket(bucket)

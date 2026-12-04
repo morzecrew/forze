@@ -46,6 +46,8 @@ _CHUNK: Final = 1024 * 1024
 _BUCKET: Final = re.compile(r"[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]")
 _IPV4: Final = re.compile(r"\d+\.\d+\.\d+\.\d+")
 _UPLOAD_ID: Final = re.compile(r"[0-9a-f]{32}")
+_LEFTOVER: Final = re.compile(r"([0-9a-f]{64})\.(?:[0-9a-f]{32}(?:\.tmp)?|json\.[0-9a-f]{32}\.tmp)")
+"""A blob, a blob's temp or a record's temp, by the names this module gives them."""
 
 # ....................... #
 
@@ -67,6 +69,10 @@ def require_posix() -> None:
 # ....................... #
 
 
+def _is_bucket_name(name: str) -> bool:
+    return bool(_BUCKET.fullmatch(name)) and ".." not in name and not _IPV4.fullmatch(name)
+
+
 def check_bucket_name(bucket: str) -> None:
     """Refuse a bucket name outside S3's bucket naming rules.
 
@@ -77,7 +83,7 @@ def check_bucket_name(bucket: str) -> None:
     :raises CoreException: ``configuration`` (``localfs_bucket_name_invalid``).
     """
 
-    if not _BUCKET.fullmatch(bucket) or ".." in bucket or _IPV4.fullmatch(bucket):
+    if not _is_bucket_name(bucket):
         raise exc.configuration(
             f"{bucket!r} is not a valid bucket name: use 3-63 characters from a-z, 0-9, '.' and "
             "'-', starting and ending with a letter or digit, with no '..', not an IP address.",
@@ -91,6 +97,12 @@ def bucket_dir(root: Path, bucket: str) -> Path:
     check_bucket_name(bucket)
 
     return root / bucket
+
+
+def make_bucket(bucket: Path) -> None:
+    """Create a bucket's directory if it is missing."""
+
+    _mkdir(bucket)
 
 
 # ....................... #
@@ -152,6 +164,18 @@ def _fsync_dir(path: Path) -> None:
 
     finally:
         os.close(fd)
+
+
+def _mkdir(path: Path) -> None:
+    """Create *path* ``0700`` if missing, and ``fsync`` its parent so the entry survives a crash."""
+
+    try:
+        path.mkdir(mode=0o700)
+
+    except FileExistsError:
+        return
+
+    _fsync_dir(path.parent)
 
 
 def _write_new(path: Path, data: bytes) -> None:
@@ -228,8 +252,8 @@ def _write_blob(obj: _Object, chunks: Iterable[bytes]) -> _Blob:
     write is abandoned; until then the sweep leaves the blob alone.
     """
 
-    obj.dir.parent.mkdir(mode=0o700, exist_ok=True)
-    obj.dir.mkdir(mode=0o700, exist_ok=True)
+    _mkdir(obj.dir.parent)
+    _mkdir(obj.dir)
 
     while True:
         name = f"{obj.digest}.{uuid7().hex}"
@@ -403,32 +427,33 @@ def head(bucket: Path, key: str) -> Record:
 
 
 def open_object(bucket: Path, key: str) -> tuple[Record, BinaryIO]:
-    """The record at *key* and its blob, opened under the object's shared lock.
+    """The record at *key* and its blob, opened without a lock.
 
-    The lock is held only for the record read and the open, so no overwrite can unlink the blob
-    in between, and the open file keeps serving that one version after an overwrite.
+    Blobs are immutable and an overwrite or delete unlinks one only after replacing or removing
+    the record, so a blob gone between the record read and the open means a newer record: read
+    it again. Taking no lock keeps a stream of readers from holding off writers, which ``flock``
+    would let them do. The open file keeps serving its version after an overwrite.
 
     :raises CoreException: ``not_found``.
+    :raises FileNotFoundError: when the record names a blob nothing replaced, a damaged store.
     """
 
-    obj = _Object.of(bucket, key)
+    path = _Object.of(bucket, key).record
+    record = _read(path)
 
-    try:
-        lock = _lock(obj.lock, fcntl.LOCK_SH, create=False)
+    while record is not None:
+        try:
+            return record, open(path.parent / record["blob"], "rb")
 
-    except FileNotFoundError:
-        raise _missing(key) from None
+        except FileNotFoundError:
+            fresh = _read(path)
 
-    try:
-        record = _read(obj.record)
+            if fresh is not None and fresh["blob"] == record["blob"]:
+                raise
 
-        if record is None:
-            raise _missing(key)
+            record = fresh
 
-        return record, open(obj.dir / record["blob"], "rb")
-
-    finally:
-        os.close(lock)
+    raise _missing(key)
 
 
 # ....................... #
@@ -559,8 +584,8 @@ def create_upload(bucket: Path, key: str) -> str:
     _require_bucket(bucket)
     upload_id = uuid7().hex
     upload = bucket / "uploads" / upload_id
-    upload.parent.mkdir(mode=0o700, exist_ok=True)
-    upload.mkdir(mode=0o700)
+    _mkdir(upload.parent)
+    _mkdir(upload)
     _write_new(upload / "upload.json", json.dumps({"key": key}).encode())
 
     return upload_id
@@ -673,18 +698,23 @@ def abort_upload(bucket: Path, key: str, upload_id: str) -> None:
 def sweep(root: Path) -> int:
     """Reap the orphan blobs and temp files crashed writers left under every bucket of *root*.
 
-    A file is reaped only once its ``flock`` is taken without waiting, so a live writer's blob,
-    in this process or another, is skipped; then only if the object's record, read under the
-    object's exclusive lock, does not name it. That lock is not waited for either: an object
-    mid-write is left for the next sweep. Unfinished uploads are left for their abort.
+    Only files this module names are touched: under a directory with a valid bucket name, in the
+    ``<hh>`` directory their digest names, with a blob's or a temp's name. A root shared with
+    anything else keeps its files. A file is reaped only once its ``flock`` is taken without
+    waiting, so a live writer's blob, in this process or another, is skipped; then only if the
+    object's record, read under the object's exclusive lock, does not name it. That lock is not
+    waited for either: an object mid-write is left for the next sweep. Unfinished uploads are
+    left for their abort.
 
     :returns: How many files were reaped.
     """
 
     return sum(
         _reap_if_orphan(path)
-        for path in root.glob("*/objects/*/*")
-        if path.suffix not in (".json", ".lock")
+        for bucket in root.iterdir()
+        if _is_bucket_name(bucket.name)
+        for path in bucket.glob("objects/*/*")
+        if (name := _LEFTOVER.fullmatch(path.name)) and path.parent.name == name[1][:2]
     )
 
 
@@ -692,7 +722,7 @@ def _reap_if_orphan(path: Path) -> bool:
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
 
-    except FileNotFoundError:
+    except OSError:  # gone since the listing, or not a file this module wrote
         return False
 
     try:

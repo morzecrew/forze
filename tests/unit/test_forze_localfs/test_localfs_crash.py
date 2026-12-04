@@ -313,3 +313,21 @@ def test_a_temp_reaped_before_its_writer_locks_it_is_replaced(
 
     assert reaped
     assert _read(bucket) == b"data"
+
+
+def test_a_read_does_not_wait_for_a_writer(bucket: Path) -> None:
+    # Readers take no lock, so a stream of them can never hold off an overwrite; equally, a
+    # writer or delete holding the object never holds off a read.
+    _put(bucket, b"v1")
+    held = disk._lock(disk._Object.of(bucket, "k").lock, disk.fcntl.LOCK_EX)
+    read: list[bytes] = []
+
+    try:
+        reader = threading.Thread(target=lambda: read.append(_read(bucket)), daemon=True)
+        reader.start()
+        reader.join(timeout=10)
+
+        assert read == [b"v1"]
+
+    finally:
+        os.close(held)

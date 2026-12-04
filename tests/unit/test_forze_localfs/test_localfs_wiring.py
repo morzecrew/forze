@@ -134,7 +134,7 @@ async def test_the_startup_step_checks_the_root_and_sweeps(client: LocalFsClient
     query, command = ports(client, "docs")
     stored = await command.upload(UploadedObject(filename="a.txt", data=b"kept"))
     blob = next(path for path in root.rglob("*") if path.is_file() and path.suffix not in (".json", ".lock"))
-    orphan = blob.with_name(f"{blob.name.split('.')[0]}.0123")
+    orphan = blob.with_name(f"{blob.name.split('.')[0]}.{'0' * 32}")
     orphan.write_bytes(b"orphan")
 
     ctx = context_from_deps(LocalFsDepsModule(client=client)())

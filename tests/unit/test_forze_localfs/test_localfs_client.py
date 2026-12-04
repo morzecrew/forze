@@ -26,6 +26,7 @@ from .conftest import ports
 # ----------------------- #
 
 _AS_ROOT = os.geteuid() == 0
+_ID = "0" * 32
 
 
 def _files(root: Path) -> list[Path]:
@@ -442,11 +443,13 @@ async def test_the_sweep_reaps_only_orphans(client: LocalFsClient, bucket: Path)
     objects = next(bucket.glob(f"objects/*/{record['blob']}")).parent
     digest = record["blob"].split(".")[0]
 
+    unnamed = bucket / "objects" / "ff"
+    unnamed.mkdir()
     orphans = [
-        objects / f"{digest}.0123",  # a blob no record names
-        objects / f"{digest}.0123.tmp",  # a blob temp a writer never renamed
-        objects / f"{digest}.json.0123.tmp",  # a record temp a writer never replaced
-        objects / f"{'f' * 64}.0123",  # a blob of an object with no record at all
+        objects / f"{digest}.{_ID}",  # a blob no record names
+        objects / f"{digest}.{_ID}.tmp",  # a blob temp a writer never renamed
+        objects / f"{digest}.json.{_ID}.tmp",  # a record temp a writer never replaced
+        unnamed / f"{'f' * 64}.{_ID}",  # a blob of an object with no record at all
     ]
 
     for orphan in orphans:
@@ -454,8 +457,32 @@ async def test_the_sweep_reaps_only_orphans(client: LocalFsClient, bucket: Path)
 
     assert disk.sweep(client.root) == 4
     assert all(not orphan.exists() for orphan in orphans)
-    assert not (objects / f"{'f' * 64}.lock").exists()
+    assert not (unnamed / f"{'f' * 64}.lock").exists()
     assert (await client.download_bytes("files", "kept.txt")).data == b"kept"
+
+
+async def test_the_sweep_touches_only_files_it_named(root: Path) -> None:
+    # A root pointed at a directory something else also uses: a git checkout's loose objects
+    # and another app's media share the "<dir>/objects/<x>/<file>" shape.
+    digest = "ab" + "0" * 62
+    foreign = [
+        root / ".git" / "objects" / "ab" / ("c" * 38),
+        root / "media" / "objects" / "photos" / "holiday.jpg",
+        root / "Upper" / "objects" / "ab" / f"{digest}.{_ID}",  # not a bucket name
+        root / "files" / "objects" / "cd" / f"{digest}.{_ID}",  # not its digest's directory
+        root / "files" / "objects" / "ab" / f"{digest}.data",  # not a name this store gives
+        root / "files" / "uploads" / _ID / "1",  # an unfinished upload
+    ]
+
+    for path in foreign:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"theirs")
+
+    assert disk.sweep(root) == 0
+    assert all(path.read_bytes() == b"theirs" for path in foreign)
+    assert sorted(path.name for path in (root / "files" / "objects" / "ab").iterdir()) == [
+        f"{digest}.data"
+    ]
 
 
 async def test_listing_reads_records_and_windows_by_key(client: LocalFsClient, bucket: Path) -> None:
