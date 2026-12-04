@@ -15,6 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Embeddings from any `/v1/embeddings` server.** `HttpEmbeddingsDepsModule` serves `ctx.embeddings.provider(spec)`, and so vector search, from OpenAI, DashScope's compatible mode, vLLM, TEI or Ollama, with its own client and `embeddings_http_lifecycle_step`. A reply that does not fit the spec's dimensions is refused.
 
+- **S3 takes temporary credentials.** `session_token` on `s3_lifecycle_step`, `S3Client.initialize`, `S3Settings` and `S3RoutingCredentials` goes with the key pair, which it requires. A token passed this way is not refreshed.
+
 - **`forze schema --deps` and `--specs` take a factory.** Either may name a callable taking no arguments that returns the deps module, or the spec registry, as `forze dst`, `mock serve`, `ops` and `load run` already allow.
 
 - **Passkeys at several names.** `WebAuthnConfig.extra_relying_parties` takes `WebAuthnRelyingParty` values beside the primary `rp_id`; the page's origin picks one per ceremony, and each passkey works only at the relying party it was registered at (`WebAuthnCredentialInfo.rp_id`). Handles, `max_credentials`, listed passkeys and hinted decoys are kept per relying party. With extras, a start with no origin or an unlisted one is refused (`webauthn_origin_required`, `webauthn_origin_unknown`); the FastAPI start routes fill `origin` from the `Origin` header.

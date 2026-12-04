@@ -1068,6 +1068,37 @@ async def test_a_presigned_url_is_sigv4_with_no_region_configured(
     assert "AWSAccessKeyId" not in query
 
 
+@pytest.mark.asyncio
+async def test_a_signed_request_carries_the_session_token(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    from datetime import timedelta
+    from urllib.parse import parse_qs, urlsplit
+
+    for name in ("AWS_REGION", "AWS_DEFAULT_REGION", "AWS_PROFILE", "AWS_SESSION_TOKEN"):
+        monkeypatch.delenv(name, raising=False)
+
+    monkeypatch.setenv("AWS_CONFIG_FILE", str(tmp_path / "absent-config"))
+    monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", str(tmp_path / "absent-credentials"))
+
+    client = S3Client()
+    await client.initialize(
+        endpoint="http://127.0.0.1:9",
+        access_key_id="ASIA",
+        secret_access_key="sk",
+        session_token="the-session-token",
+    )
+
+    try:
+        async with client.client():
+            vo = await client.presign_download_url("b", "k", expires_in=timedelta(minutes=5))
+    finally:
+        await client.close()
+
+    query = parse_qs(urlsplit(vo.url).query)
+    assert query["X-Amz-Security-Token"] == ["the-session-token"]
+
+
 def test_an_explicit_signature_version_is_kept() -> None:
     from forze_s3.kernel.client import S3Config
 
