@@ -1,5 +1,8 @@
 """Configurable authn dependency factories resolving document ports from execution context."""
 
+import functools
+from collections.abc import Callable
+from ipaddress import IPv4Address, IPv6Address
 from typing import TYPE_CHECKING, cast, final
 
 import attrs
@@ -56,8 +59,10 @@ from forze.application.contracts.document import (
     DocumentSpec,
 )
 from forze.application.execution import ExecutionContext, WiringFinding
+from forze.application.execution.context import InvocationSurface
 from forze.application.integrations.authn import (
     LOCKOUT_COUNTER_ROUTE,
+    ConfigurableSourceLimit,
     LockoutConfig,
     LoggingAuthnEventSink,
     LoginLockoutGuard,
@@ -68,6 +73,7 @@ from forze.domain.models import BaseDTO, Document
 from forze_identity.authz.application import policy_principal_spec
 from forze_identity.authz.domain.models.policy_principal import ReadPolicyPrincipal
 
+from ..._logger import logger
 from ...adapters import (
     ApiKeyLifecycleAdapter,
     PasswordAccountProvisioningAdapter,
@@ -483,6 +489,43 @@ class ConfigurableMappingTableResolver:
 # Orchestrator factory
 
 
+@functools.cache
+def _warn_http_check_without_address() -> None:
+    logger.warning(
+        "authn.source_limit.no_client_address",
+        detail=(
+            "a credential check on the http surface found no client address, so it runs as "
+            "without a source limit: a login or re-check reserves nothing for its source and "
+            "counts on the bare lockout keys; bind the address with "
+            "InvocationMetadataMiddleware"
+        ),
+    )
+
+
+def _client_address_reader(
+    ctx: ExecutionContext,
+) -> Callable[[], IPv4Address | IPv6Address | None]:
+    """Read the call's client address per check, warning once per process when a check on the
+    ``http`` surface finds none: a middleware order that binds no address would otherwise turn
+    the source limit off without saying so."""
+
+    def read() -> IPv4Address | IPv6Address | None:
+        address = ctx.inv_ctx.get_client_address()
+
+        if address is None:
+            metadata = ctx.inv_ctx.get_metadata()
+
+            if metadata is not None and metadata.surface == InvocationSurface.HTTP:
+                _warn_http_check_without_address()
+
+        return address
+
+    return read
+
+
+# ....................... #
+
+
 @final
 @attrs.define(slots=True, frozen=True, kw_only=True)
 class ConfigurableAuthn:
@@ -501,6 +544,9 @@ class ConfigurableAuthn:
     lockout_counter_route: StrKey = attrs.field(default=LOCKOUT_COUNTER_ROUTE)
     """Counter route the lockout guard resolves its ``CounterPort`` from (plain
     registrations match any route, so a single app-wide counter backend suffices)."""
+
+    source_limit: ConfigurableSourceLimit | None = attrs.field(default=None)
+    """The module's one source limit, shared with every route; ``None`` disables it."""
 
     # ....................... #
 
@@ -553,6 +599,8 @@ class ConfigurableAuthn:
             events=_resolve_events(ctx, spec),
             lockout=guard,
             completes_login=spec.mfa.mode == "off",
+            source_limit=self.source_limit(ctx) if self.source_limit is not None else None,
+            client_address=_client_address_reader(ctx),
         )
 
 
@@ -901,6 +949,10 @@ class ConfigurablePasswordLifecycle:
     """Counter route the lockout guard resolves its ``CounterPort`` from; the login's route,
     so both paths count on the same keys."""
 
+    source_limit: ConfigurableSourceLimit | None = attrs.field(default=None)
+    """The module's one source limit, the login's; with :attr:`lockout` and a client address
+    the check counts on the login backstop. ``None`` without one."""
+
     # ....................... #
 
     def __call__(
@@ -933,6 +985,8 @@ class ConfigurablePasswordLifecycle:
                 if self.lockout is not None
                 else None
             ),
+            source_limit=self.source_limit(ctx) if self.source_limit is not None else None,
+            client_address=_client_address_reader(ctx),
         )
 
 
@@ -993,6 +1047,10 @@ class ConfigurableReauthentication:
     """The route's passkeys, so one can be checked again; ``None``, or a spec that neither
     enables nor offers ``webauthn``, refuses passkeys."""
 
+    source_limit: ConfigurableSourceLimit | None = attrs.field(default=None)
+    """The module's one source limit, the login's; with :attr:`lockout` and a client address a
+    password re-check counts on the login keys' backstops. ``None`` without one."""
+
     # ....................... #
 
     def __call__(self, ctx: ExecutionContext, spec: AuthnSpec) -> ReauthenticationPort:
@@ -1027,6 +1085,8 @@ class ConfigurableReauthentication:
                 and "webauthn" in spec.enabled_methods | spec.mfa.factors
                 else None
             ),
+            source_limit=self.source_limit(ctx) if self.source_limit is not None else None,
+            client_address=_client_address_reader(ctx),
         )
 
 
@@ -1298,6 +1358,10 @@ class ConfigurableMfa:
     ``kernel.password`` is set and its document is wired, and otherwise wires no ``password``
     factor."""
 
+    source_limit: ConfigurableSourceLimit | None = None
+    """The module's one source limit, the login's; with :attr:`lockout` and a client address a
+    ``password`` factor counts on the login keys' backstops. ``None`` without one."""
+
     # ....................... #
 
     def _knowledge(self, ctx: ExecutionContext, spec: AuthnSpec) -> KnowledgeFactorPort | None:
@@ -1332,6 +1396,8 @@ class ConfigurableMfa:
             ),
             acknowledge_no_lockout=self.acknowledge_no_lockout,
             events=_resolve_events(ctx, spec),
+            source_limit=self.source_limit(ctx) if self.source_limit is not None else None,
+            client_address=_client_address_reader(ctx),
         )
 
 

@@ -35,6 +35,9 @@ The claims, in the order a reader should meet them:
     absent, restarts from zero (once, however many writers race to restart it) and is not
     enumerated; no later increment extends it; a ``reset`` replaces it; a counter seeded from
     a pre-route legacy row takes the lifetime too; and a ``ttl`` out of range is refused.
+11. **the authn source limit's reservation holds over the store** — concurrent attempts from
+    one source past its threshold are refused, however many arrive at once, because each one
+    increments before its check runs; and every unit not kept as a failure comes back.
 
 The lifetime checks need time to pass. Each leg says how through :attr:`CounterHarness.wait`:
 the live backends sleep through a short real lifetime, and the mock advances a frozen clock,
@@ -55,6 +58,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable
 from datetime import timedelta
+from ipaddress import IPv6Address
 from typing import Any, final
 from uuid import UUID, uuid4
 
@@ -66,6 +70,11 @@ from forze.application.contracts.counter import (
     COUNTER_MAX_VALUE,
     COUNTER_MIN_VALUE,
     COUNTER_VALUE_OUT_OF_RANGE_CODE,
+)
+from forze.application.integrations.authn import (
+    LOCKOUT_TTL_SKEW,
+    SourceLimitConfig,
+    SourceLimiter,
 )
 from forze.base.exceptions import CoreException, ExceptionKind
 from forze_dst.conformance.counters import (
@@ -556,6 +565,70 @@ async def check_a_ttl_beyond_the_maximum_is_refused(h: CounterHarness) -> None:
     assert await h.counter.incr(suffix=suffix, ttl=COUNTER_MAX_TTL) == 1, "the maximum is legal"
 
 
+# ....................... #
+
+
+async def check_source_limit_reserves_before_the_check(h: CounterHarness) -> None:
+    """Five attempts from one source arrive together, two may fail: two are admitted.
+
+    The source limit counts a failure before the check runs, so the bound holds under any
+    concurrency on one process and across a fleet sharing the store; a count taken after the
+    check would let every request that arrived during the check through. A window spanning the
+    whole counter lifetime keeps the burst inside one bucket on a live clock, and a burst no
+    wider than the smallest leg's connection pool keeps it to the counter's own answers.
+    """
+
+    limiter = SourceLimiter(
+        counter=h.counter,
+        config=SourceLimitConfig(threshold=2, window=COUNTER_MAX_TTL - LOCKOUT_TTL_SKEW),
+    )
+    # A fresh source per run, so runs never share a bucket on a shared backend.
+    address = IPv6Address(uuid4().int)
+    entered = asyncio.Event()
+    admitted: list[int] = []
+
+    async def one(index: int) -> str:
+        try:
+            async with limiter.attempt(address) as attempt:
+                admitted.append(index)
+
+                if len(admitted) == 2:
+                    entered.set()
+
+                # Bounded, so a store that admits fewer fails the check instead of hanging it.
+                async with asyncio.timeout(30):
+                    await entered.wait()
+
+                attempt.fail()
+
+        except CoreException as error:
+            return str(error.code)
+
+        return "failed"
+
+    outcomes = await asyncio.gather(*(one(i) for i in range(5)))
+
+    assert sorted(outcomes) == ["failed"] * 2 + ["source_limited"] * 3, outcomes
+
+    # Full now: one more is refused, and its refusal gives its unit back.
+    for _ in range(2):
+        with pytest.raises(CoreException) as refused:
+            async with limiter.attempt(address):
+                pass
+
+        assert refused.value.code == "source_limited"
+
+    # An attempt that does not fail gives its unit back: more of them pass than the threshold.
+    await limiter.forget(address)
+
+    for _ in range(5):
+        async with limiter.attempt(address):
+            pass
+
+    async with limiter.attempt(address) as attempt:
+        attempt.fail()
+
+
 COUNTER_BATTERY: tuple[Check, ...] = (
     check_a_fresh_counter_starts_at_zero,
     check_incr_by_zero_reads_without_moving,
@@ -576,5 +649,6 @@ COUNTER_BATTERY: tuple[Check, ...] = (
     check_a_counter_seeded_from_a_legacy_row_takes_the_lifetime,
     check_a_ttl_that_has_already_ended_is_refused,
     check_a_ttl_beyond_the_maximum_is_refused,
+    check_source_limit_reserves_before_the_check,
 )
 """Every check. The mock runs them as a unit test; each real backend runs them live."""

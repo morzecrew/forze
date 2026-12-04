@@ -13,6 +13,7 @@ _WARNING_KINDS: Final = frozenset(
     {
         AuthnEventKind.LOGIN_FAILED,
         AuthnEventKind.LOGIN_LOCKED,
+        AuthnEventKind.SOURCE_LIMITED,
         AuthnEventKind.REFRESH_REUSE_DETECTED,
     },
 )
