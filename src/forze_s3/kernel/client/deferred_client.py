@@ -26,6 +26,7 @@ from forze.application.integrations.storage.client import (
     ObjectStorageListedObject,
     ObjectStoragePartInfo,
     ObjectStorageSSE,
+    presign_expiry_seconds,
 )
 from forze.base.exceptions import exc
 from forze.base.primitives import LeaderFollowerLane, build_routing_fingerprint, utcnow
@@ -151,6 +152,9 @@ class _ForwardingS3Client(S3ClientPort):
     """Port methods run on the inner client a scope leases."""
 
     def _scope(self) -> AbstractAsyncContextManager[S3Client]:
+        raise NotImplementedError
+
+    def _url_lifetime(self, expires_in: timedelta) -> timedelta:
         raise NotImplementedError
 
     # ....................... #
@@ -289,7 +293,10 @@ class _ForwardingS3Client(S3ClientPort):
     ) -> PresignedUrl:
         async with self._scope() as inner:
             return await inner.presign_download_url(
-                bucket, key, expires_in=expires_in, content_disposition=content_disposition
+                bucket,
+                key,
+                expires_in=self._url_lifetime(expires_in),
+                content_disposition=content_disposition,
             )
 
     async def presign_upload_url(
@@ -306,7 +313,7 @@ class _ForwardingS3Client(S3ClientPort):
             return await inner.presign_upload_url(
                 bucket,
                 key,
-                expires_in=expires_in,
+                expires_in=self._url_lifetime(expires_in),
                 content_type=content_type,
                 sse=sse,
                 create_only=create_only,
@@ -352,7 +359,11 @@ class _ForwardingS3Client(S3ClientPort):
     ) -> PresignedUrl:
         async with self._scope() as inner:
             return await inner.presign_multipart_part(
-                bucket, key, upload_id=upload_id, part_number=part_number, expires_in=expires_in
+                bucket,
+                key,
+                upload_id=upload_id,
+                part_number=part_number,
+                expires_in=self._url_lifetime(expires_in),
             )
 
     async def list_multipart_parts(
@@ -542,6 +553,29 @@ class DeferredS3Client(_ForwardingS3Client):
 
     def _scope(self) -> AbstractAsyncContextManager[S3Client]:
         return self._use(None)
+
+    # ....................... #
+
+    def _url_lifetime(self, expires_in: timedelta) -> timedelta:
+        """*expires_in* cut to the time the leased set has left: a URL dies with the
+        credentials that signed it. Called inside the scope that holds the lease."""
+
+        presign_expiry_seconds(expires_in)  # an out-of-range window refuses, not hidden by the cut
+        hold = self._held.get()
+        expires_at = hold.inner.expires_at if hold is not None else None
+
+        if expires_at is None:
+            return expires_in
+
+        left = expires_at - utcnow()
+
+        if left <= timedelta(0):  # a scope outlived its set: the URL would be dead on arrival
+            raise exc.unavailable(
+                "Storage credentials are not available.",
+                code=CREDENTIALS_UNAVAILABLE_CODE,
+            )
+
+        return min(expires_in, left)
 
     # ....................... #
 
@@ -737,6 +771,9 @@ class _BoundDeferredS3Client(_ForwardingS3Client):
 
     def _scope(self) -> AbstractAsyncContextManager[S3Client]:
         return self.owner._use(self.ctx)
+
+    def _url_lifetime(self, expires_in: timedelta) -> timedelta:
+        return self.owner._url_lifetime(expires_in)
 
     # ....................... #
 

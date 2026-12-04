@@ -14,10 +14,11 @@ from pydantic import SecretStr
 
 import forze_s3.kernel.client.deferred_client as deferred_module
 from forze.application.contracts.authn import AuthnIdentity
-from forze.application.contracts.storage import CREDENTIALS_UNAVAILABLE_CODE
+from forze.application.contracts.storage import CREDENTIALS_UNAVAILABLE_CODE, PresignedUrl
 from forze.application.contracts.tenancy import TenantIdentity, require_tenant_id
 from forze.application.execution import Deps, ExecutionContext, InvocationMetadata
 from forze.base.exceptions import CoreException, ExceptionKind, exc
+from forze.base.primitives import utcnow
 from forze.base.primitives.time_source import FrozenTimeSource, bind_time_source
 from forze.testing import context_from_deps
 from forze_s3.kernel.client import DeferredS3Client, S3ClientCredentials
@@ -75,6 +76,11 @@ class _FakeInner:
 
     async def health(self) -> tuple[str, bool]:
         return "ok", True
+
+    async def _presign(self, *_: Any, expires_in: timedelta, **__: Any) -> PresignedUrl:
+        return PresignedUrl(url="https://signed", method="GET", expires_at=utcnow() + expires_in)
+
+    presign_download_url = presign_upload_url = presign_multipart_part = _presign
 
 
 class _Provider:
@@ -556,6 +562,67 @@ class TestRotationScopes:
 
         assert info.value.kind is ExceptionKind.INTERNAL
         assert [(i.closed, i.calls) for i in fake_inner] == [(True, 0)]
+
+
+_PRESIGNS: dict[str, dict[str, Any]] = {
+    "presign_download_url": {},
+    "presign_upload_url": {},
+    "presign_multipart_part": {"upload_id": "u", "part_number": 1},
+}
+
+
+class TestPresign:
+    @pytest.mark.parametrize("method", sorted(_PRESIGNS))
+    async def test_a_url_ends_no_later_than_its_credentials(
+        self, ctx: ExecutionContext, method: str
+    ):
+        expiring = S3ClientCredentials(
+            access_key_id="ASIA", secret_access_key="s", expires_at=_NOW + timedelta(minutes=6)
+        )
+        sign = getattr(_client(_Provider(expiring)).bound(ctx), method)
+
+        with bind_time_source(FrozenTimeSource(instant=_NOW)):
+            long = await sign("b", "k", expires_in=timedelta(hours=1), **_PRESIGNS[method])
+            short = await sign("b", "k", expires_in=timedelta(minutes=2), **_PRESIGNS[method])
+
+        assert long.expires_at == _NOW + timedelta(minutes=6)
+        assert short.expires_at == _NOW + timedelta(minutes=2)
+
+    async def test_credentials_without_expiry_keep_the_window(self, ctx: ExecutionContext):
+        port = _client(_Provider(_A)).bound(ctx)
+
+        with bind_time_source(FrozenTimeSource(instant=_NOW)):
+            url = await port.presign_download_url("b", "k", expires_in=timedelta(days=7))
+
+        assert url.expires_at == _NOW + timedelta(days=7)
+
+    async def test_an_out_of_range_window_is_still_refused(self, ctx: ExecutionContext):
+        expiring = S3ClientCredentials(
+            access_key_id="ASIA", secret_access_key="s", expires_at=_NOW + timedelta(hours=1)
+        )
+        port = _client(_Provider(expiring)).bound(ctx)
+
+        with bind_time_source(FrozenTimeSource(instant=_NOW)):
+            with pytest.raises(CoreException) as info:
+                await port.presign_download_url("b", "k", expires_in=timedelta(days=8))
+
+        assert info.value.kind is ExceptionKind.VALIDATION
+
+    async def test_a_scope_that_outlived_its_set_refuses_to_sign(self, ctx: ExecutionContext):
+        expiring = S3ClientCredentials(
+            access_key_id="ASIA", secret_access_key="s", expires_at=_NOW + timedelta(minutes=6)
+        )
+        port = _client(_Provider(expiring)).bound(ctx)
+        clock = FrozenTimeSource(instant=_NOW)
+
+        with bind_time_source(clock):
+            async with port.client():
+                clock.instant += timedelta(minutes=7)
+
+                with pytest.raises(CoreException) as info:
+                    await port.presign_download_url("b", "k", expires_in=timedelta(hours=1))
+
+        assert info.value.code == CREDENTIALS_UNAVAILABLE_CODE
 
 
 class TestCredentials:
