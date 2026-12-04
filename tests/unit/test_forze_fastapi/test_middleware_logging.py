@@ -3,9 +3,12 @@
 import io
 import json
 from collections.abc import Iterator
+from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
+import structlog
+from starlette.requests import Request
 from starlette.testclient import TestClient
 
 from forze.base.exceptions import exc
@@ -131,3 +134,33 @@ class TestLoggingMiddleware:
         assert row["event"] == "Unhandled exception"
         assert row["error.type"] == "RuntimeError"
         assert "RuntimeError" in row["error.stack"]
+
+    @pytest.mark.parametrize("started", [False, True])
+    async def test_a_client_disconnect_is_logged_as_one_and_answered_with_nothing(
+        self, started: bool
+    ) -> None:
+        """A client gone mid-body is not a server error: no 500, no critical log."""
+
+        async def reader(scope: Any, receive: Any, send: Any) -> None:
+            if started:
+                await send({"type": "http.response.start", "status": 200, "headers": []})
+
+            await Request(scope, receive).body()
+
+        async def disconnect() -> dict[str, Any]:
+            return {"type": "http.disconnect"}
+
+        sent: list[Any] = []
+
+        async def send(message: Any) -> None:
+            sent.append(message)
+
+        scope = {"type": "http", "method": "POST", "path": "/up", "headers": []}
+
+        with structlog.testing.capture_logs() as logs:
+            await LoggingMiddleware(reader)(scope, disconnect, send)
+
+        assert [message.get("status") for message in sent] == ([200] if started else [])
+        assert [log["log_level"] for log in logs] == ["info"]
+        assert logs[0]["event"] == "Client disconnected"
+        assert logs[0]["http"]["status_code"] == (200 if started else None)
