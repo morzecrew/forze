@@ -29,6 +29,7 @@ on:
       - ".gitleaks.toml"
       - ".pre-commit-config.yaml"
       - ".github/workflows/ci.yml"
+      - ".github/scripts/**"
       # The docs-snippet gate's inputs, for the same reason the `docs` filter below
       # exists: a docs-only merge would otherwise run no CI at all.
       - "pages/**"
@@ -48,6 +49,9 @@ jobs:
       code: ${{ steps.scope.outputs.code }}
       docs: ${{ steps.scope.outputs.docs }}
       force_full: ${{ steps.force.outputs.force_full }}
+      shards: ${{ steps.select.outputs.shards }}
+      scope: ${{ steps.select.outputs.scope }}
+      packages: ${{ steps.select.outputs.packages }}
 
     steps:
       - name: Harden the runner (Audit all outbound calls)
@@ -70,6 +74,8 @@ jobs:
         id: scope
         uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         with:
+          # The shard selection below classifies exactly the paths `code` matched.
+          list-files: json
           filters: |
             code:
               - "src/**"
@@ -81,11 +87,16 @@ jobs:
               - ".gitleaks.toml"
               - ".pre-commit-config.yaml"
               - ".github/workflows/ci.yml"
+              # The gate scripts: the coverage floors, the conformance census and the shard
+              # selection itself. A change to one is a change to what every gate enforces.
+              - ".github/scripts/**"
               # Inputs to the gitmoji-excerpt guard in `just quality`. Without these two, the
               # guard is skipped by exactly the edits that can break it — a docs-only change to
               # either table — and only ever runs when something unrelated touches src/.
               - "CONTRIBUTING.md"
               - ".claude/skills/gitmoji-conventional/**"
+              # `.claude/skills` is a symlink; git records an edit under its target.
+              - ".agents/skills/gitmoji-conventional/**"
               # Same shape for the skills-corpus gate: the corpus itself and its checker.
               # A skills-only edit is precisely the change that can break the corpus, and
               # without these it would be the change that never runs the gate.
@@ -98,6 +109,28 @@ jobs:
             # should run the offline gates, not the container suite.
             docs:
               - "pages/**"
+
+      # The selection parses the whole tree, which uses syntax newer than the runner's own
+      # python3: it runs on the interpreter `.python-version` names, with no dependencies.
+      - name: Install uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          enable-cache: false
+
+      # Which test shards this change can reach, derived from the import graph; the full
+      # matrix on a push, `force_full`, the `ci-full` label, or any path it cannot place.
+      # The labels are read through the API here, not from the event, so "Re-run all jobs"
+      # after adding the label takes effect. Above 800 changed files the list is not passed
+      # (it would outgrow an environment variable) and the selection runs everything.
+      - name: Select test shards
+        id: select
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FORCE_FULL: ${{ steps.force.outputs.force_full }}
+          CODE: ${{ steps.scope.outputs.code }}
+          CODE_FILES: ${{ fromJSON(steps.scope.outputs.code_count) <= 800 && steps.scope.outputs.code_files || '' }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: uv run --no-project python .github/scripts/ci_select_shards.py
 
   quality:
     name: Run quality checks
@@ -140,7 +173,8 @@ jobs:
 
   # Each suite runs in its own runner so only that integration's testcontainers
   # are alive at once — the full serial suite peaks well over the 16 GB runner.
-  # Per-shard coverage data is combined + gated in the `coverage` job below.
+  # Per-shard coverage data is combined + gated in the `coverage` job below. On a pull
+  # request the matrix holds only the shards the change can reach (see `changes`).
   test:
     name: Test (${{ matrix.name }})
     needs: [changes, quality]
@@ -154,36 +188,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { name: unit, path: tests/unit }
-          - { name: core, path: tests/integration/test_forze }
-          - { name: authn, path: tests/integration/test_forze_authn }
-          - { name: authz, path: tests/integration/test_forze_authz }
-          - { name: bigquery, path: tests/integration/test_forze_bigquery }
-          - { name: clickhouse, path: tests/integration/test_forze_clickhouse }
-          - { name: duckdb, path: tests/integration/test_forze_duckdb }
-          - { name: examples, path: tests/integration/test_examples }
-          - { name: fastapi, path: tests/integration/test_forze_fastapi }
-          - { name: firestore, path: tests/integration/test_forze_firestore }
-          - { name: gcs, path: tests/integration/test_forze_gcs }
-          - { name: inference, path: tests/integration/test_forze_inference }
-          - { name: inngest, path: tests/integration/test_forze_inngest_integration }
-          - { name: kafka, path: tests/integration/test_forze_kafka }
-          - { name: kms, path: tests/integration/test_forze_kms }
-          - { name: load, path: tests/integration/test_forze_load }
-          - { name: meilisearch, path: tests/integration/test_forze_meilisearch }
-          - { name: mock, path: tests/integration/test_forze_mock }
-          - { name: mongo, path: tests/integration/test_forze_mongo }
-          - { name: neo4j, path: tests/integration/test_forze_neo4j }
-          - { name: portability, path: tests/integration/test_portability }
-          - { name: postgres, path: tests/integration/test_forze_postgres }
-          - { name: rabbitmq, path: tests/integration/test_forze_rabbitmq }
-          - { name: redis, path: tests/integration/test_forze_redis }
-          - { name: s3, path: tests/integration/test_forze_s3 }
-          - { name: sandbox, path: tests/integration/test_forze_sandbox }
-          - { name: sqs, path: tests/integration/test_forze_sqs }
-          - { name: temporal, path: tests/integration/test_forze_temporal_integration }
-          - { name: vault, path: tests/integration/test_forze_vault }
+        # The shard list lives in .github/scripts/ci_select_shards.py; this is its pick.
+        include: ${{ fromJSON(needs.changes.outputs.shards) }}
     env:
       COVERAGE_FILE: .coverage.${{ matrix.name }}
       # Force coverage's settrace-based `ctrace` core instead of the Python 3.12+
@@ -219,15 +225,19 @@ jobs:
       - name: Install dependencies
         run: uv sync --all-groups --all-extras
 
+      # The matrix is a job output now, so its values reach the script through `env`.
       - name: Run ${{ matrix.name }} tests
+        env:
+          SHARD_NAME: ${{ matrix.name }}
+          SHARD_PATH: ${{ matrix.path }}
         run: |
-          just test "${{ matrix.path }}" \
+          just test "${SHARD_PATH}" \
             --cov=src \
             --cov-report= \
             --cov-fail-under=0 \
-            --junitxml="junit-${{ matrix.name }}.xml" \
+            --junitxml="junit-${SHARD_NAME}.xml" \
             -o junit_family=legacy \
-            --conformance-executed="conformance-${{ matrix.name }}.json"
+            --conformance-executed="conformance-${SHARD_NAME}.json"
 
       # The lock pins DuckDB 2; the extra still admits 1.5, so the shard runs both.
       - name: Run duckdb tests on DuckDB 1.5
@@ -353,23 +363,37 @@ jobs:
       - name: Combine coverage + generate report
         run: bash .github/scripts/combine-coverage.sh
 
+      # A partial run's combined report covers only the shards that ran, so Codecov would
+      # read it as a project-wide drop. Only full runs upload; main always runs full, so the
+      # base a pull request is compared against stays complete.
       - name: Upload coverage to Codecov
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && needs.changes.outputs.scope != 'partial' }}
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           report_type: coverage
           files: ./coverage.xml
 
+      # The global number is meaningless with shards missing; it gates full runs only.
       - name: Enforce coverage threshold
+        if: needs.changes.outputs.scope != 'partial'
         run: uv run coverage report --fail-under=80
 
       # Global floor alone lets a thin new package ship near-0% while the total
       # barely moves — gate every forze* package too (see [tool.coverage_floors]).
+      # On a partial run, only the packages whose every importing shard ran: their
+      # numbers are the full run's.
       - name: Enforce per-package coverage floors
+        env:
+          SCOPE: ${{ needs.changes.outputs.scope }}
+          PACKAGES: ${{ needs.changes.outputs.packages }}
         run: |
           uv run coverage json --fail-under=0 -o coverage.json
-          uv run python .github/scripts/coverage_floors.py coverage.json
+          if [[ "${SCOPE}" == "partial" ]]; then
+            uv run python .github/scripts/coverage_floors.py coverage.json --only "${PACKAGES}"
+          else
+            uv run python .github/scripts/coverage_floors.py coverage.json
+          fi
 
   # `just quality` proves every manifested conformance leg is still collectable. That is
   # not the same as running: a leg whose engine never came up, whose extra is missing, or
@@ -402,11 +426,28 @@ jobs:
           path: conformance-data
           merge-multiple: true
 
-      # No Python setup and no dependency install: in this mode the check reads
-      # pyproject.toml and the shard JSON through the standard library alone, so the
-      # runner's own interpreter is enough and the gate cannot fail for want of an extra.
+      # The interpreter `.python-version` names, since a partial run parses the shards'
+      # test files; no dependency install: in this mode the check reads pyproject.toml,
+      # the shard JSON and the test sources through the standard library alone, so the
+      # gate cannot fail for want of an extra.
+      - name: Install uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          enable-cache: false
+
+      # On a partial run it checks only the legs declared under the shards that ran.
       - name: Enforce that every manifested leg ran
-        run: python3 .github/scripts/conformance_manifest.py --executed conformance-data
+        env:
+          SCOPE: ${{ needs.changes.outputs.scope }}
+          SHARD_PATHS: ${{ join(fromJSON(needs.changes.outputs.shards).*.path, ',') }}
+        run: |
+          if [[ "${SCOPE}" == "partial" ]]; then
+            uv run --no-project python .github/scripts/conformance_manifest.py \
+              --executed conformance-data --shards "${SHARD_PATHS}"
+          else
+            uv run --no-project python .github/scripts/conformance_manifest.py \
+              --executed conformance-data
+          fi
 
   required-ci:
     name: Required Continuous Integration

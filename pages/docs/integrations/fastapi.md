@@ -140,6 +140,38 @@ identity and tenant. The metadata records the
 [invocation surface](../running-in-prod/observability.md#see-which-boundary-an-invocation-came-through)
 `http`, and no header is read for it.
 
+### The client address
+
+`InvocationMetadataMiddleware` also binds the request's client address, which
+`ctx.inv_ctx.get_client_address()` returns and the [authn limit per source](authn.md#limits-per-source)
+counts on. Without configuration it is the peer the ASGI server reports. Behind a reverse proxy
+that peer is the proxy, so every client shares its address and is throttled together. Name the
+proxy's networks:
+
+```python
+app.add_middleware(
+    InvocationMetadataMiddleware,
+    ctx_dep=runtime.get_context,
+    trusted_proxies=["10.0.0.0/8"],  # the reverse proxy in front of the app
+)
+```
+
+While the current hop is in `trusted_proxies`, the middleware takes the next address from the
+right of `X-Forwarded-For` (every instance, joined in order; `forwarded_header` names another).
+A client can only add entries on the left, which the walk never reaches. When every hop is
+trusted the leftmost entry is the client. A malformed entry where an address is needed gives
+the request no address, never the proxy's, and logs a warning once per process. Ports, brackets,
+IPv4-mapped addresses and zone ids are handled. `"unix"` trusts a peer with no address, such as
+a Unix socket. An entry trusting every peer (`0.0.0.0/0`, `::/0`) is refused when the middleware
+is built (`source_trust_all_refused`), and so is an entry that is not a network
+(`source_trust_invalid`). With no trusted proxies, a loopback or private peer logs a warning once
+per process, since that usually means a proxy in front.
+
+Configure either `trusted_proxies` or the server's own proxy-header handling (uvicorn's
+`--proxy-headers`), not both. The walk starts from whatever peer the server reports, so the two
+never widen trust together, but two places to set one trust is one too many. The address is not
+part of the invocation metadata and travels in no envelope.
+
 Outside a short list of exact paths, a request whose credential fails to verify is
 refused before routing, and so is one that no ingress authenticates at all
 (`AuthnRequirement(required=True)`, the default; a CORS preflight passes, for a CORS
