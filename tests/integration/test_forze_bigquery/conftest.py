@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import shutil
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 import pytest
@@ -21,6 +22,9 @@ from forze_bigquery.kernel.client.client import BigQueryClient
 BQ_EMULATOR_IMAGE = "ghcr.io/goccy/bigquery-emulator:latest"
 BQ_EMULATOR_PORT = 9050
 TEST_PROJECT_ID = "test"
+
+_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+
 
 
 def _ensure_docker() -> None:
@@ -59,7 +63,9 @@ async def bigquery_client(bigquery_emulator_host: str) -> BigQueryClient:
     """Initialized BigQuery client against the emulator."""
 
     _ = bigquery_emulator_host
-    client = BigQueryClient()
+    # A remote Docker host serves the plaintext emulator on a non-loopback address.
+    host = urlsplit(bigquery_emulator_host).hostname
+    client = BigQueryClient(allow_insecure_emulator=host not in _LOOPBACK_HOSTS)
     await client.initialize(TEST_PROJECT_ID)
 
     yield client

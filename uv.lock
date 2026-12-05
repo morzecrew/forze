@@ -1571,7 +1571,7 @@ requires-dist = [
     { name = "fastapi", marker = "extra == 'fastapi'", specifier = ">=0.138.0" },
     { name = "fastmcp", marker = "extra == 'mcp'", specifier = ">=4.0.0b3" },
     { name = "fido2", marker = "extra == 'webauthn'", specifier = ">=2.2,<3" },
-    { name = "gcloud-aio-bigquery", marker = "extra == 'bigquery'", specifier = ">=7.1.0" },
+    { name = "gcloud-aio-bigquery", marker = "extra == 'bigquery'", specifier = ">=7.3.1" },
     { name = "gcloud-aio-storage", marker = "extra == 'gcs'", specifier = ">=9.6.0" },
     { name = "google-cloud-firestore", marker = "extra == 'firestore'", specifier = ">=2.21.0" },
     { name = "google-cloud-kms", marker = "extra == 'kms-gcp'", specifier = ">=2.24.0" },

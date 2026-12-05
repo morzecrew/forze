@@ -13,10 +13,11 @@ from forze.application.contracts.tenancy import require_tenant_id
 from forze.application.contracts.tenancy.routed_client_base import (
     StructuredSecretRoutedTenantClientBase,
 )
+from forze.application.execution import WiringFinding
 from forze.base.exceptions import exc
 from forze.base.primitives import JsonDict
 
-from .client import BigQueryClient
+from .client import INSECURE_EMULATOR_FINDING, BigQueryClient
 from .port import BigQueryClientPort
 from .routing_credentials import (
     BigQueryRoutingCredentials,
@@ -52,6 +53,10 @@ class RoutedBigQueryClient(
     tenant_provider: Callable[[], UUID | None]
     client_config: BigQueryConfig | None = None
     max_cached_tenants: int = 100
+    allow_insecure_emulator: bool = attrs.field(default=False, on_setattr=attrs.setters.frozen)
+    """Passed to each tenant's :class:`BigQueryClient`: reach a non-loopback
+    ``BIGQUERY_EMULATOR_HOST`` as an emulator. A finding a production posture refuses
+    (:meth:`posture_findings`)."""
     creds_type: type[BaseModel] = attrs.field(
         default=BigQueryRoutingCredentials,
         init=False,
@@ -71,20 +76,34 @@ class RoutedBigQueryClient(
         tenant_id: UUID,
         creds: BigQueryRoutingCredentials,
     ) -> BigQueryClient:
-        client = BigQueryClient()
+        client = BigQueryClient(allow_insecure_emulator=self.allow_insecure_emulator)
         credential_path = credential_file_for_init(
             creds,
             prefix=self.credential_file_prefix,
         )
 
-        await client.initialize(
-            creds.project_id,
-            service_file=credential_path.path,
-            service_file_owned=credential_path.owned,
-            config=self.client_config,
-        )
+        # A refused client never takes the key file over, so it is removed here.
+        try:
+            await client.initialize(
+                creds.project_id,
+                service_file=credential_path.path,
+                service_file_owned=credential_path.owned,
+                config=self.client_config,
+            )
+
+        except BaseException:
+            credential_path.release()
+            raise
 
         return client
+
+    # ....................... #
+
+    def posture_findings(self) -> tuple[WiringFinding, ...]:
+        """The tenant clients' :data:`~.client.INSECURE_EMULATOR_FINDING` when
+        :attr:`allow_insecure_emulator` is set."""
+
+        return (INSECURE_EMULATOR_FINDING,) if self.allow_insecure_emulator else ()
 
     def _peek_client(self, tenant_id: UUID | None = None) -> BigQueryClient:  # type: ignore[override]
         self._pool.require_started()
