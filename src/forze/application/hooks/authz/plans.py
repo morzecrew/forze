@@ -38,6 +38,7 @@ from forze.application.contracts.search import (
 from forze.application.execution.context import ExecutionContext
 from forze.base.exceptions import CoreException, ExceptionKind, exc
 from forze.base.primitives import MappingConverter, StrKey
+from forze.base.validators import require_bool_flags
 from forze.domain.models import BaseDTO
 
 from .._base import required_guard_step
@@ -369,6 +370,11 @@ class AuthzDocumentScopeWrap(MiddlewareFactory):
     invocation is bound read-only (a ``QUERY``-classified operation) — on any other
     operation, and when the args shape offers no ``size`` field to clamp or the probe
     itself fails, the page is returned without a reason rather than with a guess."""
+
+    # ....................... #
+
+    def __attrs_post_init__(self) -> None:
+        require_bool_flags(self, "explain_empty")
 
     # ....................... #
 

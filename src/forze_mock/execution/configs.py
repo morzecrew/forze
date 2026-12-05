@@ -6,6 +6,7 @@ import attrs
 
 from forze.application.contracts.resolution import NamedResourceSpec, RelationSpec
 from forze.base.exceptions import exc
+from forze.base.validators import require_bool_flags
 
 # ----------------------- #
 
@@ -39,5 +40,7 @@ class MockRouteConfig:
     resolved, as a Postgres route with ``rls=True`` does. Policies are not evaluated."""
 
     def __attrs_post_init__(self) -> None:
+        require_bool_flags(self, "tenant_aware", "rls")
+
         if self.stream_retention_max_entries is not None and self.stream_retention_max_entries <= 0:
             raise exc.configuration("stream_retention_max_entries must be positive when set")

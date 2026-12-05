@@ -46,6 +46,7 @@ from forze.application.integrations.authn import (
 )
 from forze.base.exceptions import exc
 from forze.base.primitives import MappingConverter, StrKey, StrKeyMapping
+from forze.base.validators import require_bool_flags
 from forze_identity._routes import normalize_route_set as _normalize_route_set
 from forze_identity._routes import refuse_undeclared_overrides
 from forze_identity.authn._logger import logger
@@ -354,6 +355,14 @@ class AuthnDepsModule(DepsModule):
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
+        require_bool_flags(
+            self,
+            "acknowledge_no_lockout",
+            "revoke_sessions_on_password_change",
+            "revoke_sessions_on_reset",
+            "password_rehash_on_login",
+        )
+
         # The annotation is not enforced at runtime: anything else must fail closed here,
         # never fall through to a permissive gate.
         valid = (

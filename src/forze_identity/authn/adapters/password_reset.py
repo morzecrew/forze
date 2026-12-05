@@ -17,6 +17,7 @@ from forze.application.contracts.document import (
 )
 from forze.base.exceptions import CoreException, exc
 from forze.base.primitives import utcnow
+from forze.base.validators import require_bool_flags
 from forze_identity._secure_spec import forbid_cache_and_history
 
 from ..domain.models.account import (
@@ -146,6 +147,8 @@ class PasswordResetAdapter(PasswordResetPort):
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
+        require_bool_flags(self, "revoke_sessions_on_reset")
+
         forbid_cache_and_history(
             self.pa_qry.spec,
             self.pa_cmd.spec,

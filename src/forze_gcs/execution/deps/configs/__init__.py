@@ -9,6 +9,7 @@ from forze.application.contracts.resolution import (
 )
 from forze.application.contracts.tenancy import TenantAwareIntegrationConfig
 from forze.base.exceptions import exc
+from forze.base.validators import require_bool_flags
 
 # ----------------------- #
 
@@ -46,6 +47,10 @@ class GCSStorageConfig(TenantAwareIntegrationConfig):
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
+        super().__attrs_post_init__()
+
+        require_bool_flags(self, "encrypt")
+
         if is_static_named_resource(self.bucket) and not self.bucket:
             raise exc.configuration("GCS storage config requires bucket.")
 

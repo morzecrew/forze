@@ -6,6 +6,7 @@ from pydantic import SecretStr
 
 from forze.base.exceptions import exc
 from forze.base.serialization.pydantic import pydantic_secret_converter
+from forze.base.validators import require_bool_flags
 
 # ----------------------- #
 
@@ -50,5 +51,7 @@ class InngestConfig:
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
+        require_bool_flags(self, "is_production", optional=True)
+
         if self.request_timeout is not None and self.request_timeout.total_seconds() <= 0:
             raise exc.configuration("Request timeout must be positive")

@@ -3,6 +3,7 @@ from datetime import timedelta
 import attrs
 
 from forze.base.exceptions import exc
+from forze.base.validators import require_bool_flags
 
 from ..base import BaseSpec
 
@@ -36,5 +37,7 @@ class IdempotencySpec(BaseSpec):
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
+        require_bool_flags(self, "encrypt_result")
+
         if self.ttl.total_seconds() <= 0:
             raise exc.configuration("TTL must be positive")

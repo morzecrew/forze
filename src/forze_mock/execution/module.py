@@ -175,6 +175,7 @@ from forze.application.integrations.authz import (
 from forze.application.integrations.crypto import Keyring
 from forze.base.exceptions import exc
 from forze.base.primitives import MappingConverter, StrKey, StrKeyMapping
+from forze.base.validators import require_bool_flags
 from forze_mock.adapters import (
     MockAnalyticsRegistry,
     MockDerivedRegistry,
@@ -508,6 +509,8 @@ class MockDepsModule(DepsModule):
     def __attrs_post_init__(self) -> None:
         # What the identity plane's configuration refuses, the mock refuses too: a declaration
         # it would not accept can fail open in a decision.
+        require_bool_flags(self, "acknowledge_no_lockout")
+
         check_permission_providers(self.permission_providers)
         check_provider_timeout(self.permission_provider_timeout)
 

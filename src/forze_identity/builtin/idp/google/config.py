@@ -6,6 +6,7 @@ from typing import Final, final
 import attrs
 
 from forze.base.exceptions import exc
+from forze.base.validators import require_bool_flags
 from forze_identity.oidc import OidcIdpPreset
 
 # ----------------------- #
@@ -36,6 +37,8 @@ class GoogleOidcConfig:
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
+        require_bool_flags(self, "require_nonce")
+
         if self.leeway.total_seconds() <= 0:
             raise exc.configuration("Leeway must be positive")
 

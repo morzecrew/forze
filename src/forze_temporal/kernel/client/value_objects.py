@@ -20,6 +20,7 @@ from temporalio.converter import DataConverter
 
 from forze.base.exceptions import exc
 from forze.base.serialization.pydantic import pydantic_secret_converter
+from forze.base.validators import require_bool_flags
 
 # ----------------------- #
 
@@ -77,6 +78,14 @@ class TemporalConfig:
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
+        require_bool_flags(self, "encrypt_payloads")
+
+        if not isinstance(self.tls, (bool, TLSConfig)):
+            raise exc.configuration(
+                "TemporalConfig: tls must be True, False or a TLSConfig, "
+                f"not {type(self.tls).__name__}",
+            )
+
         if self.api_key is not None and not self.tls:
             raise exc.configuration(
                 "Temporal api_key requires TLS: set tls=True or provide a TLSConfig"

@@ -17,6 +17,7 @@ from forze.application.contracts.durable.function import (
 from forze.application.contracts.execution import Handler
 from forze.application.contracts.tenancy import TenantIdentity
 from forze.base.exceptions import exc
+from forze.base.validators import require_bool_flags
 
 from .dto import (
     DurableCancelResultDTO,
@@ -71,6 +72,11 @@ class _DurableAdminHandler:
 
     tenant_required: bool = True
     """Refuse a call with no tenant bound."""
+
+    def __attrs_post_init__(self) -> None:
+        require_bool_flags(self, "tenant_required")
+
+    # ....................... #
 
     def _require_tenant(self) -> None:
         if self.tenant_required and self.tenant() is None:

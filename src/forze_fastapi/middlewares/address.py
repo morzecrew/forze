@@ -26,6 +26,7 @@ from starlette.types import Scope
 
 from forze.base.exceptions import exc
 from forze.base.logging import Logger
+from forze.base.validators import require_bool_flags
 
 # ----------------------- #
 
@@ -50,6 +51,11 @@ class TrustedProxies:
 
     unix: bool = False
     """Whether a peer with no address (a Unix socket) is a trusted proxy."""
+
+    # ....................... #
+
+    def __attrs_post_init__(self) -> None:
+        require_bool_flags(self, "unix")
 
     # ....................... #
 

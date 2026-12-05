@@ -19,6 +19,7 @@ import attrs
 from forze.application.contracts.sandbox import SandboxCapabilities
 from forze.application.contracts.storage import StorageSpec
 from forze.base.exceptions import exc
+from forze.base.validators import require_bool_flags
 
 from .client import DEFAULT_DOCKER_HOST
 
@@ -214,6 +215,8 @@ class ContainerSandboxConfig:
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
+        require_bool_flags(self, "acknowledge_network_egress")
+
         if not self.image.strip():
             raise exc.configuration(
                 "ContainerSandboxConfig.image must name an image the daemon already has.",

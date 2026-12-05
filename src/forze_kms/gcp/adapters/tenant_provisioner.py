@@ -21,6 +21,7 @@ import attrs
 from forze.application.contracts.crypto import KeyDirectoryPort
 from forze.application.contracts.tenancy import TenantIdentity, TenantProvisionerPort
 from forze.base.exceptions import exc
+from forze.base.validators import require_bool_flags
 
 from ..kernel.client import GcpKmsClientPort
 
@@ -50,6 +51,11 @@ class GcpKmsTenantProvisioner(TenantProvisionerPort):
     allow_deletion: bool = False
     """When ``True``, ``deprovision`` schedules every version of the tenant's key for
     destruction (destructive). Default off."""
+
+    # ....................... #
+
+    def __attrs_post_init__(self) -> None:
+        require_bool_flags(self, "allow_deletion")
 
     # ....................... #
 

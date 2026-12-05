@@ -11,6 +11,7 @@ from forze.application.contracts.resolution import (
 )
 from forze.application.contracts.tenancy import TenantAwareIntegrationConfig
 from forze.base.exceptions import exc
+from forze.base.validators import require_bool_flags
 
 # ----------------------- #
 
@@ -74,6 +75,13 @@ class RedisDistributedLockConfig(RedisUniversalConfig):
     floor, and must be neither ``tenant_aware`` nor resolve its namespace per tenant, nor sit
     on a client routed per tenant."""
 
+    # ....................... #
+
+    def __attrs_post_init__(self) -> None:
+        super().__attrs_post_init__()
+
+        require_bool_flags(self, "tenant_global")
+
 
 # ....................... #
 
@@ -87,6 +95,8 @@ class RedisFleetConfig(RedisUniversalConfig):
     """
 
     def __attrs_post_init__(self) -> None:
+        super().__attrs_post_init__()
+
         refuse_tenant_scoped_route(
             "fleet",
             tenant_aware=self.tenant_aware,
@@ -107,6 +117,8 @@ class RedisRevocationStatesConfig(RedisUniversalConfig):
     """
 
     def __attrs_post_init__(self) -> None:
+        super().__attrs_post_init__()
+
         refuse_tenant_scoped_revocation_states(
             tenant_aware=self.tenant_aware,
             per_tenant=not is_static_named_resource(self.namespace),
@@ -139,6 +151,8 @@ class RedisStreamConfig(TenantAwareIntegrationConfig):
     on before a cap ever becomes the failure."""
 
     def __attrs_post_init__(self) -> None:
+        super().__attrs_post_init__()
+
         if self.retention_max_entries is not None and self.retention_max_entries <= 0:
             raise exc.configuration("retention_max_entries must be positive when set")
 
@@ -165,3 +179,10 @@ class RedisPubSubConfig(TenantAwareIntegrationConfig):
     """The route carries no tenant's data — an outbox wake, heard by a relay outside any
     tenant. It sits outside the module's tenant-isolation floor, and must be neither
     ``tenant_aware`` nor sit on a client routed per tenant."""
+
+    # ....................... #
+
+    def __attrs_post_init__(self) -> None:
+        super().__attrs_post_init__()
+
+        require_bool_flags(self, "tenant_global")

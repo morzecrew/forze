@@ -29,6 +29,7 @@ from forze.base.exceptions import (
     exception_egress_policy,
 )
 from forze.base.primitives import StrKey
+from forze.base.validators import require_bool_flags
 from forze_kits.integrations._logger import logger
 
 from ..inbox import process_with_inbox
@@ -356,6 +357,8 @@ class QueueConsumer[M]:
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
+        require_bool_flags(self, "bind_tenant_from_headers")
+
         if self.max_deliveries is not None and self.max_deliveries < 1:
             raise exc.configuration("max_deliveries must be >= 1 when set")
 

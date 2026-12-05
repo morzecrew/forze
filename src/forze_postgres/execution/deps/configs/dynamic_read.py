@@ -82,6 +82,8 @@ class PostgresDynamicReadConfig(TenantAwareIntegrationConfig):
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
+        super().__attrs_post_init__()
+
         validate_dynamic_read_provenance(
             self.provenance,
             integration="Postgres",

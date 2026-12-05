@@ -2,6 +2,8 @@ from typing import Literal
 
 import attrs
 
+from forze.base.validators import require_bool_flags
+
 from ..base import BaseSpec
 
 # ----------------------- #
@@ -49,3 +51,8 @@ class AuthzSpec(BaseSpec):
     :class:`~forze.application.contracts.authz.ports.DelegationPort` *on top of* the
     least-privilege intersection. Off by default (intersection-only); enabling it without a
     wired delegation port is a configuration error (fails loud, never open)."""
+
+    # ....................... #
+
+    def __attrs_post_init__(self) -> None:
+        require_bool_flags(self, "enforce_principal_active", "enforce_delegation_grant")

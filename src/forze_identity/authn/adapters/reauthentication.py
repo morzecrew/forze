@@ -33,6 +33,7 @@ from forze.application.integrations.authn import (
 )
 from forze.base.exceptions import CoreException, exc
 from forze.base.primitives import utcnow
+from forze.base.validators import require_bool_flags
 
 from .knowledge_factor import verify_knowledge
 
@@ -111,6 +112,8 @@ class ReauthenticationAdapter(ReauthenticationPort):
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
+        require_bool_flags(self, "acknowledge_no_lockout")
+
         if self.lockout is None and not self.acknowledge_no_lockout:
             raise exc.configuration(
                 "Reauthentication without a lockout guard lets a stolen session guess the "

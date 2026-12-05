@@ -4,6 +4,7 @@ from typing import Literal, get_args
 import attrs
 
 from forze.base.exceptions import exc
+from forze.base.validators import require_bool_flags
 
 from ..base import BaseSpec
 
@@ -70,6 +71,8 @@ class MfaPolicy:
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
+        require_bool_flags(self, "passkey_uv_satisfies_mfa")
+
         unknown = set(self.factors) - set(get_args(SecondFactor))
 
         if unknown:

@@ -16,6 +16,7 @@ from forze.application.contracts.tenancy.routed_client_base import (
 from forze.application.execution import WiringFinding
 from forze.base.exceptions import exc
 from forze.base.primitives import JsonDict
+from forze.base.validators import require_bool_flags
 
 from .client import INSECURE_EMULATOR_FINDING, BigQueryClient
 from .port import BigQueryClientPort
@@ -67,6 +68,13 @@ class RoutedBigQueryClient(
         default="Tenant ID is required for routed BigQuery access",
         init=False,
     )
+
+    def __attrs_post_init__(self) -> None:
+        super().__attrs_post_init__()
+
+        require_bool_flags(self, "allow_insecure_emulator")
+
+    # ....................... #
 
     def credential_fingerprint(self, creds: BaseModel) -> str:
         return routing_fingerprint(cast(BigQueryRoutingCredentials, creds))

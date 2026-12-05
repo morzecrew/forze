@@ -46,6 +46,7 @@ from forze.application.contracts.secrets import (
     SecretsPort,
 )
 from forze.base.exceptions import exc
+from forze.base.validators import require_bool_flags
 
 from ..kernel.client import PostgresClientPort
 
@@ -100,6 +101,8 @@ class PostgresRotationTarget(RotationTargetPort):
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
+        require_bool_flags(self, "single_role_degraded")
+
         if self.role_pair is not None and self.single_role_degraded:
             raise exc.configuration(
                 "Choose dual-user rotation (role_pair) or single-role mode "

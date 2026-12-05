@@ -16,6 +16,7 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 from forze.base.exceptions import exc
+from forze.base.validators import require_bool_flags
 
 # ----------------------- #
 
@@ -211,6 +212,8 @@ class WebAuthnConfig:
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
+        require_bool_flags(self, "login_hints")
+
         _check_rp_id(self.rp_id)
 
         if not self.rp_name:

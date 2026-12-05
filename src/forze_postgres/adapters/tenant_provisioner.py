@@ -35,6 +35,7 @@ from forze.application.contracts.tenancy import TenantIdentity, TenantProvisione
 from forze.application.contracts.tenancy.routed_client_base import RoutedTenantClientBase
 from forze.base.exceptions import CoreException, exc
 from forze.base.primitives import secure_random_bytes
+from forze.base.validators import require_bool_flags
 
 from ..kernel.client import PostgresClientPort
 
@@ -159,6 +160,8 @@ class PostgresSchemaTenantProvisioner(TenantProvisionerPort):
         this class provisions per-tenant containers, so it refuses rather than half-serving
         both.
         """
+
+        require_bool_flags(self, "drop_on_deprovision")
 
         # A routed client picks its database from the ambient tenant, and the tenant being
         # onboarded is generally not it: the schema would land in whichever tenant's database

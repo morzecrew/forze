@@ -20,6 +20,7 @@ import attrs
 from forze.application.contracts.crypto import KeyDirectoryPort
 from forze.application.contracts.tenancy import TenantIdentity, TenantProvisionerPort
 from forze.base.exceptions import exc
+from forze.base.validators import require_bool_flags
 
 from ..kernel.client import VaultClientPort
 
@@ -69,6 +70,8 @@ class VaultTransitTenantProvisioner(TenantProvisionerPort):
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
+        require_bool_flags(self, "allow_deletion")
+
         if self.key_type not in get_args(VaultTransitKeyType):
             raise exc.configuration(
                 f"VaultTransitTenantProvisioner supports {list(get_args(VaultTransitKeyType))}, "

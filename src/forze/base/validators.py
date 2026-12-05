@@ -1,3 +1,61 @@
+from forze.base.exceptions import exc
+
+# ----------------------- #
+
+
+def require_bool_flags(owner: object, *names: str, optional: bool = False) -> None:
+    """Refuse a flag of *owner* that is not exactly ``True`` or ``False``.
+
+    Called from ``__attrs_post_init__`` for each boolean that controls a guarantee, in
+    either direction, so only a real :class:`bool` can switch it.
+
+    :param owner: The configured instance; its class name is quoted in the error.
+    :param names: The attribute names of the flags to check.
+    :param optional: Also accept ``None``, for a flag whose unset value defers to another.
+    :raises CoreException: ``configuration``, naming the class, the flag and the type
+        received, for the first flag that is not a :class:`bool`.
+    """
+
+    _require_bools(
+        type(owner).__name__,
+        {name: getattr(owner, name) for name in names},
+        optional=optional,
+    )
+
+
+# ....................... #
+
+
+def require_bool_args(where: str, /, **flags: object) -> None:
+    """Refuse a keyword argument of the function *where* that is not ``True`` or ``False``.
+
+    :param where: The function's name, quoted in the error.
+    :param flags: The flag arguments, by name.
+    :raises CoreException: ``configuration``, naming the function, the argument and the type
+        received, for the first argument that is not a :class:`bool`.
+    """
+
+    _require_bools(where, flags, optional=False)
+
+
+# ....................... #
+
+
+def _require_bools(where: str, flags: dict[str, object], *, optional: bool) -> None:
+    allowed = "True, False or None" if optional else "True or False"
+
+    for name, value in flags.items():
+        if isinstance(value, bool) or (optional and value is None):
+            continue
+
+        raise exc.configuration(
+            f"{where}: {name} must be {allowed}, not {type(value).__name__}",
+        )
+
+
+# ....................... #
+
+
 class NoneValidator:
     """Validator for None values."""
 

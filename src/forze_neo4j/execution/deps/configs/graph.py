@@ -9,6 +9,7 @@ from forze.application.contracts.resolution import (
     coerce_optional_named_resource_spec,
 )
 from forze.application.contracts.tenancy import TenantAwareIntegrationConfig
+from forze.base.validators import require_bool_flags
 
 # ----------------------- #
 
@@ -65,3 +66,10 @@ class Neo4jGraphConfig(TenantAwareIntegrationConfig):
     when on, the query still fails closed with the same code if GDS is not actually installed.
     Unweighted paths never need this.
     """
+
+    # ....................... #
+
+    def __attrs_post_init__(self) -> None:
+        super().__attrs_post_init__()
+
+        require_bool_flags(self, "allow_raw_query", "graph_algorithms")

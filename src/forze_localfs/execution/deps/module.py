@@ -25,6 +25,7 @@ from forze.application.integrations.storage import (
     RoutedObjectStorageClientBase,
 )
 from forze.base.exceptions import exc
+from forze.base.validators import require_bool_flags
 
 from ...kernel import LocalFsClient, disk
 from ...kernel.client import logger
@@ -53,6 +54,10 @@ class LocalFsStorageConfig(TenantAwareIntegrationConfig):
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
+        super().__attrs_post_init__()
+
+        require_bool_flags(self, "encrypt")
+
         if is_static_named_resource(self.bucket):
             disk.check_bucket_name(self.bucket)
 

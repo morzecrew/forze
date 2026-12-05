@@ -19,6 +19,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from forze.base.exceptions import CoreException, ExceptionKind, exc
 from forze.base.logging import Logger
+from forze.base.validators import require_bool_flags
 
 from ..exceptions import build_core_exception_response
 from ..security.value_objects import (
@@ -124,6 +125,8 @@ class SecureHeaders:
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
+        require_bool_flags(self, "content_type_options")
+
         _check_header_value("content_security_policy", self.content_security_policy)
         _check_header_value("referrer_policy", self.referrer_policy)
 

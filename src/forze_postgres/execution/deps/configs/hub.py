@@ -114,6 +114,8 @@ class PostgresHubSearchConfig(TenantAwareIntegrationConfig):
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
+        super().__attrs_post_init__()
+
         self.validate()
 
     # ....................... #

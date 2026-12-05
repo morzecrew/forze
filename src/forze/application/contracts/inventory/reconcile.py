@@ -18,6 +18,7 @@ import attrs
 
 from forze.base.exceptions import exc
 from forze.base.logging import get_logger
+from forze.base.validators import require_bool_flags
 
 from ..deps import ResolutionFrame
 from ..document import DocumentSpec
@@ -220,6 +221,11 @@ class InventoryRouteGuard:
     catalogued: frozenset[tuple[SpecPlane, str]]
     allow_unregistered: bool = False
     _warned: set[tuple[SpecPlane, str]] = attrs.field(factory=set, init=False)
+
+    # ....................... #
+
+    def __attrs_post_init__(self) -> None:
+        require_bool_flags(self, "allow_unregistered")
 
     # ....................... #
 

@@ -22,6 +22,7 @@ import attrs
 from forze.application.contracts.crypto import KeyDirectoryPort
 from forze.application.contracts.tenancy import TenantIdentity, TenantProvisionerPort
 from forze.base.exceptions import exc
+from forze.base.validators import require_bool_flags
 
 from ..kernel.client import AwsKmsClientPort
 
@@ -65,6 +66,8 @@ class AwsKmsTenantProvisioner(TenantProvisionerPort):
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
+        require_bool_flags(self, "allow_deletion")
+
         if not (_MIN_PENDING_WINDOW_DAYS <= self.pending_window_days <= _MAX_PENDING_WINDOW_DAYS):
             raise exc.configuration(
                 f"AWS KMS pending deletion window must be between "

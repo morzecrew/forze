@@ -186,6 +186,8 @@ class HttpInferenceConfig(TenantAwareIntegrationConfig):
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
+        super().__attrs_post_init__()
+
         self._validate_vocabulary()
         self._validate_limits()
 

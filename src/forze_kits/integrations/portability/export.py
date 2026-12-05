@@ -23,6 +23,7 @@ from forze.application.contracts.storage import StorageSpec
 from forze.application.execution import ExecutionRuntime
 from forze.application.execution.context import ExecutionContext
 from forze.base.exceptions import exc
+from forze.base.validators import require_bool_flags
 from forze_kits.integrations._logger import logger
 from forze_kits.integrations.progress import ProgressReporter
 from forze_kits.integrations.quiesce import QuiesceReport
@@ -135,6 +136,11 @@ class ArchiveExporter:
     design; that decryption is what makes the bricked-KEK escape possible). Off by default: such
     an export writes every session token and sealed field as plaintext JSONL, so producing one
     without a :attr:`sealer` must be a stated decision, never a default."""
+
+    # ....................... #
+
+    def __attrs_post_init__(self) -> None:
+        require_bool_flags(self, "allow_fuzzy", "include_identity", "acknowledge_plaintext")
 
     # ....................... #
 

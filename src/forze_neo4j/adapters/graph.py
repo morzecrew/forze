@@ -79,6 +79,7 @@ from forze.application.integrations.graph import (
 from forze.base.exceptions import CoreException, ExceptionKind, exc
 from forze.base.primitives import JsonDict, OnceCell, uuid4
 from forze.base.serialization import default_model_codec
+from forze.base.validators import require_bool_flags
 
 from ..kernel.client import Neo4jClientPort
 from ..kernel.cypher import builders
@@ -184,6 +185,11 @@ class Neo4jGraphAdapter(TenancyMixin):
     graph_algorithms: bool = False
     """Whether weighted-path queries may use the GDS engine (opt-in); see
     :attr:`~forze_neo4j.execution.deps.configs.Neo4jGraphConfig.graph_algorithms`."""
+
+    # ....................... #
+
+    def __attrs_post_init__(self) -> None:
+        require_bool_flags(self, "allow_raw_query", "graph_algorithms")
 
     # ....................... #
     # tenancy / database resolution

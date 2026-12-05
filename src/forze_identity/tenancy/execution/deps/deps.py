@@ -15,6 +15,7 @@ from forze.application.contracts.tenancy import (
 )
 from forze.application.execution import ExecutionContext
 from forze.base.primitives import StrKey
+from forze.base.validators import require_bool_flags
 
 from ...adapters import TenantManagementAdapter, TenantResolverAdapter
 from ...application.specs import principal_tenant_binding_spec, tenant_spec
@@ -29,6 +30,11 @@ class ConfigurableTenantResolver(TenantResolverDepPort):
 
     verify_tenant_active: bool = True
     """When ``True``, resolve :data:`~forze_tenancy.application.specs.tenant_spec` and drop inactive tenants."""
+
+    # ....................... #
+
+    def __attrs_post_init__(self) -> None:
+        require_bool_flags(self, "verify_tenant_active")
 
     # ....................... #
 

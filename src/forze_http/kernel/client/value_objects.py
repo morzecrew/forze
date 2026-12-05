@@ -6,6 +6,7 @@ from typing import Literal, final
 import attrs
 
 from forze.base.exceptions import exc
+from forze.base.validators import require_bool_flags
 
 # ----------------------- #
 
@@ -64,6 +65,8 @@ class HttpConfig:
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
+        require_bool_flags(self, "follow_redirects")
+
         if self.timeout.total_seconds() <= 0:
             raise exc.configuration("Timeout must be positive")
 

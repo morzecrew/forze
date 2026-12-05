@@ -15,6 +15,7 @@ from forze.application.execution.ingress import refuse_sensitive, select_operati
 from forze.application.execution.operations import FrozenOperationRegistry
 from forze.base.exceptions import exc
 from forze.base.primitives import StrKey, StrKeyMapping
+from forze.base.validators import require_bool_flags
 
 # ----------------------- #
 
@@ -138,6 +139,9 @@ class OpsApp:
 
 
 def _exposure(ops: OpsApp) -> StrKeyMapping[StrKey]:
+    # Runs while the instance builds, before any post-init, so the flag is checked here.
+    require_bool_flags(ops, "include_writes")
+
     catalog = ops.registry.catalog()
     exposed = select_operations(
         catalog,

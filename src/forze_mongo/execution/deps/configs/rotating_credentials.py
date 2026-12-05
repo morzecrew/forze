@@ -9,6 +9,7 @@ from forze.application.contracts.resolution import RelationSpec, coerce_relation
 from forze.application.contracts.secrets import CredentialExchangerPort
 from forze.application.contracts.tenancy import TenantAwareIntegrationConfig
 from forze.base.exceptions import exc
+from forze.base.validators import require_bool_flags
 
 # ----------------------- #
 
@@ -55,6 +56,10 @@ class MongoRotatingCredentialsConfig(TenantAwareIntegrationConfig):
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
+        super().__attrs_post_init__()
+
+        require_bool_flags(self, "acknowledge_plaintext", "encrypt")
+
         if not self.encrypt and not self.acknowledge_plaintext:
             raise exc.configuration(
                 "Rotating-credential storage would keep replayable credentials in the "

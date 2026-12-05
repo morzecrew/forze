@@ -28,6 +28,7 @@ from google.cloud.kms_v1.types import CryptoKey, CryptoKeyVersion
 
 from forze.application.execution import WiringFinding
 from forze.base.exceptions import exc
+from forze.base.validators import require_bool_flags
 
 from .._logger import logger
 from .errors import exc_interceptor
@@ -111,6 +112,11 @@ class GcpKmsClient(GcpKmsClientPort):
 
     __request_timeout: float | None = attrs.field(default=None, init=False)
     __init_lock: asyncio.Lock = attrs.field(factory=asyncio.Lock, init=False)
+
+    # ....................... #
+
+    def __attrs_post_init__(self) -> None:
+        require_bool_flags(self, "allow_insecure_emulator")
 
     # ....................... #
     # Lifecycle

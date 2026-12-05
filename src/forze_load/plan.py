@@ -15,6 +15,7 @@ import attrs
 import httpx
 
 from forze.base.exceptions import exc
+from forze.base.validators import require_bool_flags
 
 from ._target import require_path
 from .auth import Auth, AuthSession, HeadersFn
@@ -104,6 +105,11 @@ class Scenario:
 
     writes: bool = attrs.field(kw_only=True)
     """Whether the request changes data on the target."""
+
+    # ....................... #
+
+    def __attrs_post_init__(self) -> None:
+        require_bool_flags(self, "writes")
 
     # ....................... #
 
@@ -215,6 +221,11 @@ class OpScenario:
     params: Mapping[str, Any]
     body: Any
 
+    # ....................... #
+
+    def __attrs_post_init__(self) -> None:
+        require_bool_flags(self, "writes")
+
 
 @attrs.frozen(kw_only=True)
 class ReadSweep:
@@ -301,6 +312,11 @@ class LoadPlan:
 
     seed: int = 0
     """Seed for scenario picks, arrivals and :attr:`Call.rng`."""
+
+    # ....................... #
+
+    def __attrs_post_init__(self) -> None:
+        require_bool_flags(self, "allow_writes")
 
 
 # ....................... #

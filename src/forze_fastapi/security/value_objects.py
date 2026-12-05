@@ -9,6 +9,7 @@ import attrs
 
 from forze.application.contracts.authn import AuthnSpec
 from forze.base.exceptions import exc
+from forze.base.validators import require_bool_flags
 
 # ----------------------- #
 
@@ -217,6 +218,11 @@ class CookieCsrf:
             lambda self: OriginAllowlist.parse(self.allowed_origins), takes_self=True
         ),
     )
+
+    # ....................... #
+
+    def __attrs_post_init__(self) -> None:
+        require_bool_flags(self, "allow_missing_origin")
 
     # ....................... #
 
@@ -540,5 +546,7 @@ class AuthnRequirement:
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
+        require_bool_flags(self, "required")
+
         if not self.ingress:
             raise exc.internal("At least one ingress method should be provided")

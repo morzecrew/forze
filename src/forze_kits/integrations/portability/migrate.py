@@ -46,6 +46,7 @@ from forze.application.execution import ExecutionRuntime
 from forze.application.execution.context import ExecutionContext
 from forze.base.exceptions import exc
 from forze.base.serialization import default_model_codec
+from forze.base.validators import require_bool_flags
 from forze_kits.integrations._logger import logger
 
 from ._core import (
@@ -101,6 +102,11 @@ class ArchiveMigrator:
     """Carry identity/credential specs in a **per-tenant** migration. Off by default (RFC §9 /
     decision #10); ignored under :class:`FullScope`, which always moves identity — migrating a live
     system means moving its sessions."""
+
+    # ....................... #
+
+    def __attrs_post_init__(self) -> None:
+        require_bool_flags(self, "allow_fuzzy", "include_identity")
 
     # ....................... #
 

@@ -8,6 +8,7 @@ import attrs
 
 from forze.base.exceptions import ExceptionKind, exc, exception_egress_policy
 from forze.base.primitives import StrKey
+from forze.base.validators import require_bool_flags
 
 # ----------------------- #
 
@@ -796,6 +797,8 @@ class ResiliencePolicy:
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
+        require_bool_flags(self, "fail_open_on_store_error")
+
         if not self.strategies:
             raise exc.configuration("Resilience policy must declare a strategy")
 

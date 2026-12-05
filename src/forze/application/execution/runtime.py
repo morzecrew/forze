@@ -34,6 +34,7 @@ from forze.base.primitives import (
     hold_isolated_cpu_executor,
     isolated_cpu_executor_bound,
 )
+from forze.base.validators import require_bool_flags
 
 from .context import ExecutionContext
 from .context.lifecycle import scope_readiness
@@ -339,6 +340,8 @@ class ExecutionRuntime:
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
+        require_bool_flags(self, "allow_unregistered")
+
         findings = (*self.deps.posture_findings, *self.__unmet)
 
         # First: a deployment the posture refuses should not get as far as the lifecycle checks.

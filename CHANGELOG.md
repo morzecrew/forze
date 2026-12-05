@@ -31,6 +31,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- **Flags that control a security guarantee accept only `True` or `False`.** Such switches on clients, configs, specs, middlewares and mocks, as `allow_*`, `require_*`, `encrypt`, `tls` or `tenant_aware`, raise `configuration` for `0`, `"false"` or any other value; an optional one also takes `None`.
+
 - **A Google Cloud KMS `endpoint` gets TLS and credentials.** Only a loopback or `unix:` endpoint is a plaintext emulator. **Breaking:** for an emulator on another host, construct `GcpKmsClient(allow_insecure_emulator=True)`; it logs a warning, and a production posture refuses it unless it exempts `gcp_kms_client`.
 
 - **GCS (`gcloud-aio-storage` 9.6.5+) verifies TLS and authenticates for a non-loopback `STORAGE_EMULATOR_HOST`,** and refuses plaintext. **Breaking:** for an emulator on another host, construct `GCSClient(allow_insecure_emulator=True)`; it warns, and a production posture refuses it unless it exempts `gcs_client`.

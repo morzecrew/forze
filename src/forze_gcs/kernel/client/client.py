@@ -45,6 +45,7 @@ from forze.base.primitives import (
     uuid7,
 )
 from forze.base.primitives.owned_temp_path import OwnedTempPath
+from forze.base.validators import require_bool_flags
 
 from .._logger import logger
 from .errors import exc_interceptor
@@ -185,6 +186,11 @@ class GCSClient(GCSClientPort):
     )
 
     __lifecycle: GuardedLifecycle = attrs.field(factory=GuardedLifecycle, init=False)
+
+    # ....................... #
+
+    def __attrs_post_init__(self) -> None:
+        require_bool_flags(self, "allow_insecure_emulator")
 
     # ....................... #
 

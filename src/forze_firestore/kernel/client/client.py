@@ -20,6 +20,7 @@ from google.cloud.firestore_v1.base_query import BaseFilter
 from forze.application.execution import WiringFinding
 from forze.base.exceptions import exc
 from forze.base.primitives import JsonDict
+from forze.base.validators import require_bool_flags
 
 from .._logger import logger
 from .errors import exc_interceptor
@@ -234,6 +235,11 @@ class FirestoreClient(FirestoreClientPort):
     """Whether root transaction scopes defer ``_begin`` to the first operation."""
 
     __init_lock: asyncio.Lock = attrs.field(factory=asyncio.Lock, init=False)
+
+    # ....................... #
+
+    def __attrs_post_init__(self) -> None:
+        require_bool_flags(self, "allow_insecure_emulator")
 
     # ....................... #
 

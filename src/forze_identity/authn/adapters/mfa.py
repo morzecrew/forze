@@ -45,6 +45,7 @@ from forze.application.integrations.authn import (
     source_attempt,
 )
 from forze.base.exceptions import CoreException, exc
+from forze.base.validators import require_bool_flags
 
 from ..domain.models.factors import ReadAuthnChallenge
 from ..services import remember_admitted_session
@@ -231,6 +232,8 @@ class MfaAdapter(MfaPort):
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
+        require_bool_flags(self, "acknowledge_no_lockout")
+
         if self.lockout is None and not self.acknowledge_no_lockout:
             raise exc.configuration(
                 "A multi-factor login without a lockout guard lets a password holder guess "

@@ -94,6 +94,12 @@ class VaultConfig:
         except ValueError as error:
             raise exc.configuration(str(error)) from error
 
+        if not isinstance(self.verify, (bool, str)):
+            raise exc.configuration(
+                "VaultConfig: verify must be True, False or a CA bundle path, "
+                f"not {type(self.verify).__name__}",
+            )
+
         # A path, when given, must name a CA bundle.
         if isinstance(self.verify, str) and not self.verify.strip():
             raise exc.configuration("Vault verify must be True, False or a CA bundle path")

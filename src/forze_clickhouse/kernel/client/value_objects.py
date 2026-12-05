@@ -9,6 +9,7 @@ from pydantic import SecretStr
 from forze.base.exceptions import exc
 from forze.base.primitives import JsonDict
 from forze.base.serialization.pydantic import pydantic_secret_converter
+from forze.base.validators import require_bool_flags
 
 # ----------------------- #
 
@@ -84,6 +85,8 @@ class ClickHouseConfig:
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
+        require_bool_flags(self, "secure")
+
         if self.timeout.total_seconds() <= 0:
             raise exc.configuration("Timeout must be positive")
 

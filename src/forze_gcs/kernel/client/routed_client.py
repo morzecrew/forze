@@ -12,6 +12,7 @@ from pydantic import BaseModel
 from forze.application.contracts.secrets import SecretRef, SecretsPort
 from forze.application.execution import WiringFinding
 from forze.application.integrations.storage import RoutedObjectStorageClientBase
+from forze.base.validators import require_bool_flags
 
 from .client import INSECURE_EMULATOR_FINDING, GCSClient
 from .port import GCSClientPort
@@ -53,6 +54,13 @@ class RoutedGCSClient(RoutedObjectStorageClientBase[GCSClient], GCSClientPort):
         default="Tenant ID is required for routed GCS access",
         init=False,
     )
+
+    def __attrs_post_init__(self) -> None:
+        super().__attrs_post_init__()
+
+        require_bool_flags(self, "allow_insecure_emulator")
+
+    # ....................... #
 
     def credential_fingerprint(self, creds: BaseModel) -> str:
         return routing_fingerprint(cast(GCSRoutingCredentials, creds))
