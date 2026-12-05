@@ -289,7 +289,8 @@ The details stay on the exception for your code; a client sees none of them.
   destination that cannot be worked out, is `configuration`, code
   `http_cleartext_credential`, before a byte leaves. Where a sidecar
   terminates TLS, set `HttpServiceConfig(allow_cleartext_credentials=True)`: it warns at
-  wiring, and a production posture refuses it unless you exempt `http_service:<name>`.
+  wiring, and a production posture refuses it unless you exempt `http_service:<name>` — on a
+  tenant-routed service whatever the tenants' URLs, which are not known at wiring.
   Either way, such an operation never follows a redirect, whatever the client's
   `follow_redirects` says: a `3xx` answer is refused like any other non-success.
 - When the caller has a [deadline](../running-in-prod/deadlines.md) bound, the adapter

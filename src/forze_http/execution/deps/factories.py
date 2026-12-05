@@ -68,11 +68,8 @@ class ConfigurableHttpService(HttpServiceDepPort):
                     backend=f"http.{spec.name}",
                     # A tenant-routed service learns its URL from each tenant's secret, so
                     # the config's own cleartext check never sees one. The declaration
-                    # travels with the client instead, and the check runs per tenant — the
-                    # cleartext-credential opt-in among them, so it warns there too.
-                    egress_sensitive=(
-                        self.config.egress_sensitive or self.config.allow_cleartext_credentials
-                    ),
+                    # travels with the client instead, and the check runs per tenant.
+                    egress_sensitive=self.config.egress_sensitive,
                 )
 
             return self._service_routed

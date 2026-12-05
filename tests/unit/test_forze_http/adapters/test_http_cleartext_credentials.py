@@ -183,6 +183,47 @@ class TestTheOptIn:
         spy.warning.assert_not_called()
         assert not config.sends_secrets_in_cleartext
 
+    @pytest.mark.parametrize(
+        "secret_ref_for_tenant",
+        [{_TENANT: SecretRef(path="tenants/provider")}, None],
+        ids=["service-routed", "routed-client-dependency"],
+    )
+    def test_on_a_tenant_routed_service_it_warns_and_is_a_posture_finding(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        secret_ref_for_tenant: dict[UUID, SecretRef] | None,
+    ) -> None:
+        # The tenants' URLs are not known at wiring, so the opt-in alone is reported — whether
+        # the service builds its routed client or a RoutedHttpClient dependency serves it.
+        spy = MagicMock()
+        monkeypatch.setattr(configs, "logger", spy)
+
+        config = HttpServiceConfig(
+            tenant_aware=True,
+            secret_ref_for_tenant=secret_ref_for_tenant,
+            allow_cleartext_credentials=True,
+        )
+        module = HttpDepsModule(client=HttpClient(), services={"provider": config})
+
+        spy.warning.assert_called_once()
+        assert "cleartext_credentials" in str(spy.warning.call_args)
+        assert [f.target for f in module.posture_findings()] == ["http_service:provider"]
+
+    def test_a_tenant_routed_service_without_it_is_no_finding(self) -> None:
+        config = HttpServiceConfig(
+            tenant_aware=True, secret_ref_for_tenant={_TENANT: SecretRef(path="tenants/provider")}
+        )
+
+        assert HttpDepsModule(client=HttpClient(), services={"provider": config}).posture_findings() == ()
+
+    @pytest.mark.parametrize("value", ["false", "", 1, 0, None], ids=repr)
+    def test_only_a_real_bool_is_accepted(self, value: object) -> None:
+        with pytest.raises(CoreException) as excinfo:
+            HttpServiceConfig(base_url=_PLAIN, allow_cleartext_credentials=value)  # type: ignore[arg-type]
+
+        assert excinfo.value.kind is ExceptionKind.CONFIGURATION
+        assert "allow_cleartext_credentials" in excinfo.value.summary
+
 
 # ....................... #
 
