@@ -25,7 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **An archive importer given a sealer requires a sealed archive.** A manifest with no encryption record is refused before any row is written (**Breaking** for code that passes a sealer to import a plaintext archive: pass none).
 
-- **Archive import reads only regular files inside the archive directory.** A manifest path that is absolute, has a `.`, `..` or empty segment, or passes through a symbolic link is refused, as is a blob object not named by a SHA-256 digest.
+- **Archive import reads only regular files inside the archive directory.** An archive holding a symbolic link, a manifest path that is absolute or has a `.`, `..` or empty segment, and a blob object that is not a regular file named by a SHA-256 digest are refused before any row is written.
 
 - **Archive import refuses a manifest that lists a file more than once**, before any row is written, instead of replaying that file's rows again.
 

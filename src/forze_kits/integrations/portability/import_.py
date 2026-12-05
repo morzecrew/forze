@@ -846,6 +846,28 @@ def _expected_section_paths(
 # ....................... #
 
 
+def _is_blob_object(relative: Path) -> bool:
+    """Whether *relative* is where the exporter writes a blob: ``…blobs/<route>/objects/<name>``."""
+
+    parts = relative.parts
+
+    return len(parts) >= 4 and parts[-2] == "objects" and parts[-4] == "blobs"
+
+
+def _check_blob_object(src: Path, relative: Path) -> None:
+    """A blob object is a regular file inside the archive, named by a SHA-256 digest."""
+
+    archive_path(src, relative.as_posix())
+
+    if not _SHA256_HEX.fullmatch(relative.name):
+        raise exc.precondition(
+            f"Archive blob object {relative.as_posix()!r} is not named by a SHA-256 digest."
+        )
+
+
+# ....................... #
+
+
 def _assert_archive_complete(
     src: Path,
     manifest: Manifest,
@@ -865,6 +887,9 @@ def _assert_archive_complete(
     - **No unlisted payload.** Every data file present in the directory must be in the manifest.
       An extra file is tampering or a mixed-up directory — never something to silently ignore
       next to checksummed neighbours.
+
+    The same sweep refuses any link in the archive, and any blob object that is not a regular
+    file named by a SHA-256 digest, so neither is found only after rows were written.
     """
 
     listed = {archive_file.path for archive_file in manifest.files}
@@ -882,15 +907,29 @@ def _assert_archive_complete(
             + "\n".join(f"  - {path}" for path in sorted(missing))
         )
 
-    unlisted = sorted(
-        path.relative_to(src).as_posix()
-        for path in src.rglob("*")
-        if path.is_file()
-        and path.name != "manifest.json"
-        and "specs" not in path.relative_to(src).parts[:1]
-        and "objects" not in path.relative_to(src).parts
-        and path.relative_to(src).as_posix() not in listed
-    )
+    unlisted: list[str] = []
+
+    for path in src.rglob("*"):
+        relative = path.relative_to(src)
+        name = relative.as_posix()
+
+        # The exporter writes no link, and a linked directory would hide what is under it.
+        if path.is_symlink():
+            raise exc.precondition(f"Archive path {name!r} is a link; an archive holds none.")
+
+        if _is_blob_object(relative):
+            _check_blob_object(src, relative)
+
+        elif (
+            path.is_file()
+            and path.name != "manifest.json"
+            and "specs" not in relative.parts[:1]
+            and "objects" not in relative.parts
+            and name not in listed
+        ):
+            unlisted.append(name)
+
+    unlisted.sort()
 
     if unlisted:
         raise exc.precondition(

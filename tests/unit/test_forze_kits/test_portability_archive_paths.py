@@ -1,12 +1,12 @@
-"""Every file an import reads is a regular file inside the archive directory, listed once.
+"""Every file an import reads is a regular file inside the archive directory.
 
 # covers: forze_kits.integrations.portability.import_
 # covers: forze_kits.integrations.portability.format
 
 A manifest path is relative, ``/``-separated and canonical — the form the exporter writes — and
-no component below the archive root may be a link. A blob object is named by the SHA-256 its
-index recorded, so that name must be one, and a file the manifest lists twice is refused rather
-than replayed. Each case below is checked before a single row lands.
+nothing in the archive may be a link. A blob object is a regular file named by a SHA-256 digest,
+and a file the manifest lists twice is refused: all checked before a single row lands. The
+digest an index row records is checked as that row imports.
 """
 
 from __future__ import annotations
@@ -133,6 +133,7 @@ async def test_an_archive_from_the_exporter_imports(tmp_path: Path) -> None:
         pytest.param(lambda outside: f"documents/../../{outside.parent.name}/{outside.name}", id="dotdot"),
         pytest.param(lambda _outside: "documents/./orders.jsonl.gz", id="dot-segment"),
         pytest.param(lambda _outside: "documents//orders.jsonl.gz", id="empty-segment"),
+        pytest.param(lambda _outside: "documents/orders\x00.jsonl.gz", id="nul-byte"),
     ],
 )
 async def test_a_manifest_path_must_be_a_plain_path_inside_the_archive(
@@ -203,20 +204,44 @@ async def test_a_data_directory_that_is_a_symlink_is_refused(tmp_path: Path) -> 
 
 @needs_symlinks
 async def test_a_blob_object_that_is_a_symlink_is_refused(tmp_path: Path) -> None:
-    archive, _ids = await _archive(tmp_path)
+    archive, ids = await _archive(tmp_path)
 
     (stored,) = (archive / _OBJECTS).iterdir()
     outside = tmp_path / stored.name
     stored.rename(outside)
     stored.symlink_to(outside)
 
-    target = mock_runtime(MockState(), with_blobs=True)
+    await _assert_refused_before_any_row(archive, ids, "link")
 
-    async with target.scope():
-        with pytest.raises(CoreException, match="link") as excinfo:
-            await import_archive(target, archive)
 
-    assert excinfo.value.kind is ExceptionKind.PRECONDITION
+@needs_symlinks
+async def test_a_blob_objects_directory_that_is_a_symlink_is_refused(tmp_path: Path) -> None:
+    archive, ids = await _archive(tmp_path)
+
+    outside = tmp_path / "objects-elsewhere"
+    (archive / _OBJECTS).rename(outside)
+    (archive / _OBJECTS).symlink_to(outside, target_is_directory=True)
+
+    await _assert_refused_before_any_row(archive, ids, "link")
+
+
+@needs_symlinks
+async def test_an_unlisted_symlink_anywhere_in_the_archive_is_refused(tmp_path: Path) -> None:
+    archive, ids = await _archive(tmp_path)
+
+    (archive / "specs" / "elsewhere").symlink_to(tmp_path)
+
+    await _assert_refused_before_any_row(archive, ids, "link")
+
+
+async def test_a_blob_object_that_is_not_a_regular_file_is_refused(tmp_path: Path) -> None:
+    archive, ids = await _archive(tmp_path)
+
+    (stored,) = (archive / _OBJECTS).iterdir()
+    stored.unlink()
+    stored.mkdir()
+
+    await _assert_refused_before_any_row(archive, ids, "not a regular file")
 
 
 async def test_a_data_path_that_is_not_a_regular_file_is_refused(tmp_path: Path) -> None:
@@ -252,3 +277,11 @@ async def test_a_blob_index_row_must_name_its_object_by_sha256(tmp_path: Path) -
             await import_archive(target, archive)
 
     assert excinfo.value.kind is ExceptionKind.PRECONDITION
+
+
+async def test_a_blob_object_must_be_named_by_a_sha256(tmp_path: Path) -> None:
+    archive, ids = await _archive(tmp_path)
+
+    (archive / _OBJECTS / "notes.txt").write_bytes(b"not an object")
+
+    await _assert_refused_before_any_row(archive, ids, "not named by a SHA-256")

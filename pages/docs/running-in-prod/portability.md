@@ -143,9 +143,10 @@ Import fails closed on everything it can check:
 - The manifest is cross-checked against the artifact — an unlisted data file, or
   an expected plane the manifest never listed, refuses the import. A missing
   plane never imports as empty.
-- Every file read is a regular file inside the archive directory, listed once.
-  A manifest path must be relative, with no `.`, `..` or empty segment, and no
-  part of it may be a symbolic link.
+- The archive holds no symbolic link. Each data file is a regular file inside
+  the archive directory, listed once, under a manifest path that is relative,
+  with no `.`, `..` or empty segment. Each blob object is a regular file named
+  by a SHA-256 digest. All of this is checked before any row is written.
 - The archive's format version and the source registry's fingerprint must match
   the target's plan.
 - A per-tenant archive requires an explicit `tenant=`, and a full-system archive

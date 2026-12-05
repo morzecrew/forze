@@ -309,7 +309,12 @@ def archive_path(src: Path, relative: str) -> Path:
 
     pure = PurePosixPath(relative)
 
-    if pure.is_absolute() or ".." in pure.parts or pure.as_posix() != relative:
+    if (
+        "\x00" in relative
+        or pure.is_absolute()
+        or ".." in pure.parts
+        or pure.as_posix() != relative
+    ):
         raise exc.precondition(
             f"Archive path {relative!r} is not a plain relative path inside the archive."
         )
