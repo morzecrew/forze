@@ -292,7 +292,8 @@ class EncryptingCachePort(PortProxy):            # inner: the adapter's CachePor
 - [`caching.md`](../pages/docs/data-events/caching.md): an "Encrypting cached values" section
   covering what is sealed, what stays visible, the scope rule, same-key replay, and enabling:
   clear the keyspace if it may hold a value shaped like the wrapper, and otherwise expect legacy
-  entries to drain within the longest TTL any writer set before enabling.
+  entries to drain within the longest TTL any writer set before enabling. It says the mock never
+  expires an entry, so its state is cleared instead.
 - [`encryption.md`](../pages/docs/identity-tenancy-enc/encryption.md) (:85-86, "Not
   encrypted: … the general **cache**"): corrected in P0 the same way, and linked to the new
   section once it exists.
