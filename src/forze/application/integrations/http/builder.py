@@ -96,4 +96,5 @@ def _operation_spec(
         body_encoding=descriptor.body_encoding,
         response_decoding=descriptor.response_decoding,
         error_type=descriptor.error_type,
+        sends_credential=descriptor.sends_credential,
     )

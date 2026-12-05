@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import base64
+import re
+from collections import Counter
 from collections.abc import AsyncIterator, Sequence
 from pathlib import Path
 from typing import Any, Literal, cast
@@ -35,7 +37,7 @@ from ._core import (
 )
 from ._crypt import ArchiveCipher, ArchiveSealer
 from ._graph import edge_create_from_row, edge_file, node_file
-from .format import Compression, data_suffix, read_blob, read_rows, verify_file
+from .format import Compression, archive_path, data_suffix, read_blob, read_rows, verify_file
 from .manifest import FORMAT_VERSION, ArchiveFile, Manifest
 from .planes import ExportPlan, plan_export
 from .report import CounterImport, DocumentImport, GraphImport, ImportReport, StorageImport
@@ -46,6 +48,7 @@ _DOCUMENTS_PREFIX = "documents/"
 _BLOBS_PREFIX = "blobs/"
 _GRAPH_PREFIX = "graph/"
 _COUNTERS_PREFIX = "counters/"
+_SHA256_HEX = re.compile(r"[0-9a-f]{64}")
 
 
 # ....................... #
@@ -81,8 +84,10 @@ class ArchiveImporter:
     """Unwrap a sealed archive's data key (RFC §9). Required to read an encrypted archive — one whose
     manifest carries an ``encryption`` record — and import **fails closed** without it: an encrypted
     archive is unreadable, and reading it must never fall through to raw ciphertext. Its KMS must
-    resolve the manifest's ``key_id``; the wrapping KEK never has to leave that KMS. Ignored (harmless)
-    for a plaintext archive. The importer needs no ``key_ref`` — the archive names its own KEK."""
+    resolve the manifest's ``key_id``; the wrapping KEK never has to leave that KMS. Passing one also
+    requires the archive to be sealed: a manifest with no ``encryption`` record is refused, so
+    import a plaintext archive with no sealer. The importer needs no ``key_ref`` — the archive names
+    its own KEK."""
 
     expect_tenants: Sequence[UUID] | Literal["untenanted"] | None = None
     """The tenant set a **full-system** archive must declare — the out-of-band anchor for the
@@ -239,14 +244,23 @@ class ArchiveImporter:
 
         An encrypted archive (its manifest carries an ``encryption`` record) is unreadable without
         its KEK, so import **refuses** rather than falls through to raw ciphertext when no sealer is
-        provided. One KMS call unwraps the data key the whole archive was sealed under; the AEAD the
-        sealer carries must be the one the archive names, or the refusal is up front rather than an
-        opaque authentication failure on the first frame.
+        provided. The converse holds too: a sealer says the archive is expected sealed, so a
+        manifest with no ``encryption`` record is refused rather than read as plaintext. One KMS
+        call unwraps the data key the whole archive was sealed under; the AEAD the sealer carries
+        must be the one the archive names, or the refusal is up front rather than an opaque
+        authentication failure on the first frame.
         """
 
         enc = manifest.encryption
 
         if enc is None:
+            if self.sealer is not None:
+                raise exc.precondition(
+                    "Archive is not sealed (its manifest carries no encryption record), but a "
+                    "sealer was provided, so a sealed archive was expected. Import a plaintext "
+                    "archive with no sealer."
+                )
+
             return None
 
         if self.sealer is None:
@@ -319,7 +333,7 @@ class ArchiveImporter:
 
         async def keyed_creates() -> AsyncIterator[KeyedCreate[Any]]:
             async for row in read_rows(
-                src / archive_file.path,
+                archive_path(src, archive_file.path),
                 compression=compression,
                 cipher=cipher,
                 base_aad=section.file_aad(archive_file.path),
@@ -368,20 +382,28 @@ class ArchiveImporter:
 
         spec = cast("StorageSpec", entry.spec)
         command = ctx.storage.command(spec)
-        objects_dir = src / section.prefix / "blobs" / route / "objects"
+        objects = f"{section.prefix}blobs/{route}/objects/"
 
         uploaded = 0
 
         async for row in read_rows(
-            src / index_file.path,
+            archive_path(src, index_file.path),
             compression=compression,
             cipher=cipher,
             base_aad=section.file_aad(index_file.path),
         ):
             key = str(row["key"])
             sha256 = str(row["sha256"])
+
+            if _SHA256_HEX.fullmatch(sha256) is None:
+                # The object's file name is its digest, so anything else names no object.
+                raise exc.precondition(
+                    f"Archive blob index {index_file.path!r} names an object by {sha256[:16]!r}, "
+                    "which is not a SHA-256 digest."
+                )
+
             chunks = read_blob(
-                objects_dir / sha256,
+                archive_path(src, objects + sha256),
                 expected_sha256=sha256,
                 chunk_size=DEFAULT_CHUNK_SIZE,
                 cipher=cipher,
@@ -430,7 +452,7 @@ class ArchiveImporter:
 
         restored = 0
         async for row in read_rows(
-            src / archive_file.path,
+            archive_path(src, archive_file.path),
             compression=compression,
             cipher=cipher,
             base_aad=section.file_aad(archive_file.path),
@@ -526,7 +548,7 @@ class ArchiveImporter:
             create_codec = default_model_codec(node.create)
 
             async for row in read_rows(
-                src / archive_file.path,
+                archive_path(src, archive_file.path),
                 compression=compression,
                 cipher=cipher,
                 base_aad=section.file_aad(archive_file.path),
@@ -541,7 +563,7 @@ class ArchiveImporter:
             kind = Path(archive_file.path).name.removesuffix(data_suffix(compression))
 
             async for row in read_rows(
-                src / archive_file.path,
+                archive_path(src, archive_file.path),
                 compression=compression,
                 cipher=cipher,
                 base_aad=section.file_aad(archive_file.path),
@@ -577,7 +599,8 @@ async def import_archive(
     is cross-checked, never trusted. *expect_tenants* is the same confirmation for a
     **full-system** archive's section list (a deleted section otherwise vanishes with every
     archive-internal check passing). Pass a *sealer* to read an encrypted archive (RFC §9);
-    import fails closed without one when the manifest says the archive is sealed.
+    import fails closed without one when the manifest says the archive is sealed, and refuses an
+    unsealed archive when one is passed.
     """
 
     registry = require_registry(runtime)
@@ -591,7 +614,7 @@ async def import_archive(
 
 
 def _load_manifest(src: Path) -> Manifest:
-    path = src / "manifest.json"
+    path = archive_path(src, "manifest.json")
 
     if not path.exists():
         raise exc.precondition(
@@ -795,8 +818,24 @@ def _manifest_sections(
 
 
 def _verify_files(src: Path, manifest: Manifest) -> None:
+    """Refuse a file the manifest lists twice, then check every listed file's checksum.
+
+    The exporter lists each file once, so a repeated entry is refused. :func:`archive_path`
+    refuses every non-canonical spelling, so equal strings are the only way left to list one
+    file twice.
+    """
+
+    counts = Counter(archive_file.path for archive_file in manifest.files)
+    repeated = sorted(path for path, count in counts.items() if count > 1)
+
+    if repeated:
+        raise exc.precondition(
+            "Archive manifest lists a file more than once — refusing to replay it: "
+            + ", ".join(repr(path) for path in repeated)
+        )
+
     for archive_file in manifest.files:
-        verify_file(src / archive_file.path, archive_file.sha256)
+        verify_file(archive_path(src, archive_file.path), archive_file.sha256)
 
 
 # ....................... #
@@ -831,6 +870,28 @@ def _expected_section_paths(
 # ....................... #
 
 
+def _is_blob_object(relative: Path) -> bool:
+    """Whether *relative* is where the exporter writes a blob: ``…blobs/<route>/objects/<name>``."""
+
+    parts = relative.parts
+
+    return len(parts) >= 4 and parts[-2] == "objects" and parts[-4] == "blobs"
+
+
+def _check_blob_object(src: Path, relative: Path) -> None:
+    """A blob object is a regular file inside the archive, named by a SHA-256 digest."""
+
+    archive_path(src, relative.as_posix())
+
+    if not _SHA256_HEX.fullmatch(relative.name):
+        raise exc.precondition(
+            f"Archive blob object {relative.as_posix()!r} is not named by a SHA-256 digest."
+        )
+
+
+# ....................... #
+
+
 def _assert_archive_complete(
     src: Path,
     manifest: Manifest,
@@ -850,6 +911,9 @@ def _assert_archive_complete(
     - **No unlisted payload.** Every data file present in the directory must be in the manifest.
       An extra file is tampering or a mixed-up directory — never something to silently ignore
       next to checksummed neighbours.
+
+    The same sweep refuses any link in the archive, and any blob object that is not a regular
+    file named by a SHA-256 digest, so neither is found only after rows were written.
     """
 
     listed = {archive_file.path for archive_file in manifest.files}
@@ -867,15 +931,29 @@ def _assert_archive_complete(
             + "\n".join(f"  - {path}" for path in sorted(missing))
         )
 
-    unlisted = sorted(
-        path.relative_to(src).as_posix()
-        for path in src.rglob("*")
-        if path.is_file()
-        and path.name != "manifest.json"
-        and "specs" not in path.relative_to(src).parts[:1]
-        and "objects" not in path.relative_to(src).parts
-        and path.relative_to(src).as_posix() not in listed
-    )
+    unlisted: list[str] = []
+
+    for path in src.rglob("*"):
+        relative = path.relative_to(src)
+        name = relative.as_posix()
+
+        # The exporter writes no link, and a linked directory would hide what is under it.
+        if path.is_symlink():
+            raise exc.precondition(f"Archive path {name!r} is a link; an archive holds none.")
+
+        if _is_blob_object(relative):
+            _check_blob_object(src, relative)
+
+        elif (
+            path.is_file()
+            and path.name != "manifest.json"
+            and "specs" not in relative.parts[:1]
+            and "objects" not in relative.parts
+            and name not in listed
+        ):
+            unlisted.append(name)
+
+    unlisted.sort()
 
     if unlisted:
         raise exc.precondition(

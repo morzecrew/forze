@@ -143,6 +143,10 @@ Import fails closed on everything it can check:
 - The manifest is cross-checked against the artifact — an unlisted data file, or
   an expected plane the manifest never listed, refuses the import. A missing
   plane never imports as empty.
+- The archive holds no symbolic link. Each data file is a regular file inside
+  the archive directory, listed once, under a manifest path that is relative,
+  with no `.`, `..` or empty segment. Each blob object is a regular file named
+  by a SHA-256 digest. All of this is checked before any row is written.
 - The archive's format version and the source registry's fingerprint must match
   the target's plan.
 - A per-tenant archive requires an explicit `tenant=`, and a full-system archive
@@ -188,10 +192,12 @@ await export_archive(runtime, dest, scope=scope, sealer=sealer)
 A per-archive data key encrypts every data file and blob, wrapped under a KEK
 whose plaintext never leaves the [KMS](../integrations/kms.md); import needs the
 same sealer and fails closed without one when the manifest says the archive is
-sealed. The sealer writes chunks of at most 64 MiB (`chunk_size`, 1 MiB by
-default), and import refuses an archive whose manifest records a larger one; pass
-`ArchiveImporter(max_chunk_size=…)` to import an archive sealed with a larger
-chunk. An **unsealed** export whose payload is credential-adjacent — identity
+sealed. Passing a sealer also states that you expect a sealed archive, so an
+archive whose manifest carries no encryption record is refused; import a
+plaintext archive with no sealer. The sealer writes chunks of at most 64 MiB
+(`chunk_size`, 1 MiB by default), and import refuses an archive whose manifest
+records a larger one; pass `ArchiveImporter(max_chunk_size=…)` to import an
+archive sealed with a larger chunk. An **unsealed** export whose payload is credential-adjacent — identity
 specs included, or specs declaring field encryption — is refused outright unless
 `acknowledge_plaintext=True` states that a plaintext artifact is the intent.
 
