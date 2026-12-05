@@ -15,6 +15,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - ...
 
+### Fixed
+
+- ...
+
+## [0.28.0] - 2026-12-05
+
 ### Deprecated
 
 - **`JwksKeyProvider(cache_keys=...)` is deprecated and has no effect.** Signing keys are always served from the key-set cache that `cache_ttl` bounds; passing the argument warns, so drop it.
@@ -3414,7 +3420,8 @@ Execution and mapping refactor, middleware-first usecases, split search/cache/do
 
 - Packaging metadata for PyOCI classifiers.
 
-[unreleased]: https://github.com/morzecrew/forze/compare/v0.27.0...HEAD
+[unreleased]: https://github.com/morzecrew/forze/compare/v0.28.0...HEAD
+[0.28.0]: https://github.com/morzecrew/forze/compare/v0.27.0...v0.28.0
 [0.27.0]: https://github.com/morzecrew/forze/compare/v0.26.0...v0.27.0
 [0.26.0]: https://github.com/morzecrew/forze/compare/v0.25.0...v0.26.0
 [0.25.0]: https://github.com/morzecrew/forze/compare/v0.24.1...v0.25.0
