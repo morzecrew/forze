@@ -364,6 +364,12 @@ class EncryptingPayloadCodec(PayloadCodec, WithSerializationContext):
   - *Schedule-started workflows,* by the workflow-id prefixes the deployment lists in
     `unbound_workflow_prefixes`. At schedule creation the SDK may hand the codec the configured
     prefix instead of the final id (§3).
+    - The list is part of the binding, so it may only grow while histories sealed under it are
+      retained. Removing or narrowing an entry changes the binding expected for payloads already
+      sealed, so it waits for a drained retention window; the docs say so.
+    - A prefix matches with `startswith`, so a broad one unbinds workflows it was never meant
+      for. Construction refuses an empty prefix, and the docs ask for each schedule's own
+      configured id prefix, never a shared stem.
   - *Activities with no workflow id,* which no workflow started.
   - *Nexus contexts* (1.36.1), which carry no namespace or workflow id. The SDK requires their
     decoders to accept payloads encoded without context, so this carve-out binds the tenant
