@@ -68,6 +68,7 @@ from tests.support.unbounded_scan_parity import (
     run_id_first_cursor_parity,
     run_unbounded_scan_parity,
 )
+from tests.support.unique_index_conformance import UNIQUE_INDEX_SPEC, assert_unique_indexes
 from tests.support.upsert_modes import (
     ModeCreate,
     ModeDoc,
@@ -256,6 +257,17 @@ async def test_two_concurrent_totp_confirmations_leave_one_credential(open_store
     assert isinstance(refused[0], CoreException)
     assert refused[0].kind is ExceptionKind.CONFLICT
     assert await ctx.document.query(totp_credential_spec).count() == 1
+
+
+@pytest.mark.conformance(plane="unique_indexes", engine="sqlite")
+async def test_unique_index_battery(open_store: Any) -> None:
+    ctx = open_store([str(UNIQUE_INDEX_SPEC.name)]).ctx
+
+    await assert_unique_indexes(
+        ctx.document.command(UNIQUE_INDEX_SPEC),
+        ctx.document.query(UNIQUE_INDEX_SPEC),
+        update_matching=False,
+    )
 
 
 async def test_register_log_in_revoke_and_deactivate(open_store: Any) -> None:

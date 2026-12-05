@@ -66,6 +66,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **The mock storage reads a naive `if_modified_since` as UTC.** `download_if_changed` raised `TypeError` on one; S3 and GCS read it as UTC.
 
+- **The mock document store refuses a duplicate on a unique required index, as the real stores do.** A write giving a second row the tuple of a unique `required_indexes` entry raises `conflict`, per tenant, with a null counting as a value unless `skip_null`, also across two transactions; the mock stored it.
+
 ### Security
 
 - **A cancelled request no longer stalls the process during a shared document load.** Only that request stops now; the load and the other requests waiting on it finish.
