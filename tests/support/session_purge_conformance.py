@@ -1,5 +1,5 @@
-"""The session purge, shared by every document store (the mock, Postgres and Mongo) and the
-mock's stand-in token lifecycle.
+"""The session purge, shared by every document store (the mock, Postgres, Mongo and SQLite)
+and the mock's stand-in token lifecycle.
 
 The scenario takes a context whose document plane serves ``session_spec``, and runs the real
 token lifecycle and the purge step's tick over it; or the stand-in and a view of its sessions.
