@@ -141,17 +141,6 @@ def _trigger(name: str) -> str | None:
     return None
 
 
-def _is_protocol(node: ast.ClassDef) -> bool:
-    for base in node.bases:
-        target = base.value if isinstance(base, ast.Subscript) else base
-        name = target.attr if isinstance(target, ast.Attribute) else getattr(target, "id", "")
-
-        if name == "Protocol":
-            return True
-
-    return False
-
-
 class _SiteWalker(ast.NodeVisitor):
     """Collects ``{enclosing qualname: primitives}`` for one module."""
 
@@ -173,6 +162,25 @@ class _SiteWalker(ast.NodeVisitor):
     def _add(self, primitive: str) -> None:
         self.sites[".".join(self.scope) or "<module>"].add(primitive)
 
+    def _is_protocol(self, node: ast.ClassDef) -> bool:
+        # A base counts by what it resolves to, so `Protocol as Interface` is still one.
+        for base in node.bases:
+            target = base.value if isinstance(base, ast.Subscript) else base
+
+            if isinstance(target, ast.Attribute):
+                name = target.attr
+
+            elif isinstance(target, ast.Name):
+                name = self.bound.get(target.id, target.id).rsplit(".", 1)[-1]
+
+            else:
+                continue
+
+            if name == "Protocol":
+                return True
+
+        return False
+
     def visit_FunctionDef(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
         self.scope.append(node.name)
 
@@ -192,7 +200,7 @@ class _SiteWalker(ast.NodeVisitor):
             if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef))
         }
 
-        if not _is_protocol(node):
+        if not self._is_protocol(node):
             for label, shape in _PROVIDER_SHAPES.items():
                 if shape <= methods:
                     self._add(label)
@@ -515,7 +523,17 @@ def test_guard_finds_a_provider_class_by_method_shape_alone(tmp_path: Path) -> N
                 "class Port(Protocol):\n"
                 "    def sign(self, data): ...\n"
                 "    def verification_key(self): ...\n"
-            )
+            ),
+            "aliased.py": (
+                "import typing as t\n"
+                "from typing import Protocol as Interface\n"
+                "class AliasedPort(Interface):\n"
+                "    def sign(self, data): ...\n"
+                "    def verification_key(self): ...\n"
+                "class ModulePort(t.Protocol):\n"
+                "    def sign(self, data): ...\n"
+                "    def verification_key(self): ...\n"
+            ),
         },
     )
 
