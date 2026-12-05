@@ -13820,9 +13820,9 @@ waits is taken again, and a record whose blob is gone reads as a damaged store.
 - **Row 24, honored.** P3 was built after P2 (#1070) shipped.
 - **Rows 1 and 13** are not touched: a directory store has no credentials and no endpoint.
 
-# Unit 67 · RFC 0100 P1 — the crypto vocabulary (#TBD)
+# Unit 67 · RFC 0100 P1 — the crypto vocabulary (#1101)
 
-Branch `feat/crypto-vocabulary`, PR #TBD. §12 builds P1 as two PRs, vocabulary then wiring and
+Branch `feat/crypto-vocabulary`, PR #1101. §12 builds P1 as two PRs, vocabulary then wiring and
 the ledger; this is the first. It adds `forze/base/crypto/suites.py` (the eleven purposes, the
 twelve-entry catalogue with the TLS groups at codes 7 to 12, `REVIEW_REQUIRED`, `suite()`,
 `suite_by_code()`, `v1_suite()`), `KeyIdentity` beside `KeyRef`, and
