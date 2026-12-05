@@ -63,7 +63,9 @@ class HttpDepsModule(DepsModule):
     def posture_findings(self) -> tuple[WiringFinding, ...]:
         """One finding per service that would send a secret over plaintext HTTP.
 
-        The same condition its config warns about when constructed, reported so a production
+        A tenant-routed service that sets ``allow_cleartext_credentials`` is one: its tenants'
+        URLs are not known at wiring. The same condition its config warns about when
+        constructed, reported so a production
         posture can refuse it. Exempt a service by its target — ``http_service:<name>`` — with
         the reason, a service mesh terminating TLS in a sidecar being the usual one.
         """

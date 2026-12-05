@@ -9,6 +9,7 @@ tenant quietly rather than the whole deployment loudly.
 
 from ipaddress import ip_address
 from urllib.parse import urlsplit
+from urllib.request import getproxies
 
 # ----------------------- #
 
@@ -57,3 +58,64 @@ def is_cleartext_destination(url: str | None) -> bool:
         return False
 
     return not is_loopback_host(parts.hostname or "")
+
+
+# ....................... #
+
+
+def is_absolute_url(url: str) -> bool:
+    """Whether the client sends *url* as written rather than below its base URL."""
+
+    return url.startswith(("http://", "https://"))
+
+
+# ....................... #
+
+
+def is_tls_or_loopback(url: str | None, *, proxied: bool = False) -> bool:
+    """Whether a credential sent to *url* stays off the open wire: ``https``, or loopback ``http``.
+
+    The positive form of :func:`is_cleartext_destination`, for a caller that must refuse
+    whatever it cannot vouch for: ``None``, a URL that does not parse, an ``https`` URL with
+    no host, a loopback ``http`` URL while an environment proxy is set or *proxied* says the
+    sending client was built with one, and any other scheme
+    are all false.
+    """
+
+    if url is None:
+        return False
+
+    try:
+        parts = urlsplit(url)
+
+    except ValueError:
+        return False
+
+    if parts.scheme == "https":
+        # With no host, httpx joins the URL to the client's base URL, whatever its scheme.
+        return bool(parts.hostname)
+
+    return (
+        parts.scheme == "http"
+        and is_loopback_host(parts.hostname or "")
+        and not proxied
+        and not env_proxy_set(parts.scheme)
+    )
+
+
+# ....................... #
+
+
+def env_proxy_set(scheme: str) -> bool:
+    """Whether an environment proxy (``HTTP_PROXY``, ``ALL_PROXY``, …) is set for *scheme*,
+    which httpx's default ``trust_env`` may send a request through.
+
+    A loopback destination is exempt only while the request stays on the machine. ``NO_PROXY``
+    is not consulted: libraries match its entries differently, so a host one of them excludes
+    another may still send through the proxy. With a proxy set, a loopback destination counts
+    as remote.
+    """
+
+    proxies = getproxies()
+
+    return bool(proxies.get(scheme) or proxies.get("all"))

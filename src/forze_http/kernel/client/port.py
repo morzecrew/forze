@@ -23,6 +23,7 @@ class HttpClientPort(Protocol):
         headers: Mapping[str, str] | None = None,
         timeout: float | None = None,
         raise_for_status: bool = True,
+        follow_redirects: bool | None = None,
     ) -> Awaitable[Any]:
         """Perform an HTTP request and return the httpx response.
 
@@ -32,6 +33,9 @@ class HttpClientPort(Protocol):
         With *raise_for_status* false, a rejected response is **returned** instead of
         raised, so a caller that has something to say about the body can read it before
         deciding. The caller then owns the refusal — and owes one.
+
+        *follow_redirects* overrides the client's ``follow_redirects`` for this request;
+        ``None`` keeps the client's.
         """
         ...  # pragma: no cover
 
@@ -46,6 +50,7 @@ class HttpClientPort(Protocol):
         headers: Mapping[str, str] | None = None,
         timeout: float | None = None,
         raise_for_status: bool = True,
+        follow_redirects: bool | None = None,
     ) -> AbstractAsyncContextManager[Any]:
         """Perform an HTTP request and yield the httpx response with its body unread.
 
@@ -54,7 +59,7 @@ class HttpClientPort(Protocol):
         whole — held to ``max_response_bytes`` when it is set — before anything is yielded,
         so it raises exactly as :meth:`request` would, or, with *raise_for_status* false, is
         yielded already read. ``max_response_bytes`` does not apply to an accepted body,
-        which is never buffered.
+        which is never buffered. *follow_redirects* is as for :meth:`request`.
         """
         ...  # pragma: no cover
 

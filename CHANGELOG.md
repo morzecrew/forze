@@ -23,17 +23,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **`VaultConfig` requires an `https://` address, except to a loopback host, as `VaultSettings` does.** A remote `http://` address or a blank `verify` path is refused (**Breaking**: use `https://`). `verify=False` towards a remote host logs a warning, and a production posture refuses it as `vault_client`.
 
-### Security
-
 - **Kafka `SSL` and `SASL_SSL` connect over verified TLS.** Every producer, consumer and admin client checks the broker's certificate and hostname against the system trust store, or against a PEM CA file named by the new `ssl_cafile` on `KafkaConfig` and `KafkaSettings`.
-
-### Security
 
 - **A production posture refuses `MockKeyManagement`.** A boot that wires the test key backend, through `MockDepsModule`, `CryptoDepsModule` or built `Deps`, is refused as `key_management:mock`; a demo deployment with no real data can exempt that target.
 
 - **Pool dedup keys tag connection query parameters as secrets.** A DSN's query parameters, an HTTP or inference base URL and a Socket.IO connect credential reach the in-memory key only through the one-way secret tag, as passwords already did.
-
-### Security
 
 - **Chunked ciphertext is read within a chunk-size ceiling** (**Breaking** for chunks over 64 MiB). An encrypted object or sealed archive declaring a chunk size of 0 or over `max_chunk_size` (64 MiB) is refused; writers cap `chunk_size` there. For larger chunks, raise it on `CryptoDepsModule` or `ArchiveImporter`.
 
@@ -42,6 +36,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A searchable value that fails to authenticate raises instead of reading as plaintext**, if shaped like its ciphertext: base64 of at least 17 bytes, not hex digits alone. Other values still read as legacy plaintext by default (**Breaking** for legacy plaintext of that shape: rewrite it before upgrading).
 
 - **AES-256-GCM seals only under a 32-byte data key** (**Breaking** for `dek_bytes=16`). `AesGcmAead` refuses a 16- or 24-byte key to encrypt (`core.crypto.dek_length_unsupported`); keep `dek_bytes` at its default of 32 on the AWS, Google Cloud and Yandex Cloud adapters. Values sealed under a shorter key still decrypt.
+
+- **An OAuth token request goes only to an `https` or loopback endpoint.** `forze_http` refuses an operation marked `HttpOperationSpec(sends_credential=True)` anywhere else (`http_cleartext_credential`; **Breaking**); behind a TLS-terminating sidecar, set `allow_cleartext_credentials=True` on the service.
+
+- **An archive importer given a sealer requires a sealed archive.** A manifest with no encryption record is refused before any row is written (**Breaking** for code that passes a sealer to import a plaintext archive: pass none).
+
+- **Archive import reads only regular files inside the archive directory.** An archive holding a symbolic link, a manifest path that is absolute or has a `.`, `..` or empty segment, and a blob object that is not a regular file named by a SHA-256 digest are refused before any row is written.
+
+- **Archive import refuses a manifest that lists a file more than once**, before any row is written.
 
 ## [0.27.0] - 2026-12-05
 

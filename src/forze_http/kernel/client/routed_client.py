@@ -114,6 +114,7 @@ class RoutedHttpClient(
         headers: Mapping[str, str] | None = None,
         timeout: float | None = None,
         raise_for_status: bool = True,
+        follow_redirects: bool | None = None,
     ) -> Any:
         inner = await self._get_client()
 
@@ -126,6 +127,7 @@ class RoutedHttpClient(
             headers=headers,
             timeout=timeout,
             raise_for_status=raise_for_status,
+            follow_redirects=follow_redirects,
         )
 
     # ....................... #
@@ -142,6 +144,7 @@ class RoutedHttpClient(
         headers: Mapping[str, str] | None = None,
         timeout: float | None = None,
         raise_for_status: bool = True,
+        follow_redirects: bool | None = None,
     ) -> AsyncGenerator[Any]:
         # The scope rather than `_get_client`: a stream outlives the call that opens it. With
         # `guarded=True` the scope's lease defers an eviction until the stream ends; unguarded
@@ -157,6 +160,7 @@ class RoutedHttpClient(
                 headers=headers,
                 timeout=timeout,
                 raise_for_status=raise_for_status,
+                follow_redirects=follow_redirects,
             ) as response,
         ):
             yield response

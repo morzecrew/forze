@@ -160,11 +160,31 @@ class HttpServiceConfig(TenantAwareIntegrationConfig):
     sensitive data but has not been acknowledged fails at wiring rather than shipping the
     data and noting it somewhere."""
 
+    allow_cleartext_credentials: bool = False
+    """Send an operation declaring ``sends_credential`` over plaintext ``http`` anyway.
+
+    Without it such an operation is refused at a non-loopback ``http`` destination. Set it where
+    a service mesh terminates TLS in a sidecar, so the hop is plaintext and the network is not.
+    The opt-in warns at wiring and is reported to a production posture, which refuses it unless
+    the service is exempted with a reason. On a tenant-routed service it is reported whatever
+    the tenants' URLs, which are not known at wiring. Only ``True`` or ``False`` is accepted.
+
+    Such an operation never follows a redirect, opted in or not and whatever the client's
+    ``follow_redirects`` says: a ``3xx`` answer is refused like any other non-success, so the
+    credential goes only to the destination that was judged."""
+
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
         if self.timeout.total_seconds() <= 0:
             raise exc.configuration("Timeout must be positive")
+
+        # A string such as "false" is truthy, so only a real bool may switch the refusal off.
+        if not isinstance(self.allow_cleartext_credentials, bool):  # pyright: ignore[reportUnnecessaryIsInstance]
+            raise exc.configuration(
+                "HttpServiceConfig: allow_cleartext_credentials must be True or False, not "
+                f"{type(self.allow_cleartext_credentials).__name__}",
+            )
 
         self._warn_if_credentials_travel_in_cleartext()
 
@@ -209,15 +229,25 @@ class HttpServiceConfig(TenantAwareIntegrationConfig):
         key) — or a route that has declared it carries sensitive data out. The second case is the one a credential in the *body* falls into —
         an OAuth token request posts its client secret as a form field and needs no
         :class:`HttpAuthConfig` at all, so reading :attr:`auth` alone would stay silent for
-        exactly the route that carries the most. Loopback is never cleartext here.
+        exactly the route that carries the most. :attr:`allow_cleartext_credentials` counts
+        too: it exists only to send a credential over plaintext. Loopback is never cleartext
+        here.
+
+        A tenant-routed service learns each tenant's URL from its secret, so none is known
+        here; for one, the opt-in alone answers, whoever builds the routed client.
         """
+
+        if self.base_url is None:
+            return self.tenant_aware and self.allow_cleartext_credentials
 
         # An auth config that sends no header (a token kind with no token) carries nothing.
         sends_credential = (self.auth is not None and bool(self.auth.auth_headers())) or any(
             is_sensitive_key(name) for name in self.default_headers
         )
 
-        if self.base_url is None or not (sends_credential or self.egress_sensitive):
+        carries = sends_credential or self.egress_sensitive or self.allow_cleartext_credentials
+
+        if not carries:
             return False
 
         return is_cleartext_destination(self.base_url)
@@ -253,7 +283,11 @@ class HttpServiceConfig(TenantAwareIntegrationConfig):
             auth_kind=self.auth.kind if self.auth is not None else None,
             egress_sensitive=self.egress_sensitive,
             detail=(
-                "an HTTP service sends a credential or declared-sensitive data over a "
+                "a tenant-routed HTTP service allows a credential over plaintext http to "
+                "any tenant's URL, so it is readable by anything on the path wherever a "
+                "tenant's URL is not https"
+                if self.base_url is None
+                else "an HTTP service sends a credential or declared-sensitive data over a "
                 "plaintext base_url, so it is readable by anything on the path; use https, "
                 "or terminate TLS closer to the caller"
             ),
