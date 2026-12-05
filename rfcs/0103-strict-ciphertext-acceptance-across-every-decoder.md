@@ -396,7 +396,8 @@ class EncryptingPayloadCodec(PayloadCodec, WithSerializationContext):
   judged by the `temporal:<namespace>[/<workflow-id prefix>]` source against the context.
   - Under `tolerate`, or an allowance matching the namespace and workflow-id prefix, it is
     accepted. A v1 payload opens through `decrypt_unscoped`, RFC 0102 S4: the honest, counted
-    form of the context-free decode.
+    form of the context-free decode. A cipher without it keeps its port `decrypt` (RFC 0102
+    §5.2).
   - Under `reject` with no match, it raises `legacy_binding_rejected` or
     `plaintext_rejected`.
 - **Chained codecs.** `_ChainedPayloadCodec` implements `WithSerializationContext` and forwards
@@ -429,7 +430,7 @@ class EncryptingPayloadCodec(PayloadCodec, WithSerializationContext):
 | Document cache, snapshots | TTL (`CacheSpec.ttl`, default 300 s; snapshot TTL) | enable time plus the longest TTL |
 | Idempotency results | TTL (`IdempotencySpec.ttl`, default 24 h) | enable time plus the TTL |
 | Durable runs and steps | runs finish, or are purged past retention (`purge_finished`) | the retention window |
-| Rotating credentials | the next rotation rewrites the grant | the rotation period |
+| Rotating credentials | the next write reseals a grant: a rotation on use, or a `put`. An idle grant is never rewritten | once the admin scan (`due_for_refresh`, idle since encryption reached every writer) lists no live grant in any tenant; `CredentialSweeper` refreshes what it lists. Never a rotation period alone |
 | Temporal | workflows started before bound mode close (§5.4) | per long-runner prefix |
 
 A sweep reads through the tolerant decoder. It must therefore finish **before** its source
