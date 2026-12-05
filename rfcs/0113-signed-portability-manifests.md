@@ -276,15 +276,17 @@ These are the import contract for format 3, in this order:
      and 256 KiB by default.
    - The archive root must not be writable by group or other.
 2. **Authenticity before parsing.** Parse `manifest.sig` strictly, then verify the signature set
-   over the raw manifest bytes with RFC 0107's `SignatureVerifier` and `trust.keyset`: the
-   importer's current keyset, or an older one the operator pinned for this restore (§5.7).
+   over the raw manifest bytes with RFC 0107's `SignatureVerifier`, under `trust.pinned` when
+   the operator pinned an older keyset for this restore (§5.7), else under `trust.keyset`, the
+   importer's current keyset. Under either, a key `trust.keyset` lists as `revoked` is refused.
    Nothing in the archive selects the keyset.
 3. **Strict parse.** Duplicate members, unknown fields, and over-count or over-length values are
    refused.
 4. **Claims**, checked and never trusted (RFC 0107 §5.5):
-   - The `signature_policy` trust domain must equal the keyset's, and its epoch must not exceed
-     the keyset's. A lower claimed epoch selects nothing: step 2 already verified under
-     `trust.keyset`, and refused any key that keyset holds as revoked, whatever the archive claims.
+   - The `signature_policy` trust domain must equal the verifying keyset's, and its epoch must not
+     exceed that keyset's. A lower claimed epoch selects nothing: step 2 already verified under
+     that keyset, and refused any key it or `trust.keyset` holds as revoked, whatever the archive
+     claims.
    - With `max_age` set, a `created_at` older than it is refused. A `created_at` beyond a small
      future skew is refused.
 5. **Existing anchors.** Format and registry fingerprint, confirmed scope (`tenant`) and expected
@@ -327,7 +329,8 @@ the path, never file contents.
 @final
 @attrs.define(frozen=True, slots=True, kw_only=True)
 class ArchiveTrust:
-    keyset: Keyset                      # RFC 0107; provisioned out of band
+    keyset: Keyset                      # RFC 0107; the current one, provisioned out of band
+    pinned: Keyset | None = None        # an older keyset pinned for one restore
     allow_legacy_unsigned: bool = False
     max_age: timedelta | None = None
 ```
@@ -352,8 +355,11 @@ Restoring with current or recovery keys:
 - After a signing key rotates, its entry stays `verify_only` in the keyset, and old archives keep
   verifying under the current keyset, whatever epoch they name.
 - An archive that needs an older epoch's keys or policy verifies only under a keyset the operator
-  pins for the restore (RFC 0107 §5.6). The epoch the archive names never selects it, and a key
-  revoked in any record the importer holds stays refused. Format 3 carries no trusted timestamp
+  pins for the restore, `trust.pinned` (RFC 0107 §5.6). The epoch the archive names never selects
+  it. `trust.keyset` stays the current keyset, and every key it lists as `revoked` stays refused
+  under the pinned one: RFC 0107 carries each revocation forward into every later record, so the
+  current keyset holds them all. `ArchiveTrust` refuses at construction a `pinned` keyset of
+  another trust domain or of an epoch above `keyset`'s. Format 3 carries no trusted timestamp
   (§8), so pinning is its only route to an older keyset.
 - A restore under a deployment's recovery policy uses the recovery keyset that policy names. That
   is the same code with a different keyset, and nothing in the archive can select it.
@@ -364,14 +370,21 @@ Restoring with current or recovery keys:
 async def verify_archive(src: Path, trust: ArchiveTrust) -> ArchiveVerification: ...
 ```
 
-`verify_archive` runs steps 1–7 and the suite check of step 8, and step 9 on an unsealed archive.
-It needs no `ExecutionContext`, registry, KMS or network, and never decrypts. Every byte of a
-sealed archive is still verified, since the object lists are plaintext (§5.5); only step 9, which
-needs the DEK, is reported `unknown` for it. It reports authenticity, export id, creation time,
-signers, the scope claim, file and blob counts, and every failure with its path. The registry
-fingerprint is reported, not checked, because no registry is present. The keys come
-from whatever the operator provisions, for example a keyset file distributed with the deployment's
-release tooling.
+`verify_archive` runs steps 1–4, 6 and 7, the suite check of step 8, and step 9 on an unsealed
+archive. It needs no `ExecutionContext`, registry, KMS or network, and never decrypts. Every byte
+of a format-3 archive, sealed or not, is verified, since the object lists are plaintext (§5.5).
+What it cannot check is reported `unknown`, never passed:
+
+- Step 5 needs a target. With no registry, `tenant` or `expect_tenants`, it reports the registry
+  fingerprint and the scope claim, and their match with a target is `unknown`.
+- Step 9 needs the DEK, so it is `unknown` for a sealed archive.
+- A format-2 archive, read only under `allow_legacy_unsigned`, has no object list. Its files are
+  checked against their `sha256`, and an unsealed one's blobs against its index. A sealed one's
+  index is sealed, so whether every blob it names is present is `unknown`.
+
+It reports authenticity, export id, creation time, signers, the scope claim, file and blob counts,
+and every failure with its path. The keys come from whatever the operator provisions, for example
+a keyset file distributed with the deployment's release tooling.
 
 It is a library function in `forze_kits.integrations.portability`, not a `forze` command, because
 `forze_cli` may not import `forze_kits`. A deployment wraps it in its own script. If the layering
@@ -476,11 +489,15 @@ Mapped to the package's "Archive and audit" and "Parsing/fuzz" gates.
   malformed base64.
 - **Restore with current or recovery keys:** after the keyset moves from epoch 1 to epoch 3, an
   archive whose key is still `verify_only` verifies under the current keyset; one whose key epoch 2
-  revoked is refused whatever epoch it names; one that needs epoch 1's policy verifies only with a
-  pinned epoch-1 keyset. A recovery keyset verifies only when the importer is given it.
+  revoked is refused whatever epoch it names, also under a pinned epoch-1 keyset that lists it
+  `active`; one that needs epoch 1's policy verifies only with a pinned epoch-1 keyset. A pinned
+  keyset of another trust domain, or of an epoch above the current one, is refused at
+  construction. A recovery keyset verifies only when the importer is given it.
 - **Offline:** `verify_archive` passes and fails on the same cases without a context, verifies
-  every blob of a sealed archive, and reports step 9 `unknown` there. A test asserts it makes no
-  network or KMS call.
+  every blob of a sealed format-3 archive, and reports step 9 `unknown` there. It reports step 5's
+  match with a target `unknown` for an archive of another tenant and fingerprint, and blob
+  completeness `unknown` for a sealed format-2 archive. A test asserts it makes no network or KMS
+  call.
 - **At use:** a file swapped between verification and import aborts the import.
 
 ## 7. Docs
@@ -551,16 +568,16 @@ Mapped to the package's "Archive and audit" and "Parsing/fuzz" gates.
 | 7 | `LOCKED` | For format 3, no write reaches the target until bounds, authenticity, strict parsing, claims, existing anchors, paths, the size and digest of every file and blob, and then the index check have passed, in that order, and no DEK is unwrapped before every byte has verified. Locked because a partial import cannot be undone by the plane. |
 | 8 | `ASSUMED` | Format-3 path rules: relative POSIX, no empty, `.` or `..` components, no NUL or backslash, under the section prefix (or `specs/`), unique case-insensitively, no symlink in any component (`lstat`, `O_NOFOLLOW`), and no regular file anywhere in the archive outside `files`, `support_files` and the verified object lists. |
 | 9 | `ASSUMED` | An importer given a sealer refuses a format-3 archive with no encryption record. An encryption suite outside the policy is refused before any unwrap, and unwrap happens only after every file and blob digest has verified. |
-| 10 | `ASSUMED` | `ArchiveTrust(keyset, allow_legacy_unsigned=False, max_age=None)` on the importer. With trust, format 3 must verify and format 2 is refused unless allowed. Without trust, format 3 is `unverified` and format 2 `legacy_unsigned`. `ImportReport` gains `authenticity`, `export_id` and `signed_by`. |
+| 10 | `ASSUMED` | `ArchiveTrust(keyset, pinned=None, allow_legacy_unsigned=False, max_age=None)` on the importer. With trust, format 3 must verify and format 2 is refused unless allowed. Without trust, format 3 is `unverified` and format 2 `legacy_unsigned`. `ImportReport` gains `authenticity`, `export_id` and `signed_by`. |
 | 11 | `ASSUMED` | A crypto policy (RFC 0100) that requires signed archives refuses unsigned exports, trust-less imports and format-2 imports with `core.crypto.policy_denied`. `allow_legacy_unsigned` cannot override it: the flag relaxes the importer's own trust settings, never the policy. |
-| 12 | `ASSUMED` | `verify_archive(src, trust)` is an async library function in `forze_kits.integrations.portability`: no context, registry, KMS or network, no decryption. It verifies every byte of any archive, and reports the index check `unknown` for a sealed one. Not a `forze` command while `forze_cli` may not import `forze_kits`. |
+| 12 | `ASSUMED` | `verify_archive(src, trust)` is an async library function in `forze_kits.integrations.portability`: no context, registry, KMS or network, no decryption. It verifies every byte of a format-3 archive. It reports `unknown`, never a pass, for what it cannot check: step 5's match with a target always, the index check for a sealed archive, and blob completeness for a sealed format-2 one. Not a `forze` command while `forze_cli` may not import `forze_kits`. |
 | 13 | `ASSUMED` | Sealed files are byte-identical to format 2's. Recipient encryption (RFC 0106) is a later format version. |
 | 14 | `ASSUMED` | A field added to the signed manifest after format 3 ships is a new format version, RFC 0065's included: if RFC 0065 ships first its fields are in format 3 from the start; otherwise they reach signed archives as format `"4"`. An older reader refuses a newer archive by its version check. RFC 0065's format-2 change needs no bump. |
 | 15 | `ASSUMED` | Errors: `core.crypto.signature_invalid` (RFC 0107), and the proposed `archive_signature_missing`, `archive_unsigned_refused` and `archive_rejected` (`precondition`), naming the check and path, never content. |
 | 16 | `OPEN` | Default bounds for the manifest size, the signature file size, the file count and the object-list size. Settled against the largest real archive a deployment reports; configuration until then. |
 | 17 | `OPEN` | Whether format 3 also carries a per-source sequence number beside `created_at` for replay refusal. Settled by the first deployment that imports repeated exports from one source. |
 | 18 | `OPEN` | Whether format 2 stays the export default once format 3 ships, or a release makes signed export the default. A release decision the package leaves to maintainers (00 §7); settled at the release that ships P1, and format 2 stays the default until then. |
-| 19 | `ASSUMED` | Signatures verify under `trust.keyset` alone: the importer's current keyset, or an older one the operator pins for a restore. The archive's `signature_policy` claim is checked, never trusted: another trust domain or an epoch above the keyset's is refused, a lower epoch selects nothing, and a revoked key is refused whatever the archive claims (RFC 0107 §5.5–§5.6). |
+| 19 | `ASSUMED` | Signatures verify under `trust.pinned` when the operator pins an older keyset for a restore, else under `trust.keyset`, the importer's current keyset, and a key the current keyset lists as revoked is refused under either. The archive's `signature_policy` claim is checked, never trusted: another trust domain or an epoch above the keyset's is refused, a lower epoch selects nothing, and a revoked key is refused whatever the archive claims (RFC 0107 §5.5–§5.6). |
 
 ## 12. Phasing
 
