@@ -7395,6 +7395,22 @@ loop stops for good on <code>configuration</code>, so a rotated credential would
   TLS in a sidecar, so <code>http://service.namespace.svc</code> with a credential is plaintext at
   this hop and encrypted on the network; refusing that would need an opt-out to stay
   usable.</li>
+<li><strong>An operation whose request carries a credential is refused over plaintext.</strong>
+  Declare it with <code>async_http_op(..., sends_credential=True)</code> (or
+  <code>HttpOperationSpec(sends_credential=True)</code>) — an OAuth token request, a password login —
+  and the adapter sends it only to an <code>https</code> URL with a host, or to a loopback destination
+  while no <code>HTTP_PROXY</code> or <code>ALL_PROXY</code> is set, now or when the <code>HttpClient</code> was built
+  (<code>NO_PROXY</code> does not count, since libraries match it differently). The URL checked is the
+  one requested: an absolute operation path as written, otherwise the <code>base_url</code>, or on a
+  tenant-routed service the URL of the tenant client that sends it. Anything else, or a
+  destination that cannot be worked out, is <code>configuration</code>, code
+  <code>http_cleartext_credential</code>, before a byte leaves; an undetermined destination is refused
+  even with the opt-in below. Where a sidecar
+  terminates TLS, set <code>HttpServiceConfig(allow_cleartext_credentials=True)</code>: it warns at
+  wiring, and a production posture refuses it unless you exempt <code>http_service:&lt;name&gt;</code> — on a
+  tenant-routed service whatever the tenants' URLs, which are not known at wiring.
+  Either way, such an operation never follows a redirect, whatever the client's
+  <code>follow_redirects</code> says: a <code>3xx</code> answer is refused like any other non-success.</li>
 <li>When the caller has a <a href="../../running-in-prod/deadlines/">deadline</a> bound, the adapter
   forwards the remaining budget as an <code>X-Forze-Deadline-Budget</code> header so a
   downstream Forze service can inherit it; opt out per service with

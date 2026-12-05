@@ -7370,6 +7370,11 @@ puts the hop inside the plane's tenancy, deadlines and egress declaration:</p>
     <span class="p">},</span>
 <span class="p">)</span>
 </code></pre></div>
+<p>The token request carries the client secret, so it goes only to an <code>https</code> endpoint, or
+<code>http</code> on a loopback address; any other <code>base_url</code> refuses the exchange with
+<code>http_cleartext_credential</code> before anything is sent. If a sidecar terminates TLS for you, set
+<code>allow_cleartext_credentials=True</code> on the service, which warns at wiring and needs a
+posture exemption in production.</p>
 <p>The same <code>client</code> then goes into the store's <code>exchanger</code>, and every rotation afterwards is
 the same request with a different <code>grant_type</code>. A crash between the exchange and the store
 loses an authorization code, which the user re-mints by clicking connect again — mild, and
