@@ -181,6 +181,12 @@ HttpDepsModule(
 )
 ```
 
+The token request carries the client secret, so it goes only to an `https` endpoint, or
+`http` on a loopback address; any other `base_url` refuses the exchange with
+`http_cleartext_credential` before anything is sent. If a sidecar terminates TLS for you, set
+`allow_cleartext_credentials=True` on the service, which warns at wiring and needs a
+posture exemption in production.
+
 The same `client` then goes into the store's `exchanger`, and every rotation afterwards is
 the same request with a different `grant_type`. A crash between the exchange and the store
 loses an authorization code, which the user re-mints by clicking connect again — mild, and

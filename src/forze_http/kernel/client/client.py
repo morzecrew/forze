@@ -317,6 +317,14 @@ class HttpClient(HttpClientPort):
 
     # ....................... #
 
+    @property
+    def base_url(self) -> str | None:
+        """The base URL a relative request resolves against, or ``None`` when none was given."""
+
+        return self.__base_url
+
+    # ....................... #
+
     def in_flight_requests(self) -> int | None:
         """Requests sent through this client that have not finished.
 

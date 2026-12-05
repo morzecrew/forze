@@ -177,7 +177,9 @@ class OAuth2ProviderConfig:
 
         Form-encoded because RFC 6749 requires it, and declaring
         :class:`OAuth2ErrorResponse` is what makes ``invalid_grant`` legible to
-        :meth:`OAuth2TokenClient.exchange` instead of arriving as a bare 400.
+        :meth:`OAuth2TokenClient.exchange` instead of arriving as a bare 400. Declared as
+        sending a credential — a client secret, a code, a refresh token — so the transport
+        sends it only to an ``https`` or loopback endpoint unless the service opts in.
         """
 
         return HttpServiceSpec(
@@ -192,6 +194,7 @@ class OAuth2ProviderConfig:
                     body_encoding="form",
                     error_type=OAuth2ErrorResponse,
                     site=f"oauth.{self.name}.token",
+                    sends_credential=True,
                 ),
             },
         )

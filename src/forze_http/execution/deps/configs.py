@@ -160,6 +160,14 @@ class HttpServiceConfig(TenantAwareIntegrationConfig):
     sensitive data but has not been acknowledged fails at wiring rather than shipping the
     data and noting it somewhere."""
 
+    allow_cleartext_credentials: bool = False
+    """Send an operation declaring ``sends_credential`` over plaintext ``http`` anyway.
+
+    Without it such an operation is refused at a non-loopback ``http`` destination. Set it where
+    a service mesh terminates TLS in a sidecar, so the hop is plaintext and the network is not.
+    The opt-in warns at wiring and is reported to a production posture, which refuses it unless
+    the service is exempted with a reason."""
+
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
@@ -209,7 +217,9 @@ class HttpServiceConfig(TenantAwareIntegrationConfig):
         key) — or a route that has declared it carries sensitive data out. The second case is the one a credential in the *body* falls into —
         an OAuth token request posts its client secret as a form field and needs no
         :class:`HttpAuthConfig` at all, so reading :attr:`auth` alone would stay silent for
-        exactly the route that carries the most. Loopback is never cleartext here.
+        exactly the route that carries the most. :attr:`allow_cleartext_credentials` counts
+        too: it exists only to send a credential over plaintext. Loopback is never cleartext
+        here.
         """
 
         # An auth config that sends no header (a token kind with no token) carries nothing.
@@ -217,7 +227,9 @@ class HttpServiceConfig(TenantAwareIntegrationConfig):
             is_sensitive_key(name) for name in self.default_headers
         )
 
-        if self.base_url is None or not (sends_credential or self.egress_sensitive):
+        carries = sends_credential or self.egress_sensitive or self.allow_cleartext_credentials
+
+        if self.base_url is None or not carries:
             return False
 
         return is_cleartext_destination(self.base_url)

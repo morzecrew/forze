@@ -165,3 +165,89 @@ class TestTheWiringTheKitCannotCheck:
             HttpServiceConfig(base_url=_BASE_URL, egress_sensitive=True)
 
         assert raised.value.code == "http_egress_unacknowledged"
+
+
+# ....................... #
+
+
+async def _exchange_code_over(base_url: str, sent: list[httpx.Request], **service: bool) -> None:
+    """Exchange one code through a token service wired at *base_url*, recording what was sent."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+
+        return httpx.Response(200, json={"access_token": "at", "refresh_token": "rt"})
+
+    runtime: ExecutionRuntime | None = None
+    client = OAuth2TokenClient(
+        config=OAuth2ProviderConfig(
+            name=PROVIDER_NAME,
+            token_endpoint=TOKEN_PATH,
+            client_id=CLIENT_ID,
+            client_secret=CLIENT_SECRET_REF,
+        ),
+        ctx_factory=lambda: runtime.get_context(),  # type: ignore[union-attr]
+    )
+
+    http_client = HttpClient()
+    await http_client.initialize(base_url=base_url, transport=httpx.MockTransport(handler))
+
+    config = HttpServiceConfig(
+        base_url=base_url, egress_sensitive=True, acknowledge_data_egress=True, **service
+    )
+    registry = DepsRegistry.from_modules(
+        MockDepsModule(),
+        HttpDepsModule(client=http_client, services={PROVIDER_NAME: config}),
+    ).freeze()
+    runtime = ExecutionRuntime(deps=registry)
+
+    try:
+        async with runtime.scope():
+            await runtime.get_context().deps.provide(SecretsDepKey).put(
+                CLIENT_SECRET_REF, CLIENT_SECRET
+            )
+            await client.exchange_code(
+                code="auth-code", code_verifier="verifier", redirect_uri="https://app.example/cb"
+            )
+
+    finally:
+        await http_client.aclose()
+
+
+class TestTheTokenEndpointNeedsTls:
+    """The token request carries the client secret, so it goes only to https or loopback."""
+
+    async def test_a_plaintext_token_endpoint_is_refused_before_anything_is_sent(self) -> None:
+        from forze.base.exceptions import CoreException
+
+        sent: list[httpx.Request] = []
+
+        with pytest.raises(CoreException) as raised:
+            await _exchange_code_over("http://provider.example", sent)
+
+        assert raised.value.code == "http_cleartext_credential"
+        assert sent == []
+
+    @pytest.mark.parametrize(
+        ("base_url", "service"),
+        [
+            ("http://127.0.0.1:9000", {}),
+            ("http://provider.example", {"allow_cleartext_credentials": True}),
+        ],
+        ids=["loopback", "opt-in"],
+    )
+    async def test_loopback_or_the_opt_in_reaches_the_endpoint(
+        self, base_url: str, service: dict[str, bool]
+    ) -> None:
+        sent: list[httpx.Request] = []
+
+        await _exchange_code_over(base_url, sent, **service)
+
+        assert [str(request.url) for request in sent] == [f"{base_url}{TOKEN_PATH}"]
+
+    def test_the_token_operation_declares_a_credential(self) -> None:
+        spec = OAuth2ProviderConfig(
+            name=PROVIDER_NAME, token_endpoint=TOKEN_PATH, client_id=CLIENT_ID
+        ).service_spec()
+
+        assert spec.operations["token"].sends_credential is True

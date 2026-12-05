@@ -151,6 +151,14 @@ class HttpOperationSpec(Generic[In, Out]):
     ``details`` channel every other error context uses. A body that does not validate
     changes nothing: the exception is exactly the one raised with no ``error_type`` at all."""
 
+    sends_credential: bool = False
+    """Whether the request carries a credential in its body or query — a client secret, a
+    password, a refresh token.
+
+    An adapter sends such an operation only to an ``https`` or loopback destination, unless
+    the service explicitly accepts plaintext. Declared per operation because the credential
+    is in what *this* request carries, which the service's own auth config cannot see."""
+
     # ....................... #
 
     def __attrs_post_init__(self) -> None:

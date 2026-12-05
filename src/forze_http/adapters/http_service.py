@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncGenerator
 from typing import Any, final, overload
+from urllib.parse import urlsplit
 
 import attrs
 import httpx
@@ -26,7 +27,8 @@ from forze.base.primitives import JsonDict, StrKey
 from forze.base.scrubbing import sanitize_pydantic_errors
 from forze_http.adapters._logger import logger
 from forze_http.execution.deps.configs import HttpServiceConfig
-from forze_http.kernel.client import HttpClientPort
+from forze_http.kernel.client import HttpClientPort, RoutedHttpClient
+from forze_http.kernel.client.cleartext import is_cleartext_destination
 from forze_http.kernel.client.errors import exc_interceptor
 
 # ----------------------- #
@@ -202,6 +204,8 @@ class HttpServiceAdapter(HttpServicePort):
             "service": str(self.spec.name),
         }
 
+        await self._refuse_cleartext_credential(operation)
+
         try:
             declares_errors = operation.error_type is not None
             response = await self.client.request(
@@ -253,6 +257,8 @@ class HttpServiceAdapter(HttpServicePort):
             "service": str(self.spec.name),
         }
 
+        await self._refuse_cleartext_credential(operation)
+
         try:
             declares_errors = operation.error_type is not None
 
@@ -281,6 +287,39 @@ class HttpServiceAdapter(HttpServicePort):
                 site=site,
                 details={**details, **(_declared_error(operation, error) or {})},
             )
+
+    # ....................... #
+
+    async def _refuse_cleartext_credential(self, operation: HttpOperationSpec[Any, Any]) -> None:
+        """Refuse to send a credential-bearing operation to a plaintext, non-loopback host.
+
+        The destination is the service's ``base_url``, or for a tenant-routed service the URL
+        the current tenant's secret resolved to — the one place either is known before the
+        request leaves. Loopback is exempt, and so is a service that opted in with
+        ``allow_cleartext_credentials``, which already warned at wiring.
+        """
+
+        if not operation.sends_credential or self.config.allow_cleartext_credentials:
+            return
+
+        destination = self.config.base_url
+
+        if self.config.tenant_aware and isinstance(self.client, RoutedHttpClient):
+            async with self.client.client_scope() as tenant_client:
+                destination = tenant_client.base_url
+
+        if destination is None or not is_cleartext_destination(destination):
+            return
+
+        parts = urlsplit(destination)
+
+        raise exc.configuration(
+            f"HTTP operation {operation.name!r} sends a credential, so it is not sent over "
+            f"plaintext http to {parts.scheme}://{parts.netloc.rpartition('@')[2]}; use https, "
+            "or set allow_cleartext_credentials=True on the service where TLS ends in a sidecar",
+            code="http_cleartext_credential",
+            details={"service": str(self.spec.name), "op": str(operation.name)},
+        )
 
     # ....................... #
 
