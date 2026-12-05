@@ -531,6 +531,27 @@ class TestConstruction:
         assert "fzev9" not in str(error.value)
         assert "FZEV1" not in str(error.value)
 
+    @pytest.mark.parametrize(
+        "fields",
+        [
+            {"observed_at": datetime(2027, 3, 1, 12)},
+            {"expires_at": datetime(2027, 3, 2, 12)},
+        ],
+    )
+    def test_evidence_refuses_a_naive_datetime(self, fields: dict[str, Any]) -> None:
+        with pytest.raises(CoreException) as error:
+            _record(**fields)
+
+        _declaration_refused(error)
+
+    def test_assess_refuses_a_naive_now(self) -> None:
+        policy = CryptoPolicy(name="t/1", requirements=(_requirement(),))
+
+        with pytest.raises(CoreException) as error:
+            assess(policy, (_record(),), now=datetime(2027, 3, 1, 12))
+
+        _declaration_refused(error)
+
     def test_a_policy_refuses_repeated_requirement_ids(self) -> None:
         with pytest.raises(CoreException) as error:
             CryptoPolicy(name="t/1", requirements=(_requirement(), _requirement()))

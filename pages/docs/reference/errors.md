@@ -133,7 +133,7 @@ it. The codes from suite lookups and crypto policies:
 | `core.crypto.unknown_suite` | `validation` | `suite()`, `suite_by_code()`, `v1_suite()` and `CryptoPolicy.require`, for a suite id, wire code or label outside the catalogue |
 | `core.crypto.policy_denied` | `validation` | `CryptoPolicy.require`, when the policy does not let the operation use the suite |
 | `core.crypto.key_purpose_mismatch` | `validation` | `CryptoPolicy.require(..., key=...)`, when the key's purpose, or its algorithm where known, does not match the suite |
-| `core.crypto.policy_declaration` | `configuration` | building a `CryptoRequirement`, `CryptoPolicy` or `CryptoEvidence` that is malformed: an uncatalogued suite, repeated requirement ids, a legacy allowance without a date and an owner, a naive datetime, an unknown mode or limitation |
+| `core.crypto.policy_declaration` | `configuration` | building a `CryptoRequirement`, `CryptoPolicy` or `CryptoEvidence` that is malformed (an uncatalogued suite, repeated requirement ids, a legacy allowance without a date and an owner, a naive `legacy_allowed_until`, `observed_at` or `expires_at`, an unknown mode or limitation), or calling `assess()` with a naive `now` |
 
 A suite id, code or key can come from a header someone else wrote, and a `validation`
 error's details reach the caller. So the three `validation` codes carry a fixed summary and

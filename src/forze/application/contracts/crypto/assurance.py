@@ -263,8 +263,9 @@ class CryptoEvidence:
     stands.
 
     :raises CoreException: ``configuration`` (``core.crypto.policy_declaration``) for a
-        limitation outside :data:`Limitation`, and ``configuration`` for a
-        :attr:`synthetic` that is not a :class:`bool`.
+        limitation outside :data:`Limitation` or a naive :attr:`observed_at` or
+        :attr:`expires_at`, and ``configuration`` for a :attr:`synthetic` that is not a
+        :class:`bool`.
     """
 
     component: str
@@ -328,6 +329,14 @@ class CryptoEvidence:
 
     def __attrs_post_init__(self) -> None:
         require_bool_flags(self, "synthetic")
+
+        for name in ("observed_at", "expires_at"):
+            moment: datetime | None = getattr(self, name)
+
+            if moment is not None and moment.utcoffset() is None:
+                raise _declaration_error(
+                    f"CryptoEvidence {self.component!r}: {name} must be timezone-aware"
+                )
 
         if not _LIMITATIONS.issuperset(self.limitations):
             raise _declaration_error(
@@ -690,9 +699,14 @@ def assess(
 
     :param policy: The policy, or ``None`` for no requirements at all.
     :param evidence: The records to judge.
-    :param now: The instant expiry and legacy dates are judged against.
+    :param now: The instant expiry and legacy dates are judged against, timezone-aware.
     :returns: The assessment; identical findings collapse to one, and findings are sorted.
+    :raises CoreException: ``configuration`` (``core.crypto.policy_declaration``) when
+        *now* is naive.
     """
+
+    if now.utcoffset() is None:
+        raise _declaration_error("assess: now must be timezone-aware")
 
     records = tuple(evidence)
     findings: set[CryptoFinding] = set()
