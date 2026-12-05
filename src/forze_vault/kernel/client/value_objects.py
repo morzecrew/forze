@@ -41,7 +41,7 @@ class VaultConfig:
     """Optional Vault enterprise namespace."""
 
     verify: bool | str = True
-    """``True`` to verify TLS against the system trust store, a path to verify against a
+    """``True`` to verify TLS against ``requests``' CA bundle (certifi's, or ``REQUESTS_CA_BUNDLE``), a path to verify against a
     private CA, or ``False`` to skip verification. ``False`` towards a remote host logs a
     warning when the config is built, and a production posture refuses it (target
     ``vault_client``)."""

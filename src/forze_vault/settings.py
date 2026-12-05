@@ -67,7 +67,7 @@ class VaultSettings(BaseModel):
     """Vault Enterprise namespace."""
 
     verify: bool | str | None = None
-    """``True`` to verify TLS with the system trust store, a path to verify against a
+    """``True`` to verify TLS against ``requests``' CA bundle (certifi's, or ``REQUESTS_CA_BUNDLE``), a path to verify against a
     private CA, ``False`` to skip verification — which is a development-only shape: towards
     a remote host it is logged as a warning, and a production posture refuses it."""
 
