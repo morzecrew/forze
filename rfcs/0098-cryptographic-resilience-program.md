@@ -362,7 +362,7 @@ needs it (row 15).
 | [0106](0106-public-key-recipient-encryption.md) | Public-key recipient encryption | F-11 | P1 0100 P1, 0101's floor and self-test (no ML-KEM wrapper: 0106 calls pyca's HPKE directly) and 0104 v2's container; P2 custody through 0107's key file; an external review | P1 demand-gated; production review-gated |
 | [0107](0107-digital-signing-and-verification-ports-with-keysets-and-policy-epochs.md) | Signing and verification ports; keysets and keyset epochs | F-07 | 0101 | B (G3) |
 | [0108](0108-security-epoch-an-anti-rollback-floor-for-crypto-policy.md) | The security epoch: an anti-rollback floor; signed emergency policy | Invariant 7; F-14 recovery drill | P1 0100; P3 0107 | B; floor raised at D (G5, G6) |
-| [0109](0109-post-quantum-tokens-in-the-identity-plane.md) | ML-DSA access tokens and identity hardening | F-08 (JWT, sessions) | P1 none; P2 0101 and 0110 P1 (a classical issuer carries a `kid` before the switch); P3 0100, 0108; browser path RFC 0058 | P1 A; P2 B; P3 B–C |
+| [0109](0109-post-quantum-tokens-in-the-identity-plane.md) | ML-DSA access tokens and identity hardening | F-08 (JWT, sessions) | P1 none; P2 0101 and 0110 P1 (a classical issuer carries a `kid` before the switch); P3 0100, 0108; browser path RFC 0058 | P1 A; P2 B; P3 B |
 | [0110](0110-token-secrets-an-entropy-floor-versioned-peppers-and-hs256-rotation.md) | Token entropy floor, versioned peppers, HS256 rotation | F-08 (token entropy) | P1–P2 none; P3 0100 | A |
 | [0111](0111-tls-on-every-outbound-leg-in-the-production-posture.md) | Classical TLS on every outbound leg, in the posture | F-06 (classical) | none | P1 A; P2–P4 B |
 | [0112](0112-post-quantum-key-exchange-evidence-per-transport-leg.md) | PQ key-exchange evidence per transport leg | F-06 (PQ) | 0111 P1; 0100 P1 (the TLS groups and the ledger); G1 runtimes | P1 A, report mode; P2 B, canary |
@@ -416,7 +416,8 @@ it is breaking.
   - v2 envelope readers (0104 P2, after its review). 0104 P2 also refuses a custom `Aead` at
     wiring, a breaking change recorded as one after release A's warning.
   - Strict acceptance, opt-in (0103).
-  - Signing ports and published public keys (0107); ML-DSA tokens behind configuration (0109 P2).
+  - Signing ports and published public keys (0107); ML-DSA tokens behind configuration (0109 P2);
+    a token verify cache keyed by the floor revision, and token policy checks (0109 P3).
   - The declared and persisted security floor (0108 P1–P2).
   - A proven mixed-version fleet, with backups readable by both versions.
   - Classical TLS findings for brokers, storage, analytics, search, workflow and inbound legs
@@ -449,11 +450,11 @@ share is an evidence schema version and the stable suite ids, never a shared cry
 
 | Gate | Exit evidence | Forze provides | Outside forze |
 | --- | --- | --- | --- |
-| G0 baseline | Source and runtime inventory; exceptions with owners; retention map; current recovery drills | 0099 census and `forze crypto inventory --json`; 0100 findings | Retention per deployment; drills |
+| G0 baseline | Source and runtime inventory; exceptions with owners; retention map; current recovery drills | 0099 census and `forze crypto inventory`; 0100 findings | Retention per deployment; drills |
 | G1 runtime | Pinned candidate runtimes; per-leg negotiation report; compatible default kept | 0101 self-test and 0112 probes, reporting what they actually see | The deployment's runtime images |
 | G2 read support | Old fixtures readable; new readers and key parsers deployed; no write change | 0104 readers and golden fixtures; 0107 verification | Rollout |
-| G3 trust bootstrap | PQ public keys provisioned independently; signed release policy; old readers still served | 0107 keysets with out-of-band roots; 0113 | The release and distribution tooling |
-| G4 new writes | Strict writers; recipient and rollback dependencies ready; verified recovery | 0105 plan, execute and verify; 0103 strict mode | Cutover owner |
+| G3 trust bootstrap | PQ public keys provisioned independently; signed release policy; old readers still served | 0107 keysets with out-of-band roots | The release and distribution tooling |
+| G4 new writes | Strict writers; recipient and rollback dependencies ready; verified recovery | 0105 plan, execute and verify; 0103 strict mode; 0113 signed manifests, verified against 0107's keysets | Cutover owner |
 | G5 enforcement | No unauthorized classical fallback; time-limited exceptions; transport verified | Strict presets refuse `unknown` (0100); 0111/0112 findings; 0108 floor | Exception approvals |
 | G6 retirement | Legacy coverage zero or an explicit archive-only exception; revoked keys fenced; restore drills passed | 0105 verify and quarantine; 0102 `revoke()`; 0108 floor raise | Restore drills |
 
@@ -465,18 +466,26 @@ fetched from storage (0107 §5.6, 0108).
 ### 5.8 Operator runbook outline
 
 This becomes a page, `pages/docs/running-in-prod/crypto-strict-mode.md`, when the first strict
-capability lands (row 20). Until then it is an outline, not documentation.
+capability lands (row 20). Until then it is an outline, not documentation. Two of its tools, the
+CBOM and `doctor`, are 0099 P3 and demand-gated, so they may not exist when the page does. Steps 1
+and 2 name what stands in for each until it lands.
 
-1. **Inventory.** Run `forze crypto inventory --json` (0099) for every deployed composition.
-   Export the sanitized CBOM (0099 P3). Record backup and transport retention, the actual
+1. **Inventory.** Run `forze crypto inventory --deps MODULE:ATTR --json` (0099) for every deployed
+   composition. Export the sanitized CBOM where an audit asks for one (0099 P3); until it exists,
+   the JSON export is the interchange. Record backup and transport retention, the actual
    certificate chains and the KMS endpoints. Assign an owner and an expiry to every exception
    (0100).
 2. **Upgrade readers; canary in report mode.** Deploy a reader-compatible forze on the target
-   runtime and run `forze crypto doctor` (0099 P3) against it. Add verified key directories and
-   keys. Publish the new verification trust root independently (0107).
+   runtime and run `forze crypto doctor --deps MODULE:ATTR` (0099 P3) against it. Until `doctor`
+   lands, boot the canary under its policy's `reporting()` form: freeze logs each non-passing
+   finding once (0100 §5.6), and the inventory export carries the same findings (0099 §5.6). Add
+   verified key directories and keys. Publish the new verification trust root independently (0107).
 3. **Prove restore and isolation.** Restore old data and new data. Run the cross-tenant negative
-   tests, and check the actual PQ handshake per leg (0112). Upgrade background consumers, the CLI
-   and the rollback image.
+   tests. Where the deployment requires PQ transport, check the actual handshake per leg on a
+   runtime that can observe it (Python 3.15, 0112). On 3.13 and 3.14, 0112 records each leg as
+   `unknown` with the limitation `unobservable` and refuses strict transport at startup; the
+   runbook records that `unknown`, which does not hold back a strict ciphertext capability.
+   Upgrade background consumers, the CLI and the rollback image.
 4. **Begin new writes.** Enable writes for one migrated scope with a single active issue suite.
    Expire legacy tokens (0109, 0110). Migrate old ciphertext with plan, execute and verify
    (0105), recording legacy sources and expiry.
@@ -496,7 +505,7 @@ it. Forze ships no incident orchestrator.
 
 | Playbook step | Forze capability | Where |
 | --- | --- | --- |
-| Query by algorithm, provider, version, usage, owner and retention | `forze crypto inventory --json`, filterable; the census for source-level questions | 0099 |
+| Query by algorithm, provider, version, usage, owner and retention | The `forze crypto inventory` JSON export, filterable by suite id (the algorithm and its format version), provider namespace, purpose and surface (usage) and retention, with the forze version per export; the census for source-level questions. Key versions and owners are not in it. Row 9 bars key ids, so a compromised key version is looked up in the KMS. An owner is free text that stays in its declaration (0100's `owner`, 0103's `LegacyPlaintext`) | 0099, 0100 |
 | Freeze affected new writes and signs | Withdraw a suite from the `issue` operation in policy. A floor record that withdraws it applies fleet-wide at the next start, or at the next refresh where one is configured | 0100, 0108 |
 | Reject untrusted policy changes | Startup refuses a policy below the floor; the floor never lowers automatically; a signed policy record is verified against an out-of-band root | 0108 |
 | Invalidate cached keys and sessions | `Keyring.purge()` (shipped); `revoke()` with generation fencing; the principal-epoch session revocation from RFC 0069 | 0102, shipped |
@@ -625,7 +634,7 @@ asks.
 | 6 | `ASSUMED` | Key identity is scoped by provider namespace, purpose, tenant or trust domain, immutable version, algorithm and key id. Authorization happens before any key operation or cache lookup. Keys are separate per purpose, and a signing key is never a KEM key. RFC 0100 owns the exact shape of `KeyIdentity`. |
 | 7 | `LOCKED` | Freshness and anti-rollback are independent of signature validity: a valid old signature proves neither a current release nor a current policy. A monotonic security epoch persists independently of the application version, and an emergency rollback never lowers the floor automatically. Locked because RFC 0108's design and RFC 0107's keyset epochs rest on it. |
 | 8 | `LOCKED` | Configured, supported, negotiated and verified are distinct evidence levels. `unknown` is never `pass`, and a strict policy refuses `unknown` on a required path. No forze artifact, doc or finding claims FIPS validation because a FIPS algorithm is implemented. Findings are never aggregated into a score. Locked because every evidence-producing RFC (0100, 0101, 0111, 0112) depends on the distinction. |
-| 9 | `ASSUMED` | Recovery and emergency rotation stay testable, offline where possible. Every legacy path is recorded with an expiry and an owner. No irreversible cutover happens without restoration proof. No secret, tenant id, key id or ciphertext appears in an inventory, log, metric label or debug artifact; RFC 0099 enforces this for the inventory. |
+| 9 | `ASSUMED` | Recovery and emergency rotation stay testable, offline where possible. Every legacy path is recorded with an expiry and an owner. No irreversible cutover happens without restoration proof. No secret, tenant id, key id or ciphertext appears in an inventory, log, metric label or debug artifact; RFC 0099 enforces this for the inventory over every value forze holds, and exports a static route name as the application wrote it (0099 §5.6). |
 | 10 | `ASSUMED` | Key compromise invalidates old protection. Re-wrapping a compromised DEK does not restore secrecy, and re-encryption does not undo prior capture. A signature under a compromised key is not rehabilitated by re-signing it blindly; recovery starts from independent trusted evidence. |
 | 11 | `ASSUMED` | This RFC is a program: it ships no code and designs no type. Each design lives in its own RFC (§5.5), and a program phase closes when the RFC phases it names land. |
 | 12 | `ASSUMED` | The rollout is compatible-first (§5.6). No stored byte changes before readers for the new bytes have shipped. No default changes silently: each default change is its own changelog entry, marked breaking where it is. |
@@ -636,7 +645,7 @@ asks.
 | 17 | `ASSUMED` | A security review of each new wire format and combiner is mandatory before the format freezes (0104 v2, 0106, 0113). An independent external review precedes any high-assurance claim. |
 | 18 | `ASSUMED` | The portfolio (§5.3) promises only what was verified. There is no SLH-DSA in pyca, and no custom SLH-DSA. AWS ML-KEM is out of reach until forze's SDK chain can call `Encapsulate`. TLS group enforcement and observation exist on Python 3.15 only, so strict transport evidence elsewhere is `unknown`. No preset requires SecP384r1MLKEM1024 while RFC 10024 marks it Recommended N and default peers lack it. |
 | 19 | `ASSUMED` | The incident playbook is a capability list (§5.9). Forze ships no incident orchestrator, and each capability is built and tested in its owning RFC. |
-| 20 | `ASSUMED` | The operator runbook (§5.8) becomes `running-in-prod/crypto-strict-mode.md` when the first strict capability lands, not before, so the page never documents commands that do not exist. |
+| 20 | `ASSUMED` | The operator runbook (§5.8) becomes `running-in-prod/crypto-strict-mode.md` when the first strict capability lands, not before, so the page never documents commands that do not exist. A step whose tool has not landed (0099 P3's CBOM and `doctor`) gives its stand-in from §5.8 instead. |
 | 21 | `OPEN` | When, if ever, a default profile changes (00 §7). The package's order is compatible readers first, then secure defaults for new deployments, then explicit opt-in strict enforcement for migrated ones. Settled by release B's conformance results and a release decision recorded in its changelog. |
 | 22 | `OPEN` | Retention and regulatory requirements are per deployment, and FIPS validation is a distinct deliverable (00 §7). Open: whether forze documents a validated-module configuration at all. Settled by a deployment that names the requirement; until then, row 8's no-claim rule stands. |
 | 23 | `OPEN` | PQ signing custody, and the provider of an independent hash-based root (00 §7): PyCryptodome ≥4.6 in process, Vault Enterprise, or GCP at 128s only. Settled in RFCs 0107 and 0101 by an independent test of the chosen provider and a deployment that needs a diverse root. No custom implementation is written to meet a milestone. |
@@ -676,6 +685,8 @@ RFC phase has landed.
   - 0107 P1;
   - 0108 P1–P2;
   - 0109 P2, after 0101 and 0110 P1;
+  - 0109 P3, after 0108 P1–P2: the floor-revision cache key that 0108's refresh relies on to make
+    token verify-cache entries miss after a raise or a withdrawal;
   - 0111 P2–P4;
   - 0112 P2 (the strict canary);
   - a mixed-version fleet and backup proof.
