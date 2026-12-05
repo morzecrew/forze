@@ -106,10 +106,10 @@ the key, or legacy plaintext behind each value read. It succeeds only as a conju
 New writes start only when a configured minimum reader generation says every reader can read
 them. Once data in a generation exists, a rollback below it is refused. Compromise mode waits
 for a redeploy that empties every replica's key cache, and refuses to run under the compromised
-key. A rewrap is never offered as a
-remedy for compromise. Retiring a key needs a passing verify, an independent restore proof and an
-explicit operator action. The tenant provisioners' opt-in deletion, the one forze path that
-destroys a key, takes the same proof.
+key. A rewrap is never offered as a remedy for compromise. Retiring a key needs a passing
+verify, an independent restore proof, every retained backup and "no path" copy accounted for,
+and an explicit operator action. The tenant provisioners' opt-in deletion, the one forze path
+that destroys a key, takes the same proof.
 
 ## 2. Motivation
 
@@ -368,6 +368,14 @@ class ReencryptReport:              # existing fields keep their meaning
 
   Infrastructure, timeout and throttling errors are not data errors. They stop the pass with its
   checkpoint intact, and count as neither rewritten nor unreadable.
+- **Sealed SQLite cannot isolate a row.** Every read there except one by id opens every row of
+  the spec (`forze_sqlite/adapters/documents.py:1-5`), so the id-only listing fails on the same
+  row. RFC 0092 already makes an unreadable row fail every read of its spec (its §5.8).
+  - The sweep of that spec stops at `sqlite_row_unreadable` with its checkpoint, and records
+    one unreadable item for the spec, with no id. Other surfaces go on, and verify fails the
+    surface.
+  - The operator restores or removes the row, as the app's own reads already require. RFC 0092
+    P2's operator quarantine is the per-row path once it ships.
 - **Contention.** A revision or ETag conflict re-reads that one item and retries, up to
   `max_conflict_retries`. Past that, it counts as `contended`, never as rewritten. A later pass
   picks it up.
@@ -486,7 +494,9 @@ It hooks where envelopes are already parsed once per batch:
 
 - the field codec's `prepare_decrypt` pre-pass (`codec.py:256–272`);
 - the storage adapter's magic dispatch;
-- the series codec's open.
+- the series codec's open;
+- the sealed SQLite gateway's `_open`, which opens each fetched batch of rows
+  (`forze_sqlite/adapters/documents.py:192-221`). Each row is one keyring envelope (RFC 0104 §3).
 
 When unbound it costs one context-variable read per batch.
 
@@ -496,6 +506,9 @@ nothing, under the census. It passes for a surface only when all of these hold:
 - `unreadable == 0` and `contended == 0`;
 - no legacy plaintext is counted, unless RFC 0103 declares that dataset legacy;
 - the census shows only the target suite, and only the target key for the scope;
+- the surface's read path has a census hook. A rewrite surface with none fails, rather than
+  passing on an empty census. On a surface where each item is one envelope (objects, series
+  rows, sealed SQLite rows), an item read with no observation fails too;
 - every item in the id set taken at the start (an ids-only `project_stream(fields=["id"])` scan,
   or the object listing) was read, or is now gone. Items read that are not in that set are
   counted separately as `new`, and the census judges them like the rest.
@@ -564,20 +577,31 @@ owns it.
    - against an **independent restore**: the most recent backup inside the retention window,
      restored into a separate runtime and verified there.
 
-   The restore proof shows whether any copy still needs the old key, and that the new key alone
-   restores the data.
-3. **Destroy.** An operator action, after the deployment's retention and legal approval (shared
-   model §7): at the provider, or through a tenant provisioner's opt-in deletion, gated below. No
-   migration or retirement code calls a destroy or schedule-deletion API.
+   The restore proof shows that the new key alone restores that backup. It speaks for no other
+   copy, so two more conditions cover the rest:
+   - **Every retained backup is accounted for.** The deployment's retention approval lists the
+     backups inside the retention window. Each was taken after the passing deployment-wide
+     verify of step 1, so its rewrite and expiry surfaces hold only new-key data (§5.6), or it
+     was itself restored and verified with the key absent.
+   - **No "no path" copy still needs the key.** No owned exception for a "no path" surface
+     (§5.2) in the key's scope is still open. Each copy it covers is retired, or its owner
+     records that the copy may become unreadable.
+3. **Destroy.** An operator action, after step 2 passes in full and the deployment's legal
+   approval (shared model §7): at the provider, or through a tenant provisioner's opt-in
+   deletion, gated below. No migration or retirement code calls a destroy or schedule-deletion
+   API.
 
 **The provisioners' deletion path.** A tenant provisioner with `allow_deletion=True` destroys a
 tenant's KEK in `deprovision` (§3). It takes the same proof as step 3:
 
-- `deprovision` destroys a key only when a retirement record for that key passes: step 2's live
-  verify and restore verify for the key's scope, both run with the directory lacking the key,
-  recorded in the kit's migration record. The operator carries the restore half over from the
-  restore runtime through the same authorized operations; what counts as an accepted restore
-  proof is row 20's.
+- `deprovision` destroys a key only when a retirement record for that key passes. The record,
+  kept in the kit's migration record, holds all of step 2 for the key's scope:
+  - the live verify and the restore verify, both run with the directory lacking the key;
+  - the retention approval, accounting for every retained backup;
+  - no open "no path" exception.
+
+  The operator carries the restore half and the retention approval over through the same
+  authorized operations; what counts as an accepted restore proof is row 20's.
 - The provisioner reads the record through a callable it is given at construction
   (`retirement_proof`, proposal), typed in core `contracts/crypto` so that `forze_kms` and
   `forze_vault` import no kit. The kit builds it over its record.
@@ -639,6 +663,8 @@ Each family names the F4 gate or the F2 checklist item it serves.
   - it fails on each conjunct alone: one unreadable item; one plaintext value; one value under the
     old key; one row of the starting id set never read;
   - rows inserted during the pass are counted as `new` and do not fail it;
+  - a sealed SQLite spec holding one row under the old key fails, and a rewrite surface with no
+    census hook fails;
   - it passes only when all hold;
   - a verify on the mock KMS is marked synthetic.
 - **Reader gate** (F4 Downgrade):
@@ -658,7 +684,10 @@ Each family names the F4 gate or the F2 checklist item it serves.
   with a single old envelope.
 - **Retirement gate:** a tenant provisioner with `allow_deletion=True` and no passing retirement
   record leaves the key, records a pending retirement and lets the rest of a composite teardown
-  run, with one it deletes, and with no `retirement_proof` it refuses at construction; for AWS, GCP, YC and Vault against their doubles.
+  run, with one it deletes, and with no `retirement_proof` it refuses at construction. A record
+  that leaves a retained backup from before the verify unaccounted for, or that has an open "no
+  path" exception in the key's scope, does not pass. All of it runs for AWS, GCP, YC and Vault
+  against their doubles.
 - **Backup restoration** (F2 checklist): a backup taken before the migration, restored into a
   separate runtime, fails verify with the old key absent and passes with it present; a backup
   taken after cutover restores and verifies with the new key alone.
@@ -751,15 +780,15 @@ The docs must not say "rotation protects past data". They must say that a rewrap
 | 1 | `LOCKED` | **A rewrap does not restore secrecy, and compromise mode requires fresh data keys:** start only after a redeploy has emptied every replica's key cache, refuse a target equal to the compromised key, re-encrypt the payload, and report that earlier captures stay exposed. A rewrap is never offered as a compromise remedy. Shared model invariant 10, carried by RFC 0098. Reversing it would let a report claim protection that does not exist. |
 | 2 | `LOCKED` | **Unknown, unreadable and undeclared-plaintext items are failures, never successes.** Each is listed by id and error code, and a pass with any of them fails verify. Infrastructure errors stop the pass and count as nothing. Verify results decide whether a key may be retired, which is irreversible. |
 | 3 | `LOCKED` | **Readers before writers.** An issue suite above `min_reader_generation` is refused at wiring, and once a generation is written, a rollback below it is refused. RFC 0104 row 20 depends on it. |
-| 4 | `LOCKED` | **Key destruction needs a passing live verify, a passing verify on an independent restore with the old key absent, the deployment's retention approval and an explicit operator action.** No migration or retirement code calls a destroy API. The tenant provisioners' opt-in deletion, forze's one destroy path, runs only on a passing retirement record for that key (row 23). Destruction cannot be undone. |
+| 4 | `LOCKED` | **Key destruction needs a passing live verify, a passing verify on an independent restore with the old key absent, the deployment's retention approval accounting for every retained backup, no open "no path" exception for the key, and an explicit operator action.** No migration or retirement code calls a destroy API. The tenant provisioners' opt-in deletion, forze's one destroy path, runs only on a passing retirement record for that key (row 23). Destruction cannot be undone. |
 | 5 | `ASSUMED` | **Three verbs: `plan` (no data read), `execute` (resumable sweeps) and `verify` (census pass).** A verify before execute is the survey. |
 | 6 | `ASSUMED` | **Core extends `maintenance.py`; the kit composes.** `reencrypt_documents` and `reencrypt_objects` gain keyword-only `after`/`after_key`, `isolate_unreadable` and `max_conflict_retries`, with today's defaults. `ReencryptReport` gains `contended`, `unreadable`, `unreadable_items`, `superseded` and `last`, defaulted. No port changes. |
 | 7 | `ASSUMED` | **The migration surfaces as kit operations served by `forze ops`, HTTP and MCP** (`build_crypto_migration_registry`, proposal), behind required authorization. No new `forze_cli` command, because `forze_cli` may not import `forze_kits` and a second path would bypass governance. |
 | 8 | `ASSUMED` | **Every surface is classed as rewrite, expiry or no path.** A "no path" surface is a failing finding with an owner, never a silent gap. Expiry surfaces report their horizon from configured retention, and unbounded retention is reclassified "no path". |
-| 9 | `ASSUMED` | **Unreadable items are isolated by re-reading a failing batch one item at a time, then continuing past them.** No new gateway capability. |
+| 9 | `ASSUMED` | **Unreadable items are isolated by re-reading a failing batch one item at a time, then continuing past them.** No new gateway capability. Sealed SQLite cannot list ids without opening every row, so an unreadable row there stops that spec's sweep and fails its verify, until RFC 0092 P2's quarantine. |
 | 10 | `ASSUMED` | **Each batch is read back and compared against an in-memory digest of the written encrypted fields** (objects: `head` content type, metadata and tags), only while the item's revision or ETag is still the one the sweep wrote. A newer one counts as `superseded`. A mismatch at the sweep's own revision stops the pass. The digest is never persisted. |
-| 11 | `ASSUMED` | **The envelope census is context-scoped and hooks batch pre-passes** (codec `prepare_decrypt`, storage dispatch, series open). It costs one context-variable read per batch when unbound. |
-| 12 | `ASSUMED` | **Verify passes only as a conjunction:** no unreadable item, no contended item, no undeclared plaintext, only the target suite and key in the census, and every item of the id set taken at the start read or gone, with items inserted meanwhile counted separately as `new`. Mock runs are synthetic. Each run emits `CryptoEvidence` per surface into RFC 0099's inventory, without key ids. |
+| 11 | `ASSUMED` | **The envelope census is context-scoped and hooks batch pre-passes** (codec `prepare_decrypt`, storage dispatch, series open, sealed SQLite `_open`). A rewrite surface with no hook fails verify. It costs one context-variable read per batch when unbound. |
+| 12 | `ASSUMED` | **Verify passes only as a conjunction:** no unreadable item, no contended item, no undeclared plaintext, only the target suite and key in the census, a census hook on the surface's read path, and every item of the id set taken at the start read or gone, with items inserted meanwhile counted separately as `new`. Mock runs are synthetic. Each run emits `CryptoEvidence` per surface into RFC 0099's inventory, without key ids. |
 | 13 | `ASSUMED` | **KMS quotas are enforced by the KMS port's resilience policy (`RateLimitStrategy`), with a patient retry around each item.** Throttling waits and never falls back. |
 | 14 | `OPEN` | **A generic `to_update` per document spec,** derived from its encrypted field set and update DTO. Settled when RFC 0099's inventory exposes both and every framework spec's update DTO is checked to cover its encrypted fields. Until then the app supplies `to_update` per spec, as today. |
 | 15 | `ASSUMED` | **Dual read and single write through RFC 0100's policy sets:** old and new under `read`, new alone under `issue`. Rewrites are in place, so no secret has two forms. After cutover, the old suite moves to `recovery`, readable only by recovery operations behind authorization. |
@@ -770,7 +799,7 @@ The docs must not say "rotation protects past data". They must say that a rewrap
 | 20 | `OPEN` | **Cutover ownership, exception expiry, acceptance of the recovery proof and break-glass authorization for the `recovery` path** (package §7). Maintainer and deployment choices, to be fixed before any production default changes. |
 | 21 | `OPEN` | **Retention and regulatory windows that bound key retention.** These are per deployment (package §7). This RFC supplies the evidence, and the deployment sets the windows. |
 | 22 | `ASSUMED` | **A metadata-only rewrap is demand-gated and adapter-specific,** never a `KeyManagementPort` method (the port's own reasoning), and never reported as protection. |
-| 23 | `ASSUMED` | **A tenant provisioner deletes a KEK only on a passing retirement record for that key:** step 2's live and restore verifies for its scope, recorded in the kit's migration record and read through a `retirement_proof` callable typed in core. Without one, `deprovision` leaves the key, records a pending retirement and lets the rest of the teardown run; `allow_deletion=True` with no `retirement_proof` refuses at construction, a behaviour change. The provisioners are forze's one destroy path, so row 4's proof applies to them. |
+| 23 | `ASSUMED` | **A tenant provisioner deletes a KEK only on a passing retirement record for that key:** step 2's live and restore verifies, retention approval and "no path" check for its scope, recorded in the kit's migration record and read through a `retirement_proof` callable typed in core. Without one, `deprovision` leaves the key, records a pending retirement and lets the rest of the teardown run; `allow_deletion=True` with no `retirement_proof` refuses at construction, a behaviour change. The provisioners are forze's one destroy path, so row 4's proof applies to them. |
 
 ## 12. Phasing
 
