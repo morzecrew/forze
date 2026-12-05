@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **Crypto suite and assurance types.** A fixed catalogue gives each construction forze ships a suite id and a wire code; `KeyIdentity` names one resolved key version; `CryptoPolicy`, the report-mode `COMPATIBLE` preset and `assess()` judge reported evidence against requirements. Nothing is wired into a runtime yet.
+- **Crypto suite and assurance types.** A fixed catalogue gives each forze construction and TLS group a suite id and a wire code; `KeyIdentity` names one resolved key version; `CryptoPolicy`, the report-mode `COMPATIBLE` preset and `assess()` judge evidence against requirements. Nothing is wired into a runtime yet.
 
 ### Changed
 

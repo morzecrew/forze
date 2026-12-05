@@ -82,7 +82,7 @@ class CryptoProperty(StrEnum):
     """A commitment digest of at least 384 bits."""
 
     NONCE_MISUSE_RESISTANT = "nonce_misuse_resistant"
-    """Repeating a nonce reveals equality at most, never the key or other plaintexts."""
+    """Reusing a nonce, or using none, reveals only whether two plaintexts are equal."""
 
     HEADER_AUTHENTICATED = "header_authenticated"
     """Every wire header byte is bound into the AEAD."""
@@ -211,7 +211,7 @@ def _v1_aead(code: int, encoding: str, framing: str, primitive: str) -> SuiteDes
 
 def _tls_group(code: int, name: str, *, hybrid: bool) -> SuiteDescriptor:
     # A TLS group keeps its IANA name, lowercased: that registry already names a complete
-    # construction, and the descriptor only records that forze can tell it apart.
+    # construction. Cataloguing a group permits nothing; it lets a leg be judged by name.
     return SuiteDescriptor(
         id=SuiteId(name),
         code=code,

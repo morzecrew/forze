@@ -213,7 +213,8 @@ class CryptoRequirement:
     required properties; an empty set permits none."""
 
     required_properties: frozenset[CryptoProperty] = frozenset()
-    """Properties every judged suite, or the record's observed properties, must have."""
+    """Properties each judged suite must have, counting the record's observed properties;
+    with no judged suite, the observed properties alone."""
 
     minimum_custody: KeyCustody | None = None
     """The lowest key custody accepted; ``None`` asks nothing of custody."""
@@ -389,7 +390,8 @@ class CryptoAssessment:
     """The records judged, in the order given."""
 
     findings: tuple[CryptoFinding, ...]
-    """One per requirement and matching record, identical ones collapsed, sorted."""
+    """One per requirement and matching record, or one for a requirement nothing matched;
+    identical ones collapsed, sorted."""
 
     # ....................... #
 
@@ -487,8 +489,7 @@ class CryptoPolicy:
     ) -> SuiteDescriptor:
         """Return *suite*'s descriptor when *operation* may use it, with *key* if given.
 
-        For readers and writers at the point of use; the assessment never calls it. Reads no
-        dates, so a legacy allowance a running process started with holds until restart.
+        For readers and writers at the point of use; the assessment never calls it.
 
         :param operation: ``issue``, ``read``, ``verify`` or ``recovery``.
         :param suite: The suite id.
