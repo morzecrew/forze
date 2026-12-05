@@ -20,6 +20,7 @@ from jwt.utils import base64url_decode
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
+from forze.application.execution import WiringFinding
 from forze.base.exceptions import exc
 from forze.base.primitives import GuardedLifecycle, JsonDict
 from forze_vault.kernel._logger import logger
@@ -90,6 +91,28 @@ class VaultClient(VaultClientPort):
         await self._lifecycle.initialize(
             setup,
             ready=lambda: self._client is not None,
+        )
+
+    # ....................... #
+
+    def posture_findings(self) -> tuple[WiringFinding, ...]:
+        """A config that skips TLS verification to a remote Vault, which a production
+        posture refuses unless an ``Exempt`` names ``vault_client``.
+
+        The same condition :class:`VaultConfig` warns about when built. Reported by the
+        client because the deps module registers it, so wiring passed as built ``Deps`` is
+        covered too.
+        """
+
+        if not self.config.skips_tls_verification:
+            return ()
+
+        return (
+            WiringFinding(
+                source="forze_vault",
+                target="vault_client",
+                rule="skips TLS certificate verification",
+            ),
         )
 
     # ....................... #

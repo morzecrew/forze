@@ -7,13 +7,12 @@ requires the address — so this adds one thing: it can mount on an application'
 
 from datetime import timedelta
 from typing import Self
-from urllib.parse import urlsplit
 
 from pydantic import BaseModel, SecretStr, model_validator
 
 from forze.base.settings import configured_fields, require
 
-from ._net import is_loopback
+from ._net import checked_url
 from .kernel.client import VaultConfig
 
 # ----------------------- #
@@ -34,44 +33,6 @@ CLIENT_FIELDS = (
 is ``None`` by default and dropped when unset, so the defaults live in
 :class:`VaultConfig` and cannot drift out of a second copy here.
 """
-
-# ....................... #
-
-
-def _checked_url(url: str) -> str:
-    """*url*, or a message saying why it cannot address a Vault.
-
-    Shared by the validator and by :attr:`VaultSettings.config` on purpose. The validator
-    is what gives an operator the error at load; the call from ``config`` is what makes the
-    rule hold for the object's whole life, since pydantic does not re-run a validator when
-    a field is assigned.
-
-    :raises ValueError: when the URL cannot address a Vault.
-    """
-
-    parts = urlsplit(url)
-
-    if parts.scheme not in ("http", "https"):
-        raise ValueError("Vault url must start with https:// (or http:// on loopback)")
-
-    if not parts.hostname:
-        raise ValueError("Vault url must name a host")
-
-    # `parts.port` parses lazily, so an out-of-range port sits in the settings object until
-    # something reads it — which is the client, reporting it as its own problem.
-    try:
-        _ = parts.port
-    except ValueError as error:
-        raise ValueError("Vault url has an invalid port") from error
-
-    if parts.scheme == "http" and not is_loopback(parts.hostname):
-        raise ValueError(
-            f"Vault url must be https:// for {parts.hostname} — http:// would put the "
-            f"token and every secret Vault returns on the wire"
-        )
-
-    return url
-
 
 # ....................... #
 
@@ -107,7 +68,8 @@ class VaultSettings(BaseModel):
 
     verify: bool | str | None = None
     """``True`` to verify TLS with the system trust store, a path to verify against a
-    private CA, ``False`` to skip verification — which is a development-only shape."""
+    private CA, ``False`` to skip verification — which is a development-only shape: towards
+    a remote host it is logged as a warning, and a production posture refuses it."""
 
     timeout: timedelta | None = None
     renew_token: bool | None = None
@@ -131,9 +93,8 @@ class VaultSettings(BaseModel):
         ``http://127.0.0.1:8200``, and a packet that never leaves the machine is not a
         cleartext transmission. Anything else must be ``https``.
 
-        :attr:`config` re-checks the same rule, because pydantic does not re-run a
-        validator when a field is assigned — so this alone would hold for one instant
-        rather than for the object's life.
+        :class:`VaultConfig` holds the same rule, so it outlives an assignment, which
+        pydantic does not re-validate: :attr:`config` refuses a URL assigned after load.
         """
 
         # Blank counts as unset, not as a bad scheme: `config` refuses it with the message
@@ -143,7 +104,7 @@ class VaultSettings(BaseModel):
         if not url:
             return self
 
-        _checked_url(url)
+        checked_url(url)
 
         return self
 
@@ -157,11 +118,12 @@ class VaultSettings(BaseModel):
         class, and putting it in the serialized shape would make ``model_dump`` fail on a
         settings object that is otherwise fine.
 
-        :raises CoreException: ``configuration`` when :attr:`url` is unset.
+        :raises CoreException: ``configuration`` when :attr:`url` is unset, or is not
+            ``https://`` or a loopback ``http://``.
         """
 
         return VaultConfig(
-            url=_checked_url(require(self.url, service="Vault", setting="url")),
+            url=require(self.url, service="Vault", setting="url"),
             token=self.token,
             **configured_fields(self, CLIENT_FIELDS),
         )
