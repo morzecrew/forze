@@ -16,6 +16,7 @@ from forze.application.contracts.crypto import (
 )
 from forze.application.contracts.tenancy import TenantIdentity
 from forze.application.integrations.crypto import Keyring
+from forze.base.crypto import DEFAULT_MAX_CHUNK_SIZE
 from forze.base.exceptions import CoreException, ExceptionKind
 from forze_mock import MockKeyManagement
 
@@ -163,9 +164,27 @@ async def test_foreign_tenant_key_id_is_rejected_before_unwrap() -> None:
 async def test_bad_chunk_size_rejected() -> None:
     ring = _keyring()
 
+    for bad in (0, DEFAULT_MAX_CHUNK_SIZE + 1):
+        with pytest.raises(CoreException) as ei:
+            await _seal(ring, b"data", chunk_size=bad)
+        assert ei.value.code == "core.crypto.chunked_bad_chunk_size"
+
+
+async def test_writes_stay_capped_when_the_reader_ceiling_is_raised() -> None:
+    ring = _keyring(max_chunk_size=DEFAULT_MAX_CHUNK_SIZE * 2)
+
     with pytest.raises(CoreException) as ei:
-        await _seal(ring, b"data", chunk_size=0)
+        await _seal(ring, b"data", chunk_size=DEFAULT_MAX_CHUNK_SIZE + 1)
     assert ei.value.code == "core.crypto.chunked_bad_chunk_size"
+
+
+@pytest.mark.parametrize("ceiling", [0, (1 << 32)])
+def test_keyring_refuses_a_reader_ceiling_outside_the_wire_range(ceiling: int) -> None:
+    with pytest.raises(CoreException) as ei:
+        _keyring(max_chunk_size=ceiling)
+
+    assert ei.value.code == "core.crypto.chunked_bad_chunk_size"
+    assert ei.value.kind is ExceptionKind.CONFIGURATION
 
 
 async def test_trailing_bytes_after_final_are_rejected() -> None:

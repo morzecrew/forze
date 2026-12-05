@@ -5,6 +5,7 @@ require_kafka()
 # ....................... #
 
 import asyncio
+import ssl
 from collections.abc import Mapping, Sequence
 from contextlib import suppress
 from typing import Any, final
@@ -21,12 +22,39 @@ from .._logger import logger
 from ..rebalance import KafkaCommitRebalanceListener
 from .errors import exc_interceptor
 from .port import KafkaClientPort
-from .value_objects import KafkaConfig
+from .value_objects import TLS_PROTOCOLS, KafkaConfig
 
 # ----------------------- #
 
 _ConsumerKey = tuple[str, str, tuple[str, ...]]
 """Pool key for a data-plane consumer: ``(group, member, sorted topics)``."""
+
+
+# ....................... #
+
+
+def _tls_context(config: KafkaConfig) -> ssl.SSLContext | None:
+    """Build the client TLS context for ``SSL`` / ``SASL_SSL``; ``None`` for the plaintext protocols.
+
+    The context verifies the broker's certificate chain and hostname, against ``ssl_cafile``
+    when it is set and the system trust store otherwise.
+
+    :param config: The client configuration.
+    :returns: A verifying context, or ``None`` when the protocol does not use TLS.
+    :raises CoreException: ``configuration`` when ``ssl_cafile`` cannot be loaded.
+    """
+
+    if config.security_protocol not in TLS_PROTOCOLS:
+        return None
+
+    try:
+        return ssl.create_default_context(cafile=config.ssl_cafile)
+
+    except OSError as error:  # ssl.SSLError included
+        raise exc.configuration(
+            "Kafka ssl_cafile cannot be loaded as a PEM CA certificate file",
+            details={"ssl_cafile": config.ssl_cafile, "error": str(error)},
+        ) from error
 
 
 # ....................... #
@@ -47,6 +75,7 @@ class KafkaClient(KafkaClientPort):
 
     __bootstrap: str = attrs.field(default="", init=False)
     __config: KafkaConfig = attrs.field(factory=KafkaConfig, init=False)
+    __ssl_context: ssl.SSLContext | None = attrs.field(default=None, init=False)
     __producer: AIOKafkaProducer | None = attrs.field(default=None, init=False)
     __admin: AIOKafkaAdminClient | None = attrs.field(default=None, init=False)
     __consumers: dict[_ConsumerKey, AIOKafkaConsumer] = attrs.field(factory=dict, init=False)
@@ -65,6 +94,7 @@ class KafkaClient(KafkaClientPort):
         async def setup() -> None:
             self.__bootstrap = bootstrap_servers
             self.__config = config
+            self.__ssl_context = _tls_context(config)
 
             producer = AIOKafkaProducer(
                 bootstrap_servers=bootstrap_servers,
@@ -140,6 +170,9 @@ class KafkaClient(KafkaClientPort):
 
     def __security_kwargs(self) -> dict[str, Any]:
         kwargs: dict[str, Any] = {"security_protocol": self.__config.security_protocol}
+
+        if self.__ssl_context is not None:
+            kwargs["ssl_context"] = self.__ssl_context
 
         if self.__config.sasl_mechanism is not None:  # pragma: no cover - needs a SASL broker
             kwargs["sasl_mechanism"] = self.__config.sasl_mechanism

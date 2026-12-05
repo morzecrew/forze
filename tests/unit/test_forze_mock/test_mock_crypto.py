@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import pytest
+from pydantic import BaseModel
+
 from forze.application.contracts.crypto import (
     AeadDepKey,
     AesGcmAead,
@@ -12,7 +15,16 @@ from forze.application.contracts.crypto import (
     KeyringDepKey,
     StaticKeyDirectory,
 )
+from forze.application.contracts.deps import DepKey, Deps
+from forze.application.execution import (
+    CryptoDepsModule,
+    Exempt,
+    ProductionPosture,
+    build_runtime,
+)
 from forze.application.integrations.crypto import Keyring
+from forze.base.exceptions import CoreException
+from forze_kms.local import LocalKeyManagement
 from forze_mock import MockDepsModule, MockKeyManagement
 from tests.support.execution_context import context_from_modules
 
@@ -54,3 +66,97 @@ async def test_envelope_cipher_round_trips_through_resolved_deps() -> None:
     blob = await cipher.encrypt(b"top secret", key_ref=KeyRef(key_id="cmk"))
 
     assert await cipher.decrypt(blob) == b"top secret"
+
+
+# ....................... #
+
+
+class _Settings(BaseModel):
+    env: str | None = None
+
+
+def _posture(env: str | None, *exempt: Exempt) -> ProductionPosture:
+    return ProductionPosture(
+        settings=_Settings(env=env),
+        environment="env",
+        non_production=frozenset({"dev", "test"}),
+        exempt=exempt,
+    )
+
+
+def _mock_crypto_module() -> CryptoDepsModule:
+    return CryptoDepsModule(
+        kms=MockKeyManagement(),
+        directory=StaticKeyDirectory(KeyRef(key_id="cmk")),
+    )
+
+
+class TestMockKeyManagementUnderAPosture:
+    def test_it_reports_one_finding(self) -> None:
+        assert [f.render() for f in MockKeyManagement().posture_findings()] == [
+            "key_management:mock: is MockKeyManagement, a test-only key backend"
+        ]
+
+    @pytest.mark.parametrize("env", [None, "production"], ids=["unset", "production"])
+    def test_production_refuses_the_mock_module(self, env: str | None) -> None:
+        with pytest.raises(CoreException) as caught:
+            build_runtime(MockDepsModule(), posture=_posture(env))
+
+        assert caught.value.code == "production_posture_refused"
+        assert "key_management:mock" in caught.value.summary
+
+    def test_production_refuses_it_in_the_crypto_module(self) -> None:
+        with pytest.raises(CoreException) as caught:
+            build_runtime(_mock_crypto_module(), posture=_posture("production"))
+
+        assert caught.value.code == "production_posture_refused"
+        assert "key_management:mock" in caught.value.summary
+
+    def test_production_refuses_it_in_built_deps(self) -> None:
+        with pytest.raises(CoreException) as caught:
+            build_runtime(deps=_mock_crypto_module()(), posture=_posture("production"))
+
+        assert "key_management:mock" in caught.value.summary
+
+    @pytest.mark.parametrize("holder", ["keyring", "envelope_cipher"])
+    def test_production_refuses_it_inside_a_cipher_in_built_deps(self, holder: str) -> None:
+        directory = StaticKeyDirectory(KeyRef(key_id="cmk"))
+        cipher = (
+            Keyring(kms=MockKeyManagement(), aead=AesGcmAead(), directory=directory)
+            if holder == "keyring"
+            else EnvelopeCipher(kms=MockKeyManagement(), aead=AesGcmAead())
+        )
+
+        with pytest.raises(CoreException) as caught:
+            build_runtime(
+                deps=Deps.plain({DepKey[object]("app.cipher"): cipher}),
+                posture=_posture("production"),
+            )
+
+        assert "key_management:mock" in caught.value.summary
+
+    def test_a_keyring_over_a_real_key_backend_reports_nothing(self) -> None:
+        keyring = Keyring(
+            kms=LocalKeyManagement(keys={"cmk": b"k" * 32}),
+            aead=AesGcmAead(),
+            directory=StaticKeyDirectory(KeyRef(key_id="cmk")),
+        )
+
+        assert keyring.posture_findings() == ()
+
+    def test_outside_production_it_boots(self) -> None:
+        build_runtime(MockDepsModule(), posture=_posture("test"))
+        build_runtime(_mock_crypto_module(), posture=_posture("dev"))
+
+    def test_an_exemption_lets_it_boot(self) -> None:
+        exempt = Exempt(target="key_management:mock", reason="demo deployment, no real data")
+
+        build_runtime(MockDepsModule(), posture=_posture("production", exempt))
+
+    def test_a_real_key_backend_over_the_mock_fallback_boots(self) -> None:
+        real = CryptoDepsModule(
+            kms=LocalKeyManagement(keys={"cmk": b"k" * 32}),
+            directory=StaticKeyDirectory(KeyRef(key_id="cmk")),
+        )
+
+        build_runtime((MockDepsModule(), real), posture=_posture("production"))

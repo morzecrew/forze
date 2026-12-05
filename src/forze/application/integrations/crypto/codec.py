@@ -24,6 +24,7 @@ is not an envelope is passed through untouched, tolerating legacy plaintext.
 
 import base64
 import binascii
+import string
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from typing import (
     Any,
@@ -76,6 +77,24 @@ _AEAD_AUTH_FAILED_CODE = "core.crypto.aead_auth_failed"
 """Code raised by the AEAD when a tag check fails (see ``forze.base.crypto.ciphers``).
 The decrypt path treats *only* this as a signal to retry with the legacy (pre-record-id)
 AAD during a binding migration — any other failure (e.g. ``cipher_not_warm``) propagates."""
+
+
+_SIV_MIN_CIPHERTEXT = 17
+"""Shortest searchable ciphertext: AES-SIV's 16-byte synthetic IV plus one byte of JSON."""
+
+_HEX_DIGITS = frozenset(string.hexdigits)
+
+
+def _looks_like_siv_ciphertext(value: str, decoded: bytes) -> bool:
+    """Whether a valid-base64 searchable value has the shape of its ciphertext.
+
+    Searchable ciphertext decodes to at least :data:`_SIV_MIN_CIPHERTEXT` bytes, and its
+    base64 is practically never hex digits alone. A shorter value, or a hex identifier (a
+    digest, an object id), is therefore legacy plaintext, while a value of the ciphertext's
+    shape that fails to authenticate is a failure to surface, not plaintext.
+    """
+
+    return len(decoded) >= _SIV_MIN_CIPHERTEXT and not _HEX_DIGITS.issuperset(value)
 
 
 def _maybe_envelope(value: str) -> bytes | None:
@@ -541,7 +560,13 @@ class EncryptingModelCodec[T](ModelCodec[T, Any]):
                         # Valid base64 but not our authentic ciphertext: a tamper /
                         # plaintext signal post-migration, not a legacy row.
                         raise self._reject_plaintext(field) from error
-                    continue  # valid base64 but not our ciphertext → legacy plaintext
+
+                    if _looks_like_siv_ciphertext(value, ciphertext):
+                        # Ciphertext under another key, tenant or field, or altered:
+                        # surfaced, never handed back as the field's value.
+                        raise
+
+                    continue  # valid base64 without the ciphertext's shape → legacy plaintext
 
                 if out is None:
                     out = dict(mapping)

@@ -424,7 +424,9 @@ What a `KeyRef.key_id` names, per provider:
   The self-hosted backend has no key versions at all: rotating it *is* replacing
   the key ([above](#self-hosted-keys-no-cloud)).
 - **Data-key length** is `dek_bytes` on the adapter — 32 bytes (AES-256) by
-  default, matching the keyring's AEAD; 16 selects AES-128.
+  default, the only length the shipped ciphers seal under. 16 (AES-128) suits only
+  an AEAD built for 128-bit keys; values already sealed under a 16-byte key still
+  decrypt.
 - **Teardown is opt-in and never immediate.** `deprovision` does nothing unless you
   set `allow_deletion=True` — destroying a KEK makes every value wrapped under it
   unrecoverable. Even then the platform protects you: AWS drops the alias and

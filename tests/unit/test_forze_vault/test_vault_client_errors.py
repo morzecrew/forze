@@ -6,10 +6,11 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from forze.base.exceptions import CoreException
+from forze.base.exceptions import CoreException, ExceptionKind
 
 pytest.importorskip("hvac")
 
+import hvac
 from hvac.exceptions import InvalidPath, VaultError
 
 from forze.application.contracts.secrets import SecretRef
@@ -173,3 +174,19 @@ async def test_the_backend_text_stays_out_of_the_summary(
 
     assert _LEAK not in str(ei.value)
     assert ei.value.details == {"error": str(error)}
+
+
+# ....................... #
+
+
+@pytest.mark.asyncio
+async def test_a_sign_parameter_hvac_refuses_is_configuration() -> None:
+    """hvac validates sign parameters before any request, so another attempt cannot help."""
+
+    client = VaultClient(config=VaultConfig(url="http://127.0.0.1:8200", token="t"))
+    client._client = hvac.Client(url="http://127.0.0.1:8200", token="t")
+
+    with pytest.raises(CoreException) as ei:
+        await client.transit_sign("k", b"data", hash_algorithm="md5")
+
+    assert ei.value.kind is ExceptionKind.CONFIGURATION

@@ -13,12 +13,13 @@ provisioned key and the encrypt-path key can never drift. Default ``key_type`` i
 ``ecdsa-p256`` for a per-tenant signing key.
 """
 
-from typing import Literal, final
+from typing import Literal, final, get_args
 
 import attrs
 
 from forze.application.contracts.crypto import KeyDirectoryPort
 from forze.application.contracts.tenancy import TenantIdentity, TenantProvisionerPort
+from forze.base.exceptions import exc
 
 from ..kernel.client import VaultClientPort
 
@@ -26,7 +27,6 @@ from ..kernel.client import VaultClientPort
 
 VaultTransitKeyType = Literal[
     # Symmetric — support ``generate_data_key`` (envelope encryption / the KMS path).
-    "aes128-gcm96",
     "aes256-gcm96",
     "chacha20-poly1305",
     # Asymmetric — signing keys (per-tenant JWT/BYOK signing).
@@ -38,8 +38,8 @@ VaultTransitKeyType = Literal[
     "ecdsa-p521",
     "ed25519",
 ]
-"""Vault Transit key types Forze provisions. Symmetric types back data-key generation;
-asymmetric types back signing."""
+"""Vault Transit key types Forze provisions: those ``hvac`` creates. Symmetric types back
+data-key generation; asymmetric types back signing."""
 
 
 @final
@@ -65,6 +65,15 @@ class VaultTransitTenantProvisioner(TenantProvisionerPort):
 
     allow_deletion: bool = False
     """When ``True``, ``deprovision`` deletes the tenant's key (destructive). Default off."""
+
+    # ....................... #
+
+    def __attrs_post_init__(self) -> None:
+        if self.key_type not in get_args(VaultTransitKeyType):
+            raise exc.configuration(
+                f"VaultTransitTenantProvisioner supports {list(get_args(VaultTransitKeyType))}, "
+                f"got {self.key_type!r}.",
+            )
 
     # ....................... #
 

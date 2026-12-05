@@ -6,10 +6,10 @@ summary: Every encryptable surface — coverage, reach, searchability, AAD bindi
 
 The narrative is in [Encryption](../identity-tenancy-enc/encryption.md); this is the
 exhaustive surface. Forze uses envelope encryption — a KMS-held KEK wraps short-lived
-DEKs; every ciphertext is an `EncryptedEnvelope` bound to associated data (AAD) that
-includes at least the tenant. Coverage is **opt-in per spec** and **fail-closed**: a
-surface that marks something for encryption but finds no keyring refuses to persist
-plaintext.
+DEKs; every ciphertext is an `EncryptedEnvelope` bound to associated data (AAD), which
+includes the tenant wherever the surface has one. Coverage is **opt-in per spec**, except on
+the [stores that seal by default](#sealed-by-default), and **fail-closed**: a surface that
+marks something for encryption but finds no keyring refuses to persist plaintext.
 
 ## Field-level surfaces (one shared policy)
 
@@ -48,7 +48,8 @@ table.
 - **`searchable` needs a stable root** (`deterministic_root` on the crypto module);
   rotate with `deterministic_previous_root` overlap + `reencrypt_documents`.
 - **Migration tolerance:** legacy plaintext in a sealed field passes through on read by
-  default (zero-downtime backfill). Set `reject_plaintext=True` on the policy once the
+  default (zero-downtime backfill), except a searchable value shaped like its ciphertext,
+  which raises when it fails to authenticate. Set `reject_plaintext=True` on the policy once the
   backfill is done — an unencrypted or unauthentic value then raises
   `core.crypto.plaintext_rejected` on every plane sharing the policy.
 
@@ -60,6 +61,10 @@ table.
 | Outbox | whole payload (`OutboxEncryptionTier`) | `none` / `at_rest` (relay decrypts before publish) / `end_to_end` (consumer decrypts after dedup) | Postgres / Mongo store → any transport |
 | Direct queue / stream / pub-sub | whole payload | `none` / `end_to_end` only (no store, so no `at_rest`) | SQS, RabbitMQ, Redis, Kafka, Inngest |
 | Idempotency result | whole cached result (`encrypt_result=True`) | at rest (sealed on commit, opened on replay; metadata stays plaintext) | Redis, Postgres |
+| Document cache | the cached body of a document whose spec field-encrypts, automatically | at rest in the cache (the early-refresh metadata stays plaintext; the in-process L1 holds live objects) | Postgres, Mongo, Firestore when a keyring is wired; SQLite always |
+| Durable runs and steps | run input and output (`encrypt=True` on the run config), step results (`encrypt=True` on the step config) | at rest | Postgres, Mongo |
+| Durable events | whole event payload (`DurableFunctionEventSpec(encrypt=True)`); the `_forze` context envelope stays plaintext | sender to handler — Inngest sees only the sealed payload | Inngest |
+| Temporal payloads | every workflow and activity payload — inputs, outputs, signals, queries (`TemporalConfig(encrypt_payloads=True)`) | client-side — sealed on the wire and in Temporal's datastore | Temporal |
 
 - **Object storage caveat:** multipart / presigned uploads are **blocked** when a route
   encrypts — the client would write bytes the app never sees, landing as plaintext. A
@@ -74,13 +79,42 @@ table.
   published directly, across every transport. Legacy plaintext rows still relay.
 - **Idempotency AAD:** `(tenant, op:key)` with a length-prefixed id so `(op, key)`
   boundaries can't collide.
+- **Document cache:** sealed under the document's tenant and id, by the keyring the document
+  uses, so a field-encrypting document is not re-exposed in the cache. Legacy plaintext
+  entries still read.
+- **Durable AAD and wiring:** run payloads bind `(tenant, run:slot)` and step results
+  `(tenant, run:step)`; Inngest events bind `(tenant)` only, since an event carries no
+  reliable id. Temporal binds a constant domain and no tenant, because the worker decodes
+  with no ambient context; with per-tenant keys, the key recorded in the envelope keeps
+  tenants apart. Each refuses to run without a keyring — `core.configuration` for the run
+  and step stores, `core.durable.encryption_wiring` for Inngest,
+  `core.temporal.encryption_wiring` for Temporal — and passes a payload it did not seal
+  through unchanged.
+
+## Sealed by default
+
+These stores seal without being asked: they hold credentials, or are an app's own embedded
+files. Turning sealing off, where it can be turned off at all, takes an explicit statement.
+
+| Surface | Sealed | Off switch | AAD | Fail-closed code | Backends |
+|---------|--------|------------|-----|------------------|----------|
+| Rotating credentials | the credential `payload`; `expires_at` stays readable | `encrypt=False` with `acknowledge_plaintext=True` | `(tenant, ref)` | `core.configuration` | Postgres, Mongo, mock |
+| TOTP secrets | each enrolled secret | `TotpConfig(acknowledge_plaintext=True)` | the principal, no tenant — enrolment and login run under different tenants | `totp_keyring_missing` | the authn module's credential documents |
+| SQLite documents and counters | every row, and every cached document body | none | `(file, kind, spec, record)`, no tenant — the rows are deployment-wide | `core.crypto.payload_cipher_missing` | SQLite |
+| Series | every row (`encryption="at_rest"`, the default) | `SeriesSpec(encryption="none")`, refused under a `required_reach` floor | `(series, tier, instant)`, no tenant | `core.crypto.payload_cipher_missing` | SQLite, mock |
+
+- **Rotating credentials** need no migration to turn sealing on: an unsealed payload reads,
+  and is sealed on its next write.
+- **TOTP, SQLite and series** never pass plaintext through: a sealed TOTP adapter refuses a
+  plain row, a SQLite row that does not open is refused and left untouched, and a series
+  file that does not open is set aside whole.
 
 ## Not encrypted
 
 | Surface | State | Note |
 |---------|-------|------|
 | Inbox | dedup records (id + tenant) stored plaintext | dedup keys on the id, not the payload; works across encrypted and plaintext messages |
-| General cache | plaintext | the `CachePort` / L1 cache have no encryption flag; only **idempotency results** and **search result-snapshots** are sealed |
+| General cache | plaintext | the `CachePort` / L1 cache have no encryption flag; the **document cache** of a field-encrypting spec, **idempotency results** and **search result-snapshots** are sealed (above) |
 
 ## Keys & enforcement
 
@@ -103,8 +137,9 @@ table.
   data. (`DataKey.key_version` records the version only where the provider reports one.)
   The self-hosted `LocalKeyManagement` is the exception by design: it wraps under
   operator-supplied 32-byte master keys held **in the process**, so your secret delivery is
-  its whole trust model, and the rotation overlap needs the outgoing key kept in the key map
-  (not just the directory) until the sweep finishes.
+  its whole trust model. It has no key versions, so rotation is by key replacement, and the
+  overlap needs the outgoing key kept in the key map (not just the directory) until the
+  sweep finishes.
 
     | Backend | Package | `KeyManagementPort` |
     |---------|---------|---------------------|
@@ -112,14 +147,12 @@ table.
     | AWS KMS | `forze[kms-aws]` | `AwsKmsKeyManagement` |
     | Google Cloud KMS | `forze[kms-gcp]` | `GcpKmsKeyManagement` |
     | Yandex Cloud KMS | `forze[kms-yc]` | `YcKmsKeyManagement` |
-    | Self-hosted local | — (no extra) | `LocalKeyManagement` |
     | Self-hosted (in-process master keys) | core, no extra | `LocalKeyManagement` |
 
-    The self-hosted backend is the one exception to "the KEK is held outside the app":
-    its master keys live in process memory — the operator's host is the trust boundary,
-    and rotation is by key replacement (it has no versions). `MockKeyManagement` is
-    **dev/test only** (it protects nothing). Any other KMS — Azure, an HSM — is a custom
-    `KeyManagementPort`. See [KMS backends](../integrations/kms.md).
+    `MockKeyManagement` is **dev/test only**: it protects nothing, and a
+    [production posture](../running-in-prod/production-posture.md) refuses it. Any other
+    KMS — Azure, an HSM — is a custom `KeyManagementPort`. See
+    [KMS backends](../integrations/kms.md).
 - **`required_encryption` floor:** set it on a deps module and wiring refuses to assemble
   any surface whose derived coverage is weaker — a fail-closed floor checked once at
   startup. See [Encryption → Declaring a minimum](../identity-tenancy-enc/encryption.md#declaring-a-minimum).

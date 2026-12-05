@@ -2,12 +2,16 @@
 
 from datetime import timedelta
 from typing import final
+from urllib.parse import urlsplit
 
 import attrs
 from pydantic import SecretStr
 
 from forze.base.exceptions import exc
 from forze.base.serialization.pydantic import pydantic_secret_converter
+from forze_vault.kernel._logger import logger
+
+from ..._net import checked_url, is_loopback
 
 # ----------------------- #
 
@@ -18,7 +22,8 @@ class VaultConfig:
     """Connection and retry settings for :class:`~forze_vault.kernel.client.VaultClient`."""
 
     url: str
-    """Vault API base URL."""
+    """Vault API base URL. Must be ``https://``, except to a loopback address, which
+    ``vault server -dev`` listens on — the same rule as :class:`~forze_vault.VaultSettings`."""
 
     token: SecretStr = attrs.field(repr=False, converter=pydantic_secret_converter)
     """Vault token used for authentication."""
@@ -36,7 +41,10 @@ class VaultConfig:
     """Optional Vault enterprise namespace."""
 
     verify: bool | str = True
-    """TLS verification flag or path to a CA bundle."""
+    """``True`` to verify TLS against ``requests``' CA bundle (certifi's, or ``REQUESTS_CA_BUNDLE``), a path to verify against a
+    private CA, or ``False`` to skip verification. ``False`` towards a remote host logs a
+    warning when the config is built, and a production posture refuses it (target
+    ``vault_client``)."""
 
     timeout: timedelta = timedelta(seconds=30)
     """HTTP timeout."""
@@ -71,9 +79,37 @@ class VaultConfig:
 
     # ....................... #
 
+    @property
+    def skips_tls_verification(self) -> bool:
+        """Whether the client would accept any certificate from a remote Vault: :attr:`verify`
+        is ``False`` and the address is not loopback."""
+
+        return self.verify is False and not is_loopback(urlsplit(self.url).hostname)
+
+    # ....................... #
+
     def __attrs_post_init__(self) -> None:
+        try:
+            checked_url(self.url)
+        except ValueError as error:
+            raise exc.configuration(str(error)) from error
+
+        # A path, when given, must name a CA bundle.
+        if isinstance(self.verify, str) and not self.verify.strip():
+            raise exc.configuration("Vault verify must be True, False or a CA bundle path")
+
         if self.timeout.total_seconds() <= 0:
             raise exc.configuration("Timeout must be positive")
 
         if self.renew_interval is not None and self.renew_interval.total_seconds() <= 0:
             raise exc.configuration("Renew interval must be positive")
+
+        if self.skips_tls_verification:
+            logger.warning(
+                "vault.client.unverified_tls",
+                host=urlsplit(self.url).hostname,
+                detail=(
+                    "the Vault client accepts any certificate from a remote host; set verify "
+                    "to True or to a CA bundle path outside development"
+                ),
+            )

@@ -54,7 +54,10 @@ class PostgresSettings(EndpointSettings):
     model here means the same thing by ``ssl`` — Neo4j's ``+s``, Redis's ``rediss://`` —
     and Postgres was the one place where it did not.
 
-    Verification reads the system trust store unless ``PGSSLROOTCERT`` names a CA bundle.
+    Verification reads libpq's default CA file, ``~/.postgresql/root.crt``, unless
+    ``PGSSLROOTCERT`` names another; ``PGSSLROOTCERT=system`` (libpq 16 or later) reads the
+    system trust store. If the file is missing and ``PGSSLROOTCERT`` is unset, libpq refuses
+    the connection.
     A deployment that genuinely wants weaker TLS — a self-signed development server —
     leaves this off and sets ``PGSSLMODE`` itself: off appends nothing, so libpq's own
     resolution stands, and a URI parameter would have overridden it.

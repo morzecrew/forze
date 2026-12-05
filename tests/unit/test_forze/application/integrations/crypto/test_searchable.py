@@ -258,3 +258,36 @@ def test_searchable_decode_tolerates_legacy_plaintext() -> None:
     restored = codec.decode_mapping({"id": "2", "email": "legacy@example.com"})
 
     assert restored.email == "legacy@example.com"
+
+
+def test_searchable_decode_refuses_an_unauthentic_ciphertext_by_default() -> None:
+    """A stored value shaped like searchable ciphertext that fails to authenticate (another
+    root, tenant or field, or altered bytes) raises even in the default mode — it is never
+    handed back as the field's plaintext."""
+
+    stored = _codec(_det()).encode_persistence_mapping(_Profile(id="1", email="a@x.com"))
+    other_root = DeterministicFieldCipher(root=b"another-stable-root-secret-32-b!")
+    other_tenant = TenantIdentity(tenant_id=uuid4())
+
+    for codec in (_codec(other_root), _codec(_det(), tenant=other_tenant)):
+        with pytest.raises(CoreException) as ei:
+            codec.decode_mapping(stored)
+
+        assert ei.value.code == "core.crypto.deterministic_auth_failed"
+        assert ei.value.kind is ExceptionKind.VALIDATION
+
+
+@pytest.mark.parametrize(
+    "legacy",
+    [
+        "John",  # valid base64, too short to be ciphertext
+        "c29tZSB0ZXh0IGhlcmU=",  # valid base64, too short to be ciphertext
+        "507f1f77bcf86cd799439011",  # a hex object id
+        "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",  # a hex digest
+    ],
+)
+def test_searchable_decode_reads_base64_shaped_legacy_plaintext_by_default(legacy: str) -> None:
+    """Legacy plaintext that happens to be valid base64 still reads in the default mode when it
+    lacks the shape of searchable ciphertext."""
+
+    assert _codec(_det()).decode_mapping({"id": "1", "email": legacy}).email == legacy
