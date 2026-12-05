@@ -1,6 +1,7 @@
 """Unit tests for :class:`~forze_bigquery.kernel.client.BigQueryClient`."""
 
 import asyncio
+import os
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
@@ -38,6 +39,109 @@ async def test_close_unlinks_owned_service_file() -> None:
 
     assert credential_path.path is not None
     assert not Path(credential_path.path).exists()
+
+
+# ....................... #
+# Emulator host
+
+
+async def _initialized(
+    env: dict[str, str], config: BigQueryConfig | None = None
+) -> BigQueryClient:
+    client = BigQueryClient()
+
+    with patch.dict(os.environ, env):
+        await client.initialize("test-project", config=config)
+
+    return client
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "emulator_host",
+    ["http://localhost:9050", "http://127.0.0.2:9050", "http://[::1]:9050", "localhost:9050"],
+)
+async def test_a_loopback_emulator_host_is_reached_without_credentials(
+    emulator_host: str,
+) -> None:
+    client = await _initialized({"BIGQUERY_EMULATOR_HOST": emulator_host})
+
+    try:
+        assert client.job()._api_is_dev is True
+        assert client.table("d", "t")._api_is_dev is True
+        assert client.job()._api_root == emulator_host
+
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_a_remote_https_emulator_host_keeps_credentials() -> None:
+    client = await _initialized({"BIGQUERY_EMULATOR_HOST": "https://bq.internal.example/"})
+
+    try:
+        for api in (client.job(), client.table("d", "t")):
+            assert api._api_is_dev is False
+            assert api._api_root == "https://bq.internal.example"
+
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("emulator_host", ["http://bq-emulator:9050", "bq-emulator:9050"])
+async def test_a_remote_plaintext_emulator_host_needs_the_named_opt_in(
+    emulator_host: str,
+) -> None:
+    client = BigQueryClient()
+
+    with patch.dict(os.environ, {"BIGQUERY_EMULATOR_HOST": emulator_host}):
+        with pytest.raises(CoreException) as caught:
+            await client.initialize("test-project")
+
+    assert caught.value.code == "bigquery_emulator_cleartext"
+    assert "allow_insecure_emulator" in str(caught.value)
+
+    # Nothing was opened, so a corrected retry starts clean.
+    with pytest.raises(CoreException):
+        client.job()
+
+
+@pytest.mark.asyncio
+async def test_a_remote_emulator_host_named_by_the_opt_in_is_an_emulator_and_warns(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    spy = MagicMock()
+    monkeypatch.setattr("forze_bigquery.kernel.client.client.logger", spy)
+
+    client = await _initialized(
+        {"BIGQUERY_EMULATOR_HOST": "http://bq-emulator:9050"},
+        BigQueryConfig(allow_insecure_emulator=True),
+    )
+
+    try:
+        assert client.job()._api_is_dev is True
+        spy.warning.assert_called_once()
+        assert spy.warning.call_args.args == ("bigquery.insecure_emulator",)
+
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_an_emulator_host_set_after_startup_does_not_change_the_service() -> None:
+    client = await _initialized({"BIGQUERY_EMULATOR_HOST": ""})
+
+    try:
+        with patch.dict(os.environ, {"BIGQUERY_EMULATOR_HOST": "bq-emulator:9050"}):
+            job = client.job()
+
+        assert job._api_is_dev is False
+        assert job._api_root == "https://www.googleapis.com/bigquery/v2"
+        assert client.api_root is None
+
+    finally:
+        await client.close()
 
 
 @pytest.mark.asyncio

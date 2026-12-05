@@ -69,4 +69,9 @@ lifecycle = LifecyclePlan.from_steps(bigquery_lifecycle_step(project_id="my-proj
   `maximum_bytes_billed` ([analytics](../reference/contracts/analytics.md)). A query
   timeout is whole seconds. The wait is one deadline across the query call, the job
   polling and the results, counted in wall time, not polls.
+- **`BIGQUERY_EMULATOR_HOST` on loopback is an emulator**, reached without
+  credentials. Another `https` host keeps them, and another `http` host is refused.
+  For an emulator on another host, such as a compose service, set
+  `allow_insecure_emulator=True` on `BigQueryConfig` (or `BigQuerySettings`);
+  startup then logs a warning.
 - Out of scope: load jobs, `MERGE`, and DDL — manage those externally.

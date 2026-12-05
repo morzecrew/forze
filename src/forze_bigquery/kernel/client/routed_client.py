@@ -77,12 +77,18 @@ class RoutedBigQueryClient(
             prefix=self.credential_file_prefix,
         )
 
-        await client.initialize(
-            creds.project_id,
-            service_file=credential_path.path,
-            service_file_owned=credential_path.owned,
-            config=self.client_config,
-        )
+        # A refused client never takes the key file over, so it is removed here.
+        try:
+            await client.initialize(
+                creds.project_id,
+                service_file=credential_path.path,
+                service_file_owned=credential_path.owned,
+                config=self.client_config,
+            )
+
+        except BaseException:
+            credential_path.release()
+            raise
 
         return client
 
