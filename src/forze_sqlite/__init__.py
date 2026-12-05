@@ -19,6 +19,7 @@ from .adapters import (
     SqliteTxScopeKey,
 )
 from .execution import (
+    SQLITE_CLIENT_CAPABILITY,
     ConfigurableSqliteCounter,
     ConfigurableSqliteDocument,
     ConfigurableSqliteSeries,
@@ -26,6 +27,7 @@ from .execution import (
     SqliteClientDepKey,
     SqliteDepsModule,
     SqliteShutdownHook,
+    sqlite_counter_purge_lifecycle_step,
     sqlite_lifecycle_step,
 )
 from .kernel import SqliteClient, SqliteStore, safe_file_stem
@@ -50,5 +52,7 @@ __all__ = [
     "SqliteCounter",
     "SqliteShutdownHook",
     "sqlite_lifecycle_step",
+    "SQLITE_CLIENT_CAPABILITY",
+    "sqlite_counter_purge_lifecycle_step",
     "safe_file_stem",
 ]
