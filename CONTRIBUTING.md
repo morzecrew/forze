@@ -348,6 +348,9 @@ tests/
   perf/           # benchmarks; run with `just perf` (excluded from `just test` / CI)
 ```
 
+A new crypto call in `src/` needs a row in `tests/unit/crypto_census.toml`; the Crypto census
+check in `just quality` names the site and the file to edit.
+
 Mirror the `src` structure when possible:
 
 ```text
