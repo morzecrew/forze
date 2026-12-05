@@ -209,8 +209,9 @@ class CryptoRequirement:
     """Judge only components whose name starts with this; ``None`` judges every component."""
 
     permitted_suites: frozenset[SuiteId] | None = None
-    """The suites a component may use. ``None`` permits any catalogued suite with the
-    required properties; an empty set permits none."""
+    """The suites a component may use. ``None`` permits any catalogued suite of the
+    requirement's purpose with the required properties; an empty set permits none. A suite
+    of another purpose is never permitted."""
 
     required_properties: frozenset[CryptoProperty] = frozenset()
     """Properties each judged suite must have, counting the record's observed properties;
@@ -224,8 +225,8 @@ class CryptoRequirement:
     requirement that accepts only negotiated or verified evidence."""
 
     legacy_suites: frozenset[SuiteId] = frozenset()
-    """Suites accepted even outside :attr:`permitted_suites`, until
-    :attr:`legacy_allowed_until`."""
+    """Suites accepted outside :attr:`permitted_suites` until :attr:`legacy_allowed_until`,
+    and failed from then on. A suite cannot be in both sets."""
 
     legacy_allowed_until: datetime | None = None
     """When the legacy allowance lapses, timezone-aware. Required, with :attr:`owner`, when
@@ -249,6 +250,11 @@ class CryptoRequirement:
 
         if self.legacy_suites and (until is None or not self.owner):
             raise _declaration_error(f"{where}: legacy_suites needs legacy_allowed_until and owner")
+
+        if self.permitted_suites and self.legacy_suites & self.permitted_suites:
+            raise _declaration_error(
+                f"{where}: a suite is in both permitted_suites and legacy_suites"
+            )
 
 
 # ....................... #
@@ -623,6 +629,11 @@ def _judge(
     if any(suite_id not in SUITE_CATALOGUE for suite_id in judged):
         return "fail", "unknown_suite"
 
+    descriptors = [SUITE_CATALOGUE[SuiteId(suite_id)] for suite_id in judged]
+
+    if any(descriptor.purpose is not requirement.purpose for descriptor in descriptors):
+        return "fail", "suite_not_permitted"
+
     if judged & (requirement.legacy_suites - live_legacy):
         return "fail", "legacy_expired"
 
@@ -632,8 +643,6 @@ def _judge(
 
         if not judged:
             return "unknown", "no_suite"
-
-    descriptors = [SUITE_CATALOGUE[SuiteId(suite_id)] for suite_id in judged]
 
     for descriptor in descriptors:
         for name, value in descriptor.parameters.items():
@@ -694,7 +703,7 @@ def assess(
     Each record is decided by the first check that fails: synthetic, failed verification,
     expiry, evidence level, custody, then its suites (the negotiated one, else the
     configured one, plus every observed suite with a count above zero): uncatalogued,
-    lapsed legacy, not permitted, none while suites are named; then parameters, properties,
+    of another purpose, lapsed legacy, not permitted, none while suites are named; then parameters, properties,
     and last any limitation, which caps a pass at ``unknown`` and never lifts a ``fail``.
 
     :param policy: The policy, or ``None`` for no requirements at all.

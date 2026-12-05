@@ -13833,7 +13833,7 @@ is registered or read at runtime. Row 32 (`OPEN`, the final names) is settled by
 RFC name: none collides with an existing public definition in `src`, and `COMPATIBLE.name` is
 `compatible/1` after §5.5's `pq-standard/1`. No `LOCKED` row was departed from.
 
-**Drift count: 0.** Ten entries, D-619 to D-628, all `spec-gap`. Three move P1 pieces the
+**Drift count: 0.** Thirteen entries, D-619 to D-631, all `spec-gap`; the last three came from a review of the PR. Three move P1 pieces the
 vocabulary cannot use yet into the wiring PR (D-619 to D-621); the rest settle what §5.2, §5.4
 and §5.5 leave open: the descriptor strings the catalogue table omits, which reason wins when
 two judged suites fail differently, a closed `mode`, the order of the assessment's evidence,
@@ -13987,6 +13987,50 @@ Branch coverage of `suites.py`, `assurance.py` and `value_objects.py` is 100%.
   absent; adding the ids to the message failed them.
 - **Class:** `spec-gap`.
 - **Proposed row:** none; row 3 already says unknown ids are refused unechoed.
+
+## D-629 — Naive datetimes are refused in evidence and in `assess`
+
+- **Touches:** §5.4 (`CryptoEvidence.observed_at`, `expires_at`; `assess(..., now=)`); §5.5's
+  `policy_declaration` ("a naive datetime").
+- **Built:** `CryptoEvidence` refuses a naive `observed_at` or `expires_at`, and `assess` refuses
+  a naive `now`, both with `policy_declaration`. Only `legacy_allowed_until` was checked before,
+  so a naive `expires_at` reached `assess` and raised `TypeError` there instead of a finding.
+- **Evidence:** `test_assurance.py::TestConstruction::test_evidence_refuses_a_naive_datetime`
+  and `::test_assess_refuses_a_naive_now`, both red before the change. Raised by a review of the
+  PR.
+- **Class:** `spec-gap`: §5.5 says "a naive datetime" without naming which.
+- **Proposed row:** none; the error reference names the fields.
+
+## D-630 — A suite cannot be both permitted and legacy
+
+- **Touches:** §5.4 (`permitted_suites`, `legacy_suites`, `legacy_allowed_until`) and the
+  step-6 order (D-622).
+- **Built:** `CryptoRequirement` refuses a suite listed in both sets with `policy_declaration`.
+  Step 6 judges a lapsed legacy suite before `permitted_suites`, so such a suite passed until its
+  date and failed after it while still permitted. The field docs now say a legacy suite fails
+  from its date on and cannot also be permitted.
+- **Evidence:** `test_assurance.py::TestConstruction::test_a_suite_both_permitted_and_legacy_is_refused`,
+  red before the change. Raised by a review of the PR.
+- **Class:** `spec-gap`.
+- **Proposed row:** `ASSUMED`: a suite in both `permitted_suites` and `legacy_suites` is a
+  declaration error.
+
+## D-631 — A suite of another purpose is not permitted
+
+- **Touches:** §5.4 step 6; `permitted_suites=None` ("any catalogued suite with the
+  properties"); row 39 (TLS groups catalogued so they read `suite_not_permitted`).
+- **Built:** after the uncatalogued check, a judged suite whose descriptor purpose differs from
+  the requirement's fails with `suite_not_permitted`, so a transport group cannot satisfy a
+  `kem` or `aead_storage` requirement through its properties. `None` now reads as any suite of
+  the requirement's purpose. No new `FindingReason` was added, since the suite is one the
+  requirement does not permit.
+- **Evidence:** `test_assurance.py::TestAssessment::test_a_suite_of_another_purpose_is_not_permitted`
+  (a `pq_kem` requirement over `x25519mlkem768`, and a storage requirement over the same group),
+  red before the change. Raised by a review of the PR.
+- **Class:** `spec-gap`: `CryptoPolicy.require` refuses a key of the wrong purpose, and `assess`
+  had no matching rule for suites.
+- **Proposed row:** `ASSUMED`: `assess` fails a judged suite of a purpose other than the
+  requirement's as `suite_not_permitted`, whatever `permitted_suites` says.
 
 ## Close-out: `LOCKED` rows
 

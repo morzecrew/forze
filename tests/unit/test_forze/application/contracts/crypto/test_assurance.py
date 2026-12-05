@@ -237,6 +237,19 @@ class TestAssessment:
         assert _findings(requirement, seen) == [("fail", "suite_not_permitted")]
         assert _findings(requirement, unseen) == [("pass", "satisfied")]
 
+    def test_a_suite_of_another_purpose_is_not_permitted(self) -> None:
+        kem = _requirement(
+            purpose=CryptoPurpose.KEM,
+            required_properties=frozenset({CryptoProperty.PQ_KEM}),
+        )
+        storage = _requirement()
+
+        hybrid_group = _record(purpose=CryptoPurpose.KEM, configured_suite=HYBRID)
+        group_as_storage = _record(configured_suite=HYBRID)
+
+        assert _findings(kem, hybrid_group) == [("fail", "suite_not_permitted")]
+        assert _findings(storage, group_as_storage) == [("fail", "suite_not_permitted")]
+
     def test_a_record_that_ands_families_passes_with_its_combined_properties(self) -> None:
         root = CryptoRequirement(
             id="signature.root",
@@ -551,6 +564,13 @@ class TestConstruction:
             assess(policy, (_record(),), now=datetime(2027, 3, 1, 12))
 
         _declaration_refused(error)
+
+    def test_a_suite_both_permitted_and_legacy_is_refused(self) -> None:
+        with pytest.raises(CoreException) as error:
+            _requirement(**{**_legacy(NOW), "permitted_suites": frozenset({GCM, CHACHA})})
+
+        _declaration_refused(error)
+        assert "fzev1" not in str(error.value)
 
     def test_a_policy_refuses_repeated_requirement_ids(self) -> None:
         with pytest.raises(CoreException) as error:
