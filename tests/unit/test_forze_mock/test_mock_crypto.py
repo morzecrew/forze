@@ -25,7 +25,7 @@ from forze.application.execution import (
 from forze.application.integrations.crypto import Keyring
 from forze.base.exceptions import CoreException
 from forze_kms.local import LocalKeyManagement
-from forze_mock import MockDepsModule, MockKeyManagement
+from forze_mock import MockDepsModule, MockDeterministicFieldCipher, MockKeyManagement
 from tests.support.execution_context import context_from_modules
 
 # ----------------------- #
@@ -149,14 +149,59 @@ class TestMockKeyManagementUnderAPosture:
         build_runtime(_mock_crypto_module(), posture=_posture("dev"))
 
     def test_an_exemption_lets_it_boot(self) -> None:
+        exempt = (
+            Exempt(target="key_management:mock", reason="demo deployment, no real data"),
+            Exempt(target="deterministic_cipher:mock", reason="demo deployment, no real data"),
+        )
+
+        build_runtime(MockDepsModule(), posture=_posture("production", *exempt))
+
+    def test_a_real_key_backend_and_root_over_the_mock_fallback_boots(self) -> None:
+        real = CryptoDepsModule(
+            kms=LocalKeyManagement(keys={"cmk": b"k" * 32}),
+            directory=StaticKeyDirectory(KeyRef(key_id="cmk")),
+            deterministic_root=b"r" * 32,
+        )
+
+        build_runtime((MockDepsModule(), real), posture=_posture("production"))
+
+
+class TestMockDeterministicCipherUnderAPosture:
+    def test_it_reports_one_finding(self) -> None:
+        assert [f.render() for f in MockDeterministicFieldCipher().posture_findings()] == [
+            "deterministic_cipher:mock: is MockDeterministicFieldCipher, under a published root"
+        ]
+
+    def test_production_refuses_the_mock_module(self) -> None:
         exempt = Exempt(target="key_management:mock", reason="demo deployment, no real data")
 
-        build_runtime(MockDepsModule(), posture=_posture("production", exempt))
+        with pytest.raises(CoreException) as caught:
+            build_runtime(MockDepsModule(), posture=_posture("production", exempt))
 
-    def test_a_real_key_backend_over_the_mock_fallback_boots(self) -> None:
+        assert caught.value.code == "production_posture_refused"
+        assert "deterministic_cipher:mock" in caught.value.summary
+
+    def test_production_refuses_it_behind_a_real_key_backend(self) -> None:
+        # A real key backend displaces the mock one, but with no deterministic root the
+        # mock module's cipher still serves every searchable field.
         real = CryptoDepsModule(
             kms=LocalKeyManagement(keys={"cmk": b"k" * 32}),
             directory=StaticKeyDirectory(KeyRef(key_id="cmk")),
         )
 
-        build_runtime((MockDepsModule(), real), posture=_posture("production"))
+        with pytest.raises(CoreException) as caught:
+            build_runtime((MockDepsModule(), real), posture=_posture("production"))
+
+        assert "deterministic_cipher:mock" in caught.value.summary
+        assert "key_management:mock" not in caught.value.summary
+
+    def test_it_round_trips_and_freezes_like_the_real_cipher(self) -> None:
+        cipher = MockDeterministicFieldCipher()
+        ciphertext = cipher.encrypt(tenant=None, field="email", plaintext=b"a@b.c")
+
+        assert cipher.decrypt(tenant=None, field="email", ciphertext=ciphertext) == b"a@b.c"
+        assert cipher.search_variants(tenant=None, field="email", plaintext=b"a@b.c") == (
+            ciphertext,
+        )
+        frozen = cipher.freeze_decryptor(None, ["email"])
+        assert frozen.decrypt(tenant=None, field="email", ciphertext=ciphertext) == b"a@b.c"

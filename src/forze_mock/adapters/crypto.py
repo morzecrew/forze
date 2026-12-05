@@ -7,7 +7,8 @@
    confidentiality — never wire it in production. A production deployment uses a
    real key backend (a KMS / HSM / Vault transit engine). Under a production
    posture (:class:`~forze.application.execution.ProductionPosture`) it refuses the
-   boot, named ``key_management:mock``.
+   boot, named ``key_management:mock``. :class:`MockDeterministicFieldCipher` is the same:
+   a deterministic cipher under a fixed, published root, named ``deterministic_cipher:mock``.
 
 The *cipher* is not mocked: the real :class:`~forze.base.crypto.AesGcmAead`
 (or another :class:`~forze.base.crypto.Aead`) is wired alongside this, so only
@@ -18,18 +19,27 @@ while needing zero infrastructure.
 from __future__ import annotations
 
 import hashlib
-from typing import final
+from collections.abc import Iterable
+from typing import TYPE_CHECKING, final
 
 import attrs
 
 from forze.application.contracts.crypto import DataKey, KeyRef
 from forze.application.execution import WiringFinding
+from forze.application.integrations.crypto import DeterministicFieldCipher
 from forze.base.exceptions import exc
 from forze.base.primitives import secure_random_bytes
 
 # ----------------------- #
 
 _DEK_SIZE = 32  # 256-bit data keys (matches AES-256-GCM)
+
+_MOCK_DETERMINISTIC_ROOT = b"mock-deterministic-root-secret!!"
+"""Published in this source, so anyone can derive the keys it protects."""
+
+if TYPE_CHECKING:
+    from forze.application.contracts.crypto import DeterministicFieldCipherPort
+    from forze.application.contracts.tenancy import TenantIdentity
 
 
 # ....................... #
@@ -121,3 +131,78 @@ class MockKeyManagement:
         key_ref: KeyRef,
     ) -> bytes:
         return self.unwrap_data_key_sync(wrapped=wrapped, key_ref=key_ref)
+
+
+# ....................... #
+
+
+@final
+@attrs.define(slots=True)
+class MockDeterministicFieldCipher:
+    """A deterministic field cipher under a fixed, published root. **Test/dev only.**
+
+    The cipher is the real :class:`~forze.application.integrations.crypto.DeterministicFieldCipher`;
+    only its root is a constant, which is what makes equality-searchable fields work with no
+    configuration and protects nothing.
+    """
+
+    _cipher: DeterministicFieldCipher = attrs.field(
+        factory=lambda: DeterministicFieldCipher(root=_MOCK_DETERMINISTIC_ROOT),
+        init=False,
+        repr=False,
+    )
+
+    # ....................... #
+
+    def posture_findings(self) -> tuple[WiringFinding, ...]:
+        """One finding, so a production posture refuses the boot unless an ``Exempt`` names
+        ``deterministic_cipher:mock``.
+
+        Reported from the registered provider, so it is found however the cipher is wired. A
+        real deterministic root registered over the mock module's fallback
+        (``CryptoDepsModule(deterministic_root=...)``) displaces it, and with it the finding.
+        """
+
+        return (
+            WiringFinding(
+                source="forze_mock",
+                target="deterministic_cipher:mock",
+                rule="is MockDeterministicFieldCipher, under a published root",
+            ),
+        )
+
+    # ....................... #
+
+    def encrypt(
+        self,
+        *,
+        tenant: TenantIdentity | None,
+        field: str,
+        plaintext: bytes,
+    ) -> bytes:
+        return self._cipher.encrypt(tenant=tenant, field=field, plaintext=plaintext)
+
+    def decrypt(
+        self,
+        *,
+        tenant: TenantIdentity | None,
+        field: str,
+        ciphertext: bytes,
+    ) -> bytes:
+        return self._cipher.decrypt(tenant=tenant, field=field, ciphertext=ciphertext)
+
+    def search_variants(
+        self,
+        *,
+        tenant: TenantIdentity | None,
+        field: str,
+        plaintext: bytes,
+    ) -> tuple[bytes, ...]:
+        return self._cipher.search_variants(tenant=tenant, field=field, plaintext=plaintext)
+
+    def freeze_decryptor(
+        self,
+        tenant: TenantIdentity | None,
+        fields: Iterable[str],
+    ) -> DeterministicFieldCipherPort:
+        return self._cipher.freeze_decryptor(tenant, fields)
