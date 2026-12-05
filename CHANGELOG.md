@@ -51,6 +51,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **A production posture refuses `MockKeyManagement`.** A boot that wires the test key backend, through `MockDepsModule`, `CryptoDepsModule` or built `Deps`, is refused as `key_management:mock`; a demo deployment with no real data can exempt that target.
 
+- **A production posture refuses `MockDeterministicFieldCipher`,** the searchable-field cipher `MockDepsModule` registers, as `deterministic_cipher:mock`, wherever it is wired. A real key backend does not displace it; `CryptoDepsModule(deterministic_root=...)` does.
+
 - **Pool dedup keys tag connection query parameters as secrets.** A DSN's query parameters, an HTTP or inference base URL and a Socket.IO connect credential reach the in-memory key only through the one-way secret tag, as passwords already did.
 
 - **Chunked ciphertext is read within a chunk-size ceiling** (**Breaking** for chunks over 64 MiB). An encrypted object or sealed archive declaring a chunk size of 0 or over `max_chunk_size` (64 MiB) is refused; writers cap `chunk_size` there. For larger chunks, raise it on `CryptoDepsModule` or `ArchiveImporter`.

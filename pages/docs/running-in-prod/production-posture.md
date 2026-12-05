@@ -155,6 +155,12 @@ key backend registered beside `MockDepsModule` replaces the mock one, and the fi
 it. A demo deployment that holds no real data can write that down with
 `Exempt(target="key_management:mock", reason=...)`.
 
+`MockDepsModule` also registers `MockDeterministicFieldCipher`, which serves equality-searchable
+encrypted fields under a root published in the source. Under a production posture it refuses
+the boot too, named `deterministic_cipher:mock`, wherever it is wired. A real key backend does
+not replace it: set `CryptoDepsModule(deterministic_root=...)` beside the mock module, and the
+finding goes with it. A demo deployment exempts both targets.
+
 A Postgres document route that no startup step validates against its table is a finding too,
 named `postgres_document:<route>`. With a spec registry, forze validates its own tables by
 default; your routes need `PostgresLifecycleModule(documents=..., specs=...)`, as
