@@ -15,6 +15,7 @@ from forze.application.contracts.counter import (
     CounterCapabilities,
     CounterEntry,
     CounterPort,
+    validate_counter_integer,
     validate_counter_ttl,
     validate_counter_value,
 )
@@ -65,6 +66,8 @@ class MockCounterAdapter(_MockCounterBase, CounterPort):
 
     def _bump(self, by: int, suffix: str | None, ttl: timedelta | None, operation: str) -> int:
         validate_counter_ttl(ttl)
+        # The step too, not only the sum: -1 plus a step past the largest value lands inside.
+        validate_counter_value(by, operation=operation)
 
         with self.state.lock:
             key = self._key(suffix)
@@ -111,6 +114,8 @@ class MockCounterAdapter(_MockCounterBase, CounterPort):
         suffix: str | None = None,
         ttl: timedelta | None = None,
     ) -> list[int]:
+        validate_counter_integer(size, operation="batch allocation")
+
         if size < 1:
             raise exc.precondition("Batch size must be at least 1")
 
@@ -126,6 +131,9 @@ class MockCounterAdapter(_MockCounterBase, CounterPort):
         suffix: str | None = None,
         ttl: timedelta | None = None,
     ) -> int:
+        # Before negating it: -True is the int -1.
+        validate_counter_integer(by, operation="decrement")
+
         return self._bump(-by, suffix, ttl, "decrement")
 
     # ....................... #

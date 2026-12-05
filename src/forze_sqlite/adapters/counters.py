@@ -19,6 +19,7 @@ from forze.application.contracts.counter import (
     CounterCapabilities,
     CounterEntry,
     CounterPort,
+    validate_counter_integer,
     validate_counter_ttl,
     validate_counter_value,
 )
@@ -185,14 +186,6 @@ class SqliteCounter(CounterPort, CounterAdminPort):
             current = await self._live_value(ref, row, now)
             value, expires, keep = compute(current)
             validate_counter_value(value, operation=operation)
-
-            # A bool passes the range check as 0 or 1, and would be stored as JSON true.
-            if isinstance(value, bool):
-                raise exc.precondition(
-                    f"Counter {operation} would store {value!r}; a counter holds an integer",
-                    details={"operation": operation},
-                )
-
             expires_ms = row[0] if keep else (None if expires is None else _deadline_ms(expires))
             blob = await self.cipher.encrypt(
                 encode_payload({"suffix": suffix, "value": value}),
@@ -250,6 +243,8 @@ class SqliteCounter(CounterPort, CounterAdminPort):
     async def incr_batch(
         self, size: int = 2, *, suffix: str | None = None, ttl: timedelta | None = None
     ) -> list[int]:
+        validate_counter_integer(size, operation="incr_batch")
+
         if size < 1:
             raise exc.precondition("Batch size must be at least 1")
 
@@ -262,6 +257,9 @@ class SqliteCounter(CounterPort, CounterAdminPort):
     async def decr(
         self, by: int = 1, *, suffix: str | None = None, ttl: timedelta | None = None
     ) -> int:
+        # Before negating it: -True is the int -1.
+        validate_counter_integer(by, operation="decr")
+
         return await self._bump(-by, suffix, ttl, "decr")
 
     # ....................... #

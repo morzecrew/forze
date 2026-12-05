@@ -659,18 +659,24 @@ def simulated(monkeypatch: pytest.MonkeyPatch) -> Callable[..., RunResult]:
 
 
 class TestSoakRun:
-    async def test_a_window_row_per_window_and_drift_at_the_end(self, tmp_path: Path) -> None:
+    def test_a_window_row_per_window_and_drift_at_the_end(
+        self, tmp_path: Path, simulated: Callable[..., RunResult]
+    ) -> None:
         out = tmp_path / "soak.jsonl"
 
         soak = Soak(duration_s=1.2, window_s=0.2, workers=1)
 
-        result = await run(_plan(), soak, out=out, transport=_app(_leaking))
+        result = simulated(_plan(), soak, out=out, transport=_app(_leaking))
 
         assert [row["window"] for row in result.rows] == [1, 2, 3, 4, 5, 6]
         assert all(row["kind"] == "window" and row["workers"] == 1 for row in result.rows)
         assert [row["warm"] for row in result.rows] == [True, True, False, False, False, False]
-        times = [row["t_s"] for row in result.rows]
-        assert times == sorted(set(times))
+        # On the virtual clock a stalled runner moves nothing: each window closes on its
+        # schedule. On the wall clock a stall closed the overdue windows in one burst, at
+        # times that rounded to the same millisecond.
+        assert [row["t_s"] for row in result.rows] == pytest.approx(
+            [0.2 * n for n in range(1, 7)], abs=1e-3
+        )
         # Goodput beside latency, so a slowdown can be told from more data.
         assert all("goodput_rps" in row and "p99" in row["ms"] for row in result.rows)
         assert any(row["goodput_rps"] > 0 for row in result.rows if not row["warm"])

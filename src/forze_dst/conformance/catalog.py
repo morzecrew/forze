@@ -212,6 +212,96 @@ COUNTER_DIVERGENCES: tuple[PlaneDivergence, ...] = (
     ),
     PlaneDivergence(
         plane="counter",
+        name="boolean-is-not-a-counter-value",
+        observed=(
+            EngineBehaviour(
+                engine="mock",
+                behaviour="reset(True) stored and returned True; a bool step moved it by one",
+            ),
+            EngineBehaviour(
+                engine="mongo",
+                behaviour=(
+                    "reset(True) stored a BSON boolean, which a later $inc refuses; "
+                    "incr(by=True) raised infrastructure"
+                ),
+            ),
+            EngineBehaviour(
+                engine="firestore",
+                behaviour="reset(True) stored a boolean and returned True; a bool step moved it by one",
+            ),
+            EngineBehaviour(
+                engine="postgres", behaviour="reset(True) and incr(by=True) raised internal"
+            ),
+            EngineBehaviour(
+                engine="redis", behaviour="reset(True) and incr(by=True) raised infrastructure"
+            ),
+            EngineBehaviour(
+                engine="sqlite",
+                behaviour=(
+                    "refused reset(True) as precondition, with a guard of its own; a bool step "
+                    "on a stored counter moved it by one"
+                ),
+            ),
+        ),
+        resolution=DivergenceResolution.UNIFIED,
+        reason=(
+            "A bool is an int to Python and True is inside the range, so the shared range "
+            "check let it through, and decr(by=True) decremented by one on every engine, "
+            "since -True is the int -1. validate_counter_integer now refuses a bool or "
+            "non-integer value or step as a precondition, and every adapter calls it on a "
+            "step before negating it, so every engine refuses the same way before anything "
+            "is stored."
+        ),
+        probe=(
+            "tests/unit/test_forze_mock/test_mock_counter_conformance.py::"
+            "test_counter_battery[check_a_non_integer_is_never_a_counter_value]"
+        ),
+    ),
+    PlaneDivergence(
+        plane="counter",
+        name="step-checked-before-the-write",
+        observed=(
+            EngineBehaviour(
+                engine="mock",
+                behaviour=(
+                    "checked only the sum: incr(by=2**63) from -1 stored 2**63-1, and "
+                    "incr_batch(size=2**63) stored it, then raised OverflowError"
+                ),
+            ),
+            EngineBehaviour(engine="firestore", behaviour="checked only the sum, as the mock did"),
+            EngineBehaviour(
+                engine="sqlite",
+                behaviour="refused the step with counter_value_out_of_range, value unchanged",
+            ),
+            EngineBehaviour(
+                engine="postgres",
+                behaviour=("the store refuses: precondition (core.precondition), value unchanged"),
+            ),
+            EngineBehaviour(
+                engine="redis",
+                behaviour="the store refuses: infrastructure (core.infrastructure), value unchanged",
+            ),
+            EngineBehaviour(
+                engine="mongo",
+                behaviour="the store refuses: infrastructure (core.infrastructure), value unchanged",
+            ),
+        ),
+        resolution=DivergenceResolution.DECLARED,
+        reason=(
+            "The mock and Firestore add the step in Python, so they now check it before the "
+            "write, as SQLite does, and refuse with the shared code. Postgres, Redis and Mongo "
+            "hand the step to the store, which refuses it and changes nothing, so the battery "
+            "holds there; the kind is the store's own. Unlike a crossing of the ceiling, the "
+            "step is known up front, so those adapters could refuse it the shared way without "
+            "reading error text. Left as a known gap."
+        ),
+        probe=(
+            "tests/unit/test_forze_mock/test_mock_counter_conformance.py::"
+            "test_counter_battery[check_a_step_outside_the_range_is_refused_even_when_the_sum_is_inside]"
+        ),
+    ),
+    PlaneDivergence(
+        plane="counter",
         name="tenant-and-route-live-in-the-key",
         observed=(
             EngineBehaviour(
