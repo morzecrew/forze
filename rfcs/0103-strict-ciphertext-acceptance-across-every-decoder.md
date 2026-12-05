@@ -84,7 +84,8 @@ CryptoDepsModule(
   the first boot after its cutoff.
 - **Under either mode.** A value recognized as ciphertext is opened or refused, and its failure
   never turns into plaintext.
-- **Visibility.** Every tolerated read is counted per source, so a deployment learns when its
+- **Visibility.** Every tolerated read is counted per plane and named once per source in a
+  warning, and RFC 0105's verify counts what is left per surface, so a deployment learns when its
   legacy data is gone instead of guessing.
 - **Temporal.** The codec gains a bound mode that puts the payload's namespace, tenant and
   workflow id into the AAD, through the SDK's serialization context. Namespace and tenant alone
@@ -194,7 +195,7 @@ Every decoder of a forze ciphertext, verified against the code:
   and an allowance per source covers the datasets that are still legacy.
 - An allowance is named, owned and dated. A stored record can never declare itself old.
 - Ciphertext that fails to open is refused in every mode. A KMS outage is never plaintext.
-- Tolerance becomes visible: counted per source, and listed as evidence for
+- Tolerance becomes visible: counted per plane, named per source, and listed as evidence for
   [RFC 0100](0100-purpose-scoped-suites-key-identities-and-crypto-assurance-in-the-production-posture.md)
   and the inventory of [RFC 0099](0099-crypto-call-site-census-and-inventory-export.md).
 - The Temporal codec binds new payloads to their context, and old histories replay unchanged
@@ -439,13 +440,22 @@ moves to `reject`, or it refuses the rows it came to rewrite. The docs state tha
 ### 5.6 Telemetry and evidence
 
 - **Counters.**
-  - `forze.crypto.legacy_reads`, labelled `forze.crypto.plane` and `forze.crypto.source`.
+  - `forze.crypto.legacy_reads`, labelled `forze.crypto.plane`.
   - `forze.crypto.plaintext_rejected`, labelled `forze.crypto.plane`.
 
-  Sources are declared names, which keeps the label set bounded. Labels never carry tenant,
-  record or key ids.
+  The plane is the source's kind (`fields`, `storage`, `durable`, `temporal`, …), a closed set
+  forze defines, so the label set is bounded and holds no application text. The rest of a source
+  names a spec, a route or a workflow-id prefix, which are the application's text, so it never
+  becomes a label, as RFC 0099 §5.6 rules for route names. Labels never carry tenant, record or
+  key ids.
 - **Logs.** The first tolerated read of a source in a process logs one warning naming the
   source, never the value. Later reads are counted, not logged.
+  - A source is built from declared names only: spec names, the durable store's route as
+    declared, the Temporal namespace and the configured workflow-id prefixes. It never holds a
+    tenant that forze resolves, and a tenant-resolved route is never resolved into it.
+  - Forze cannot tell a tenant id that the application wrote into one of those names. The docs
+    say sources are logged as written, as RFC 0099 says of route names, and a composition that
+    names a route or prefix after a tenant renames it.
 - **Evidence.**
   - *To RFC 0100:* each source reports `CryptoEvidence` as component `plaintext:<source>`,
     purpose `aead_storage`, with the keyring's `v1_suite(...)` as `configured_suite` (so the
@@ -510,7 +520,8 @@ moves to `reject`, or it refuses the rows it came to rewrite. The docs state tha
   - a naive `until`;
   - the stricter-wins combination with `reject_plaintext`.
 - **No values in output.** A secret planted as legacy plaintext appears in no log line, counter
-  label or raised error. This is the posture battery's no-values leg, reused.
+  label or raised error. This is the posture battery's no-values leg, reused. A planted route
+  name appears in no counter label: the two counters carry `forze.crypto.plane` alone.
 - **Temporal.** Unit tests in `tests/unit/test_forze_temporal/test_payload_encryption.py`;
   replay tests under `tests/integration/test_forze_temporal_integration/`.
   - v2 round trips with workflow and activity contexts.
@@ -537,12 +548,13 @@ moves to `reject`, or it refuses the rows it came to rewrite. The docs state tha
   - the outbox bullet's "Legacy plaintext rows still relay" (:74) qualified by the mode.
 - [`encryption.md`](../pages/docs/identity-tenancy-enc/encryption.md): a "Turning tolerance
   off" section covering the declaration, allowances, the §5.5 table and the sweep-first
-  ordering.
+  ordering. It says a source is logged as written, so a route or prefix named after a tenant is
+  renamed first.
 - [`temporal.md`](../pages/docs/integrations/temporal.md): bound mode, the three-step rollout,
   and the replay guarantee worded as in §5.4: refusals possible, different data never.
 - [`durable-execution.md`](../pages/docs/data-events/durable-execution.md): durable payload
   sources.
-- [`metrics.md`](../pages/docs/reference/metrics.md): the two counters.
+- [`metrics.md`](../pages/docs/reference/metrics.md): the two counters, labelled by plane only.
 - Wording rules:
   - *"Allowance", never "exception".* It is a dated, owned window.
   - *No claim of strictness for a markerless source under `tolerate`.*
@@ -609,7 +621,7 @@ moves to `reject`, or it refuses the rows it came to rewrite. The docs state tha
 | 12 | `ASSUMED` | Temporal legacy acceptance uses the same `LegacyPlaintext` with sources `temporal:<namespace>[/<workflow-id prefix>]`, matched against the decode context. A v1 payload opens through RFC 0102's counted `decrypt_unscoped`. |
 | 13 | `LOCKED` | The codec never changes what an accepted payload decodes to. Strictness only adds refusals, so a replay decodes identical inputs or fails its task visibly. Deterministic replay depends on this, and any design that re-derives or rewrites a historical payload is out. |
 | 14 | `ASSUMED` | Messaging routes and topics stay out of the AAD, declining the package's "bind immutable routing context": it would break the documented interchangeability of the message plane, and the AAD already binds tenant and event id. Replay protection remains the inbox's dedup on the event id. |
-| 15 | `ASSUMED` | Telemetry carries plane and declared source names only, never tenant, record or key ids. Each source logs one warning per process. |
+| 15 | `ASSUMED` | Counters carry the plane only, a closed set forze defines. A source name, built from declared spec, route and prefix names, never becomes a label (RFC 0099 §5.6); in text (its one warning per process, wiring findings, RFC 0099's inventory) it is written as declared. Forze never puts a tenant it resolves into a source, and cannot tell a tenant id the application wrote into a name, which the docs say. |
 | 16 | `ASSUMED` | R3: a source whose ciphertext carries no marker meets the invariant only under `reject`, and reports `tolerate` as not meeting it. P1's census classifies every source. |
 | 17 | `ASSUMED` | Sealed series and sealed SQLite are reject-only sources, already strict by construction. An allowance naming one is a finding. |
 | 18 | `OPEN` | Names for sources without a spec (the durable store route, the Temporal namespace). Settled when P1 wires the census, and logged. |
