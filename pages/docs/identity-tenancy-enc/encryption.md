@@ -85,7 +85,9 @@ what needs it — at a glance:
 | Idempotency result | the cached return value | whole result | at rest |
 
 Not encrypted: the **inbox** (dedup state) and the general **cache** (except a
-search route's result snapshots, sealed automatically). The full surface — reach,
+search route's result snapshots and a field-encrypting document's cached body, both sealed
+automatically). Durable runs, steps and events, Temporal payloads, rotating credentials,
+TOTP secrets and SQLite stores are sealed too. The full surface — reach,
 searchability, AAD binding, per-tenant keys, and the fail-closed code per surface
 — is the [encryption reference](../reference/encryption-matrix.md). The rest of this
 page is the per-surface detail.
