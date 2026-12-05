@@ -6,13 +6,14 @@ require_oidc()
 
 import warnings
 from datetime import timedelta
-from typing import Any, Protocol, final
+from typing import Any, Final, Protocol, final
 
 import attrs
-from jwt import InvalidTokenError, PyJWKClientError
+from jwt import InvalidTokenError, PyJWKClientConnectionError, PyJWKClientError, PyJWTError
 from jwt.jwks_client import PyJWKClient
 
 from forze.base.exceptions import exc
+from forze.base.primitives import monotonic
 
 from .discovery import require_https
 
@@ -50,6 +51,39 @@ class StaticKeyProvider(SigningKeyProviderPort):
 
 # ....................... #
 
+_FETCH_RETRY_INTERVAL: Final = 30.0
+"""The longest a failed JWKS fetch holds off the next one, in seconds."""
+
+
+class _JwksClient(PyJWKClient):
+    """A :class:`PyJWKClient` that waits after a failed fetch before it fetches again.
+
+    Meanwhile a lookup the cached key set answers still succeeds, and one that needs a fetch
+    fails at once. An expired key set is never served.
+    """
+
+    def __init__(self, *, retry_interval: float, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self._retry_interval = retry_interval
+        self._retry_after: float | None = None
+
+    # ....................... #
+
+    def fetch_data(self) -> Any:
+        # PyJWKClient calls this under its client lock, which guards the retry time too.
+        if self._retry_after is not None and monotonic() < self._retry_after:
+            raise PyJWKClientConnectionError("JWKS fetch is waiting after a failed attempt")
+
+        try:
+            return super().fetch_data()
+
+        except (PyJWTError, ValueError) as e:  # unreachable, or a body that is no key set
+            self._retry_after = monotonic() + self._retry_interval
+            raise PyJWKClientConnectionError("JWKS fetch failed") from e
+
+
+# ....................... #
+
 
 @final
 @attrs.define(slots=True, kw_only=True)
@@ -72,7 +106,9 @@ class JwksKeyProvider(SigningKeyProviderPort):
         on_setattr=attrs.setters.frozen,
     )
     """How long a fetched key set is served before it is fetched again. A key removed from
-    the JWKS stops resolving within this time."""
+    the JWKS stops resolving within this time. Past it, a JWKS that cannot be fetched fails
+    every lookup, and the fetch is retried at most every 30 seconds (or every ``cache_ttl``,
+    when shorter)."""
 
     timeout: timedelta = attrs.field(
         default=timedelta(seconds=10),
@@ -108,7 +144,8 @@ class JwksKeyProvider(SigningKeyProviderPort):
         if self._client is not None:
             return self._client
 
-        self._client = PyJWKClient(
+        self._client = _JwksClient(
+            retry_interval=min(self.cache_ttl.total_seconds(), _FETCH_RETRY_INTERVAL),
             uri=self.jwks_uri,
             # Keys come from the key-set cache alone, so `lifespan` bounds every lookup.
             cache_keys=False,

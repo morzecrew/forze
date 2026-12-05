@@ -111,9 +111,10 @@ every issuer:
   (`metadata_public`, admin-written), never from `traits`. `_forze.email` is not
   proof the user owns the address.
 - `JwksKeyProvider`'s `cache_ttl` and `timeout` are `timedelta`s. A key the IdP
-  removes from its JWKS stops verifying within `cache_ttl` (5 minutes by default);
-  `cache_keys` is deprecated and has no effect. Issuer and audience are required by
-  default.
+  removes from its JWKS stops verifying within `cache_ttl` (5 minutes by default).
+  A JWKS that cannot be fetched past `cache_ttl` fails verification, and the fetch
+  is retried at most every 30 s. `cache_keys` is deprecated and has no effect.
+  Issuer and audience are required by default.
 - `require_nonce=True` (on the verifier or `OidcIdpPreset`) rejects tokens
   missing a `nonce` claim — presence-only; bind the nonce *value* in your
   callback handler with `verify_id_token_nonce`.
