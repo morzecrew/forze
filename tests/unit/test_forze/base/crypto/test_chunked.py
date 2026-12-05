@@ -343,3 +343,56 @@ def test_oversized_frame_rejected_before_buffering() -> None:
     with pytest.raises(CoreException) as ei:
         list(reader.take_frames())
     assert ei.value.code == "core.crypto.chunked_frame_too_large"
+
+
+def _with_chunk_size(packed_header: bytes, chunk_size: int) -> bytes:
+    """Rewrite the trailing u32 ``chunk_size`` of a packed header."""
+
+    return packed_header[:-4] + chunk_size.to_bytes(4, "big")
+
+
+def test_header_chunk_size_below_the_writer_range_is_refused_on_read() -> None:
+    """Every writer declares at least one byte per chunk, so a header declaring zero is refused
+    by both header readers — the streaming reader and the random-access parser."""
+
+    packed = _with_chunk_size(pack_chunked_header(_header()), 0)
+
+    with pytest.raises(CoreException) as ei:
+        unpack_chunked_header(packed)
+    assert ei.value.code == "core.crypto.chunked_bad_chunk_size"
+    assert ei.value.kind is ExceptionKind.VALIDATION
+
+    reader = ChunkedStreamReader()
+    reader.feed(packed)
+    with pytest.raises(CoreException) as ei:
+        reader.take_header()
+    assert ei.value.code == "core.crypto.chunked_bad_chunk_size"
+
+
+def test_header_chunk_size_at_the_writer_bounds_is_read() -> None:
+    for chunk_size in (1, (1 << 32) - 1):
+        packed = _with_chunk_size(pack_chunked_header(_header()), chunk_size)
+        parsed, _len = unpack_chunked_header(packed)
+        assert parsed.chunk_size == chunk_size
+
+
+def test_chunk_frame_stride_bounds_a_frame_by_the_chunk_size() -> None:
+    """Given the declared chunk size, the stride of a frame claiming more ciphertext than a
+    chunk can hold is refused, so a ranged reader never fetches an oversized frame."""
+
+    import struct
+
+    oversized = bytes([0, 12]) + b"n" * 12 + struct.pack(">I", 1 << 30)
+
+    with pytest.raises(CoreException) as ei:
+        chunk_frame_stride(oversized, 0, chunk_size=64)
+    assert ei.value.code == "core.crypto.chunked_frame_too_large"
+
+    # Without a chunk size the stride is still reported (the reader decides).
+    assert chunk_frame_stride(oversized, 0) == 2 + 12 + 4 + (1 << 30)
+
+    honest = _seal_stream([(b"a" * 64, False), (b"b", True)])
+    _h, header_len = unpack_chunked_header(honest)
+    assert chunk_frame_stride(honest, header_len, chunk_size=64) == chunk_frame_stride(
+        honest, header_len
+    )

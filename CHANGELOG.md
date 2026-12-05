@@ -19,6 +19,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - ...
 
+### Security
+
+- **Chunked encrypted objects are read within their declared chunk size.** A header declaring a chunk size of zero is refused, a ranged download refuses a frame larger than the chunk size, and archive import bounds each frame by the chunk size its manifest records. `ArchiveSealer` refuses a `chunk_size` below 1.
+
 ## [0.27.0] - 2026-12-05
 
 ### Added

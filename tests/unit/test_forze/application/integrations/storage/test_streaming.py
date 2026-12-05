@@ -693,3 +693,49 @@ def _conditional_body(client: _FakeClient, key: str):  # type: ignore[name-defin
         return ObjectBody(data=client.objects[key], content_type="application/octet-stream")
 
     return _download_bytes_conditional
+
+
+# ....................... #
+# ranged reads stay within the declared chunk size
+
+
+async def _stored_chunked_object(client: _FakeClient, adapter: ObjectStorageAdapter) -> str:
+    data = bytes((i * 13) % 256 for i in range(300))  # 5 chunks of 64 (last short)
+    stored = await adapter.upload_stream(_aiter(data), filename="f.bin", chunk_size=64)
+    return stored.key
+
+
+async def test_encrypted_ranged_read_refuses_a_header_chunk_size_of_zero() -> None:
+    client = _FakeClient()
+    adapter = _adapter(client, cipher=_keyring(), stream_part_size=1 << 20)
+    key = await _stored_chunked_object(client, adapter)
+
+    blob = bytearray(client.objects[key])
+    header_len, _stride = _chunk_layout(bytes(blob))
+    blob[header_len - 4 : header_len] = (0).to_bytes(4, "big")
+    client.objects[key] = bytes(blob)
+
+    with pytest.raises(CoreException) as ei:
+        await adapter.download_range(key, start=0, end=10)
+    assert ei.value.code == "core.crypto.chunked_bad_chunk_size"
+
+
+async def test_encrypted_ranged_read_refuses_a_frame_beyond_the_declared_chunk_size() -> None:
+    """The per-chunk stride is bounded by the header's chunk size before any frame is fetched,
+    matching the streaming reader's per-frame bound."""
+
+    client = _FakeClient()
+    adapter = _adapter(client, cipher=_keyring(), stream_part_size=1 << 20)
+    key = await _stored_chunked_object(client, adapter)
+
+    blob = bytearray(client.objects[key])
+    header_len, _stride = _chunk_layout(bytes(blob))
+    ct_len_at = header_len + 2 + blob[header_len + 1]  # is_final + nonce length + nonce
+    blob[ct_len_at : ct_len_at + 4] = (1 << 30).to_bytes(4, "big")
+    client.objects[key] = bytes(blob)
+    client.range_reads.clear()
+
+    with pytest.raises(CoreException) as ei:
+        await adapter.download_range(key, start=0, end=10)
+    assert ei.value.code == "core.crypto.chunked_frame_too_large"
+    assert len(client.range_reads) == 1  # only the header probe was fetched

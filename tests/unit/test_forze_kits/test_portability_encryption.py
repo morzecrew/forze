@@ -17,6 +17,7 @@ one, so the crypto path is faithful.
 
 from __future__ import annotations
 
+import hashlib
 import inspect
 import json
 from pathlib import Path
@@ -26,7 +27,7 @@ import pytest
 
 from forze.application.contracts.crypto import KeyRef
 from forze.application.execution import ExecutionRuntime
-from forze.base.exceptions import CoreException
+from forze.base.exceptions import CoreException, ExceptionKind
 from forze_kits.integrations.portability import (
     UNTENANTED,
     ArchiveExporter,
@@ -293,6 +294,74 @@ async def test_algorithm_mismatch_is_refused(tmp_path: Path) -> None:
     target = mock_runtime(MockState())
     with pytest.raises(CoreException, match="AEAD"):
         await _import(target, archive, sealer=_reader_sealer(), tenant=tenant)
+
+
+# ....................... #
+# Chunk size bounds
+
+
+@pytest.mark.parametrize("chunk_size", [0, -1, 1 << 32])
+def test_sealer_refuses_a_chunk_size_outside_the_frame_range(chunk_size: int) -> None:
+    with pytest.raises(CoreException) as ei:
+        _sealer(chunk_size=chunk_size)
+
+    assert ei.value.code == "core.crypto.chunked_bad_chunk_size"
+    assert ei.value.kind is ExceptionKind.CONFIGURATION
+
+
+@pytest.mark.asyncio
+async def test_import_refuses_a_frame_beyond_the_archive_chunk_size(tmp_path: Path) -> None:
+    """Each frame is bounded by the chunk size the manifest records, so a frame declaring more
+    ciphertext is refused before it is buffered."""
+
+    tenant = uuid4()
+    source = mock_runtime(MockState())
+    await _seed(source, tenant, 3)
+
+    archive = tmp_path / "archive"
+    await _export(source, archive, tenant, sealer=_sealer(chunk_size=64), compression="none")
+
+    rel = f"documents/orders{data_suffix('none')}"
+    data_file = archive / rel
+    raw = bytearray(data_file.read_bytes())
+    ct_len_at = 2 + raw[1]  # is_final + nonce length + nonce
+    raw[ct_len_at : ct_len_at + 4] = (1 << 30).to_bytes(4, "big")
+    data_file.write_bytes(bytes(raw))
+
+    # Re-record the file's digest so the integrity gate passes and the frame bound is reached.
+    manifest_path = archive / "manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    entry = next(f for f in manifest["files"] if f["path"] == rel)
+    entry["sha256"] = hashlib.sha256(bytes(raw)).hexdigest()
+    manifest_path.write_text(json.dumps(manifest))
+
+    target = mock_runtime(MockState())
+    with pytest.raises(CoreException) as ei:
+        await _import(target, archive, sealer=_reader_sealer(), tenant=tenant)
+
+    assert ei.value.code == "core.crypto.chunked_frame_too_large"
+
+
+@pytest.mark.asyncio
+async def test_import_bounds_frames_by_the_archive_chunk_size_not_the_importers(
+    tmp_path: Path,
+) -> None:
+    """The frame bound comes from the archive's manifest, so an importer whose own sealer uses a
+    smaller chunk size still reads an archive written with a larger one."""
+
+    tenant = uuid4()
+    source = mock_runtime(MockState())
+    seeded = await _seed(source, tenant, 4)
+
+    archive = tmp_path / "archive"
+    await _export(source, archive, tenant, sealer=_sealer(chunk_size=4096), compression="none")
+
+    target = mock_runtime(MockState())
+    small = ArchiveSealer(kms=MockKeyManagement(), chunk_size=16)
+    result = await _import(target, archive, sealer=small, tenant=tenant)
+
+    assert result.total_imported == 4
+    assert_orders_faithful(await _read(target, tenant, list(seeded)), seeded)
 
 
 # ....................... #

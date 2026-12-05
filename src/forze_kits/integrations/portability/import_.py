@@ -252,7 +252,8 @@ class ArchiveImporter:
             key_version=enc.key_version,
         )
 
-        return self.sealer.cipher(dek)
+        # Frames are bounded by the chunk size the archive was written with, not this sealer's.
+        return ArchiveCipher(dek=dek, aead=self.sealer.aead, chunk_size=enc.chunk_size)
 
     # ....................... #
 

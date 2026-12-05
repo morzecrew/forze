@@ -1224,7 +1224,8 @@ class ObjectStorageAdapter(
                 code="core.crypto.chunked_truncated",
             )
 
-        stride = chunk_frame_stride(probe, opener.header_len)
+        # Bounded by the declared chunk size, so no oversized frame is ever fetched.
+        stride = chunk_frame_stride(probe, opener.header_len, chunk_size=chunk_size)
 
         if stride is None:  # header larger than the probe — widen and retry (rare)
             async with self.client.client():
@@ -1235,7 +1236,7 @@ class ObjectStorageAdapter(
                     end=min(opener.header_len + _FRAME_PREFIX_MAX, raw_total) - 1,
                     if_match=etag,
                 )
-            stride = chunk_frame_stride(wider.data, 0)
+            stride = chunk_frame_stride(wider.data, 0, chunk_size=chunk_size)
 
             if stride is None:
                 raise exc.internal(
