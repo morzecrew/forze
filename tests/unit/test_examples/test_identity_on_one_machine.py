@@ -19,6 +19,8 @@ PASSWORD = "correct horse battery staple"
 async def test_identity_is_sealed_locked_and_kept_across_a_restart(tmp_path: Path) -> None:
     kms = LockableKeyManagement()
     first = runtime(tmp_path, kms)
+    assert "sqlite_counter_purge" in first.lifecycle.graph.steps, "lapsed counters are purged"
+    assert "authn_session_purge" in first.lifecycle.graph.steps, "lapsed sessions are purged"
 
     async with first.scope():
         ctx = first.get_context()

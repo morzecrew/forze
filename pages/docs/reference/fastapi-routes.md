@@ -615,7 +615,8 @@ server-side CSRF gate **on by default** (`CookieCsrf`): a request using either
 cookie on an unsafe method must prove a same-host origin via `Origin` (or
 `Referer`), so the defense holds even when a proxy strips `SameSite` or a
 `samesite="none"` deployment relies on it. Same host means the hostname and port
-in `Host`; a request that arrived over `https` takes only an `https` origin, and a
+in `Host`, where the origin scheme's default port counts as no port
+(`Host: app.example.com:443` is `https://app.example.com`); a request that arrived over `https` takes only an `https` origin, and a
 browser's `Sec-Fetch-Site: cross-site` never counts. The middleware applies it to the
 access cookie. Login, logout and refresh apply the same ingress's gate to every
 request, with or without a cookie (the default gate if no `CookieTokenAuthn` reads

@@ -277,7 +277,9 @@ def same_host_origin(
 ) -> bool:
     """Whether *source*, an ``Origin`` or ``Referer``, names the request's own host.
 
-    Hostname and port must match *host* (the ``Host`` header). The scheme counts wherever the
+    Hostname and port must match *host* (the ``Host`` header), with the source scheme's default
+    port dropped on both sides: ``Host: app.example:443`` is ``https://app.example``, never
+    ``http://app.example``, and any other port matches exactly. The scheme counts wherever the
     request shows it: a browser's ``Sec-Fetch-Site: cross-site`` is never same-host, and a
     request that arrived over ``https`` or ``wss`` takes only an ``https`` source. Behind a
     TLS-terminating proxy the request may read as ``http``, and an ``https`` source still
@@ -290,12 +292,31 @@ def same_host_origin(
     if host is None or (fetch_site or "").strip().lower() == "cross-site":
         return False
 
-    if (scheme or "").lower() in _SECURE_SCHEMES and _scheme_of(source) != "https":
+    source_scheme = _scheme_of(source)
+
+    if (scheme or "").lower() in _SECURE_SCHEMES and source_scheme != "https":
         return False
 
-    authority = origin_authority(source)
+    # The source's scheme decides the default port on both sides: the request's own scheme
+    # may read `http` behind a TLS-terminating proxy, which may also rewrite `Host` to
+    # `app.example:443`.
+    default_port = _DEFAULT_PORTS.get(source_scheme)
+    authority = _without_port(origin_authority(source), default_port)
 
-    return authority is not None and authority == origin_authority(f"//{host}")
+    return authority is not None and authority == _without_port(
+        origin_authority(f"//{host}"), default_port
+    )
+
+
+def _without_port(
+    authority: tuple[str, int | None] | None, port: int | None
+) -> tuple[str, int | None] | None:
+    """*authority* with its port dropped when it is *port*."""
+
+    if authority is None or authority[1] != port:
+        return authority
+
+    return authority[0], None
 
 
 def _scheme_of(value: str) -> str:

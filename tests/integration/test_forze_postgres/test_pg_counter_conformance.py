@@ -87,8 +87,6 @@ def _harness(table: str, client, wait, pg_client) -> CounterHarness:
         legacy=_legacy,
         wait=wait,
         for_tenant=_for_tenant,
-        # The store, not the adapter, refuses a step out of range, with a kind of its own.
-        checks_steps=False,
     )
 
 
