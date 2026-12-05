@@ -478,6 +478,15 @@ renewed on each new connection the driver reports, and re-probed after half of `
 without one, so a healthy strict leg's evidence never expires. Connections that already exist on an
 enforced context stay bound by it, so expiry never needs to break them.
 
+**What runs the re-probe.** One `BackgroundLoopControl` (`execution/background/loop.py:39`),
+owned by `TransportGuard` and run by a `crypto.transport_reprobe` lifecycle step: started at
+startup, stopped at shutdown. It ticks every quarter of `evidence_ttl` and re-probes each
+deployment-scoped leg whose last recorded connection is older than half of it. The cost is at
+most one handshake per idle leg per 7.5 minutes at the default TTL, and none for a busy leg. A
+tenant-routed pool's leg is not re-probed: an idle tenant's evidence ages into `expired`, and its
+next connection, on the same enforced context, records fresh evidence. So probe cost grows with
+legs, never with tenants.
+
 ### Alternatives considered
 
 - **Infer `pass` from OpenSSL ≥3.5 and default groups.** Most handshakes would indeed be hybrid. But
@@ -636,7 +645,7 @@ reported as a skip, not a pass.
 | 9 | `ASSUMED` | Suite ids map to OpenSSL group names through a closed table in code. Unknown ids are refused, and classical groups are never in a hybrid requirement's enforced list. |
 | 10 | `ASSUMED` | Evidence names the TLS stack that ran the handshake and, for `_ssl`, `ssl.OPENSSL_VERSION`. The OpenSSL bundled with pyca never appears in transport evidence, because it never matches `_ssl`'s. |
 | 11 | `ASSUMED` | An evidence record carries the leg target, never a tenant id, credential or URL path. Routed legs are aggregated per route, with counts per status, as RFC 0099's export rules require. |
-| 12 | `ASSUMED` | A leg's evidence is re-recorded on every new connection the driver reports (each httpx response's stream, or a driver's connection hook where one exists), and a leg with no recorded connection for half of RFC 0100's `evidence_ttl` is re-probed on the same context, with no application bytes. A healthy strict leg's evidence therefore never expires, while a leg that stops completing handshakes ages into `unknown`/`expired` within one TTL. RFC 0100 row 20's 15-minute cap stays. Connections on an enforced context stay bound by it, so expiry never has to break them. |
+| 12 | `ASSUMED` | A leg's evidence is re-recorded on every new connection the driver reports (each httpx response's stream, or a driver's connection hook where one exists), and a leg with no recorded connection for half of RFC 0100's `evidence_ttl` is re-probed on the same context, with no application bytes, by one `BackgroundLoopControl` the `TransportGuard` owns (deployment-scoped legs only; an idle tenant-routed leg ages into `expired` and renews on its next connection). A healthy strict leg's evidence therefore never expires, while a leg that stops completing handshakes ages into `unknown`/`expired` within one TTL. RFC 0100 row 20's 15-minute cap stays. Connections on an enforced context stay bound by it, so expiry never has to break them. |
 | 13 | `OPEN` | Whether any RFC 0100 preset ever requires `transport.auth`. Settled by RFC 0100 once an ML-DSA chain can be verified on `_ssl` (a P3 probe) and a deployment has one to verify. Until then no preset requires it. |
 | 14 | `OPEN` | Whether gcloud-aio (through a forze-built aiohttp session), hvac (through an adapter on forze's requests session), the inngest SDK and the OTLP exporter can carry forze's context. Settled per driver by a real handshake test in its phase. An unconfirmed driver is `unknown`. |
 | 15 | `OPEN` | When strict transport key exchange becomes a default for new deployments. This is a release decision under the shared model §7, taken after report-mode data from the deployments' runtime images. |
