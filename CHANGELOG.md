@@ -21,7 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- ...
+- **`LocalAsymmetricSigner` checks its algorithm and key at construction.** An unsupported algorithm, or a private key that does not sign with it, raises `configuration` there rather than an error at the first token.
 
 ### Security
 
