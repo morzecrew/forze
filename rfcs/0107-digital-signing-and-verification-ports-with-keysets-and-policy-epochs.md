@@ -426,6 +426,11 @@ signatures: detached, by the trust domain's root keyset under the root policy,
 It refuses an epoch at or below its floor (`core.crypto.keyset_rollback`). **Revocation is
 monotonic:** it also refuses a record that lists a key an accepted record revoked as anything but
 `revoked`, so a key once revoked stays refused in every later epoch.
+- **Revoked entries carry forward.** Every record lists every key any earlier record revoked,
+  still as `revoked`, and a record that drops one is refused like one that relists it as
+  `active`. A verifier that bootstraps at a later record therefore holds every revocation
+  without holding the record that made it, and a pinned older keyset or a historical walk is
+  read against the current record's revoked set.
 
 **Time.** Every check uses the verifier's own clock, never a time an artifact claims.
 
@@ -448,7 +453,8 @@ artifact claims:
   artifact existed before the next record's `issued_at`. The verifier then walks the root-signed
   chain to the record that was current at that time.
 
-Neither route readmits a key revoked in any record the verifier holds, and `expires_at` does not
+Neither route readmits a key revoked in the current record, which carries every earlier
+revocation forward, and `expires_at` does not
 apply to a superseded record used this way. Without either route, the artifact verifies under the
 current keyset or not at all.
 
@@ -637,8 +643,10 @@ Mapped to the package's F4 gates where one applies.
   oversize or truncated base64, and wrong lengths are refused before any native call or large
   allocation.
 - **P2, chain:** epoch rollback, a broken `previous` link, a skipped epoch without its intermediate
-  records, a record trying to change the root, a record that readmits a revoked key, and an
-  expired record for a new verification are each refused. After rotation to epoch 3:
+  records, a record trying to change the root, a record that readmits a revoked key, a record
+  that drops a revoked entry, and an expired record for a new verification are each refused. A
+  verifier bootstrapped at epoch 3 refuses a key revoked at epoch 2 under a pinned epoch-1
+  keyset. After rotation to epoch 3:
   - an epoch-1 artifact whose key is still `verify_only` verifies under the current keyset;
   - a fresh forgery by a key revoked at epoch 2 that claims epoch 1 is refused, with and without
     a pinned epoch-1 keyset;
@@ -765,7 +773,7 @@ outcomes, never signature bytes.
 | 10 | `ASSUMED` | Exact signature and key lengths per suite are checked before decoding and before any native call. Every native sign and verify runs through `run_cpu` under a semaphore (`max_concurrent`, default 4). |
 | 11 | `OPEN` | The local signing-key file: a typed FZKF version 2 (Argon2id floor, AES-256-GCM, header as AAD, seeds only, separate from the master-key file) or encrypted PKCS#8 (interoperable, but PBKDF2 as the locked library writes it). Leaning FZKF v2 for the shared floor and code. In v2 the header's purpose field is a closed `CryptoPurpose` value admitting `signature` (this RFC's keys) and `kem` (RFC 0106's recipient keys), and a reader refuses a file whose purpose differs from the port it is loaded into. Settled before P1's local signer. |
 | 12 | `ASSUMED` | `LocalSigner` lives in `forze_kms.local`, generates keys from `secure_random_bytes` seeds, has a synchronous `lock()` that plugs into `on_lock`, raises `core.crypto.locked` while locked, and reports `custody="software"`. No private key in any domain model, document or log; no zeroization promise. |
-| 13 | `ASSUMED` | Keyset entries are `active`, `verify_only` or `revoked`. A revoked key verifies nothing, its old signatures are not rehabilitated by re-signing, and revocation is monotonic: no later record, pinned keyset or historical walk readmits it. `not_before` and `not_after` bound issuance; at verification, by the verifier's clock, an entry past `not_after` verifies as `verify_only`. |
+| 13 | `ASSUMED` | Keyset entries are `active`, `verify_only` or `revoked`. A revoked key verifies nothing, its old signatures are not rehabilitated by re-signing, and revocation is monotonic: every record carries every earlier revocation forward, a record that drops one is refused, and no later record, pinned keyset or historical walk readmits it. `not_before` and `not_after` bound issuance; at verification, by the verifier's clock, an entry past `not_after` verifies as `verify_only`. |
 | 14 | `ASSUMED` | P2 keyset records: JSON stored as signed bytes, with `trust_domain`, `epoch`, `previous` (SHA-384 of the previous record), `issued_at`, optional `expires_at`, `policy` and `entries`, signed by the trust domain's root under the root policy. Accepted only at `current + 1` with a matching link; rollback, unknown fields, broken links and a record that readmits a revoked key are refused. `expires_at` bounds a record's use as the current keyset, by the verifier's clock. An older record applies only under an operator-pinned keyset or with trusted time evidence (an RFC 0114 anchor or an independent timestamp) that the artifact predates the next record's `issued_at`. |
 | 15 | `LOCKED` | A record never changes the root. A new root is installed out of band, through deployment configuration. A transition signed only by a possibly compromised root is not recovery. |
 | 16 | `ASSUMED` | The accepted keyset epoch is persisted in RFC 0108's trusted floor store once it exists, per trust domain. Until then it is `min_epoch` in configuration. The keyset epoch is distinct from RFC 0108's security epoch. |
