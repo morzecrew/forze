@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -94,6 +95,27 @@ async def test_two_namespaces_with_one_token_authenticate_once() -> None:
     assert resolver.seen == ["t1"]
     assert (await _identity(server, chat, "/chat")).principal == str(_PRINCIPAL)
     assert await _identity(server, lobby, "/lobby") is await _identity(server, chat, "/chat")
+
+
+async def test_the_shared_identity_key_keeps_the_token_out_of_a_fast_hash(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[bytes] = []
+    real = hashlib.sha256
+
+    def spy(data: bytes = b"", **kwargs: Any) -> Any:
+        seen.append(bytes(data))
+        return real(data, **kwargs)
+
+    monkeypatch.setattr(hashlib, "sha256", spy)
+    resolver = _Resolver()
+    server = _server(resolver)
+
+    await _connect(server, "eio-1", "/lobby", "hunter2-token")
+    await _connect(server, "eio-1", "/chat", "hunter2-token")
+
+    assert resolver.seen == ["hunter2-token"]
+    assert not any(b"hunter2-token" in data for data in seen)
 
 
 async def test_a_different_token_on_the_same_connection_authenticates_again() -> None:
