@@ -332,19 +332,19 @@ class HttpServiceAdapter(HttpServicePort):
             return
 
         if is_absolute_url(url):
-            self._refuse_cleartext_credential(operation, url)
+            self._refuse_cleartext_credential(operation, url, self.client)
             yield self.client
             return
 
         if isinstance(self.client, RoutedHttpClient):
             async with self.client.client_scope() as tenant_client:
-                self._refuse_cleartext_credential(operation, tenant_client.base_url)
+                self._refuse_cleartext_credential(operation, tenant_client.base_url, tenant_client)
                 yield tenant_client
 
             return
 
         base_url = self.client.base_url if isinstance(self.client, HttpClient) else None
-        self._refuse_cleartext_credential(operation, base_url)
+        self._refuse_cleartext_credential(operation, base_url, self.client)
         yield self.client
 
     # ....................... #
@@ -353,8 +353,12 @@ class HttpServiceAdapter(HttpServicePort):
         self,
         operation: HttpOperationSpec[Any, Any],
         destination: str | None,
+        sender: HttpClientPort,
     ) -> None:
         """Refuse a credential bound for anything but ``https`` or loopback ``http``.
+
+        Loopback holds only off a proxy: neither the environment now nor *sender*, if it was
+        built with an environment proxy, may carry the request.
 
         ``None`` — a destination nobody could work out — is refused too, opt-in or not. A
         service that opted in with ``allow_cleartext_credentials`` is let through to a known
@@ -362,7 +366,11 @@ class HttpServiceAdapter(HttpServicePort):
         """
 
         if destination is not None and (
-            self.config.allow_cleartext_credentials or is_tls_or_loopback(destination)
+            self.config.allow_cleartext_credentials
+            or is_tls_or_loopback(
+                destination,
+                proxied=isinstance(sender, HttpClient) and sender.routes_through_env_proxy,
+            )
         ):
             return
 

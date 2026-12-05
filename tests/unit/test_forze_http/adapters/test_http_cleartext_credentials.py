@@ -530,6 +530,33 @@ class TestTheDestinationRule:
 
         assert not is_tls_or_loopback(url)
 
+    async def test_a_client_built_with_an_environment_proxy_keeps_loopback_remote(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _no_env_proxies(monkeypatch)
+        monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:9")
+        base_url = "http://127.0.0.1:8080"
+        client = HttpClient()
+        await client.initialize(base_url=base_url)
+        # httpx read the proxy when the client was built; unsetting it now does not move it.
+        monkeypatch.delenv("HTTP_PROXY")
+        adapter = HttpServiceAdapter(
+            client=client, config=HttpServiceConfig(base_url=base_url), spec=_spec()
+        )
+
+        try:
+            assert client.routes_through_env_proxy
+
+            with pytest.raises(CoreException) as excinfo:
+                await adapter.invoke("token", TokenArgs(client_secret="s3cret"))
+
+            _assert_refused(excinfo.value)
+
+        finally:
+            await client.aclose()
+
+        assert not client.routes_through_env_proxy
+
     async def test_the_opt_in_does_not_send_to_an_undetermined_destination(self) -> None:
         client = _OpaqueClient()
         adapter = HttpServiceAdapter(

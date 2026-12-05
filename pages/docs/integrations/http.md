@@ -284,8 +284,8 @@ The details stay on the exception for your code; a client sees none of them.
   Declare it with `async_http_op(..., sends_credential=True)` (or
   `HttpOperationSpec(sends_credential=True)`) — an OAuth token request, a password login —
   and the adapter sends it only to an `https` URL with a host, or to a loopback destination
-  while no `HTTP_PROXY` or `ALL_PROXY` is set (`NO_PROXY` does not count, since libraries
-  match it differently). The URL checked is the
+  while no `HTTP_PROXY` or `ALL_PROXY` is set, now or when the `HttpClient` was built
+  (`NO_PROXY` does not count, since libraries match it differently). The URL checked is the
   one requested: an absolute operation path as written, otherwise the `base_url`, or on a
   tenant-routed service the URL of the tenant client that sends it. Anything else, or a
   destination that cannot be worked out, is `configuration`, code

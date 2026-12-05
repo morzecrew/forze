@@ -20,7 +20,7 @@ from forze.base.exceptions._utils import reraise_mapped
 from forze.base.primitives import GuardedLifecycle, JsonDict
 
 from .._logger import logger
-from .cleartext import is_absolute_url
+from .cleartext import env_proxy_set, is_absolute_url
 from .errors import RETRY_AFTER_HEADERS_EXTENSION, exc_interceptor
 from .port import HttpClientPort
 from .value_objects import HttpConfig, RetryAfterHeader
@@ -310,6 +310,7 @@ class HttpClient(HttpClientPort):
     __client: httpx.AsyncClient | None = attrs.field(default=None, init=False)
     __transport: httpx.AsyncBaseTransport | None = attrs.field(default=None, init=False)
     __base_url: str | None = attrs.field(default=None, init=False)
+    __env_proxied: bool = attrs.field(default=False, init=False)
     __max_response_bytes: int | None = attrs.field(default=None, init=False)
     __retry_after_headers: tuple[RetryAfterHeader, ...] = attrs.field(default=(), init=False)
     __default_headers: dict[str, str] = attrs.field(factory=dict, init=False)
@@ -323,6 +324,15 @@ class HttpClient(HttpClientPort):
         """The base URL a relative request resolves against, or ``None`` when none was given."""
 
         return self.__base_url
+
+    # ....................... #
+
+    @property
+    def routes_through_env_proxy(self) -> bool:
+        """Whether the open client was built with an environment ``http`` proxy, which httpx
+        reads once, at construction: a later change to the environment does not move it."""
+
+        return self.__env_proxied
 
     # ....................... #
 
@@ -398,6 +408,8 @@ class HttpClient(HttpClientPort):
 
             self.__client = httpx.AsyncClient(**client_kwargs)
             self.__transport = transport
+            # httpx ignores environment proxies when it is handed a transport.
+            self.__env_proxied = transport is None and env_proxy_set("http")
             owned = True
             logger.trace("HTTP client connected", base_url=_redact_url(base_url))
 
@@ -439,6 +451,7 @@ class HttpClient(HttpClientPort):
             self.__client = None
             self.__transport = None
             self.__base_url = None
+            self.__env_proxied = False
             logger.trace("HTTP client closed")
 
     # ....................... #

@@ -72,12 +72,13 @@ def is_absolute_url(url: str) -> bool:
 # ....................... #
 
 
-def is_tls_or_loopback(url: str | None) -> bool:
+def is_tls_or_loopback(url: str | None, *, proxied: bool = False) -> bool:
     """Whether a credential sent to *url* stays off the open wire: ``https``, or loopback ``http``.
 
     The positive form of :func:`is_cleartext_destination`, for a caller that must refuse
     whatever it cannot vouch for: ``None``, a URL that does not parse, an ``https`` URL with
-    no host, a loopback ``http`` URL while an environment proxy is set, and any other scheme
+    no host, a loopback ``http`` URL while an environment proxy is set or *proxied* says the
+    sending client was built with one, and any other scheme
     are all false.
     """
 
@@ -97,14 +98,15 @@ def is_tls_or_loopback(url: str | None) -> bool:
     return (
         parts.scheme == "http"
         and is_loopback_host(parts.hostname or "")
-        and not _env_proxy_set(parts.scheme)
+        and not proxied
+        and not env_proxy_set(parts.scheme)
     )
 
 
 # ....................... #
 
 
-def _env_proxy_set(scheme: str) -> bool:
+def env_proxy_set(scheme: str) -> bool:
     """Whether an environment proxy (``HTTP_PROXY``, ``ALL_PROXY``, …) is set for *scheme*,
     which httpx's default ``trust_env`` may send a request through.
 
