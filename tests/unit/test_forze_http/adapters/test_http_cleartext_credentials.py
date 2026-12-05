@@ -28,6 +28,7 @@ from forze_http.adapters.http_service import HttpServiceAdapter
 from forze_http.execution.deps import configs
 from forze_http.execution.deps.configs import HttpServiceConfig
 from forze_http.kernel.client import HttpClient, HttpConfig, RoutedHttpClient
+from forze_http.kernel.client.cleartext import is_cleartext_destination, is_tls_or_loopback
 from forze_http.kernel.client.routing_credentials import HttpRoutingCredentials
 
 pytestmark = pytest.mark.unit
@@ -490,3 +491,60 @@ def test_the_descriptor_carries_the_declaration() -> None:
     spec = build_http_service_spec(_Provider, name="provider")
 
     assert spec.operations["token"].sends_credential is True
+
+
+class TestTheDestinationRule:
+    @pytest.mark.parametrize(
+        "url",
+        [None, "http://[::1/oauth/token", "ftp://provider.example", _PLAIN],
+        ids=["none", "unparseable", "other-scheme", "plaintext"],
+    )
+    def test_a_credential_goes_nowhere_it_cannot_vouch_for(self, url: str | None) -> None:
+        assert not is_tls_or_loopback(url)
+
+    @pytest.mark.parametrize(
+        "url", ["https://provider.example", "http://127.0.0.1:8080", "http://localhost/token"]
+    )
+    def test_https_or_loopback_is_vouched_for(self, url: str) -> None:
+        assert is_tls_or_loopback(url)
+
+    @pytest.mark.parametrize("url", [None, "http://[::1/oauth/token"], ids=["none", "unparseable"])
+    def test_the_wiring_warning_names_only_a_plaintext_url(self, url: str | None) -> None:
+        assert not is_cleartext_destination(url)
+
+    async def test_an_unparseable_absolute_endpoint_is_refused(self) -> None:
+        client = _OpaqueClient()
+        adapter = HttpServiceAdapter(
+            client=client,  # type: ignore[arg-type]
+            config=HttpServiceConfig(tenant_aware=True),
+            spec=_spec("http://[::1/oauth/token"),
+        )
+
+        with pytest.raises(CoreException) as excinfo:
+            await adapter.invoke("token", TokenArgs(client_secret="s3cret"))
+
+        _assert_refused(excinfo.value, "a URL that does not parse")
+        assert client.calls == []
+
+    @pytest.mark.parametrize(("base_url", "sent_count"), [(_PLAIN, 0), ("https://provider.example", 1)])
+    async def test_a_tenant_aware_service_on_a_plain_client_is_judged_by_its_base_url(
+        self, base_url: str, sent_count: int
+    ) -> None:
+        sent: list[httpx.Request] = []
+        client = HttpClient()
+        await client.initialize(base_url=base_url, transport=_recording(sent))
+        adapter = HttpServiceAdapter(
+            client=client,
+            config=HttpServiceConfig(tenant_aware=True),
+            spec=_spec(),
+        )
+
+        if sent_count:
+            await adapter.invoke("token", TokenArgs(client_secret="s3cret"))
+        else:
+            with pytest.raises(CoreException) as excinfo:
+                await adapter.invoke("token", TokenArgs(client_secret="s3cret"))
+
+            _assert_refused(excinfo.value, _PLAIN)
+
+        assert len(sent) == sent_count

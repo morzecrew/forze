@@ -285,3 +285,11 @@ async def test_a_blob_object_must_be_named_by_a_sha256(tmp_path: Path) -> None:
     (archive / _OBJECTS / "notes.txt").write_bytes(b"not an object")
 
     await _assert_refused_before_any_row(archive, ids, "not named by a SHA-256")
+
+
+async def test_a_listed_data_file_that_is_missing_is_refused(tmp_path: Path) -> None:
+    archive, ids = await _archive(tmp_path)
+
+    (archive / _ORDERS).unlink()
+
+    await _assert_refused_before_any_row(archive, ids, "missing")
