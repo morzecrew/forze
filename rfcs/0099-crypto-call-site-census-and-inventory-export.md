@@ -390,7 +390,9 @@ free-text field, and no field that could carry a raw value:
 **Metric label vocabulary.** Crypto metrics may carry only these label keys: `purpose`,
 `suite`, `provider_namespace`, `operation` (issue, read, verify, recovery), `outcome`, and `plane`
 (RFC 0103's closed set of source kinds: `fields`, `storage`, `outbox`, `queue`, `stream`, `pubsub`,
-`cache`, `idempotency`, `snapshot`, `durable`, `rotating_credential`, `temporal`). P2 adds
+`cache`, `idempotency`, `snapshot`, `durable`, `rotating_credential`, `temporal`). Each key is
+emitted as the attribute `forze.crypto.<key>`, the namespace `forze.crypto.path` already uses, so
+RFC 0103's counters carry `forze.crypto.plane`; the test strips that prefix before it compares. P2 adds
 the set as a core constant, `CRYPTO_METRIC_LABELS`, in `contracts/crypto`. A unit test asserts
 that every instrument a crypto module registers stays within it. `instrument_crypto`'s existing
 `forze.keyring` and `forze.crypto.path` attributes (`observability.py` :587, :610-614) are
