@@ -164,7 +164,7 @@ reaches. Three gaps:
 - **Not plaintext acceptance.** What a decoder does with a value that is not ciphertext is RFC
   0103's question. This RFC owns which key opens a value that is.
 - **Not instant fleet-wide revocation.** No in-process mechanism proves it (§8). The bound is
-  the TTL plus a key disabled at the KMS.
+  the longer cache TTL plus a key disabled at the KMS, and it excludes work in flight (§5.4).
 - **Not memory erasure.** `purge` and `revoke` drop references. Python `bytes` and PyCA key
   objects are not zeroed, and copies may persist (§9).
 
@@ -233,10 +233,14 @@ _DecKey = tuple[str | None, str, str | None, str, bytes]  # (scope, key_id, key_
 - **Who uses S4.** Its only caller in `src/` is the Temporal codec. The codec's module
   docstring records context-free decode as its design (`forze_temporal/kernel/crypto.py:8-18`),
   and its `decode` passes no tenant (:83). P1 therefore moves that decode to `decrypt_unscoped`
-  unconditionally, in the same change as S2. Later, [RFC
-  0103](0103-strict-ciphertext-acceptance-across-every-decoder.md)'s bound mode carries the
-  tenant with the payload, so new payloads take S1, and the S4 path is left to legacy payloads
-  under RFC 0103's declared allowance.
+  in the same change as S2, wherever the cipher offers it.
+  - The codec takes any `BytesCipherPort` (`crypto.py:52`, `encrypting_data_converter` :121),
+    so it probes a `_SupportsUnscopedDecrypt` capability. A cipher without the method keeps
+    today's call, the port's `decrypt` with no tenant, and what `None` means there stays that
+    cipher's own contract.
+  - Later, [RFC 0103](0103-strict-ciphertext-acceptance-across-every-decoder.md)'s bound mode
+    carries the tenant with the payload, so new payloads take S1, and the S4 path is left to
+    legacy payloads under RFC 0103's declared allowance.
 - **How the sync paths learn the scope.** The concrete `Keyring.decrypt_sync`,
   `decrypt_envelope_sync` and `freeze_decryptor` take a keyword `tenant`. The `FieldCipherPort`
   protocol is unchanged.
@@ -279,9 +283,17 @@ class DataKeyBudget:  # proposed, forze.application.contracts.crypto
   - Opens are not counted against a use bound, because no nonce is drawn on open. The decrypt
     side is bounded by time. A forgery bound would also need failed-open counts; none is claimed
     (row 12), so opens stay uncounted until a security target asks for it.
-- **Retirement.** An active key that reaches any encrypt bound is retired and replaced on the
-  next seal. The decrypt cache keeps it until `decrypt_ttl` or eviction, so a
-  read-after-write still hits.
+- **Retirement.** The check runs before each seal, against the counts that seal would reach. A
+  key is used only if one more use stays within `encrypt_max_uses` and its sealed bytes plus
+  this plaintext's length stay within `encrypt_max_bytes`. Otherwise it is retired and the seal
+  takes a fresh key. The decrypt cache keeps a retired key until `decrypt_ttl` or eviction, so
+  a read-after-write still hits.
+  - A seal reserves its use and its bytes when it takes the key, so concurrent seals cannot
+    share the last of a budget.
+  - A single plaintext longer than `encrypt_max_bytes` fits under no key. Its seal refuses
+    with `validation`, proposed code `core.crypto.value_over_budget`, before any KMS call. A
+    deployment sets the bound above its largest whole value; streams are bounded by
+    `stream_max_chunks` instead.
 - **Defaults are today's.** [RFC 0100](0100-purpose-scoped-suites-key-identities-and-crypto-assurance-in-the-production-posture.md)'s
   presets may require finite TTLs. The numbers are §10.
 - **Arithmetic is illustrative.** The package works out random-nonce collision as roughly
@@ -317,8 +329,14 @@ class Keyring:
   through `async with`, as today.
 - **Stopping in-flight work.** `revoke()` stops `encrypt_stream`, `decrypt_stream`,
   `_ChunkedStreamOpener.open_frame` and the frozen snapshot's `decrypt_envelope_sync`. Each
-  captures `_fence` when it is created and raises `core.crypto.key_revoked` at its next frame
-  or open.
+  captures `_fence` and raises `core.crypto.key_revoked` at its next frame or open once it has
+  moved.
+  - The streams capture the fence on entry, before any await, never after the data key
+    arrives. `encrypt_stream` awaits `generate_data_key` (`keyring.py:555`), and
+    `decrypt_stream` and `open_chunked_stream` await the key-id guard and `unwrap_data_key`
+    (:619-620, :685-687). Each checks the fence again when the KMS call returns, so a revoke
+    during it raises `key_revoked` instead of handing out the old key. `open_chunked_stream`
+    gives the opener the value it captured on entry.
   - Plaintext a decrypt stream already yielded was authenticated chunk by chunk.
   - What a half-sealed upload leaves behind is the storage adapter's existing failure path,
     unchanged.
@@ -328,8 +346,8 @@ class Keyring:
   - `revoke()` is the emergency path: no new use, and in-flight work stops where it can. An
     app that wants a lock to stop in-flight work registers `kms.on_lock(keyring.revoke)`
     itself. `on_lock` already takes any callback.
-  - [RFC 0108](0108-security-epoch-an-anti-rollback-floor-for-crypto-policy.md)'s epoch raise
-    is the other planned caller.
+  - [RFC 0108](0108-security-epoch-an-anti-rollback-floor-for-crypto-policy.md)'s epoch raises
+    and new withdrawals are the other planned caller.
 - **Fork.** One module-level `os.register_at_fork(after_in_child=...)` hook walks a
   `weakref.WeakSet` of live keyrings and revokes each in the child: it empties the caches and
   bumps both the generation and the fence. The precedent is the module-level hook at
@@ -341,8 +359,16 @@ class Keyring:
     parent stays held in the child, where no task exists to release it.
   - A child therefore never seals under its parent's key with a second, independent counter.
     The parent is untouched.
-- **Scope of a revocation.** It is per process. Across a fleet, the bound is the TTL plus a key
-  disabled at the KMS: once the TTL passes, every fill meets the refusal.
+- **Scope of a revocation.** It is per process. Across a fleet, a key disabled at the KMS
+  refuses every fill, and the cache lifetimes bound how long a process can go without one:
+  - A cached active key keeps sealing until `encrypt_ttl` or `encrypt_max_uses` retires it,
+    with no KMS call. A cached unwrapped key keeps opening until `decrypt_ttl`. The bound is
+    the longer of the two TTLs (in P1, `dek_ttl_seconds`, which sets both).
+  - A path with no TTL has no time bound: only the use bound on encrypt, and eviction on
+    decrypt. A fleet-wide bound is claimed only where both TTLs are finite.
+  - Work in flight is outside it. A stream or frozen snapshot holds its data key outside the
+    caches and makes no further fill, so in another process it runs to its end. Its own length
+    bounds it, not time. Only that process's `revoke()` or a restart stops it sooner.
 
 ### 5.5 The tenant-to-key-id map
 
@@ -405,6 +431,8 @@ class Keyring:
     keyring `decrypt`, `ensure_unwrapped`, `decrypt_stream` and `open_chunked_stream` call in
     `src/` passes a scope. Literal `None` is allowed only at the allowlisted deployment-wide
     stores (series, SQLite, TOTP). `decrypt_unscoped` is allowed only in the Temporal codec.
+  - **Temporal fallback.** A `BytesCipherPort` double without `decrypt_unscoped` still
+    decodes a legacy Temporal payload through its port `decrypt`.
   - **Not here.** "Wrong signed purpose" belongs to RFC 0107 and "unknown suite" to RFC 0104.
 - **DST/lifecycle** (F4 gate). Runs on the RFC 0001 harness, with an awaiting lockable KMS
   double:
@@ -415,13 +443,16 @@ class Keyring:
   - **Clocks.** TTL expiry on the virtual monotonic clock. A wall-clock rollback does not
     extend a TTL.
   - **Budgets.** Uses and bytes overflow. The next seal regenerates the key, and `warm` does
-    not consume.
+    not consume. A seal that would cross the byte bound takes a fresh key, so no key ever
+    seals past it, and a value longer than the bound refuses with `value_over_budget`.
   - **Fork.** A subprocess forks after `warm`. The child's first seal costs a KMS call, and the
     parent's counter is untouched. A stream open at fork refuses its next chunk in the child
     with `key_revoked`, and a child forked while a fill held a stripe fills that key without
     hanging.
   - **In-flight work.** A stream and a frozen snapshot in flight finish across `purge()` and
-    stop with `key_revoked` across `revoke()`.
+    stop with `key_revoked` across `revoke()`. A revoke while `encrypt_stream`,
+    `decrypt_stream` or `open_chunked_stream` awaits the KMS raises `key_revoked` once the
+    call returns, and no opener is returned.
   - **Concurrent rotation.** A directory repoint during concurrent fills publishes nothing
     stale.
   - **Not tested here.** "Lease expiry" belongs to the durable plane, and "concurrent
@@ -459,9 +490,9 @@ class Keyring:
   Swapping the AEAD under an existing label is exactly what both forbid.
 - **A fresh data key per whole-value upload.** It costs a KMS call per upload, and the budgets
   already bound reuse. Revisit if the benchmark or a review says so.
-- **A cross-process revocation broadcast.** No broadcast proves instant revocation, so the TTL
-  and a key disabled at the KMS remain the bound. If one is asked for, the existing secrets
-  hot-reload binder is the channel to accelerate, not a new one.
+- **A cross-process revocation broadcast.** No broadcast proves instant revocation, so the
+  cache TTLs and a key disabled at the KMS remain the bound (§5.4). If one is asked for, the
+  existing secrets hot-reload binder is the channel to accelerate, not a new one.
 - **Provider namespace in cache keys.** Only a KMS that multiplexes providers needs it, and
   none exists. [RFC 0100](0100-purpose-scoped-suites-key-identities-and-crypto-assurance-in-the-production-posture.md)'s
   `KeyIdentity` carries the field when one does.
@@ -515,7 +546,7 @@ class Keyring:
 | 10 | `ASSUMED` | `purge()` keeps its soft contract and `on_lock` keeps calling it, because the KMS docs promise in-flight work finishes. `revoke()` is the emergency path that also stops streams, openers and frozen snapshots at their next frame or open. An app opts a lock into it with `kms.on_lock(keyring.revoke)`. |
 | 11 | `ASSUMED` | A forked child revokes each keyring (caches emptied, generation and fence bumped, so a stream open at fork refuses its next chunk) and gets fresh fill-lock stripes, through one module-level `os.register_at_fork` hook over a `WeakSet` of keyrings. A per-seal process-id check would cost the hot path for an event that happens once. |
 | 12 | `ASSUMED` | No nonce-collision or forgery bound is claimed in docs or docstrings until a security target exists. The package's arithmetic is quoted as illustrative only, because it leaves out total blocks, tag size, forgery attempts and key count. |
-| 13 | `ASSUMED` | Revocation is per process. The fleet-wide bound is the TTL plus a key disabled at the KMS. A broadcast cannot prove instant revocation, so none is built (§8). |
+| 13 | `ASSUMED` | Revocation is per process. The fleet-wide bound is the longer of the two cache TTLs plus a key disabled at the KMS, claimed only where both TTLs are finite. Streams and snapshots already in flight in another process run to their end. A broadcast cannot prove instant revocation, so none is built (§8). |
 | 14 | `ASSUMED` | Tenant-to-key-id resolutions expire with the decrypt-side TTL (`dek_ttl_seconds` until P2's `decrypt_ttl`) and the generation. The previous-key lookup stays uncached for the reasons its docstring gives. |
 | 15 | `ASSUMED` | The keyring exposes its budget and four new counters (`budget_rotations`, `fenced_fills`, `unscoped_decrypts`, `revocations`) under existing labels, with no key or tenant ids. It adds no posture rule: whether production must set TTLs is RFC 0100's preset decision. |
 | 16 | `OPEN` | Whether `freeze_decryptor` re-authorizes each envelope synchronously or inherits the pre-pass's authorization (§10). Execution decides from the codec's call order and logs it. |
@@ -525,7 +556,7 @@ class Keyring:
 - **P1, execution-ready.** One PR, carrying the S2 behaviour change:
   - cache identity (§5.1), the `suite` key included;
   - scope rules S1–S4 and the call-site census (§5.2), with the Temporal codec's decode moved
-    to `decrypt_unscoped`;
+    to `decrypt_unscoped` for a cipher that offers it;
   - generations, `revoke()` and the fork hook (§5.4);
   - map expiry (§5.5);
   - the counters (§5.6).
