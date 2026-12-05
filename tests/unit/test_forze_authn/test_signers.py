@@ -266,7 +266,7 @@ async def _refused(svc: AccessTokenService, token: str) -> None:
 
 
 async def test_a_kidless_hs256_signer_issues_and_verifies_as_before() -> None:
-    old = _hs()
+    old = Hs256Signer(secret=secrets.token_bytes(32))  # as configured before kid existed
     svc = _svc(old)
 
     token = await svc.issue_token(principal_id=uuid4())
