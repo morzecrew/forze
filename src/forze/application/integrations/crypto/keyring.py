@@ -19,10 +19,11 @@ cache is a pure latency optimization: a cold value simply pays one KMS call inli
 """
 
 import asyncio
+import inspect
 import zlib
 from collections import OrderedDict
 from collections.abc import AsyncIterator, Iterable
-from typing import Any, final
+from typing import TYPE_CHECKING, Any, final
 
 import attrs
 
@@ -58,6 +59,9 @@ from forze.base.crypto import (
 )
 from forze.base.exceptions import exc
 from forze.base.primitives import current_time_source
+
+if TYPE_CHECKING:
+    from forze.application.execution import WiringFinding
 
 # ----------------------- #
 
@@ -379,6 +383,16 @@ class Keyring:
         # here outlives the master keys it was unwrapped with.
         if isinstance(self.kms, LockableKeyManagementPort):
             self.kms.on_lock(self.purge)
+
+    # ....................... #
+
+    def posture_findings(self) -> tuple["WiringFinding", ...]:
+        """The key backend's own posture findings, so a production posture judges the backend
+        however this keyring is wired, built ``Deps`` included."""
+
+        report = getattr(self.kms, "posture_findings", None)
+
+        return tuple(report()) if inspect.ismethod(report) else ()
 
     # ....................... #
 

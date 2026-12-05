@@ -15,6 +15,7 @@ from forze.application.contracts.crypto import (
     KeyringDepKey,
     StaticKeyDirectory,
 )
+from forze.application.contracts.deps import DepKey, Deps
 from forze.application.execution import (
     CryptoDepsModule,
     Exempt,
@@ -116,6 +117,32 @@ class TestMockKeyManagementUnderAPosture:
             build_runtime(deps=_mock_crypto_module()(), posture=_posture("production"))
 
         assert "key_management:mock" in caught.value.summary
+
+    @pytest.mark.parametrize("holder", ["keyring", "envelope_cipher"])
+    def test_production_refuses_it_inside_a_cipher_in_built_deps(self, holder: str) -> None:
+        directory = StaticKeyDirectory(KeyRef(key_id="cmk"))
+        cipher = (
+            Keyring(kms=MockKeyManagement(), aead=AesGcmAead(), directory=directory)
+            if holder == "keyring"
+            else EnvelopeCipher(kms=MockKeyManagement(), aead=AesGcmAead())
+        )
+
+        with pytest.raises(CoreException) as caught:
+            build_runtime(
+                deps=Deps.plain({DepKey[object]("app.cipher"): cipher}),
+                posture=_posture("production"),
+            )
+
+        assert "key_management:mock" in caught.value.summary
+
+    def test_a_keyring_over_a_real_key_backend_reports_nothing(self) -> None:
+        keyring = Keyring(
+            kms=LocalKeyManagement(keys={"cmk": b"k" * 32}),
+            aead=AesGcmAead(),
+            directory=StaticKeyDirectory(KeyRef(key_id="cmk")),
+        )
+
+        assert keyring.posture_findings() == ()
 
     def test_outside_production_it_boots(self) -> None:
         build_runtime(MockDepsModule(), posture=_posture("test"))
