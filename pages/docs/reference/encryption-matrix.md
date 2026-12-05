@@ -1,13 +1,14 @@
 ---
 title: Encryption matrix
 icon: lucide/lock
-summary: Every encryptable surface — coverage, reach, searchability, AAD binding, per-tenant keys, and the fail-closed code
+summary: Every encryptable surface — coverage, reach, searchability, AAD binding, per-tenant keys, purpose and strength, and the fail-closed code
 ---
 
 The narrative is in [Encryption](../identity-tenancy-enc/encryption.md); this is the
 exhaustive surface. Forze uses envelope encryption — a KMS-held KEK wraps short-lived
 DEKs; every ciphertext is an `EncryptedEnvelope` bound to associated data (AAD), which
-includes the tenant wherever the surface has one. Coverage is **opt-in per spec**, except on
+includes the tenant wherever the surface has one. Searchable fields and cursor tokens are the
+exceptions; [Constructions](#constructions) names the primitive behind each surface. Coverage is **opt-in per spec**, except on
 the [stores that seal by default](#sealed-by-default), and **fail-closed**: a surface that
 marks something for encryption but finds no keyring refuses to persist plaintext.
 
@@ -26,13 +27,13 @@ equal to it.
 Graph (its own Neo4j store) and procedure params (sealed before the SQL) read no document
 table.
 
-| Surface | Backends | `searchable` | `binds_record_id` | Fail-closed code |
-|---------|----------|--------------|-------------------|------------------|
-| Document fields | Postgres, Mongo, Firestore, mock | yes | yes (randomized fields only) | `<backend>.document.encryption_wiring` (`postgres`, `mongo`, `firestore`, `mock`) |
-| Search | Postgres, Mongo, Meilisearch, mock | yes (rewrites equality filters) | inherited | `core.search.encryption_wiring` |
-| Analytics / warehouse | Postgres, ClickHouse, BigQuery, DuckDB, mock | yes (equality only) | with `sealed_by` only — each query returns the document's `id`; **rejected** otherwise (ingested rows have no id) | `core.analytics.encryption_wiring` |
-| Graph | Neo4j, mock | yes | nodes + key-addressed edges; **rejected** for endpoint-identity edges | `core.graph.encryption_wiring` |
-| Procedure params | Postgres, mock | yes | **rejected** — params have no stable id | `core.procedures.encryption_wiring` |
+| Surface | Backends | `searchable` | `binds_record_id` | Fail-closed code | Purpose | Primitive and strength | Evidence |
+|---------|----------|--------------|-------------------|------------------|---------|------------------------|----------|
+| Document fields | Postgres, Mongo, Firestore, mock | yes | yes (randomized fields only) | `<backend>.document.encryption_wiring` (`postgres`, `mongo`, `firestore`, `mock`) | `aead_storage`; `deterministic` for `searchable` | [envelope AEAD](#constructions); [field SIV](#constructions) for `searchable` | configured |
+| Search | Postgres, Mongo, Meilisearch, mock | yes (rewrites equality filters) | inherited | `core.search.encryption_wiring` | `aead_storage`; `deterministic` for `searchable` | [envelope AEAD](#constructions); [field SIV](#constructions) for `searchable` | configured |
+| Analytics / warehouse | Postgres, ClickHouse, BigQuery, DuckDB, mock | yes (equality only) | with `sealed_by` only — each query returns the document's `id`; **rejected** otherwise (ingested rows have no id) | `core.analytics.encryption_wiring` | `aead_storage`; `deterministic` for `searchable` | [envelope AEAD](#constructions); [field SIV](#constructions) for `searchable` | configured |
+| Graph | Neo4j, mock | yes | nodes + key-addressed edges; **rejected** for endpoint-identity edges | `core.graph.encryption_wiring` | `aead_storage`; `deterministic` for `searchable` | [envelope AEAD](#constructions); [field SIV](#constructions) for `searchable` | configured |
+| Procedure params | Postgres, mock | yes | **rejected** — params have no stable id | `core.procedures.encryption_wiring` | `aead_storage`; `deterministic` for `searchable` | [envelope AEAD](#constructions); [field SIV](#constructions) for `searchable` | configured |
 
 - **Reach:** at rest. Fields are sealed on write and decrypted out of *every* read path
   — search results, warehouse offset/cursor/chunked/projection reads, graph
@@ -55,16 +56,18 @@ table.
 
 ## Whole-payload & object surfaces
 
-| Surface | Coverage | Reach | Backends |
-|---------|----------|-------|----------|
-| Object storage | whole object or chunked stream (`encrypt=True`) | client-side — backend stores only the envelope | S3, GCS, local directory, mock |
-| Outbox | whole payload (`OutboxEncryptionTier`) | `none` / `at_rest` (relay decrypts before publish) / `end_to_end` (consumer decrypts after dedup) | Postgres / Mongo store → any transport |
-| Direct queue / stream / pub-sub | whole payload | `none` / `end_to_end` only (no store, so no `at_rest`) | SQS, RabbitMQ, Redis, Kafka, Inngest |
-| Idempotency result | whole cached result (`encrypt_result=True`) | at rest (sealed on commit, opened on replay; metadata stays plaintext) | Redis, Postgres |
-| Document cache | the cached body of a document whose spec field-encrypts, automatically | at rest in the cache (the early-refresh metadata stays plaintext; the in-process L1 holds live objects) | Postgres, Mongo, Firestore when a keyring is wired; SQLite always |
-| Durable runs and steps | run input and output (`encrypt=True` on the run config), step results (`encrypt=True` on the step config) | at rest | Postgres, Mongo |
-| Durable events | whole event payload (`DurableFunctionEventSpec(encrypt=True)`); the `_forze` context envelope stays plaintext | sender to handler — Inngest sees only the sealed payload | Inngest |
-| Temporal payloads | every workflow and activity payload — inputs, outputs, signals, queries (`TemporalConfig(encrypt_payloads=True)`) | client-side — sealed on the wire and in Temporal's datastore | Temporal |
+| Surface | Coverage | Reach | Backends | Purpose | Primitive and strength | Evidence |
+|---------|----------|-------|----------|---------|------------------------|----------|
+| Object storage | whole object or chunked stream (`encrypt=True`) | client-side — backend stores only the envelope | S3, GCS, local directory, mock | `aead_storage` | [envelope AEAD](#constructions), whole or [chunked](#constructions) | configured |
+| Outbox | whole payload (`OutboxEncryptionTier`) | `none` / `at_rest` (relay decrypts before publish) / `end_to_end` (consumer decrypts after dedup) | Postgres / Mongo store → any transport | `aead_storage` | [envelope AEAD](#constructions) | configured |
+| Direct queue / stream / pub-sub | whole payload | `none` / `end_to_end` only (no store, so no `at_rest`) | SQS, RabbitMQ, Redis, Kafka, Inngest | `aead_storage` | [envelope AEAD](#constructions) | configured |
+| Idempotency result | whole cached result (`encrypt_result=True`) | at rest (sealed on commit, opened on replay; metadata stays plaintext) | Redis, Postgres | `aead_storage` | [envelope AEAD](#constructions) | configured |
+| Document cache | the cached body of a document whose spec field-encrypts, automatically | at rest in the cache (the early-refresh metadata stays plaintext; the in-process L1 holds live objects) | Postgres, Mongo, Firestore when a keyring is wired; SQLite always | `aead_storage` | [envelope AEAD](#constructions) | configured |
+| Durable runs and steps | run input and output (`encrypt=True` on the run config), step results (`encrypt=True` on the step config) | at rest | Postgres, Mongo | `aead_storage` | [envelope AEAD](#constructions) | configured |
+| Durable events | whole event payload (`DurableFunctionEventSpec(encrypt=True)`); the `_forze` context envelope stays plaintext | sender to handler — Inngest sees only the sealed payload | Inngest | `aead_storage` | [envelope AEAD](#constructions) | configured |
+| Temporal payloads | every workflow and activity payload — inputs, outputs, signals, queries (`TemporalConfig(encrypt_payloads=True)`) | client-side — sealed on the wire and in Temporal's datastore | Temporal | `aead_storage` | [envelope AEAD](#constructions) | configured |
+| [Portable archives](../running-in-prod/portability.md) | every data file and blob of an export (`export_archive(..., sealer=...)`) | at rest — one data key per archive, wrapped by the KMS; the manifest stays plaintext | local directory | `aead_storage` | [chunked envelope AEAD](#constructions) | configured |
+| [Cursor tokens](../identity-tenancy-enc/cursor-tokens.md) | the keyset cursor payload (`cursor_token_cipher=CursorTokenCipher(secret=...)`) | client-held — the token is opaque to the client | every keyset-paginated backend | `aead_storage` | [cursor cipher](#constructions) | configured |
 
 - **Object storage caveat:** multipart / presigned uploads are **blocked** when a route
   encrypts — the client would write bytes the app never sees, landing as plaintext. A
@@ -96,18 +99,38 @@ table.
 These stores seal without being asked: they hold credentials, or are an app's own embedded
 files. Turning sealing off, where it can be turned off at all, takes an explicit statement.
 
-| Surface | Sealed | Off switch | AAD | Fail-closed code | Backends |
-|---------|--------|------------|-----|------------------|----------|
-| Rotating credentials | the credential `payload`; `expires_at` stays readable | `encrypt=False` with `acknowledge_plaintext=True` | `(tenant, ref)` | `core.configuration` | Postgres, Mongo, mock |
-| TOTP secrets | each enrolled secret | `TotpConfig(acknowledge_plaintext=True)` | the principal, no tenant — enrolment and login run under different tenants | `totp_keyring_missing` | the authn module's credential documents |
-| SQLite documents and counters | every row, and every cached document body | none | `(file, kind, spec, record)`, no tenant — the rows are deployment-wide | `core.crypto.payload_cipher_missing` | SQLite |
-| Series | every row (`encryption="at_rest"`, the default) | `SeriesSpec(encryption="none")`, refused under a `required_reach` floor | `(series, tier, instant)`, no tenant | `core.crypto.payload_cipher_missing` | SQLite, mock |
+| Surface | Sealed | Off switch | AAD | Fail-closed code | Backends | Purpose | Primitive and strength | Evidence |
+|---------|--------|------------|-----|------------------|----------|---------|------------------------|----------|
+| Rotating credentials | the credential `payload`; `expires_at` stays readable | `encrypt=False` with `acknowledge_plaintext=True` | `(tenant, ref)` | `core.configuration` | Postgres, Mongo, mock | `aead_storage` | [envelope AEAD](#constructions) | configured |
+| TOTP secrets | each enrolled secret | `TotpConfig(acknowledge_plaintext=True)` | the principal, no tenant — enrolment and login run under different tenants | `totp_keyring_missing` | the authn module's credential documents | `aead_storage` | [envelope AEAD](#constructions) | configured |
+| SQLite documents and counters | every row, and every cached document body | none | `(file, kind, spec, record)`, no tenant — the rows are deployment-wide | `core.crypto.payload_cipher_missing` | SQLite | `aead_storage`; `deterministic` and `mac` for row refs | [envelope AEAD](#constructions); [SQLite refs](#constructions) | configured |
+| Series | every row (`encryption="at_rest"`, the default) | `SeriesSpec(encryption="none")`, refused under a `required_reach` floor | `(series, tier, instant)`, no tenant | `core.crypto.payload_cipher_missing` | SQLite, mock | `aead_storage` | [envelope AEAD](#constructions) | configured |
 
 - **Rotating credentials** need no migration to turn sealing on: an unsealed payload reads,
   and is sealed on its next write.
 - **TOTP, SQLite and series** never pass plaintext through: a sealed TOTP adapter refuses a
   plain row, a SQLite row that does not open is refused and left untouched, and a series
   file that does not open is set aside whole.
+
+## Constructions
+
+Each **Primitive and strength** cell above names one of these. **Evidence** reads `configured`
+everywhere: it records what the code builds when you configure the surface, not something
+observed at runtime.
+
+| Construction | Purpose | Primitive and strength |
+|--------------|---------|------------------------|
+| Envelope AEAD | `aead_storage` | AES-256-GCM by default, or ChaCha20-Poly1305 (`CryptoDepsModule(aead=...)`). A 32-byte data key from the KMS backend, a fresh 96-bit random nonce per seal, a 128-bit tag. AES-GCM seals only under a 32-byte key, and still opens values written under a 16- or 24-byte key. |
+| Chunked envelope AEAD | `aead_storage` | The envelope AEAD per chunk, each chunk bound to its index and to whether it is the last, so reordering and truncation fail to open. |
+| Field SIV | `deterministic` | AES-256-SIV under a 64-byte key per tenant and field, derived by HKDF-SHA256 from a `deterministic_root` of at least 32 bytes. |
+| SQLite refs | `deterministic`, `mac` | A row's id is sealed by AES-SIV and a counter's key is an HMAC-SHA256, both under a 32-byte key the file keeps sealed by the keyring. With a 32-byte key, AES-SIV is AES-128-SIV. |
+| Cursor cipher | `aead_storage`, `kdf` | The envelope AEAD (AES-256-GCM by default) under a 32-byte key derived as SHA-256 of the static `secret` (at least 32 bytes) and a fixed label. No KMS is involved. |
+| Key wrap | `key_wrap` | The data key is wrapped by the backend's KEK. AWS KMS, Google Cloud KMS, Yandex Cloud KMS and Vault Transit hold the KEK themselves. `LocalKeyManagement` wraps with AES-256-GCM under an HKDF-SHA256 subkey of a 32-byte master key, with a fresh 32-byte salt per wrap. |
+
+- **Server-side encryption** is the storage backend's own, set per route — `S3StorageConfig.sse`
+  (SSE-S3 or SSE-KMS) or `GCSStorageConfig.kms_key_name` (CMEK). Forze passes the setting to
+  the backend and runs no cipher for it, so it has no construction here and does not count
+  toward `required_encryption`. It combines with client-side `encrypt=True`.
 
 ## Not encrypted
 
@@ -137,7 +160,9 @@ files. Turning sealing off, where it can be turned off at all, takes an explicit
   data. (`DataKey.key_version` records the version only where the provider reports one.)
   The self-hosted `LocalKeyManagement` is the exception by design: it wraps under
   operator-supplied 32-byte master keys held **in the process**, so your secret delivery is
-  its whole trust model. It has no key versions, so rotation is by key replacement, and the
+  its whole trust model. `PassphraseKeyFile` keeps those keys on disk sealed with AES-256-GCM
+  under an Argon2id key derived from an operator passphrase (t=3, p=4, 256 MiB by default).
+  `LocalKeyManagement` has no key versions, so rotation is by key replacement, and the
   overlap needs the outgoing key kept in the key map (not just the directory) until the
   sweep finishes.
 
@@ -158,3 +183,28 @@ files. Turning sealing off, where it can be turned off at all, takes an explicit
   startup. See [Encryption → Declaring a minimum](../identity-tenancy-enc/encryption.md#declaring-a-minimum).
 - **Observability:** `instrument_crypto({"default": keyring}, meter=…)` exports DEK
   generation, unwraps, and cache hit/miss.
+
+## Crypto census
+
+Forze keeps a census of every direct cryptographic call in its own source, in
+`tests/unit/crypto_census.toml`. A row names a function and the primitives it calls, the purpose
+they serve, the algorithm, the key size the code actually uses, and whether an external protocol,
+such as TOTP or WebAuthn, fixes the construction. A quality check fails when a call has
+no row, a row has no call, or a row's primitives no longer match the code. The census describes
+forze's source, not your deployment, and is not part of the installed package.
+
+A row's `findings` are recorded classifications, not vulnerabilities:
+
+| Code | Meaning |
+|------|---------|
+| `hash-as-kdf` | A key derived with SHA-256 or HMAC rather than HKDF. |
+| `short-floor` | A configurable length floor below 32 bytes, where every default is 32. |
+| `aes-128-siv` | AES-SIV under a 32-byte key, which is AES-128-SIV, where other SIV sites use AES-256-SIV. |
+| `secret-input-fast-hash` | Secret material reaches a cheap one-way function whose output stays in process memory. |
+| `guessable-digest` | An unkeyed digest of low-entropy input, used as an id. |
+| `verification-substitute` | A cache hit stands in for verifying a token. |
+| `unauthenticated-digest` | A digest inside a record that carries no signature. |
+| `not-a-commitment` | An additive digest documented as no integrity check, which must never be relied on as one. |
+| `no-provider-context` | A KMS adapter that sends the provider no encryption context. |
+| `unused-seam` | A cryptographic API with no caller in forze's source. |
+| `test-double` | Provides no protection, by design; for tests only. |
