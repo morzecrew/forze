@@ -264,3 +264,14 @@ def test_verifier_validates_construction() -> None:
     with pytest.raises(CoreException) as ei:
         VkPublicInfoTokenVerifier(client_id="vk", timeout=0)
     assert ei.value.kind is ExceptionKind.CONFIGURATION
+
+
+def test_verifier_public_info_url_must_be_https() -> None:
+    with pytest.raises(CoreException) as ei:
+        VkPublicInfoTokenVerifier(client_id="vk", public_info_url="http://id.example/public_info")
+    assert ei.value.kind is ExceptionKind.CONFIGURATION
+
+    verifier = VkPublicInfoTokenVerifier(
+        client_id="vk", public_info_url="http://127.0.0.1:8080/public_info"
+    )
+    assert verifier.public_info_url == "http://127.0.0.1:8080/public_info"

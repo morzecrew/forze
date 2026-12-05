@@ -82,8 +82,10 @@ every issuer:
   yourself, so a remote file cannot widen the allowlist. It does trust the document
   for endpoint locations, which may sit on other hosts than the issuer (Google's do);
   when that trust is not acceptable, pin the endpoints by hand.
-- Discovery, introspection and whoami endpoints must be `https` (plain `http` only
-  on a loopback host); redirects are not followed.
+- Discovery, JWKS, introspection and whoami endpoints must be `https` (plain `http`
+  only on a loopback host), and so must a vendor preset's token, JWKS and
+  `public_info` endpoints. Discovery, introspection and whoami do not follow
+  redirects.
 - Introspection and whoami fail closed. An inactive, revoked, expired, foreign-issuer
   or foreign-audience token is an authentication failure with one shape
   (`invalid_oidc_token`; `invalid_session_token` for whoami), and so is a time claim

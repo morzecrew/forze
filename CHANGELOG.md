@@ -19,6 +19,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - ...
 
+### Security
+
+- **A hand-set JWKS URI must be `https`, and so must a vendor preset's endpoint override.** `JwksKeyProvider`, `OidcIdpPreset` and the Telegram and VK configs raise `configuration` at construction for any other URL; plain `http` on a loopback host is still accepted.
+
 ## [0.27.0] - 2026-12-05
 
 ### Added

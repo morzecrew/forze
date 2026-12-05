@@ -13,6 +13,8 @@ from jwt.jwks_client import PyJWKClient
 
 from forze.base.exceptions import exc
 
+from .discovery import require_https
+
 # ----------------------- #
 
 
@@ -58,7 +60,7 @@ class JwksKeyProvider(SigningKeyProviderPort):
     """
 
     jwks_uri: str
-    """The JWKS URI to fetch the signing keys from."""
+    """The JWKS URI to fetch the signing keys from: ``https``, or ``http`` on a loopback host."""
 
     cache_keys: bool = True
     """Whether to cache the signing keys."""
@@ -75,6 +77,8 @@ class JwksKeyProvider(SigningKeyProviderPort):
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
+        require_https(self.jwks_uri, what="JWKS URI")
+
         if self.cache_ttl.total_seconds() < 1:
             raise exc.configuration("Cache TTL must be at least 1 second")
 

@@ -10,7 +10,7 @@ pytest.importorskip("jwt")
 
 from jwt import InvalidTokenError, PyJWKClientError
 
-from forze.base.exceptions import CoreException
+from forze.base.exceptions import CoreException, ExceptionKind
 from forze_identity.oidc.keys import JwksKeyProvider, StaticKeyProvider
 
 # ----------------------- #
@@ -54,3 +54,25 @@ class TestJwksKeyProvider:
         with patch.object(provider, "_require_client", return_value=mock_client):
             with pytest.raises(CoreException, match="signing key"):
                 provider.get_signing_key("not-a-jwt")
+
+
+_NOT_HTTPS = ("http://idp.example/jwks", "ftp://idp.example/jwks", "/jwks", "https:///jwks")
+_HTTPS_OR_LOOPBACK = (
+    "https://idp.example/jwks",
+    "http://localhost:8080/jwks",
+    "http://127.0.0.1/jwks",
+    "http://[::1]/jwks",
+)
+
+
+class TestJwksUri:
+    @pytest.mark.parametrize("uri", _NOT_HTTPS)
+    def test_jwks_uri_must_be_https(self, uri: str) -> None:
+        with pytest.raises(CoreException) as ei:
+            JwksKeyProvider(jwks_uri=uri)
+
+        assert ei.value.kind is ExceptionKind.CONFIGURATION
+
+    @pytest.mark.parametrize("uri", _HTTPS_OR_LOOPBACK)
+    def test_https_or_loopback_http_is_accepted(self, uri: str) -> None:
+        assert JwksKeyProvider(jwks_uri=uri).jwks_uri == uri
