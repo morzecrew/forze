@@ -24,6 +24,9 @@ _EMULATOR_IMAGE = (
     "593b9e805af5fb8c8e302b3eded004aa84ffb2c1b24cc5888fb89dc45b1b5908"
 )
 
+_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+
+
 
 def _ensure_docker_available() -> None:
     client = None
@@ -66,7 +69,8 @@ async def gcp_kms_client(
     host = kms_emulator.get_container_host_ip()
     port = kms_emulator.get_exposed_port(_EMULATOR_PORT)
 
-    client = GcpKmsClient()
+    # A remote Docker host serves the plaintext emulator on a non-loopback address.
+    client = GcpKmsClient(allow_insecure_emulator=host not in _LOOPBACK_HOSTS)
     await client.initialize(endpoint=f"{host}:{port}")
 
     yield client
