@@ -702,3 +702,76 @@ async def test_the_sweep_skips_what_it_cannot_read(client: LocalFsClient, root: 
     finally:
         for path in unreadable:
             path.chmod(0o700)
+
+
+async def test_object_exists_answers_only_for_a_present_or_missing_object(
+    client: LocalFsClient, root: Path, bucket: Path, elsewhere: Path
+) -> None:
+    await client.upload_bytes("files", "k", b"x")
+
+    assert await client.object_exists("files", "k")
+    assert not await client.object_exists("files", "absent")
+
+    # Any other refusal is not an answer of "missing".
+    (root / "linked").symlink_to(elsewhere, target_is_directory=True)
+
+    with pytest.raises(CoreException) as refused:
+        await client.object_exists("linked", "k")
+
+    assert refused.value.code == "localfs_not_a_directory"
+
+
+async def test_completing_an_upload_with_no_parts_is_refused(
+    client: LocalFsClient, bucket: Path
+) -> None:
+    upload_id = await client.create_multipart_upload("files", "k")
+
+    with pytest.raises(CoreException) as refused:
+        await client.complete_multipart_upload("files", "k", upload_id=upload_id, parts=[])
+
+    assert refused.value.kind is ExceptionKind.VALIDATION
+    assert not await client.object_exists("files", "k")
+
+
+async def test_a_bucket_nothing_was_written_to_lists_empty(
+    client: LocalFsClient, bucket: Path
+) -> None:
+    assert await client.list_objects("files") == ([], 0)
+    assert await client.list_multipart_uploads("files", "k") == []
+    assert list(bucket.iterdir()) == []
+
+
+async def test_a_crashed_delete_leaves_a_lock_that_reads_as_missing(
+    client: LocalFsClient, bucket: Path
+) -> None:
+    # A delete that died after unlinking the record leaves the lock file alone.
+    await client.upload_bytes("files", "k", b"x")
+    record = next(bucket.glob("objects/*/*.json"))
+    lock = record.with_suffix(".lock")
+    record.unlink()
+
+    for call in (
+        client.head_object("files", "k"),
+        client.put_object_tags("files", "k", {"a": "b"}),
+    ):
+        with pytest.raises(CoreException) as missing:
+            await call
+
+        assert missing.value.kind is ExceptionKind.NOT_FOUND
+
+    await client.delete_object("files", "k")
+
+    assert not lock.exists()
+
+
+async def test_a_record_whose_blob_is_gone_is_a_damaged_store_not_a_missing_object(
+    client: LocalFsClient, bucket: Path
+) -> None:
+    await client.upload_bytes("files", "k", b"x")
+    [record] = _records(bucket)
+    next(bucket.glob(f"objects/*/{record['blob']}")).unlink()
+
+    with pytest.raises(CoreException) as failed:
+        await client.download_bytes("files", "k")
+
+    assert failed.value.code == "localfs_io_failed"

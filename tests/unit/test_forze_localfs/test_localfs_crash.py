@@ -354,3 +354,87 @@ def test_an_upload_and_its_parts_are_durable_once_acknowledged(
     synced.clear()
     disk.put_part(bucket, "k", upload_id, 1, b"part")
     assert (upload, ["1", "upload.json"]) in synced
+
+
+def _files(bucket: Path) -> dict[str, bytes]:
+    return {
+        str(path.relative_to(bucket)): path.read_bytes()
+        for path in bucket.rglob("*")
+        if path.is_file()
+    }
+
+
+@pytest.mark.parametrize("failing", ["rename", "directory fsync"])
+def test_a_blob_write_that_fails_leaves_nothing_behind(
+    bucket: Path, monkeypatch: pytest.MonkeyPatch, failing: str
+) -> None:
+    _put(bucket, b"v1")  # every directory exists now, so the next write's only fsync is its own
+    before = _files(bucket)
+
+    def boom(*_: object) -> None:
+        raise OSError("disk gone")
+
+    if failing == "rename":
+        monkeypatch.setattr(disk.os, "rename", boom)
+
+    else:
+        monkeypatch.setattr(disk, "_fsync_dir", boom)
+
+    with pytest.raises(OSError, match="disk gone"):
+        _put(bucket, b"v2")
+
+    monkeypatch.undo()
+
+    assert _files(bucket) == before
+    assert _read(bucket) == b"v1"
+
+
+def test_a_record_that_fails_to_land_leaves_no_temp(
+    bucket: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _put(bucket, b"v1")
+    before = _files(bucket)
+
+    def boom(*_: object) -> None:
+        raise OSError("disk gone")
+
+    monkeypatch.setattr(disk.os, "replace", boom)
+
+    with pytest.raises(OSError, match="disk gone"):
+        disk.set_tags(bucket, "k", {"a": "b"})
+
+    monkeypatch.undo()
+
+    assert _files(bucket) == before
+
+
+@pytest.mark.parametrize("swap", ["unlinked", "replaced"])
+def test_a_lock_taken_on_a_file_no_longer_at_its_path_is_taken_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, swap: str
+) -> None:
+    # A delete unlinks the lock file while holding it; a writer that was waiting on that file
+    # gets a lock nobody else will ever contend for, and must take the one at the path instead.
+    path = tmp_path / "k.lock"
+    path.touch()
+    flock = disk.fcntl.flock
+    swapped: list[int] = []
+
+    def swap_then_lock(fd: int, operation: int) -> None:
+        if not swapped:
+            swapped.append(fd)
+            path.unlink()
+
+            if swap == "replaced":
+                path.touch()
+
+        flock(fd, operation)
+
+    monkeypatch.setattr(disk.fcntl, "flock", swap_then_lock)
+    fd = disk._lock(path, disk.fcntl.LOCK_EX)
+
+    try:
+        assert swapped
+        assert os.fstat(fd).st_ino == os.stat(path).st_ino
+
+    finally:
+        os.close(fd)
