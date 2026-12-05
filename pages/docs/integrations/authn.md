@@ -908,7 +908,8 @@ replays. Zero or less is refused when the step is built, since a replay would th
 reuse as soon as the token expires. The rest runs as the challenge purge does: up to `limit`
 rows a batch every `interval`, on every replica, over a session route that is not
 tenant-scoped. On Postgres, the [recipe's](../recipes/provision-identity-postgres.md)
-`expires_at` index serves it.
+`expires_at` index serves it. On `MockDepsModule`, it deletes the stand-in token lifecycle's
+sessions by the same rule, so a test or simulation keeps no session production would not.
 
 ## Limits per source
 

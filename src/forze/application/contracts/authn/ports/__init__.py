@@ -15,6 +15,7 @@ from .lifecycle import (
     PasswordLifecyclePort,
     ReauthenticationPort,
     RefreshTokenReuseError,
+    SessionPurgePort,
     TokenLifecyclePort,
 )
 from .provisioning import PasswordAccountProvisioningPort
@@ -71,5 +72,6 @@ __all__ = [
     "ApiKeyStateRead",
     "ApiKeyStatesPort",
     "SourceAttempt",
+    "SessionPurgePort",
     "SourceLimitPort",
 ]

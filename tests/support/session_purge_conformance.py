@@ -1,12 +1,15 @@
-"""The session purge, shared by every document store: the mock, Postgres and Mongo.
+"""The session purge, shared by every document store (the mock, Postgres and Mongo) and the
+mock's stand-in token lifecycle.
 
 The scenario takes a context whose document plane serves ``session_spec``, and runs the real
-token lifecycle and the purge step's tick over it.
+token lifecycle and the purge step's tick over it; or the stand-in and a view of its sessions.
 """
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from datetime import timedelta
+from typing import Any
 from uuid import uuid4
 
 import pytest
@@ -16,6 +19,7 @@ from forze.application.contracts.authn import (
     IssuedTokens,
     RefreshTokenCredentials,
     RefreshTokenReuseError,
+    TokenLifecyclePort,
 )
 from forze.application.execution import ExecutionContext
 from forze.base.exceptions import CoreException, ExceptionKind
@@ -41,6 +45,9 @@ LIFETIME = timedelta(days=7)
 RETENTION = timedelta(days=2)
 """How long the scenario's purge keeps a row past its expiry."""
 
+SessionRows = Callable[[], Awaitable[list[tuple[Any, bool]]]]
+"""Each session kept: its id, and whether it is live (neither revoked nor rotated)."""
+
 
 def _lifecycle(ctx: ExecutionContext) -> TokenLifecycleAdapter:
     return TokenLifecycleAdapter(
@@ -53,6 +60,18 @@ def _lifecycle(ctx: ExecutionContext) -> TokenLifecycleAdapter:
         session_cmd=ctx.doc.command(session_spec),
         eligibility=AllowAllPrincipalEligibilityAdapter(),
     )
+
+
+def _document_rows(ctx: ExecutionContext) -> SessionRows:
+    sessions = ctx.doc.query(session_spec)
+
+    async def rows() -> list[tuple[Any, bool]]:
+        return [
+            (row.id, row.revoked_at is None and row.rotated_at is None)
+            for row in (await sessions.find_many()).hits
+        ]
+
+    return rows
 
 
 def _refresh_token(issued: IssuedTokens) -> RefreshTokenCredentials:
@@ -70,17 +89,30 @@ async def _purge_tick(ctx: ExecutionContext) -> None:
 # ....................... #
 
 
-async def run_session_purge_scenario(ctx: ExecutionContext) -> None:
+async def run_session_purge_scenario(
+    ctx: ExecutionContext,
+    *,
+    lifecycle: TokenLifecyclePort | None = None,
+    rows: SessionRows | None = None,
+) -> None:
     """A rotated token's row outlives its expiry by the retention. Replayed inside it, after a
     purge tick, the token is still reuse and revokes its family; past it, the row is deleted
-    and the token is an invalid one, not reuse."""
+    and the token is an invalid one, not reuse.
 
-    lifecycle = _lifecycle(ctx)
-    sessions = ctx.doc.query(session_spec)
+    :param lifecycle: The lifecycle under test, with a 7-day refresh lifetime; by default the
+        real one over the context's ``session_spec`` documents.
+    :param rows: The sessions *lifecycle* keeps; by default those documents.
+    """
+
+    if lifecycle is None:
+        lifecycle = _lifecycle(ctx)
+
+    if rows is None:
+        rows = _document_rows(ctx)
 
     with frozen_clock() as clock:
         first = _refresh_token(await lifecycle.issue_tokens(AuthnIdentity(principal_id=uuid4())))
-        (first_row,) = (await sessions.find_many()).hits
+        ((first_id, _),) = await rows()
         clock.instant += timedelta(hours=1)
         second = _refresh_token(await lifecycle.refresh_tokens(first))
         clock.instant += timedelta(days=6)
@@ -91,26 +123,25 @@ async def run_session_purge_scenario(ctx: ExecutionContext) -> None:
         clock.instant = START + LIFETIME + timedelta(days=1)
         await _purge_tick(ctx)
 
-        assert await sessions.count() == 3
+        assert len(await rows()) == 3
 
         with pytest.raises(RefreshTokenReuseError):
             await lifecycle.refresh_tokens(first)
 
-        live = [
-            row
-            for row in (await sessions.find_many()).hits
-            if row.revoked_at is None and row.rotated_at is None
-        ]
-
-        assert live == [], "the reuse left the family's live session unrevoked"
+        assert not any(live for _, live in await rows()), (
+            "the reuse left the family's live session unrevoked"
+        )
 
         # The retention has run out for the first row only: the tick deletes it, and its
         # token is now an unknown one, refused without revoking anything.
         clock.instant = START + LIFETIME + RETENTION
         await _purge_tick(ctx)
 
-        assert await sessions.count() == 2
-        assert await sessions.find(filters={"$values": {"id": first_row.id}}) is None
+        # The second row, inside its retention, and the third, unexpired, are kept.
+        kept = await rows()
+
+        assert len(kept) == 2
+        assert first_id not in {session_id for session_id, _ in kept}
 
         with pytest.raises(CoreException) as caught:
             await lifecycle.refresh_tokens(first)

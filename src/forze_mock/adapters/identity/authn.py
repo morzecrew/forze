@@ -27,6 +27,7 @@ from forze.application.contracts.authn.ports.lifecycle import (
     PasswordLifecyclePort,
     ReauthenticationPort,
     RefreshTokenReuseError,
+    SessionPurgePort,
     TokenLifecyclePort,
 )
 from forze.application.contracts.authn.ports.provisioning import (
@@ -916,6 +917,42 @@ class MockTokenLifecyclePort(TokenLifecyclePort):
         )
 
         return tokens, sid
+
+
+@final
+@attrs.define(slots=True, kw_only=True)
+class MockSessionPurgePort(SessionPurgePort):
+    """Delete the sessions of every :class:`MockTokenLifecyclePort` route, as the session purge
+    deletes ``session_spec`` documents; their access tokens go with them."""
+
+    state: MockState
+
+    async def purge_expired_sessions(self, *, limit: int, before: datetime) -> int:
+        ensure_mock_tx_writable(store="identity:authn")
+
+        with self.state.lock:
+            stores: list[dict[str, Any]] = list(self.state.identity.get("authn", {}).values())
+            expired = sorted(
+                (
+                    (session["expires_at"], sid, index)
+                    for index, store in enumerate(stores)
+                    for sid, session in store.get("sessions", {}).items()
+                    if session["expires_at"] <= before
+                ),
+            )[:limit]
+
+            for _, sid, index in expired:
+                del stores[index]["sessions"][sid]
+
+            for store in (stores[index] for index in {index for _, _, index in expired}):
+                sessions, access = store["sessions"], store.get("access_tokens", {})
+
+                for token in [
+                    t for t, issued in access.items() if issued["session_id"] not in sessions
+                ]:
+                    del access[token]
+
+        return len(expired)
 
 
 @final

@@ -1,11 +1,15 @@
 """Background purges of expired authn challenges and sessions."""
 
 import asyncio
+from collections.abc import Awaitable, Callable
 from datetime import timedelta
+from functools import partial
 from typing import Any, final
 
 import attrs
 
+from forze.application.contracts.authn import SessionPurgeDepKey, SessionPurgeDepPort
+from forze.application.contracts.deps import DepKey
 from forze.application.contracts.document import DocumentSpec
 from forze.application.contracts.execution import LifecycleHook, LifecycleStep
 from forze.application.contracts.tenancy import require_tenant_global
@@ -42,6 +46,9 @@ class _PurgeStartup(LifecycleHook):
     retention: timedelta
     """How long a row outlives its expiry."""
 
+    elsewhere: DepKey[SessionPurgeDepPort] | None = None
+    """Key of a purge for rows kept outside the spec's documents, also run when registered."""
+
     interval: timedelta
     jitter: float
     limit: int
@@ -77,16 +84,37 @@ class _PurgeStartup(LifecycleHook):
     # ....................... #
 
     async def _tick(self, ctx: ExecutionContext) -> None:
-        qry, cmd = ctx.doc.query(self.spec), ctx.doc.command(self.spec)
+        # Each store's purge, resolved inside its own handling so one failing store, even at
+        # resolution, leaves the other purged this tick.
+        stores: list[Callable[[], Callable[..., Awaitable[int]]]] = [
+            lambda: partial(purge_expired, ctx.doc.query(self.spec), ctx.doc.command(self.spec))
+        ]
+
+        if (key := self.elsewhere) is not None and ctx.deps.exists(key):
+            stores.append(lambda: ctx.deps.provide(key)(ctx).purge_expired_sessions)
+
         purged = 0
 
-        for _ in range(self.max_batches_per_tick):
-            before = utcnow() - self.retention
-            deleted = await purge_expired(qry, cmd, limit=self.limit, before=before)
-            purged += deleted
+        for store in stores:
+            try:
+                purge = store()
 
-            if deleted < self.limit:
-                break
+                for _ in range(self.max_batches_per_tick):
+                    deleted = await purge(limit=self.limit, before=utcnow() - self.retention)
+                    purged += deleted
+
+                    if deleted < self.limit:
+                        break
+
+            except CoreException as error:
+                # The loop stops on it, as wiring a later tick cannot fix.
+                if error.kind is ExceptionKind.CONFIGURATION:
+                    raise
+
+                logger.exception("%s failed", self.label)
+
+            except Exception:
+                logger.exception("%s failed", self.label)
 
         if purged:
             logger.info("%s deleted expired rows", self.label, purged=purged)
@@ -231,19 +259,22 @@ def authn_session_purge_lifecycle_step(
     lifetime plus *retention* have passed since it was issued (37 days with the default 7-day
     lifetime). Once the next tick after that deletes the row, the token is refused as an
     invalid refresh token, revoking nothing. Every row waits the same *retention*, whether it
-    was rotated, revoked or left to expire.
+    was rotated, revoked or left to expire. A lifecycle that keeps its sessions elsewhere, such
+    as the mock's stand-in, is purged by the same rule through
+    :data:`~forze.application.contracts.authn.SessionPurgeDepKey` when it registers one.
 
-    Ticks run as :func:`authn_challenge_purge_lifecycle_step`'s do: up to *limit* rows a
-    batch, until a batch comes back short or *max_batches_per_tick* have run, then *interval*
-    with multiplicative *jitter*. Run it unwrapped on every replica. The session route must
-    not be tenant-scoped; a missing or tenant-scoped route fails startup, and a configuration
-    error stops the loop.
+    Ticks run as :func:`authn_challenge_purge_lifecycle_step`'s do, once for each store (the
+    documents, then the one registered under the key): up to *limit* rows a batch, until a
+    batch comes back short or *max_batches_per_tick* have run, then *interval* with
+    multiplicative *jitter*. A store that fails is logged and leaves the other purged. Run it
+    unwrapped on every replica. The session route must not be tenant-scoped; a missing or
+    tenant-scoped route fails startup, and a configuration error stops the loop.
 
     :param retention: How long a row outlives its expiry.
     :param interval: Time between ticks.
     :param jitter: Multiplicative jitter on *interval*, in ``[0, 1)``.
     :param limit: Rows deleted per batch.
-    :param max_batches_per_tick: Batches one tick runs at most.
+    :param max_batches_per_tick: Batches one tick runs at most for each store.
     :param step_id: Lifecycle step id.
     :returns: The lifecycle step.
     :raises CoreException: ``configuration`` for a non-positive *retention* or *interval*, a
@@ -262,6 +293,7 @@ def authn_session_purge_lifecycle_step(
         name="authn_session_purge",
         label="Authn session purge",
         retention=retention,
+        elsewhere=SessionPurgeDepKey,
         interval=interval,
         jitter=jitter,
         limit=limit,
@@ -284,6 +316,7 @@ def _purge_step(
     limit: int,
     max_batches_per_tick: int,
     step_id: StrKey,
+    elsewhere: DepKey[SessionPurgeDepPort] | None = None,
 ) -> LifecycleStep:
     if interval <= timedelta(0):
         raise exc.configuration(f"{label} interval must be positive")
@@ -299,6 +332,7 @@ def _purge_step(
         name=name,
         label=label,
         retention=retention,
+        elsewhere=elsewhere,
         interval=interval,
         jitter=jitter,
         limit=limit,

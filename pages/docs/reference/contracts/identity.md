@@ -40,9 +40,9 @@ read-only (`QUERY`) operation.
 | `principal_deactivation` | `PrincipalDeactivationPort` | `PrincipalDeactivationDepKey` | yes |
 | `event_sink` | `AuthnEventSink` | `AuthnEventSinkDepKey` | |
 
-Seven more keys have no accessor. The orchestrator behind `AuthnDepKey` resolves the first
-four for its own route, session issue and revocation resolve the next two, and the application
-resolves the last:
+Eight more keys have no accessor. The orchestrator behind `AuthnDepKey` resolves the first
+four for its own route, session issue and revocation resolve the next two, the application
+resolves the seventh, and the session purge the last:
 
 | Port | Dep key | Resolved by |
 |------|---------|-------------|
@@ -51,6 +51,7 @@ resolves the last:
 | `RevocationStatesPort` | `RevocationStatesDepKey` | verification, session issue and revocation, under the route `AuthnKernelConfig.revocation_states` names (a `RevocationStatesSpec`) |
 | `PrincipalEpochPort` | `PrincipalEpochDepKey` | session issue and revocation; one store per deployment, unrouted |
 | `SourceLimitPort` | `SourceLimitDepKey` | the application, for checks of its own: `ctx.deps.provide(SourceLimitDepKey)(ctx)`, one unrouted limiter per module, the one its own credential checks use |
+| `SessionPurgePort` | `SessionPurgeDepKey` | `authn_session_purge_lifecycle_step`, when one is registered, beside the `session_spec` documents: `purge_expired_sessions(limit=, before=)` deletes up to `limit` sessions kept elsewhere that expired at or before `before`, earliest first, and returns how many; unrouted |
 
 ### Verifying a credential
 
@@ -216,6 +217,7 @@ Which field registers each shipped port, and the exceptions to the rule:
 | `AuthnEventSinkDepKey` | `AuthnDepsModule.events`, for every route it wires | leave `events` unset and register a sink per route, or one unrouted sink for all |
 | `SourceLimitDepKey` | `AuthnDepsModule.source_limit`, unrouted | the module's checks keep its own limiter; register another only for checks of your own, with `source_limit` unset |
 | `RevocationStatesDepKey` · `PrincipalEpochDepKey` | `RedisDepsModule(revocation_states=…)` · `PostgresDepsModule(principal_epochs=…)` | register another store in their place |
+| `SessionPurgeDepKey` | `MockDepsModule`, for its stand-in token lifecycle; nothing in `forze_identity`, whose sessions are documents | register one for a token lifecycle of your own that keeps sessions outside the documents |
 | `AuthzDecisionDepKey` · `AuthzScopeDepKey` · `GrantQueryDepKey` · `RoleAssignmentDepKey` · `PrincipalRegistryDepKey` · `DelegationDepKey` · `DelegationGrantDepKey` | the `AuthzDepsModule` field named for the accessor (`decision`, `scope`, …) | leave the route out of that field |
 
 Keep the contract obligations above when you replace a port — in particular the refresh

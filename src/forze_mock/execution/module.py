@@ -27,6 +27,7 @@ from forze.application.contracts.authn import (
     PrincipalResolverDepKey,
     ReauthenticationDepKey,
     RevocationStatesDepKey,
+    SessionPurgeDepKey,
     SourceLimitDepKey,
     TokenLifecycleDepKey,
     TokenVerifierDepKey,
@@ -207,6 +208,7 @@ from forze_mock.adapters.identity import (
     MockRotatingCredentialsAdmin,
     MockRotatingCredentialStore,
     MockSecretsPort,
+    MockSessionPurgePort,
     MockTenantManagementPort,
     MockTenantResolverPort,
     MockTokenVerifierPort,
@@ -653,6 +655,10 @@ class MockDepsModule(DepsModule):
             FleetDepKey: ConfigurableMockFleet(module=self),
             RevocationStatesDepKey: ConfigurableMockRevocationStates(module=self),
             PrincipalEpochDepKey: _principal_epochs,
+            # The stand-in token lifecycle's sessions, which the session purge step reaches here.
+            SessionPurgeDepKey: ConstantSimpleMockFactory(
+                port=MockSessionPurgePort(state=self.state)
+            ),
             EmbeddingsProviderDepKey: ConfigurableMockEmbeddings(
                 module=self,
                 dimensions=self.embeddings_dimensions,
