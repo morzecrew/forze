@@ -292,12 +292,16 @@ async def test_an_hs256_secret_rotates_with_an_overlap() -> None:
     before = _kidless_token_from_an_earlier_release(old)
     issued_by_old = await _svc(old).issue_token(principal_id=uuid4())
 
+    # On a fleet, every process first learns the new key while the old one still issues.
+    staged = AccessTokenService(signer=old, config=_CFG, additional_verifiers=(h2,))
+
     overlap = AccessTokenService(signer=h2, config=_CFG, additional_verifiers=(old,))
     during = await overlap.issue_token(principal_id=uuid4())
 
     assert jwt.get_unverified_header(during)["kid"] == "h2"
     for token in (before, issued_by_old, during):
         assert (await overlap.verify_token(token))["sub"]
+        assert (await staged.verify_token(token))["sub"]
 
     # The overlap is over: the old secret is dropped.
     settled = _svc(h2)
