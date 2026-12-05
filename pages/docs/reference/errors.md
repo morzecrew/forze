@@ -121,3 +121,20 @@ a foreign row is then not found by the read, not by a check after it.
 To check it holds across a workload, add `denial_bodies_identical("notes.read", ...)` from
 `forze_dst.invariants` to a [simulation](../dst/invariants.md): it fails when one operation refuses
 with more than one rendered response.
+
+## Crypto codes
+
+`core.crypto.*` names cryptographic operations and crypto policy. A refusal saying that a
+network leg may not carry data is not in this family, even when a crypto requirement caused
+it. The codes from suite lookups and crypto policies:
+
+| Code | Kind | Raised by |
+|------|------|-----------|
+| `core.crypto.unknown_suite` | `validation` | `suite()`, `suite_by_code()`, `v1_suite()` and `CryptoPolicy.require`, for a suite id, wire code or label outside the catalogue |
+| `core.crypto.policy_denied` | `validation` | `CryptoPolicy.require`, when the policy does not let the operation use the suite |
+| `core.crypto.key_purpose_mismatch` | `validation` | `CryptoPolicy.require(..., key=...)`, when the key's purpose, or its algorithm where known, does not match the suite |
+| `core.crypto.policy_declaration` | `configuration` | building a `CryptoRequirement`, `CryptoPolicy` or `CryptoEvidence` that is malformed: an uncatalogued suite, repeated requirement ids, a legacy allowance without a date and an owner, a naive datetime, an unknown mode or limitation |
+
+A suite id, code or key can come from a header someone else wrote, and a `validation`
+error's details reach the caller. So the three `validation` codes carry a fixed summary and
+no details, and never repeat the suite id, code or key they refused.
