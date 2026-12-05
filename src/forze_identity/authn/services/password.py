@@ -51,14 +51,15 @@ class PasswordConfig:
     salt_length: int = 16
     """Bytes of salt; at least 16."""
 
-    hashing_concurrency: int = attrs.field(default=4, validator=attrs.validators.ge(1))
-    """Maximum Argon2 operations running at once across the service.
+    hashing_concurrency: int = 4
+    """Maximum Argon2 operations running at once across the service; at least 1.
 
-    Each in-flight hash/verify holds ``memory_cost`` KiB of working memory, so
-    peak hashing memory is bounded by ``hashing_concurrency * memory_cost``
-    (~400 MiB with the defaults). Excess logins queue instead of allocating —
-    this is what keeps an unauthenticated login flood from becoming a memory
-    blowup. Raise it to trade memory for login throughput.
+    A hash holds ``memory_cost`` KiB of working memory, and a verify holds the
+    ``memory_cost`` its stored hash was made with. With every stored hash at the current
+    costs, peak hashing memory is ``hashing_concurrency * memory_cost`` (~400 MiB with the
+    defaults); hashes made with higher costs raise it until they are rehashed. Excess logins
+    queue instead of allocating — this is what keeps an unauthenticated login flood from
+    becoming a memory blowup. Raise it to trade memory for login throughput.
     """
 
     # ....................... #
@@ -70,6 +71,7 @@ class PasswordConfig:
         _require_at_least("memory_cost", self.memory_cost, 8 * self.parallelism)
         _require_at_least("hash_length", self.hash_length, _MIN_HASH_AND_SALT_BYTES)
         _require_at_least("salt_length", self.salt_length, _MIN_HASH_AND_SALT_BYTES)
+        _require_at_least("hashing_concurrency", self.hashing_concurrency, 1)
 
 
 # ....................... #

@@ -1342,8 +1342,9 @@ never includes an HS256 secret.
 
 `PasswordConfig` sets the Argon2id costs: `time_cost=2` passes, `memory_cost=102_400` KiB
 (100 MiB), `parallelism=8` lanes, a 32-byte hash and a 16-byte salt. Each must be an integer, and
-construction refuses with `configuration` a `time_cost` or `parallelism` under 1, a `memory_cost`
-under 8 KiB per lane (`8 × parallelism`), and a `hash_length` or `salt_length` under 16.
+construction refuses with `configuration` a `time_cost`, `parallelism` or `hashing_concurrency`
+under 1, a `memory_cost` under 8 KiB per lane (`8 × parallelism`), and a `hash_length` or
+`salt_length` under 16.
 
 Measure the costs on the host that hashes. argon2-cffi, which `forze[authn]` installs, ships a
 benchmark:
@@ -1352,14 +1353,16 @@ benchmark:
 uv run python -m argon2 -t 2 -m 102400 -p 8
 ```
 
-It prints how long one verification takes with those costs, which every password login pays.
-Raise `time_cost` or `memory_cost` while that stays within what a login may cost. Memory bounds
-them as well: each hash in flight holds `memory_cost` KiB, and at most `hashing_concurrency` (4)
-run at once, so hashing peaks at `hashing_concurrency × memory_cost`, about 400 MiB with the
-defaults.
+It prints how long one verification takes with those costs, which a password login pays when
+its stored hash was made with them. Raise `time_cost` or `memory_cost` while that stays within
+what a login may cost. Memory bounds them as well: each hash in flight holds `memory_cost` KiB,
+and at most `hashing_concurrency` (4) run at once, so hashing peaks at
+`hashing_concurrency × memory_cost`, about 400 MiB with the defaults.
 
 New costs apply to the hashes written after the change; stored hashes keep their own and still
-verify. With `AuthnDepsModule(password_rehash_on_login=True)`, a successful login whose stored
+verify. A verify runs with the costs its stored hash was made with, so after lowering the costs,
+logins against older hashes still take their old time and memory until those hashes are
+rehashed. With `AuthnDepsModule(password_rehash_on_login=True)`, a successful login whose stored
 hash was made with other costs hashes the password again with the current ones and stores that.
 A hash nobody logs in with keeps its old costs.
 

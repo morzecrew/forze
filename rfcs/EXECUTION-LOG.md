@@ -13828,7 +13828,7 @@ authn docs sections. P2's peppers and P3's strict presets and evidence are not b
 only `OPEN` row, is a release decision outside P1: `MIN_TOKEN_BYTES` stays 16. No `LOCKED` row was
 departed from; rows 5 and 6 are P2's and nothing here touches a digest.
 
-**Drift count: 0.** Six entries, D-750 to D-755, all `spec-gap`. The one that changes what the
+**Drift count: 0.** Seven entries, D-750 to D-756, all `spec-gap`; D-756 came from a review of the PR. The one that changes what the
 docs promise is D-752: a login rehashes an outdated password hash only when
 `password_rehash_on_login` is on, which §3 and §5.6 read as always. D-753 records that P1 refuses
 three kinds of configuration that boot today, where §9 names one, so both feature commits are
@@ -13933,6 +13933,22 @@ deployment configured before the field existed does, and fails.
 - **Class:** `spec-gap`.
 - **Proposed row:** 10 amendment `ASSUMED` — on a fleet, the planned rotation starts by adding
   the new signer to `access_token_verifiers` everywhere; then it issues.
+
+## D-756 — `hashing_concurrency` is checked with the costs, and verify memory follows the hash
+
+- **Touches:** §5.6 (`PasswordConfig` checks at construction); the memory budget the docs state.
+- **Built:** `hashing_concurrency` is checked in `__attrs_post_init__` as an integer of at least 1
+  and refused with `configuration`, like the five costs. Its attrs `ge(1)` validator raised
+  `ValueError` and let a float such as `1.5` through to the thread pool. The docstring and the
+  Password costs section now say a verify runs with the costs its stored hash was made with, so
+  `hashing_concurrency × memory_cost` is the peak only once every stored hash carries the
+  current costs, and lowering the costs leaves older hashes at their old time and memory until
+  they are rehashed.
+- **Evidence:** `test_authn_crypto_services.py::test_password_config_refuses_a_cost_argon2_cannot_run_with`
+  with `hashing_concurrency` 0, `1.5` and `True`, all three red before the change. Both raised by
+  a review of the PR.
+- **Class:** `spec-gap`: §5.6 lists the costs and leaves the concurrency bound out.
+- **Proposed row:** none.
 
 ## Close-out: `LOCKED` rows
 

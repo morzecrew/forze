@@ -78,10 +78,6 @@ async def test_password_timing_dummy_hash_is_cached_and_verifiable() -> None:
     assert first == second
     assert not await pwd.verify_password(first, "not-the-sentinel")
 
-def test_password_config_rejects_non_positive_concurrency() -> None:
-    with pytest.raises(ValueError):
-        PasswordConfig(hashing_concurrency=0)
-
 @pytest.mark.parametrize(
     ("field", "kw"),
     [
@@ -101,6 +97,9 @@ def test_password_config_rejects_non_positive_concurrency() -> None:
         ("salt_length", {"salt_length": 15}),
         ("salt_length", {"salt_length": 8}),
         ("salt_length", {"salt_length": None}),
+        ("hashing_concurrency", {"hashing_concurrency": 0}),
+        ("hashing_concurrency", {"hashing_concurrency": 1.5}),
+        ("hashing_concurrency", {"hashing_concurrency": True}),
     ],
 )
 def test_password_config_refuses_a_cost_argon2_cannot_run_with(
