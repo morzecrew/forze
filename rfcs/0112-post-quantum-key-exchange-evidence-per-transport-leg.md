@@ -295,12 +295,28 @@ CryptoEvidence(
 
 - every leg is `CryptoScope.DEPLOYMENT`;
 - except a tenant-routed pool's leg, which is `CryptoScope.TENANT_STORAGE`;
-- in every case `component` is the leg's `TransportLeg.target`, which RFC 0111 row 11 already
-  prefixes with the package, so RFC 0100's de-duplication by `(component, purpose)` keeps one
-  record per leg.
+- in every case `component` is the leg's `TransportLeg.target`, which RFC 0111 row 11 starts with
+  a namespace naming the package (`forze_kms:…`, or `http_service:…` for a declared HTTP
+  service), so RFC 0100's ledger, keyed by `(component, purpose)`, holds one record per leg, and
+  one per target for a routed client (below).
 
-The record carries the leg target, never a tenant id, a credential or a URL path. Routed legs are
-aggregated per route, with counts per status (row 11).
+The record carries the leg target, never a tenant id, a credential or a URL path.
+
+**A routed client's tenants share one record.** They share its target, and RFC 0100's ledger
+holds one record per `(component, purpose)`. So the guard keeps each tenant client's latest
+observation in memory, keyed by tenant and never exported. On every new observation it refolds the
+unexpired ones into the target's record, and the least favourable fact wins:
+- `verification` is `failed` if any tenant's was;
+- `limitations` is the union of theirs;
+- `negotiated_suite` is `None`, and `observed_suites` counts each tenant's negotiated suite, so
+  RFC 0100 judges every one;
+- `parameters` counts the tenant clients by outcome: `tenants_failed`, `tenants_limited` (a
+  limitation and no failure) and `tenants_clean`;
+- `expires_at` is the earliest of theirs, so the record never outlives its stalest observation.
+
+One failing tenant therefore fails the target's finding, and one limited tenant caps it at
+`unknown`; the counts say how many. Refusals stay per tenant, at the guard, when that tenant's
+client is built (§5.6).
 
 ### 5.3 Runtime capability
 
@@ -347,8 +363,8 @@ global default is changed. Under a strict policy, such a leg has two ways forwar
 ### 5.5 The probe handshake
 
 For a leg with a reachable context on a capable runtime, the adapter performs one probe when the
-client or tenant client is created. The probe runs after RFC 0111's `admit` and before the driver's
-first connection. Its steps:
+client or tenant client is created. The probe runs after RFC 0111's `admit`, and under strict
+before the driver's first connection (below). Its steps:
 
 1. It opens TCP to the leg's host and port. That is the address the driver will use, from the same
    settings RFC 0111 read.
@@ -362,6 +378,18 @@ The probe's handshake is the evidence. The driver's connections carry the same e
 connection that would negotiate otherwise fails at the handshake. One probe per pool, renewed as
 row 12 says, is enough, and a probe per connection would cost a handshake for a fact the
 enforcement already guarantees.
+
+**Bounded, and blocking only under strict.** The probe's TCP connect and handshake share one
+bound, `probe_timeout` (proposal, 5 seconds by default), apart from the driver's own timeouts.
+- **In report mode** the probe is a background task the guard owns, cancelled at shutdown. Client
+  creation never waits for it, and the driver may connect first, since report mode changes no
+  handshake. A probe that times out or cannot connect records `unknown`, limitation
+  `not_verified`, with `verification="not_run"`. It logs once, raises nothing and never holds up
+  startup.
+- **Under strict** (§5.6), client creation waits for the probe, within the same bound, before the
+  driver's first connection, because only a `pass` admits the leg. A probe that times out or
+  cannot connect is `unknown`, refused by §5.6's rules. For a routed tenant the refusal is not
+  cached (RFC 0111 row 9).
 
 **Client certificates.** The probe presents whatever client certificate is loaded on that context.
 Where a driver hands its certificate to the peer some other way, a peer that requires one refuses
@@ -377,7 +405,8 @@ a deployment needs before turning strict on.
 **httpx legs** can also read the negotiated group per response:
 `response.extensions["network_stream"].get_extra_info("ssl_object").group()`. In report mode the
 group read this way gives an observed `fail` when a leg actually negotiated a classical group. In
-strict mode it is a cross-check. This is telemetry and never the enforcement.
+strict mode it is a cross-check. This is telemetry and never the enforcement. A response on a
+pooled connection is not a new handshake, so reading it renews no evidence (row 12).
 
 **A proxied leg** is reported `unknown` with limitation `unobservable`. That covers httpx with
 environment proxies and an aiobotocore proxy setting. The probe opens TCP to the endpoint
@@ -396,9 +425,12 @@ the handshake before the driver ever connects.
 
 A leg is strict when RFC 0100's policy puts a transport requirement on it and marks
 `unknown` as refused for that path. A requirement selects legs by RFC 0100's `component_prefix`
-over `TransportLeg.target`: `None` covers every leg, `"forze_postgres:"` every Postgres leg, and a
-full target one leg. RFC 0100 has no selector by leg kind, and this RFC adds none; a kind that
-spans packages is one requirement per package prefix. A strict leg on a capable runtime gets:
+over `TransportLeg.target`: `None` covers every leg, `"forze_postgres:"` every Postgres leg,
+`"http_service:"` every declared HTTP service's leg, static or tenant-routed, and a full target
+one leg. The namespaces are RFC 0111 row 11's: `forze_http`'s client-level legs (destinations past
+a base URL, a routed client the app registers itself) are `"forze_http:"`, so all of its legs take
+two requirements. RFC 0100 has no selector by leg kind, and this RFC adds none; a kind that spans
+packages is one requirement per namespace. A strict leg on a capable runtime gets:
 
 - **An enforced group list.** Permitted hybrid suites only (§5.7), set on the real connections'
   context.
@@ -465,7 +497,9 @@ No preset requires `transport.auth` (row 13).
 - **Findings:** each requirement's `CryptoFinding` surfaces through RFC 0100's use of the posture
   machinery.
 - **Connection-time refusals:** go through RFC 0111's guard.
-- **Export:** RFC 0099's inventory exports evidence with the same rules: no secrets, no tenant ids.
+- **Export:** RFC 0099's inventory exports evidence with the same rules: no secrets, and no tenant
+  id that forze holds. A leg target, like a route name, goes out as the application wrote it
+  (RFC 0099 §5.6).
 
 **How the guard learns requirements.** `TransportGuard` learns each leg's key-exchange requirement
 from `CryptoPolicyDepKey` when one is bound. When none is bound, there is no requirement, and
@@ -474,18 +508,22 @@ evidence is still recorded in report mode.
 **Pools.** The policy, and with it each leg's group requirement, is fixed for the process (RFC 0111
 §5.5). The leg's group requirement joins RFC 0111's routed-pool policy digest when that digest
 lands, demand-gated on a runtime policy change (RFC 0108). Evidence lifetime follows row 12:
-renewed on each new connection the driver reports, and re-probed after half of `evidence_ttl`
-without one, so a healthy strict leg's evidence never expires. Connections that already exist on an
-enforced context stay bound by it, so expiry never needs to break them.
+renewed on each newly completed, verified handshake the driver reports, and re-probed after half
+of `evidence_ttl` without one, so a healthy strict leg's evidence never expires. For httpx the
+signal is httpcore's `trace` request extension, whose `connection.start_tls.complete` event fires
+once per new TLS connection (httpcore 1.0.9 `_async/connection.py:155`); elsewhere it is a
+driver's connection hook where one exists. A response served on a pooled connection renews
+nothing. Connections that already exist on an enforced context stay bound by it, so expiry never
+needs to break them.
 
 **What runs the re-probe.** One `BackgroundLoopControl` (`execution/background/loop.py:39`),
 owned by `TransportGuard` and run by a `crypto.transport_reprobe` lifecycle step: started at
 startup, stopped at shutdown. It ticks every quarter of `evidence_ttl` and re-probes each
-deployment-scoped leg whose last recorded connection is older than half of it. The cost is at
-most one handshake per idle leg per 7.5 minutes at the default TTL, and none for a busy leg. A
-tenant-routed pool's leg is not re-probed: an idle tenant's evidence ages into `expired`, and its
-next connection, on the same enforced context, records fresh evidence. So probe cost grows with
-legs, never with tenants.
+deployment-scoped leg whose last recorded handshake is older than half of it. The cost is at
+most one handshake per leg per 7.5 minutes at the default TTL, and none for a leg that keeps
+opening connections. A tenant-routed pool's leg is not re-probed: an idle tenant's evidence ages
+into `expired`, and its next new connection, on the same enforced context, records fresh
+evidence. So probe cost grows with legs, never with tenants.
 
 ### Alternatives considered
 
@@ -538,9 +576,19 @@ reported as a skip, not a pass.
 - **Limitations cap.** A report-mode record with a hybrid `negotiated_suite`, `verification` passed
   and `not_enforced` is `unknown`, never `pass`; each of the three codes is asserted on the leg
   that produces it.
-- **Evidence lifetime.** On a fake clock, a strict leg with steady connections keeps current
+- **Evidence lifetime.** On a fake clock, a strict leg with steady new handshakes keeps current
   evidence past `evidence_ttl`; an idle one is re-probed at half of it; one whose re-probe fails
-  ages into `unknown`.
+  ages into `unknown`. A leg serving many responses over one pooled connection is re-probed at
+  half of `evidence_ttl`, not renewed by its responses.
+- **Probe bound.** A peer accepts TCP and never answers the ClientHello. In report mode the client
+  is created at once, and the leg records `unknown`, `not_verified`, within `probe_timeout`. Under
+  strict, creation is refused within the bound.
+- **Routed record.** Two tenants of one routed client, one `pass` and one refused probe, give one
+  record for the target: `verification` failed, `tenants_failed` 1 and `tenants_clean` 1, and no
+  tenant id. With the order of the observations reversed, the record is the same.
+- **Selection.** A requirement with `component_prefix="http_service:"` selects a static and a
+  tenant-routed HTTP service's leg, and an existing `Exempt("http_service:<name>")` still exempts
+  both RFC 0111's floor and the module finding.
 - **Gate.** A strict requirement with RFC 0111's `enforce=False`, or outside production, changes no
   handshake and refuses nothing.
 - **Runtime capability (all three versions).** On 3.13 and 3.14: `unknown`, limitation
@@ -638,14 +686,14 @@ reported as a skip, not a pass.
 | 2 | `LOCKED` | Hybrid key exchange (`transport.kex`) and post-quantum authentication (`transport.auth`) are separate statuses, never combined. A hybrid handshake over a classical chain is `kex: pass` and `auth: fail`. Locked because RFC 0100's requirements address them separately, and chains are classical everywhere today. |
 | 3 | `ASSUMED` | Strict enforcement is available only where `SSLContext.set_groups` works, which means Python 3.15 linked to OpenSSL ≥3.5, detected by operation. On 3.13 and 3.14 the status is `unknown`, limitation `unobservable`, and strict mode is refused at startup with the runtime named. No ctypes, no undocumented symbols, no global monkeypatching. |
 | 4 | `ASSUMED` | A driver whose handshake does not run on a context forze built reports `unknown` (limitation `unobservable`). That covers libpq, gRPC C-core, the Temporal Rust core, DuckDB, redis-py, pymongo and clickhouse-connect. A strict policy refuses it, unless the posture exempts its target. The intended case for an exemption is a local gateway leg declared by RFC 0111's `LocalLeg`. A declaration is never turned into `pass`. |
-| 5 | `ASSUMED` | Evidence comes from one probe handshake per pool or tenant client, renewed as row 12 says. The probe uses the same `SSLContext` object the driver will use, after RFC 0111's `admit` and before the driver's first connection, and writes no application bytes. httpx legs also read `.group()` per response as telemetry, never as enforcement. A probe per connection would double handshakes for a fact the enforced context already guarantees. |
+| 5 | `ASSUMED` | Evidence comes from one probe handshake per pool or tenant client, renewed as row 12 says. The probe uses the same `SSLContext` object the driver will use, after RFC 0111's `admit` (and under strict before the driver's first connection, row 21), and writes no application bytes. httpx legs also read `.group()` per response as telemetry, never as enforcement. A probe per connection would double handshakes for a fact the enforced context already guarantees. |
 | 6 | `ASSUMED` | Strict legs pin TLS 1.3, are never handed a saved session, and treat a `session_reused` observation as non-evidence. `_ssl` legs cannot send 0-RTT (no early-data API in the `ssl` module, checked on 3.15.2), so 0-RTT is `not_applicable` there; on any other stack it is unknown. |
 | 7 | `ASSUMED` | Report mode leaves the driver's default handshake alone, keeping RFC 0111 row 14, and probes with a separate enforced hybrid-only context to record whether the endpoint accepts the permitted groups. An accepted probe is `unknown`, limitation `not_enforced`, with the negotiated group as the readiness fact; a refused probe is an observed `fail`. Neither refuses anything in report mode. Every non-pass state other than an observed `fail` is `unknown` with one of RFC 0100's `Limitation` codes (`not_enforced`, `unobservable`, `not_verified`), which cap the finding at `unknown`. |
 | 8 | `ASSUMED` | Proposed transport content for RFC 0100's presets: `PQ_STANDARD` permits `x25519mlkem768`; `PQ_HIGH` permits `x25519mlkem768` and `secp384r1mlkem1024` and requires neither alone; `COMPATIBLE` refuses nothing. A leg may narrow to `secp384r1mlkem1024` by target once its probe shows the peer accepts it. Requiring it by preset would fail against default peers: it is *Recommended: N* and absent from OpenSSL 3.5's defaults. |
 | 9 | `ASSUMED` | Suite ids map to OpenSSL group names through a closed table in code. Unknown ids are refused, and classical groups are never in a hybrid requirement's enforced list. |
 | 10 | `ASSUMED` | Evidence names the TLS stack that ran the handshake and, for `_ssl`, `ssl.OPENSSL_VERSION`. The OpenSSL bundled with pyca never appears in transport evidence, because it never matches `_ssl`'s. |
-| 11 | `ASSUMED` | An evidence record carries the leg target, never a tenant id, credential or URL path. Routed legs are aggregated per route, with counts per status, as RFC 0099's export rules require. |
-| 12 | `ASSUMED` | A leg's evidence is re-recorded on every new connection the driver reports (each httpx response's stream, or a driver's connection hook where one exists), and a leg with no recorded connection for half of RFC 0100's `evidence_ttl` is re-probed on the same context, with no application bytes, by one `BackgroundLoopControl` the `TransportGuard` owns (deployment-scoped legs only; an idle tenant-routed leg ages into `expired` and renews on its next connection). A healthy strict leg's evidence therefore never expires, while a leg that stops completing handshakes ages into `unknown`/`expired` within one TTL. RFC 0100 row 20's 15-minute cap stays. Connections on an enforced context stay bound by it, so expiry never has to break them. |
+| 11 | `ASSUMED` | An evidence record carries the leg target, never a tenant id, credential or URL path, as RFC 0099's export rules require. A routed client's tenants share one record per target, refolded from their unexpired observations so the least favourable fact wins (any failure fails it, any limitation caps it), with counts per outcome in `parameters` (§5.2). Its target's HTTP namespace follows RFC 0111 row 11 (`http_service:` for a declared service), and a requirement selects by it (§5.6). |
+| 12 | `ASSUMED` | A leg's evidence is re-recorded only on a newly completed, verified handshake the driver reports (for httpx, httpcore's `trace` event `connection.start_tls.complete`; elsewhere a driver's connection hook where one exists); a response on a pooled connection renews nothing. A leg with no recorded handshake for half of RFC 0100's `evidence_ttl` is re-probed on the same context, with no application bytes, by one `BackgroundLoopControl` the `TransportGuard` owns (deployment-scoped legs only; an idle tenant-routed leg ages into `expired` and renews on its next connection). A healthy strict leg's evidence therefore never expires, while a leg that stops completing handshakes ages into `unknown`/`expired` within one TTL. RFC 0100 row 20's 15-minute cap stays. Connections on an enforced context stay bound by it, so expiry never has to break them. |
 | 13 | `OPEN` | Whether any RFC 0100 preset ever requires `transport.auth`. Settled by RFC 0100 once an ML-DSA chain can be verified on `_ssl` (a P3 probe) and a deployment has one to verify. Until then no preset requires it. |
 | 14 | `OPEN` | Whether gcloud-aio (through a forze-built aiohttp session), hvac (through an adapter on forze's requests session), the inngest SDK and the OTLP exporter can carry forze's context. Settled per driver by a real handshake test in its phase. An unconfirmed driver is `unknown`. |
 | 15 | `OPEN` | When strict transport key exchange becomes a default for new deployments. This is a release decision under the shared model §7, taken after report-mode data from the deployments' runtime images. |
@@ -654,6 +702,7 @@ reported as a skip, not a pass.
 | 18 | `ASSUMED` | Proxied legs report `unknown` (limitation `unobservable`), because the probe cannot follow the driver's route. A strict leg keeps its proxy, carried into the forze-built transport by RFC 0111 §5.4, so it never connects direct, and it stays refused unless exempted. A proxy becomes judgeable as a declared first hop. Proxy-aware probing is demand-gated. |
 | 19 | `ASSUMED` | A leg's group requirement joins RFC 0111's routed-pool policy digest when that digest lands, demand-gated on a runtime policy change (RFC 0108); until then the requirement, like the policy, is fixed for the process. |
 | 20 | `OPEN` | Whether `secp256r1mlkem768` (*Recommended: N* in RFC 10024, not checked against OpenSSL 3.5's defaults) joins `PQ_STANDARD`. RFC 0100 row 35 owns the preset; settled there by a deployment whose peers need a P-256 hybrid. Until then no preset permits it. |
+| 21 | `ASSUMED` | The probe's connect and handshake share one bound, `probe_timeout` (proposal, 5 seconds), apart from the driver's timeouts. In report mode it runs in the background: client creation never waits, and a timed-out or unreachable probe records `unknown`, limitation `not_verified`, raising nothing. Under strict, creation waits for it within the bound, and a probe that does not complete is `unknown`, refused by §5.6. |
 
 ## 12. Phasing
 
