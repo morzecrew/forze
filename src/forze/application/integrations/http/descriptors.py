@@ -42,6 +42,7 @@ class async_http_op(Generic[In, Out]):
     body_encoding: HttpBodyEncoding = "json"
     response_decoding: HttpResponseDecoding = "json"
     error_type: type[BaseModel] | None = None
+    sends_credential: bool = False
     op_name: str | None = None
 
     # ....................... #

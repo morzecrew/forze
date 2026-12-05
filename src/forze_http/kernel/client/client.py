@@ -20,6 +20,7 @@ from forze.base.exceptions._utils import reraise_mapped
 from forze.base.primitives import GuardedLifecycle, JsonDict
 
 from .._logger import logger
+from .cleartext import env_proxy_set, is_absolute_url
 from .errors import RETRY_AFTER_HEADERS_EXTENSION, exc_interceptor
 from .port import HttpClientPort
 from .value_objects import HttpConfig, RetryAfterHeader
@@ -28,7 +29,7 @@ from .value_objects import HttpConfig, RetryAfterHeader
 
 
 def _merge_url(base_url: str | None, url: str) -> str:
-    if url.startswith(("http://", "https://")):
+    if is_absolute_url(url):
         return url
 
     if base_url is None:
@@ -309,11 +310,29 @@ class HttpClient(HttpClientPort):
     __client: httpx.AsyncClient | None = attrs.field(default=None, init=False)
     __transport: httpx.AsyncBaseTransport | None = attrs.field(default=None, init=False)
     __base_url: str | None = attrs.field(default=None, init=False)
+    __env_proxied: bool = attrs.field(default=False, init=False)
     __max_response_bytes: int | None = attrs.field(default=None, init=False)
     __retry_after_headers: tuple[RetryAfterHeader, ...] = attrs.field(default=(), init=False)
     __default_headers: dict[str, str] = attrs.field(factory=dict, init=False)
     __lifecycle: GuardedLifecycle = attrs.field(factory=GuardedLifecycle, init=False)
     __in_flight: int = attrs.field(default=0, init=False)
+
+    # ....................... #
+
+    @property
+    def base_url(self) -> str | None:
+        """The base URL a relative request resolves against, or ``None`` when none was given."""
+
+        return self.__base_url
+
+    # ....................... #
+
+    @property
+    def routes_through_env_proxy(self) -> bool:
+        """Whether the open client was built with an environment ``http`` proxy, which httpx
+        reads once, at construction: a later change to the environment does not move it."""
+
+        return self.__env_proxied
 
     # ....................... #
 
@@ -389,6 +408,8 @@ class HttpClient(HttpClientPort):
 
             self.__client = httpx.AsyncClient(**client_kwargs)
             self.__transport = transport
+            # httpx ignores environment proxies when it is handed a transport.
+            self.__env_proxied = transport is None and env_proxy_set("http")
             owned = True
             logger.trace("HTTP client connected", base_url=_redact_url(base_url))
 
@@ -430,6 +451,7 @@ class HttpClient(HttpClientPort):
             self.__client = None
             self.__transport = None
             self.__base_url = None
+            self.__env_proxied = False
             logger.trace("HTTP client closed")
 
     # ....................... #
@@ -457,10 +479,11 @@ class HttpClient(HttpClientPort):
         headers: Mapping[str, str] | None = None,
         timeout: float | None = None,
         raise_for_status: bool = True,
+        follow_redirects: bool | None = None,
     ) -> httpx.Response:
         client = self._require_client()
 
-        if url.startswith(("http://", "https://")):
+        if is_absolute_url(url):
             request_url = url
         elif self.__base_url is not None:
             request_url = _merge_url(self.__base_url, url)
@@ -482,6 +505,9 @@ class HttpClient(HttpClientPort):
                 data=data,
                 headers=headers,
                 timeout=request_timeout,
+                follow_redirects=(
+                    httpx.USE_CLIENT_DEFAULT if follow_redirects is None else follow_redirects
+                ),
                 extensions=self.__extensions(),
             ) as streaming:
                 response = await _buffered(streaming, max_bytes)
@@ -506,6 +532,7 @@ class HttpClient(HttpClientPort):
         headers: Mapping[str, str] | None = None,
         timeout: float | None = None,
         raise_for_status: bool = True,
+        follow_redirects: bool | None = None,
     ) -> AsyncGenerator[httpx.Response]:
         client = self._require_client()
         request_timeout = timeout if timeout is not None else httpx.USE_CLIENT_DEFAULT
@@ -519,6 +546,9 @@ class HttpClient(HttpClientPort):
                 data=data,
                 headers=headers,
                 timeout=request_timeout,
+                follow_redirects=(
+                    httpx.USE_CLIENT_DEFAULT if follow_redirects is None else follow_redirects
+                ),
                 extensions=self.__extensions(),
             ) as streaming:
                 # A rejected response is read whole under the same cap as `request`, so the
