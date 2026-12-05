@@ -26,7 +26,7 @@ import attrs
 import pytest
 from pydantic import BaseModel
 
-from forze.application.contracts.document import DocumentSpec, DocumentWriteTypes
+from forze.application.contracts.document import DocumentIndex, DocumentSpec, DocumentWriteTypes
 from forze.application.contracts.execution import Handler
 from forze.application.contracts.guarantees import UniqueTogether
 from forze.application.contracts.transaction import IsolationLevel
@@ -66,6 +66,14 @@ GOVERNED = DocumentSpec[_FactRead, _Fact, _FactCreate, _FactUpdate](
     write=DocumentWriteTypes(domain=_Fact, create_cmd=_FactCreate, update_cmd=_FactUpdate),
     guarantees=(UniqueTogether(fields=("root_id",)),),
 )
+
+INDEXED = DocumentSpec[_FactRead, _Fact, _FactCreate, _FactUpdate](
+    name="facts",
+    read=_FactRead,
+    write=DocumentWriteTypes(domain=_Fact, create_cmd=_FactCreate, update_cmd=_FactUpdate),
+    required_indexes=(DocumentIndex(fields=("root_id",), unique=True),),
+)
+"""The same uniqueness as a unique required index, which the real stores keep the same way."""
 
 UNGOVERNED = DocumentSpec[_FactRead, _Fact, _FactCreate, _FactUpdate](
     name="facts",
@@ -148,20 +156,33 @@ _LEVELS = [
 ]
 
 
+_UNIQUE = pytest.mark.parametrize("spec", [GOVERNED, INDEXED], ids=["guarantee", "index"])
+
+
 class TestTwoTransactionsCannotBothLandTheSameTuple:
+    @_UNIQUE
     @pytest.mark.parametrize("isolation", _LEVELS)
-    def test_one_row_survives(self, isolation: IsolationLevel) -> None:
-        rows, errors = _race(GOVERNED, isolation)
+    def test_one_row_survives(
+        self,
+        spec: DocumentSpec[_FactRead, _Fact, _FactCreate, _FactUpdate],
+        isolation: IsolationLevel,
+    ) -> None:
+        rows, errors = _race(spec, isolation)
 
         assert rows == 1, f"the guarantee did not survive {isolation} (errors: {errors})"
 
+    @_UNIQUE
     @pytest.mark.parametrize("isolation", _LEVELS)
-    def test_the_loser_is_refused_as_a_conflict(self, isolation: IsolationLevel) -> None:
+    def test_the_loser_is_refused_as_a_conflict(
+        self,
+        spec: DocumentSpec[_FactRead, _Fact, _FactCreate, _FactUpdate],
+        isolation: IsolationLevel,
+    ) -> None:
         # The kind matters as much as the count: a unique violation is `conflict` on every real
         # backend and at every isolation level, never a serialization failure. A caller that
         # retries a serialization failure and reports a conflict would do the wrong thing with
         # either if the two were swapped here.
-        _rows, errors = _race(GOVERNED, isolation)
+        _rows, errors = _race(spec, isolation)
 
         assert errors == ["core.conflict"], errors
 
@@ -311,3 +332,41 @@ class TestOnlyTheFinalValueOfAKeyIsRechecked:
 
         finally:
             tx.finish(mock_state)
+
+
+# ....................... #
+
+
+@_UNIQUE
+def test_a_set_based_update_is_rechecked_at_commit(
+    spec: DocumentSpec[_FactRead, _Fact, _FactCreate, _FactUpdate],
+) -> None:
+    # `update_matching` stages its rows and writes them past `_write_row`, so it queues its own
+    # recheck: without one a concurrent committer's tuple lands beside the one it moved a row to.
+    mock_state = MockState()
+    deps = DepsRegistry.from_modules(MockDepsModule(state=mock_state)).freeze().resolve()
+    command = ExecutionContext(deps=deps).document.command(spec)
+    row = asyncio.run(command.create(_FactCreate(root_id="a")))
+    tx = MvccTx.begin(mock_state, serializable=False, read_committed=False)
+    token = _mvcc_tx.set(tx)
+
+    try:
+        asyncio.run(command.update_matching({"$values": {"id": row.id}}, _FactUpdate(root_id="x")))
+
+    finally:
+        _mvcc_tx.reset(token)
+
+    mock_state.documents.setdefault("facts", {})[uuid4()] = {
+        "id": str(uuid4()),
+        "rev": 1,
+        "root_id": "x",
+    }
+
+    try:
+        with pytest.raises(CoreException) as caught:
+            tx.validate(mock_state)
+
+        assert caught.value.code == "core.conflict"
+
+    finally:
+        tx.finish(mock_state)

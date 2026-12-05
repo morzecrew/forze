@@ -25,6 +25,7 @@ from forze.application.contracts.authn import (
     PasswordCredentials,
     RefreshTokenCredentials,
 )
+from forze.application.contracts.counter import CounterSpec
 from forze.application.contracts.crypto import KeyRef, StaticKeyDirectory
 from forze.application.execution import (
     CryptoDepsModule,
@@ -37,13 +38,22 @@ from forze.application.integrations.authn import LOCKOUT_COUNTER_ROUTE, LockoutC
 from forze.base.exceptions import CoreException
 from forze.base.logging import configure_logging
 from forze.base.logging.constants import LogLevel
-from forze_identity.authn import AuthnDepsModule, AuthnKernelConfig
+from forze_identity.authn import (
+    AuthnDepsModule,
+    AuthnKernelConfig,
+    authn_session_purge_lifecycle_step,
+)
 from forze_identity.authn.application.specs import password_account_spec, session_spec
 from forze_identity.authn.services import PasswordConfig
 from forze_identity.authz.application.specs import policy_principal_spec
 from forze_identity.authz.domain.models.policy_principal import CreatePolicyPrincipalCmd
 from forze_kms.local import LockableKeyManagement
-from forze_sqlite import SqliteClient, SqliteDepsModule, sqlite_lifecycle_step
+from forze_sqlite import (
+    SqliteClient,
+    SqliteDepsModule,
+    sqlite_counter_purge_lifecycle_step,
+    sqlite_lifecycle_step,
+)
 
 _LOGGER_NAME = "identity_on_one_machine"
 log = structlog.get_logger(_LOGGER_NAME)
@@ -88,7 +98,13 @@ def runtime(directory: Path, kms: LockableKeyManagement) -> ExecutionRuntime:
                 lockout=LockoutConfig(threshold=3),
             ),
         ).freeze(),
-        lifecycle=LifecyclePlan.from_steps(sqlite_lifecycle_step()).freeze(),
+        lifecycle=LifecyclePlan.from_steps(
+            sqlite_lifecycle_step(),
+            # Deletes the store's lapsed counters on an interval, whether or not anyone writes.
+            sqlite_counter_purge_lifecycle_step(specs=[CounterSpec(name=LOCKOUT_COUNTER_ROUTE)]),
+            # Each refresh adds a session row; this deletes one a retention after it expires.
+            authn_session_purge_lifecycle_step(),
+        ).freeze(),
     )
 
 

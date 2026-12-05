@@ -20,7 +20,7 @@ from forze.application.execution import Deps
 from forze.base.exceptions import CoreException, ExceptionKind
 from forze.domain.models import BaseDTO, CreateDocumentCmd, Document, ReadDocument
 from forze.testing import context_from_modules
-from forze_identity.authn.application.specs import totp_credential_spec
+from forze_identity.authn.application.specs import session_spec, totp_credential_spec
 from forze_identity.authn.domain.models.factors import CreateTotpCredentialCmd
 from forze_mock import MockDepsModule
 from forze_mock.adapters import MockDocumentAdapter, MockState
@@ -55,6 +55,7 @@ from tests.support.second_factor_conformance import (
     run_recovery_concurrency_scenario,
     run_totp_concurrency_scenario,
 )
+from tests.support.session_purge_conformance import run_session_purge_scenario
 from tests.support.sqlite_store import TX, SqliteStoreHarness, sqlite_store
 from tests.support.tx_rollback_only_conformance import (
     TX_ROLLBACK_ONLY_BATTERY,
@@ -68,6 +69,7 @@ from tests.support.unbounded_scan_parity import (
     run_id_first_cursor_parity,
     run_unbounded_scan_parity,
 )
+from tests.support.unique_index_conformance import UNIQUE_INDEX_SPEC, assert_unique_indexes
 from tests.support.upsert_modes import (
     ModeCreate,
     ModeDoc,
@@ -220,6 +222,10 @@ async def test_the_challenge_store(open_store: Any) -> None:
     await run_challenge_store_scenario(open_store(_names(SECOND_FACTOR_SPECS)).ctx)
 
 
+async def test_the_session_purge_keeps_a_rotated_row_for_its_retention(open_store: Any) -> None:
+    await run_session_purge_scenario(open_store([str(session_spec.name)]).ctx)
+
+
 async def test_one_totp_code_verified_twice_at_once_passes_once(open_store: Any) -> None:
     await run_totp_concurrency_scenario(open_store(_names(SECOND_FACTOR_SPECS)).ctx)
 
@@ -256,6 +262,17 @@ async def test_two_concurrent_totp_confirmations_leave_one_credential(open_store
     assert isinstance(refused[0], CoreException)
     assert refused[0].kind is ExceptionKind.CONFLICT
     assert await ctx.document.query(totp_credential_spec).count() == 1
+
+
+@pytest.mark.conformance(plane="unique_indexes", engine="sqlite")
+async def test_unique_index_battery(open_store: Any) -> None:
+    ctx = open_store([str(UNIQUE_INDEX_SPEC.name)]).ctx
+
+    await assert_unique_indexes(
+        ctx.document.command(UNIQUE_INDEX_SPEC),
+        ctx.document.query(UNIQUE_INDEX_SPEC),
+        update_matching=False,
+    )
 
 
 async def test_register_log_in_revoke_and_deactivate(open_store: Any) -> None:

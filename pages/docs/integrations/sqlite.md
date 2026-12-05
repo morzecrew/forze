@@ -188,7 +188,7 @@ transaction manager. The identity stack over such a store is a recipe:
   longer written keeps its lapsed counters until a purge deletes them: see
   [lapsed counters](#lapsed-counters).
 - **Unique `required_indexes` hold.** A write that gives a second row a unique tuple is refused
-  with `conflict`.
+  with `conflict`, as on Postgres and the mock, so a test that passes on the mock passes here.
 - **A query reads every row of its spec.** Filters, sorts and pages run in the process, over
   the opened rows; only a lookup by id reads one row. The store suits an app's own state, not a
   large table.
@@ -241,8 +241,10 @@ the read (`sqlite_row_unreadable`); it is never skipped.
 Sealing does not stop a rollback: an older copy of the files restores spent recovery codes and
 revoked sessions as valid rows. Keep the files where nobody can put an old copy back.
 
-Nothing deletes expired sessions yet, on any backend: every refresh adds a session row, and on
-this store every refresh then reads one more row.
+Every refresh adds a session row, and on this store every refresh then reads one more row.
+[`authn_session_purge_lifecycle_step`](authn.md#purge-expired-sessions) deletes a session a
+retention (30 days) after it expires, here as on the other document stores: add it to the
+lifecycle plan beside `sqlite_lifecycle_step`.
 
 ### A store that does not open
 

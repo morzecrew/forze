@@ -49,9 +49,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **An allowed origin written with its default port matches the browser's.** `CookieCsrf`, `AllowlistCORSMiddleware`, the realtime WebSocket and the edge guard's `cross_origins` drop `:443` from an `https` entry and `:80` from an `http` one, so `https://app.example:443` admits `Origin: https://app.example`; it matched nothing. `EdgeGuardMiddleware.origins` still refuses a default port.
+- **The same-host origin pass takes a default port in `Host`.** `CookieCsrf` and the realtime WebSocket refused `Origin: https://app.example.com` with `Host: app.example.com:443`, as a proxy may send it, unless the origin was allowlisted; the origin scheme's default port now counts as no port on both sides. Another scheme's default port, or any other port, still has to match.
 - **A wildcard host in an origin allowlist is refused.** An entry such as `https://*.example.com` in `allowed_origins`, `cross_origins` or `EdgeGuardMiddleware.origins` raises `configuration` at construction; it was taken as an exact origin and matched nothing. A port range or `*` on a loopback host is unchanged.
 - **Counters refuse a `bool` or a non-integer value or step.** `reset(True)` stored a boolean on the mock, Mongo and Firestore, and `decr(by=True)` decremented by one. A counter value or step must now be a Python `int`, checked by the new `validate_counter_integer`: a `bool`, a `float` or a numpy integer is refused as `precondition` (convert a numpy value with `int(...)` first).
-- **The mock and Firestore counters check a step against the range.** `incr(by=2**63)` on a counter at -1 stored the largest value, where every other backend refuses the step; it is now refused with `counter_value_out_of_range` and nothing is stored.
+- **The session and challenge purges skip a store whose keys are locked.** A lockable store, such as sealed SQLite over `LockableKeyManagement`, logged a failure with a traceback on every tick until the operator unlocked it; the tick now skips it quietly, as the SQLite counter purge does.
+- **Every counter checks a step against the range before the write.** `incr(by=2**63)` on a counter at -1 stored the largest value on the mock and Firestore; Postgres, Redis and Mongo left the step to the store, which refused it as `precondition` or a retried `infrastructure`. Every backend now refuses it with `counter_value_out_of_range` and stores nothing.
 - **`LoggingMiddleware` logs a client disconnect as one.** A `ClientDisconnect` raised below it is logged at `info` as `Client disconnected` and answered with nothing; it was logged as a critical unhandled exception and answered with a 500.
 - **The mock model ports refuse a tenant-aware route with no tenant bound.** The mock inference, embeddings and rerank ports served such a call; they now raise `tenant_required`, as the HTTP adapters do, so a test catches a route left without its tenant.
 - **A passed second factor or password change survives a lockout counter outage.** A counter failing while it reset the lockout keys raised, though the ticket, recovery code or new password was already spent or stored. Now the outage is logged and the check stands (`settle_success`).
@@ -65,6 +67,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A snapshot metrics scrape no longer answers 503 with every worker alive.** A scrape that landed while its worker swept the snapshot directory could find no snapshot, or each one twice and so withheld as shared.
 
 - **The mock storage reads a naive `if_modified_since` as UTC.** `download_if_changed` raised `TypeError` on one; S3 and GCS read it as UTC.
+
+- **The mock document store refuses a duplicate on a unique required index, as the real stores do.** A write giving a second row the tuple of a unique `required_indexes` entry raises `conflict`, per tenant, with a null counting as a value unless `skip_null`, also across two transactions; the mock stored it.
 
 ### Security
 

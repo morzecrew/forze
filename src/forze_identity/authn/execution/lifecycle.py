@@ -4,7 +4,7 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from datetime import timedelta
 from functools import partial
-from typing import Any, final
+from typing import Any, Final, final
 
 import attrs
 
@@ -24,6 +24,10 @@ from forze_identity.authn._logger import logger
 
 from ..adapters._utils import purge_expired
 from ..application.specs import challenge_spec, session_spec
+
+# ....................... #
+
+_LOCKED_CODE: Final = "core.crypto.locked"
 
 # ----------------------- #
 
@@ -110,6 +114,11 @@ class _PurgeStartup(LifecycleHook):
                 # The loop stops on it, as wiring a later tick cannot fix.
                 if error.kind is ExceptionKind.CONFIGURATION:
                     raise
+
+                # Locked keys are how a lockable store starts, until the operator unlocks.
+                if error.code == _LOCKED_CODE:
+                    logger.debug("%s skipped: keys locked", self.label)
+                    continue
 
                 logger.exception("%s failed", self.label)
 
@@ -266,7 +275,8 @@ def authn_session_purge_lifecycle_step(
     Ticks run as :func:`authn_challenge_purge_lifecycle_step`'s do, once for each store (the
     documents, then the one registered under the key): up to *limit* rows a batch, until a
     batch comes back short or *max_batches_per_tick* have run, then *interval* with
-    multiplicative *jitter*. A store that fails is logged and leaves the other purged. Run it
+    multiplicative *jitter*. A store that fails is logged and leaves the other purged; one whose
+    keys are locked (``core.crypto.locked``) is skipped until they are unlocked. Run it
     unwrapped on every replica. The session route must not be tenant-scoped; a missing or
     tenant-scoped route fails startup, and a configuration error stops the loop.
 

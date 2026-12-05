@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 from datetime import timedelta
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
 import pytest
@@ -103,6 +103,27 @@ async def test_a_failing_document_purge_leaves_the_stand_in_purged(
         await authn_session_purge_lifecycle_step().startup._tick(ctx)  # type: ignore[attr-defined]
 
     assert documents.await_count == 1
+    assert state.identity["authn"]["main"]["sessions"] == {}
+
+
+async def test_locked_keys_skip_the_document_purge_without_an_error_log(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    locked = exc.unavailable("Encryption keys are locked", code="core.crypto.locked")
+    documents = AsyncMock(side_effect=locked)
+    log = Mock()
+    monkeypatch.setattr(lifecycle_module, "purge_expired", documents)
+    monkeypatch.setattr(lifecycle_module, "logger", log)
+    state = MockState()
+    ctx = context_from_deps(MockDepsModule(state=state)())
+
+    with frozen_clock() as clock:
+        await MockTokenLifecyclePort(state=state).issue_tokens(AuthnIdentity(principal_id=uuid4()))
+        clock.instant += timedelta(days=40)
+        await authn_session_purge_lifecycle_step().startup._tick(ctx)  # type: ignore[attr-defined]
+
+    assert documents.await_count == 1
+    assert log.exception.call_count == 0, "a lockable store starts locked; that is no failure"
     assert state.identity["authn"]["main"]["sessions"] == {}
 
 
