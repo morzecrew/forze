@@ -48,20 +48,25 @@ class AuthnKernelConfig:
         repr=False,
         validator=attrs.validators.optional(attrs.validators.min_len(MIN_SECRET_BYTES)),
     )
-    """Minimum :data:`MIN_SECRET_BYTES` when set; builds the default HS256 signer for token auth and
-    token lifecycle. Ignored when :attr:`access_token_signer` is set."""
+    """Minimum :data:`MIN_SECRET_BYTES` when set; builds the default HS256 signer, without a
+    ``kid``, for token auth and token lifecycle. Ignored when :attr:`access_token_signer` is
+    set."""
 
     access_token_signer: SignerPort | None = attrs.field(default=None, repr=False)
-    """Explicit JWT signer (e.g. an asymmetric or KMS-backed BYOK signer). When set,
-    it takes precedence over :attr:`access_token_secret`."""
+    """Explicit JWT signer (e.g. an asymmetric or KMS-backed BYOK signer, or an
+    :class:`Hs256Signer` with a ``kid``). When set, it takes precedence over
+    :attr:`access_token_secret`."""
 
     access_token_verifiers: tuple[SignerPort, ...] = attrs.field(
         factory=tuple,
         repr=False,
         converter=tuple,
     )
-    """Extra signers whose keys are also accepted on verify, selected by token ``kid``
-    (key-rotation overlap: keep the previous signer here until its tokens expire)."""
+    """Extra signers whose keys are also accepted on verify (key-rotation overlap: keep the
+    previous signer here until its tokens expire). A token's ``kid`` selects one; a token
+    without one selects the one signer without a ``kid``, here or issuing, or the issuing
+    signer when there is none. Two signers sharing a ``kid``, or two without one, are refused
+    when the services are built."""
 
     access_token: AccessTokenConfig = attrs.field(factory=AccessTokenConfig)
     """Access token service configuration."""

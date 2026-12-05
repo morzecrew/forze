@@ -38,9 +38,11 @@ class SignerPort(Protocol):
 
     @property
     def kid(self) -> str | None:
-        """Key id for rotation, written to the token header and the public JWK.
+        """Key id written to the token header and the public JWK, and used to select this key
+        on verify.
 
-        ``None`` for symmetric signers (no published key, no rotation overlap).
+        ``None`` writes no ``kid``. A token without one is verified by the one verifier without
+        a ``kid``, or by the issuing signer when every verifier has one.
         """
 
         ...  # pragma: no cover
@@ -98,17 +100,26 @@ def _asymmetric_algorithm(algorithm: str) -> RSAAlgorithm | ECAlgorithm | OKPAlg
 @final
 @attrs.define(slots=True, frozen=True, kw_only=True)
 class Hs256Signer:
-    """HMAC-SHA256 signer backed by an in-process secret (the default)."""
+    """HMAC-SHA256 signer backed by an in-process secret (the default).
+
+    The secret signs as well as verifies, so every service holding it can issue tokens: where
+    another service verifies, use an asymmetric signer.
+    """
 
     secret: bytes = attrs.field(repr=False, validator=attrs.validators.min_len(MIN_SECRET_BYTES))
+
+    kid: str | None = None
+    """Written to the token header and used to select this secret on verify. ``None`` keeps
+    tokens without a ``kid``; anything else must be a non-empty string, or ``configuration`` is
+    raised at construction."""
+
+    def __attrs_post_init__(self) -> None:
+        if self.kid is not None and (not isinstance(self.kid, str) or not self.kid):
+            raise exc.configuration("Hs256Signer kid must be a non-empty string or None")
 
     @property
     def algorithm(self) -> str:
         return "HS256"
-
-    @property
-    def kid(self) -> str | None:
-        return None
 
     async def sign(self, signing_input: bytes) -> bytes:
         return HMACAlgorithm(HMACAlgorithm.SHA256).sign(signing_input, self.secret)

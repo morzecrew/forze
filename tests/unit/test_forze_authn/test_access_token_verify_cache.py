@@ -317,6 +317,28 @@ async def test_a_rotation_overlap_key_hits(clock: _Clock, decodes: list[str]) ->
     assert len(decodes) == 1
 
 
+async def test_a_kidless_token_misses_once_its_verifier_is_switched(
+    clock: _Clock, decodes: list[str]
+) -> None:
+    old = Hs256Signer(secret=secrets.token_bytes(32))
+    token = await _svc(old).issue_token(principal_id=uuid4())
+    svc = AccessTokenService(
+        signer=Hs256Signer(secret=secrets.token_bytes(32), kid="h2"),
+        config=_svc().config,
+        additional_verifiers=(old,),
+    )
+
+    await svc.verify_token(token)
+    await svc.verify_token(token)
+    assert len(decodes) == 1, "the overlap's kid-less verifier served the second from the cache"
+
+    # The old secret is dropped: a token without a kid now selects the issuing signer.
+    svc._verifier_by_kid[None] = svc.signer  # pyright: ignore[reportPrivateUsage]
+
+    await _expect("invalid_access_token", svc, token)
+    assert len(decodes) == 2
+
+
 async def test_failures_are_not_cached(clock: _Clock, decodes: list[str]) -> None:
     svc = _svc()
     forged = await _svc().issue_token(principal_id=uuid4())
