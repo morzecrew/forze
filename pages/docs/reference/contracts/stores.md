@@ -90,10 +90,7 @@ The value domain is the reason the mock enforces a bound it could easily exceed:
 that accepts allocations no real store can hold certifies bugs instead of catching them.
 One residue is deliberate and worth knowing — when an *allocation* (not a reset) crosses
 the boundary, the refusal comes from the store itself, so its error kind is the backend's
-own. What is uniform is that it refuses and changes nothing. A second residue is a known
-gap, not a choice: Postgres, Redis and Mongo leave a step out of range to the store, which
-refuses it with its own kind. The mock, Firestore and SQLite refuse it with
-`counter_value_out_of_range`.
+own. What is uniform is that it refuses and changes nothing.
 
 Allocations also **never join the caller's transaction** — on every backend (Redis,
 Postgres, Mongo, Firestore, SQLite) the statement runs on its own connection, so a rolled-back

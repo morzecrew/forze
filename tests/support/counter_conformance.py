@@ -132,14 +132,6 @@ class CounterHarness:
     Only the stores that had such a past (Postgres, Mongo, Firestore) supply it; the check
     that needs it skips elsewhere."""
 
-    checks_steps: bool = True
-    """Whether the adapter checks a step (``by``, ``size``) against the range before the store
-    sees it, and so refuses an out-of-range step the shared way.
-
-    Postgres, Redis and Mongo hand the step to the store, which refuses it and changes nothing,
-    but with a kind of its own; their legs set this ``False``. That is a known gap, not a
-    divergence the contract allows: the step is known up front."""
-
     for_tenant: Callable[[UUID], Any] | None = None
     """Optional factory building a counter bound to a given tenant, over the SAME store.
 
@@ -376,9 +368,8 @@ async def check_a_step_outside_the_range_is_refused_even_when_the_sum_is_inside(
     """The step itself is a value the store must hold, not only the sum it produces.
 
     From -1, a step one past the largest value lands exactly on it, so a check of the sum
-    alone accepts a step no backend can take as an argument. Refused with the shared
-    ``counter_value_out_of_range`` where the adapter checks the step
-    (:attr:`CounterHarness.checks_steps`), and by the store elsewhere.
+    alone accepts a step no backend can take as an argument. Every adapter refuses it with
+    the shared ``counter_value_out_of_range`` before the store sees it.
     """
 
     suffix = h.suffix("step")
@@ -392,8 +383,7 @@ async def check_a_step_outside_the_range_is_refused_even_when_the_sum_is_inside(
         with pytest.raises(CoreException) as refused:
             await step()
 
-        if h.checks_steps:
-            assert refused.value.code == COUNTER_VALUE_OUT_OF_RANGE_CODE
+        assert refused.value.code == COUNTER_VALUE_OUT_OF_RANGE_CODE
 
     assert await h.counter.incr(by=0, suffix=suffix) == -1, "nothing was stored"
 
