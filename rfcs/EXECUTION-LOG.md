@@ -13819,3 +13819,200 @@ waits is taken again, and a record whose blob is gone reads as a damaged store.
   those names without changing them.
 - **Row 24, honored.** P3 was built after P2 (#1070) shipped.
 - **Rows 1 and 13** are not touched: a directory store has no credentials and no endpoint.
+
+# Unit 67 · RFC 0100 P1 — the crypto vocabulary (#TBD)
+
+Branch `feat/crypto-vocabulary`, PR #TBD. §12 builds P1 as two PRs, vocabulary then wiring and
+the ledger; this is the first. It adds `forze/base/crypto/suites.py` (the eleven purposes, the
+twelve-entry catalogue with the TLS groups at codes 7 to 12, `REVIEW_REQUIRED`, `suite()`,
+`suite_by_code()`, `v1_suite()`), `KeyIdentity` beside `KeyRef`, and
+`contracts/crypto/assurance.py` (scopes, levels, custody, `Limitation`, `REPORTED_PURPOSES`,
+requirements, evidence, findings, the assessment, `CryptoPolicy` with `epoch`, `permits` and
+`require`, `COMPATIBLE`, a pure `assess`), with the four §5.10 codes those modules raise. Nothing
+is registered or read at runtime. Row 32 (`OPEN`, the final names) is settled by keeping every
+RFC name: none collides with an existing public definition in `src`, and `COMPATIBLE.name` is
+`compatible/1` after §5.5's `pq-standard/1`. No `LOCKED` row was departed from.
+
+**Drift count: 0.** Ten entries, D-619 to D-628, all `spec-gap`. Three move P1 pieces the
+vocabulary cannot use yet into the wiring PR (D-619 to D-621); the rest settle what §5.2, §5.4
+and §5.5 leave open: the descriptor strings the catalogue table omits, which reason wins when
+two judged suites fail differently, a closed `mode`, the order of the assessment's evidence,
+copied mappings, and how lookups and declarations treat malformed input. Sixty-seven deliberate
+breaks, one per behaviour, each failed a test: eleven of the catalogue and its lookups, the rest
+of the assessment, construction, `permits`/`require` and `COMPATIBLE`. Ten of them were written
+after the first fifty-seven to turn red the ten test functions none of those had reached; every
+one of the sixty-one test functions failed at least once (48 of the 126 parametrized cases).
+Branch coverage of `suites.py`, `assurance.py` and `value_objects.py` is 100%.
+
+## D-619 — `REPORTED_PURPOSES` starts as `{kem}`
+
+- **Touches:** row 36 (`ASSUMED`): P1's set is `key_wrap` and `kem`; §5.4's `REPORTED_PURPOSES`
+  docstring ("`key_wrap`, whose every backend reports"); §12's two PRs.
+- **Built:** `frozenset({CryptoPurpose.KEM})`. The key-backend reporters and the presence record
+  that make every `key_wrap` component report are the wiring PR's. Listed now, a release cut
+  between the two PRs would read a `key_wrap` requirement nothing matched as
+  `not_applicable`/`no_component`, which `satisfied` counts, instead of `unknown`/`no_reporter`.
+- **Evidence:** `test_assurance.py::TestMatching::test_reported_purposes_are_curated_per_release`
+  failed with `KEY_WRAP` added; `::test_an_unmatched_requirement_is_unknown_unless_its_purpose_is_fully_reported`
+  reads the set and pins the rule for every purpose. No `crypto_evidence()` exists in
+  `src/forze_kms` or `src/forze_vault` at 936ffe254.
+- **Class:** `spec-gap`: the row fixes P1's set and §12 splits P1, and neither says which PR the
+  set follows.
+- **Proposed row:** 36 amendment `ASSUMED` — `REPORTED_PURPOSES` starts as `{kem}`; `key_wrap`
+  joins in the PR that ships the key-backend reporters and the presence record.
+
+## D-620 — `core.crypto.evidence_unknown` waits for `ensure_evidence`
+
+- **Touches:** row 21 (`ASSUMED`): the error family per §5.10; §5.10's table; §12 ("the codes").
+- **Built:** the four codes these modules raise: `unknown_suite` (`suite`, `suite_by_code`,
+  `v1_suite`, `require`), `policy_denied` and `key_purpose_mismatch` (`require`), and
+  `policy_declaration` (constructing a requirement, a policy or evidence). `evidence_unknown` has
+  one raiser, `ensure_evidence`, which is the wiring PR's, so it is not defined here.
+- **Evidence:** `grep -rn evidence_unknown src` finds nothing;
+  `pages/docs/reference/errors.md` § Crypto codes lists the four.
+- **Class:** `spec-gap`.
+- **Proposed row:** new, `ASSUMED` — `core.crypto.evidence_unknown` ships with `ensure_evidence`.
+
+## D-621 — `CryptoPolicyDepKey` waits for `required_crypto`
+
+- **Touches:** row 8 (`ASSUMED`): placement per §5.1; §5.6 ("Registered under
+  `CryptoPolicyDepKey`"); §12, which lists the key among P1's pieces.
+- **Built:** no key. Its one registrant, `required_crypto`, and its one reader, the freeze step,
+  are the wiring PR's. A key under `contracts/` must be claimed by the conformance manifest and
+  triaged by the mock-coverage guard, and needs a row in `pages/docs/reference/contracts.md`; all
+  three would describe a key nothing registers or reads.
+- **Evidence:** `pyproject.toml` `[tool.conformance_manifest]` ("Every DepKey under contracts/
+  must be claimed exactly once"); `tests/unit/test_mock_coverage_guard.py`;
+  `.github/scripts/docs_floors.py` (`check_dep_key_index_completeness`).
+- **Class:** `spec-gap`.
+- **Proposed row:** new, `ASSUMED` — `CryptoPolicyDepKey` ships with `required_crypto`.
+
+## D-622 — Each suite check runs over every judged suite before the next
+
+- **Touches:** row 17 (`ASSUMED`): §5.4's order; step 6.
+- **Built:** step 6 names four outcomes per suite and not which wins when two judged suites fail
+  differently. `_judge` runs each over all judged suites before the next: `unknown_suite`, then
+  `legacy_expired`, then `suite_not_permitted`, then `no_suite`. The reason therefore does not
+  depend on the order `observed_suites` was reported in.
+- **Evidence:** `test_assurance.py::TestOrderIndependence::test_findings_do_not_depend_on_input_order`,
+  whose pool holds a leg negotiating `x25519` that also observed `x25519mlkem768` and `x448`.
+- **Class:** `spec-gap`.
+- **Proposed row:** 17 amendment `ASSUMED` — within step 6 the checks run in the listed order,
+  each over every judged suite.
+
+## D-623 — `CryptoPolicy` refuses an unknown `mode`
+
+- **Touches:** §5.5's construction refusals.
+- **Built:** a `mode` other than `report` or `enforce` raises `policy_declaration`. The list in
+  §5.5 omits it, and a misspelt `mode` would otherwise read as not-`enforce` once the wiring PR
+  compares it.
+- **Evidence:** `test_assurance.py::TestConstruction::test_a_policy_refuses_an_unknown_mode`;
+  removing the check failed it.
+- **Class:** `spec-gap`.
+- **Proposed row:** new, `ASSUMED` — `CryptoPolicy` construction also refuses an unknown `mode`.
+
+## D-624 — The descriptor strings §5.2's table leaves out
+
+- **Touches:** row 3 (`LOCKED`): a suite id names one immutable construction; §5.2's catalogue
+  table.
+- **Built:** the table gives no encoding for `fzsiv1/aes-256-siv` or `kms/local-v2`, no
+  `transcript` for any entry and no `limits`. Encodings: `fzev1`, `fzec1`, `fzsiv1`,
+  `kms-local-v2`, `tls13-group`. Transcripts: `caller-aad` (fzev1); `caller-aad+chunk-index+final`
+  (fzec1, whose chunk AAD is `base_aad | index | is_final`); `none` (fzsiv1, sealed with empty
+  associated data, tenant and field bound through the HKDF info); `key-ref` (kms/local-v2, whose
+  AAD is prefix, key id and version); `handshake` (the TLS groups). `fzsiv1` adds
+  `kdf=hkdf-sha256` to its parameters. `limits` is empty on every entry. The catalogue snapshot
+  pins all of them, so they are fixed from the first release that ships them.
+- **Evidence:** `src/forze/base/crypto/chunked.py:18,123-131`;
+  `src/forze/application/integrations/crypto/deterministic.py:133,177`;
+  `src/forze_kms/local/adapters/key_management.py:225-226`;
+  `test_suites.py::TestCatalogue::test_every_released_entry_is_unchanged_under_its_code`, which
+  failed under a changed code, a classical group given `pq_kem`, the SIV entry without `equality`
+  leakage and a v1 entry claiming `header_authenticated`.
+- **Class:** `spec-gap`.
+- **Proposed row:** new, `ASSUMED` — the P1 descriptors' encodings, transcripts, the `kdf`
+  parameter and empty `limits` as listed; reviewed with the catalogue before release.
+
+## D-625 — The assessment keeps evidence in input order
+
+- **Touches:** row 17 (`ASSUMED`): `assess` collapses identical findings and sorts them; §5.4
+  ("the assessment does not depend on the order of its input").
+- **Built:** findings are collapsed and sorted; `CryptoAssessment.evidence` is the input, in the
+  order given. A record holds mappings, so it can be neither hashed nor ordered without an
+  arbitrary key.
+- **Evidence:** `CryptoAssessment.evidence`'s docstring; the order-independence test compares
+  findings and `satisfied`.
+- **Class:** `spec-gap`.
+- **Proposed row:** 17 amendment `ASSUMED` — "does not depend on the order of its input" covers
+  findings and `satisfied`, not the evidence tuple.
+
+## D-626 — Mapping fields are private frozen copies
+
+- **Touches:** §5.2's `SuiteDescriptor` and §5.4's `CryptoEvidence`
+  (`converter=MappingProxyType`); §5.5's `CryptoPolicy.suites`.
+- **Built:** a bare `MappingProxyType` wraps the caller's dict, which the caller can still edit
+  after construction has validated it. Descriptor `parameters` and `limits` and evidence
+  `observed_suites` and `parameters` use the existing `MappingConverter.frozen`, which copies;
+  `CryptoPolicy.suites` is copied into a read-only mapping of frozensets, so a policy's
+  catalogue check cannot be undone after construction.
+- **Evidence:** `test_suites.py::TestCatalogue::test_a_descriptor_keeps_a_private_copy_of_its_mappings`;
+  `test_assurance.py::TestConstruction::test_mappings_are_private_read_only_copies`. Each failed
+  with the copy removed.
+- **Class:** `spec-gap`.
+- **Proposed row:** new, `ASSUMED` — every mapping field on the vocabulary's value objects is a
+  private read-only copy.
+
+## D-627 — Lookups refuse input of the wrong type as unknown
+
+- **Touches:** row 3 (`LOCKED`): unknown ids refused unechoed; §5.2's lookups.
+- **Built:** `suite()` and `v1_suite()` raise `unknown_suite` for input that is not a `str`,
+  where a dictionary lookup would raise `TypeError` for an unhashable one; `suite_by_code()`
+  refuses a `bool`, which would otherwise resolve as code 1.
+- **Evidence:** `test_suites.py::TestSuite::test_a_value_of_another_type_is_refused`;
+  `::TestSuiteByCode::test_a_code_that_is_not_an_int_is_refused`. Each failed with its guard
+  removed.
+- **Class:** `spec-gap`.
+- **Proposed row:** new, `ASSUMED` — the lookups answer `unknown_suite` for input of any other
+  type.
+
+## D-628 — A declaration refusal never repeats a suite id
+
+- **Touches:** row 3 (`LOCKED`): unknown ids refused unechoed; §5.5's `policy_declaration`.
+- **Built:** a `policy_declaration` error names the requirement or policy and the field holding
+  the uncatalogued suite, never the suite id itself, as at every other place an uncatalogued
+  suite is refused. The requirement and policy names a deployment chose are kept, since they
+  locate the mistake.
+- **Evidence:** `test_assurance.py::TestConstruction::test_a_malformed_requirement_is_refused`
+  and `::test_a_policy_refuses_an_uncatalogued_suite_in_its_suite_table`, which assert the id is
+  absent; adding the ids to the message failed them.
+- **Class:** `spec-gap`.
+- **Proposed row:** none; row 3 already says unknown ids are refused unechoed.
+
+## Close-out: `LOCKED` rows
+
+- **Row 1, honored.** No score, level or `pq` flag exists, and `CryptoAssessment.satisfied` is
+  the conjunction of findings that pass or do not apply:
+  `test_assurance.py::TestAssessment::test_the_policy_is_met_only_when_every_requirement_is`.
+  `COMPATIBLE` is the only preset, so there is nothing to order.
+- **Row 2, honored.** `synthetic` is `_judge`'s first check and always fails, and `unknown` never
+  counts toward `satisfied`: `TestEachReason::test_reason[synthetic]`,
+  `TestCompatible::test_a_test_double_fails_it`,
+  `TestLimitations::test_a_limitation_never_lifts_a_fail`.
+- **Row 3, honored.** `SUITE_CATALOGUE` is a read-only mapping over a module tuple, with no
+  registration API; nothing in this PR dispatches on a name read from data; every lookup refuses
+  an uncatalogued id with a fixed summary and no details:
+  `test_suites.py::TestCatalogue::test_the_catalogue_cannot_be_edited`,
+  `::test_every_released_entry_is_unchanged_under_its_code`,
+  `TestSuite::test_anything_uncatalogued_is_refused_unechoed`.
+- **Row 4, honored.** `SuiteDescriptor` has no lifecycle field; review status is the
+  release-curated `REVIEW_REQUIRED` (empty in P1), and a policy with unset suites never permits
+  a suite in it: `test_assurance.py::TestPolicySuites::test_unset_suites_never_permit_a_suite_awaiting_review`.
+- **Row 7, honored.** Codes 1 to 12, unique, 0 reserved; `suite_by_code` refuses a code of
+  another encoding: `test_suites.py::TestCatalogue::test_codes_are_unique_and_zero_is_reserved`,
+  `TestSuiteByCode::test_an_uncatalogued_or_foreign_code_is_refused_unechoed`.
+- **Row 37, honored.** Construction refuses a limitation outside the three codes, any limitation
+  caps a would-be pass at `unknown`, and none lifts a `fail`:
+  `TestLimitations::test_an_unknown_code_is_refused_at_construction`,
+  `::test_each_code_caps_a_would_be_pass_at_unknown`, `::test_a_limitation_never_lifts_a_fail`.
+- **Rows 5 and 6** are not touched until the wiring PR: no `WiringFinding`, posture or
+  `CryptoDepsModule` code changed here.
