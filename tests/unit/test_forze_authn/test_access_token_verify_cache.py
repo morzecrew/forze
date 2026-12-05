@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import secrets
+import subprocess
+import sys
+import textwrap
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -481,3 +484,34 @@ async def test_a_hit_still_checks_the_session(clock: _Clock, decodes: list[str])
     assert ei.value.code == "session_revoked"
     assert session_qry.find.await_count == 2
     assert len(decodes) == 1, "the claims came from the cache; the session check did not"
+
+
+# ....................... #
+
+_DEPRECATED_DSA = textwrap.dedent(
+    """
+    import warnings
+    from cryptography.hazmat.primitives.asymmetric import dsa
+    from cryptography.utils import CryptographyDeprecationWarning
+
+    class _DeprecatedDsa(type(dsa)):
+        def __getattribute__(self, name):
+            if name.startswith("DSA"):
+                warnings.warn(name, CryptographyDeprecationWarning, stacklevel=2)
+            return super().__getattribute__(name)
+
+    dsa.__class__ = _DeprecatedDsa
+    warnings.simplefilter("ignore", CryptographyDeprecationWarning)
+    warnings.filterwarnings("error", category=CryptographyDeprecationWarning, module="forze")
+
+    import forze_identity.authn.services.access_token
+    """
+)
+
+
+def test_token_service_imports_without_the_dsa_key_types() -> None:
+    # A cryptography release that deprecates the DSA key types warns on each access; a
+    # forze module touching one would fail to import under -W error.
+    result = subprocess.run([sys.executable, "-c", _DEPRECATED_DSA], capture_output=True, text=True)
+
+    assert result.returncode == 0, result.stderr

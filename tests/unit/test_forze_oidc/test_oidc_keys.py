@@ -2,15 +2,24 @@
 
 from __future__ import annotations
 
+import io
+import json
+import time
+import urllib.request
+from datetime import timedelta
 from unittest.mock import MagicMock, patch
 
+import attrs
 import pytest
 
 pytest.importorskip("jwt")
 
-from jwt import InvalidTokenError, PyJWKClientError
+import jwt
+from cryptography.hazmat.primitives.asymmetric import ec
+from jwt import InvalidTokenError, PyJWKClient, PyJWKClientConnectionError, PyJWKClientError
+from jwt.algorithms import ECAlgorithm
 
-from forze.base.exceptions import CoreException
+from forze.base.exceptions import CoreException, ExceptionKind
 from forze_identity.oidc.keys import JwksKeyProvider, StaticKeyProvider
 
 # ----------------------- #
@@ -54,3 +63,210 @@ class TestJwksKeyProvider:
         with patch.object(provider, "_require_client", return_value=mock_client):
             with pytest.raises(CoreException, match="signing key"):
                 provider.get_signing_key("not-a-jwt")
+
+
+_NOT_HTTPS = ("http://idp.example/jwks", "ftp://idp.example/jwks", "/jwks", "https:///jwks")
+_HTTPS_OR_LOOPBACK = (
+    "https://idp.example/jwks",
+    "http://localhost:8080/jwks",
+    "http://127.0.0.1/jwks",
+    "http://[::1]/jwks",
+)
+
+
+class TestJwksUri:
+    @pytest.mark.parametrize("uri", _NOT_HTTPS)
+    def test_jwks_uri_must_be_https(self, uri: str) -> None:
+        with pytest.raises(CoreException) as ei:
+            JwksKeyProvider(jwks_uri=uri)
+
+        assert ei.value.kind is ExceptionKind.CONFIGURATION
+
+    @pytest.mark.parametrize("uri", _HTTPS_OR_LOOPBACK)
+    def test_https_or_loopback_http_is_accepted(self, uri: str) -> None:
+        assert JwksKeyProvider(jwks_uri=uri).jwks_uri == uri
+
+    @pytest.mark.parametrize(
+        ("field", "value"),
+        [
+            ("jwks_uri", "http://idp.example/jwks"),
+            ("cache_ttl", timedelta(days=30)),
+            ("timeout", timedelta(0)),
+        ],
+    )
+    def test_validated_fields_cannot_be_reassigned(self, field: str, value: object) -> None:
+        provider = JwksKeyProvider(jwks_uri="https://idp.example/jwks")
+
+        with pytest.raises(attrs.exceptions.FrozenAttributeError):
+            setattr(provider, field, value)
+
+
+def _jwk(key: ec.EllipticCurvePrivateKey, kid: str) -> dict[str, str]:
+    return {**json.loads(ECAlgorithm.to_jwk(key.public_key())), "kid": kid, "use": "sig"}
+
+
+class TestJwksKeyRemoval:
+    def test_key_removed_from_the_jwks_is_refused_after_cache_ttl(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        now = [1_000.0]
+        monkeypatch.setattr(time, "monotonic", lambda: now[0])
+
+        old, new = ec.generate_private_key(ec.SECP256R1()), ec.generate_private_key(ec.SECP256R1())
+        published = {"keys": [_jwk(old, "old")]}
+        monkeypatch.setattr(PyJWKClient, "fetch_data", lambda self: published)
+
+        token = jwt.encode({"sub": "s"}, old, algorithm="ES256", headers={"kid": "old"})
+        provider = JwksKeyProvider(
+            jwks_uri="https://issuer.example/jwks", cache_ttl=timedelta(seconds=60)
+        )
+
+        key = provider.get_signing_key(token)
+        assert key.public_numbers() == old.public_key().public_numbers()
+
+        published["keys"] = [_jwk(new, "new")]
+        now[0] += 61
+
+        with pytest.raises(CoreException) as ei:
+            provider.get_signing_key(token)
+
+        assert ei.value.code == "invalid_oidc_signing_key"
+
+    @pytest.mark.parametrize("cache_keys", [True, False])
+    def test_cache_keys_is_deprecated(self, cache_keys: bool) -> None:
+        with pytest.warns(DeprecationWarning, match="cache_keys"):
+            JwksKeyProvider(jwks_uri="https://issuer.example/jwks", cache_keys=cache_keys)
+
+
+class _Endpoint:
+    """A JWKS endpoint double: serves its keys while up, and counts fetch attempts."""
+
+    def __init__(self, keys: list[dict[str, str]]) -> None:
+        self.keys = keys
+        self.up = True
+        self.fetches = 0
+
+    def fetch(self) -> dict[str, list[dict[str, str]]]:
+        self.fetches += 1
+
+        if not self.up:
+            raise PyJWKClientConnectionError("unreachable")
+
+        return {"keys": self.keys}
+
+
+class TestJwksFetchFailure:
+    @pytest.fixture
+    def now(self, monkeypatch: pytest.MonkeyPatch) -> list[float]:
+        now = [1_000.0]
+        monkeypatch.setattr(time, "monotonic", lambda: now[0])
+        return now
+
+    @pytest.fixture
+    def key(self) -> ec.EllipticCurvePrivateKey:
+        return ec.generate_private_key(ec.SECP256R1())
+
+    @pytest.fixture
+    def endpoint(self, monkeypatch: pytest.MonkeyPatch, key: ec.EllipticCurvePrivateKey) -> _Endpoint:
+        endpoint = _Endpoint([_jwk(key, "k1")])
+        monkeypatch.setattr(PyJWKClient, "fetch_data", lambda self: endpoint.fetch())
+        return endpoint
+
+    @staticmethod
+    def _token(key: ec.EllipticCurvePrivateKey, kid: str = "k1") -> str:
+        return jwt.encode({"sub": "s"}, key, algorithm="ES256", headers={"kid": kid})
+
+    @staticmethod
+    def _refused(provider: JwksKeyProvider, token: str) -> None:
+        with pytest.raises(CoreException) as ei:
+            provider.get_signing_key(token)
+
+        assert ei.value.code == "invalid_oidc_signing_key"
+
+    @pytest.mark.parametrize(("ttl", "window"), [(300, 30), (10, 10)])
+    def test_an_unreachable_jwks_is_retried_once_per_window(
+        self,
+        now: list[float],
+        endpoint: _Endpoint,
+        key: ec.EllipticCurvePrivateKey,
+        ttl: int,
+        window: int,
+    ) -> None:
+        provider = JwksKeyProvider(
+            jwks_uri="https://issuer.example/jwks", cache_ttl=timedelta(seconds=ttl)
+        )
+        endpoint.up = False
+
+        for _ in range(5):
+            self._refused(provider, self._token(key))
+
+        now[0] += window - 1
+        self._refused(provider, self._token(key))
+        assert endpoint.fetches == 1
+
+        endpoint.up = True
+        now[0] += 2
+
+        assert provider.get_signing_key(self._token(key)) is not None
+        assert endpoint.fetches == 2
+
+    def test_an_expired_key_set_is_not_served_while_the_jwks_is_unreachable(
+        self, now: list[float], endpoint: _Endpoint, key: ec.EllipticCurvePrivateKey
+    ) -> None:
+        provider = JwksKeyProvider(
+            jwks_uri="https://issuer.example/jwks", cache_ttl=timedelta(seconds=60)
+        )
+        provider.get_signing_key(self._token(key))
+
+        endpoint.up = False
+        now[0] += 61
+
+        for _ in range(5):
+            self._refused(provider, self._token(key))
+
+        assert endpoint.fetches == 2
+
+        endpoint.up = True
+        now[0] += 31
+
+        assert provider.get_signing_key(self._token(key)) is not None
+        assert endpoint.fetches == 3
+
+    def test_a_failed_refresh_leaves_the_cached_key_set_serving(
+        self, now: list[float], endpoint: _Endpoint, key: ec.EllipticCurvePrivateKey
+    ) -> None:
+        provider = JwksKeyProvider(
+            jwks_uri="https://issuer.example/jwks", cache_ttl=timedelta(seconds=60)
+        )
+        provider.get_signing_key(self._token(key))
+
+        endpoint.up = False
+        self._refused(provider, self._token(key, kid="unknown"))
+        now[0] += 10
+
+        assert provider.get_signing_key(self._token(key)) is not None
+        assert endpoint.fetches == 2
+
+    @pytest.mark.parametrize("body", [b"<html>", b"[]", b'{"keys": []}'], ids=["html", "list", "empty"])
+    def test_a_body_that_is_no_key_set_is_refused_and_retried_later(
+        self,
+        now: list[float],
+        monkeypatch: pytest.MonkeyPatch,
+        key: ec.EllipticCurvePrivateKey,
+        body: bytes,
+    ) -> None:
+        opened: list[str] = []
+
+        class _Opener:
+            def open(self, request: urllib.request.Request, timeout: float) -> io.BytesIO:
+                _ = timeout
+                opened.append(request.full_url)
+                return io.BytesIO(body)
+
+        monkeypatch.setattr(urllib.request, "build_opener", lambda *handlers: _Opener())
+        provider = JwksKeyProvider(jwks_uri="https://issuer.example/jwks")
+
+        for _ in range(3):
+            self._refused(provider, self._token(key))
+
+        assert opened == ["https://issuer.example/jwks"]

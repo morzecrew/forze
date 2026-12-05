@@ -8,7 +8,7 @@ import httpx
 import jwt
 import pytest
 
-from forze.base.exceptions import CoreException
+from forze.base.exceptions import CoreException, ExceptionKind
 from forze_identity.builtin.idp.telegram import (
     TELEGRAM_LOGIN_OIDC_ISSUER,
     TelegramLoginOidcConfig,
@@ -134,3 +134,28 @@ def test_telegram_preset_defaults() -> None:
 
     assert preset.issuer == TELEGRAM_LOGIN_OIDC_ISSUER
     assert preset.audience == "bot"
+
+
+@pytest.mark.parametrize("field", ["jwks_uri", "token_endpoint"])
+def test_telegram_endpoint_overrides_must_be_https(field: str) -> None:
+    with pytest.raises(CoreException) as ei:
+        TelegramLoginOidcConfig(
+            client_id="bot",
+            client_secret="sec",
+            redirect_uri="https://x/cb",
+            **{field: "http://oauth.example/endpoint"},
+        )
+
+    assert ei.value.kind is ExceptionKind.CONFIGURATION
+
+
+def test_telegram_endpoint_overrides_accept_loopback_http() -> None:
+    config = TelegramLoginOidcConfig(
+        client_id="bot",
+        client_secret="sec",
+        redirect_uri="https://x/cb",
+        jwks_uri="http://127.0.0.1:8080/jwks",
+        token_endpoint="http://127.0.0.1:8080/token",
+    )
+
+    assert config.to_preset().jwks_uri == "http://127.0.0.1:8080/jwks"

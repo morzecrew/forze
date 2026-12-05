@@ -12,7 +12,7 @@ from forze.application.execution import ExecutionContext
 from forze.base.exceptions import exc
 
 from .claims import OidcClaimMapper
-from .discovery import OidcProviderMetadata, fetch_oidc_configuration
+from .discovery import OidcProviderMetadata, fetch_oidc_configuration, require_https
 from .keys import JwksKeyProvider
 from .verifier import OidcTokenVerifier
 
@@ -28,7 +28,7 @@ class OidcIdpPreset:
     """Required ``iss`` claim value."""
 
     jwks_uri: str
-    """JWKS URL for signature verification."""
+    """JWKS URL for signature verification: ``https``, or ``http`` on a loopback host."""
 
     audience: str | Sequence[str]
     """Required ``aud`` value(s) — typically your OAuth client id."""
@@ -59,6 +59,8 @@ class OidcIdpPreset:
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
+        require_https(self.jwks_uri, what="JWKS URI")
+
         if self.leeway.total_seconds() <= 0:
             raise exc.configuration("Leeway must be positive")
 

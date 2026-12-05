@@ -7,6 +7,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from forze.application.contracts.authn import AuthnSpec
+from forze.base.exceptions import CoreException, ExceptionKind
 from forze_identity.oidc import (
     ConfigurableOidcIdpVerifier,
     OidcIdpPreset,
@@ -73,3 +74,21 @@ def test_require_nonce_defaults_false() -> None:
     verifier = ConfigurableOidcIdpVerifier(preset=preset)(MagicMock(), _spec())
 
     assert verifier.require_nonce is False
+
+
+@pytest.mark.parametrize("jwks_uri", ["http://idp.example/jwks", "jwks.json"])
+def test_preset_jwks_uri_must_be_https(jwks_uri: str) -> None:
+    with pytest.raises(CoreException) as ei:
+        OidcIdpPreset(issuer="https://issuer.example", jwks_uri=jwks_uri, audience="app")
+
+    assert ei.value.kind is ExceptionKind.CONFIGURATION
+
+
+def test_preset_accepts_loopback_http_jwks_uri() -> None:
+    preset = OidcIdpPreset(
+        issuer="http://localhost:8080",
+        jwks_uri="http://localhost:8080/jwks",
+        audience="app",
+    )
+
+    assert preset.jwks_uri == "http://localhost:8080/jwks"

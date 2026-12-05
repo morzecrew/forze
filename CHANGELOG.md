@@ -15,11 +15,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - ...
 
+### Deprecated
+
+- **`JwksKeyProvider(cache_keys=...)` is deprecated and has no effect.** Signing keys are always served from the key-set cache that `cache_ttl` bounds; passing the argument warns, so drop it.
+
 ### Fixed
+
+- **`LocalAsymmetricSigner` checks its algorithm and key at construction.** An unsupported algorithm, or a private key that does not sign with it, raises `configuration` there rather than an error at the first token.
+
+- **The access-token service imports without a deprecation warning on cryptography 51 and later.** It no longer reads the DSA key type, which no JWS algorithm uses.
 
 - **`VaultTransitTenantProvisioner` offers only the Transit key types `hvac` creates.** `aes128-gcm96` is gone, an unsupported `key_type` is refused when the provisioner is built, and `hvac` refusing a key type or sign parameter is a `configuration` error, not a retryable `infrastructure` one.
 
 ### Security
+
+- **Hand-set JWKS URIs and vendor-preset endpoint overrides must be `https`.** `JwksKeyProvider` (read-only now), `OidcIdpPreset`, `VkPublicInfoTokenVerifier` and the Telegram and VK configs refuse other URLs with `configuration`; loopback `http` still works. **Breaking** for a non-loopback `http` URL: use `https`.
+
+- **A key an IdP removes from its JWKS stops verifying within `JwksKeyProvider.cache_ttl`.** The default is 5 minutes, which `OidcIdpPreset` verifiers use. A JWKS that cannot be fetched past `cache_ttl` fails verification, and the fetch is retried at most every 30 s.
 
 - **`VaultConfig` requires an `https://` address, except to a loopback host, as `VaultSettings` does.** A remote `http://` address or a blank `verify` path is refused (**Breaking**: use `https://`). `verify=False` towards a remote host logs a warning, and a production posture refuses it as `vault_client`.
 

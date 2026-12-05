@@ -4,14 +4,18 @@ require_oidc()
 
 # ....................... #
 
+import warnings
 from datetime import timedelta
-from typing import Any, Protocol, final
+from typing import Any, Final, Protocol, final
 
 import attrs
-from jwt import InvalidTokenError, PyJWKClientError
+from jwt import InvalidTokenError, PyJWKClientConnectionError, PyJWKClientError, PyJWTError
 from jwt.jwks_client import PyJWKClient
 
 from forze.base.exceptions import exc
+from forze.base.primitives import monotonic
+
+from .discovery import require_https
 
 # ----------------------- #
 
@@ -47,6 +51,39 @@ class StaticKeyProvider(SigningKeyProviderPort):
 
 # ....................... #
 
+_FETCH_RETRY_INTERVAL: Final = 30.0
+"""The longest a failed JWKS fetch holds off the next one, in seconds."""
+
+
+class _JwksClient(PyJWKClient):
+    """A :class:`PyJWKClient` that waits after a failed fetch before it fetches again.
+
+    Meanwhile a lookup the cached key set answers still succeeds, and one that needs a fetch
+    fails at once. An expired key set is never served.
+    """
+
+    def __init__(self, *, retry_interval: float, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self._retry_interval = retry_interval
+        self._retry_after: float | None = None
+
+    # ....................... #
+
+    def fetch_data(self) -> Any:
+        # PyJWKClient calls this under its client lock, which guards the retry time too.
+        if self._retry_after is not None and monotonic() < self._retry_after:
+            raise PyJWKClientConnectionError("JWKS fetch is waiting after a failed attempt")
+
+        try:
+            return super().fetch_data()
+
+        except (PyJWTError, ValueError) as e:  # unreachable, or a body that is no key set
+            self._retry_after = monotonic() + self._retry_interval
+            raise PyJWKClientConnectionError("JWKS fetch failed") from e
+
+
+# ....................... #
+
 
 @final
 @attrs.define(slots=True, kw_only=True)
@@ -54,19 +91,29 @@ class JwksKeyProvider(SigningKeyProviderPort):
     """Fetch and cache JWKS from a URL using :class:`jwt.PyJWKClient`.
 
     Reads the ``kid`` from the JWT header to pick the right key. Caches on the underlying
-    client; instantiate once per IdP issuer.
+    client; instantiate once per IdP issuer. The validated fields cannot be reassigned.
     """
 
-    jwks_uri: str
-    """The JWKS URI to fetch the signing keys from."""
+    jwks_uri: str = attrs.field(on_setattr=attrs.setters.frozen)
+    """The JWKS URI to fetch the signing keys from: ``https``, or ``http`` on a loopback host."""
 
-    cache_keys: bool = True
-    """Whether to cache the signing keys."""
+    cache_keys: bool | None = None
+    """Deprecated, and has no effect: signing keys are always served from the key-set cache,
+    which :attr:`cache_ttl` bounds. Passing it warns."""
 
-    cache_ttl: timedelta = attrs.field(default=timedelta(seconds=300))
-    """JWKS signing key cache TTL."""
+    cache_ttl: timedelta = attrs.field(
+        default=timedelta(seconds=300),
+        on_setattr=attrs.setters.frozen,
+    )
+    """How long a fetched key set is served before it is fetched again. A key removed from
+    the JWKS stops resolving within this time. Past it, a JWKS that cannot be fetched fails
+    every lookup, and the fetch is retried at most every 30 seconds (or every ``cache_ttl``,
+    when shorter)."""
 
-    timeout: timedelta = attrs.field(default=timedelta(seconds=10))
+    timeout: timedelta = attrs.field(
+        default=timedelta(seconds=10),
+        on_setattr=attrs.setters.frozen,
+    )
     """HTTP timeout for JWKS fetches."""
 
     # Non-init field to lazily create the client.
@@ -75,6 +122,16 @@ class JwksKeyProvider(SigningKeyProviderPort):
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
+        require_https(self.jwks_uri, what="JWKS URI")
+
+        if self.cache_keys is not None:
+            warnings.warn(
+                "JwksKeyProvider(cache_keys=...) is deprecated and has no effect: signing keys "
+                "come from the key-set cache, which cache_ttl bounds; drop the argument",
+                DeprecationWarning,
+                stacklevel=3,
+            )
+
         if self.cache_ttl.total_seconds() < 1:
             raise exc.configuration("Cache TTL must be at least 1 second")
 
@@ -87,9 +144,11 @@ class JwksKeyProvider(SigningKeyProviderPort):
         if self._client is not None:
             return self._client
 
-        self._client = PyJWKClient(
+        self._client = _JwksClient(
+            retry_interval=min(self.cache_ttl.total_seconds(), _FETCH_RETRY_INTERVAL),
             uri=self.jwks_uri,
-            cache_keys=self.cache_keys,
+            # Keys come from the key-set cache alone, so `lifespan` bounds every lookup.
+            cache_keys=False,
             lifespan=max(1, int(self.cache_ttl.total_seconds())),
             timeout=max(1, int(self.timeout.total_seconds())),
         )
