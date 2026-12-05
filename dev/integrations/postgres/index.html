@@ -7172,6 +7172,9 @@ settings module:</p>
 <span class="n">pg_settings</span><span class="o">.</span><span class="n">dsn</span>      <span class="c1"># SecretStr("postgresql://postgres:@db.internal:5432/orders?sslmode=verify-full")</span>
 <span class="n">pg_settings</span><span class="o">.</span><span class="n">config</span>   <span class="c1"># PostgresConfig, from the pool fields that are set</span>
 </code></pre></div>
+<p>With <code>ssl=True</code>, libpq verifies the server against <code>~/.postgresql/root.crt</code> unless
+<code>PGSSLROOTCERT</code> names another CA file; <code>PGSSLROOTCERT=system</code> (libpq 16 or later) uses the system
+trust store. If the file is missing and <code>PGSSLROOTCERT</code> is unset, the connection is refused.</p>
 <p>A plain <code>BaseModel</code>, not a <code>BaseSettings</code>: mount it on your own root settings class, which
 owns the environment prefix and delimiter. <code>host</code> has no default — an unset one raises a
 configuration error naming the setting rather than connecting to whatever is on localhost.</p>

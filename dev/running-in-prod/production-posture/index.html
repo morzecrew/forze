@@ -7095,6 +7095,12 @@ registry to check yet writes that down:</p>
 <p>The finding is collected however the wiring is passed: from an <code>AuthnDepsModule</code> given to
 <code>build_runtime</code> as a module, and from the gate it registers on each route, so wiring handed over
 as built <code>Deps</code>, as the identity presets build it, is covered too.</p>
+<p><code>MockKeyManagement</code>, the test key backend from <code>forze_mock</code>, protects nothing, so under a
+production posture it refuses the boot, named <code>key_management:mock</code>. It is found however it is
+wired: through <code>MockDepsModule</code>, through <code>CryptoDepsModule(kms=...)</code>, or as built <code>Deps</code>. A real
+key backend registered beside <code>MockDepsModule</code> replaces the mock one, and the finding goes with
+it. A demo deployment that holds no real data can write that down with
+<code>Exempt(target="key_management:mock", reason=...)</code>.</p>
 <p>A Postgres document route that no startup step validates against its table is a finding too,
 named <code>postgres_document:&lt;route&gt;</code>. With a spec registry, forze validates its own tables by
 default; your routes need <code>PostgresLifecycleModule(documents=..., specs=...)</code>, as

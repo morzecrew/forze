@@ -7252,7 +7252,8 @@ key derivation is pure computation (<code>SyncKeyManagementPort</code>), the moc
 run the full field-encryption path — declared fields are sealed in <code>MockState</code>
 and every read decrypts, with the real <code>Keyring</code> enforcing the same key-ownership
 policy as production. That makes the mock's <em>policy</em> conformant; it does not make
-a mock-backed deployment secure.</p>
+a mock-backed deployment secure. A <a href="../../running-in-prod/production-posture/">production posture</a>
+refuses a boot that wires it, named <code>key_management:mock</code>.</p>
 </div>
 <h2 id="where-data-gets-encrypted">Where data gets encrypted<a class="headerlink" href="#where-data-gets-encrypted" title="Permanent link">&para;</a></h2>
 <p>Each surface opts in independently, declaring its own coverage. You encrypt only
@@ -7294,7 +7295,9 @@ what needs it — at a glance:</p>
 </tbody>
 </table>
 <p>Not encrypted: the <strong>inbox</strong> (dedup state) and the general <strong>cache</strong> (except a
-search route's result snapshots, sealed automatically). The full surface — reach,
+search route's result snapshots and a field-encrypting document's cached body, both sealed
+automatically). Durable runs, steps and events, Temporal payloads, rotating credentials,
+TOTP secrets and SQLite stores are sealed too. The full surface — reach,
 searchability, <abbr title="Additional Authenticated Data">AAD</abbr> binding, per-tenant keys, and the fail-closed code per surface
 — is the <a href="../../reference/encryption-matrix/">encryption reference</a>. The rest of this
 page is the per-surface detail.</p>
