@@ -303,7 +303,9 @@ from whatever scheduler the deployment uses:
    order. Each page is a `find_many` with those sorts and a limit
    ([`ports.py`](../src/forze/application/contracts/document/ports.py) :145). The next page
    starts after the last row returned, by the filter `at > a OR (at = a AND id > i)` on that
-   row's values as read. Filters, sorts and a limit are what every document adapter takes. The
+   row's values as read. Filters, sorts and a limit are what every document adapter takes. On
+   Firestore the disjunction holds range filters on two fields, which needs a composite index on
+   `(at, id)`; the docs name it, and the paging test below runs on every document adapter. The
    adapters' own cursors are not used, since Mongo's and Firestore's seek on `id` alone and refuse
    an `(at, id)` sort ([`read.py`](../src/forze_mongo/kernel/gateways/read.py) :682–686;
    [`read.py`](../src/forze_firestore/kernel/gateways/read.py) :474–478). Drop ids that
@@ -547,7 +549,8 @@ the Postgres and Mongo document adapters:
     `verify_audit_log(sweep=True)` and sequenced by the next `run_once(sweep=True)`;
   - with more than `batch_max` already-sequenced rows inside the overlap window, a new row is
     still sequenced by the next run;
-  - more rows at one `at` than a discovery page holds are all sequenced, once each.
+  - more rows at one `at` than a discovery page holds are all sequenced, once each, on every
+    document adapter (mock, Postgres, Mongo and Firestore) through the conformance harness.
 - **Proofs:** a membership proof verifies offline. Altering any path element, the leaf, the body or
   a signature makes it fail. So does a `seq` outside the checkpoint's range, or one whose offset
   disagrees with the path: a single-leaf checkpoint covering sequence 0 with the proof's `seq` set
