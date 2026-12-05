@@ -244,7 +244,9 @@ That showed up while probing for RFC 0112, and §6 depends on it.
 - **Not a TLS implementation or a global default.** No `ssl` module defaults are changed, no
   monkeypatching. Drivers keep their own TLS stacks.
 - **Not a per-request check.** It runs once per client, pool or tenant client. A per-request check
-  would cost on every call for a fact that does not change between calls.
+  would cost on every call for a fact that does not change between calls. The one per-call step is
+  §5.2's check of an HTTP destination outside the admitted base URLs, a URL parse that opens
+  nothing.
 - **Not a rewrite of the deployment's DSNs.** The adapter fills in a policy value the leg leaves
   unset. It never overrides a weaker value the deployment wrote; it reports it.
 - **Not credential-conditional.** The floor applies whether or not a leg carries a credential.
@@ -378,6 +380,23 @@ Most sites take one of three shapes, and the rest are the fourth:
    package's adapter from the settings it connects with, and admits it before connecting. A new
    connect site in a judged package joins this list in the PR that adds it.
 
+**HTTP destinations past the base URL.** `HttpClient.request` and `stream` send an absolute URL as
+given (`client.py:463–464`, `_merge_url` :31–32). With `follow_redirects=True`, which is off by
+default ([`value_objects.py`](../src/forze_http/kernel/client/value_objects.py) :40), httpx follows a
+redirect to any origin. The transport and its context are client-wide, so every `https`
+destination is verified as the admitted legs are; only the scheme and the host change per call. A
+guarded client therefore registers an httpx `request` event hook, which httpx runs before every
+hop, redirects included (httpx 0.28.1 `_client.py:1691`):
+- a destination under a base URL already admitted (`_is_under`, `client.py:234`) needs no new
+  decision;
+- any other destination is a leg of its own, built from its scheme and host and the client's
+  transport facts, under the client's own target (row 11), and admitted before the hop connects.
+
+So an absolute `http://` URL, or a redirect to one, is `plaintext transport`, refused under enforce
+in production unless that target is exempt. `send` is already held to its base URL and never
+follows a redirect (`client.py:559`, `:577`). The check costs a URL parse per hop, and the transport
+is not judged again.
+
 **No I/O before the decision (row 6).** A refused client never opens a socket. Its `health()`
 reports not ready without connecting. Steps that depend on its pool, such as Postgres schema checks
 and catalog warmup, never run. That is what "probes never send credentials before the policy check"
@@ -392,11 +411,11 @@ application bytes are sent.
 |---|---|
 | `channel == "tcp"` and `encrypted is False` | `plaintext transport` |
 | `channel != "tcp"`, not encrypted, no `LocalLeg` for the target, in production (outside it a local plaintext leg is silent, row 10) | `local leg undeclared` |
-| a `LocalLeg` names the target, but `channel == "tcp"` | `declared local leg is not local` |
+| a `LocalLeg` names the target, but its `channel` is not the leg's (a `tcp` leg never matches) | `declared local leg does not match` |
 | `verifies_chain is False` | `certificate verification off` |
 | `verifies_hostname is False` | `hostname verification off` |
 | `min_tls` known and below `policy.min_tls` | `TLS floor below policy` |
-| on a tcp leg not known to be plaintext (`encrypted is not False`), any of `encrypted`, `verifies_chain` or `verifies_hostname` is `None` | `transport security undetermined` |
+| on a tcp leg not known to be plaintext (`encrypted is not False`), any of `encrypted`, `verifies_chain`, `verifies_hostname` or `min_tls` is `None` | `transport security undetermined` |
 | a routed client whose `transport_leg` returns `None` (no adapter yet) | `transport not judged` |
 
 **Locality** comes from the host string, not from DNS:
@@ -408,10 +427,12 @@ This is the predicate `forze_http` already uses. A leg can name a host that reso
 and that leg is `tcp`, because a config cannot know what a name resolves to.
 
 **Undetermined is a finding.** A finding is not a pass, and the leg must state its facts. It is
-undetermined when the deployment injects an httpx transport forze did not build, or when a
-library's TLS state cannot be read from its config. Undetermined is refused in production under
-enforce, like any other finding. The ways out are the policy-built context, the driver's typed
-flags, or an `Exempt` with a reason.
+undetermined when the deployment injects an httpx transport forze did not build, or when a library's
+TLS state cannot be read from its config. An unknown TLS floor counts too. An adapter records the
+floor its driver applies when the leg sets none (Python's default context gives TLS 1.2, §3), so
+`min_tls=None` means nobody can say, and `TLS floor below policy` cannot fire on it. Undetermined is
+refused in production under enforce, like any other finding. The ways out are the policy-built
+context, the driver's typed flags, or an `Exempt` with a reason.
 
 **Not judged is a finding too.** A routed client in a package whose adapter has not shipped is
 reported in report mode, and refused under enforce in production unless its target is exempt: a
@@ -610,7 +631,9 @@ passed.
 - **Guard matrix (unit).** Every rule × report and enforce × production and not × exempt and not.
   Also:
   - a `LocalLeg` with a blank field is refused at construction;
-  - a declared local leg on a tcp host refuses;
+  - a declared local leg on a tcp host refuses, and so does one declared `unix` over a loopback
+    leg;
+  - a verified tcp leg whose `min_tls` is `None` is undetermined;
   - undetermined refuses under enforce;
   - a routed subclass without an adapter is `transport not judged`: a warning in report mode,
     refused under enforce in production, admitted when exempt.
@@ -645,6 +668,11 @@ passed.
 - **No connection before the decision.** A refused client's `health()` and its dependent startup
   steps open no socket. Each fourth-shape site of §5.2 admits before connecting, with sockets
   patched to raise.
+- **HTTP destinations (unit, recording peer).** On a client whose services are all https, an
+  absolute `http` URL through `request` or `stream`, and a followed redirect to one, give
+  `plaintext transport` under the client's target. Under enforce in production each is refused
+  before the peer accepts. A URL under an admitted base URL, an exempt service's included, is not
+  judged again.
 - **Inbound (unit, ASGI):**
   - `Direct` with an `http` scope is refused;
   - `Gateway` with the proto header from an untrusted peer is ignored, so the request is refused;
@@ -767,9 +795,9 @@ passed.
 | 7 | `ASSUMED` | `TransportPolicy.enforce` defaults to `False`: findings are warnings, logged once per target, in production too. `enforce=True` refuses only in production, which is the posture's `is_production`, so an unset environment is production. Upgrading forze must not refuse a deployment that boots today; the warnings are the adoption report. |
 | 8 | `OPEN` | When `enforce` becomes the default for new deployments. This is a release decision under the shared model §7, not an implementation one. Settled by the maintainers with report-mode data from deployments. |
 | 9 | `ASSUMED` | Refusals carry `configuration` with code `core.transport.refused` (proposal), naming the target and the rule names, never a host, DSN or value. At startup it refuses the boot. For a routed tenant it fails that tenant's call, logs the tenant id without the endpoint, and is not cached, so a corrected secret recovers on next access. |
-| 10 | `ASSUMED` | A plaintext loopback or Unix leg in production needs a `LocalLeg(target, channel, reachable_by, attested_by)`, every field non-blank. A declared local leg whose host is not local is refused. Outside production, loopback plaintext is silent, as `forze_http` treats it today. The sidecar statement is what a reviewer of that deployment needs; an unconditional loopback exemption hides it. |
-| 11 | `ASSUMED` | There is one exemption mechanism, the posture's `Exempt(target, reason)`. Leg targets reuse existing finding targets where they exist (`http_service:<name>`), so present exemptions keep matching. Elsewhere a target is `<package>:<lifecycle step id or routed client name>`. |
-| 12 | `ASSUMED` | Facts the adapter cannot establish are `transport security undetermined`, a finding refused under enforce in production; a leg already known to be plaintext is `plaintext transport` instead. Examples are an injected httpx transport, or a library whose TLS state its config does not show. A routed client with no adapter yet (`transport_leg` returns `None`, the base's default) is `transport not judged`, refused the same way. Neither is ever a pass. |
+| 10 | `ASSUMED` | A plaintext loopback or Unix leg in production needs a `LocalLeg(target, channel, reachable_by, attested_by)`, every field non-blank. A declared local leg whose `channel` is not the leg's, a tcp host included, is refused, so a Unix-socket statement never admits a loopback TCP leg. Outside production, loopback plaintext is silent, as `forze_http` treats it today. The sidecar statement is what a reviewer of that deployment needs; an unconditional loopback exemption hides it. |
+| 11 | `ASSUMED` | There is one exemption mechanism, the posture's `Exempt(target, reason)`. A target starts with a namespace that names its package, which is what RFC 0112's `component_prefix` selects. A declared HTTP service's leg, static or tenant-routed (one routed client per service, [`factories.py`](../src/forze_http/execution/deps/factories.py) :64), is `http_service:<name>`, the existing finding's target, so present exemptions keep matching. Every other target is `<package>:<lifecycle step id or routed client name>`, `forze_http`'s client-level legs included (§5.2's destinations past a base URL, and a routed client the app registers itself). |
+| 12 | `ASSUMED` | Facts the adapter cannot establish, the TLS floor among them, are `transport security undetermined`, a finding refused under enforce in production; a leg already known to be plaintext is `plaintext transport` instead. Examples are an injected httpx transport, or a library whose TLS state its config does not show. A routed client with no adapter yet (`transport_leg` returns `None`, the base's default) is `transport not judged`, refused the same way. Neither is ever a pass. |
 | 13 | `ASSUMED` | Policy-built contexts start from `ssl.create_default_context()` and only tighten it. A new object is built per leg. No `ssl` module default is changed, nothing is monkeypatched, and no undocumented symbol is used. |
 | 14 | `ASSUMED` | An adapter fills in only what the leg leaves unset and the policy asks for: a CA file, a TLS 1.3 floor, and, with RFC 0112, a group list. A value counts as set when the DSN, URL or a variable the library reads (`PG*`) sets it. A weaker value the deployment wrote is reported, never overridden. Without such a request the driver's default handshake is left alone, so P1 changes no handshake. Trust anchors change only when `ca_file` is set. Where forze builds an httpx transport, it carries the environment's proxies into it, so a leg's route never changes. |
 | 15 | `ASSUMED` | A changed tenant endpoint or CA rebuilds the tenant's client when the fingerprint is re-evaluated (the rotation signal or `fingerprint_ttl`), and the rebuild is admitted again; the old client drains only with `guarded=True`. The policy is read at boot and fixed for the process, so a policy digest in the fingerprint is demand-gated on a runtime policy change (RFC 0108). |
@@ -782,6 +810,7 @@ passed.
 | 22 | `ASSUMED` | Phases follow driver groups, HTTP, databases and KMS first, as F4 F-06 orders them. Brokers and storage follow, then analytics, search and workflow, then inbound. |
 | 23 | `ASSUMED` | `forze_mock`, `forze_dst` and `forze_load` report no legs. `forze_sqlite`, `forze_localfs` and `forze_kms/local` open no network leg. Neither group is judged. |
 | 24 | `OPEN` | Whether `TransportPolicy` later folds into RFC 0100's `CryptoPolicy` as the transport requirement's classical floor, or stays a posture field beside it. Split out of row 21. Settled when RFC 0100's policy shape is built, by whether one home removes a second source of truth without making the floor depend on a crypto policy being wired. |
+| 25 | `ASSUMED` | A guarded HTTP client judges every destination outside its admitted base URLs before the hop connects, through an httpx `request` event hook that also runs on each followed redirect. Such a destination is a leg built from its scheme and host and the client's transport facts, under the client's own target. A destination under an admitted base URL is not judged again, and `send` stays held to its base URL. This is a URL parse per hop, not a per-request judgment of the transport. |
 
 ## 12. Phasing
 
@@ -790,8 +819,9 @@ passed.
     the guard; report mode; the routed base's `transport_leg` hook, defaulting to `transport not
     judged`.
   - **HTTP:** the httpx legs, including `HttpClient.initialize` and the routed client building a
-    policy transport with the environment's proxy mounts when the policy asks for one; the VK
-    verifier's client; `PyJWKClient`; the `HttpDepsModule` startup step.
+    policy transport with the environment's proxy mounts when the policy asks for one; the
+    destination hook (§5.2, row 25); the VK verifier's client; `PyJWKClient`; the
+    `HttpDepsModule` startup step.
   - **Databases:** Postgres (with `forze_cli`, the rotation target's verification and the durable
     wake listener), Mongo (with its rotation target's verification), Redis.
   - **KMS:** AWS, GCP, YC, and Vault.
