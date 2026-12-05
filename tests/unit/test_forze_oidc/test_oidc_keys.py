@@ -7,6 +7,7 @@ import time
 from datetime import timedelta
 from unittest.mock import MagicMock, patch
 
+import attrs
 import pytest
 
 pytest.importorskip("jwt")
@@ -82,6 +83,20 @@ class TestJwksUri:
     @pytest.mark.parametrize("uri", _HTTPS_OR_LOOPBACK)
     def test_https_or_loopback_http_is_accepted(self, uri: str) -> None:
         assert JwksKeyProvider(jwks_uri=uri).jwks_uri == uri
+
+    @pytest.mark.parametrize(
+        ("field", "value"),
+        [
+            ("jwks_uri", "http://idp.example/jwks"),
+            ("cache_ttl", timedelta(days=30)),
+            ("timeout", timedelta(0)),
+        ],
+    )
+    def test_validated_fields_cannot_be_reassigned(self, field: str, value: object) -> None:
+        provider = JwksKeyProvider(jwks_uri="https://idp.example/jwks")
+
+        with pytest.raises(attrs.exceptions.FrozenAttributeError):
+            setattr(provider, field, value)
 
 
 def _jwk(key: ec.EllipticCurvePrivateKey, kid: str) -> dict[str, str]:

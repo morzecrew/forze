@@ -27,7 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
-- **A hand-set JWKS URI must be `https`, and so must a vendor preset's endpoint override.** `JwksKeyProvider`, `OidcIdpPreset` and the Telegram and VK configs raise `configuration` at construction for any other URL; plain `http` on a loopback host is still accepted (**Breaking** for a non-loopback `http` URL: serve it over `https`).
+- **Hand-set JWKS URIs and vendor-preset endpoint overrides must be `https`.** `JwksKeyProvider` (read-only now), `OidcIdpPreset`, `VkPublicInfoTokenVerifier` and the Telegram and VK configs refuse other URLs with `configuration`; loopback `http` still works. **Breaking** for a non-loopback `http` URL: use `https`.
 
 - **A key an IdP removes from its JWKS stops verifying within `JwksKeyProvider.cache_ttl`.** The default is 5 minutes, which `OidcIdpPreset` verifiers use.
 

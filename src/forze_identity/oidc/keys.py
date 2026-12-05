@@ -57,21 +57,27 @@ class JwksKeyProvider(SigningKeyProviderPort):
     """Fetch and cache JWKS from a URL using :class:`jwt.PyJWKClient`.
 
     Reads the ``kid`` from the JWT header to pick the right key. Caches on the underlying
-    client; instantiate once per IdP issuer.
+    client; instantiate once per IdP issuer. The validated fields cannot be reassigned.
     """
 
-    jwks_uri: str
+    jwks_uri: str = attrs.field(on_setattr=attrs.setters.frozen)
     """The JWKS URI to fetch the signing keys from: ``https``, or ``http`` on a loopback host."""
 
     cache_keys: bool | None = None
     """Deprecated, and has no effect: signing keys are always served from the key-set cache,
     which :attr:`cache_ttl` bounds. Passing it warns."""
 
-    cache_ttl: timedelta = attrs.field(default=timedelta(seconds=300))
+    cache_ttl: timedelta = attrs.field(
+        default=timedelta(seconds=300),
+        on_setattr=attrs.setters.frozen,
+    )
     """How long a fetched key set is served before it is fetched again. A key removed from
     the JWKS stops resolving within this time."""
 
-    timeout: timedelta = attrs.field(default=timedelta(seconds=10))
+    timeout: timedelta = attrs.field(
+        default=timedelta(seconds=10),
+        on_setattr=attrs.setters.frozen,
+    )
     """HTTP timeout for JWKS fetches."""
 
     # Non-init field to lazily create the client.
