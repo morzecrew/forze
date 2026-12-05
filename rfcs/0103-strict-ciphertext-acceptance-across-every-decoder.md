@@ -372,6 +372,15 @@ class EncryptingPayloadCodec(PayloadCodec, WithSerializationContext):
   The decoder picks the binding from its own context and configuration, never from the
   payload: a payload sealed without `wf=` opens only where the decoding context is itself a
   carve-out. The docs name the carve-outs and their weaker binding.
+- **Tenant payloads in a carve-out.** The codec has no source for the receiving side's tenant
+  apart from the payload, so in a carve-out the payload's own `forze-tenant` picks the AAD and
+  the key scope. A tenant payload moved into another tenant's operation there would open as the
+  sender's. So a carve-out with no workflow id at decode (an activity no workflow started, a
+  Nexus context) opens only deployment-scoped payloads (empty `forze-tenant`) by default. A
+  deployment that passes tenant payloads through one lists it in `tenant_payload_carve_outs`,
+  and accepts that weaker binding by doing so. A refused payload raises `configuration`,
+  naming the carve-out and the setting. Listing a schedule prefix is already that opt-in for
+  the workflows it covers, and the docs say so.
 - **Missing context.** In bound mode, `encode` refuses with `configuration`, naming the
   operation, when no context reached it, or when its context has no workflow id and is not a
   carve-out. It never seals under a weaker binding than its context allows.
@@ -558,6 +567,10 @@ moves to `reject`, or it refuses the rows it came to rewrite. The docs state tha
 - **Misreading "reject" as "everything is encrypted".** `reject` governs acceptance only.
   Coverage stays `required_encryption`'s and reach stays `required_reach`'s. The docs keep the
   three apart.
+- **A carve-out widens a tenant's reach.** In a listed carve-out the payload's own tenant picks
+  its key scope, so a tenant payload replayed into another tenant's operation opens as the
+  sender's. Mitigation: tenant payloads are refused in workflow-less carve-outs unless listed,
+  and the docs name what listing gives up.
 - **The census test misses a decoder added later.** Mitigation: the test fails on any
   unclassified recognition branch, so a new decoder must pick a gate or join the allowlist.
 
@@ -585,7 +598,7 @@ moves to `reject`, or it refuses the rows it came to rewrite. The docs state tha
 | 8 | `ASSUMED` | The document cache and search snapshots answer a refusal with a miss. Both paths change: the cache's miss path is widened to catch the gate's refusal, and the snapshot's `_open_ids` signals a refusal that the page read answers with `None`. Stores of record raise. A refused cache entry is not data, and its source re-seals it. |
 | 9 | `ASSUMED` | `decrypt_payload` gains `accept: PlaintextGate = TOLERATE`, so callers outside the repository keep their behaviour. The census test requires every caller in `src/` to pass its source's gate. |
 | 10 | `ASSUMED` | The Temporal bound mode uses the SDK's `WithSerializationContext`, present from the pinned 1.23.0 floor to the locked 1.36.1. Its AAD binds namespace, tenant and, outside row 11's carve-outs, the workflow id. The tenant rides payload metadata and is the keyring scope (RFC 0102 S1). `_ChainedPayloadCodec` forwards the context. |
-| 11 | `ASSUMED` | In bound mode the workflow id is in the Temporal AAD by default. The tenant rides the payload's metadata, so namespace and tenant bind a payload only to the tenant it was sealed for; the workflow id ties it to its workflow. Three declared carve-outs bind namespace (where present) and tenant only: schedule-started workflows, by deployment-listed workflow-id prefixes, since the SDK may encode with the configured prefix; activities no workflow started; and Nexus contexts, which carry neither namespace nor workflow id. The decoder picks the binding from its own context, never from the payload. Replay tests against schedules, child workflows, continue-as-new and activities on 1.23.0 and 1.36.1 confirm it before P2 ships. |
+| 11 | `ASSUMED` | In bound mode the workflow id is in the Temporal AAD by default. The tenant rides the payload's metadata, so namespace and tenant bind a payload only to the tenant it was sealed for; the workflow id ties it to its workflow. Three declared carve-outs bind namespace (where present) and tenant only: schedule-started workflows, by deployment-listed workflow-id prefixes, since the SDK may encode with the configured prefix; activities no workflow started; and Nexus contexts, which carry neither namespace nor workflow id. The decoder picks the binding from its own context, never from the payload. A carve-out with no workflow id at decode opens only deployment-scoped payloads unless listed in `tenant_payload_carve_outs`, since there the payload's own tenant picks the AAD and key scope. Replay tests against schedules, child workflows, continue-as-new and activities on 1.23.0 and 1.36.1 confirm it before P2 ships. |
 | 12 | `ASSUMED` | Temporal legacy acceptance uses the same `LegacyPlaintext` with sources `temporal:<namespace>[/<workflow-id prefix>]`, matched against the decode context. A v1 payload opens through RFC 0102's counted `decrypt_unscoped`. |
 | 13 | `LOCKED` | The codec never changes what an accepted payload decodes to. Strictness only adds refusals, so a replay decodes identical inputs or fails its task visibly. Deterministic replay depends on this, and any design that re-derives or rewrites a historical payload is out. |
 | 14 | `ASSUMED` | Messaging routes and topics stay out of the AAD, declining the package's "bind immutable routing context": it would break the documented interchangeability of the message plane, and the AAD already binds tenant and event id. Replay protection remains the inbox's dedup on the event id. |
