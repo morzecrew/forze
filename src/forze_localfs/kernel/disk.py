@@ -838,11 +838,10 @@ def _leftovers(bucket: Path) -> Iterator[Path]:
 
 
 def _reap_if_orphan(path: Path) -> bool:
-    try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    """Reap *path* if it is an orphan; an :class:`OSError`, such as the file having gone since
+    the listing, is the caller's to skip."""
 
-    except FileNotFoundError:
-        return False
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
 
     try:
         try:
