@@ -15,6 +15,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - ...
 
+### Deprecated
+
+- **`JwksKeyProvider(cache_keys=...)` is deprecated and has no effect.** Signing keys are always served from the key-set cache that `cache_ttl` bounds; passing the argument warns, so drop it.
+
 ### Fixed
 
 - ...
@@ -22,6 +26,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Security
 
 - **A hand-set JWKS URI must be `https`, and so must a vendor preset's endpoint override.** `JwksKeyProvider`, `OidcIdpPreset` and the Telegram and VK configs raise `configuration` at construction for any other URL; plain `http` on a loopback host is still accepted.
+
+- **A key an IdP removes from its JWKS stops verifying within `JwksKeyProvider.cache_ttl`.** The default is 5 minutes, which `OidcIdpPreset` verifiers use.
 
 ## [0.27.0] - 2026-12-05
 

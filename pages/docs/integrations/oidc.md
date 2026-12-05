@@ -110,8 +110,10 @@ every issuer:
 - Kratos lets users edit their own `traits`: read roles from `metadata`
   (`metadata_public`, admin-written), never from `traits`. `_forze.email` is not
   proof the user owns the address.
-- `JwksKeyProvider`'s `cache_ttl` and `timeout` are `timedelta`s. Issuer and
-  audience are required by default.
+- `JwksKeyProvider`'s `cache_ttl` and `timeout` are `timedelta`s. A key the IdP
+  removes from its JWKS stops verifying within `cache_ttl` (5 minutes by default);
+  `cache_keys` is deprecated and has no effect. Issuer and audience are required by
+  default.
 - `require_nonce=True` (on the verifier or `OidcIdpPreset`) rejects tokens
   missing a `nonce` claim — presence-only; bind the nonce *value* in your
   callback handler with `verify_id_token_nonce`.

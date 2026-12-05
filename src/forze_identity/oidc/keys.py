@@ -4,6 +4,7 @@ require_oidc()
 
 # ....................... #
 
+import warnings
 from datetime import timedelta
 from typing import Any, Protocol, final
 
@@ -62,11 +63,13 @@ class JwksKeyProvider(SigningKeyProviderPort):
     jwks_uri: str
     """The JWKS URI to fetch the signing keys from: ``https``, or ``http`` on a loopback host."""
 
-    cache_keys: bool = True
-    """Whether to cache the signing keys."""
+    cache_keys: bool | None = None
+    """Deprecated, and has no effect: signing keys are always served from the key-set cache,
+    which :attr:`cache_ttl` bounds. Passing it warns."""
 
     cache_ttl: timedelta = attrs.field(default=timedelta(seconds=300))
-    """JWKS signing key cache TTL."""
+    """How long a fetched key set is served before it is fetched again. A key removed from
+    the JWKS stops resolving within this time."""
 
     timeout: timedelta = attrs.field(default=timedelta(seconds=10))
     """HTTP timeout for JWKS fetches."""
@@ -78,6 +81,14 @@ class JwksKeyProvider(SigningKeyProviderPort):
 
     def __attrs_post_init__(self) -> None:
         require_https(self.jwks_uri, what="JWKS URI")
+
+        if self.cache_keys is not None:
+            warnings.warn(
+                "JwksKeyProvider(cache_keys=...) is deprecated and has no effect: signing keys "
+                "come from the key-set cache, which cache_ttl bounds; drop the argument",
+                DeprecationWarning,
+                stacklevel=3,
+            )
 
         if self.cache_ttl.total_seconds() < 1:
             raise exc.configuration("Cache TTL must be at least 1 second")
@@ -93,7 +104,8 @@ class JwksKeyProvider(SigningKeyProviderPort):
 
         self._client = PyJWKClient(
             uri=self.jwks_uri,
-            cache_keys=self.cache_keys,
+            # Keys come from the key-set cache alone, so `lifespan` bounds every lookup.
+            cache_keys=False,
             lifespan=max(1, int(self.cache_ttl.total_seconds())),
             timeout=max(1, int(self.timeout.total_seconds())),
         )

@@ -2,13 +2,19 @@
 
 from __future__ import annotations
 
+import json
+import time
+from datetime import timedelta
 from unittest.mock import MagicMock, patch
 
 import pytest
 
 pytest.importorskip("jwt")
 
-from jwt import InvalidTokenError, PyJWKClientError
+import jwt
+from cryptography.hazmat.primitives.asymmetric import ec
+from jwt import InvalidTokenError, PyJWKClient, PyJWKClientError
+from jwt.algorithms import ECAlgorithm
 
 from forze.base.exceptions import CoreException, ExceptionKind
 from forze_identity.oidc.keys import JwksKeyProvider, StaticKeyProvider
@@ -76,3 +82,40 @@ class TestJwksUri:
     @pytest.mark.parametrize("uri", _HTTPS_OR_LOOPBACK)
     def test_https_or_loopback_http_is_accepted(self, uri: str) -> None:
         assert JwksKeyProvider(jwks_uri=uri).jwks_uri == uri
+
+
+def _jwk(key: ec.EllipticCurvePrivateKey, kid: str) -> dict[str, str]:
+    return {**json.loads(ECAlgorithm.to_jwk(key.public_key())), "kid": kid, "use": "sig"}
+
+
+class TestJwksKeyRemoval:
+    def test_key_removed_from_the_jwks_is_refused_after_cache_ttl(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        now = [1_000.0]
+        monkeypatch.setattr(time, "monotonic", lambda: now[0])
+
+        old, new = ec.generate_private_key(ec.SECP256R1()), ec.generate_private_key(ec.SECP256R1())
+        published = {"keys": [_jwk(old, "old")]}
+        monkeypatch.setattr(PyJWKClient, "fetch_data", lambda self: published)
+
+        token = jwt.encode({"sub": "s"}, old, algorithm="ES256", headers={"kid": "old"})
+        provider = JwksKeyProvider(
+            jwks_uri="https://issuer.example/jwks", cache_ttl=timedelta(seconds=60)
+        )
+
+        key = provider.get_signing_key(token)
+        assert key.public_numbers() == old.public_key().public_numbers()
+
+        published["keys"] = [_jwk(new, "new")]
+        now[0] += 61
+
+        with pytest.raises(CoreException) as ei:
+            provider.get_signing_key(token)
+
+        assert ei.value.code == "invalid_oidc_signing_key"
+
+    @pytest.mark.parametrize("cache_keys", [True, False])
+    def test_cache_keys_is_deprecated(self, cache_keys: bool) -> None:
+        with pytest.warns(DeprecationWarning, match="cache_keys"):
+            JwksKeyProvider(jwks_uri="https://issuer.example/jwks", cache_keys=cache_keys)
