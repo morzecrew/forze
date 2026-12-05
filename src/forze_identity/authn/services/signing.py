@@ -14,9 +14,10 @@ can validate tokens via a JWKS document (:func:`jwks_document`).
 
 import json
 from collections.abc import Awaitable
-from typing import Any, Protocol, final
+from typing import Any, Final, Protocol, final
 
 import attrs
+from cryptography.hazmat.primitives.asymmetric import ec
 from jwt.algorithms import ECAlgorithm, HMACAlgorithm, OKPAlgorithm, RSAAlgorithm
 
 from forze.base.exceptions import exc
@@ -63,7 +64,23 @@ class SignerPort(Protocol):
 # ....................... #
 
 
+_ASYMMETRIC_ALGORITHMS: Final = frozenset(
+    {"RS256", "RS384", "RS512", "ES256", "ES384", "ES512", "EdDSA"},
+)
+
+
+_EC_CURVES: Final[dict[str, type[ec.EllipticCurve]]] = {
+    "ES256": ec.SECP256R1,
+    "ES384": ec.SECP384R1,
+    "ES512": ec.SECP521R1,
+}
+"""The curve each ``ES*`` algorithm names (RFC 7518 §3.4): its JWK's ``crv`` must match."""
+
+
 def _asymmetric_algorithm(algorithm: str) -> RSAAlgorithm | ECAlgorithm | OKPAlgorithm:
+    if algorithm not in _ASYMMETRIC_ALGORITHMS:
+        raise exc.configuration(f"Unsupported asymmetric JWT algorithm: {algorithm!r}")
+
     if algorithm == "EdDSA":
         return OKPAlgorithm()
 
@@ -72,10 +89,7 @@ def _asymmetric_algorithm(algorithm: str) -> RSAAlgorithm | ECAlgorithm | OKPAlg
     if algorithm.startswith("RS"):
         return RSAAlgorithm(getattr(RSAAlgorithm, digest))
 
-    if algorithm.startswith("ES"):
-        return ECAlgorithm(getattr(ECAlgorithm, digest))
-
-    raise exc.configuration(f"Unsupported asymmetric JWT algorithm: {algorithm!r}")
+    return ECAlgorithm(getattr(ECAlgorithm, digest))
 
 
 # ....................... #
@@ -124,10 +138,29 @@ class LocalAsymmetricSigner:
 
     algorithm: str = "RS256"
     """``RS256``/``RS384``/``RS512``, ``ES256``/``ES384``/``ES512``, or ``EdDSA`` (an
-    Ed25519 key, published as an ``OKP`` JWK)."""
+    Ed25519 key, published as an ``OKP`` JWK). Any other value, or a key that does not sign
+    with it, raises ``configuration`` at construction."""
 
     kid: str | None = None
     """Optional key id, surfaced in the public JWK for key rotation."""
+
+    def __attrs_post_init__(self) -> None:
+        algorithm = _asymmetric_algorithm(self.algorithm)
+        refused = exc.configuration(
+            f"LocalAsymmetricSigner private_key does not sign with {self.algorithm}",
+        )
+
+        try:
+            algorithm.sign(b"", self.private_key)
+
+        except (AttributeError, TypeError, ValueError):
+            # Not chained: a key error could quote key material.
+            raise refused from None
+
+        curve = _EC_CURVES.get(self.algorithm)
+
+        if curve is not None and not isinstance(self.private_key.curve, curve):
+            raise refused
 
     async def sign(self, signing_input: bytes) -> bytes:
         return _asymmetric_algorithm(self.algorithm).sign(signing_input, self.private_key)

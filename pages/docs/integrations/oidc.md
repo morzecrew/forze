@@ -82,8 +82,10 @@ every issuer:
   yourself, so a remote file cannot widen the allowlist. It does trust the document
   for endpoint locations, which may sit on other hosts than the issuer (Google's do);
   when that trust is not acceptable, pin the endpoints by hand.
-- Discovery, introspection and whoami endpoints must be `https` (plain `http` only
-  on a loopback host); redirects are not followed.
+- Discovery, JWKS, introspection and whoami endpoints must be `https` (plain `http`
+  only on a loopback host), and so must a vendor preset's token, JWKS and
+  `public_info` endpoints. Discovery, introspection and whoami do not follow
+  redirects.
 - Introspection and whoami fail closed. An inactive, revoked, expired, foreign-issuer
   or foreign-audience token is an authentication failure with one shape
   (`invalid_oidc_token`; `invalid_session_token` for whoami), and so is a time claim
@@ -108,8 +110,11 @@ every issuer:
 - Kratos lets users edit their own `traits`: read roles from `metadata`
   (`metadata_public`, admin-written), never from `traits`. `_forze.email` is not
   proof the user owns the address.
-- `JwksKeyProvider`'s `cache_ttl` and `timeout` are `timedelta`s. Issuer and
-  audience are required by default.
+- `JwksKeyProvider`'s `cache_ttl` and `timeout` are `timedelta`s. A key the IdP
+  removes from its JWKS stops verifying within `cache_ttl` (5 minutes by default).
+  A JWKS that cannot be fetched past `cache_ttl` fails verification, and the fetch
+  is retried at most every 30 s. `cache_keys` is deprecated and has no effect.
+  Issuer and audience are required by default.
 - `require_nonce=True` (on the verifier or `OidcIdpPreset`) rejects tokens
   missing a `nonce` claim — presence-only; bind the nonce *value* in your
   callback handler with `verify_id_token_nonce`.

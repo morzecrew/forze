@@ -10,7 +10,7 @@ from uuid import UUID
 import attrs
 import jwt
 import orjson
-from cryptography.hazmat.primitives.asymmetric import dsa, ec, ed448, ed25519, rsa
+from cryptography.hazmat.primitives.asymmetric import ec, ed448, ed25519, rsa
 from jwt.utils import base64url_encode
 
 from forze.application.contracts.authn import AuthnContext
@@ -36,10 +36,10 @@ _IMMUTABLE_KEY: Final = (
     ec.EllipticCurvePublicKey,
     ed25519.Ed25519PublicKey,
     ed448.Ed448PublicKey,
-    dsa.DSAPublicKey,
 )
 """Verification key types a cached verification may be compared against: a key that can change
-in place (a ``PyJWK``, a ``bytearray``) would still equal itself after the change."""
+in place (a ``PyJWK``, a ``bytearray``) would still equal itself after the change. No JWS
+algorithm takes a DSA key, so none is listed."""
 
 _FLAT_CLAIM: Final = (str, int, float, type(None))
 """Claim value types a cached verification may hold; a tuple, as a union costs more per check."""
