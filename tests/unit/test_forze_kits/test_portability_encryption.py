@@ -247,6 +247,28 @@ async def test_plaintext_archive_imports_without_a_sealer(tmp_path: Path) -> Non
 
 
 @pytest.mark.asyncio
+async def test_an_importer_given_a_sealer_requires_a_sealed_archive(tmp_path: Path) -> None:
+    """A sealer states that the archive is expected sealed, so a manifest with no ``encryption``
+    record is refused before a row lands — the caller who wants a plaintext import passes none."""
+
+    tenant = uuid4()
+    source = mock_runtime(MockState())
+    seeded = await _seed(source, tenant, 2)
+
+    archive = tmp_path / "archive"
+    await _export(source, archive, tenant, sealer=None)
+
+    target = mock_runtime(MockState())
+    with pytest.raises(CoreException, match="not sealed") as excinfo:
+        await _import(target, archive, sealer=_reader_sealer(), tenant=tenant)
+
+    assert excinfo.value.kind == "precondition"
+
+    with pytest.raises(CoreException, match="Documents not found"):
+        await _read(target, tenant, list(seeded))
+
+
+@pytest.mark.asyncio
 async def test_tampered_wrapped_key_is_refused(tmp_path: Path) -> None:
     """Corrupt the wrapped data key in the manifest and the unwrapped DEK is wrong, so the AEAD
     fails to authenticate the first frame — the data key genuinely gates the plaintext, and a

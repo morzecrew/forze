@@ -81,8 +81,10 @@ class ArchiveImporter:
     """Unwrap a sealed archive's data key (RFC §9). Required to read an encrypted archive — one whose
     manifest carries an ``encryption`` record — and import **fails closed** without it: an encrypted
     archive is unreadable, and reading it must never fall through to raw ciphertext. Its KMS must
-    resolve the manifest's ``key_id``; the wrapping KEK never has to leave that KMS. Ignored (harmless)
-    for a plaintext archive. The importer needs no ``key_ref`` — the archive names its own KEK."""
+    resolve the manifest's ``key_id``; the wrapping KEK never has to leave that KMS. Passing one also
+    requires the archive to be sealed: a manifest with no ``encryption`` record is refused, so
+    import a plaintext archive with no sealer. The importer needs no ``key_ref`` — the archive names
+    its own KEK."""
 
     expect_tenants: Sequence[UUID] | Literal["untenanted"] | None = None
     """The tenant set a **full-system** archive must declare — the out-of-band anchor for the
@@ -223,14 +225,23 @@ class ArchiveImporter:
 
         An encrypted archive (its manifest carries an ``encryption`` record) is unreadable without
         its KEK, so import **refuses** rather than falls through to raw ciphertext when no sealer is
-        provided. One KMS call unwraps the data key the whole archive was sealed under; the AEAD the
-        sealer carries must be the one the archive names, or the refusal is up front rather than an
-        opaque authentication failure on the first frame.
+        provided. The converse holds too: a sealer says the archive is expected sealed, so a
+        manifest with no ``encryption`` record is refused rather than read as plaintext. One KMS
+        call unwraps the data key the whole archive was sealed under; the AEAD the sealer carries
+        must be the one the archive names, or the refusal is up front rather than an opaque
+        authentication failure on the first frame.
         """
 
         enc = manifest.encryption
 
         if enc is None:
+            if self.sealer is not None:
+                raise exc.precondition(
+                    "Archive is not sealed (its manifest carries no encryption record), but a "
+                    "sealer was provided, so a sealed archive was expected. Import a plaintext "
+                    "archive with no sealer."
+                )
+
             return None
 
         if self.sealer is None:
@@ -552,7 +563,8 @@ async def import_archive(
     is cross-checked, never trusted. *expect_tenants* is the same confirmation for a
     **full-system** archive's section list (a deleted section otherwise vanishes with every
     archive-internal check passing). Pass a *sealer* to read an encrypted archive (RFC §9);
-    import fails closed without one when the manifest says the archive is sealed.
+    import fails closed without one when the manifest says the archive is sealed, and refuses an
+    unsealed archive when one is passed.
     """
 
     registry = require_registry(runtime)

@@ -188,7 +188,9 @@ await export_archive(runtime, dest, scope=scope, sealer=sealer)
 A per-archive data key encrypts every data file and blob, wrapped under a KEK
 whose plaintext never leaves the [KMS](../integrations/kms.md); import needs the
 same sealer and fails closed without one when the manifest says the archive is
-sealed. An **unsealed** export whose payload is credential-adjacent — identity
+sealed. Passing a sealer also states that you expect a sealed archive, so an
+archive whose manifest carries no encryption record is refused; import a
+plaintext archive with no sealer. An **unsealed** export whose payload is credential-adjacent — identity
 specs included, or specs declaring field encryption — is refused outright unless
 `acknowledge_plaintext=True` states that a plaintext artifact is the intent.
 

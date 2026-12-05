@@ -19,6 +19,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - ...
 
+### Security
+
+- **An archive importer given a sealer requires a sealed archive.** A manifest with no encryption record is refused before any row is written (**Breaking** for code that passes a sealer to import a plaintext archive: pass none).
+
 ## [0.27.0] - 2026-12-05
 
 ### Added
