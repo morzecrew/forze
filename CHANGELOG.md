@@ -23,6 +23,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Chunked encrypted objects are read within their declared chunk size.** A header declaring a chunk size of zero is refused, a ranged download refuses a frame larger than the chunk size, and archive import bounds each frame by the chunk size its manifest records. `ArchiveSealer` refuses a `chunk_size` below 1.
 
+- **A searchable value that fails to authenticate raises instead of reading as plaintext.** That covers a value shaped like its ciphertext: base64 of at least 17 bytes, not only hex digits. Other values still read as legacy plaintext by default; rewrite legacy plaintext of that shape before marking a field searchable.
+
 ## [0.27.0] - 2026-12-05
 
 ### Added

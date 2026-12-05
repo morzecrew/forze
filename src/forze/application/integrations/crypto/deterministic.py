@@ -278,8 +278,8 @@ DeterministicFieldCipherPort` structurally; encrypt/search are not on the decryp
 
         if key is None:
             # Not in the snapshot (freeze resolves every searchable field, so this is
-            # defensive): fail closed like an auth failure, so the codec treats the value as
-            # legacy plaintext exactly as the live path would.
+            # defensive): fail closed like an auth failure, so the codec handles the value
+            # exactly as the live path handles one that fails to authenticate.
             raise exc.validation(
                 "Deterministic decrypt failed (field not resolved in snapshot)",
                 code="core.crypto.deterministic_auth_failed",

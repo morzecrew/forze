@@ -86,7 +86,10 @@ class FieldEncryption:
 
     Defaults to ``False``: the read path tolerates a non-ciphertext value in a sealed
     slot so a zero-downtime rollout can encrypt in place while legacy rows are still
-    plaintext. That tolerance is also a fail-open hole once the backfill is done — an
+    plaintext. A searchable value with the shape of its ciphertext (base64 of at least
+    17 bytes, not hex digits alone) that fails to authenticate raises even then, so a
+    ciphertext under another key, tenant or field never reads as the field's value. The
+    tolerance is also a fail-open hole once the backfill is done — an
     attacker with write access could replace a ciphertext with chosen plaintext and have
     it accepted. Set ``True`` after backfill to flip the switch on every plane that
     shares this policy (document, search, analytics, graph):
