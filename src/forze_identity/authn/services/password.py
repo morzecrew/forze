@@ -1,25 +1,55 @@
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
+from typing import Final
 
 import attrs
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHash, VerificationError, VerifyMismatchError
 
+from forze.base.exceptions import exc
+
 # Sentinel for constant-time verification when no account exists (not user-facing).
 _TIMING_DUMMY_PASSWORD = "__forze_timing_mitigation__"  # nosec B105 # skipcq: SCT-A000 — non-user sentinel for timing-safe verify
+
+_MIN_HASH_AND_SALT_BYTES: Final = 16
+"""Forze's floor for :attr:`PasswordConfig.hash_length` and :attr:`PasswordConfig.salt_length`;
+Argon2's own minimums are lower."""
 
 # ----------------------- #
 
 
+def _require_at_least(name: str, value: object, floor: int) -> None:
+    if isinstance(value, bool) or not isinstance(value, int) or value < floor:
+        raise exc.configuration(f"PasswordConfig.{name} must be an integer of at least {floor}")
+
+
+# ....................... #
+
+
 @attrs.define(slots=True, kw_only=True, frozen=True)
 class PasswordConfig:
-    """Password hasher configuration."""
+    """Argon2id hasher configuration.
+
+    Every value is checked at construction and refused with ``configuration``. Benchmark the
+    costs on the host that hashes with ``python -m argon2 -t 2 -m 102400 -p 8``. With
+    ``AuthnDepsModule(password_rehash_on_login=True)``, a login whose stored hash was made with
+    other costs rehashes it with these.
+    """
 
     time_cost: int = 2
+    """Passes over the memory; at least 1."""
+
     memory_cost: int = 102_400  # 100 MiB
+    """Working memory per hash, in KiB; at least 8 per lane of :attr:`parallelism`."""
+
     parallelism: int = 8
+    """Lanes; at least 1."""
+
     hash_length: int = 32
+    """Bytes of hash; at least 16."""
+
     salt_length: int = 16
+    """Bytes of salt; at least 16."""
 
     hashing_concurrency: int = attrs.field(default=4, validator=attrs.validators.ge(1))
     """Maximum Argon2 operations running at once across the service.
@@ -30,6 +60,16 @@ class PasswordConfig:
     this is what keeps an unauthenticated login flood from becoming a memory
     blowup. Raise it to trade memory for login throughput.
     """
+
+    # ....................... #
+
+    def __attrs_post_init__(self) -> None:
+        _require_at_least("time_cost", self.time_cost, 1)
+        _require_at_least("parallelism", self.parallelism, 1)
+        # Argon2 needs 8 KiB per lane.
+        _require_at_least("memory_cost", self.memory_cost, 8 * self.parallelism)
+        _require_at_least("hash_length", self.hash_length, _MIN_HASH_AND_SALT_BYTES)
+        _require_at_least("salt_length", self.salt_length, _MIN_HASH_AND_SALT_BYTES)
 
 
 # ....................... #

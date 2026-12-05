@@ -15,6 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **A token without a `kid` verifies under the one signer without a `kid`,** issuing or in `access_token_verifiers`, else under the issuing signer. **Breaking:** two signers sharing a `kid`, or two without one, now raise `configuration` when the access-token service is built; give each key its own `kid`.
 
+- **`PasswordConfig` checks its costs at construction,** raising `configuration` for a non-integer, a `time_cost` or `parallelism` under 1, a `memory_cost` under `8 × parallelism` KiB, or a `hash_length` or `salt_length` under 16. **Breaking** for lengths under 16: raise them; hashes already stored still verify.
+
 ### Fixed
 
 - ...
