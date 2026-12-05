@@ -12,6 +12,7 @@ from forze_mock.adapters.identity.authz import (
     MockAuthzScopePort,
     MockDelegationPort,
 )
+from forze_mock.server.declaration import ControlPlane
 from tests.support.opt_in_flags import assert_flag_takes_only_a_bool, flag_case
 
 pytestmark = pytest.mark.unit
@@ -20,7 +21,7 @@ pytestmark = pytest.mark.unit
 
 
 @pytest.mark.parametrize(
-    ("cls", "flag", "required"),
+    ("cls", "flag", "required", "optional"),
     [
         flag_case(
             MockReauthenticationPort,
@@ -32,7 +33,10 @@ pytestmark = pytest.mark.unit
         flag_case(MockAuthzDecisionPort, "allow_by_default"),
         flag_case(MockAuthzScopePort, "allow_sensitive_by_default"),
         flag_case(MockDepsModule, "acknowledge_no_lockout"),
+        flag_case(ControlPlane, "enabled"),
     ],
 )
-def test_flag_takes_only_a_bool(cls: Any, flag: str, required: dict[str, Any]) -> None:
-    assert_flag_takes_only_a_bool(cls, flag, required)
+def test_flag_takes_only_a_bool(
+    cls: Any, flag: str, required: dict[str, Any], optional: bool
+) -> None:
+    assert_flag_takes_only_a_bool(cls, flag, required, optional)

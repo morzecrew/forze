@@ -355,7 +355,12 @@ class AuthnDepsModule(DepsModule):
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
-        require_bool_flags(self, "acknowledge_no_lockout")
+        require_bool_flags(
+            self,
+            "acknowledge_no_lockout",
+            "revoke_sessions_on_password_change",
+            "revoke_sessions_on_reset",
+        )
 
         # The annotation is not enforced at runtime: anything else must fail closed here,
         # never fall through to a permissive gate.

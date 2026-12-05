@@ -14,6 +14,7 @@ from forze.application.contracts.tenancy import (
 )
 from forze.base.exceptions import exc
 from forze.base.primitives import MappingConverter, StrKey, StrKeyMapping
+from forze.base.validators import require_bool_flags
 from forze_identity._routes import normalize_route_set as _normalize_route_set
 from forze_identity._routes import refuse_undeclared_overrides
 
@@ -69,6 +70,8 @@ class TenancyDepsModule(DepsModule):
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
+        require_bool_flags(self, "verify_tenant_active")
+
         refuse_undeclared_overrides(
             self.tenant_resolvers,
             self.tenant_resolver,

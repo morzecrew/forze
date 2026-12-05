@@ -16,7 +16,7 @@ pytestmark = pytest.mark.unit
 
 
 @pytest.mark.parametrize(
-    ("cls", "flag", "required"),
+    ("cls", "flag", "required", "optional"),
     [
         flag_case(
             MongoRotatingCredentialsConfig,
@@ -31,7 +31,16 @@ pytestmark = pytest.mark.unit
             client=MagicMock(),
             database=lambda tenant: f"t_{tenant}",
         ),
+        flag_case(
+            MongoRotatingCredentialsConfig,
+            "encrypt",
+            collection=("app", "creds"),
+            exchanger=MagicMock(),
+            acknowledge_plaintext=True,
+        ),
     ],
 )
-def test_flag_takes_only_a_bool(cls: Any, flag: str, required: dict[str, Any]) -> None:
-    assert_flag_takes_only_a_bool(cls, flag, required)
+def test_flag_takes_only_a_bool(
+    cls: Any, flag: str, required: dict[str, Any], optional: bool
+) -> None:
+    assert_flag_takes_only_a_bool(cls, flag, required, optional)

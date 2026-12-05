@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any, final
 import attrs
 
 from forze.base.exceptions import exc
+from forze.base.validators import require_bool_flags
 
 if TYPE_CHECKING:
     from forze.application.contracts.deps import DepsModule
@@ -42,6 +43,8 @@ class ControlPlane:
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
+        require_bool_flags(self, "enabled")
+
         if not self.enabled:
             return
 

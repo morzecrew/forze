@@ -43,6 +43,7 @@ from forze.application.integrations.search import (
 from forze.base.exceptions import CoreException, ExceptionKind
 from forze.base.primitives import StrKey
 from forze.base.serialization import PydanticModelCodec
+from forze.base.validators import require_bool_flags
 from forze_kits.aggregates.document.dto import written_read_model
 from forze_kits.domain.soft_deletion.constants import SOFT_DELETE_FIELD
 from forze_kits.integrations.outbox import RelayBinding
@@ -141,6 +142,11 @@ class OutboxSearchSync:
 
     consumer_restart_backoff: timedelta = timedelta(seconds=5)
     """Backoff before the consumer loop restarts after a consume-stream crash."""
+
+    # ....................... #
+
+    def __attrs_post_init__(self) -> None:
+        require_bool_flags(self, "bind_tenant_from_headers")
 
     # ....................... #
 

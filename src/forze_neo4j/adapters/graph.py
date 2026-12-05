@@ -189,7 +189,7 @@ class Neo4jGraphAdapter(TenancyMixin):
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
-        require_bool_flags(self, "allow_raw_query")
+        require_bool_flags(self, "allow_raw_query", "graph_algorithms")
 
     # ....................... #
     # tenancy / database resolution

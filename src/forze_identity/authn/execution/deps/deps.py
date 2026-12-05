@@ -960,6 +960,11 @@ class ConfigurablePasswordLifecycle:
 
     # ....................... #
 
+    def __attrs_post_init__(self) -> None:
+        require_bool_flags(self, "revoke_sessions_on_password_change")
+
+    # ....................... #
+
     def __call__(
         self,
         ctx: ExecutionContext,
@@ -1113,6 +1118,11 @@ class ConfigurablePasswordReset:
     revoke_sessions_on_reset: bool = attrs.field(default=True)
     """Whether a successful reset revokes all of the principal's sessions
     ("log out everywhere"); wires the session document ports when enabled."""
+
+    # ....................... #
+
+    def __attrs_post_init__(self) -> None:
+        require_bool_flags(self, "revoke_sessions_on_reset")
 
     # ....................... #
 

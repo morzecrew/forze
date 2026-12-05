@@ -17,7 +17,7 @@ pytestmark = pytest.mark.unit
 
 
 @pytest.mark.parametrize(
-    ("cls", "flag", "required"),
+    ("cls", "flag", "required", "optional"),
     [
         flag_case(
             AwsKmsTenantProvisioner, "allow_deletion", client=MagicMock(), directory=MagicMock()
@@ -31,5 +31,7 @@ pytestmark = pytest.mark.unit
         flag_case(GcpKmsClient, "allow_insecure_emulator"),
     ],
 )
-def test_flag_takes_only_a_bool(cls: Any, flag: str, required: dict[str, Any]) -> None:
-    assert_flag_takes_only_a_bool(cls, flag, required)
+def test_flag_takes_only_a_bool(
+    cls: Any, flag: str, required: dict[str, Any], optional: bool
+) -> None:
+    assert_flag_takes_only_a_bool(cls, flag, required, optional)

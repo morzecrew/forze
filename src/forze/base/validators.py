@@ -3,25 +3,30 @@ from forze.base.exceptions import exc
 # ----------------------- #
 
 
-def require_bool_flags(owner: object, *names: str) -> None:
-    """Refuse an opt-in flag of *owner* that is not exactly ``True`` or ``False``.
+def require_bool_flags(owner: object, *names: str, optional: bool = False) -> None:
+    """Refuse a flag of *owner* that is not exactly ``True`` or ``False``.
 
-    Called from ``__attrs_post_init__`` for each boolean that relaxes a guarantee when
-    truthy, so only a real :class:`bool` can switch it on.
+    Called from ``__attrs_post_init__`` for each boolean that relaxes a guarantee when on, or
+    holds one when on by default, so only a real :class:`bool` can switch it.
 
     :param owner: The configured instance; its class name is quoted in the error.
     :param names: The attribute names of the flags to check.
+    :param optional: Also accept ``None``, for a flag whose unset value defers to another.
     :raises CoreException: ``configuration``, naming the class, the flag and the type
         received, for the first flag that is not a :class:`bool`.
     """
 
+    allowed = "True, False or None" if optional else "True or False"
+
     for name in names:
         value = getattr(owner, name)
 
-        if not isinstance(value, bool):
-            raise exc.configuration(
-                f"{type(owner).__name__}: {name} must be True or False, not {type(value).__name__}",
-            )
+        if isinstance(value, bool) or (optional and value is None):
+            continue
+
+        raise exc.configuration(
+            f"{type(owner).__name__}: {name} must be {allowed}, not {type(value).__name__}",
+        )
 
 
 # ....................... #

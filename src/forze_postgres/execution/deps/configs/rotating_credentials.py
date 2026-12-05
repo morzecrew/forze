@@ -57,7 +57,7 @@ class PostgresRotatingCredentialsConfig(TenantAwareIntegrationConfig):
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
-        require_bool_flags(self, "acknowledge_plaintext")
+        require_bool_flags(self, "acknowledge_plaintext", "encrypt")
 
         if not self.encrypt and not self.acknowledge_plaintext:
             raise exc.configuration(

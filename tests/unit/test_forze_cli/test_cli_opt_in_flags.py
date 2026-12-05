@@ -14,7 +14,7 @@ pytestmark = pytest.mark.unit
 
 
 @pytest.mark.parametrize(
-    ("cls", "flag", "required"),
+    ("cls", "flag", "required", "optional"),
     [
         flag_case(
             OpsApp,
@@ -25,5 +25,7 @@ pytestmark = pytest.mark.unit
         ),
     ],
 )
-def test_flag_takes_only_a_bool(cls: Any, flag: str, required: dict[str, Any]) -> None:
-    assert_flag_takes_only_a_bool(cls, flag, required)
+def test_flag_takes_only_a_bool(
+    cls: Any, flag: str, required: dict[str, Any], optional: bool
+) -> None:
+    assert_flag_takes_only_a_bool(cls, flag, required, optional)

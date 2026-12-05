@@ -196,6 +196,7 @@ class RealtimeDelivery:
 
     def __attrs_post_init__(self) -> None:
         require_bool_flags(self, "bind_tenant_from_headers")
+        require_bool_flags(self, "require_tenant", optional=True)
 
     # ....................... #
 

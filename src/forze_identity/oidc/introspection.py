@@ -27,6 +27,7 @@ from forze.application.contracts.authn import (
 from forze.application.execution import ExecutionContext
 from forze.base.exceptions import exc
 from forze.base.primitives import secure_token_urlsafe, utcnow
+from forze.base.validators import require_bool_flags
 
 from ._cache import TokenCache
 from .claims import OidcClaimMapper
@@ -204,6 +205,8 @@ class IntrospectionConfig:
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
+        require_bool_flags(self, "require_audience")
+
         require_https(self.endpoint, what="Introspection endpoint")
 
         if not self.issuer.strip():

@@ -31,6 +31,7 @@ from typing import Literal, final
 import attrs
 from fastapi import Request, Response
 
+from forze.base.validators import require_bool_flags
 from forze_kits.aggregates.authn import AuthnTokenResponseDTO
 
 # ----------------------- #
@@ -96,6 +97,8 @@ class AuthnCookieCarrier:
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
+        require_bool_flags(self, "secure", "strip_body_tokens")
+
         if self.samesite == "none" and not self.secure:
             from forze.base.exceptions import exc
 

@@ -19,6 +19,7 @@ from forze.application.contracts.authn import (
     VerifiedAssertion,
 )
 from forze.base.exceptions import exc
+from forze.base.validators import require_bool_flags
 
 from .claims import OidcClaimMapper
 from .keys import SigningKeyProviderPort
@@ -82,6 +83,8 @@ class OidcTokenVerifier(TokenVerifierPort):
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
+        require_bool_flags(self, "enforce_issuer_and_audience")
+
         if self.enforce_issuer_and_audience and (self.issuer is None or self.audience is None):
             raise exc.configuration(
                 "enforce_issuer_and_audience requires both issuer and audience",

@@ -546,5 +546,7 @@ class AuthnRequirement:
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
+        require_bool_flags(self, "required")
+
         if not self.ingress:
             raise exc.internal("At least one ingress method should be provided")

@@ -71,3 +71,12 @@ def test_require_bool_flags_refuses_a_non_bool(value: object) -> None:
 
 def test_require_bool_flags_accepts_true_and_false() -> None:
     require_bool_flags(_Owner(a=True, b=False), "a", "b")
+
+
+def test_require_bool_flags_optional_takes_none_and_refuses_other_falsy_values() -> None:
+    require_bool_flags(_Owner(unset=None, on=True), "unset", "on", optional=True)
+
+    with pytest.raises(CoreException) as caught:
+        require_bool_flags(_Owner(unset=0), "unset", optional=True)
+
+    assert caught.value.summary == "_Owner: unset must be True, False or None, not int"
