@@ -21,7 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
-- **An OAuth token request goes only to an `https` or loopback endpoint.** `HttpOperationSpec(sends_credential=True)` marks a request that carries a credential, and `forze_http` refuses it anywhere else (`http_cleartext_credential`); behind a TLS-terminating sidecar, set `allow_cleartext_credentials=True` on the service.
+- **An OAuth token request goes only to an `https` or loopback endpoint.** `forze_http` refuses an operation marked `HttpOperationSpec(sends_credential=True)` anywhere else (`http_cleartext_credential`; **Breaking**); behind a TLS-terminating sidecar, set `allow_cleartext_credentials=True` on the service.
 
 - **An archive importer given a sealer requires a sealed archive.** A manifest with no encryption record is refused before any row is written (**Breaking** for code that passes a sealer to import a plaintext archive: pass none).
 
