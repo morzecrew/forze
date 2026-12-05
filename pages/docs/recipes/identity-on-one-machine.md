@@ -28,6 +28,8 @@ counters file, and give the store a transaction route for the identity writes:
   TOTP, recovery codes or passkeys adds their specs to `documents`.
 - `LOCKOUT_COUNTER_ROUTE` is the route the lockout counts failures on. The counters file never
   joins a transaction, so a failure counted inside a rolled-back one still counts.
+- `sqlite_counter_purge_lifecycle_step` deletes the lockout's lapsed counters on an interval;
+  see [lapsed counters](../integrations/sqlite.md#lapsed-counters).
 - The keys live in a `LockableKeyManagement`. In an app, unlock it from a
   `PassphraseKeyFile` when the operator enters the passphrase.
 
