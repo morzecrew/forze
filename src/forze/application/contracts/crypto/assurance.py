@@ -13,7 +13,7 @@ nothing.
 """
 
 from collections.abc import Iterable, Mapping
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from types import MappingProxyType
 from typing import Final, Literal, Protocol, final, get_args, runtime_checkable
@@ -323,7 +323,9 @@ class CryptoEvidence:
     """When the record was made."""
 
     expires_at: datetime | None = None
-    """When the record stops counting; ``None`` for the life of the process."""
+    """When the record stops counting; ``None`` for the life of the process, as for a record
+    made at startup. :func:`assess` reads only this: a runtime observation's reporter sets it
+    no later than :attr:`observed_at` plus the policy's :attr:`CryptoPolicy.evidence_ttl`."""
 
     limitations: frozenset[Limitation] = frozenset()
     """Why the record cannot back a pass. Any one caps a finding at ``unknown``."""
@@ -457,7 +459,9 @@ class CryptoPolicy:
     such findings are only recorded, which shows the gaps before enforcing."""
 
     evidence_ttl: timedelta = timedelta(minutes=15)
-    """The longest a runtime observation counts before the reporter must observe again."""
+    """The longest a runtime observation counts before the reporter must observe again. The
+    reporter applies it through the record's :attr:`CryptoEvidence.expires_at`; :func:`assess`
+    does not read it."""
 
     # ....................... #
 
@@ -717,6 +721,9 @@ def assess(
     if now.utcoffset() is None:
         raise _declaration_error("assess: now must be timezone-aware")
 
+    # Two datetimes sharing one zone compare by wall clock, which misorders the instants of
+    # a repeated hour; against UTC every date compares as an instant.
+    instant = now.astimezone(UTC)
     records = tuple(evidence)
     findings: set[CryptoFinding] = set()
 
@@ -741,7 +748,7 @@ def assess(
             )
 
         for record in matched:
-            status, reason = _judge(requirement, record, now)
+            status, reason = _judge(requirement, record, instant)
             findings.add(
                 CryptoFinding(
                     requirement=requirement.id,

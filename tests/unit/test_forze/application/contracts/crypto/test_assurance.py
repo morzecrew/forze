@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from typing import Any, get_args
 from uuid import UUID
+from zoneinfo import ZoneInfo
 
 import hypothesis.strategies as st
 import pytest
@@ -225,6 +226,26 @@ class TestAssessment:
         assert _findings(_requirement(**_legacy(NOW + DAY)), record) == [("pass", "legacy_until")]
         assert _findings(_requirement(**_legacy(NOW)), record) == [("fail", "legacy_expired")]
         assert _findings(_requirement(**_legacy(NOW - DAY)), record) == [
+            ("fail", "legacy_expired")
+        ]
+
+    def test_dates_in_the_zone_of_now_are_judged_as_instants_across_a_repeated_hour(
+        self,
+    ) -> None:
+        zone = ZoneInfo("America/New_York")
+        # 2026-11-01 repeats 01:00-02:00: 01:45 (fold=0) is 05:45 UTC, 01:15 (fold=1) 06:15 UTC.
+        deadline = datetime(2026, 11, 1, 1, 45, tzinfo=zone)
+        now = datetime(2026, 11, 1, 1, 15, fold=1, tzinfo=zone)
+
+        def judged(requirement: CryptoRequirement, record: CryptoEvidence) -> list[tuple[str, str]]:
+            policy = CryptoPolicy(name="test/1", requirements=(requirement,))
+
+            return [(f.status, f.reason) for f in assess(policy, [record], now=now).findings]
+
+        assert judged(_requirement(), _record(observed_at=now, expires_at=deadline)) == [
+            ("unknown", "expired")
+        ]
+        assert judged(_requirement(**_legacy(deadline)), _record(**_GCM_KEY, observed_at=now)) == [
             ("fail", "legacy_expired")
         ]
 

@@ -13835,7 +13835,7 @@ is registered or read at runtime. Row 32 (`OPEN`, the final names) is settled by
 RFC name: none collides with an existing public definition in `src`, and `COMPATIBLE.name` is
 `compatible/1` after §5.5's `pq-standard/1`. No `LOCKED` row was departed from.
 
-**Drift count: 0.** Thirteen entries, D-619 to D-631, all `spec-gap`; the last three came from a review of the PR. Three move P1 pieces the
+**Drift count: 0.** Fifteen entries, D-619 to D-633, all `spec-gap`; the last five came from reviews of the PR. Three move P1 pieces the
 vocabulary cannot use yet into the wiring PR (D-619 to D-621); the rest settle what §5.2, §5.4
 and §5.5 leave open: the descriptor strings the catalogue table omits, which reason wins when
 two judged suites fail differently, a closed `mode`, the order of the assessment's evidence,
@@ -14033,6 +14033,32 @@ Branch coverage of `suites.py`, `assurance.py` and `value_objects.py` is 100%.
   had no matching rule for suites.
 - **Proposed row:** `ASSUMED`: `assess` fails a judged suite of a purpose other than the
   requirement's as `suite_not_permitted`, whatever `permitted_suites` says.
+
+## D-632 — Expiry and legacy dates are judged as instants
+
+- **Touches:** §5.4 steps 3 and 6 (`expires_at <= now`, `legacy_allowed_until`).
+- **Built:** `assess` judges against `now` converted to UTC. Two datetimes sharing one zone
+  compare by wall clock and ignore `fold`, so in a repeated hour a record could read as live
+  after it expired, and a lapsed legacy suite as still allowed. The assessment keeps the caller's
+  `now` as `assessed_at`.
+- **Evidence:** `test_assurance.py::TestAssessment::test_dates_in_the_zone_of_now_are_judged_as_instants_across_a_repeated_hour`
+  (America/New_York, 2026-11-01), red before the change on each of its two assertions taken
+  alone. Raised by a review of the PR.
+- **Class:** `spec-gap`.
+- **Proposed row:** none.
+
+## D-633 — `evidence_ttl` is applied by the reporter, through `expires_at`
+
+- **Touches:** §5.4 (`CryptoPolicy.evidence_ttl`, `CryptoEvidence.expires_at`); §5.8 and row 20
+  (the ledger caps `expires_at` at `observed_at + evidence_ttl`).
+- **Built:** no code change. `assess` reads only `expires_at`, as §5.4 step 3 has it, and the TTL
+  is applied where a runtime record is written, as §5.8 has it. The docstrings now say so on both
+  fields; before, `expires_at` said only "`None` for the life of the process", which read as
+  contradicting the TTL.
+- **Evidence:** the docstrings; the ledger and its cap ship with the wiring PR. Raised by a review
+  of the PR.
+- **Class:** `spec-gap`.
+- **Proposed row:** none; row 20 already places the cap in the ledger.
 
 ## Close-out: `LOCKED` rows
 
