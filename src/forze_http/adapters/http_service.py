@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
 from typing import Any, final, overload
 from urllib.parse import urlsplit
 
@@ -27,8 +28,8 @@ from forze.base.primitives import JsonDict, StrKey
 from forze.base.scrubbing import sanitize_pydantic_errors
 from forze_http.adapters._logger import logger
 from forze_http.execution.deps.configs import HttpServiceConfig
-from forze_http.kernel.client import HttpClientPort, RoutedHttpClient
-from forze_http.kernel.client.cleartext import is_cleartext_destination
+from forze_http.kernel.client import HttpClient, HttpClientPort, RoutedHttpClient
+from forze_http.kernel.client.cleartext import is_absolute_url, is_tls_or_loopback
 from forze_http.kernel.client.errors import exc_interceptor
 
 # ----------------------- #
@@ -161,6 +162,24 @@ def governed_headers(
 # ....................... #
 
 
+def _origin(url: str | None) -> str:
+    """Where *url* points, for a message: scheme and host, never userinfo, path or query."""
+
+    if url is None:
+        return "a destination that cannot be determined"
+
+    try:
+        parts = urlsplit(url)
+
+    except ValueError:
+        return "a URL that does not parse"
+
+    return f"{parts.scheme}://{parts.netloc.rpartition('@')[2]}"
+
+
+# ....................... #
+
+
 @final
 @attrs.define(slots=True, kw_only=True)
 class HttpServiceAdapter(HttpServicePort):
@@ -204,18 +223,19 @@ class HttpServiceAdapter(HttpServicePort):
             "service": str(self.spec.name),
         }
 
-        await self._refuse_cleartext_credential(operation)
-
         try:
             declares_errors = operation.error_type is not None
-            response = await self.client.request(
-                **self._outgoing(operation, path, query, body, details),
-                # An operation that declared an error model needs the response, and the
-                # client raises and maps a rejection before a caller can read one. So the
-                # refusal moves here for those operations only — every other operation
-                # keeps raising exactly where it always did.
-                raise_for_status=not declares_errors,
-            )
+            outgoing = self._outgoing(operation, path, query, body, details)
+
+            async with self._sending_client(operation, outgoing["url"]) as client:
+                response = await client.request(
+                    **outgoing,
+                    # An operation that declared an error model needs the response, and the
+                    # client raises and maps a rejection before a caller can read one. So the
+                    # refusal moves here for those operations only — every other operation
+                    # keeps raising exactly where it always did.
+                    raise_for_status=not declares_errors,
+                )
 
             if declares_errors:
                 # Raised into the same `except` below, so the kind, the code and the
@@ -257,17 +277,19 @@ class HttpServiceAdapter(HttpServicePort):
             "service": str(self.spec.name),
         }
 
-        await self._refuse_cleartext_credential(operation)
-
         try:
             declares_errors = operation.error_type is not None
+            outgoing = self._outgoing(operation, path, query, body, details)
 
-            async with self.client.stream(
-                **self._outgoing(operation, path, query, body, details),
-                # The same split as `invoke`: an operation that declared an error model
-                # gets the rejected response back, read, and refuses it here.
-                raise_for_status=not declares_errors,
-            ) as response:
+            async with (
+                self._sending_client(operation, outgoing["url"]) as client,
+                client.stream(
+                    **outgoing,
+                    # The same split as `invoke`: an operation that declared an error model
+                    # gets the rejected response back, read, and refuses it here.
+                    raise_for_status=not declares_errors,
+                ) as response,
+            ):
                 if declares_errors:
                     response.raise_for_status()
 
@@ -290,33 +312,61 @@ class HttpServiceAdapter(HttpServicePort):
 
     # ....................... #
 
-    async def _refuse_cleartext_credential(self, operation: HttpOperationSpec[Any, Any]) -> None:
-        """Refuse to send a credential-bearing operation to a plaintext, non-loopback host.
+    @asynccontextmanager
+    async def _sending_client(
+        self,
+        operation: HttpOperationSpec[Any, Any],
+        url: str,
+    ) -> AsyncGenerator[HttpClientPort]:
+        """The client *operation* is sent through, once a credential's destination is judged.
 
-        The destination is the service's ``base_url``, or for a tenant-routed service the URL
-        the current tenant's secret resolved to — the one place either is known before the
-        request leaves. Loopback is exempt, and so is a service that opted in with
-        ``allow_cleartext_credentials``, which already warned at wiring.
+        A credential is judged against the URL the request then uses: *url* itself when it is
+        absolute (a static service's always is), or else the base URL of the client that
+        resolves it. On a tenant-routed service that is the tenant client this yields, so the
+        client judged and the client used are one. A destination that cannot be worked out
+        is refused.
         """
 
-        if not operation.sends_credential or self.config.allow_cleartext_credentials:
+        if not operation.sends_credential:
+            yield self.client
             return
 
-        destination = self.config.base_url
+        if is_absolute_url(url):
+            self._refuse_cleartext_credential(operation, url)
+            yield self.client
+            return
 
-        if self.config.tenant_aware and isinstance(self.client, RoutedHttpClient):
+        if isinstance(self.client, RoutedHttpClient):
             async with self.client.client_scope() as tenant_client:
-                destination = tenant_client.base_url
+                self._refuse_cleartext_credential(operation, tenant_client.base_url)
+                yield tenant_client
 
-        if destination is None or not is_cleartext_destination(destination):
             return
 
-        parts = urlsplit(destination)
+        base_url = self.client.base_url if isinstance(self.client, HttpClient) else None
+        self._refuse_cleartext_credential(operation, base_url)
+        yield self.client
+
+    # ....................... #
+
+    def _refuse_cleartext_credential(
+        self,
+        operation: HttpOperationSpec[Any, Any],
+        destination: str | None,
+    ) -> None:
+        """Refuse a credential bound for anything but ``https`` or loopback ``http``.
+
+        ``None`` — a destination nobody could work out — is refused too. A service that opted
+        in with ``allow_cleartext_credentials`` is let through; it already warned at wiring.
+        """
+
+        if self.config.allow_cleartext_credentials or is_tls_or_loopback(destination):
+            return
 
         raise exc.configuration(
-            f"HTTP operation {operation.name!r} sends a credential, so it is not sent over "
-            f"plaintext http to {parts.scheme}://{parts.netloc.rpartition('@')[2]}; use https, "
-            "or set allow_cleartext_credentials=True on the service where TLS ends in a sidecar",
+            f"HTTP operation {operation.name!r} sends a credential, which goes only over https "
+            f"or to a loopback host, not to {_origin(destination)}; use https, or set "
+            "allow_cleartext_credentials=True on the service where TLS ends in a sidecar",
             code="http_cleartext_credential",
             details={"service": str(self.spec.name), "op": str(operation.name)},
         )

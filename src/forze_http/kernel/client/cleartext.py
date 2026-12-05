@@ -57,3 +57,38 @@ def is_cleartext_destination(url: str | None) -> bool:
         return False
 
     return not is_loopback_host(parts.hostname or "")
+
+
+# ....................... #
+
+
+def is_absolute_url(url: str) -> bool:
+    """Whether the client sends *url* as written rather than below its base URL."""
+
+    return url.startswith(("http://", "https://"))
+
+
+# ....................... #
+
+
+def is_tls_or_loopback(url: str | None) -> bool:
+    """Whether a credential sent to *url* stays off the open wire: ``https``, or loopback ``http``.
+
+    The positive form of :func:`is_cleartext_destination`, for a caller that must refuse
+    whatever it cannot vouch for: ``None``, a URL that does not parse, and any other scheme
+    are all false.
+    """
+
+    if url is None:
+        return False
+
+    try:
+        parts = urlsplit(url)
+
+    except ValueError:
+        return False
+
+    if parts.scheme == "https":
+        return True
+
+    return parts.scheme == "http" and is_loopback_host(parts.hostname or "")

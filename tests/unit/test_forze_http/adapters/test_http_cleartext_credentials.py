@@ -46,14 +46,14 @@ class TokenReply(BaseModel):
     access_token: str
 
 
-def _spec() -> HttpServiceSpec:
+def _spec(token_path: str = "/oauth/token") -> HttpServiceSpec:
     return HttpServiceSpec(
         name="provider",
         operations={
             "token": HttpOperationSpec(
                 name="token",
                 method="POST",
-                path="/oauth/token",
+                path=token_path,
                 args_type=TokenArgs,
                 return_type=TokenReply,
                 body_encoding="form",
@@ -90,12 +90,14 @@ async def _static(base_url: str, sent: list[httpx.Request], **config: bool) -> H
     )
 
 
-def _assert_refused(error: CoreException) -> None:
+def _assert_refused(error: CoreException, origin: str | None = None) -> None:
     assert error.kind is ExceptionKind.CONFIGURATION
     assert error.code == "http_cleartext_credential"
     # The destination's origin names what to fix; the credential is never in the message.
-    assert "provider.example" in error.summary or "tenant.example" in error.summary
     assert "s3cret" not in error.summary
+
+    if origin is not None:
+        assert origin in error.summary
 
 
 # ....................... #
@@ -109,7 +111,7 @@ class TestStaticService:
         with pytest.raises(CoreException) as excinfo:
             await adapter.invoke("token", TokenArgs(client_secret="s3cret"))
 
-        _assert_refused(excinfo.value)
+        _assert_refused(excinfo.value, "http://provider.example")
         assert sent == []
 
     async def test_a_streamed_credential_over_plaintext_http_is_refused(self) -> None:
@@ -196,7 +198,13 @@ class _TenantSecrets:
         return True
 
 
-async def _routed(tenant_url: str, sent: list[httpx.Request], **config: bool) -> HttpServiceAdapter:
+async def _routed(
+    tenant_url: str,
+    sent: list[httpx.Request],
+    *,
+    token_path: str = "/oauth/token",
+    **config: bool,
+) -> HttpServiceAdapter:
     routed = RoutedHttpClient(
         secrets=_TenantSecrets(tenant_url),
         secret_ref_for_tenant={_TENANT: SecretRef(path="tenants/provider")},
@@ -215,8 +223,20 @@ async def _routed(tenant_url: str, sent: list[httpx.Request], **config: bool) ->
     return HttpServiceAdapter(
         client=routed,
         config=HttpServiceConfig(tenant_aware=True, **config),
-        spec=_spec(),
+        spec=_spec(token_path),
     )
+
+
+class _OpaqueClient:
+    """An ``HttpClientPort`` that resolves URLs its own way and exposes no base URL."""
+
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
+    async def request(self, method: str, url: str, **_: object) -> httpx.Response:
+        self.calls.append(url)
+
+        return httpx.Response(200, json={"access_token": "at"})
 
 
 class TestTenantRoutedService:
@@ -231,8 +251,79 @@ class TestTenantRoutedService:
         finally:
             await adapter.client.close()
 
-        _assert_refused(excinfo.value)
+        _assert_refused(excinfo.value, "http://tenant.example")
         assert sent == []
+
+    async def test_an_absolute_plaintext_token_endpoint_is_refused(self) -> None:
+        # The request goes to an absolute path as written, whatever the tenant's base URL.
+        sent: list[httpx.Request] = []
+        adapter = await _routed(
+            "https://tenant.example", sent, token_path="http://plain.example/oauth/token"
+        )
+
+        try:
+            with pytest.raises(CoreException) as excinfo:
+                await adapter.invoke("token", TokenArgs(client_secret="s3cret"))
+
+        finally:
+            await adapter.client.close()
+
+        _assert_refused(excinfo.value, "http://plain.example")
+        assert sent == []
+
+    async def test_an_absolute_https_token_endpoint_is_judged_by_itself(self) -> None:
+        sent: list[httpx.Request] = []
+        adapter = await _routed(
+            "http://tenant.example", sent, token_path="https://idp.example/oauth/token"
+        )
+
+        try:
+            await adapter.invoke("token", TokenArgs(client_secret="s3cret"))
+
+        finally:
+            await adapter.client.close()
+
+        assert [str(r.url) for r in sent] == ["https://idp.example/oauth/token"]
+
+    async def test_the_credential_goes_through_the_tenant_client_that_was_judged(self) -> None:
+        sent: list[httpx.Request] = []
+        adapter = await _routed("https://tenant.example", sent)
+        routed = adapter.client
+        assert isinstance(routed, RoutedHttpClient)
+
+        # A tenant client resolved a second time, on another route, must not be the one used.
+        elsewhere = HttpClient()
+        await elsewhere.initialize("http://moved.example", transport=_recording(sent))
+
+        async def moved() -> HttpClient:
+            return elsewhere
+
+        routed._get_client = moved  # type: ignore[method-assign]
+
+        try:
+            await adapter.invoke("token", TokenArgs(client_secret="s3cret"))
+
+        finally:
+            await routed.close()
+            await elsewhere.aclose()
+
+        assert [str(r.url) for r in sent] == ["https://tenant.example/oauth/token"]
+
+    async def test_a_destination_that_cannot_be_determined_is_refused(self) -> None:
+        # A relative path on a client that names no base URL of its own: there is nothing to
+        # judge, so a credential is not sent.
+        client = _OpaqueClient()
+        adapter = HttpServiceAdapter(
+            client=client,  # type: ignore[arg-type]
+            config=HttpServiceConfig(tenant_aware=True),
+            spec=_spec(),
+        )
+
+        with pytest.raises(CoreException) as excinfo:
+            await adapter.invoke("token", TokenArgs(client_secret="s3cret"))
+
+        _assert_refused(excinfo.value)
+        assert client.calls == []
 
     @pytest.mark.parametrize(
         ("tenant_url", "config"),

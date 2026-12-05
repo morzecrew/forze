@@ -20,6 +20,7 @@ from forze.base.exceptions._utils import reraise_mapped
 from forze.base.primitives import GuardedLifecycle, JsonDict
 
 from .._logger import logger
+from .cleartext import is_absolute_url
 from .errors import RETRY_AFTER_HEADERS_EXTENSION, exc_interceptor
 from .port import HttpClientPort
 from .value_objects import HttpConfig, RetryAfterHeader
@@ -28,7 +29,7 @@ from .value_objects import HttpConfig, RetryAfterHeader
 
 
 def _merge_url(base_url: str | None, url: str) -> str:
-    if url.startswith(("http://", "https://")):
+    if is_absolute_url(url):
         return url
 
     if base_url is None:
@@ -468,7 +469,7 @@ class HttpClient(HttpClientPort):
     ) -> httpx.Response:
         client = self._require_client()
 
-        if url.startswith(("http://", "https://")):
+        if is_absolute_url(url):
             request_url = url
         elif self.__base_url is not None:
             request_url = _merge_url(self.__base_url, url)

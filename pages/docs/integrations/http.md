@@ -283,9 +283,11 @@ The details stay on the exception for your code; a client sees none of them.
 - **An operation whose request carries a credential is refused over plaintext.**
   Declare it with `async_http_op(..., sends_credential=True)` (or
   `HttpOperationSpec(sends_credential=True)`) — an OAuth token request, a password login —
-  and the adapter sends it only to an `https` or loopback destination, checked against the
-  `base_url`, or the tenant's URL on a tenant-routed service. Anything else is
-  `configuration`, code `http_cleartext_credential`, before a byte leaves. Where a sidecar
+  and the adapter sends it only to an `https` or loopback destination. The URL checked is the
+  one requested: an absolute operation path as written, otherwise the `base_url`, or on a
+  tenant-routed service the URL of the tenant client that sends it. Anything else, or a
+  destination that cannot be worked out, is `configuration`, code
+  `http_cleartext_credential`, before a byte leaves. Where a sidecar
   terminates TLS, set `HttpServiceConfig(allow_cleartext_credentials=True)`: it warns at
   wiring, and a production posture refuses it unless you exempt `http_service:<name>`.
 - When the caller has a [deadline](../running-in-prod/deadlines.md) bound, the adapter
