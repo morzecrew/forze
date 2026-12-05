@@ -187,7 +187,7 @@ observed at runtime.
 ## Crypto census
 
 Forze keeps a census of every direct cryptographic call in its own source, in
-`tests/unit/crypto_census.toml`. A row names a function and the primitives it calls, the purpose
+[`tests/unit/crypto_census.toml`](https://github.com/morzecrew/forze/blob/main/tests/unit/crypto_census.toml). A row names a function and the primitives it calls, the purpose
 they serve, the algorithm, the key size the code actually uses, and whether an external protocol,
 such as TOTP or WebAuthn, fixes the construction. A quality check fails when a call has
 no row, a row has no call, or a row's primitives no longer match the code. The census describes
