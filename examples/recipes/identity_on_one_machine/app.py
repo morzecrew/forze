@@ -38,7 +38,11 @@ from forze.application.integrations.authn import LOCKOUT_COUNTER_ROUTE, LockoutC
 from forze.base.exceptions import CoreException
 from forze.base.logging import configure_logging
 from forze.base.logging.constants import LogLevel
-from forze_identity.authn import AuthnDepsModule, AuthnKernelConfig
+from forze_identity.authn import (
+    AuthnDepsModule,
+    AuthnKernelConfig,
+    authn_session_purge_lifecycle_step,
+)
 from forze_identity.authn.application.specs import password_account_spec, session_spec
 from forze_identity.authn.services import PasswordConfig
 from forze_identity.authz.application.specs import policy_principal_spec
@@ -98,6 +102,8 @@ def runtime(directory: Path, kms: LockableKeyManagement) -> ExecutionRuntime:
             sqlite_lifecycle_step(),
             # Deletes the store's lapsed counters on an interval, whether or not anyone writes.
             sqlite_counter_purge_lifecycle_step(specs=[CounterSpec(name=LOCKOUT_COUNTER_ROUTE)]),
+            # Each refresh adds a session row; this deletes one a retention after it expires.
+            authn_session_purge_lifecycle_step(),
         ).freeze(),
     )
 
