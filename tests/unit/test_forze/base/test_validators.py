@@ -1,11 +1,13 @@
-"""Tests for :class:`~forze.base.validators.NoneValidator`."""
+"""Tests for :mod:`forze.base.validators`."""
 
 from __future__ import annotations
 
 import hypothesis.strategies as st
+import pytest
 from hypothesis import given, settings
 
-from forze.base.validators import NoneValidator
+from forze.base.exceptions import CoreException, ExceptionKind
+from forze.base.validators import NoneValidator, require_bool_flags
 
 
 @settings(max_examples=30, deadline=None)
@@ -47,3 +49,25 @@ def test_one_or_none_allows_all_none() -> None:
     assert NoneValidator.one_or_none(None, None) is True
     assert NoneValidator.one_or_none(1, None) is True
     assert NoneValidator.one_or_none(1, 2) is False
+
+
+class _Owner:
+    def __init__(self, **flags: object) -> None:
+        self.__dict__.update(flags)
+
+
+@pytest.mark.parametrize("value", ["false", "", 0, 1, None], ids=repr)
+def test_require_bool_flags_refuses_a_non_bool(value: object) -> None:
+    owner = _Owner(on=True, door=value)
+
+    with pytest.raises(CoreException) as caught:
+        require_bool_flags(owner, "on", "door")
+
+    assert caught.value.kind is ExceptionKind.CONFIGURATION
+    assert caught.value.summary == (
+        f"_Owner: door must be True or False, not {type(value).__name__}"
+    )
+
+
+def test_require_bool_flags_accepts_true_and_false() -> None:
+    require_bool_flags(_Owner(a=True, b=False), "a", "b")

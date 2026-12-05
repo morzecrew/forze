@@ -19,6 +19,7 @@ from forze.application.contracts.tenancy import TenantAwareIntegrationConfig
 from forze.base.exceptions import exc
 from forze.base.scrubbing.policy import is_sensitive_key
 from forze.base.serialization.pydantic import pydantic_secret_converter
+from forze.base.validators import require_bool_flags
 from forze_http.execution._logger import logger
 from forze_http.kernel.client.cleartext import is_cleartext_destination
 
@@ -180,12 +181,7 @@ class HttpServiceConfig(TenantAwareIntegrationConfig):
         if self.timeout.total_seconds() <= 0:
             raise exc.configuration("Timeout must be positive")
 
-        # A string such as "false" is truthy, so only a real bool may switch the refusal off.
-        if not isinstance(self.allow_cleartext_credentials, bool):  # pyright: ignore[reportUnnecessaryIsInstance]
-            raise exc.configuration(
-                "HttpServiceConfig: allow_cleartext_credentials must be True or False, not "
-                f"{type(self.allow_cleartext_credentials).__name__}",
-            )
+        require_bool_flags(self, "allow_cleartext_credentials")
 
         self._warn_if_credentials_travel_in_cleartext()
 

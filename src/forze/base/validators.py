@@ -1,3 +1,32 @@
+from forze.base.exceptions import exc
+
+# ----------------------- #
+
+
+def require_bool_flags(owner: object, *names: str) -> None:
+    """Refuse an opt-in flag of *owner* that is not exactly ``True`` or ``False``.
+
+    Called from ``__attrs_post_init__`` for each boolean that relaxes a guarantee when
+    truthy, so only a real :class:`bool` can switch it on.
+
+    :param owner: The configured instance; its class name is quoted in the error.
+    :param names: The attribute names of the flags to check.
+    :raises CoreException: ``configuration``, naming the class, the flag and the type
+        received, for the first flag that is not a :class:`bool`.
+    """
+
+    for name in names:
+        value = getattr(owner, name)
+
+        if not isinstance(value, bool):
+            raise exc.configuration(
+                f"{type(owner).__name__}: {name} must be True or False, not {type(value).__name__}",
+            )
+
+
+# ....................... #
+
+
 class NoneValidator:
     """Validator for None values."""
 
