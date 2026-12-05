@@ -230,12 +230,17 @@ are parameter choices, not guarantees against unknown cryptanalysis.
 @attrs.define(frozen=True, slots=True, kw_only=True)
 class Signature:
     suite: str            # a signature suite id; it fixes encoding and length
-    key_id: str           # the key's id in its provider namespace (RFC 0100 KeyIdentity)
+    provider: str         # the key's provider namespace (RFC 0100 KeyIdentity.provider)
+    key_id: str           # the key's id in that namespace
     key_version: str      # immutable version; never an alias
     value: bytes = attrs.field(repr=False)
 ```
 
-`key_id` and `key_version` are a lookup hint into the verifier's keyset and nothing more. A local
+`provider`, `key_id` and `key_version` name the key's RFC 0100 `KeyIdentity`. They are a lookup
+hint into the verifier's keyset and nothing more: they are not signed, and the entry's public key
+is what verifies. A keyset refuses at construction two entries with one `(provider, key_id,
+key_version)` and two entries with one public key, so a signature resolves to at most one entry
+whatever its hint says. A local
 key's id is the lowercase hex SHA-256 of `suite ‖ 0x00 ‖ raw public key`, full length, never a
 display-length fingerprint. A provider's key id stays its own opaque identifier. Signatures are
 stored as bytes where the store allows, and as unpadded base64url in JSON.
@@ -260,7 +265,7 @@ class DigitalVerificationPort(Protocol):
     def verify(self, message: bytes, signature: Signature, *, key: VerificationKey) -> Awaitable[None]: ...
 
 @final
-@attrs.define(frozen=True, slots=True)
+@attrs.define(frozen=True, slots=True, init=False)
 class ExternalMu:
     value: bytes        # 64 bytes; built only by mu_for(key, message) or MuHasher(key)
 ```
@@ -269,11 +274,16 @@ class ExternalMu:
   configuration, resolves it once at startup and signs with that version until restart. Rotation
   is a new signer plus a keyset that already lists the new key.
 - **External mu is a separate protocol**, as `SyncKeyManagementPort` and
-  `LockableKeyManagementPort` are, implemented only by signers whose key can do it. `ExternalMu` is
-  not built from caller bytes: `mu_for(key, message)` and the incremental `MuHasher(key)` compute
-  FIPS 204's `SHAKE256(SHAKE256(pk, 64) ‖ 0x00 ‖ 0x00 ‖ M, 64)` with the empty context, over pyca's
-  `MLDSAMuHasher`. A SHA-256 digest cannot become an `ExternalMu`. There is no `prehashed` flag and
-  no HashML-DSA.
+  `LockableKeyManagementPort` are, implemented only by signers whose key can do it. `ExternalMu`
+  has no public constructor (`init=False`): `mu_for(key, message)` and the incremental
+  `MuHasher(key)` are its only builders. They compute FIPS 204's
+  `SHAKE256(SHAKE256(pk, 64) ‖ 0x00 ‖ 0x00 ‖ M, 64)` with the empty context, over pyca's
+  `MLDSAMuHasher`. A SHA-256 digest cannot become an `ExternalMu` through the public API. There is
+  no `prehashed` flag and no HashML-DSA.
+- **What the type guards.** It stops a caller handing a digest to `sign_mu` by mistake, the hole
+  the package names. It is not a boundary against code that reaches past the public API, which
+  Python cannot stop, or against code that holds a signer, which can already sign any bytes
+  through `sign`.
 - **`sign_payload` picks the mode.** It frames the payload (§5.4) and calls `sign` when the
   message fits `max_message_bytes`. Otherwise, for an `ExternalMuSigningPort`, it computes mu
   locally from the signer's public key in the keyset and calls `sign_mu`. A signer that can do
@@ -362,11 +372,12 @@ over `signed_message(domain, payload)`:
 
 1. **Bounds first.** The set holds at most `len(policy.requirements)` signatures. Each `value` has
    exactly its suite's length, decoded only after its encoded length was checked.
-2. **Every signature must resolve.** Its `(key_id, key_version)` names an entry in the keyset. The
-   signature's `suite` equals the entry's, so no signature can substitute an algorithm. The entry is
-   not `revoked`, its `not_before` has passed by the verifier's clock (an entry past `not_after`
-   verifies as `verify_only`, §5.6), and some `DigitalVerificationPort` supports the suite. A
-   signature that does not resolve fails the whole set: no unknown or extra signatures.
+2. **Every signature must resolve.** Its `(provider, key_id, key_version)` names an entry in the
+   keyset, matched against the entry's `KeyIdentity`. The signature's `suite` equals the entry's,
+   so no signature can substitute an algorithm. The entry is not `revoked`, its `not_before` has
+   passed by the verifier's clock (an entry past `not_after` verifies as `verify_only`, §5.6), and
+   some `DigitalVerificationPort` supports the suite. A signature that does not resolve fails the
+   whole set: no unknown or extra signatures.
 3. **Every signature must verify.** Natively, off the event loop.
 4. **The policy must be met.** Each requirement is met by exactly one signature whose suite is in
    its set. Families are distinct by construction, so two signatures of one family never count
@@ -421,16 +432,27 @@ signatures: detached, by the trust domain's root keyset under the root policy,
 - the trust domain matches;
 - `epoch == current + 1` and `previous` equals the digest of the current record. A jump of more
   than one epoch must present every record in between;
+- `issued_at` is later than the current record's and not ahead of the verifier's clock, so no
+  record claims a transition time that has not happened yet (Historical verification, below,
+  reads it);
 - every field is known.
 
-It refuses an epoch at or below its floor (`core.crypto.keyset_rollback`). **Revocation is
-monotonic:** it also refuses a record that lists a key an accepted record revoked as anything but
-`revoked`, so a key once revoked stays refused in every later epoch.
+It refuses an epoch at or below its floor (`core.crypto.keyset_rollback`), except at a restart
+(below). **Revocation is monotonic:** it also refuses a record that lists a key an accepted
+record revoked as anything but `revoked`, so a key once revoked stays refused in every later
+epoch.
 - **Revoked entries carry forward.** Every record lists every key any earlier record revoked,
   still as `revoked`, and a record that drops one is refused like one that relists it as
   `active`. A verifier that bootstraps at a later record therefore holds every revocation
   without holding the record that made it, and a pinned older keyset or a historical walk is
   read against the current record's revoked set.
+
+**Restart and bootstrap.** A verifier that holds no record yet, after a restart or on first
+start, takes a record at exactly its floor epoch as current. Every condition above applies except
+those that compare against a held record: the epoch step, the `previous` link, the `issued_at`
+order and the revoked-entry checks. The record's own revoked set, which carries every earlier
+revocation, becomes the verifier's. The floor still refuses any record below it, so an older
+record cannot come back. Later records chain from this one under every rule above.
 
 **Time.** Every check uses the verifier's own clock, never a time an artifact claims.
 
@@ -583,7 +605,7 @@ forze signature; there is no forze webhook HMAC to keep (§3).
 | Code (proposed) | Kind | When |
 | --- | --- | --- |
 | `core.crypto.signature_invalid` | `authentication` | Any verification failure: unresolved key, suite mismatch, wrong length, bad signature, revoked or not-yet-valid entry, policy unmet. One code at a network boundary; the reason goes to the log and to offline tools. |
-| `core.crypto.keyset_rollback` | `precondition` | A keyset record at or below the accepted epoch, or a broken `previous` link |
+| `core.crypto.keyset_rollback` | `precondition` | A keyset record at or below the accepted epoch (except the one at the floor that a verifier holding no record takes as current), a broken `previous` link, or an `issued_at` ahead of the verifier's clock or not after the current record's |
 | `core.crypto.keyset_expired` | `precondition` | A record past `expires_at` used for a new verification |
 | `core.crypto.unknown_suite`, `core.crypto.policy_denied` | (RFC 0100) | A suite outside the catalogue; a signer or policy the deployment's crypto policy forbids |
 | `core.crypto.locked` | `unavailable` (existing) | A locked local signer |
@@ -623,7 +645,8 @@ Mapped to the package's F4 gates where one applies.
 
 - **Primitive KAT** (with RFC 0101): suite-level vectors (framed message, empty context, exact
   lengths) for ML-DSA-65/87 and Ed25519. A `sign_mu` signature verifies through ordinary `verify`.
-  `ExternalMu` refuses anything but 64 bytes, and `mu_for` equals the FIPS 204 computation.
+  `ExternalMu(value=...)` raises, since the type has no public constructor; `mu_for` yields 64
+  bytes and equals the FIPS 204 computation.
 - **Unit, policy:**
   - one family required and present → verified;
   - two families required, one stripped → refused;
@@ -634,8 +657,9 @@ Mapped to the package's F4 gates where one applies.
   - `distinct_custody` with equal labels → refused;
   - a policy naming one family twice, an empty policy, a symmetric suite → refused at construction.
 - **Unit, framing:** a signature for one domain fails as another; a payload verified unframed fails.
-- **Tenant and purpose:** the same key id under another provider namespace does not resolve; a
-  keyset of another trust domain does not verify the artifact.
+- **Tenant and purpose:** the same key id and version under another provider namespace does not
+  resolve; a keyset that lists one public key under two entries, or one identity twice, is
+  refused at construction; a keyset of another trust domain does not verify the artifact.
 - **Downgrade:** stripping the PQ signature, a different claimed trust domain, a claimed epoch
   above the verifier's, and swapping the suite field are each refused. A claimed lower epoch
   selects no older key or policy. A remote sign that times out never falls back.
@@ -646,7 +670,10 @@ Mapped to the package's F4 gates where one applies.
   records, a record trying to change the root, a record that readmits a revoked key, a record
   that drops a revoked entry, and an expired record for a new verification are each refused. A
   verifier bootstrapped at epoch 3 refuses a key revoked at epoch 2 under a pinned epoch-1
-  keyset. After rotation to epoch 3:
+  keyset. A record whose `issued_at` is ahead of the verifier's clock, or not after its
+  predecessor's, is refused. After a restart with the floor at 3, the epoch-3 record is taken as
+  current, an epoch-2 record is refused, and an epoch-4 record then chains from it. After
+  rotation to epoch 3:
   - an epoch-1 artifact whose key is still `verify_only` verifies under the current keyset;
   - a fresh forgery by a key revoked at epoch 2 that claims epoch 1 is refused, with and without
     a pinned epoch-1 keyset;
@@ -763,10 +790,10 @@ outcomes, never signature bytes.
 | --- | --- | --- |
 | 1 | `LOCKED` | Signing is new segregated ports in core contracts (`DigitalSigningPort`, `ExternalMuSigningPort`, `DigitalVerificationPort`), independent of `KeyManagementPort`, which stays two methods. Core contracts import base only and never identity, JOSE or a cloud SDK. Locked because every signed format in RFCs 0113, 0114 and 0109 builds on these contracts and their placement. |
 | 2 | `LOCKED` | Every signature uses the empty FIPS 204/205 context and no port takes a context. Formats forze owns separate domains in the message: `"FZSG" \| 0x01 \| u8 len \| domain \| payload`. Standard protocols (JWS, COSE) sign their exact input, unframed. Locked because it is part of every forze signature's wire semantics; changing it invalidates every stored signature's meaning. |
-| 3 | `ASSUMED` | External mu is a separate typed operation (`sign_mu(ExternalMu)`) on a separate protocol, and `ExternalMu` is built only from the public key and the message. No `prehashed` flag, no HashML-DSA. A digest of the caller's choosing never reaches a signer as a message representative. |
-| 4 | `LOCKED` | The verifier takes keys and policy only from its own keyset. A signature's key id and version are a lookup hint, and its suite must equal the entry's. An artifact's claimed trust domain or epoch is never trusted: it can only be refused (another domain, an epoch above the keyset's), never used to select keys or lower the policy, and a revoked key is refused whatever epoch the artifact claims. Verification uses the current keyset; an older epoch's keys or policy apply only under an operator-pinned keyset or with trusted time evidence (§5.6). |
+| 3 | `ASSUMED` | External mu is a separate typed operation (`sign_mu(ExternalMu)`) on a separate protocol, and `ExternalMu` has no public constructor: only `mu_for` and `MuHasher` build it, from the public key and the message. No `prehashed` flag, no HashML-DSA. A digest of the caller's choosing never reaches a signer as a message representative through the public API; the type guards against mistakes, not against code that holds a signer and can sign any bytes through `sign`. |
+| 4 | `LOCKED` | The verifier takes keys and policy only from its own keyset. A signature's provider, key id and version are a lookup hint, and its suite must equal the entry's. An artifact's claimed trust domain or epoch is never trusted: it can only be refused (another domain, an epoch above the keyset's), never used to select keys or lower the policy, and a revoked key is refused whatever epoch the artifact claims. Verification uses the current keyset; an older epoch's keys or policy apply only under an operator-pinned keyset or with trusted time evidence (§5.6). |
 | 5 | `LOCKED` | A policy is an AND of requirements, one per distinct family, each met by exactly one signature from a distinct key. An any-of across families cannot be expressed, and unknown or extra signatures fail the set. Stripping or adding a signature never satisfies a policy that the full set would fail. |
-| 6 | `ASSUMED` | `Signature(suite, key_id, key_version, value)`, where the suite fixes encoding and length. A local key's id is the full lowercase hex SHA-256 of `suite ‖ 0x00 ‖ raw public key`; provider ids stay opaque. |
+| 6 | `ASSUMED` | `Signature(suite, provider, key_id, key_version, value)`, where the suite fixes encoding and length and the verifier resolves `(provider, key_id, key_version)`. A keyset holds each such triple, and each public key, at most once. A local key's id is the full lowercase hex SHA-256 of `suite ‖ 0x00 ‖ raw public key`; provider ids stay opaque. |
 | 7 | `ASSUMED` | Suites (names proposed; RFC 0100's catalogue owns them): `fzsig1/ml-dsa-65` (default), `fzsig1/ml-dsa-87` (high), `fzsig1/slh-dsa-sha2-128s`, `fzsig1/slh-dsa-sha2-256s`, `fzsig1/ed25519` (COMPATIBLE, or a classical AND partner; never satisfies a PQ family). No custom hybrid id. |
 | 8 | `ASSUMED` | A signer is pinned to one immutable key version. An alias in configuration resolves once at startup. Rotation is a new signer and a keyset that already lists the new key. |
 | 9 | `ASSUMED` | `sign_payload` frames, picks `sign` or `sign_mu` by `max_message_bytes`, runs every signer, returns all or nothing, and verifies each fresh signature against the keyset before returning it. |
@@ -774,7 +801,7 @@ outcomes, never signature bytes.
 | 11 | `OPEN` | The local signing-key file: a typed FZKF version 2 (Argon2id floor, AES-256-GCM, header as AAD, seeds only, separate from the master-key file) or encrypted PKCS#8 (interoperable, but PBKDF2 as the locked library writes it). Leaning FZKF v2 for the shared floor and code. In v2 the header's purpose field is a closed `CryptoPurpose` value admitting `signature` (this RFC's keys) and `kem` (RFC 0106's recipient keys), and a reader refuses a file whose purpose differs from the port it is loaded into. Settled before P1's local signer. |
 | 12 | `ASSUMED` | `LocalSigner` lives in `forze_kms.local`, generates keys from `secure_random_bytes` seeds, has a synchronous `lock()` that plugs into `on_lock`, raises `core.crypto.locked` while locked, and reports `custody="software"`. No private key in any domain model, document or log; no zeroization promise. |
 | 13 | `ASSUMED` | Keyset entries are `active`, `verify_only` or `revoked`. A revoked key verifies nothing, its old signatures are not rehabilitated by re-signing, and revocation is monotonic: every record carries every earlier revocation forward, a record that drops one is refused, and no later record, pinned keyset or historical walk readmits it. `not_before` and `not_after` bound issuance; at verification, by the verifier's clock, an entry past `not_after` verifies as `verify_only`. |
-| 14 | `ASSUMED` | P2 keyset records: JSON stored as signed bytes, with `trust_domain`, `epoch`, `previous` (SHA-384 of the previous record), `issued_at`, optional `expires_at`, `policy` and `entries`, signed by the trust domain's root under the root policy. Accepted only at `current + 1` with a matching link; rollback, unknown fields, broken links and a record that readmits a revoked key are refused. `expires_at` bounds a record's use as the current keyset, by the verifier's clock. An older record applies only under an operator-pinned keyset or with trusted time evidence (an RFC 0114 anchor or an independent timestamp) that the artifact predates the next record's `issued_at`. |
+| 14 | `ASSUMED` | P2 keyset records: JSON stored as signed bytes, with `trust_domain`, `epoch`, `previous` (SHA-384 of the previous record), `issued_at`, optional `expires_at`, `policy` and `entries`, signed by the trust domain's root under the root policy. Accepted only at `current + 1` with a matching link and an `issued_at` after the current record's and not ahead of the verifier's clock, or, by a verifier holding no record, at exactly its persisted floor; rollback, unknown fields, broken links and a record that readmits a revoked key are refused. `expires_at` bounds a record's use as the current keyset, by the verifier's clock. An older record applies only under an operator-pinned keyset or with trusted time evidence (an RFC 0114 anchor or an independent timestamp) that the artifact predates the next record's `issued_at`. |
 | 15 | `LOCKED` | A record never changes the root. A new root is installed out of band, through deployment configuration. A transition signed only by a possibly compromised root is not recovery. |
 | 16 | `ASSUMED` | The accepted keyset epoch is persisted in RFC 0108's trusted floor store once it exists, per trust domain. Until then it is `min_epoch` in configuration. The keyset epoch is distinct from RFC 0108's security epoch. |
 | 17 | `ASSUMED` | Signed documents are stored and moved as the exact bytes signed. Verifiers check bytes, then parse with duplicate members and unknown fields refused. No canonical JSON for documents. |
