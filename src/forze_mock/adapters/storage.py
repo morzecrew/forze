@@ -6,7 +6,7 @@ import builtins
 import hashlib
 import mimetypes
 from collections.abc import AsyncIterator, Mapping, Sequence
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import (
     Any,
     Literal,
@@ -486,6 +486,10 @@ class MockStorageAdapter(
         if if_none_match is not None:
             not_modified = if_none_match.strip('"') == etag
         elif if_modified_since is not None:
+            # A naive time is UTC, as botocore and the GCS client send it.
+            if if_modified_since.tzinfo is None:
+                if_modified_since = if_modified_since.replace(tzinfo=UTC)
+
             not_modified = obj.created_at <= if_modified_since
         else:  # pragma: no cover - guarded above
             not_modified = False

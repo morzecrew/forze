@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Object storage in a local directory.** `forze[localfs]` serves the storage contracts from a bucket directory under one absolute root (`LocalFsClient`, `LocalFsDepsModule`, `LocalFsStorageConfig`, `localfs_lifecycle_step`), standard library only. A crash leaves the old object or the new one, never a mix, and startup reaps what it left. POSIX only, not over NFS; presigned URLs and `direct_transfer` specs are refused, and tenancy goes up to `namespace`.
+
 - **Row-level security on Postgres document routes.** `rls=True` sets the module's `session_settings` (tenant, principal or a callable) on every statement, in a transaction, refuses a call missing a value, and checks once that RLS is active on the table.
 
 - **Admin routes for durable runs.** `build_durable_admin_registry` and `attach_durable_admin_routes` list, inspect, cancel and requeue runs. Guards must declare authorization unless `trust_guards=True`; payloads stay out unless `payloads="included"`; a call with no tenant is refused unless `tenant_required=False`.
@@ -61,6 +63,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A fine series step after a gap.** A read at a step only raw rows serve is no longer refused once a gap longer than `raw_keep` leaves hourly rows before it; it answers the rounds since. Each tier is now cut at a bucket boundary of the next, so it may keep up to one bucket longer.
 
 - **A snapshot metrics scrape no longer answers 503 with every worker alive.** A scrape that landed while its worker swept the snapshot directory could find no snapshot, or each one twice and so withheld as shared.
+
+- **The mock storage reads a naive `if_modified_since` as UTC.** `download_if_changed` raised `TypeError` on one; S3 and GCS read it as UTC.
 
 ### Security
 

@@ -28,6 +28,7 @@ being stricter than S3/GCS — and never got a test asserting the two agree.
 from __future__ import annotations
 
 from collections.abc import AsyncIterator, Awaitable, Callable
+from datetime import UTC, datetime, timedelta
 from typing import Any, final
 from uuid import uuid4
 
@@ -338,6 +339,28 @@ async def check_an_absent_container_is_not_an_empty_one(h: StorageHarness) -> No
     assert outcome == EXPECTED_CONTAINER_OUTCOME
 
 
+async def check_a_naive_if_modified_since_reads_as_utc(h: StorageHarness) -> None:
+    """A naive ``if_modified_since`` is UTC wall time, which is how botocore and the GCS client
+    send it. The mock compared it with an aware upload time and raised ``TypeError``."""
+
+    stored = await h.cmd.upload(UploadedObject(filename="since.txt", data=b"since"))
+    modified = (await h.query.head(stored.key)).last_modified.astimezone(UTC)
+
+    async def answers(since: datetime) -> tuple[bytes | None, bytes | None]:
+        aware = await h.query.download_if_changed(stored.key, if_modified_since=since)
+        naive = await h.query.download_if_changed(
+            stored.key, if_modified_since=since.replace(tzinfo=None)
+        )
+
+        return (aware and aware.data), (naive and naive.data)
+
+    # Read as a time east of UTC, the naive value would fall before the upload here; read as one
+    # west of UTC, it would fall after it an hour back, which everywhere is a change.
+    aware, naive = await answers(modified)
+    assert naive == aware
+    assert await answers(modified - timedelta(hours=1)) == (b"since", b"since")
+
+
 STORAGE_BATTERY: tuple[Check, ...] = (
     check_an_absent_container_is_not_an_empty_one,
     check_deleting_a_missing_object_is_a_no_op,
@@ -349,5 +372,6 @@ STORAGE_BATTERY: tuple[Check, ...] = (
     check_conditional_overwrite_of_a_missing_object_fails,
     check_hive_partition_keys_round_trip,
     check_a_trailing_slash_prefix_lists_one_folder,
+    check_a_naive_if_modified_since_reads_as_utc,
 )
 """Every check. The mock runs them as a unit test; S3 (twice — RustFS and floci) and GCS live."""
