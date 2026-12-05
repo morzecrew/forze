@@ -23,6 +23,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **`LocalAsymmetricSigner` checks its algorithm and key at construction.** An unsupported algorithm, or a private key that does not sign with it, raises `configuration` there rather than an error at the first token.
 
+- **The access-token service imports without a deprecation warning on cryptography 51 and later.** It no longer reads the DSA key type, which no JWS algorithm uses.
+
 ### Security
 
 - **A hand-set JWKS URI must be `https`, and so must a vendor preset's endpoint override.** `JwksKeyProvider`, `OidcIdpPreset` and the Telegram and VK configs raise `configuration` at construction for any other URL; plain `http` on a loopback host is still accepted.
