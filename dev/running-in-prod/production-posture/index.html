@@ -7080,8 +7080,11 @@ network is not — is an exemption the deployment writes down, with its reason:<
 </code></pre></div>
 <p>An exemption needs a non-blank reason, so it reads as a reviewed line. It matches a rule's
 settings path as well as an integration's target; a path that does not resolve cannot be exempted.</p>
+<p>A Vault client whose config sets <code>verify=False</code> towards a remote host is another: it accepts any
+certificate, so its config warns when built, and under a production posture the boot is refused,
+named <code>vault_client</code>.</p>
 <p>An authn module whose <a href="../../integrations/authn/#principal-eligibility">eligibility gate</a> is
-<code>eligibility="allow_all"</code> is the other: it checks nobody, so deactivating a principal does not
+<code>eligibility="allow_all"</code> is another: it checks nobody, so deactivating a principal does not
 stop its authentication. It warns when constructed, and under a production posture every route it
 wires refuses the boot, named <code>authn_eligibility:&lt;route&gt;</code>. A deployment that has no principal
 registry to check yet writes that down:</p>
