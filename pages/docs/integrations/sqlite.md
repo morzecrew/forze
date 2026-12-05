@@ -185,8 +185,8 @@ transaction manager. The identity stack over such a store is a recipe:
 - **Counters never join a transaction.** They run on their own file, so a rolled-back
   transaction does not hand a number back, as on every backend. A counter's `ttl` runs on the
   application clock, and each write deletes up to 100 lapsed counters of its spec. A spec no
-  longer written keeps its lapsed counters until `SqliteCounter.purge_expired()`, on any
-  counter route's admin port, deletes those of every spec in the store: call it on a schedule.
+  longer written keeps its lapsed counters until a purge deletes them: see
+  [lapsed counters](#lapsed-counters).
 - **Unique `required_indexes` hold.** A write that gives a second row a unique tuple is refused
   with `conflict`.
 - **A query reads every row of its spec.** Filters, sorts and pages run in the process, over
@@ -198,6 +198,34 @@ sealed whole already), or with a storage guarantee, and a context with no keyrin
 (`core.crypto.payload_cipher_missing`). Refused when called: aggregates
 (`query_feature_unsupported`) and `update_matching`. Every route is deployment-wide: there are
 no tenant-aware routes.
+
+### Lapsed counters
+
+`SqliteCounter.purge_expired()`, on any counter route's admin port, deletes the lapsed counters
+of every spec in the store. `sqlite_counter_purge_lifecycle_step` calls it on an interval:
+
+```python
+from datetime import timedelta
+
+from forze.application.contracts.counter import CounterSpec
+from forze.application.execution import LifecyclePlan
+from forze.application.integrations.authn import LOCKOUT_COUNTER_ROUTE
+from forze_sqlite import sqlite_counter_purge_lifecycle_step, sqlite_lifecycle_step
+
+lifecycle = LifecyclePlan.from_steps(
+    sqlite_lifecycle_step(),
+    sqlite_counter_purge_lifecycle_step(
+        specs=[CounterSpec(name=LOCKOUT_COUNTER_ROUTE)],
+        interval=timedelta(minutes=10),  # the default
+    ),
+)
+```
+
+One route per store is enough; routes on the same store share one purge per tick. Each route
+must be wired in `counters=`, or startup fails with `configuration`. The step starts after
+`sqlite_lifecycle_step` and stops before the client closes, and a plan without that step is
+refused. A tick that finds the keys locked skips the store; any other failure is logged, and
+the next tick runs on time.
 
 ### What is in clear, for documents and counters
 
