@@ -85,8 +85,8 @@ table.
 - **Durable AAD and wiring:** run payloads bind `(tenant, run:slot)` and step results
   `(tenant, run:step)`; Inngest events bind `(tenant)` only, since an event carries no
   reliable id. Temporal binds a constant domain and no tenant, because the worker decodes
-  with no ambient context; with per-tenant keys, the key recorded in the envelope keeps
-  tenants apart. Each refuses to run without a keyring — `core.configuration` for the run
+  with no ambient context, through the keyring's counted `decrypt_unscoped`; with
+  per-tenant keys, the key recorded in the envelope keeps tenants apart. Each refuses to run without a keyring — `core.configuration` for the run
   and step stores, `core.durable.encryption_wiring` for Inngest,
   `core.temporal.encryption_wiring` for Temporal — and passes a payload it did not seal
   through unchanged.
@@ -132,6 +132,12 @@ files. Turning sealing off, where it can be turned off at all, takes an explicit
   for field-encrypted rows, `reencrypt_objects` for stored blobs), then drop the previous
   key. Without
   the overlap the confused-deputy guard refuses the old envelopes and the data is stranded.
+- **No tenant is the deployment's scope:** a keyring call with `tenant=None` opens only
+  values sealed under the key the directory resolves for no tenant — `StaticKeyDirectory`'s
+  key, `TenantTemplateKeyDirectory.default_key_id` — or its previous key, and refuses any
+  other with `core.crypto.key_id_unauthorized`. A decoder with no scope to name calls
+  `Keyring.decrypt_unscoped`, which authorizes no key id and is counted in
+  `forze.crypto.unscoped_decrypts`.
 - **KMS backends:** every cloud one holds the KEK outside the app, and its wrapped data key is
   decryptable without being told which key version sealed it — so rotation never orphans
   data. (`DataKey.key_version` records the version only where the provider reports one.)

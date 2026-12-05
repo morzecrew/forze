@@ -24,12 +24,14 @@ is not an envelope is passed through untouched, tolerating legacy plaintext.
 
 import base64
 import binascii
+import inspect
 import string
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from typing import (
     Any,
     Literal,
     Protocol,
+    TypeGuard,
     cast,
     final,
     runtime_checkable,
@@ -138,6 +140,49 @@ class _SupportsFieldDecryptSnapshot(Protocol):
     """A field cipher that can snapshot resolved data keys for thread-safe offloaded decrypt."""
 
     def freeze_decryptor(self, envelopes: Iterable[EncryptedEnvelope]) -> FieldCipherPort: ...
+
+
+class SupportsScopedDecrypt(Protocol):
+    """A field cipher whose sync open, and snapshot where it has one, take the call's scope.
+
+    The keyring implements it: its decrypt cache is keyed by scope, so a sync open finds
+    a data key only when it names the scope the pre-pass ran under. Discovered with
+    :func:`takes_decrypt_scope`, since a runtime protocol check cannot see a keyword.
+    """
+
+    def decrypt_envelope_sync(
+        self,
+        envelope: EncryptedEnvelope,
+        *,
+        aad: bytes = b"",
+        tenant: TenantIdentity | None = None,
+    ) -> bytes: ...
+
+    def freeze_decryptor(
+        self,
+        envelopes: Iterable[EncryptedEnvelope],
+        *,
+        tenant: TenantIdentity | None = None,
+    ) -> FieldCipherPort: ...
+
+
+def takes_decrypt_scope(cipher: object) -> TypeGuard[SupportsScopedDecrypt]:
+    """Whether *cipher* is a :class:`SupportsScopedDecrypt`: its sync open takes ``tenant=``.
+
+    A cipher without it is called as before, and what ``None`` means there stays its own
+    contract.
+    """
+
+    method = getattr(cipher, "decrypt_envelope_sync", None)
+
+    if method is None:
+        return False
+
+    try:
+        return "tenant" in inspect.signature(method).parameters
+
+    except (TypeError, ValueError):
+        return False
 
 
 @runtime_checkable
@@ -256,6 +301,14 @@ class EncryptingModelCodec[T](ModelCodec[T, Any]):
         ),
     )
     """Whether the cipher takes the envelope a decode already parsed (decided once)."""
+
+    _scoped_decrypt: bool = attrs.field(
+        init=False,
+        repr=False,
+        default=attrs.Factory(lambda self: takes_decrypt_scope(self.cipher), takes_self=True),
+    )
+    """Whether the cipher's sync open and snapshot take the tenant as their scope (decided
+    once), so the open names the same tenant as the pre-pass and the AAD."""
 
     # ....................... #
 
@@ -438,7 +491,16 @@ class EncryptingModelCodec[T](ModelCodec[T, Any]):
             for field in self.fields
             if (envelope := _parse_envelope(mapping.get(field))) is not None
         ]
-        frozen_cipher = self.cipher.freeze_decryptor(envelopes)
+
+        if self._scoped_decrypt:
+            # The pre-pass just authorized these envelopes under this tenant; the snapshot
+            # reads only data keys cached under the same scope.
+            frozen_cipher = cast("SupportsScopedDecrypt", self.cipher).freeze_decryptor(
+                envelopes, tenant=self.tenant_provider()
+            )
+
+        else:
+            frozen_cipher = self.cipher.freeze_decryptor(envelopes)
 
         frozen_det = self.deterministic
 
@@ -575,7 +637,17 @@ class EncryptingModelCodec[T](ModelCodec[T, Any]):
 
         return out if out is not None else mapping
 
-    def _open(self, envelope: EncryptedEnvelope, aad: bytes) -> bytes:
+    def _open(
+        self,
+        envelope: EncryptedEnvelope,
+        aad: bytes,
+        tenant: TenantIdentity | None,
+    ) -> bytes:
+        if self._scoped_decrypt:
+            return cast("SupportsScopedDecrypt", self.cipher).decrypt_envelope_sync(
+                envelope, aad=aad, tenant=tenant
+            )
+
         if self._opens_envelopes:
             return cast("_SupportsEnvelopeDecrypt", self.cipher).decrypt_envelope_sync(
                 envelope, aad=aad
@@ -604,13 +676,13 @@ class EncryptingModelCodec[T](ModelCodec[T, Any]):
         """
 
         if self.record_id_field is None:
-            return self._open(envelope, self._aad(field, tenant))
+            return self._open(envelope, self._aad(field, tenant), tenant)
 
         rid = mapping.get(self.record_id_field)
 
         if rid is not None:
             try:
-                return self._open(envelope, self._aad(field, tenant, record_id=str(rid)))
+                return self._open(envelope, self._aad(field, tenant, record_id=str(rid)), tenant)
 
             except CoreException as error:
                 if error.code != _AEAD_AUTH_FAILED_CODE or self.reject_plaintext:
@@ -619,7 +691,7 @@ class EncryptingModelCodec[T](ModelCodec[T, Any]):
                     raise
                 # Pre-binding ciphertext: retry the legacy id-less AAD. A transplanted
                 # id-bound value fails this too and stays rejected (aead_auth_failed).
-                return self._open(envelope, self._aad(field, tenant))
+                return self._open(envelope, self._aad(field, tenant), tenant)
 
         # Binding is configured but the record id is absent from this row. Under strict
         # mode the id is mandatory (no id-less fallback); otherwise a legacy (pre-binding)
@@ -630,7 +702,7 @@ class EncryptingModelCodec[T](ModelCodec[T, Any]):
             raise self._record_id_required(field)
 
         try:
-            return self._open(envelope, self._aad(field, tenant))
+            return self._open(envelope, self._aad(field, tenant), tenant)
 
         except CoreException as error:
             if error.code != _AEAD_AUTH_FAILED_CODE:

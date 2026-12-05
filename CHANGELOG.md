@@ -9,11 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- ...
+- **`Keyring.revoke()` drops every cached key and stops work in flight.** A stream, ranged read or decrypt snapshot raises `core.crypto.key_revoked` at its next chunk or open; `purge()` lets it finish. Register it with `kms.on_lock(keyring.revoke)`; a forked child starts revoked.
+
+- **`Keyring.decrypt_unscoped` opens an envelope for a decoder with no scope to name,** such as the Temporal payload codec, which now uses it. Four keyring counters join the metrics: `forze.crypto.budget_rotations`, `fenced_fills`, `unscoped_decrypts` and `revocations`.
 
 ### Changed
 
-- ...
+- **A keyring call with no tenant opens only the deployment's keys:** the key the directory resolves for no tenant, or its previous key; any other raises `core.crypto.key_id_unauthorized`. **Breaking:** pass the data's tenant, declare a replaced key as the previous one, or call `Keyring.decrypt_unscoped`.
+
+- **A keyring opens with a cached data key only in the scope that cached it, and caches by key version and suite,** so a version repoint applies from the next seal. **Breaking:** `decrypt_sync`, `decrypt_envelope_sync` and `freeze_decryptor` name the `tenant` their `ensure_unwrapped` warmed, or raise `cipher_not_warm`.
 
 ### Fixed
 

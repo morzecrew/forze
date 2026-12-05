@@ -33,6 +33,10 @@ def series_aad(name: str, tier: int, at: int) -> bytes:
 _KEY_GONE_CODES: Final = frozenset({"core.crypto.master_key_unknown"})
 """``not_found`` codes that say the key itself is gone, not that a backend is unreachable."""
 
+_KEY_NOT_DECLARED_CODE: Final = "core.crypto.key_id_unauthorized"
+"""The keyring refused a key id the key directory does not name for the deployment: fixed by
+declaring it (a previous key), so it moves nothing aside."""
+
 # ....................... #
 
 
@@ -42,11 +46,12 @@ def unopenable(error: BaseException) -> bool:
 
     That is a ``validation`` failure (an envelope that does not authenticate, a misplaced or
     malformed row), or the local KMS's ``core.crypto.master_key_unknown``. Every other failure,
-    including locked keys and a backend's ``not_found`` or ``infrastructure`` for an
-    unreachable key, is not: it propagates and moves nothing.
+    including locked keys, a key id the key directory does not name for the deployment, and a
+    backend's ``not_found`` or ``infrastructure`` for an unreachable key, is not: it
+    propagates and moves nothing.
     """
 
-    if not isinstance(error, CoreException):
+    if not isinstance(error, CoreException) or error.code == _KEY_NOT_DECLARED_CODE:
         return False
 
     return error.kind is ExceptionKind.VALIDATION or error.code in _KEY_GONE_CODES
@@ -92,7 +97,7 @@ class SeriesCodec:
         packed = (
             blob
             if self.cipher is None
-            else await self.cipher.decrypt(blob, aad=series_aad(self.name, tier, at))
+            else await self.cipher.decrypt(blob, aad=series_aad(self.name, tier, at), tenant=None)
         )
 
         try:

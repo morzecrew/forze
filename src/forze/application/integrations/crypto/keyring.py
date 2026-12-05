@@ -16,19 +16,30 @@ before a sync decode) primes the cache, then :meth:`Keyring.encrypt_sync` /
 :meth:`Keyring.decrypt_sync` run purely against it — raising ``cipher_not_warm``
 on a cold miss rather than blocking. On the async seams (object storage) the
 cache is a pure latency optimization: a cold value simply pays one KMS call inline.
+
+Every call names a scope. A tenant is its own scope; ``tenant=None`` is the
+deployment's scope, authorized against the key the directory resolves for no tenant
+and its previous key, never a skipped check. A cached data key answers only to what it
+was resolved under: the encrypt cache is keyed by key id, key version and suite, the
+decrypt cache by scope, key id, key version, suite and wrapped key, so a hit carries
+the authorization of the call that filled it. :meth:`Keyring.decrypt_unscoped` is the
+one way to open a value with no scope, and it is counted.
 """
 
 import asyncio
 import inspect
+import os
+import weakref
 import zlib
 from collections import OrderedDict
 from collections.abc import AsyncIterator, Iterable
-from typing import TYPE_CHECKING, Any, final
+from typing import TYPE_CHECKING, Any, Final, final
 
 import attrs
 
 from forze.application.contracts.crypto import (
     CryptoKeyringStats,
+    DataKey,
     KeyDirectoryPort,
     KeyDirectoryWithPrevious,
     KeyManagementPort,
@@ -66,17 +77,34 @@ if TYPE_CHECKING:
 
 # ----------------------- #
 
-_NONE_TENANT = "\x00none"
-"""Cache key for the no-tenant (single-key) case."""
-
 _LOCK_STRIPES = 64
 """Fixed number of fill-lock stripes (bounds the lock set regardless of key count)."""
+
+_UNSCOPED = "\x00unscoped"
+"""Decrypt-cache scope of :meth:`Keyring.decrypt_unscoped`. No tenant id renders as it, so
+an unscoped fill never serves a scoped call, nor the reverse."""
+
+_EncKey = tuple[str, str | None, str]
+"""Encrypt-cache key: ``(key_id, key_version, suite)``, id and version as the directory
+named them."""
+
+_DecKey = tuple[str | None, str, str | None, str, bytes]
+"""Decrypt-cache key: ``(scope, key_id, key_version, suite, wrapped_dek)``; scope ``None``
+is the deployment's."""
 
 # ....................... #
 
 
-def _tenant_cache_key(tenant: TenantIdentity | None) -> str:
-    return _NONE_TENANT if tenant is None else str(tenant.tenant_id)
+def _scope(tenant: TenantIdentity | None) -> str | None:
+    """The cache scope of a call: the tenant id, or ``None`` for the deployment."""
+
+    return None if tenant is None else str(tenant.tenant_id)
+
+
+def _dec_key(scope: str | None, envelope: EncryptedEnvelope) -> _DecKey:
+    # The suite is the label the envelope records; ``ensure_algorithm`` checks it against
+    # the wired AEAD before any open.
+    return (scope, envelope.key_id, envelope.key_version, envelope.alg, envelope.wrapped_dek)
 
 
 def _not_warm(operation: str) -> Exception:
@@ -85,6 +113,26 @@ def _not_warm(operation: str) -> Exception:
         f"(warm()/ensure_unwrapped()) before the synchronous codec {operation}.",
         code="core.crypto.cipher_not_warm",
     )
+
+
+def _unauthorized() -> Exception:
+    return exc.validation(
+        "Envelope key id does not belong to the call's scope (its tenant, or the "
+        "deployment when no tenant is given); refusing to unwrap under a key the caller "
+        "does not own.",
+        code="core.crypto.key_id_unauthorized",
+    )
+
+
+def _revoked() -> Exception:
+    return exc.unavailable(
+        "The keyring was revoked while this operation held a data key; retry it.",
+        code="core.crypto.key_revoked",
+    )
+
+
+def _fresh_locks() -> tuple[asyncio.Lock, ...]:
+    return tuple(asyncio.Lock() for _ in range(_LOCK_STRIPES))
 
 
 # ....................... #
@@ -99,15 +147,24 @@ class _FrozenFieldCipher:
     :meth:`decrypt_sync` does pure AEAD against a plain dict — no shared, LRU-mutating cache —
     and is safe to call off the event loop (e.g. under ``run_cpu_map``). A
     :class:`~forze.application.contracts.crypto.FieldCipherPort` structurally: ``warm`` /
-    ``ensure_unwrapped`` are no-ops (already resolved) and encrypt is unsupported."""
+    ``ensure_unwrapped`` are no-ops (already resolved) and encrypt is unsupported.
+
+    It holds the data keys of one scope, the one it was frozen under, and stops with
+    ``core.crypto.key_revoked`` once its keyring is revoked."""
 
     aead: Aead
     """The AEAD, shared with the source keyring (stateless, thread-safe)."""
 
-    ciphers: dict[bytes, KeyedAead] = attrs.field(repr=False)
-    """Resolved ``wrapped_dek → data key`` snapshot for this batch, each key bound into its
-    cipher (``repr`` suppressed — the values hold plaintext data keys). The ciphers are
-    shared with the source keyring's cache entries; they keep no per-call state."""
+    ciphers: dict[_DecKey, KeyedAead] = attrs.field(repr=False)
+    """Resolved data keys for this batch, by decrypt-cache key (scope included), each bound
+    into its cipher (``repr`` suppressed — the values hold plaintext data keys). The ciphers
+    are shared with the source keyring's cache entries; they keep no per-call state."""
+
+    ring: "Keyring" = attrs.field(repr=False)
+    """The keyring it was frozen from; only its revocation fence is read."""
+
+    fence: int
+    """The keyring's revocation fence when the snapshot was taken."""
 
     # ....................... #
 
@@ -137,14 +194,30 @@ class _FrozenFieldCipher:
 
     # ....................... #
 
-    def decrypt_sync(self, blob: bytes, *, aad: bytes = b"") -> bytes:
-        return self.decrypt_envelope_sync(unpack_envelope(blob), aad=aad)
+    def decrypt_sync(
+        self,
+        blob: bytes,
+        *,
+        aad: bytes = b"",
+        tenant: TenantIdentity | None = None,
+    ) -> bytes:
+        return self.decrypt_envelope_sync(unpack_envelope(blob), aad=aad, tenant=tenant)
 
     # ....................... #
 
-    def decrypt_envelope_sync(self, envelope: EncryptedEnvelope, *, aad: bytes = b"") -> bytes:
+    def decrypt_envelope_sync(
+        self,
+        envelope: EncryptedEnvelope,
+        *,
+        aad: bytes = b"",
+        tenant: TenantIdentity | None = None,
+    ) -> bytes:
+        """Open *envelope* with a data key frozen under *tenant*'s scope (the deployment's
+        when ``None``); a key frozen under another scope is a miss (``cipher_not_warm``)."""
+
         ensure_algorithm(envelope, self.aead.algorithm)
-        cipher = self.ciphers.get(envelope.wrapped_dek)
+        self.ring._check_fence(self.fence)
+        cipher = self.ciphers.get(_dec_key(_scope(tenant), envelope))
 
         if cipher is None:
             raise _not_warm("decrypt")
@@ -268,12 +341,27 @@ class _CachedDek:
 
 @final
 @attrs.define(slots=True, frozen=True)
+class _ResolvedKey:
+    """A scope's key reference as the directory last resolved it, with the decrypt-side TTL."""
+
+    key_ref: KeyRef
+    """The scope's current key-encryption key."""
+
+    expires_at: float | None = None
+    """Monotonic deadline after which the directory is read again."""
+
+
+# ....................... #
+
+
+@final
+@attrs.define(slots=True, frozen=True)
 class _ChunkedStreamOpener:
     """Random-access opener over one chunked object with its data key resolved.
 
     Built by :meth:`Keyring.open_chunked_stream`; opens an individual frame at its index
     against the pre-unwrapped data key, so a ranged reader can decrypt only the chunks a
-    byte range covers.
+    byte range covers. Stops with ``core.crypto.key_revoked`` once its keyring is revoked.
     """
 
     aead: Aead
@@ -291,9 +379,17 @@ class _ChunkedStreamOpener:
     header_len: int
     """Length of the header."""
 
+    _ring: "Keyring" = attrs.field(repr=False, alias="ring")
+    """The keyring that opened the stream; only its revocation fence is read."""
+
+    _fence: int = attrs.field(alias="fence")
+    """The keyring's revocation fence when the stream was opened."""
+
     # ....................... #
 
     def open_frame(self, index: int, frame: ChunkFrame) -> bytes:
+        self._ring._check_fence(self._fence)
+
         return open_chunk(
             self.aead,
             key=self._dek,
@@ -307,7 +403,7 @@ class _ChunkedStreamOpener:
 
 
 @final
-@attrs.define(slots=True, kw_only=True)
+@attrs.define(slots=True, kw_only=True, eq=False)  # identity: weakly held by the fork hook
 class Keyring:
     """Tenant-aware envelope cipher with data-key caching (a :class:`BytesCipherPort`)."""
 
@@ -346,27 +442,30 @@ class Keyring:
 
     # ....................... #
 
-    _enc_cache: OrderedDict[str, _ActiveDataKey] = attrs.field(
+    _enc_cache: OrderedDict[_EncKey, _ActiveDataKey] = attrs.field(
         factory=OrderedDict,
         init=False,
         repr=False,
     )
-    """key_id → active data key (encrypt path, LRU). ``repr`` suppressed — holds
+    """(key id, key version, suite) → active data key (encrypt path, LRU). ``repr``
+    suppressed — holds plaintext data keys."""
+
+    _dec_cache: OrderedDict[_DecKey, _CachedDek] = attrs.field(
+        factory=OrderedDict,
+        init=False,
+        repr=False,
+    )
+    """(scope, key id, key version, suite, wrapped data key) → cached plaintext data key,
+    bound into its cipher (decrypt path, LRU). ``repr`` suppressed — the entries hold
     plaintext data keys."""
 
-    _dec_cache: OrderedDict[bytes, _CachedDek] = attrs.field(
-        factory=OrderedDict,
-        init=False,
-        repr=False,
+    _tenant_key: OrderedDict[str | None, _ResolvedKey] = attrs.field(
+        factory=OrderedDict, init=False
     )
-    """wrapped data key → cached plaintext data key, bound into its cipher (decrypt path,
-    LRU). ``repr`` suppressed — the entries hold plaintext data keys."""
-
-    _tenant_key: OrderedDict[str, str] = attrs.field(factory=OrderedDict, init=False)
-    """tenant cache key → resolved key_id (lets the sync path skip the directory, LRU)."""
+    """scope → its resolved key reference (lets the sync path skip the directory, LRU)."""
 
     _locks: tuple[asyncio.Lock, ...] = attrs.field(
-        factory=lambda: tuple(asyncio.Lock() for _ in range(_LOCK_STRIPES)),
+        factory=_fresh_locks,
         init=False,
         repr=False,
     )
@@ -375,6 +474,14 @@ class Keyring:
     bounds the lock set so it can't grow unbounded with rotating/per-tenant key_ids.
     Two key_ids that collide on a stripe just serialize their fills (harmless)."""
 
+    _generation: int = attrs.field(default=0, init=False)
+    """Bumped by :meth:`purge` and :meth:`revoke`: a fill publishes only in the generation
+    it started in."""
+
+    _fence: int = attrs.field(default=0, init=False)
+    """Bumped by :meth:`revoke` only: streams, openers and snapshots check it per frame or
+    open."""
+
     # Cumulative observability counters (sampled by ``instrument_crypto``). Plain ints:
     # increments happen on the event loop thread / sync codec path, never concurrently.
     _n_generated: int = attrs.field(default=0, init=False)
@@ -382,6 +489,10 @@ class Keyring:
     _n_enc_hits: int = attrs.field(default=0, init=False)
     _n_dec_hits: int = attrs.field(default=0, init=False)
     _n_cold: int = attrs.field(default=0, init=False)
+    _n_budget_rotations: int = attrs.field(default=0, init=False)
+    _n_fenced: int = attrs.field(default=0, init=False)
+    _n_unscoped: int = attrs.field(default=0, init=False)
+    _n_revocations: int = attrs.field(default=0, init=False)
 
     # ....................... #
 
@@ -397,6 +508,8 @@ class Keyring:
         # here outlives the master keys it was unwrapped with.
         if isinstance(self.kms, LockableKeyManagementPort):
             self.kms.on_lock(self.purge)
+
+        _LIVE.add(self)
 
     # ....................... #
 
@@ -420,12 +533,52 @@ class Keyring:
         (:class:`~forze.application.contracts.crypto.LockableKeyManagementPort`).
 
         It cannot reach what an operation already in flight holds: a stream being sealed
-        or opened, or a decrypt snapshot taken for one batch, finishes with its key.
+        or opened, or a decrypt snapshot taken for one batch, finishes with its key. A
+        fill whose KMS call was out when this ran serves the call that asked for it and is
+        not cached. To stop in-flight work too, call :meth:`revoke`.
         """
 
         self._enc_cache.clear()
         self._dec_cache.clear()
         self._tenant_key.clear()
+        self._generation += 1
+
+    # ....................... #
+
+    def revoke(self) -> None:
+        """Drop every cached data key, as :meth:`purge` does, and stop in-flight work.
+
+        The emergency path. A stream being sealed or opened, a random-access opener and a
+        decrypt snapshot raise ``core.crypto.key_revoked`` (kind ``unavailable``) at their
+        next frame or open. A fill whose KMS call was out when this ran is dropped and
+        resolved once more against the KMS as it now is. Plaintext a stream already
+        yielded was authenticated chunk by chunk.
+
+        This process only: other processes keep their caches until their TTLs run out or
+        their own revocation. It drops references; it does not erase memory. Register it
+        with ``kms.on_lock(keyring.revoke)`` to have a lock stop in-flight work too.
+        """
+
+        self.purge()
+        self._fence += 1
+        self._n_revocations += 1
+
+    # ....................... #
+
+    def _check_fence(self, fence: int) -> None:
+        """Raise ``core.crypto.key_revoked`` if :meth:`revoke` ran since *fence* was read."""
+
+        if self._fence != fence:
+            raise _revoked()
+
+    # ....................... #
+
+    def _after_fork(self) -> None:
+        # A stripe held across a KMS await in the parent stays held here, where no task
+        # exists to release it; and a child must never seal under its parent's data key
+        # with a second, independent use counter.
+        self._locks = _fresh_locks()
+        self.revoke()
 
     # ....................... #
 
@@ -438,6 +591,10 @@ class Keyring:
             encrypt_cache_hits=self._n_enc_hits,
             decrypt_cache_hits=self._n_dec_hits,
             cold_misses=self._n_cold,
+            budget_rotations=self._n_budget_rotations,
+            fenced_fills=self._n_fenced,
+            unscoped_decrypts=self._n_unscoped,
+            revocations=self._n_revocations,
         )
 
     # ....................... #
@@ -468,46 +625,102 @@ class Keyring:
 
     # ....................... #
 
-    def _cached_dek(self, wrapped: bytes) -> KeyedAead | None:
+    def _cached_dek(self, key: _DecKey) -> KeyedAead | None:
         """Return a fresh unwrapped data key (bound into its cipher) from the cache, or ``None``.
 
         Drops the entry on a TTL miss so the next resolution re-unwraps through the KMS
         (which re-validates the KEK), bounding a rotated/revoked key's live window.
         """
 
-        entry = _lru_get(self._dec_cache, wrapped)
+        entry = _lru_get(self._dec_cache, key)
 
         if entry is None:
             return None
 
         if self._is_expired(entry.expires_at):
-            del self._dec_cache[wrapped]
+            del self._dec_cache[key]
             return None
 
         return entry.cipher
 
     # ....................... #
 
-    def _store_dek(self, wrapped: bytes, cipher: KeyedAead) -> None:
+    def _store_dek(self, key: _DecKey, cipher: KeyedAead) -> None:
         _lru_put(
             self._dec_cache,
-            wrapped,
+            key,
             _CachedDek(cipher, self._expiry()),
             cap=self.decrypt_cache_max,
         )
 
     # ....................... #
 
-    async def _resolve_key_ref(self, tenant: TenantIdentity | None) -> KeyRef:
-        key_ref = await self.directory.resolve(tenant)
+    def _enc_key(self, key_ref: KeyRef) -> _EncKey:
+        return (key_ref.key_id, key_ref.version, self.aead.algorithm)
 
+    # ....................... #
+
+    def _usable(self, active: _ActiveDataKey) -> bool:
+        """Whether a cached active key may seal once more (within its use bound and TTL)."""
+
+        return active.uses < self.max_dek_messages and not self._is_expired(active.expires_at)
+
+    # ....................... #
+
+    def _known_key_ref(self, scope: str | None) -> KeyRef | None:
+        """*scope*'s resolved key reference while it is fresh, else ``None`` (read again)."""
+
+        entry = _lru_get(self._tenant_key, scope)
+
+        if entry is None:
+            return None
+
+        if self._is_expired(entry.expires_at):
+            del self._tenant_key[scope]
+            return None
+
+        return entry.key_ref
+
+    # ....................... #
+
+    def _remember_key_ref(self, scope: str | None, key_ref: KeyRef) -> None:
         _lru_put(
             self._tenant_key,
-            _tenant_cache_key(tenant),
-            key_ref.key_id,
+            scope,
+            _ResolvedKey(key_ref, self._expiry()),
             cap=self.enc_cache_max,
         )
+
+    # ....................... #
+
+    async def _resolve_key_ref(self, tenant: TenantIdentity | None) -> KeyRef:
+        generation = self._generation
+        key_ref = await self.directory.resolve(tenant)
+
+        # A purge while the directory answered: serve this call, remember nothing.
+        if generation == self._generation:
+            self._remember_key_ref(_scope(tenant), key_ref)
+
         return key_ref
+
+    # ....................... #
+
+    async def _sealing_key(
+        self,
+        tenant: TenantIdentity | None,
+        *,
+        consume: bool = True,
+    ) -> _ActiveDataKey:
+        """*tenant*'s key and its active data key, resolved once more across a revoke."""
+
+        for _ in range(2):
+            key_ref = await self._resolve_key_ref(tenant)
+            active = await self._active_data_key(key_ref, _scope(tenant), consume=consume)
+
+            if active is not None:
+                return active
+
+        raise _revoked()
 
     # ....................... #
 
@@ -520,8 +733,7 @@ class Keyring:
     ) -> bytes:
         """Encrypt *plaintext* under *tenant*'s key, returning a packed envelope."""
 
-        key_ref = await self._resolve_key_ref(tenant)
-        dek = await self._active_data_key(key_ref)
+        dek = await self._sealing_key(tenant)
         nonce, ciphertext = dek.cipher.seal(plaintext=plaintext, aad=aad)
 
         envelope = EncryptedEnvelope(
@@ -546,13 +758,42 @@ class Keyring:
     ) -> bytes:
         """Decrypt a packed envelope; the key is resolved from the envelope itself.
 
-        When *tenant* is given, the envelope's key id is authorized against the
-        tenant's own key before any KMS unwrap (confused-deputy guard).
+        The envelope's key id is authorized against the call's scope before any cache
+        lookup or KMS unwrap (confused-deputy guard): *tenant*'s current or previous key,
+        or for ``None`` the deployment's — the key the directory resolves for no tenant,
+        or its previous one. A value with no scope at all opens only through
+        :meth:`decrypt_unscoped`.
         """
 
         envelope = unpack_envelope(blob)
         ensure_algorithm(envelope, self.aead.algorithm)
         cipher = await self._unwrap(envelope, tenant=tenant)
+
+        return cipher.open(nonce=envelope.nonce, ciphertext=envelope.ciphertext, aad=aad)
+
+    # ....................... #
+
+    async def decrypt_unscoped(self, blob: bytes, *, aad: bytes = b"") -> bytes:
+        """Decrypt a packed envelope with no scope: the key id is not authorized.
+
+        For a decoder that honestly has no tenant to name, such as a workflow worker
+        decoding payloads sealed under many tenants' keys. Each call is counted
+        (``unscoped_decrypts`` in :meth:`stats`), and its data keys are cached apart from
+        every scoped call's, so it neither serves nor is served by them. On no port: a
+        decoder discovers it on the concrete keyring.
+        """
+
+        self._n_unscoped += 1
+        envelope = unpack_envelope(blob)
+        ensure_algorithm(envelope, self.aead.algorithm)
+        key = _dec_key(_UNSCOPED, envelope)
+        cipher = await self._fill_dek(key, envelope)
+
+        if cipher is None:  # a revoke fenced the fill: unwrap once more
+            cipher = await self._fill_dek(key, envelope)
+
+        if cipher is None:
+            raise _revoked()
 
         return cipher.open(nonce=envelope.nonce, ciphertext=envelope.ciphertext, aad=aad)
 
@@ -575,7 +816,11 @@ class Keyring:
         :param chunk_size: Plaintext bytes per chunk, in ``[1, DEFAULT_MAX_CHUNK_SIZE]``
             (``chunked_bad_chunk_size`` outside it), so every reader at its default
             ceiling can open the stream.
+        :raises CoreException: ``unavailable`` ``core.crypto.key_revoked`` at the next
+            chunk once :meth:`revoke` runs, the data key's arrival included.
         """
+
+        fence = self._fence
 
         if chunk_size < 1 or chunk_size > DEFAULT_MAX_CHUNK_SIZE:
             raise exc.validation(
@@ -586,6 +831,7 @@ class Keyring:
         key_ref = await self._resolve_key_ref(tenant)
         data_key = await self.kms.generate_data_key(key_ref)
         self._n_generated += 1
+        self._check_fence(fence)
 
         yield pack_chunked_header(
             ChunkedHeader(
@@ -600,6 +846,8 @@ class Keyring:
         index = 0
 
         async for chunk, is_final in _rechunk(plaintext, chunk_size):
+            self._check_fence(fence)
+
             yield seal_chunk(
                 self.aead,
                 key=data_key.plaintext,
@@ -621,11 +869,13 @@ class Keyring:
     ) -> AsyncIterator[bytes]:
         """Decrypt a chunked-AEAD stream, yielding plaintext one chunk at a time.
 
-        The header's key id is authorized against *tenant* (when given) before the data
-        key is unwrapped. A stream that ends without a terminating chunk (truncation) or
-        carries trailing bytes after it is rejected.
+        The header's key id is authorized against the call's scope (as in :meth:`decrypt`)
+        before the data key is unwrapped. A stream that ends without a terminating chunk
+        (truncation) or carries trailing bytes after it is rejected, and one in flight when
+        :meth:`revoke` runs raises ``core.crypto.key_revoked`` at its next chunk.
         """
 
+        fence = self._fence
         reader = ChunkedStreamReader(max_chunk_size=self.max_chunk_size)
         header: ChunkedHeader | None = None
         dek: bytes | None = None
@@ -654,6 +904,7 @@ class Keyring:
                     key_ref=KeyRef(key_id=header.key_id, version=header.key_version),
                 )
                 self._n_unwrapped += 1
+                self._check_fence(fence)
 
             for frame in reader.take_frames():
                 if seen_final:
@@ -661,6 +912,8 @@ class Keyring:
                         "Chunked stream carries a frame after its final chunk",
                         code="core.crypto.chunked_trailing_data",
                     )
+
+                self._check_fence(fence)
 
                 yield open_chunk(
                     self.aead,
@@ -701,10 +954,13 @@ class Keyring:
     ) -> _ChunkedStreamOpener:
         """Parse a chunked header and return a random-access opener (data key unwrapped once).
 
-        The header's key id is authorized against *tenant* (confused-deputy guard) before
-        the KMS unwrap, mirroring :meth:`decrypt_stream`.
+        The header's key id is authorized against the call's scope (confused-deputy guard)
+        before the KMS unwrap, mirroring :meth:`decrypt_stream`. A revoke while the KMS call
+        is out raises ``core.crypto.key_revoked`` and returns no opener; the opener raises
+        it at its next frame once :meth:`revoke` runs.
         """
 
+        fence = self._fence
         header, header_len = unpack_chunked_header(header_bytes, max_chunk_size=self.max_chunk_size)
 
         if header.alg != self.aead.algorithm:
@@ -722,6 +978,7 @@ class Keyring:
         )
 
         self._n_unwrapped += 1
+        self._check_fence(fence)
 
         return _ChunkedStreamOpener(
             aead=self.aead,
@@ -729,6 +986,8 @@ class Keyring:
             aad=aad,
             chunk_size=header.chunk_size,
             header_len=header_len,
+            ring=self,
+            fence=fence,
         )
 
     # ....................... #
@@ -738,11 +997,16 @@ class Keyring:
 
         Prefetch only — it does **not** spend an encryption from the key's
         ``max_dek_messages`` budget, so warming a key one use short of the limit
-        still leaves room for the encrypt the warm was preparing for.
+        still leaves room for the encrypt the warm was preparing for. A :meth:`purge`
+        while it runs empties what it filled, so it runs once more.
         """
 
-        key_ref = await self._resolve_key_ref(tenant)
-        await self._active_data_key(key_ref, consume=False)
+        for _ in range(2):
+            generation = self._generation
+            await self._sealing_key(tenant, consume=False)
+
+            if generation == self._generation:
+                return
 
     # ....................... #
 
@@ -757,17 +1021,27 @@ class Keyring:
         The read pre-pass: with per-tenant data-key reuse a result set carries
         only a handful of distinct wrapped keys, so this is a few KMS calls
         regardless of row count. A same-process read-after-write is already a
-        cache hit and unwraps nothing. When *tenant* is given, each envelope's
-        key id is authorized against the tenant's key on hits and misses alike —
-        a warm ``wrapped_dek`` (cached by another tenant's legitimate call) must
-        not skip the check, so authorization never depends on cache state.
+        cache hit and unwraps nothing. Each envelope's key id is authorized against
+        the call's scope (as in :meth:`decrypt`) on hits and misses alike, and the keys
+        are cached under that scope: a sync decrypt finds them only when it names the
+        same one. A :meth:`purge` while it runs empties what it filled, so the batch runs
+        once more.
         """
 
-        for envelope in envelopes:
-            await self._authorize_key_id(envelope, tenant)
+        scope = _scope(tenant)
+        batch = list(envelopes)
 
-            if self._cached_dek(envelope.wrapped_dek) is None:
-                await self._unwrap(envelope, tenant=tenant, authorized=True)
+        for _ in range(2):
+            generation = self._generation
+
+            for envelope in batch:
+                await self._authorize_key_id(envelope, tenant)
+
+                if self._cached_dek(_dec_key(scope, envelope)) is None:
+                    await self._unwrap(envelope, tenant=tenant, authorized=True)
+
+            if generation == self._generation:
+                return
 
     # ....................... #
 
@@ -787,15 +1061,20 @@ class Keyring:
         unchanged in production.
         """
 
-        key_id = _lru_get(self._tenant_key, _tenant_cache_key(tenant))
-        active = _lru_get(self._enc_cache, key_id) if key_id is not None else None
+        key_ref = self._known_key_ref(_scope(tenant))
+        active: _ActiveDataKey | None = None
         filled = False
 
-        if (
-            active is None
-            or active.uses >= self.max_dek_messages
-            or self._is_expired(active.expires_at)
-        ):
+        if key_ref is not None:
+            enc_key = self._enc_key(key_ref)
+            active = _lru_get(self._enc_cache, enc_key)
+
+            if active is not None and not self._usable(active):
+                self._n_budget_rotations += 1
+                del self._enc_cache[enc_key]
+                active = None
+
+        if active is None:
             active = self._fill_active_sync(tenant)
             filled = True
 
@@ -822,18 +1101,32 @@ class Keyring:
 
     # ....................... #
 
-    def decrypt_sync(self, blob: bytes, *, aad: bytes = b"") -> bytes:
+    def decrypt_sync(
+        self,
+        blob: bytes,
+        *,
+        aad: bytes = b"",
+        tenant: TenantIdentity | None = None,
+    ) -> bytes:
         """Decrypt against the warmed cache (no awaits); requires a prior unwrap.
 
-        A same-process read-after-write hits the cache seeded at encrypt time;
-        otherwise call :meth:`ensure_unwrapped` for the rows first.
+        A same-process read-after-write under the same scope hits the cache seeded at
+        encrypt time; otherwise call :meth:`ensure_unwrapped` for the rows first, with the
+        same *tenant*. Only data keys cached under this call's scope (*tenant*'s, or the
+        deployment's for ``None``) answer it.
         """
 
-        return self.decrypt_envelope_sync(unpack_envelope(blob), aad=aad)
+        return self.decrypt_envelope_sync(unpack_envelope(blob), aad=aad, tenant=tenant)
 
     # ....................... #
 
-    def decrypt_envelope_sync(self, envelope: EncryptedEnvelope, *, aad: bytes = b"") -> bytes:
+    def decrypt_envelope_sync(
+        self,
+        envelope: EncryptedEnvelope,
+        *,
+        aad: bytes = b"",
+        tenant: TenantIdentity | None = None,
+    ) -> bytes:
         """:meth:`decrypt_sync` for an envelope the caller already parsed.
 
         Lets the field codec parse each stored value once and hand the result to both its
@@ -841,7 +1134,7 @@ class Keyring:
         """
 
         ensure_algorithm(envelope, self.aead.algorithm)
-        cipher = self._cached_dek(envelope.wrapped_dek)
+        cipher = self._cached_dek(_dec_key(_scope(tenant), envelope))
 
         if cipher is None:
             self._n_cold += 1
@@ -875,10 +1168,10 @@ class Keyring:
         """Synchronous twin of :meth:`ensure_unwrapped` for a computation-only KMS.
 
         Runs the same per-envelope key-ownership authorization — a warm cache never
-        bypasses it — then unwraps misses inline through the sync KMS. A no-op when
-        the KMS is I/O-bound (the sync decrypt then hits the warmed cache or raises
-        ``cipher_not_warm`` exactly as before), so only the mock-style wiring ever
-        takes this path.
+        bypasses it — then unwraps misses inline through the sync KMS, caching them under
+        the call's scope. A no-op when the KMS is I/O-bound (the sync decrypt then hits the
+        warmed cache or raises ``cipher_not_warm`` exactly as before), so only the
+        mock-style wiring ever takes this path.
         """
 
         kms = self.kms
@@ -886,16 +1179,19 @@ class Keyring:
         if not isinstance(kms, SyncKeyManagementPort):
             return
 
+        scope = _scope(tenant)
+
         for envelope in envelopes:
             self._authorize_key_id_sync(envelope.key_id, tenant)
+            key = _dec_key(scope, envelope)
 
-            if self._cached_dek(envelope.wrapped_dek) is None:
+            if self._cached_dek(key) is None:
                 dek = kms.unwrap_data_key_sync(
                     wrapped=envelope.wrapped_dek,
                     key_ref=KeyRef(key_id=envelope.key_id, version=envelope.key_version),
                 )
                 self._n_unwrapped += 1
-                self._store_dek(envelope.wrapped_dek, bind_aead(self.aead, dek))
+                self._store_dek(key, bind_aead(self.aead, dek))
 
     # ....................... #
 
@@ -916,13 +1212,9 @@ class Keyring:
         ):
             return None
 
+        scope = _scope(tenant)
         key_ref = directory.resolve_sync(tenant)
-        _lru_put(
-            self._tenant_key,
-            _tenant_cache_key(tenant),
-            key_ref.key_id,
-            cap=self.enc_cache_max,
-        )
+        self._remember_key_ref(scope, key_ref)
 
         data_key = kms.generate_data_key_sync(key_ref)
         self._n_generated += 1
@@ -936,17 +1228,24 @@ class Keyring:
             uses=0,
             expires_at=self._expiry(),
         )
-        _lru_put(self._enc_cache, key_ref.key_id, active, cap=self.enc_cache_max)
+        _lru_put(self._enc_cache, self._enc_key(key_ref), active, cap=self.enc_cache_max)
 
         # Seed the decrypt cache so a read-after-write is a hit (sharing the bound cipher).
-        self._store_dek(data_key.wrapped, cipher)
+        self._store_dek(self._seed_key(scope, data_key), cipher)
 
         return active
 
     # ....................... #
 
+    def _seed_key(self, scope: str | None, data_key: DataKey) -> _DecKey:
+        """The decrypt-cache key a fresh data key's envelopes are read back under."""
+
+        return (scope, data_key.key_id, data_key.key_version, self.aead.algorithm, data_key.wrapped)
+
+    # ....................... #
+
     def _authorize_key_id_sync(self, key_id: str, tenant: TenantIdentity | None) -> None:
-        """The key-id/tenant confused-deputy guard on the synchronous fill path.
+        """The key-id/scope confused-deputy guard on the synchronous fill path.
 
         Mirrors :meth:`_authorize_key_id_value`, resolving through the directory's
         synchronous surface. Fails **closed** with ``cipher_not_warm`` — demanding the
@@ -955,10 +1254,8 @@ class Keyring:
         never skipped and never wrongly refuses a mid-migration envelope.
         """
 
-        if tenant is None:
-            return
-
-        expected = _lru_get(self._tenant_key, _tenant_cache_key(tenant))
+        scope = _scope(tenant)
+        expected = self._known_key_ref(scope)
 
         if expected is None:
             directory = self.directory
@@ -966,26 +1263,16 @@ class Keyring:
             if not isinstance(directory, SyncKeyDirectoryPort):
                 raise _not_warm("decrypt")
 
-            key_ref = directory.resolve_sync(tenant)
-            _lru_put(
-                self._tenant_key,
-                _tenant_cache_key(tenant),
-                key_ref.key_id,
-                cap=self.enc_cache_max,
-            )
-            expected = key_ref.key_id
+            expected = directory.resolve_sync(tenant)
+            self._remember_key_ref(scope, expected)
 
-        if key_id == expected:
+        if key_id == expected.key_id:
             return
 
         if key_id == self._previous_key_id_sync(tenant):
             return
 
-        raise exc.validation(
-            "Envelope key id does not belong to the active tenant; refusing to "
-            "unwrap under a key the caller does not own.",
-            code="core.crypto.key_id_unauthorized",
-        )
+        raise _unauthorized()
 
     # ....................... #
 
@@ -1013,63 +1300,82 @@ class Keyring:
     def freeze_decryptor(
         self,
         envelopes: Iterable[EncryptedEnvelope],
+        *,
+        tenant: TenantIdentity | None = None,
     ) -> _FrozenFieldCipher:
         """Resolve *envelopes*' data keys into a thread-local snapshot for offloaded decrypt.
 
-        Called on the event loop after :meth:`ensure_unwrapped`: reads each warmed data key
-        out of the shared decrypt cache into a plain dict, so the returned cipher's
-        :meth:`~_FrozenFieldCipher.decrypt_sync` does pure AEAD with no cache mutation — safe
-        from a worker thread. A key still missing (never warmed) is left out; decrypting its
-        blob then raises ``cipher_not_warm``, exactly as the live path would."""
+        Called on the event loop after :meth:`ensure_unwrapped` with the same *tenant*:
+        reads each warmed data key cached under that scope out of the shared decrypt cache
+        into a plain dict, so the returned cipher's :meth:`~_FrozenFieldCipher.decrypt_sync`
+        does pure AEAD with no cache mutation — safe from a worker thread. A key still
+        missing (never warmed under this scope) is left out; decrypting its blob then
+        raises ``cipher_not_warm``, exactly as the live path would. The snapshot answers
+        only calls naming its own scope, and stops with ``core.crypto.key_revoked`` once
+        :meth:`revoke` runs; :meth:`purge` lets it finish."""
 
-        ciphers: dict[bytes, KeyedAead] = {}
+        scope = _scope(tenant)
+        ciphers: dict[_DecKey, KeyedAead] = {}
 
         for envelope in envelopes:
-            wrapped = envelope.wrapped_dek
+            key = _dec_key(scope, envelope)
 
-            if wrapped not in ciphers:
-                cipher = self._cached_dek(wrapped)
+            if key not in ciphers:
+                cipher = self._cached_dek(key)
 
                 if cipher is not None:
-                    ciphers[wrapped] = cipher
+                    ciphers[key] = cipher
 
-        return _FrozenFieldCipher(aead=self.aead, ciphers=ciphers)
+        return _FrozenFieldCipher(aead=self.aead, ciphers=ciphers, ring=self, fence=self._fence)
 
     # ....................... #
 
     async def _active_data_key(
         self,
         key_ref: KeyRef,
+        scope: str | None,
         *,
         consume: bool = True,
-    ) -> _ActiveDataKey:
-        """Resolve (and cache) the active data key for *key_ref*.
+    ) -> _ActiveDataKey | None:
+        """Resolve (and cache) the active data key for *key_ref*, or ``None`` if fenced.
 
         *consume* records that the caller will perform one encryption with the key:
         it bumps the reuse counter and the cache-hit metric. :meth:`warm` passes
         ``consume=False`` to prefetch without spending budget — a non-consuming
         prefetch of a fresh key starts at ``uses=0`` so the encrypt it primes is
         the one that counts.
+
+        A fresh key seeds the decrypt cache under *scope*, the sealing call's. A
+        :meth:`purge` while the KMS call is out leaves the key serving this call only, and
+        a :meth:`revoke` drops it (``None``) for the caller to resolve once more.
         """
 
+        enc_key = self._enc_key(key_ref)
+
         async with self._lock_for(key_ref.key_id):
-            cached = _lru_get(self._enc_cache, key_ref.key_id)
+            cached = _lru_get(self._enc_cache, enc_key)
 
-            if (
-                cached is not None
-                and cached.uses < self.max_dek_messages
-                and not self._is_expired(cached.expires_at)
-            ):
-                if consume:
-                    self._n_enc_hits += 1
-                    cached.uses += 1
+            if cached is not None:
+                if self._usable(cached):
+                    if consume:
+                        self._n_enc_hits += 1
+                        cached.uses += 1
 
-                return cached
+                    return cached
 
+                self._n_budget_rotations += 1
+                del self._enc_cache[enc_key]
+
+            generation, fence = self._generation, self._fence
             data_key = await self.kms.generate_data_key(key_ref)
 
             # count only an actual KMS round-trip, not a failed one
             self._n_generated += 1
+
+            if fence != self._fence:
+                self._n_fenced += 1
+                return None
+
             cipher = bind_aead(self.aead, data_key.plaintext)
 
             active = _ActiveDataKey(
@@ -1080,10 +1386,15 @@ class Keyring:
                 uses=1 if consume else 0,
                 expires_at=self._expiry(),
             )
-            _lru_put(self._enc_cache, key_ref.key_id, active, cap=self.enc_cache_max)
+
+            if generation != self._generation:
+                self._n_fenced += 1
+                return active
+
+            _lru_put(self._enc_cache, enc_key, active, cap=self.enc_cache_max)
 
             # Seed the decrypt cache so a read-after-write is a hit (sharing the bound cipher).
-            self._store_dek(data_key.wrapped, cipher)
+            self._store_dek(self._seed_key(scope, data_key), cipher)
 
             return active
 
@@ -1093,21 +1404,41 @@ class Keyring:
         self,
         envelope: EncryptedEnvelope,
         *,
-        tenant: TenantIdentity | None = None,
+        tenant: TenantIdentity | None,
         authorized: bool = False,
     ) -> KeyedAead:
-        # Authorize the key id against the tenant *before* any cache lookup, so a warm
-        # cached ``wrapped_dek`` can never return a data key for an envelope the tenant is
-        # not entitled to (a cross-tenant confused-deputy on a cache hit). The check is
-        # cheap and cached (``_tenant_key`` LRU); a ``None`` tenant is a no-op.
-        # ``authorized=True`` is for the one internal caller that already ran the check
-        # for this exact (envelope, tenant) pair before its own cache lookup
-        # (``ensure_unwrapped``); every other path keeps the default so a direct
-        # decrypt can never reach an unwrap unauthorized.
+        # Authorize the key id against the call's scope *before* any cache lookup, so a
+        # warm cached data key can never answer an envelope the scope is not entitled to.
+        # The check is cheap and cached (``_tenant_key`` LRU). ``authorized=True`` is for
+        # the one internal caller that already ran the check for this exact (envelope,
+        # tenant) pair before its own cache lookup (``ensure_unwrapped``); every other path
+        # keeps the default so a direct decrypt can never reach an unwrap unauthorized.
         if not authorized:
             await self._authorize_key_id(envelope, tenant)
 
-        cached = self._cached_dek(envelope.wrapped_dek)
+        key = _dec_key(_scope(tenant), envelope)
+        cipher = await self._fill_dek(key, envelope)
+
+        if cipher is None:
+            # A revoke landed while the KMS call was out: authorize and unwrap once more,
+            # against the directory and the KMS as they now are.
+            await self._authorize_key_id(envelope, tenant)
+            cipher = await self._fill_dek(key, envelope)
+
+        if cipher is None:
+            raise _revoked()
+
+        return cipher
+
+    # ....................... #
+
+    async def _fill_dek(self, key: _DecKey, envelope: EncryptedEnvelope) -> KeyedAead | None:
+        """The data key cached under *key*, unwrapped on a miss; ``None`` if a revoke fenced it.
+
+        A :meth:`purge` while the KMS call is out leaves the key serving this call only.
+        """
+
+        cached = self._cached_dek(key)
 
         if cached is not None:
             self._n_dec_hits += 1
@@ -1115,13 +1446,14 @@ class Keyring:
             return cached
 
         async with self._lock_for(envelope.key_id):
-            cached = self._cached_dek(envelope.wrapped_dek)
+            cached = self._cached_dek(key)
 
             if cached is not None:
                 self._n_dec_hits += 1
 
                 return cached
 
+            generation, fence = self._generation, self._fence
             dek = await self.kms.unwrap_data_key(
                 wrapped=envelope.wrapped_dek,
                 key_ref=KeyRef(key_id=envelope.key_id, version=envelope.key_version),
@@ -1129,8 +1461,18 @@ class Keyring:
 
             # count only an actual KMS round-trip, not a failed one
             self._n_unwrapped += 1
+
+            if fence != self._fence:
+                self._n_fenced += 1
+                return None
+
             cipher = bind_aead(self.aead, dek)
-            self._store_dek(envelope.wrapped_dek, cipher)
+
+            if generation != self._generation:
+                self._n_fenced += 1
+                return cipher
+
+            self._store_dek(key, cipher)
 
             return cipher
 
@@ -1141,14 +1483,14 @@ class Keyring:
         envelope: EncryptedEnvelope,
         tenant: TenantIdentity | None,
     ) -> None:
-        """Fail closed before a KMS unwrap if the envelope names a key the tenant lacks.
+        """Fail closed before a KMS unwrap if the envelope names a key the scope lacks.
 
         The envelope's ``key_id`` is attacker-influenced (it comes from stored/received
         bytes), and :meth:`_unwrap` would otherwise ask the backend to unwrap under it —
         letting a caller in one tenant drive a KMS unwrap under another tenant's key
-        (a cross-tenant confused-deputy / amplification). When a *tenant* is supplied we
-        first resolve its own key and reject a mismatch, so no KMS call is made on an
-        unauthorized key id. ``None`` (single-key deployments) skips the check.
+        (a cross-tenant confused-deputy / amplification). The scope's own key is resolved
+        first and a mismatch rejected, so no KMS call is made on an unauthorized key id.
+        ``None`` is the deployment's scope: the key the directory resolves for no tenant.
         """
 
         await self._authorize_key_id_value(envelope.key_id, tenant)
@@ -1191,28 +1533,45 @@ class Keyring:
         key_id: str,
         tenant: TenantIdentity | None,
     ) -> None:
-        """The key-id/tenant confused-deputy check over a bare key id (envelope or stream)."""
+        """The key-id/scope confused-deputy check over a bare key id (envelope or stream).
 
-        if tenant is None:
-            return
+        *tenant*'s current or previous key; for ``None``, the deployment's — the key the
+        directory resolves for no tenant, or its previous one.
+        """
 
-        # Prefer the cached tenant→key_id (seeded by encrypt / a prior authorize) so a
-        # batch pre-pass does not re-hit the directory per envelope; resolve on a miss.
-        expected = _lru_get(self._tenant_key, _tenant_cache_key(tenant))
+        # Prefer the scope's cached key reference (seeded by encrypt / a prior authorize,
+        # fresh within the decrypt-side TTL) so a batch pre-pass does not re-hit the
+        # directory per envelope; resolve on a miss.
+        expected = self._known_key_ref(_scope(tenant))
 
         if expected is None:
-            expected = (await self._resolve_key_ref(tenant)).key_id
+            expected = await self._resolve_key_ref(tenant)
 
-        if key_id == expected:
+        if key_id == expected.key_id:
             return
 
-        # A KEK migration opens a read overlap: the tenant's *previous* key stays
+        # A KEK migration opens a read overlap: the scope's *previous* key stays
         # readable so a sweep can re-encrypt onto the current one. Writes never use it.
         if key_id == await self._previous_key_id(tenant):
             return
 
-        raise exc.validation(
-            "Envelope key id does not belong to the active tenant; refusing to "
-            "unwrap under a key the caller does not own.",
-            code="core.crypto.key_id_unauthorized",
-        )
+        raise _unauthorized()
+
+
+# ....................... #
+
+_LIVE: Final[weakref.WeakSet[Keyring]] = weakref.WeakSet()
+"""Every keyring alive in this process, for the fork hook."""
+
+
+def _revoke_in_child() -> None:
+    for keyring in list(_LIVE):
+        keyring._after_fork()
+
+
+# One hook for every keyring, since a fork hook cannot be unregistered: a forked child
+# starts with nothing cached, every stream it inherited stops at its next chunk, and no
+# fill-lock stripe is left held by a task that does not exist there. Platforms without
+# ``fork`` (Windows) have no such hook, and a spawned process starts empty anyway.
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_revoke_in_child)

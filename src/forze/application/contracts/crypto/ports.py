@@ -167,10 +167,12 @@ class BytesCipherPort(Protocol):
         """Decrypt a packed envelope; the key is resolved from the envelope itself.
 
         :param aad: Must equal the value passed to :meth:`encrypt`.
-        :param tenant: When given, the envelope's key id is checked against the
+        :param tenant: The call's scope. The envelope's key id is checked against the
             tenant's own key-encryption key *before* any KMS unwrap, so a caller
             cannot make the backend unwrap under a key id it names but does not own
-            (a cross-tenant confused-deputy). ``None`` skips the check (single-key).
+            (a cross-tenant confused-deputy). ``None`` is the deployment's scope: the
+            key id must be the one the key directory resolves for no tenant (or its
+            previous key), as for :meth:`encrypt` with ``tenant=None``.
         :raises CoreException: ``validation`` on a malformed envelope, an
             authentication failure (tamper / wrong ``aad`` / wrong tenant), or a
             ``core.crypto.key_id_unauthorized`` key-id/tenant mismatch.
@@ -212,8 +214,9 @@ class FieldCipherPort(Protocol):
     ) -> Awaitable[None]:
         """Unwrap and cache the data keys for *envelopes* for sync decrypts.
 
-        :param tenant: When given, each envelope's key id is checked against the
-            tenant's key-encryption key before it is unwrapped, so a foreign key id
+        :param tenant: The call's scope (``None`` for the deployment's, as in
+            :meth:`BytesCipherPort.decrypt`). Each envelope's key id is checked against
+            the scope's key-encryption key before it is unwrapped, so a foreign key id
             fails closed (``core.crypto.key_id_unauthorized``) with no KMS call.
             The check runs whether or not the data key is already cached — a warm
             cache never bypasses it.
@@ -320,10 +323,11 @@ class StreamingBytesCipherPort(Protocol):
     ) -> AsyncIterator[bytes]:
         """Yield plaintext chunks for a chunked-AEAD stream produced by :meth:`encrypt_stream`.
 
-        *aad* must equal the base value passed to :meth:`encrypt_stream`. When *tenant*
-        is given, the header's key id is authorized against the tenant's own key before
-        the data key is unwrapped (confused-deputy guard). A stream that ends without a
-        terminating chunk (truncation) or carries trailing bytes is rejected.
+        *aad* must equal the base value passed to :meth:`encrypt_stream`. The header's
+        key id is authorized against the call's scope — *tenant*'s own key, or the
+        deployment's for ``None`` — before the data key is unwrapped (confused-deputy
+        guard). A stream that ends without a terminating chunk (truncation) or carries
+        trailing bytes is rejected.
 
         :raises CoreException: ``validation`` on a malformed/truncated stream, an
             authentication failure, an algorithm mismatch, or a

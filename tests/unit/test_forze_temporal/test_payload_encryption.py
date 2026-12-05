@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 from collections.abc import Sequence
+from typing import Any
 from uuid import uuid4
 
 import pytest
@@ -95,6 +96,34 @@ async def test_encode_resolves_bound_tenant_per_call() -> None:
     [restored] = await codec.decode([sealed])
     assert restored.data == b'{"x": 1}'  # decoded via the envelope's key id, no tenant
     assert len(calls) == 1  # decode did not consult the provider
+    assert keyring.stats().unscoped_decrypts == 1  # through the counted unscoped decrypt
+
+
+@pytest.mark.asyncio
+async def test_decode_falls_back_to_the_port_decrypt_for_a_cipher_without_an_unscoped_one() -> None:
+    keyring = Keyring(
+        kms=MockKeyManagement(),
+        aead=AesGcmAead(),
+        directory=StaticKeyDirectory(KeyRef(key_id="cmk")),
+    )
+    calls: list[dict[str, Any]] = []
+
+    class _PortOnly:
+        async def encrypt(self, plaintext: bytes, **kw: Any) -> bytes:
+            return await keyring.encrypt(plaintext, **kw)
+
+        async def decrypt(self, blob: bytes, **kw: Any) -> bytes:
+            calls.append(kw)
+            return await keyring.decrypt(blob, **kw)
+
+    codec = EncryptingPayloadCodec(cipher=_PortOnly())  # type: ignore[arg-type]
+
+    [sealed] = await codec.encode([_payload(b'{"y": 2}')])
+    [restored] = await codec.decode([sealed])
+
+    assert restored.data == b'{"y": 2}'
+    assert [set(kw) for kw in calls] == [{"aad"}]  # the port's decrypt, naming no tenant
+    assert keyring.stats().unscoped_decrypts == 0
 
 
 def test_encrypting_data_converter_installs_the_codec() -> None:

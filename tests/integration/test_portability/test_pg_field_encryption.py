@@ -436,7 +436,7 @@ async def test_a_target_keyed_reader_cannot_open_source_sealed_rows(
     # Same KMS, same rows — only the directory's key differs, and that alone is disqualifying.
     foreign = _pg_ctx(pg_client, table, key_id=TARGET_CMK)
 
-    with pytest.raises(CoreException, match="does not belong to the active tenant"):
+    with pytest.raises(CoreException, match="does not belong to the call's scope"):
         await _read(foreign, tenant, [doc_id for doc_id, _, _ in _ROWS])
 
 

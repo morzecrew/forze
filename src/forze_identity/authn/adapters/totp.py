@@ -184,7 +184,7 @@ class TotpAdapter(TotpLifecyclePort, TotpVerifierPort):
             if self.cipher is None:
                 return raw
 
-            return await self.cipher.decrypt(raw, aad=self._aad(principal_id))
+            return await self.cipher.decrypt(raw, aad=self._aad(principal_id), tenant=None)
 
         except (ValueError, CoreException) as error:
             raise exc.internal(

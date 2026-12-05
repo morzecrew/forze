@@ -171,7 +171,8 @@ class TenantTemplateKeyDirectory:
     """``str.format``-style template taking ``{tenant_id}``."""
 
     default_key_id: str
-    """Key id used when no tenant is bound."""
+    """Key id used when no tenant is bound: the deployment's key, the only one a keyring
+    call with ``tenant=None`` opens (besides :attr:`previous_default_key_id`)."""
 
     version: str | None = None
     """Optional fixed key version applied to every resolved reference."""

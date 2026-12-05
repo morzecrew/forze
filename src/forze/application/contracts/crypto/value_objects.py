@@ -82,3 +82,16 @@ class CryptoKeyringStats:
     cold_misses: int
     """Synchronous (en|de)crypts that found the cache cold and raised
     ``cipher_not_warm`` — a missing async pre-pass. Healthy deployments sit at ~0."""
+
+    budget_rotations: int = 0
+    """Active data keys retired by a bound (their use count or TTL) and replaced."""
+
+    fenced_fills: int = 0
+    """Fills kept out of the cache because a purge or revocation ran while their KMS call
+    was out."""
+
+    unscoped_decrypts: int = 0
+    """Decrypts that named no scope (``decrypt_unscoped``), so no key id was authorized."""
+
+    revocations: int = 0
+    """Revocations of this keyring, a forked child's included."""

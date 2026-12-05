@@ -29,6 +29,16 @@ reader needs only the key backend to open it, never an out-of-band scheme. The
 across a scope up to `max_dek_messages` before rotating — one KMS round-trip
 amortized over many values.
 
+A cached key answers only to what it was resolved under. Sealing reuses a key for
+the same key id and version, so a directory that repoints the version takes effect
+at the next seal. Opening reuses an unwrapped key only for calls in the same scope:
+a tenant, or, with no tenant, the deployment, which opens only the key the directory
+resolves for no tenant and its previous key. `keyring.purge()` drops every cached
+key and lets work in flight finish with its key; `keyring.revoke()` drops them too
+and stops in-flight streams and decrypt snapshots at their next chunk or open with
+`core.crypto.key_revoked`. Both act on this process only, and both drop references
+rather than erase memory.
+
 Every ciphertext is bound to **associated data** (AAD): at minimum the tenant
 and the field name (plus the spec name for document fields), so an envelope lifted from one tenant or column cannot be
 replayed into another. The cipher is AEAD (AES-256-GCM by default, ChaCha20-

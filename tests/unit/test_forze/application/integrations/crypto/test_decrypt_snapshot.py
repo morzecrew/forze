@@ -212,3 +212,64 @@ async def test_offload_via_run_cpu_map_preserves_tenant_aad() -> None:
 
     finally:
         _tenant_var.reset(token)
+
+
+class _NoScopeCipher:
+    """A third-party field cipher whose open and snapshot take no scope."""
+
+    def __init__(self, ring: Keyring) -> None:
+        self.ring = ring
+
+    async def warm(self, tenant: TenantIdentity | None) -> None:
+        await self.ring.warm(tenant)
+
+    async def ensure_unwrapped(self, envelopes, *, tenant=None) -> None:  # type: ignore[no-untyped-def]
+        await self.ring.ensure_unwrapped(envelopes, tenant=tenant)
+
+    def encrypt_sync(self, plaintext: bytes, *, tenant, aad: bytes = b"") -> bytes:  # type: ignore[no-untyped-def]
+        return self.ring.encrypt_sync(plaintext, tenant=tenant, aad=aad)
+
+    def decrypt_sync(self, blob: bytes, *, aad: bytes = b"") -> bytes:
+        return self.ring.decrypt_sync(blob, aad=aad)
+
+    def decrypt_envelope_sync(self, envelope, *, aad: bytes = b"") -> bytes:  # type: ignore[no-untyped-def]
+        return self.ring.decrypt_envelope_sync(envelope, aad=aad)
+
+    def freeze_decryptor(self, envelopes):  # type: ignore[no-untyped-def]
+        return self.ring.freeze_decryptor(envelopes)
+
+
+async def test_a_cipher_without_a_scope_is_frozen_and_opened_as_before() -> None:
+    cipher = _NoScopeCipher(_keyring())
+    codec = EncryptingModelCodec(
+        inner=default_model_codec(_Profile),
+        cipher=cipher,  # type: ignore[arg-type]
+        fields=frozenset({"email"}),
+        tenant_provider=lambda: None,
+    )
+    await codec.prepare_encrypt()
+    rows = _rows(codec, 3)
+    await codec.prepare_decrypt(rows)
+
+    frozen = codec.freeze_for_decrypt(rows)
+    assert frozen is not None
+
+    for row in rows:
+        assert frozen.decode_mapping(dict(row)) == codec.decode_mapping(dict(row))
+
+
+def test_a_cipher_whose_open_has_no_readable_signature_takes_no_scope() -> None:
+    from forze.application.integrations.crypto.codec import takes_decrypt_scope
+
+    class _Opaque:
+        __signature__ = "not a signature"
+
+        def __call__(self, *args: object, **kwargs: object) -> bytes:
+            return b""
+
+    class _Cipher:
+        decrypt_envelope_sync = _Opaque()
+
+    assert not takes_decrypt_scope(_Cipher())
+    assert not takes_decrypt_scope(object())
+    assert takes_decrypt_scope(_keyring())
