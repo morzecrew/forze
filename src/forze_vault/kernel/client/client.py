@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 import attrs
 import hvac
 import requests
-from hvac.exceptions import InvalidPath, VaultError
+from hvac.exceptions import InvalidPath, ParamValidationError, VaultError
 from jwt.utils import base64url_decode
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
@@ -601,6 +601,13 @@ class VaultClient(VaultClientPort):
                 details={"key": key_name},
             ) from e
 
+        # hvac checks the parameters before any request, so no retry can clear this.
+        except ParamValidationError as e:
+            raise exc.configuration(
+                f"Vault transit sign parameters refused for {key_name!r}.",
+                details={"error": str(e)},
+            ) from e
+
         except VaultError as e:
             raise exc.infrastructure(
                 f"Vault transit sign failed for {key_name!r}.",
@@ -785,6 +792,13 @@ class VaultClient(VaultClientPort):
                 key_type=key_type,
                 mount_point=self.config.transit_mount,
             )
+
+        # hvac checks the key type before any request, so no retry can clear this.
+        except ParamValidationError as e:
+            raise exc.configuration(
+                f"Vault transit key type {key_type!r} is not one hvac creates.",
+                details={"error": str(e)},
+            ) from e
 
         except VaultError as e:
             raise exc.infrastructure(

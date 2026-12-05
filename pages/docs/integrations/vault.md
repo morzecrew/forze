@@ -76,7 +76,8 @@ lifecycle = LifecyclePlan.from_steps(vault_lifecycle_step())
 - **Transit** is a separate mount from KV. `VaultTransitKeyManagement` is the KMS
   backend for [envelope encryption](../identity-tenancy-enc/encryption.md) (the KEK never
   leaves Vault), `VaultTransitTenantProvisioner` creates a tenant's Transit key
-  on onboarding, and `VaultTransitSigner` signs JWTs without the private key leaving
+  on onboarding (its `key_type` takes the types `hvac` can create, and refuses any
+  other when constructed), and `VaultTransitSigner` signs JWTs without the private key leaving
   Vault: `RS256` with an `rsa-2048` (or larger) key, `ES256` with `ecdsa-p256`, and
   `EdDSA` with `ed25519`, whose public key the JWKS serves as an `OKP` key.
 - **Rotating a signing key in place** (`transit/keys/<k>/rotate`):

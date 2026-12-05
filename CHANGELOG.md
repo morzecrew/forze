@@ -17,7 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- ...
+- **`VaultTransitTenantProvisioner` offers only the Transit key types `hvac` creates.** `aes128-gcm96` is gone, an unsupported `key_type` is refused when the provisioner is built, and `hvac` refusing a key type or sign parameter is a `configuration` error, not a retryable `infrastructure` one.
 
 ### Security
 
