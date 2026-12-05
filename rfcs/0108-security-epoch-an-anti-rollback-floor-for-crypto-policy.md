@@ -97,8 +97,8 @@ admitted under the old floor.
     exists", and names that a weak anti-rollback (0107 §5.6, §9).
   - RFC 0111 fixes the transport policy at boot and leaves the effective-policy digest in the
     routed fingerprint demand-gated on this RFC (0111 §5.5, row 15).
-  - RFC 0109 keys its verify cache by the epoch, and leaves closing live connections on a raise
-    to this RFC (0109 §5.9).
+  - RFC 0109 keys its verify cache by this RFC's floor revision, and leaves closing live
+    connections on a raise to this RFC (0109 §5.9).
 
 ## 3. Current state
 
@@ -244,9 +244,11 @@ SecurityFloorRecord
     when no route binds the spec, so the posture refuses it unless it is exempted with a reason.
 - **Absence is not zero.**
   - With a declared floor above 0, a missing record refuses: `core.crypto.floor_record_missing`.
-  - With a declared floor of 0 and no record, the deployment has never raised a floor. It boots
-    with a posture finding, `security_floor:uninitialized`, until an operator runs
-    `forze crypto epoch init`.
+  - With a declared floor of 0 and no record, the deployment has never raised a floor. The startup
+    step lets it boot, logs a warning, and reports the floor as `uninitialized` in its evidence
+    (§5.6) until an operator runs `forze crypto epoch init`. This state never refuses startup,
+    under a production posture or not. The step learns it only from the read, after the posture
+    has run, and `init` runs on an `OpsApp` runtime whose startup runs this same step.
   - `init` writes the `security_epoch` record at the declared floor's value (0 when none), with no
     withdrawals or grants, the actor and the reason, and refuses when a record exists. It comes
     before `security_floor` is set above 0, since that refuses while no record exists.
@@ -294,7 +296,7 @@ RFC 0105's, §5.2):
 ```text
 forze crypto epoch show  --app MODULE:ATTR
 forze crypto epoch init  --app MODULE:ATTR --reason TEXT
-forze crypto epoch raise --app MODULE:ATTR --to N --reason TEXT [--withdraw OPERATION:SUITE ...]
+forze crypto epoch raise --app MODULE:ATTR [--to N] --reason TEXT [--withdraw OPERATION:SUITE ...]
 ```
 
 - **`--app`** names an `OpsApp` (RFC 0077). Its runtime factory reaches the bound document route,
@@ -304,8 +306,10 @@ forze crypto epoch raise --app MODULE:ATTR --to N --reason TEXT [--withdraw OPER
   - a target above the epoch of the policy in the loaded composition
     (`core.crypto.floor_ahead_of_policy`). The operator runs the command with the release that
     is meant to stay, so a raise can never strand that release.
-- **`--withdraw`** only adds suites. It may run with or without an epoch change. Removing a
-  withdrawal is a grant (§5.4).
+- **`--withdraw`** only adds suites. It may run with or without an epoch change: without `--to`,
+  the epoch stays where it is and the two checks above do not apply, so a withdrawal never needs
+  a raise. `raise` with neither `--to` nor `--withdraw` is refused. Removing a withdrawal is a
+  grant (§5.4).
 - **The write** is `update(…, rev=current_rev)`. Two concurrent raises cannot interleave; the
   loser re-reads and re-validates.
 - **Audit.** When an `AuditPort` is bound, an `AuditEntry` with action
@@ -337,6 +341,11 @@ forze crypto epoch grant --app MODULE:ATTR (--admit-epoch N | --readmit OP:SUITE
 
 - **A grant is narrow.** It admits exactly one epoch, or exactly the listed pairs, and nothing
   else. An expired grant is ignored on read and pruned by the next write.
+- **Expiry holds in a running process, with refresh on or off.** The process keeps the earliest
+  `expires_at` among the grants it applied, and each crypto operation compares its clock to it,
+  with no I/O. Past it, the operation first drops the expired grants and re-runs the §5.1 check on
+  the held witnesses. An expired `admit_epoch` leaves the process below the floor (§5.5 step 6),
+  and an expired `readmit` withdraws its pairs again, as a new withdrawal does (steps 2–5).
 - **A grant needs a verified operator.** An `OpsApp` whose identity is a `StaticIdentity` is
   refused (`core.crypto.floor_grant_refused`); only a verified identity grants.
 - **These are the command's checks, not the store's.** Under P2 a reader cannot tell a grant the
@@ -361,28 +370,33 @@ inherits that primitive's interval guard. On an observed change, the process act
 
 1. **Ratchet.** The process holds the highest floor it has seen. A read lower than the held
    value is ignored and logged once, so a store rolled back under a running process does not
-   lower that process's floor.
+   lower that process's floor. The process also keeps a **floor revision**, a counter that starts
+   at 0 and rises by one on every observed raise of the security epoch and every new withdrawal.
+   A withdrawal that leaves the epoch unchanged therefore still changes the revision, and steps
+   3 to 5 act on the revision, not the epoch.
 2. **Keyrings.** Every observed raise of the security epoch, and every new withdrawal, calls
    `Keyring.revoke()` on every keyring. That is RFC 0102's fencing hook: it bumps the generation,
    so no cached key is used again, and in-flight work stops where it can. A raise is rare and
    incident-driven, so refilling the caches from the KMS is an acceptable cost for never reasoning
    about which cached key was safe.
-3. **Verification caches.** RFC 0109's token verify cache keys on the held floor epoch (its
-   `policy_epoch`), so every entry misses on the next request. Nothing is called. RFC 0107
-   verifiers re-read their keyset floor on the same refresh.
+3. **Verification caches.** RFC 0109's token verify cache keys on the floor revision
+   (`floor_revision` there), so every entry misses on the next request, and the miss checks the
+   verifier's suite against the effective policy. Nothing is called. RFC 0107 verifiers re-read
+   their keyset floor on the same refresh.
 4. **Pools.** The effective transport policy drops withdrawn transport suites.
    - **Routed pools.** This RFC adds the effective-policy digest to the routed fingerprint (RFC
-     0111 row 15, RFC 0112 row 19), and a raise evicts every routed tenant. Each tenant's client
-     is rebuilt on its next access under the new digest, and the old one drains through the
-     existing eviction and `_dispose_client` path. Without the eviction, a client would be
-     re-evaluated only at its next `evict_tenant` or `fingerprint_ttl`.
+     0111 row 15, RFC 0112 row 19), and every rise of the floor revision evicts every routed
+     tenant. Each tenant's client is rebuilt on its next access under the new digest, and the old
+     one drains through the existing eviction and `_dispose_client` path. Without the eviction, a
+     client would be re-evaluated only at its next `evict_tenant` or `fingerprint_ttl`.
    - **Static clients** keep their policy for the life of the process. If a withdrawal touches a
      static client's leg, the process treats itself as below the floor (step 6).
-5. **Realtime connections.** Each connection records the floor epoch at admission.
+5. **Realtime connections.** Each connection records the floor revision at admission.
    - The WebSocket route compares it at its existing expiry check, at most 30 s apart. A
-     connection admitted under a lower epoch is closed with `WS_RECONNECT_CLOSE` (1012) and the
-     reason "security floor raised - reauthenticate". The client reconnects and is verified
-     under the current policy.
+     connection admitted under an earlier revision is closed with `WS_RECONNECT_CLOSE` (1012) and
+     the reason "security floor changed - reauthenticate". The client reconnects and is verified
+     under the current policy. A withdrawal closes every connection, not only those admitted
+     under the withdrawn suite, for the reason step 2 gives.
    - Socket.IO adds the same comparison to `realtime_identity_expiry_lifecycle_step`. Where that
      opt-in step is not bound, a connection lasts at most one access-token lifetime, as RFC 0109
      §5.9 already bounds it, and the docs say so.
@@ -397,11 +411,11 @@ inherits that primitive's interval guard. On an observed change, the process act
 ### 5.6 Posture and evidence
 
 - **Two checks never mix.** The floor check refuses directly (§5.1), while `startup_expectations`
-  and the `uninitialized` finding flow through `ProductionPosture` like every other wiring
-  finding.
-- **Evidence for RFC 0100.** The module exposes the current floor, its witnesses and whether
-  refresh is on as RFC 0100 `CryptoEvidence`, so RFC 0099's inventory shows "floor 4, declared and
-  persisted, refresh 60 s" without a key or tenant in sight.
+  flows through `ProductionPosture` like every other wiring finding. The `uninitialized` state is
+  evidence, never a refusal (§5.2).
+- **Evidence for RFC 0100.** The module exposes the current floor or `uninitialized`, its
+  witnesses and whether refresh is on as RFC 0100 `CryptoEvidence`, so RFC 0099's inventory shows
+  "floor 4, declared and persisted, refresh 60 s" without a key or tenant in sight.
 - **Whether a strict preset requires a configured floor** is RFC 0100's to decide (row 14).
 
 ### 5.7 Error codes
@@ -454,12 +468,13 @@ Mapped to the F4 gate names of [RFC 0098](0098-cryptographic-resilience-program.
 
 - **DST/lifecycle: the rollback drill.** This is the package's "security policy recovery drill"
   (F-14) and the incident exercise "rollback to old binary".
-  1. Boot a composition at policy epoch 3 with no declared floor; `init`, then raise the record
-     to 3.
+  1. Boot a composition at policy epoch 3 with no declared floor, under a production posture: it
+     boots with `uninitialized` evidence. `init` through its `OpsApp`, then raise the record to 3.
   2. Boot epoch 2: refused.
   3. Grant `--admit-epoch 2` for one hour: epoch 2 boots, and the audit entry exists with the
      actor.
-  4. Advance the clock past expiry: epoch 2 is refused again.
+  4. Advance the clock past expiry: epoch 2 is refused again. The process that booted under the
+     grant, with refresh off, refuses its next crypto operation and reports not ready.
   5. Declare the floor at 3 and grant `--admit-epoch 2` again: epoch 2 is refused at wiring,
      since an unsigned grant never crosses W1. With a floor root (P3), a grant signed under it
      boots epoch 2 from the startup step.
@@ -470,6 +485,8 @@ Mapped to the F4 gate names of [RFC 0098](0098-cryptographic-resilience-program.
   - A raise during an in-flight encrypt with refresh on: `revoke()` runs before the next issue.
 - **Downgrade.**
   - `raise --to` at or below current: `floor_regression`.
+  - With floor and policy both at epoch 3, `raise --withdraw` with no `--to` writes the
+    withdrawal and leaves the epoch at 3.
   - A grant from a `StaticIdentity`, or with no audit sink: refused.
   - An expired grant: ignored. So is a grant written straight to the store with a future
     `granted_at` or a span over `max_grant`.
@@ -481,9 +498,11 @@ Mapped to the F4 gate names of [RFC 0098](0098-cryptographic-resilience-program.
   revoke or a connection close, and a grant never touches one. Each named value refuses a lower
   write on its own.
 - **Runtime propagation (P2), one test per §5.5 step:**
-  - the token cache misses after a raise;
+  - the token cache misses after a raise, and after a withdrawal at an unchanged epoch, and a
+    token under a suite withdrawn from `verify` is then refused;
   - a routed client is rebuilt and the old one disposed;
-  - a WebSocket connection admitted under the old epoch receives 1012 within one check interval;
+  - a WebSocket connection admitted before a raise, or before a withdrawal at an unchanged epoch,
+    receives 1012 within one check interval;
   - the Socket.IO sweep closes it when the step is bound;
   - a static-client withdrawal turns readiness off.
 - **Backends.** The floor record round-trips through the mock document store and through
@@ -547,12 +566,12 @@ Mapped to the F4 gate names of [RFC 0098](0098-cryptographic-resilience-program.
 | 3 | `ASSUMED` | The effective floor is the maximum over the witnesses present: declared (P1), persisted (P2), signed (P3). Withdrawals are their union. |
 | 4 | `LOCKED` | Only an explicit operator command raises the `security_epoch` floor. No process raises it at boot, so a canary never strands its own rollback. The rule binds `security_epoch` alone; `migration:` records are RFC 0105's to write (row 12). Locked because the runbook and the release plan assume rollback stays possible until the operator raises. |
 | 5 | `ASSUMED` | The persisted witness is a record in a framework-owned document spec, on a route that is not tenant-aware, written with the document port's `rev` compare-and-set and printed by `forze schema sql --specs`. Forze never runs its DDL. A dedicated port and store table are the escape hatch. |
-| 6 | `ASSUMED` | Absence is not zero. A declared floor above 0 with no record refuses. A declared floor of 0 with no record boots with an `uninitialized` posture finding until `init`. |
-| 7 | `ASSUMED` | A recovery grant admits one lower policy epoch, or listed operation/suite pairs, until an expiry under `max_grant`. The command requires a verified identity and a bound audit sink, and audits before the grant takes effect. Those checks bind the command, not the store, so an unsigned grant never admits an epoch below the declared floor (W1), and a grant with a future `granted_at` or an over-long span is ignored. Under P3 a grant needs the root's signature and may then cross W1, checked at the startup step. |
+| 6 | `ASSUMED` | Absence is not zero. A declared floor above 0 with no record refuses. A declared floor of 0 with no record boots with a warning and `uninitialized` evidence until `init`, under a production posture too, so `init` can run on the same composition. |
+| 7 | `ASSUMED` | A recovery grant admits one lower policy epoch, or listed operation/suite pairs, until an expiry under `max_grant`. A running process enforces that expiry at its next crypto operation, whether refresh is on or not. The command requires a verified identity and a bound audit sink, and audits before the grant takes effect. Those checks bind the command, not the store, so an unsigned grant never admits an epoch below the declared floor (W1), and a grant with a future `granted_at` or an over-long span is ignored. Under P3 a grant needs the root's signature and may then cross W1, checked at the startup step. |
 | 8 | `ASSUMED` | Withdrawals restrict the effective policy and never refuse startup; the epoch alone refuses rollback. An incident can freeze issuance under a suite without taking the fleet down. |
-| 9 | `ASSUMED` | `raise` refuses a target at or below the current floor, and one above the loaded composition's policy epoch. It records an audit entry when an `AuditPort` is bound and logs a warning otherwise, because a raise only tightens. |
+| 9 | `ASSUMED` | `raise` refuses a target at or below the current floor, and one above the loaded composition's policy epoch. Without `--to` it only adds withdrawals and leaves the epoch as it is. It records an audit entry when an `AuditPort` is bound and logs a warning otherwise, because a raise only tightens. |
 | 10 | `ASSUMED` | The floor is read at startup by a `CryptoDepsModule` lifecycle step that covers `security_floor`, and refreshed only when configured. Each process ratchets to the highest floor it has seen. |
-| 11 | `ASSUMED` | On an observed raise, in order: ratchet; `Keyring.revoke()` on every keyring, RFC 0102's fencing hook, for every raise and every new withdrawal; token-cache entries miss by key; routed tenants are evicted and rebuild under the policy digest this RFC adds to the fingerprint; realtime connections admitted under a lower epoch close with 1012 at their next check. A process below the floor refuses crypto operations and reports not ready, but does not exit. |
+| 11 | `ASSUMED` | On an observed raise, in order: ratchet; `Keyring.revoke()` on every keyring, RFC 0102's fencing hook, for every raise and every new withdrawal; token-cache entries miss by key; routed tenants are evicted and rebuild under the policy digest this RFC adds to the fingerprint; realtime connections admitted under an earlier floor revision close with 1012 at their next check. The floor revision is a per-process counter that rises on every observed raise and every new withdrawal, so a withdrawal at an unchanged epoch reaches caches, pools and connections too. A process below the floor refuses crypto operations and reports not ready, but does not exit. |
 | 12 | `ASSUMED` | The floor spec holds named monotonic values, not only the security epoch. RFC 0107's keyset epochs live there as `keyset:<trust_domain>` records, per trust domain and distinct from the security epoch, and stay `min_epoch` in configuration until P2. RFC 0105's migration rollback floor is its own record, `migration:<scope>`, which RFC 0105's migration path may write automatically on the first issue under a new reader generation (§5.2); this settles RFC 0105 row 17. Grants, withdrawals and row 4's operator-only rule apply to `security_epoch` alone. |
 | 13 | `ASSUMED` | Signed floor records (P3) are verified against a root that only deployment configuration supplies, never one taken from the record, from storage or from an envelope. Signing adds authorship, never freshness. |
 | 14 | `OPEN` | Whether RFC 0100's strict presets require a configured floor with a persisted witness. Settled by RFC 0100, against how many deployments bind a document backend that can hold the record. |
@@ -570,7 +589,11 @@ Mapped to the F4 gate names of [RFC 0098](0098-cryptographic-resilience-program.
   - `forze crypto epoch show|init|raise|grant`;
   - withdrawals and grants, with `max_grant`;
   - opt-in refresh with the runtime steps of §5.5. Step 2 needs RFC 0102's `revoke()`; until it
-    lands, it calls `purge()`. Step 3 is free once RFC 0109 P3 lands.
+    lands, it calls `purge()`, which drops cached keys and fences nothing. Work that already holds
+    a key, such as a stream being sealed or opened or a decrypt batch, finishes under the policy
+    it started with ([`keyring.py`](../src/forze/application/integrations/crypto/keyring.py)
+    :385-400). The docs state that window until `revoke()` replaces the call. Step 3 is free once
+    RFC 0109 P3 lands.
   - the `keyset:` records for RFC 0107 and the `migration:` record kind for RFC 0105;
   - the rollback drill and propagation tests.
 - **P3, demand-gated, after RFC 0107 P1:** signed records and grants, the floor root, the floor
