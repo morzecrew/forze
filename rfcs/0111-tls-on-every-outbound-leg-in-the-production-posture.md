@@ -280,12 +280,14 @@ class LocalLeg:
 class TransportPolicy:
     enforce: bool = False                     # report mode until the deployment opts in (row 7)
     min_tls: TlsFloor = TlsFloor.TLS1_2       # row 3
-    ca_file: str | None = None                # trust anchors for policy-built contexts; None = driver default
+    ca_file: str | None = None                # trust anchors for policy-built contexts; None = the leg's driver default
     local: tuple[LocalLeg, ...] = ()
 
-    def client_context(self) -> ssl.SSLContext:
-        """A new client context per call: create_default_context(cafile=ca_file), then only
-        tightened — CERT_REQUIRED, check_hostname, minimum_version from min_tls. Never cached
+    def client_context(self, *, driver_cafile: str | None) -> ssl.SSLContext:
+        """A new client context per call: create_default_context(cafile=ca_file or driver_cafile),
+        then only tightened — CERT_REQUIRED, check_hostname, minimum_version from min_tls. Each
+        leg passes its driver's own default anchors (httpx: certifi.where(); a driver that uses
+        the system store: None), so adopting the policy changes no trust anchors. Never cached
         across legs, never a process-wide default."""
 
 
