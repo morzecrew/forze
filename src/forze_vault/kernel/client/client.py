@@ -15,11 +15,12 @@ from urllib.parse import urlsplit
 import attrs
 import hvac
 import requests
-from hvac.exceptions import InvalidPath, VaultError
+from hvac.exceptions import InvalidPath, ParamValidationError, VaultError
 from jwt.utils import base64url_decode
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
+from forze.application.execution import WiringFinding
 from forze.base.exceptions import exc
 from forze.base.primitives import GuardedLifecycle, JsonDict
 from forze_vault.kernel._logger import logger
@@ -71,7 +72,10 @@ def build_session(url: str, *, retry: Retry) -> requests.Session:
 class VaultClient(VaultClientPort):
     """Async-friendly Vault KV v2 reader using a blocking ``hvac`` client in a thread pool."""
 
-    config: VaultConfig
+    config: VaultConfig = attrs.field(on_setattr=attrs.setters.frozen)
+    """Fixed once built: :meth:`posture_findings` is read before startup and has to stay
+    true of the config the client connects with."""
+
     _client: Any = attrs.field(default=None, init=False, repr=False)
     _lifecycle: GuardedLifecycle = attrs.field(factory=GuardedLifecycle, init=False)
     _renew_task: asyncio.Task[None] | None = attrs.field(default=None, init=False, repr=False)
@@ -90,6 +94,28 @@ class VaultClient(VaultClientPort):
         await self._lifecycle.initialize(
             setup,
             ready=lambda: self._client is not None,
+        )
+
+    # ....................... #
+
+    def posture_findings(self) -> tuple[WiringFinding, ...]:
+        """A config that skips TLS verification to a remote Vault, which a production
+        posture refuses unless an ``Exempt`` names ``vault_client``.
+
+        The same condition :class:`VaultConfig` warns about when built. Reported by the
+        client because the deps module registers it, so wiring passed as built ``Deps`` is
+        covered too.
+        """
+
+        if not self.config.skips_tls_verification:
+            return ()
+
+        return (
+            WiringFinding(
+                source="forze_vault",
+                target="vault_client",
+                rule="skips TLS certificate verification",
+            ),
         )
 
     # ....................... #
@@ -578,6 +604,13 @@ class VaultClient(VaultClientPort):
                 details={"key": key_name},
             ) from e
 
+        # hvac checks the parameters before any request, so no retry can clear this.
+        except ParamValidationError as e:
+            raise exc.configuration(
+                f"Vault transit sign parameters refused for {key_name!r}.",
+                details={"error": str(e)},
+            ) from e
+
         except VaultError as e:
             raise exc.infrastructure(
                 f"Vault transit sign failed for {key_name!r}.",
@@ -762,6 +795,13 @@ class VaultClient(VaultClientPort):
                 key_type=key_type,
                 mount_point=self.config.transit_mount,
             )
+
+        # hvac checks the key type before any request, so no retry can clear this.
+        except ParamValidationError as e:
+            raise exc.configuration(
+                f"Vault transit key type {key_type!r} is not one hvac creates.",
+                details={"error": str(e)},
+            ) from e
 
         except VaultError as e:
             raise exc.infrastructure(

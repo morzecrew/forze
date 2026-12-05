@@ -81,13 +81,14 @@ class TestConfig:
     # ....................... #
 
     def test_the_rule_survives_an_assignment(self) -> None:
-        """pydantic does not re-run a validator on assignment, so `config` checks it too —
-        otherwise the invariant would hold for one instant rather than for the object."""
+        """pydantic does not re-run a validator on assignment; `VaultConfig` holds the same
+        rule, so `config` refuses it — otherwise the invariant would hold for one instant
+        rather than for the object."""
 
         settings = VaultSettings(url="https://vault.internal", token=SecretStr("hvs.x"))
         settings.url = "http://vault.internal"
 
-        with pytest.raises(ValueError, match="must be https"):
+        with pytest.raises(CoreException, match="must be https"):
             _ = settings.config
 
     # ....................... #
@@ -159,7 +160,7 @@ class TestSession:
 
 class TestIsLoopback:
     """Shared by the settings validator and the client's session, and reachable from the
-    client with no host — `build_session` has no `_checked_url` in front of it."""
+    client with no host — `build_session` has no `checked_url` in front of it."""
 
     @pytest.mark.parametrize(
         "hostname",
