@@ -300,8 +300,13 @@ from whatever scheduler the deployment uses:
 1. **Discover.** Read the latest checkpoint and its `high_water`: the greatest `(at, id)` among
    the rows the log has sequenced. Page through audit rows from `at >= high_water.at - overlap`
    (from the oldest row, before the first checkpoint) to `at <= now - settle`, in `(at, id)`
-   order by keyset cursor (`find_cursor`,
-   [`ports.py`](../src/forze/application/contracts/document/ports.py) :203). Drop ids that
+   order. Each page is a `find_many` with those sorts and a limit
+   ([`ports.py`](../src/forze/application/contracts/document/ports.py) :145). The next page
+   starts after the last row returned, by the filter `at > a OR (at = a AND id > i)` on that
+   row's values as read. Filters, sorts and a limit are what every document adapter takes. The
+   adapters' own cursors are not used, since Mongo's and Firestore's seek on `id` alone and refuse
+   an `(at, id)` sort ([`read.py`](../src/forze_mongo/kernel/gateways/read.py) :682–686;
+   [`read.py`](../src/forze_firestore/kernel/gateways/read.py) :474–478). Drop ids that
    already have a ledger entry, and stop when `batch_max` new rows are collected or the window
    ends. Already-sequenced rows never fill the batch, so the log advances however many of them the
    overlap holds; the cost is that every run re-reads the overlap window. `settle` (default 2
@@ -317,7 +322,7 @@ from whatever scheduler the deployment uses:
    are deterministic and `create(id=...)` fails on a conflict. If a lease expired and a second
    checkpointer wrote first, this one's transaction fails whole and it re-reads. This is the fence:
    a lock lease can lapse, but a primary key cannot be written twice.
-5. **Anchor** after commit: submit the checkpoint digest, store the receipt as an `AuditAnchor`
+5. **Anchor** after commit: submit the checkpoint body, store the receipt as an `AuditAnchor`
    record, and retry later on failure. A checkpoint without a receipt is valid but **unanchored**,
    and reported as such.
 
@@ -336,7 +341,7 @@ exceeded the window, and it is never dropped.
 
 ```python
 class CheckpointAnchorPort(Protocol):
-    def anchor(self, log_id: str, index: int, digest: bytes) -> Awaitable[AnchorReceipt]: ...
+    def anchor(self, log_id: str, index: int, body: bytes) -> Awaitable[AnchorReceipt]: ...
     def verify(self, receipt: AnchorReceipt, digest: bytes) -> Awaitable[None]: ...
     def latest(self, log_id: str) -> Awaitable[AnchorReceipt | None]: ...
 ```
@@ -350,6 +355,11 @@ domain, ideally a different organization. Candidates:
   the last one it cosigned;
 - an external append-only timestamping or transparency service.
 
+`anchor` takes the exact signed body, whose SHA-384 is the digest (§5.4). An adapter sends out
+only what its anchor needs: a store or a timestamping service gets the digest, and a witness gets
+the body, since checking that a checkpoint extends the last one means reading its `previous`. A
+body names `log_id` and `tenant`, so a witness learns both (row 21).
+
 The first adapter is row 13's open question. `latest(log_id)` is what makes truncation detectable
 without trusting the database.
 
@@ -361,16 +371,21 @@ without trusting the database.
   re-signed, by an attacker holding the database and the signer. While anchoring succeeds, the
   exposure window is the anchor interval plus the checkpoint interval. While it fails, the window
   grows without bound until a receipt lands, so the report gives the tail's actual age, from its
-  oldest unanchored checkpoint's `created_at`.
+  oldest unanchored checkpoint's `created_at`. That is a database value: it informs an operator
+  and proves nothing.
 - **Rows added to the table.** A database writer can insert a new audit row with any `at`. Nothing
   outside the write transaction can tell it from a row the application wrote: the checkpointer
   sequences it, late if its `at` is old, and signs it. A backdated row older than `overlap` is
   reported by the sweep as late, and that is all the design sees. A checkpoint shows that a row
   existed when it was checkpointed, never who wrote it. What is detected is an entry inserted into
   a range already checkpointed.
-- **Rows never checkpointed.** A row deleted before its first checkpoint, within `settle` plus one
-  checkpoint interval of being written, leaves no evidence. No construction outside the write
-  transaction can see it. The docs state this window.
+- **Rows never checkpointed.** A row deleted before its first checkpoint leaves no evidence. No
+  construction outside the write transaction can see it. That window is `settle` plus one
+  checkpoint interval at best, and it has no fixed bound:
+  - it grows while the checkpointer is stopped, failing, or behind by more than `batch_max` rows;
+  - a row whose `at` lies ahead of the clock is not read until `now - settle` passes its `at`.
+
+  The docs state this window.
 - **No anchor configured.** Checkpoints still detect tampering by anyone who cannot sign. The
   verification report then says `anchored: none`, and the docs say the trail is not tamper-evident
   against a database-plus-signer attacker.
@@ -412,6 +427,8 @@ A **membership proof** for one row holds:
 `verify_membership_offline(row, proof, keyset, anchor_verifier=None)` works with no database:
 - it re-encodes the row, using `m` from the proof for sealed metadata and checking it against the
   row's metadata when `k_row` is disclosed;
+- it requires the proof's `log_id` to equal the signed body's, and reports the body's `log_id`
+  and `tenant`, never the proof's copy;
 - it checks that `seq` lies in the signed body's `start_seq`…`end_seq`;
 - it recomputes the root from the leaf, the audit path and the offset `seq - start_seq` among
   `count` leaves. The offset fixes the side each sibling joins on and how many siblings the path
@@ -419,8 +436,10 @@ A **membership proof** for one row holds:
   single-leaf batch, whose path is empty;
 - it verifies the checkpoint signatures under the keyset it is given.
 
-A path holds at most `ceil(log2(batch_max))` hashes. With the receipt, the proof also shows the
-checkpoint existed by the anchor's time.
+A path holds at most `ceil(log2(batch_max))` hashes. A receipt dates the checkpoint only once a
+trusted `anchor_verifier`, the anchor's own `verify`, accepts it against the body's digest. The
+proof then also shows the checkpoint existed by the receipt's time. Without a verifier that time
+is `unknown`, and a receipt the verifier refuses fails the proof.
 
 ### 5.8 Retention and compaction
 
@@ -435,10 +454,12 @@ requirements that any purge path meets:
 - **Record the purge, signed.** A retention record names the log, the sequence range and the
   policy. It is signed under the `audit` keyset through RFC 0107, in its own domain
   `forze.audit.retention/v1`, so a database writer cannot forge one. §5.7 step 3 reports `purged`
-  only for a missing row that a verified record covers, in a whole checkpointed batch whose
-  checkpoint `created_at` is, at verification time, older than the retention period the verifier
-  holds outside the database (`AuditTrust.retention`, proposal). Any other missing row
-  stays `missing`, and a verifier given no period reports covered rows `unknown`. A
+  only for a missing row that a verified record covers, in a whole checkpointed batch that is
+  anchored, whose receipt the anchor verifies (step 5) with a receipt time that is, at
+  verification time, older than the retention period the verifier holds outside the database
+  (`AuditTrust.retention`, proposal). A checkpoint's own `created_at` is a database value, so it
+  dates nothing. A covered row in a batch with no verified receipt reports `unknown`, as covered
+  rows do for a verifier given no period. Any other missing row stays `missing`. A
   database-plus-signer attacker can still forge a record, but only for rows the verifier's own
   period already lets go. The purge is itself an audited action.
 - **Never purge an unsequenced row.** Never-checkpointed rows are not eligible.
@@ -525,14 +546,19 @@ the Postgres and Mongo document adapters:
     by the sweep; a row with `at` before `high_water.at - overlap` is reported by
     `verify_audit_log(sweep=True)` and sequenced by the next `run_once(sweep=True)`;
   - with more than `batch_max` already-sequenced rows inside the overlap window, a new row is
-    still sequenced by the next run.
+    still sequenced by the next run;
+  - more rows at one `at` than a discovery page holds are all sequenced, once each.
 - **Proofs:** a membership proof verifies offline. Altering any path element, the leaf, the body or
   a signature makes it fail. So does a `seq` outside the checkpoint's range, or one whose offset
   disagrees with the path: a single-leaf checkpoint covering sequence 0 with the proof's `seq` set
-  to 99. Proof size is bounded by `batch_max`.
+  to 99. A proof whose `log_id` is changed to another log's fails. A fabricated receipt dates
+  nothing: without an `anchor_verifier` the anchor time is `unknown`, and with one the proof
+  fails. Proof size is bounded by `batch_max`.
 - **Retention:** a purge of a batch that does not verify is refused. After a purge, the chain still
-  verifies and the purged rows report `purged`. A deleted row under a retention record that does
-  not verify, or that covers a batch younger than the verifier's retention period, reports
+  verifies, and rows purged from an anchored batch whose verified receipt is older than the
+  period report `purged`. A covered row in an unanchored batch reports `unknown`, also when its
+  checkpoint's `created_at` was backdated past the period. A deleted row under a retention record
+  that does not verify, or that covers a batch whose receipt is younger than the period, reports
   `missing`.
 - **Re-keying:** re-encrypting sealed metadata leaves every leaf valid.
 - **Restore with current or recovery keys:** after the audit keyset rotates with the old key kept
@@ -618,13 +644,13 @@ the Postgres and Mongo document adapters:
 | 6 | `ASSUMED` | The leaf covers `id` and every payload field, computed from read values, never stored ciphertext. Unsealed metadata is encoded as plaintext. Sealed metadata is encoded only as `HMAC-SHA-384(k_row, enc(metadata))`, with `k_row` derived by HKDF from a versioned commitment root per `(log_id, audit_id)`, so read access to the database cannot test guessed metadata against a leaf; a third party checks sealed metadata offline only when the operator discloses that row's `k_row`. Numbers are encoded by value, `at` truncated to UTC milliseconds (so an edit within one millisecond is not detected), and metadata sorted by key bytes. `rev`, `created_at` and `last_update_at` are excluded. |
 | 7 | `ASSUMED` | The checkpoint body (stored as signed bytes) holds `format`, `log_id`, `tenant`, `index`, `start_seq`, `end_seq`, `count`, `root`, `previous` (SHA-384 of the prior body), `keyset {trust_domain, epoch}` and `created_at`. It is signed through RFC 0107 under the `forze.audit.checkpoint/v1` domain. |
 | 8 | `ASSUMED` | A single writer per log under `DistributedLockScope`, fenced by deterministic ids and `create(id=...)` failing on conflict. Signing happens outside the transaction, and ledger entries and the checkpoint commit in one transaction. |
-| 9 | `ASSUMED` | Discovery by `at` window (`settle`, `overlap`) plus a completeness sweep. The window starts at `high_water`, the greatest sequenced `(at, id)`, minus `overlap`, and is paged by keyset cursor until `batch_max` new rows are found, so already-sequenced rows never stall the log. A late row is sequenced when found, never dropped, and reported once it exceeds `overlap`. A row older than the window reaches a batch only through the sweep: `verify_audit_log(sweep=True)` reports it, and `run_once(sweep=True)` sequences it. |
+| 9 | `ASSUMED` | Discovery by `at` window (`settle`, `overlap`) plus a completeness sweep. The window starts at `high_water`, the greatest sequenced `(at, id)`, minus `overlap`, and is paged in `(at, id)` order by `find_many` with a limit, each page seeking past the last row by filter, since Mongo's and Firestore's cursors seek on `id` alone, until `batch_max` new rows are found, so already-sequenced rows never stall the log. A late row is sequenced when found, never dropped, and reported once it exceeds `overlap`. A row older than the window reaches a batch only through the sweep: `verify_audit_log(sweep=True)` reports it, and `run_once(sweep=True)` sequences it. |
 | 10 | `LOCKED` | Without an independent anchor, an attacker controlling the database and the signer can rewrite unanchored history. The design, the report and the docs say so, and nothing claims tamper evidence against that attacker for an unanchored range. Locked because the claim the whole feature makes rests on it. |
-| 11 | `ASSUMED` | `CheckpointAnchorPort` (`anchor`, `verify`, `latest`) and `AnchorReceipt` live in `forze.application.contracts.audit`. Receipts are stored as separate records after commit, and an anchor failure leaves the checkpoint valid but unanchored. The exposure window is bounded only while anchoring succeeds; the report gives the unanchored tail's actual age. |
+| 11 | `ASSUMED` | `CheckpointAnchorPort` (`anchor`, `verify`, `latest`) and `AnchorReceipt` live in `forze.application.contracts.audit`. `anchor` takes the signed body, so a witness can check that it extends the last one, and an adapter sends a store only the digest. Receipts are stored as separate records after commit, and an anchor failure leaves the checkpoint valid but unanchored. The exposure window is bounded only while anchoring succeeds; the report gives the unanchored tail's actual age. |
 | 12 | `ASSUMED` | Truncation is judged against a trusted latest checkpoint from the anchor or held outside the database. Without one, truncation is reported `unknown`, never `pass`. |
 | 13 | `OPEN` | The first anchor adapter: a write-once store under separate administration, a cosigning witness, or an external append-only service. Settled by the first deployment that needs the claim, according to which independent party it has. |
-| 14 | `ASSUMED` | Membership proofs carry leaf, audit path, checkpoint body, signatures and an optional receipt, plus for a sealed spec the metadata commitment and, only if the operator discloses it, that row's `k_row`. They verify offline with the keyset alone, and only for a `seq` inside the signed range whose offset agrees with the path's shape. |
-| 15 | `ASSUMED` | Any purge verifies first, removes only whole checkpointed batches, keeps the ledger, checkpoints and anchors, writes a retention record signed under the `audit` keyset, and never touches unsequenced rows. A missing row reads `purged` only under a verified record and a batch older than the retention period the verifier holds; otherwise it is `missing`, or `unknown` when the verifier holds no period. |
+| 14 | `ASSUMED` | Membership proofs carry leaf, audit path, checkpoint body, signatures and an optional receipt, plus for a sealed spec the metadata commitment and, only if the operator discloses it, that row's `k_row`. They verify offline with the keyset alone, only when the proof's `log_id` equals the signed body's and for a `seq` inside the signed range whose offset agrees with the path's shape. A receipt dates the checkpoint only when a trusted anchor verifier accepts it; otherwise the anchor time is `unknown`. |
+| 15 | `ASSUMED` | Any purge verifies first, removes only whole checkpointed batches, keeps the ledger, checkpoints and anchors, writes a retention record signed under the `audit` keyset, and never touches unsequenced rows. A missing row reads `purged` only under a verified record, in an anchored batch whose verified receipt is older than the retention period the verifier holds; a checkpoint's own `created_at` dates nothing. A covered row with no verified receipt, or under a verifier with no period, is `unknown`; any other missing row is `missing`. |
 | 16 | `OPEN` | The retention policy itself (periods, legal holds) is per deployment, as the package's shared model says. Settled with RFC 0060 P4's retention half. |
 | 17 | `ASSUMED` | Provenance stays apart from authorization: a verified checkpoint proves existence and integrity since checkpointing, never that an action was authorized or content true. |
 | 18 | `ASSUMED` | The leaf, checkpoint and anchor records are documents on the trail's store and route, inheriting the audit key's engine-matrix exemption. An anchor dep key gets a conformance plane with its first adapter. |
