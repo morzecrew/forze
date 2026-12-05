@@ -328,8 +328,10 @@ storage suites in policy's `issue` set (RFC 0100), `encrypt` takes the one whose
   for either.
 - A policy with no `suites` lets every catalogued suite outside `REVIEW_REQUIRED` issue (RFC
   0100 §5.5). The keyring then issues the wired AEAD's v1 pair, as today.
-- Until RFC 0105's gate raises the minimum reader generation, the pair is `fzev1/aes-256-gcm` and
-  `fzec1/aes-256-gcm`, and the bytes written are identical to today's.
+- Until RFC 0105's gate raises the minimum reader generation, the pair is the wired AEAD's v1
+  pair: `fzev1/aes-256-gcm` and `fzec1/aes-256-gcm` by default, `fzev1/chacha20-poly1305` and
+  `fzec1/chacha20-poly1305` for a keyring wired with ChaCha20-Poly1305. The bytes written are
+  identical to today's.
 
 Per-tenant issue suites are out of scope for P2 (row 22).
 
@@ -625,6 +627,8 @@ Each family names the F4 gate it serves where one applies.
   - a store holding v1 AES-GCM, v1 ChaCha20-Poly1305 and v2 values opens each one when policy
     lists all three;
   - removing one suite from the read set refuses only that suite;
+  - a keyring wired with ChaCha20-Poly1305 and no policy `suites` writes `fzev1/chacha20-poly1305`
+    and `fzec1/chacha20-poly1305`, byte-identical to today's writer;
   - an instrumented AEAD shows exactly one open attempt per value, including after a failure;
   - swapping a v2 suite code for another catalogued code fails;
   - an envelope moved to another field, record, bucket key or tenant fails.
