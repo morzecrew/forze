@@ -136,11 +136,12 @@ step from you:
 | Postgres | `postgres_counter_purge_lifecycle_step`, or a scheduled `DELETE` | database `clock_timestamp()` |
 | Mongo | a TTL index on `expires_at` | application `utcnow()` |
 | Firestore | a TTL policy on `expires_at` | application `utcnow()` |
-| SQLite | each write deletes up to 100 lapsed counters of its spec; `SqliteCounter.purge_expired()` deletes those of every spec | application `utcnow()` |
+| SQLite | each write deletes up to 100 lapsed counters of its spec; `sqlite_counter_purge_lifecycle_step`, or a scheduled `SqliteCounter.purge_expired()`, deletes those of every spec | application `utcnow()` |
 | mock | dropped when next touched | bound time source |
 
 Postgres and Mongo need a schema step; see [Postgres](../../integrations/postgres.md) and
-[Mongo](../../integrations/mongo.md). The mock reads the bound time source, so a frozen or
+[Mongo](../../integrations/mongo.md). The SQLite step's wiring is on
+[SQLite](../../integrations/sqlite.md#lapsed-counters). The mock reads the bound time source, so a frozen or
 simulated clock drives its expiry.
 
 ### Enumerating counters (admin)
