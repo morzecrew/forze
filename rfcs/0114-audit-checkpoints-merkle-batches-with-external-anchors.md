@@ -554,7 +554,7 @@ the Postgres and Mongo document adapters:
   encoding, the keyed metadata commitment, the tree, the chain and the anchoring claims.
 - **What the anchor learns about the log.** `log_id` carries the tenant id to an external party.
   An opaque keyed id would hide it, but it must stay stable across key rotation, or `latest` stops
-  finding the log and truncation goes undetected. Settled with the construction review.
+  finding the log and truncation goes undetected. Settled with the construction review (row 21).
 - **The first anchor adapter** (row 13). Settled by the first deployment that needs the claim,
   according to which independent party it actually has.
 - **`settle`, `overlap` and `batch_max` defaults.** Settled against the first deployment's write
@@ -568,7 +568,7 @@ the Postgres and Mongo document adapters:
 | --- | --- | --- |
 | 1 | `LOCKED` | Tamper evidence is added beside the trail. `AuditPort`, `AuditEntry`, `DocumentAuditPort` and the audit row's shape are unchanged, and the row is never updated. Locked because every deployment's trail table and the RFC 0060 invariants depend on it. |
 | 2 | `ASSUMED` | Signed checkpoints over Merkle batches; no per-event signatures and no per-row hash chain. |
-| 3 | `ASSUMED` | One log per audit collection and tenant (`log_id = "<collection>:<tenant>"`). A row's sequence number is its position in the log, assigned by the checkpointer, not its time order. |
+| 3 | `ASSUMED` | One log per audit collection and tenant (`log_id = "<collection>:<tenant>"`; whether the anchor sees that form is row 21). A row's sequence number is its position in the log, assigned by the checkpointer, not its time order. |
 | 4 | `ASSUMED` | Sequencing lives in an insert-only leaf ledger (`log_id`, `seq`, `audit_id`, `leaf`, and `root_version` for a sealed spec) at a deterministic id. A nullable `seq` on the audit row is rejected (updatable trail, framework-owned table change, purge destroys leaves). |
 | 5 | `ASSUMED` | Leaf = `SHA-384(0x00 ‖ "FZAL" ‖ 0x01 ‖ typed length-prefixed fields)`, node = `SHA-384(0x01 ‖ left ‖ right)`, tree split at the largest power of two below *n*. Assumed until the construction review (Status, §10) passes, since nothing depends on it yet. It is to be locked when the first leaf is stored, because every stored leaf, root and proof then depends on it; a change after that is a new version byte. |
 | 6 | `ASSUMED` | The leaf covers `id` and every payload field, computed from read values, never stored ciphertext. Unsealed metadata is encoded as plaintext. Sealed metadata is encoded only as `HMAC-SHA-384(k_row, enc(metadata))`, with `k_row` derived by HKDF from a versioned commitment root per `(log_id, audit_id)`, so read access to the database cannot test guessed metadata against a leaf; a third party checks sealed metadata offline only when the operator discloses that row's `k_row`. Numbers are encoded by value, `at` truncated to UTC milliseconds, and metadata sorted by key bytes. `rev`, `created_at` and `last_update_at` are excluded. |
@@ -586,6 +586,7 @@ the Postgres and Mongo document adapters:
 | 18 | `ASSUMED` | The leaf, checkpoint and anchor records are documents on the trail's store and route, inheriting the audit key's engine-matrix exemption. An anchor dep key gets a conformance plane with its first adapter. |
 | 19 | `ASSUMED` | Errors: `audit_checkpoint_conflict` (`conflict`) and `audit_verification_failed` (`precondition`), plus RFC 0107's `signature_invalid` for offline proofs. `verify_audit_log` reports findings instead of raising. |
 | 20 | `ASSUMED` | Checkpoint signatures verify under the verifier's current `audit` keyset, which covers the unanchored tail. An older record's keys or policy apply only to an anchored checkpoint whose receipt predates the next record's `issued_at`, or under an operator-pinned keyset. The epoch a checkpoint names never selects them, it never decreases along the chain, and a revoked key is refused whatever the checkpoint claims (RFC 0107 §5.6). |
+| 21 | `OPEN` | Whether `log_id` is opaque to the anchor. Row 3's `"<collection>:<tenant>"` tells an external party the tenant id; a keyed opaque id hides it but must stay stable across key rotation, or `latest` stops finding the log and truncation goes undetected. Settled with the construction review; row 3's form stands until then. |
 
 ## 12. Phasing
 
