@@ -10,7 +10,7 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric import ec, ed25519, rsa
 from jwt import PyJWK
 
-from forze.base.exceptions import CoreException
+from forze.base.exceptions import CoreException, ExceptionKind
 from forze_identity.authn.services import (
     AccessTokenConfig,
     AccessTokenService,
@@ -172,3 +172,62 @@ async def test_jwks_document_excludes_symmetric_signers() -> None:
 
     # Only the asymmetric signer contributes — the HMAC secret must stay private.
     assert len(doc["keys"]) == 1
+
+
+@pytest.mark.parametrize("alg", ["ES999", "RS1", "RSA256", "PS256", "HS256", "", "eddsa"])
+def test_local_asymmetric_signer_refuses_an_unsupported_algorithm(alg: str) -> None:
+    with pytest.raises(CoreException) as excinfo:
+        LocalAsymmetricSigner(private_key=ec.generate_private_key(ec.SECP256R1()), algorithm=alg)
+
+    assert excinfo.value.kind is ExceptionKind.CONFIGURATION
+
+
+_RSA = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+_EC = ec.generate_private_key(ec.SECP256R1())
+_EC384 = ec.generate_private_key(ec.SECP384R1())
+_EC521 = ec.generate_private_key(ec.SECP521R1())
+_ED = ed25519.Ed25519PrivateKey.generate()
+
+
+@pytest.mark.parametrize(
+    ("key", "alg"),
+    [
+        *((_RSA, alg) for alg in ("RS256", "RS384", "RS512")),
+        (_EC, "ES256"),
+        (_EC384, "ES384"),
+        (_EC521, "ES512"),
+        (_ED, "EdDSA"),
+    ],
+)
+def test_local_asymmetric_signer_accepts_each_supported_algorithm(key: object, alg: str) -> None:
+    assert LocalAsymmetricSigner(private_key=key, algorithm=alg).algorithm == alg
+
+
+@pytest.mark.parametrize(
+    ("key", "alg"),
+    [
+        (_EC, "RS256"),
+        (_RSA, "ES256"),
+        (_EC, "EdDSA"),
+        (b"not-a-key", "RS256"),
+        (_EC, "ES384"),
+        (_EC, "ES512"),
+        (_EC384, "ES256"),
+    ],
+    ids=[
+        "ec-as-rs256",
+        "rsa-as-es256",
+        "ec-as-eddsa",
+        "bytes-as-rs256",
+        "p256-as-es384",
+        "p256-as-es512",
+        "p384-as-es256",
+    ],
+)
+def test_local_asymmetric_signer_refuses_a_key_that_does_not_sign_with_its_algorithm(
+    key: object, alg: str
+) -> None:
+    with pytest.raises(CoreException) as excinfo:
+        LocalAsymmetricSigner(private_key=key, algorithm=alg)
+
+    assert excinfo.value.kind is ExceptionKind.CONFIGURATION

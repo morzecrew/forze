@@ -12,6 +12,7 @@ from forze.application.contracts.authn import (
 )
 from forze.base.exceptions import exc
 from forze.base.primitives import JsonDict
+from forze_identity.oidc.discovery import require_https
 
 from .config import VK_ID_OIDC_ISSUER, VK_ID_PUBLIC_INFO_ENDPOINT
 
@@ -60,6 +61,8 @@ class VkPublicInfoTokenVerifier(TokenVerifierPort):
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
+        require_https(self.public_info_url, what="VK public_info endpoint")
+
         if not self.client_id.strip():
             raise exc.configuration("VK client_id must be non-empty")
 

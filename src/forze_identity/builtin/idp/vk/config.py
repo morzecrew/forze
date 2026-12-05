@@ -5,6 +5,8 @@ from typing import Final, final
 import attrs
 from pydantic import SecretStr
 
+from forze_identity.oidc.discovery import require_https
+
 # ----------------------- #
 
 VK_ID_OIDC_ISSUER: Final[str] = "https://id.vk.ru"
@@ -45,6 +47,12 @@ class VkIdOidcConfig:
 
     verify_timeout: float = attrs.field(default=10.0)
     """Request timeout in seconds for the introspection call."""
+
+    # ....................... #
+
+    def __attrs_post_init__(self) -> None:
+        require_https(self.token_endpoint, what="VK token endpoint")
+        require_https(self.public_info_endpoint, what="VK public_info endpoint")
 
     # ....................... #
 
