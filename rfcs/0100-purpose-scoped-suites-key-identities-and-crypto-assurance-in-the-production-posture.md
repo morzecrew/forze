@@ -409,7 +409,11 @@ def assess(policy: CryptoPolicy | None, evidence: Iterable[CryptoEvidence], *, n
 F1's `trust_boundary` is `CryptoScope`: the class of path a requirement covers. A named trust
 domain is a key's `KeyIdentity.scope` (§5.3).
 
-**`assess` is pure** in its arguments. Records are de-duplicated by `(component, purpose)`, first wins.
+**`assess` is pure** in its arguments. It judges every record, duplicates included: two records that
+share a `(component, purpose)` each yield their findings, so a failing one fails its requirement in
+any input order. Identical findings collapse to one, and findings come out sorted, so the assessment
+does not depend on the order of its input.
+
 A record **matches** a requirement when the purposes are equal; the requirement's scope is `None`,
 equals the record's, or the record's scope is `DEPLOYMENT`; and the record's component starts with
 the requirement's `component_prefix`, when one is set. A requirement nothing matches yields one
@@ -426,8 +430,8 @@ first check that fails:
    negotiation cannot become pass via a config string".
 5. With `minimum_custody`: no custody → `unknown`/`custody_unknown`; lower rank → `fail`/`custody_below_minimum`.
 6. **Suites.** The judged suites are the effective one (negotiated, else configured) and every key of
-   `observed_suites`. Each uncatalogued one → `fail`/`unknown_suite`; a legacy one on or after
-   `legacy_allowed_until` → `fail`/`legacy_expired`; one outside `permitted_suites` and not a live
+   `observed_suites` with a count above zero; a zero count observed nothing. Each uncatalogued one →
+   `fail`/`unknown_suite`; a legacy one on or after `legacy_allowed_until` → `fail`/`legacy_expired`; one outside `permitted_suites` and not a live
    legacy suite → `fail`/`suite_not_permitted`. No judged suite while `permitted_suites` is set →
    `unknown`/`no_suite`.
 7. A key in both a judged descriptor's and the record's `parameters` with different values →
@@ -565,7 +569,7 @@ Who reports in P1, each from its own configuration, with no network call:
 | --- | --- | --- |
 | Keyring data keys | `CryptoDepsModule` | `crypto.keyring/fzev1` and `/fzec1`, `aead_storage`, suite from `v1_suite(aead.algorithm, …)` (none for a label outside the table), `parameters={"key": n}` when the backend reports its DEK size. |
 | Deterministic cipher | `CryptoDepsModule`, when a root is set | `crypto.deterministic`, `fzsiv1/aes-256-siv`. |
-| A key backend that reports nothing | `CryptoDepsModule` | A **presence** record (`crypto.kms`, `key_wrap`, `implementation=type(kms).__qualname__`, nothing else), so it reads `unknown` wherever asked, never `not_applicable` (F1). |
+| A key backend that reports nothing | `CryptoDepsModule` | A **presence** record (`crypto.kms`, `key_wrap`, `implementation=type(kms).__qualname__`, `limitations={"unobservable"}`, nothing else), so it reads `unknown` under every requirement it matches, one with every field defaulted included, never `pass` or `not_applicable` (F1). |
 | `LocalKeyManagement`, `LockableKeyManagement` | adapter | `kms/local-v2`, custody `software`, `dek_bytes` 32. |
 | AWS, GCP, Yandex Cloud KMS; Vault transit | adapter | custody `remote`, `parameters={"key": dek_bytes}` where configurable; no suite, since the key-encryption algorithm is the provider's (row 24). |
 | `MockKeyManagement`; `MockDepsModule`'s deterministic root | adapter; `MockDepsModule` | custody `none`, `synthetic=True`. |
@@ -695,8 +699,10 @@ F4 gate names where one applies.
 - **No-change leg.** Without `required_crypto`, and with no test double or seeded entropy,
   `posture_findings` equal today's and freeze logs nothing.
 - **Assessment battery**, one case per `FindingReason` on `FrozenTimeSource`, including the conjunction
-  leg, a presence record reading `unknown`, `configured` against negotiated-only, a legacy suite the day
-  before and on its date, one retired suite in a histogram failing its surface, an AND-of-families record
+  leg, a presence record reading `unknown`/`unobservable` under a requirement with every field
+  defaulted, `configured` against negotiated-only, a legacy suite the day
+  before and on its date, one retired suite in a histogram failing its surface and the same suite at
+  count zero not judged, an AND-of-families record
   passing `signature.root`, and a data-key size other than the descriptor's giving `parameter_mismatch`.
   Limitations: a record that would pass reads `unknown` under each code; a negotiated
   `x25519mlkem768` record with `not_enforced` never passes `transport.kex`; a limitation never lifts a
@@ -704,7 +710,8 @@ F4 gate names where one applies.
   outside `REPORTED_PURPOSES` is `unknown`/`no_reporter`; `aead_storage.plaintext` judges only
   `plaintext:` components, `tolerate` failing it and `reject` passing; a negotiated `x25519` is
   `suite_not_permitted`, and an uncatalogued group such as `x448` is `unknown_suite`. Hypothesis: findings are invariant under permutation,
-  and `assess` reads nothing ambient beyond `now`.
+  duplicates included (a passing and a failing record for one `(component, purpose)` fail their
+  requirement in either order), and `assess` reads nothing ambient beyond `now`.
 - **Report versus enforce** through `check_wiring` and `build_runtime` (RFC 0061's two-gate legs);
   **no values** in refusals or logs (its key-only leg).
 - **Catalogue.** Codes unique and never reused across snapshots of every released catalogue; lookups
@@ -778,11 +785,11 @@ startup describe call (33), `transport.auth` in a preset (34), `secp256r1mlkem76
 | 10 | `ASSUMED` | `KeyIdentity(provider, key_id, version, algorithm, purpose, scope)` names the key `key_id` names; `algorithm` is that key's own (a KEK's wrapping algorithm or `None`), never the data keys' AEAD. `version` is `None` only where the provider's ciphertext names its own version. |
 | 11 | `ASSUMED` | `KeyIdentity.scope` is a value (`str \| None`, `None` deployment-wide); `CryptoScope` is a closed enum of path classes. `CryptoScope.DEPLOYMENT` is never a key's scope. |
 | 12 | `ASSUMED` | Evidence is collected at freeze from every module and provider declaring `crypto_evidence()`, and assessed there once. |
-| 13 | `ASSUMED` | A wired component that cannot describe itself gets a presence record, so it reads `unknown`, never `not_applicable`. For purposes outside `REPORTED_PURPOSES` the same holds without a record (row 36). |
+| 13 | `ASSUMED` | A wired component that cannot describe itself gets a presence record carrying the `unobservable` limitation, so it reads `unknown` under every requirement it matches, never `pass` or `not_applicable`. For purposes outside `REPORTED_PURPOSES` the same holds without a record (row 36). |
 | 14 | `ASSUMED` | `required_crypto` defaults to `None`: nothing registered, assessed or logged. `COMPATIBLE` is opt-in report mode. |
 | 15 | `ASSUMED` | The test-double and entropy refusals apply from P1, the one exception to report-only P1: a test double in production is the posture's core case. Exemptable, and silent outside production like every module finding. Alternative: warn in P1, refuse in P2. |
 | 16 | `ASSUMED` | Entropy is checked at freeze: a `SecretEntropy` not exactly `SystemSecretEntropy` is synthetic evidence; a seeded replayable source is a finding. A tripwire, not a guarantee. |
-| 17 | `ASSUMED` | `assess` is pure, de-duplicates by `(component, purpose)` and applies §5.4's order. Every suite in `observed_suites` is judged; with no suite, `observed_properties` alone carry the properties (how an AND of families passes). |
+| 17 | `ASSUMED` | `assess` is pure, judges every record (duplicates by `(component, purpose)` included), collapses identical findings, sorts them, and applies §5.4's order. Every suite in `observed_suites` with a count above zero is judged; with no suite, `observed_properties` alone carry the properties (how an AND of families passes). |
 | 18 | `ASSUMED` | Presets are constants named by purpose, defined by properties except `transport.kex`, which names RFC 0112's groups. A shipped preset never changes; a change is a new constant with a new `name`, pinned by a snapshot. The strict presets also carry `aead_storage.plaintext` (row 38). |
 | 19 | `ASSUMED` | `PQ_STANDARD` permits `x25519mlkem768`; `PQ_HIGH` permits it and `secp384r1mlkem1024` and requires neither alone. `PQ_DIVERSE` has no non-lattice KEM clause until a standard exists. |
 | 20 | `ASSUMED` | Runtime evidence goes to a ledger capped at `observed_at + evidence_ttl` (15 minutes); recheck is the reporter observing again; `invalidate` on key, epoch or policy change. The ledger ships in P1, in release A, with RFC 0112 P1 as its first writer. |
