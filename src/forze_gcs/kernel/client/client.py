@@ -90,13 +90,22 @@ def _emulator_is_dev(api_root: str, *, allow_insecure: bool) -> bool:
     plaintext one is refused: credentials cannot travel to it, and without them it is
     an emulator nobody named.
 
-    :raises CoreException: ``configuration`` for a plaintext host that is not loopback.
+    :raises CoreException: ``configuration`` for a plaintext host that is not loopback, or
+        one that does not parse.
     """
 
-    parts = urlsplit(api_root if "://" in api_root else f"http://{api_root}")
+    try:
+        parts = urlsplit(api_root if "://" in api_root else f"http://{api_root}")
+
+    except ValueError:
+        # The parser's own message quotes the address, credentials and all.
+        raise exc.configuration(
+            "STORAGE_EMULATOR_HOST is not a valid URL.", code="gcs_emulator_invalid_url"
+        ) from None
+
     host = parts.hostname or ""
-    # What a log line or an error may show: the address without any ``user:password@``.
-    shown = urlunsplit(parts._replace(netloc=parts.netloc.rpartition("@")[2]))
+    # What a log line or an error may show: scheme and address, no credentials, path or query.
+    shown = urlunsplit((parts.scheme, parts.netloc.rpartition("@")[2], "", "", ""))
 
     try:
         loopback = host == "localhost" or ip_address(host).is_loopback

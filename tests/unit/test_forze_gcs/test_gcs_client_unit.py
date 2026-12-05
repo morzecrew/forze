@@ -148,10 +148,14 @@ async def test_a_remote_emulator_host_named_by_the_opt_in_is_an_emulator_and_war
 
 
 @pytest.mark.asyncio
-async def test_an_emulator_host_password_reaches_neither_the_warning_nor_the_error(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(
+    "host",
+    ["http://user:s3cret@fake-gcs:4443", "http://fake-gcs:4443/p?token=s3cret#s3cret"],
+    ids=["userinfo", "path-query-fragment"],
+)
+async def test_an_emulator_host_secret_reaches_neither_the_warning_nor_the_error(
+    monkeypatch: pytest.MonkeyPatch, host: str
 ) -> None:
-    host = "http://user:s3cret@fake-gcs:4443"
     spy = MagicMock()
     monkeypatch.setattr("forze_gcs.kernel.client.client.logger", spy)
     await _initialize_against(host, GCSClient(allow_insecure_emulator=True))
@@ -163,6 +167,19 @@ async def test_an_emulator_host_password_reaches_neither_the_warning_nor_the_err
 
     assert "s3cret" not in str(caught.value)
     assert caught.value.details == {"api_root": "http://fake-gcs:4443"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("host", ["http://user:s3cret@host\uff1a80", "http://user:s3cret@[::1"])
+async def test_an_emulator_host_that_does_not_parse_is_refused_without_echoing_it(
+    host: str,
+) -> None:
+    with pytest.raises(CoreException) as caught:
+        await _initialize_against(host, GCSClient(allow_insecure_emulator=True))
+
+    assert caught.value.code == "gcs_emulator_invalid_url"
+    assert "s3cret" not in str(caught.value)
+    assert caught.value.__cause__ is None
 
 
 

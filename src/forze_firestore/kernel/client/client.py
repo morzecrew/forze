@@ -64,11 +64,25 @@ def _check_emulator_host(host: str, *, allow_insecure: bool) -> None:
     credentials, so only a loopback host is accepted on its own; another host needs
     *allow_insecure* and is accepted with a warning.
 
-    :raises CoreException: ``configuration`` for a host that is not loopback.
+    :raises CoreException: ``configuration`` for a host that is not loopback, or one that
+        does not parse.
     """
 
     try:
-        hostname = urlsplit(host if "://" in host else f"//{host}").hostname or ""
+        parts = urlsplit(host if "://" in host else f"//{host}")
+
+    except ValueError:
+        # The parser's own message quotes the address, credentials and all.
+        raise exc.configuration(
+            "FIRESTORE_EMULATOR_HOST is not a valid address.",
+            code="firestore_emulator_invalid_host",
+        ) from None
+
+    hostname = parts.hostname or ""
+    # What a log line or an error may show: the address alone, no credentials, path or query.
+    shown = parts.netloc.rpartition("@")[2]
+
+    try:
         loopback = hostname == "localhost" or ip_address(hostname).is_loopback
 
     except ValueError:
@@ -79,16 +93,16 @@ def _check_emulator_host(host: str, *, allow_insecure: bool) -> None:
 
     if not allow_insecure:
         raise exc.configuration(
-            f"FIRESTORE_EMULATOR_HOST names {host!r}, which is not a loopback address; the "
+            f"FIRESTORE_EMULATOR_HOST names {shown!r}, which is not a loopback address; the "
             "client would reach it without TLS or credentials. Unset it, or construct "
             "FirestoreClient(allow_insecure_emulator=True) to reach it as an emulator.",
             code="firestore_emulator_cleartext",
-            details={"emulator_host": host},
+            details={"emulator_host": shown},
         )
 
     logger.warning(
         "firestore.insecure_emulator",
-        emulator_host=host,
+        emulator_host=shown,
         detail=(
             "allow_insecure_emulator is set: FIRESTORE_EMULATOR_HOST is reached without TLS "
             "or credentials; never set it for a real service"

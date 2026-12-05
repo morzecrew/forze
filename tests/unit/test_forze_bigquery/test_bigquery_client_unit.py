@@ -133,10 +133,15 @@ async def test_a_remote_emulator_host_named_by_the_opt_in_is_an_emulator_and_war
 
 
 @pytest.mark.asyncio
-async def test_an_emulator_host_password_reaches_neither_the_warning_nor_the_error(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(
+    "emulator_host",
+    ["http://user:s3cret@bq-emulator:9050", "http://bq-emulator:9050/p?token=s3cret#s3cret"],
+    ids=["userinfo", "path-query-fragment"],
+)
+async def test_an_emulator_host_secret_reaches_neither_the_warning_nor_the_error(
+    monkeypatch: pytest.MonkeyPatch, emulator_host: str
 ) -> None:
-    host = {"BIGQUERY_EMULATOR_HOST": "http://user:s3cret@bq-emulator:9050"}
+    host = {"BIGQUERY_EMULATOR_HOST": emulator_host}
     spy = MagicMock()
     monkeypatch.setattr("forze_bigquery.kernel.client.client.logger", spy)
     client = await _initialized(host, BigQueryClient(allow_insecure_emulator=True))
@@ -150,6 +155,20 @@ async def test_an_emulator_host_password_reaches_neither_the_warning_nor_the_err
 
     assert "s3cret" not in str(caught.value)
     assert caught.value.details == {"api_root": "http://bq-emulator:9050"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("emulator_host", ["http://user:s3cret@host\uff1a80", "http://user:s3cret@[::1"])
+async def test_an_emulator_host_that_does_not_parse_is_refused_without_echoing_it(
+    emulator_host: str,
+) -> None:
+    with patch.dict(os.environ, {"BIGQUERY_EMULATOR_HOST": emulator_host}):
+        with pytest.raises(CoreException) as caught:
+            await BigQueryClient(allow_insecure_emulator=True).initialize("test-project")
+
+    assert caught.value.code == "bigquery_emulator_invalid_url"
+    assert "s3cret" not in str(caught.value)
+    assert caught.value.__cause__ is None
 
 
 @pytest.mark.asyncio

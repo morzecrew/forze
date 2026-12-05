@@ -78,6 +78,45 @@ async def test_an_emulator_host_named_by_the_opt_in_is_accepted_and_warns(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "emulator_host",
+    ["user:s3cret@firestore-emulator:8080", "http://firestore-emulator:8080/p?token=s3cret"],
+    ids=["userinfo", "path-query"],
+)
+async def test_an_emulator_host_secret_reaches_neither_the_warning_nor_the_error(
+    monkeypatch: pytest.MonkeyPatch, emulator_host: str
+) -> None:
+    spy = MagicMock()
+    monkeypatch.setattr("forze_firestore.kernel.client.client.logger", spy)
+    await _initialize(
+        {"FIRESTORE_EMULATOR_HOST": emulator_host}, FirestoreClient(allow_insecure_emulator=True)
+    )
+
+    assert spy.warning.call_args.kwargs["emulator_host"] == "firestore-emulator:8080"
+
+    with pytest.raises(CoreException) as caught:
+        await _initialize({"FIRESTORE_EMULATOR_HOST": emulator_host}, FirestoreClient())
+
+    assert "s3cret" not in str(caught.value)
+    assert caught.value.details == {"emulator_host": "firestore-emulator:8080"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("emulator_host", ["user:s3cret@host\uff1a80", "user:s3cret@[::1"])
+async def test_an_emulator_host_that_does_not_parse_is_refused_without_echoing_it(
+    emulator_host: str,
+) -> None:
+    with pytest.raises(CoreException) as caught:
+        await _initialize(
+            {"FIRESTORE_EMULATOR_HOST": emulator_host}, FirestoreClient(allow_insecure_emulator=True)
+        )
+
+    assert caught.value.code == "firestore_emulator_invalid_host"
+    assert "s3cret" not in str(caught.value)
+    assert caught.value.__cause__ is None
+
+
+@pytest.mark.asyncio
 async def test_without_an_emulator_host_the_client_is_the_real_service() -> None:
     env = {k: v for k, v in os.environ.items() if k != "FIRESTORE_EMULATOR_HOST"}
 
