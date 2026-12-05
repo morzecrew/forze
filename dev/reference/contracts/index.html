@@ -7286,7 +7286,7 @@ the name a resolution error prints. Handlers should keep to the accessor.</p>
 <td><a href="../contracts/identity/#credential-lifecycle">Credential lifecycle</a></td>
 <td><code>AuthnSpec</code></td>
 <td><code>ctx.authn.token_lifecycle(spec)</code> and its siblings</td>
-<td><code>TokenLifecycleDepKey</code> / <code>PasswordLifecycleDepKey</code> / <code>PasswordResetDepKey</code> / <code>ApiKeyLifecycleDepKey</code> / <code>PasswordAccountProvisioningDepKey</code> / <code>ReauthenticationDepKey</code></td>
+<td><code>TokenLifecycleDepKey</code> / <code>PasswordLifecycleDepKey</code> / <code>PasswordResetDepKey</code> / <code>ApiKeyLifecycleDepKey</code> / <code>PasswordAccountProvisioningDepKey</code> / <code>ReauthenticationDepKey</code> (+ <code>SessionPurgeDepKey</code>, unrouted, for sessions the purge step deletes outside the documents)</td>
 </tr>
 <tr>
 <td><a href="../contracts/identity/#principal-state-and-events">Principal state</a></td>

@@ -8479,7 +8479,8 @@ replays. Zero or less is refused when the step is built, since a replay would th
 reuse as soon as the token expires. The rest runs as the challenge purge does: up to <code>limit</code>
 rows a batch every <code>interval</code>, on every replica, over a session route that is not
 tenant-scoped. On Postgres, the <a href="../../recipes/provision-identity-postgres/">recipe's</a>
-<code>expires_at</code> index serves it.</p>
+<code>expires_at</code> index serves it. On <code>MockDepsModule</code>, it deletes the stand-in token lifecycle's
+sessions by the same rule, so a test or simulation keeps no session production would not.</p>
 <h2 id="limits-per-source">Limits per source<a class="headerlink" href="#limits-per-source" title="Permanent link">&para;</a></h2>
 <p>The lockout protects one login at a time. Someone guessing across thousands of logins stays
 under every login's threshold, and someone who knows a login can lock its owner out from

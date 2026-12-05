@@ -7215,9 +7215,9 @@ read-only (<code>QUERY</code>) operation.</p>
 </tr>
 </tbody>
 </table>
-<p>Seven more keys have no accessor. The orchestrator behind <code>AuthnDepKey</code> resolves the first
-four for its own route, session issue and revocation resolve the next two, and the application
-resolves the last:</p>
+<p>Eight more keys have no accessor. The orchestrator behind <code>AuthnDepKey</code> resolves the first
+four for its own route, session issue and revocation resolve the next two, the application
+resolves the seventh, and the session purge the last:</p>
 <table>
 <thead>
 <tr>
@@ -7251,6 +7251,11 @@ resolves the last:</p>
 <td><code>SourceLimitPort</code></td>
 <td><code>SourceLimitDepKey</code></td>
 <td>the application, for checks of its own: <code>ctx.deps.provide(SourceLimitDepKey)(ctx)</code>, one unrouted limiter per module, the one its own credential checks use</td>
+</tr>
+<tr>
+<td><code>SessionPurgePort</code></td>
+<td><code>SessionPurgeDepKey</code></td>
+<td><code>authn_session_purge_lifecycle_step</code>, when one is registered, beside the <code>session_spec</code> documents: <code>purge_expired_sessions(limit=, before=)</code> deletes up to <code>limit</code> sessions kept elsewhere that expired at or before <code>before</code>, earliest first, and returns how many; unrouted</td>
 </tr>
 </tbody>
 </table>
@@ -7782,6 +7787,11 @@ the shipped default and yours never race:</p>
 <td><code>RevocationStatesDepKey</code> · <code>PrincipalEpochDepKey</code></td>
 <td><code>RedisDepsModule(revocation_states=…)</code> · <code>PostgresDepsModule(principal_epochs=…)</code></td>
 <td>register another store in their place</td>
+</tr>
+<tr>
+<td><code>SessionPurgeDepKey</code></td>
+<td><code>MockDepsModule</code>, for its stand-in token lifecycle; nothing in <code>forze_identity</code>, whose sessions are documents</td>
+<td>register one for a token lifecycle of your own that keeps sessions outside the documents</td>
 </tr>
 <tr>
 <td><code>AuthzDecisionDepKey</code> · <code>AuthzScopeDepKey</code> · <code>GrantQueryDepKey</code> · <code>RoleAssignmentDepKey</code> · <code>PrincipalRegistryDepKey</code> · <code>DelegationDepKey</code> · <code>DelegationGrantDepKey</code></td>
