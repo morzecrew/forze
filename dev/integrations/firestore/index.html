@@ -7085,6 +7085,12 @@ environment variable).</p>
   doesn't create them.</li>
 <li>Relations are <code>(database, collection)</code>; the emulator is selected by the
   <code>FIRESTORE_EMULATOR_HOST</code> env var.</li>
+<li><strong>A <code>FIRESTORE_EMULATOR_HOST</code> that is not loopback is refused.</strong> The SDK reaches
+  the emulator without TLS or credentials. For an emulator on another host, such
+  as a compose service, construct <code>FirestoreClient(allow_insecure_emulator=True)</code>
+  (or pass the flag to <code>RoutedFirestoreClient</code>); startup then logs a warning, and a
+  <a href="../../running-in-prod/production-posture/">production posture</a> refuses it unless
+  it exempts <code>firestore_client</code>.</li>
 <li>Routed clients vary the project/database per tenant (using Application Default
   Credentials).</li>
 <li><strong>Counters are transactional read-modify-write</strong>, and Firestore sustains roughly

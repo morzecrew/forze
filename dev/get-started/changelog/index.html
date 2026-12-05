@@ -11946,6 +11946,9 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 <h3 id="fixed">Fixed<a class="headerlink" href="#fixed" title="Permanent link">&para;</a></h3>
 <ul>
 <li>
+<p><strong>A routed GCS or BigQuery tenant client that fails to start removes the temporary key file written from the tenant's inline service-account JSON.</strong></p>
+</li>
+<li>
 <p><strong><code>LocalAsymmetricSigner</code> checks its algorithm and key at construction.</strong> An unsupported algorithm, or a private key that does not sign with it, raises <code>configuration</code> there rather than an error at the first token.</p>
 </li>
 <li>
@@ -11957,6 +11960,18 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 </ul>
 <h3 id="security">Security<a class="headerlink" href="#security" title="Permanent link">&para;</a></h3>
 <ul>
+<li>
+<p><strong>A Google Cloud <abbr title="Key Management Service">KMS</abbr> <code>endpoint</code> gets TLS and credentials.</strong> Only a loopback or <code>unix:</code> endpoint is a plaintext emulator. <strong>Breaking:</strong> for an emulator on another host, construct <code>GcpKmsClient(allow_insecure_emulator=True)</code>; it logs a warning, and a production posture refuses it unless it exempts <code>gcp_kms_client</code>.</p>
+</li>
+<li>
+<p><strong>GCS (<code>gcloud-aio-storage</code> 9.6.5+) verifies TLS and authenticates for a non-loopback <code>STORAGE_EMULATOR_HOST</code>,</strong> and refuses plaintext. <strong>Breaking:</strong> for an emulator on another host, construct <code>GCSClient(allow_insecure_emulator=True)</code>; it warns, and a production posture refuses it unless it exempts <code>gcs_client</code>.</p>
+</li>
+<li>
+<p><strong>BigQuery (<code>gcloud-aio-bigquery</code> 7.3.1+) authenticates for a non-loopback <code>BIGQUERY_EMULATOR_HOST</code>,</strong> and refuses a plaintext one. <strong>Breaking:</strong> for an emulator on another host, construct <code>BigQueryClient(allow_insecure_emulator=True)</code>; it warns, and a production posture refuses it unless it exempts <code>bigquery_client</code>.</p>
+</li>
+<li>
+<p><strong>Firestore refuses a <code>FIRESTORE_EMULATOR_HOST</code> that is not loopback,</strong> which the SDK reaches in plaintext. <strong>Breaking:</strong> for an emulator on another host, construct <code>FirestoreClient(allow_insecure_emulator=True)</code>; it logs a warning, and a production posture refuses it unless it exempts <code>firestore_client</code>.</p>
+</li>
 <li>
 <p><strong>Hand-set <abbr title="JSON Web Key Set">JWKS</abbr> URIs and vendor-preset endpoint overrides must be <code>https</code>.</strong> <code>JwksKeyProvider</code> (read-only now), <code>OidcIdpPreset</code>, <code>VkPublicInfoTokenVerifier</code> and the Telegram and VK configs refuse other URLs with <code>configuration</code>; loopback <code>http</code> still works. <strong>Breaking</strong> for a non-loopback <code>http</code> URL: use <code>https</code>.</p>
 </li>

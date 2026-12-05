@@ -7084,6 +7084,13 @@ warehouse reads, not OLTP document storage.</p>
   <code>maximum_bytes_billed</code> (<a href="../../reference/contracts/analytics/">analytics</a>). A query
   timeout is whole seconds. The wait is one deadline across the query call, the job
   polling and the results, counted in wall time, not polls.</li>
+<li><strong><code>BIGQUERY_EMULATOR_HOST</code> on loopback is an emulator</strong>, reached without
+  credentials. Another <code>https</code> host keeps them, and another <code>http</code> host is refused.
+  For an emulator on another host, such as a compose service, construct
+  <code>BigQueryClient(allow_insecure_emulator=True)</code> (also on <code>RoutedBigQueryClient</code>
+  and <code>BigQuerySettings</code>); startup then logs a warning, and a
+  <a href="../../running-in-prod/production-posture/">production posture</a> refuses it unless
+  it exempts <code>bigquery_client</code>.</li>
 <li>Out of scope: load jobs, <code>MERGE</code>, and DDL — manage those externally.</li>
 </ul>
 

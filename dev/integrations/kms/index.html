@@ -7092,9 +7092,10 @@ over operator-provided master keys, with no extra to install — see
 </div>
 <h2 id="settings">Settings<a class="headerlink" href="#settings" title="Permanent link">&para;</a></h2>
 <p>Each cloud <abbr title="Key Management Service">KMS</abbr> ships its own: <code>AwsKmsSettings</code> (region, optional endpoint override,
-optional static credentials, refusing a half-set pair), <code>GcpKmsSettings</code> (emulator endpoint
-and timeout — credentials are ambient) and <code>YcKmsSettings</code> (an IAM <em>or</em> OAuth token, never
-both). See <a href="../#connection-settings">connection settings</a>.</p>
+optional static credentials, refusing a half-set pair), <code>GcpKmsSettings</code> (endpoint
+override, emulator opt-in and timeout — credentials are ambient) and <code>YcKmsSettings</code>
+(an IAM <em>or</em> OAuth token, never both). See
+<a href="../#connection-settings">connection settings</a>.</p>
 <h2 id="wire-it">Wire it<a class="headerlink" href="#wire-it" title="Permanent link">&para;</a></h2>
 <p>Build the client and register its deps module — that publishes the client so the
 lifecycle step can open it. <code>CryptoDepsModule</code> composes the keyring over the
@@ -7474,6 +7475,13 @@ keeps working while the <abbr title="Key Management Service">KMS</abbr> is locke
   <code>access_key_id</code> / <code>secret_access_key</code> on <code>awskms_lifecycle_step</code>, <code>credentials</code>
   on <code>gcpkms_lifecycle_step</code>, and <code>iam_token</code> / <code>oauth_token</code> /
   <code>service_account_key</code> on <code>yckms_lifecycle_step</code>.</li>
+<li><strong>A Google Cloud <code>endpoint</code> keeps TLS and credentials.</strong> Only a loopback or
+  <code>unix:</code> endpoint is treated as a plaintext emulator. For an emulator on another
+  host, such as a compose service, construct
+  <code>GcpKmsClient(allow_insecure_emulator=True)</code> (the flag is also on
+  <code>GcpKmsSettings</code>); startup then logs a warning, and a
+  <a href="../../running-in-prod/production-posture/">production posture</a> refuses it unless
+  it exempts <code>gcp_kms_client</code>.</li>
 <li><strong>Rotation is transparent.</strong> A wrapped data key is decryptable by the <abbr title="Key Management Service">KMS</abbr> without
   being told which version sealed it, so rotating the KEK never orphans data: new
   writes wrap under the new version while old ciphertext still decrypts. Nothing to

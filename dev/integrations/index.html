@@ -7035,8 +7035,8 @@ is in-process, so <code>DuckDbSettings</code> carries the database path and the 
 that decide whether a query is slow or the container is killed; <code>SocketIOSettings</code> carries
 the Redis backplane — the URL, the channel, and whether this process publishes without
 subscribing (build the URL from a <code>RedisSettings.dsn</code>, since integration packages do not
-import each other); <code>GcpKmsSettings</code> is one emulator endpoint and one timeout, because
-Google's credentials come from the ambient environment.</p>
+import each other); <code>GcpKmsSettings</code> is one endpoint override, its emulator opt-in and
+one timeout, because Google's credentials come from the ambient environment.</p>
 
 
 

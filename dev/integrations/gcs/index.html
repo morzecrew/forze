@@ -7087,6 +7087,13 @@ serves by default.</p>
 <li>Credentials default to Application Default Credentials; pass <code>service_file</code> for
   an explicit key, or <code>RoutedGCSClient</code> for per-tenant projects.</li>
 <li>With <code>tenant_aware</code>, object keys are prefixed per tenant.</li>
+<li><strong><code>STORAGE_EMULATOR_HOST</code> on loopback is an emulator</strong>: no TLS verification and
+  no credentials. Another <code>https</code> host keeps both, and another <code>http</code> host is
+  refused. For an emulator on another host, such as a compose service, construct
+  <code>GCSClient(allow_insecure_emulator=True)</code> (also on <code>RoutedGCSClient</code> and
+  <code>GCSSettings</code>); startup then logs a warning, and a
+  <a href="../../running-in-prod/production-posture/">production posture</a> refuses it unless
+  it exempts <code>gcs_client</code>.</li>
 </ul>
 
 
