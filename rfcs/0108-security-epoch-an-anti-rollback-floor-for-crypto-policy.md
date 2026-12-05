@@ -235,10 +235,11 @@ SecurityFloorRecord
 - The route is not tenant-aware: one floor per deployment (row 16). A tenant-scoped binding is
   refused at wiring, as `refuse_tenant_scoped_revocation_states` refuses one for revocation states
   ([`specs.py`](../src/forze/application/contracts/authn/specs.py) :192).
-- `CryptoDepsModule(floor_record=True)` makes the module a `LifecycleContributor`.
+- `CryptoDepsModule(floor_record=True)`, or a `floor_file=` (below), makes the module a
+  `LifecycleContributor`.
   - `lifecycle_steps` adds a `crypto.security_floor` startup step, with
-    `covers={"security_floor"}`, that reads the record through `ctx.doc.query(spec)` and runs the
-    check of §5.1.
+    `covers={"security_floor"}`, that reads the record through `ctx.doc.query(spec)`, or the
+    file when one is set, and runs the check of §5.1, grants included.
   - `startup_expectations` reports `WiringFinding(source="crypto", target="security_floor", …)`
     when no route binds the spec, so the posture refuses it unless it is exempted with a reason.
 - **Absence is not zero.**
@@ -261,8 +262,8 @@ SecurityFloorRecord
   settles where it lives (RFC 0105 row 17). The record holds the highest reader generation written
   in that scope, under the rules above: never lowered, `rev`-checked writes, absence not read as
   zero once set. It is not the security epoch, and row 4's operator-only rule does not bind it:
-  RFC 0105's migration path may write it automatically, on the first issue under a new reader
-  generation. That is safe because RFC 0105 issues a generation only once the operator's
+  RFC 0105's `crypto.reader_floor` startup step writes it automatically, before the first issue
+  under a new reader generation, as `migration:deployment`. That is safe because RFC 0105 issues a generation only once the operator's
   `min_reader_generation` admits it, so the record never strands a build the operator has not
   already ruled out. Grants and withdrawals do not apply to it.
 
@@ -276,7 +277,8 @@ the record bytes are stored as signed and never re-serialized (RFC 0107 row 17).
 - With a root configured, an unsigned record, a record with an invalid signature, or a record
   whose signature does not meet the policy refuses: `core.crypto.floor_signature_invalid`.
 - A signed record can also travel as a file (`floor_file=`), for fleets that share no database.
-  It is verified the same way.
+  It is verified the same way, by the same startup step, so the W1 comparison and the file's
+  grants are read there.
 - Replacing a compromised floor root is a change to deployment configuration, verified out of
   band, never a record write: the record cannot name its own root (shared model §6).
 - What signing adds is authorship. A writer with database access alone can no longer raise,

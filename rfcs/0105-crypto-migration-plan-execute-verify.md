@@ -437,9 +437,17 @@ write wins, and the item is then already under the issue suite.
 - **The rollback floor.** When a suite of generation *N* is first issued, *N* is recorded as the
   deployment's written reader generation. It is its own monotonic record, `migration:<scope>`, in
   the floor spec of [RFC 0108](0108-security-epoch-an-anti-rollback-floor-for-crypto-policy.md)
-  §5.2, never the security epoch and never derived from the app version. The migration tool
-  writes it on the first issue under a new generation; RFC 0108's operator-only raise governs
-  `security_epoch` alone. A build or a
+  §5.2, never the security epoch and never derived from the app version.
+  - *Scope.* `<scope>` names the data whose readers the record guards. This RFC writes one,
+    `migration:deployment`, for the `CryptoDepsModule`'s `min_reader_generation`, since the
+    issue suite is deployment-wide.
+  - *Writer.* A startup step, `crypto.reader_floor`, added with the floor store, writes it
+    before the first issue: when the configured issue suite's generation exceeds the stored
+    value, it raises the record with a `rev`-checked write. A failed write refuses startup, so
+    no request path ever writes it and no build issues a generation the record lacks. Under a
+    read-only `floor_file` (RFC 0108 §5.2) the step cannot write, so it refuses startup instead,
+    and the operator ships a signed file carrying the new value.
+  - RFC 0108's operator-only raise governs `security_epoch` alone. A build or a
   configuration below it refuses at boot. That turns "an old binary fails every v2 read" into one
   clear refusal. It also lets the business rollback to any build that is still reader-capable,
   which the package asks for ("preserve rollback to new reader-capable code only").
@@ -637,7 +645,9 @@ Each family names the F4 gate or the F2 checklist item it serves.
   - an issue suite above `min_reader_generation` is refused at wiring;
   - a build below the minimum is refused;
   - a fleet member reporting a lower generation yields `fail`, and no fleet yields `unknown`;
-  - a booted build below the recorded rollback floor refuses.
+  - a booted build below the recorded rollback floor refuses;
+  - `crypto.reader_floor` raises `migration:deployment` before the first v2 issue, and a failed
+    write refuses startup with no envelope written.
 - **Compromise:**
   - start refuses when the directory still resolves the compromised key, and while a fleet member
     that served at the declaration still serves;
@@ -754,7 +764,7 @@ The docs must not say "rotation protects past data". They must say that a rewrap
 | 14 | `OPEN` | **A generic `to_update` per document spec,** derived from its encrypted field set and update DTO. Settled when RFC 0099's inventory exposes both and every framework spec's update DTO is checked to cover its encrypted fields. Until then the app supplies `to_update` per spec, as today. |
 | 15 | `ASSUMED` | **Dual read and single write through RFC 0100's policy sets:** old and new under `read`, new alone under `issue`. Rewrites are in place, so no secret has two forms. After cutover, the old suite moves to `recovery`, readable only by recovery operations behind authorization. |
 | 16 | `ASSUMED` | **Checkpoints and counters live in a kit-owned migration record updated by CAS** (`crypto_migration_record_spec`, proposal; app's table, framework's collection). The durable run supplies the lease, fencing and resume, and its journal holds ids and counts only. |
-| 17 | `ASSUMED` | **The rollback floor (the written reader generation) is its own monotonic record, `migration:<scope>`, in RFC 0108's floor spec, never the security epoch.** Settled in RFC 0108 §5.2. The migration tool may write it on the first issue under a new reader generation; RFC 0108's operator-only raise (its row 4) governs `security_epoch` alone. It never derives from the app version. |
+| 17 | `ASSUMED` | **The rollback floor (the written reader generation) is its own monotonic record, `migration:<scope>`, in RFC 0108's floor spec, never the security epoch.** Settled in RFC 0108 §5.2. It is written by the `crypto.reader_floor` startup step before the first issue under a new reader generation, scoped `migration:deployment`, and a failed write refuses startup; RFC 0108's operator-only raise (its row 4) governs `security_epoch` alone. It never derives from the app version. |
 | 18 | `OPEN` | **The default `max_concurrency` across surfaces.** Within a surface, work is sequential along the keyset. Settled by the perf run in §6 against a rate-limited KMS. |
 | 19 | `ASSUMED` | **The reader generation is an integer recorded per suite descriptor and exposed as `CRYPTO_READER_GENERATION`.** Fleet members report it. Readers outside fleets are covered by an `Exempt` with a reason, never assumed. |
 | 20 | `OPEN` | **Cutover ownership, exception expiry, acceptance of the recovery proof and break-glass authorization for the `recovery` path** (package §7). Maintainer and deployment choices, to be fixed before any production default changes. |
