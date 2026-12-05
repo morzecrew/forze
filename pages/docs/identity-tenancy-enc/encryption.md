@@ -118,9 +118,9 @@ By default the read path **tolerates plaintext** in a sealed field, so you can
 enable encryption on a live table and backfill without downtime. The one value it
 never takes as plaintext is a searchable value shaped like its ciphertext — base64
 of at least 17 bytes, not hex digits alone — that fails to authenticate: that is
-ciphertext under another root, tenant or field, and the read raises. Legacy
-plaintext of that shape has to be rewritten before the field is marked
-`searchable`. The tolerance is also a fail-open hole once the backfill is done —
+ciphertext under another root, tenant or field, and the read raises. Rewrite
+legacy plaintext of that shape before upgrading (or before marking the field
+`searchable`). The tolerance is also a fail-open hole once the backfill is done —
 a ciphertext swapped for chosen plaintext would be accepted. Set `reject_plaintext=True` on the policy
 after backfill: a non-ciphertext (or unauthentic searchable) value in a sealed
 field then raises `core.crypto.plaintext_rejected` on read, and id-bound
