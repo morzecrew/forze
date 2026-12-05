@@ -179,12 +179,20 @@ class EncryptingCachePort(PortProxy):            # inner: the adapter's CachePor
     The domain `cache.value` is distinct from `DocumentCache`'s `cache`, so the two can never
     open each other's entries. The length prefix keeps a spec name and a key from running
     together.
-  - The tenant comes from the adapter's own tenancy, read on every call and never captured at
-    resolve time. A tenant-aware adapter gives `require_tenant_if_aware()`, which is the
-    tenant whose prefix the key carries.
-  - Any other adapter gives `None`: the deployment scope of [RFC 0102](0102-keyring-cache-scoping-separate-budgets-and-revocation-fencing.md)
-    S2. A deployment-wide key written during one tenant's request therefore still opens in
-    another's.
+  - The tenant is the one whose keyspace the entry lands in. The wrapper reads it on every call,
+    never at resolve time, from one adapter method, `keyspace_tenant()` (proposed):
+    - a tenant-aware adapter gives `require_tenant_if_aware()`, the tenant whose prefix the key
+      carries;
+    - an adapter whose namespace resolves per tenant gives the tenant it resolves for, with or
+      without `tenant_aware`. That is a Redis cache with a dynamic namespace, which resolves it
+      for the bound tenant (`forze_redis/adapters/base.py:71-89`, through
+      `_tenant_id_for_resolve()`, `tenancy/mixins.py:91-110`);
+    - any other adapter gives `None`: the deployment scope of [RFC 0102](0102-keyring-cache-scoping-separate-budgets-and-revocation-fencing.md)
+      S2. A deployment-wide key written during one tenant's request therefore still opens in
+      another's.
+
+    A cache adapter without `keyspace_tenant()` is refused at resolve under `encrypt_values`, with
+    `core.crypto.cache_encryption_wiring`, rather than sealed under a guessed scope.
   - The same value is passed as the keyring scope, so the AAD and the authorization name the
     same tenant (RFC 0102 S3).
 - **Operations.**
@@ -196,16 +204,25 @@ class EncryptingCachePort(PortProxy):            # inner: the adapter's CachePor
 - **The version is not in the AAD.** `get(key)` returns the current body without its
   version, so a reader could not rebuild a version-bound AAD.
   - Within one key, a party who can write the backend can therefore put back an older sealed
-    body of the same key. That is the same staleness any cache already tolerates within its
-    TTL.
+    body of the same key, with a fresh TTL, and do it again later. No TTL bounds that replay:
+    the AAD binds no time and no version. A value that must be fresh against a backend writer
+    carries its own issued-at or version inside the sealed plaintext, and the app checks it.
   - It cannot move a body to another key, cache or tenant.
 - **Reads that do not open.**
   - A value that is not a wrapper is legacy plaintext from before the flag was set. [RFC
     0103](0103-strict-ciphertext-acceptance-across-every-decoder.md) decides it under the
     source `cache_value:<spec>`, and a refusal reads as a miss.
   - A wrapper that fails to open raises, under RFC 0103's R1, as `DocumentCache` does today.
-  - Legacy entries drain within the longest TTL any writer sets after enabling: a per-entry
-    `ttl` or `CacheSpec.age_ttl.max_ttl` can exceed `CacheSpec.ttl`.
+  - **A legacy value shaped like the wrapper.** The value contract allows any JSON, so an app may
+    have cached a one-key `{"__fz_enc__": …}` object itself. Once the flag is on, a read takes it
+    for a wrapper, fails to open it and raises. It never returns as a value or a miss. Enabling
+    the flag on a cache that may hold such a value therefore starts from an empty keyspace:
+    clear the cache, or enable it under a new spec name. After enabling, an app's value of that
+    shape is sealed like any other and never collides.
+  - **Legacy entries drain within the longest TTL any writer set before enabling.** A per-entry
+    `ttl` or `CacheSpec.age_ttl.max_ttl` can exceed `CacheSpec.ttl`. The clock starts when the
+    last instance without the flag stops writing. To drain sooner, clear the keyspace when
+    enabling.
 - **`DocumentCache`.** It keeps its own seal. Under `encrypt_values` a field-encrypted
   document's body is sealed twice. That costs one extra AEAD call on an already-cached data
   key, which is small next to the network round trip, and it keeps the document seal
@@ -232,12 +249,18 @@ class EncryptingCachePort(PortProxy):            # inner: the adapter's CachePor
   - bytes come back as bytes, and JSON parsed.
 - **Tenant and purpose** (F4 gate):
   - a body copied to another key, another cache or another tenant's keyspace fails to open;
+  - on a Redis cache with a per-tenant dynamic namespace and `tenant_aware=False`, a body copied
+    between two tenants' namespaces under the same logical key fails to open;
   - a deployment-wide cache opens across tenants;
   - a `DocumentCache` entry and a general entry under the same pk never open as each other.
 - **Downgrade** (F4 gate). Plaintext planted in the backend follows RFC 0103: read under
-  `tolerate`, a miss under `reject`. A tampered wrapper raises in both.
+  `tolerate`, a miss under `reject`. A tampered wrapper raises in both, and so does a legacy
+  plaintext value shaped like the wrapper.
+- **Replay.** An older sealed body of the same key, put back with a fresh TTL, opens. That pins the
+  stated limit, so the docs' wording cannot drift into a freshness claim.
 - **Wiring:**
-  - `encrypt_values` without a keyring refuses at resolve;
+  - `encrypt_values` without a keyring refuses at resolve, and so does a cache adapter without
+    `keyspace_tenant()`;
   - the resolved port's proxy chain holds the wrapper, and `backend_of` reaches the adapter;
   - with `encrypt_values` on a Redis cache with invalidation push, the grants cache wires
     (`implements(port, SupportsInvalidationPush)` is true through the wrapper), and
@@ -256,8 +279,9 @@ class EncryptingCachePort(PortProxy):            # inner: the adapter's CachePor
     always) and that L1 stays in memory.
   - Once this RFC ships, it adds `encrypt_values`.
 - [`caching.md`](../pages/docs/data-events/caching.md): an "Encrypting cached values" section
-  covering what is sealed, what stays visible, the scope rule, and draining legacy within the
-  longest TTL any writer sets.
+  covering what is sealed, what stays visible, the scope rule, same-key replay, and enabling:
+  clear the keyspace if it may hold a value shaped like the wrapper, and otherwise expect legacy
+  entries to drain within the longest TTL any writer set before enabling.
 - [`encryption.md`](../pages/docs/identity-tenancy-enc/encryption.md) (:85-86, "Not
   encrypted: … the general **cache**"): corrected in P0 the same way, and linked to the new
   section once it exists.
@@ -298,14 +322,15 @@ class EncryptingCachePort(PortProxy):            # inner: the adapter's CachePor
 | 3 | `ASSUMED` | The decorator is a `PortProxy` that overrides the value methods and forwards the rest. It wraps the raw adapter inside `resolve_configurable`, before every proxy and before the port is cached, so every consumer gets it, and `backend_of()`/`implements()` still answer for the adapter, so capability checks such as `SupportsInvalidationPush` keep working. `contracts` cannot import the integration that seals, and an app-applied wrapper would miss framework consumers. |
 | 4 | `ASSUMED` | Values only. Keys, TTLs, existence, sizes, invalidation messages and access patterns stay visible, as the package scopes it. Hiding keys would break prefix invalidation and tenant filtering. |
 | 5 | `ASSUMED` | The AAD binds `cache.value`, the spec name and the key, length-prefixed, plus the tenant scope. The domain is distinct from `DocumentCache`'s `cache` so the two never open each other's entries. |
-| 6 | `ASSUMED` | The tenant scope follows the adapter's own tenancy, read per call: a tenant-aware adapter's tenant, otherwise RFC 0102's deployment scope. Binding the tenant always would break shared keys in deployment-wide caches. |
-| 7 | `ASSUMED` | The version of a versioned entry is not bound, because a reader cannot learn it to rebuild the AAD. Rollback within one key stays possible for a backend writer, which is the staleness a cache already tolerates within its TTL. |
+| 6 | `ASSUMED` | The tenant scope is the tenant whose keyspace the entry lands in, read per call through the adapter's `keyspace_tenant()`: a tenant-aware adapter's tenant, a per-tenant namespace's resolve tenant (with or without `tenant_aware`), otherwise RFC 0102's deployment scope. An adapter that cannot answer is refused at resolve. Binding the tenant always would break shared keys in deployment-wide caches. |
+| 7 | `ASSUMED` | The version of a versioned entry is not bound, because a reader cannot learn it to rebuild the AAD. A backend writer can therefore put back an older body of the same key with a fresh TTL, as often as it likes; no TTL bounds that replay. Freshness against a backend writer is the app's, inside the sealed value. |
 | 8 | `ASSUMED` | Values are stored as the one-key payload wrapper over a kind-tagged plaintext, so bytes and JSON round-trip as the value contract promises and RFC 0103 recognizes sealed entries. |
 | 9 | `ASSUMED` | `DocumentCache` keeps its own seal, accepting a double seal under `encrypt_values`. The extra AEAD call on a cached data key is cheap, and the document seal stays independent of cache configuration. |
 | 10 | `ASSUMED` | L1 is not encrypted. It is in-process memory inside the trust boundary, and the package itself advises against the overhead. |
 | 11 | `ASSUMED` | Without a keyring, resolution refuses (`core.crypto.cache_encryption_wiring`, proposed), never writing plaintext. This is the same fail-closed shape as `IdempotencySpec.encrypt_result`. |
 | 12 | `ASSUMED` | The stale matrix row (`encryption-matrix.md:83`) and its twin in `encryption.md` (:85-86) are corrected now, independent of the decorator, since both understate what already ships. |
 | 13 | `OPEN` | Whether a `get_many` entry that RFC 0103 refuses becomes a miss for that entry alone or fails the batch; a wrapper that fails to open raises either way (R1). Per-entry misses are the leaning, matching `DocumentCache`'s per-entry decode. Settled in P1 by the cache conformance battery run under `encrypt_values`. |
+| 14 | `ASSUMED` | Enabling the flag recognizes any stored one-key `{"__fz_enc__": …}` object as a wrapper, so a legacy app value of that shape raises on read. Enabling therefore starts from an empty keyspace when the cache may hold one: clear it, or use a new spec name. Otherwise legacy entries drain within the longest TTL any writer set before enabling, counted from the last write without the flag. |
 
 ## 12. Phasing
 
