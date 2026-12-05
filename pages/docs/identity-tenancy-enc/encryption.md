@@ -69,7 +69,8 @@ keys, swap the directory (see [Per-tenant keys](#per-tenant-keys-byok) below).
     run the full field-encryption path — declared fields are sealed in `MockState`
     and every read decrypts, with the real `Keyring` enforcing the same key-ownership
     policy as production. That makes the mock's *policy* conformant; it does not make
-    a mock-backed deployment secure.
+    a mock-backed deployment secure. A [production posture](../running-in-prod/production-posture.md)
+    refuses a boot that wires it, named `key_management:mock`.
 
 ## Where data gets encrypted
 

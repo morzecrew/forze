@@ -19,6 +19,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - ...
 
+### Security
+
+- **A production posture refuses `MockKeyManagement`.** A boot that wires the test key backend, through `MockDepsModule`, `CryptoDepsModule` or built `Deps`, is refused as `key_management:mock`; a demo deployment with no real data can exempt that target.
+
 ## [0.27.0] - 2026-12-05
 
 ### Added

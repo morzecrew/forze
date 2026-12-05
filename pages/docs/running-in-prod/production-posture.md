@@ -138,6 +138,13 @@ The finding is collected however the wiring is passed: from an `AuthnDepsModule`
 `build_runtime` as a module, and from the gate it registers on each route, so wiring handed over
 as built `Deps`, as the identity presets build it, is covered too.
 
+`MockKeyManagement`, the test key backend from `forze_mock`, protects nothing, so under a
+production posture it refuses the boot, named `key_management:mock`. It is found however it is
+wired: through `MockDepsModule`, through `CryptoDepsModule(kms=...)`, or as built `Deps`. A real
+key backend registered beside `MockDepsModule` replaces the mock one, and the finding goes with
+it. A demo deployment that holds no real data can write that down with
+`Exempt(target="key_management:mock", reason=...)`.
+
 A Postgres document route that no startup step validates against its table is a finding too,
 named `postgres_document:<route>`. With a spec registry, forze validates its own tables by
 default; your routes need `PostgresLifecycleModule(documents=..., specs=...)`, as
