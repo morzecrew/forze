@@ -507,8 +507,11 @@ that feed one secret to every field, and that is part of row 1's release decisio
   - `test_token_length_floor.py` keeps asserting 16 until row 1 is decided.
 - **Passwords** (`test_authn_crypto_services.py`): each impossible cost refused at construction;
   defaults accepted; a cost change rehashes on the next login (existing test, extended).
-- **Downgrade** (F4 gate): a digest re-tagged with another configured id does not verify. The tag
-  selects the key, and a wrong key gives a different HMAC.
+- **Downgrade** (F4 gate): a digest re-tagged with another configured id, or between a tag and
+  the bare form, does not verify when the two peppers hold distinct secrets. The tag selects the
+  key, and a wrong key gives a different HMAC. `PepperRing` lets the unnamed pepper share its
+  secret with one named pepper. For that pair, a digest moved between the bare and the tagged
+  form verifies, because one secret computed both, and a second test asserts it.
 - **Tenant and purpose** (F4 gate): one secret fed to the refresh and invite peppers is a
   strict-preset `fail` naming both keys and no value, and is accepted by default (row 1).
 
