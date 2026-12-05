@@ -150,10 +150,11 @@ def _derive(secret: bytes, label: bytes) -> bytes:
     fails under the v1 key.
 - **The overlap switch.** `accept_v1: bool` on both classes: default `True` in the release that
   introduces v2, `False` in the next minor, and the v1 branch removed in the release after.
-- **Rolling deploys.** An instance still on the old release cannot read a v2 token. During the
-  deploy a client may therefore get one 422 and restart pagination. That is exactly the blast
-  radius the docs already accept for enabling protection or rotating the secret
-  (`cursor-tokens.md:116-127`).
+- **Rolling deploys.** An instance still on the old release cannot read a v2 token. While old
+  and new instances both serve, a client whose requests reach both can get a 422 after each
+  restart of pagination, again and again, until the last old instance stops. The failures end
+  with the deploy. Enabling protection or rotating the secret on a rolling fleet has the same
+  window, and the docs accept that blast radius (`cursor-tokens.md:116-127`).
 - **Errors.** No new codes (row 8).
 - **Evidence.** The cipher and signer report their version, algorithm and `accept_v1` to
   [RFC 0099](0099-crypto-call-site-census-and-inventory-export.md)'s inventory, with no secret
@@ -164,8 +165,8 @@ def _derive(secret: bytes, label: bytes) -> bytes:
 - **Version only inside the payload (`"v": 2`).** The scheme must be known before the payload
   can be read, so decode would have to try both keys. The marker exists to avoid that.
 - **A `write_version` knob, so new instances keep minting v1 until the fleet is upgraded.**
-  It removes the rolling-deploy 422, for a cost of one more setting on query state the docs
-  already treat as disposable. Revisit if a deployment reports the 422 as a problem.
+  It removes the rolling-deploy 422s, for a cost of one more setting on query state the docs
+  already treat as disposable. Revisit if a deployment reports them as a problem.
 - **HKDF with an empty salt.** The precedent in `deterministic.py` uses a fixed, non-secret
   salt for stronger extraction. This RFC follows it.
 - **Keep the v1 key for the cipher and only derive the MAC key.** That would leave two
@@ -205,8 +206,9 @@ def _derive(secret: bytes, label: bytes) -> bytes:
 
 ## 9. Risks
 
-- **A rolling deploy shows some clients one 422.** Accepted: the documented blast radius of
-  any cursor-key change. Row 5 records the alternative.
+- **A rolling deploy can show a client repeated 422s.** Each pagination restart can land on an
+  old instance again until the deploy ends. Accepted for the deploy window: the documented blast
+  radius of any cursor-key change. Row 5 records the alternative.
 - **An app pins v1 tokens in tests or fixtures.** They stop decoding once the overlap ends.
   Mitigation: the CHANGELOG notice and the overlap release itself.
 - **An app calls `open` or `verify` directly.** It gets no overlap: a v1 body or signature fails at
@@ -227,9 +229,9 @@ None blocking. Rows 6 and 7 are demand-gated by design, not open.
 | 2 | `ASSUMED` | The version marker sits outside the payload, as `~2.` for sealed and `2.` for signed, and decode chooses exactly one key from it. Both are unambiguous against v1 because a v1 sealed body is pure base64url and a v1 signed payload begins `eyJ`. |
 | 3 | `ASSUMED` | The signed v2 HMAC covers the marker together with the payload, so the version cannot be altered without failing verification. |
 | 4 | `ASSUMED` | v1 stays readable through `accept_v1`: default on in the introducing release, off in the next minor, removed after. The overlap is short because cursors are ephemeral query state. |
-| 5 | `ASSUMED` | No `write_version` knob. A rolling deploy may show a client one 422, the blast radius the docs already accept for enabling protection or rotating the secret. Revisit on a report that it matters. |
+| 5 | `ASSUMED` | No `write_version` knob. A rolling deploy may show a client a 422 after each pagination restart until the last old instance stops, the window the docs already accept for enabling protection or rotating the secret. Revisit on a report that it matters. |
 | 6 | `ASSUMED` | No cursor TTL in this RFC. A token is already bound to its query by `CursorBinding`, and a TTL adds a clock dependency to stateless pagination for no reported need. If wanted later, an authenticated issued-at field can be added compatibly, because decode ignores payload keys it does not know. Demand-gated. |
-| 7 | `ASSUMED` | No `previous_secret` overlap for rotating the cursor secret. The docs define rotation as a hard cutover with a one-time 422, which suits query state. Demand-gated. |
+| 7 | `ASSUMED` | No `previous_secret` overlap for rotating the cursor secret. The docs define rotation as a hard cutover, where a cursor minted before it fails its next use with a 422, which suits query state. Demand-gated. |
 | 8 | `ASSUMED` | No new error codes. Every refusal remains the uniform `core.validation` "Invalid cursor token", so a failure discloses nothing about which check failed. |
 | 9 | `ASSUMED` | The overlap covers tokens, through `decode_keyset_v1`, and not the public `seal`/`open`/`sign`/`verify` methods. Those see no marker, so they switch to the v2 keys at once, and a v1 body or signature passed to them directly fails even under `accept_v1`. Recorded as a breaking change in the CHANGELOG. An overlap there would need trial keys, which row 2 rules out, and forze calls them only from the codec. |
 
