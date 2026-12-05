@@ -7319,7 +7319,7 @@ step from you:</p>
 </tr>
 <tr>
 <td>SQLite</td>
-<td>each write deletes up to 100 lapsed counters of its spec; <code>SqliteCounter.purge_expired()</code> deletes those of every spec</td>
+<td>each write deletes up to 100 lapsed counters of its spec; <code>sqlite_counter_purge_lifecycle_step</code>, or a scheduled <code>SqliteCounter.purge_expired()</code>, deletes those of every spec</td>
 <td>application <code>utcnow()</code></td>
 </tr>
 <tr>
@@ -7330,7 +7330,8 @@ step from you:</p>
 </tbody>
 </table>
 <p>Postgres and Mongo need a schema step; see <a href="../../../integrations/postgres/">Postgres</a> and
-<a href="../../../integrations/mongo/">Mongo</a>. The mock reads the bound time source, so a frozen or
+<a href="../../../integrations/mongo/">Mongo</a>. The SQLite step's wiring is on
+<a href="../../../integrations/sqlite/#lapsed-counters">SQLite</a>. The mock reads the bound time source, so a frozen or
 simulated clock drives its expiry.</p>
 <h3 id="enumerating-counters-admin">Enumerating counters (admin)<a class="headerlink" href="#enumerating-counters-admin" title="Permanent link">&para;</a></h3>
 <p><code>ctx.counter.admin(spec)</code> returns a <code>CounterAdminPort</code>. It exists because the missing read

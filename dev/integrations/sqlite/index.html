@@ -3662,6 +3662,17 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#lapsed-counters" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Lapsed counters
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#what-is-in-clear-for-documents-and-counters" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -6980,6 +6991,17 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#lapsed-counters" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Lapsed counters
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#what-is-in-clear-for-documents-and-counters" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -7293,8 +7315,8 @@ transaction manager. The identity stack over such a store is a recipe:
 <li><strong>Counters never join a transaction.</strong> They run on their own file, so a rolled-back
   transaction does not hand a number back, as on every backend. A counter's <code>ttl</code> runs on the
   application clock, and each write deletes up to 100 lapsed counters of its spec. A spec no
-  longer written keeps its lapsed counters until <code>SqliteCounter.purge_expired()</code>, on any
-  counter route's admin port, deletes those of every spec in the store: call it on a schedule.</li>
+  longer written keeps its lapsed counters until a purge deletes them: see
+  <a href="#lapsed-counters">lapsed counters</a>.</li>
 <li><strong>Unique <code>required_indexes</code> hold.</strong> A write that gives a second row a unique tuple is refused
   with <code>conflict</code>.</li>
 <li><strong>A query reads every row of its spec.</strong> Filters, sorts and pages run in the process, over
@@ -7306,6 +7328,29 @@ sealed whole already), or with a storage guarantee, and a context with no keyrin
 (<code>core.crypto.payload_cipher_missing</code>). Refused when called: aggregates
 (<code>query_feature_unsupported</code>) and <code>update_matching</code>. Every route is deployment-wide: there are
 no tenant-aware routes.</p>
+<h3 id="lapsed-counters">Lapsed counters<a class="headerlink" href="#lapsed-counters" title="Permanent link">&para;</a></h3>
+<p><code>SqliteCounter.purge_expired()</code>, on any counter route's admin port, deletes the lapsed counters
+of every spec in the store. <code>sqlite_counter_purge_lifecycle_step</code> calls it on an interval:</p>
+<div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">datetime</span><span class="w"> </span><span class="kn">import</span> <span class="n">timedelta</span>
+
+<span class="kn">from</span><span class="w"> </span><span class="nn">forze.application.contracts.counter</span><span class="w"> </span><span class="kn">import</span> <span class="n">CounterSpec</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">forze.application.execution</span><span class="w"> </span><span class="kn">import</span> <span class="n">LifecyclePlan</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">forze.application.integrations.authn</span><span class="w"> </span><span class="kn">import</span> <span class="n">LOCKOUT_COUNTER_ROUTE</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">forze_sqlite</span><span class="w"> </span><span class="kn">import</span> <span class="n">sqlite_counter_purge_lifecycle_step</span><span class="p">,</span> <span class="n">sqlite_lifecycle_step</span>
+
+<span class="n">lifecycle</span> <span class="o">=</span> <span class="n">LifecyclePlan</span><span class="o">.</span><span class="n">from_steps</span><span class="p">(</span>
+    <span class="n">sqlite_lifecycle_step</span><span class="p">(),</span>
+    <span class="n">sqlite_counter_purge_lifecycle_step</span><span class="p">(</span>
+        <span class="n">specs</span><span class="o">=</span><span class="p">[</span><span class="n">CounterSpec</span><span class="p">(</span><span class="n">name</span><span class="o">=</span><span class="n">LOCKOUT_COUNTER_ROUTE</span><span class="p">)],</span>
+        <span class="n">interval</span><span class="o">=</span><span class="n">timedelta</span><span class="p">(</span><span class="n">minutes</span><span class="o">=</span><span class="mi">10</span><span class="p">),</span>  <span class="c1"># the default</span>
+    <span class="p">),</span>
+<span class="p">)</span>
+</code></pre></div>
+<p>One route per store is enough; routes on the same store share one purge per tick. Each route
+must be wired in <code>counters=</code>, or startup fails with <code>configuration</code>. The step starts after
+<code>sqlite_lifecycle_step</code> and stops before the client closes, and a plan without that step is
+refused. A tick that finds the keys locked skips the store; any other failure is logged, and
+the next tick runs on time.</p>
 <h3 id="what-is-in-clear-for-documents-and-counters">What is in clear, for documents and counters<a class="headerlink" href="#what-is-in-clear-for-documents-and-counters" title="Permanent link">&para;</a></h3>
 <p>Each document row is one sealed blob of the whole stored document. Its key in the file is a
 token of its id under a key sealed inside the file, so the file shows neither ids nor when rows
