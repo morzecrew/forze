@@ -32,7 +32,7 @@ from ..kernel.client import GcpKmsClientPort
 # ----------------------- #
 
 _ALLOWED_DEK_BYTES = frozenset({16, 32})
-"""Data-key lengths matching the keyring's AEAD (32 → AES-256, 16 → AES-128)."""
+"""Data-key lengths the adapter mints (32 → AES-256, 16 → AES-128)."""
 
 
 # ....................... #
@@ -47,7 +47,9 @@ class GcpKmsKeyManagement:
     """GCP KMS client wrapping ``Encrypt`` / ``Decrypt``."""
 
     dek_bytes: int = 32
-    """Data-key length in bytes (32 → AES-256, the AEAD default; 16 → AES-128)."""
+    """Data-key length in bytes: 32 (AES-256) by default, the only length the shipped
+    ciphers seal under. 16 (AES-128) suits only an AEAD built for 128-bit keys; values
+    already sealed under a 16-byte key still decrypt either way."""
 
     # ....................... #
 

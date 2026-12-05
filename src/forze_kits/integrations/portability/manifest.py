@@ -100,7 +100,7 @@ class ArchiveEncryption(BaseModel):
     """The KEK-wrapped data key, base64-encoded (bytes do not live in JSON)."""
 
     chunk_size: int
-    """The plaintext chunk size the writer used — informational; the frames carry their own sizes."""
+    """The plaintext chunk size the writer used. Import bounds every frame by it."""
 
 
 # ....................... #
