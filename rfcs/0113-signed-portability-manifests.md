@@ -223,7 +223,7 @@ Format 3 keeps every format-2 field with its meaning and adds:
 ```text
 manifest.json   the exact bytes the exporter wrote
 manifest.sig    {"format": "forze.portability.signatures/v1",
-                 "signatures": [{"suite", "key_id", "key_version", "value": base64url}]}
+                 "signatures": [{"suite", "provider", "key_id", "key_version", "value": base64url}]}
 signed message  signed_message("forze.portability.manifest/v3", manifest.json bytes)   (RFC 0107 §5.4)
 ```
 
@@ -342,8 +342,10 @@ class ArchiveTrust:
 
 `verified` appears only when step 2 passed against the importer's keyset. An `unverified` import
 skips steps 2 and 4 and still meets the rest of §5.6. A crypto policy that requires signed
-archives refuses an importer without `trust` with `core.crypto.policy_denied`. The report and a
-log line say which column an import fell in, so `legacy_unsigned` is never a silent outcome.
+archives refuses, with `core.crypto.policy_denied`, an importer without `trust` and every format-2
+import, whatever `allow_legacy_unsigned` says: under that policy only a `verified` archive
+imports. The report and a log line say which column an import fell in, so `legacy_unsigned` is
+never a silent outcome.
 
 Restoring with current or recovery keys:
 
@@ -411,7 +413,7 @@ unknown-field error, and never reads it with the fields ignored.
 | `archive_signature_missing` | `precondition` | A format-3 manifest without `manifest.sig` |
 | `archive_unsigned_refused` | `precondition` | A format-2 archive with `trust` set and `allow_legacy_unsigned` off |
 | `archive_rejected` | `precondition` | A bound, path, duplicate, symlink, unlisted-file, size, digest, index, claim or encryption-record check failed; the message names the check and the path |
-| `core.crypto.policy_denied` | (RFC 0100) | An unsigned export or a trust-less import under a policy that requires signing, or an encryption suite the policy forbids |
+| `core.crypto.policy_denied` | (RFC 0100) | An unsigned export, a trust-less import or a format-2 import (with `allow_legacy_unsigned` on or off) under a policy that requires signing, or an encryption suite the policy forbids |
 
 The existing compatibility, scope and tenant refusals keep their codes. The new codes follow
 `forze_kits`' bare snake_case convention (as `audit_record_sealed_index` does).
@@ -455,7 +457,8 @@ Mapped to the package's "Archive and audit" and "Parsing/fuzz" gates.
 - **Stripping and downgrade:**
   - `manifest.sig` deleted gives `archive_signature_missing`;
   - the archive rewritten as format 2 gives `archive_unsigned_refused` with trust set, and
-    `legacy_unsigned` with the flag;
+    `legacy_unsigned` with the flag; under a policy that requires signed archives it gives
+    `core.crypto.policy_denied` with the flag on too;
   - a signature from a key outside the keyset, a `signature_policy` edited after signing, a
     signed claim of an epoch above the keyset's, and one of two required signatures removed are
     each refused.
@@ -517,7 +520,8 @@ Mapped to the package's "Archive and audit" and "Parsing/fuzz" gates.
   checking it. Mitigation: the report value, a log line, and a policy that refuses trust-less
   imports.
 - **`allow_legacy_unsigned` left on.** It reopens the downgrade in §5.1. Mitigation: off by default,
-  and the crypto evidence (RFC 0100) reports an importer with it on.
+  a policy that requires signed archives refuses format 2 whatever the flag says (§5.7), and the
+  crypto evidence (RFC 0100) reports an importer with it on.
 - **Keyset distribution is the operator's.** A verifier that loads its keyset from the same bucket
   as the archive verifies nothing. The docs say so in the first paragraph of the section.
 - **Field coordination with RFC 0065** can slip. The strict parser makes a miss fail loudly rather
@@ -548,7 +552,7 @@ Mapped to the package's "Archive and audit" and "Parsing/fuzz" gates.
 | 8 | `ASSUMED` | Format-3 path rules: relative POSIX, no empty, `.` or `..` components, no NUL or backslash, under the section prefix (or `specs/`), unique case-insensitively, no symlink in any component (`lstat`, `O_NOFOLLOW`), and no regular file anywhere in the archive outside `files`, `support_files` and the verified object lists. |
 | 9 | `ASSUMED` | An importer given a sealer refuses a format-3 archive with no encryption record. An encryption suite outside the policy is refused before any unwrap, and unwrap happens only after every file and blob digest has verified. |
 | 10 | `ASSUMED` | `ArchiveTrust(keyset, allow_legacy_unsigned=False, max_age=None)` on the importer. With trust, format 3 must verify and format 2 is refused unless allowed. Without trust, format 3 is `unverified` and format 2 `legacy_unsigned`. `ImportReport` gains `authenticity`, `export_id` and `signed_by`. |
-| 11 | `ASSUMED` | A crypto policy (RFC 0100) that requires signed archives refuses unsigned exports and trust-less imports with `core.crypto.policy_denied`. |
+| 11 | `ASSUMED` | A crypto policy (RFC 0100) that requires signed archives refuses unsigned exports, trust-less imports and format-2 imports with `core.crypto.policy_denied`. `allow_legacy_unsigned` cannot override it: the flag relaxes the importer's own trust settings, never the policy. |
 | 12 | `ASSUMED` | `verify_archive(src, trust)` is an async library function in `forze_kits.integrations.portability`: no context, registry, KMS or network, no decryption. It verifies every byte of any archive, and reports the index check `unknown` for a sealed one. Not a `forze` command while `forze_cli` may not import `forze_kits`. |
 | 13 | `ASSUMED` | Sealed files are byte-identical to format 2's. Recipient encryption (RFC 0106) is a later format version. |
 | 14 | `ASSUMED` | A field added to the signed manifest after format 3 ships is a new format version, RFC 0065's included: if RFC 0065 ships first its fields are in format 3 from the start; otherwise they reach signed archives as format `"4"`. An older reader refuses a newer archive by its version check. RFC 0065's format-2 change needs no bump. |
