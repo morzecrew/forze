@@ -25,6 +25,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Archive import reads only regular files inside the archive directory.** A manifest path that is absolute, has a `.`, `..` or empty segment, or passes through a symbolic link is refused, as is a blob object not named by a SHA-256 digest.
 
+- **Archive import refuses a manifest that lists a file more than once**, before any row is written, instead of replaying that file's rows again.
+
 ## [0.27.0] - 2026-12-05
 
 ### Added

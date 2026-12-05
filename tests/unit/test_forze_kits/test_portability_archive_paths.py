@@ -1,11 +1,12 @@
-"""Every file an import reads is a regular file inside the archive directory.
+"""Every file an import reads is a regular file inside the archive directory, listed once.
 
 # covers: forze_kits.integrations.portability.import_
 # covers: forze_kits.integrations.portability.format
 
 A manifest path is relative, ``/``-separated and canonical — the form the exporter writes — and
 no component below the archive root may be a link. A blob object is named by the SHA-256 its
-index recorded, so that name must be one. Each case below is checked before a single row lands.
+index recorded, so that name must be one, and a file the manifest lists twice is refused rather
+than replayed. Each case below is checked before a single row lands.
 """
 
 from __future__ import annotations
@@ -150,6 +151,17 @@ async def test_a_manifest_path_must_be_a_plain_path_inside_the_archive(
     _edit_manifest(archive, add_entry)
 
     await _assert_refused_before_any_row(archive, ids, "plain relative path inside the archive")
+
+
+async def test_a_file_listed_twice_is_refused(tmp_path: Path) -> None:
+    archive, ids = await _archive(tmp_path)
+
+    def duplicate(manifest: dict[str, Any]) -> None:
+        manifest["files"].append(dict(_entry(manifest, _ORDERS)))
+
+    _edit_manifest(archive, duplicate)
+
+    await _assert_refused_before_any_row(archive, ids, "more than once")
 
 
 # ....................... #

@@ -143,9 +143,9 @@ Import fails closed on everything it can check:
 - The manifest is cross-checked against the artifact — an unlisted data file, or
   an expected plane the manifest never listed, refuses the import. A missing
   plane never imports as empty.
-- Every file read is a regular file inside the archive directory. A manifest
-  path must be relative, with no `.`, `..` or empty segment, and no part of it
-  may be a symbolic link.
+- Every file read is a regular file inside the archive directory, listed once.
+  A manifest path must be relative, with no `.`, `..` or empty segment, and no
+  part of it may be a symbolic link.
 - The archive's format version and the source registry's fingerprint must match
   the target's plan.
 - A per-tenant archive requires an explicit `tenant=`, and a full-system archive

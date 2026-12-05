@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import re
+from collections import Counter
 from collections.abc import AsyncIterator, Sequence
 from pathlib import Path
 from typing import Any, Literal, cast
@@ -792,6 +793,23 @@ def _manifest_sections(
 
 
 def _verify_files(src: Path, manifest: Manifest) -> None:
+    """Refuse a file the manifest lists twice, then check every listed file's checksum.
+
+    The exporter lists each file once. A repeated entry would replay the same rows a second
+    time, after the first pass already changed the target — and under ``on_conflict="fail"``
+    abort halfway. :func:`archive_path` refuses every non-canonical spelling, so equal strings
+    are the only way left to list one file twice.
+    """
+
+    counts = Counter(archive_file.path for archive_file in manifest.files)
+    repeated = sorted(path for path, count in counts.items() if count > 1)
+
+    if repeated:
+        raise exc.precondition(
+            "Archive manifest lists a file more than once — refusing to replay it: "
+            + ", ".join(repr(path) for path in repeated)
+        )
+
     for archive_file in manifest.files:
         verify_file(archive_path(src, archive_file.path), archive_file.sha256)
 
