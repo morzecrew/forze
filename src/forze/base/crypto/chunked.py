@@ -50,6 +50,11 @@ DEFAULT_CHUNK_SIZE = 1 << 20
 MAX_CHUNK_SIZE = (1 << 32) - 1
 """Largest declarable chunk size (the u32 ceiling)."""
 
+DEFAULT_MAX_CHUNK_SIZE = 64 << 20
+"""Default ceiling on a chunk size (64 MiB): the largest one a writer emits, and the
+largest declared chunk size a reader accepts unless raised. A reader holds at most one
+chunk of this size per frame."""
+
 _MAX_TAG_OVERHEAD = 256
 """Generous upper bound on an AEAD's per-chunk ciphertext expansion (tag) over the
 plaintext. A frame's ciphertext is ``chunk_size + tag``; anything beyond
@@ -147,12 +152,12 @@ def _put_var(parts: list[bytes], length_struct: struct.Struct, payload: bytes) -
 # ....................... #
 
 
-def _check_chunk_size(chunk_size: int) -> None:
-    """Refuse a chunk size outside ``[1, MAX_CHUNK_SIZE]`` — the range every writer emits."""
+def _check_chunk_size(chunk_size: int, max_chunk_size: int = MAX_CHUNK_SIZE) -> None:
+    """Refuse a chunk size outside ``[1, max_chunk_size]``."""
 
-    if chunk_size < 1 or chunk_size > MAX_CHUNK_SIZE:
+    if chunk_size < 1 or chunk_size > max_chunk_size:
         raise exc.validation(
-            f"Chunk size must be in [1, {MAX_CHUNK_SIZE}], got {chunk_size}",
+            f"Chunk size must be in [1, {max_chunk_size}], got {chunk_size}",
             code="core.crypto.chunked_bad_chunk_size",
         )
 
@@ -262,8 +267,11 @@ def _try_take_var(
 # ....................... #
 
 
-def _try_parse_header(blob: bytes | bytearray, offset: int = 0) -> tuple[ChunkedHeader, int] | None:
-    """Parse a header at *offset*; ``None`` when incomplete, raising when malformed."""
+def _try_parse_header(
+    blob: bytes | bytearray, offset: int = 0, *, max_chunk_size: int = DEFAULT_MAX_CHUNK_SIZE
+) -> tuple[ChunkedHeader, int] | None:
+    """Parse a header at *offset*; ``None`` when incomplete, raising when malformed or when
+    it declares a chunk size above *max_chunk_size*."""
 
     if len(blob) - offset < _HEADER.size:
         return None
@@ -300,7 +308,7 @@ def _try_parse_header(blob: bytes | bytearray, offset: int = 0) -> tuple[Chunked
 
     alg_raw, key_id_raw, key_version_raw, wrapped_dek = fields
     chunk_size = int.from_bytes(cs_bytes, "big")
-    _check_chunk_size(chunk_size)
+    _check_chunk_size(chunk_size, max_chunk_size)
 
     try:
         alg = alg_raw.decode("utf-8")
@@ -370,18 +378,22 @@ def _try_parse_frame(
 # ....................... #
 
 
-def unpack_chunked_header(blob: bytes) -> tuple[ChunkedHeader, int]:
+def unpack_chunked_header(
+    blob: bytes, *, max_chunk_size: int = DEFAULT_MAX_CHUNK_SIZE
+) -> tuple[ChunkedHeader, int]:
     """Parse a chunked header from the start of *blob*, returning ``(header, header_len)``.
 
     Random-access counterpart to :meth:`ChunkedStreamReader.take_header`: the caller has
     fetched at least the header region, so an incomplete buffer is a truncation error.
 
+    :param max_chunk_size: The largest declared chunk size accepted. Raise it to read a
+        stream written with a larger chunk.
     :raises CoreException: ``validation`` when *blob* is not a chunked stream, uses an
-        unsupported scheme, declares a chunk size outside ``[1, MAX_CHUNK_SIZE]``, or is
-        truncated/malformed.
+        unsupported scheme, declares a chunk size outside ``[1, max_chunk_size]``
+        (``chunked_bad_chunk_size``), or is truncated/malformed.
     """
 
-    parsed = _try_parse_header(blob, 0)
+    parsed = _try_parse_header(blob, 0, max_chunk_size=max_chunk_size)
 
     if parsed is None:
         raise exc.validation(
@@ -464,6 +476,11 @@ class ChunkedStreamReader:
     Structural parsing only — decryption is :func:`open_chunk`.
     """
 
+    max_chunk_size: int = attrs.field(default=DEFAULT_MAX_CHUNK_SIZE, kw_only=True)
+    """The largest declared chunk size the header may carry
+    (``chunked_bad_chunk_size`` above it). Raise it to read a stream written with a
+    larger chunk."""
+
     _buf: bytearray = attrs.field(factory=bytearray, init=False, repr=False)
     _header_taken: bool = attrs.field(default=False, init=False)
     _max_ciphertext: int | None = attrs.field(default=None, init=False)
@@ -481,7 +498,7 @@ class ChunkedStreamReader:
         if self._header_taken:
             raise exc.internal("Chunked header already taken from this reader")
 
-        parsed = _try_parse_header(self._buf, 0)
+        parsed = _try_parse_header(self._buf, 0, max_chunk_size=self.max_chunk_size)
 
         if parsed is None:
             return None

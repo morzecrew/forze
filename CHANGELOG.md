@@ -21,7 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
-- **Chunked encrypted objects are read within their declared chunk size.** A header declaring a chunk size of zero is refused, a ranged download refuses a frame larger than the chunk size, and archive import bounds each frame by the chunk size its manifest records. `ArchiveSealer` refuses a `chunk_size` below 1.
+- **Chunked ciphertext is read within a chunk-size ceiling** (**Breaking** for chunks over 64 MiB). An encrypted object or sealed archive declaring a chunk size of 0 or over `max_chunk_size` (64 MiB) is refused; writers cap `chunk_size` there. For larger chunks, raise it on `CryptoDepsModule` or `ArchiveImporter`.
 
 - **A searchable value that fails to authenticate raises instead of reading as plaintext**, if shaped like its ciphertext: base64 of at least 17 bytes, not hex digits alone. Other values still read as legacy plaintext by default (**Breaking** for legacy plaintext of that shape: rewrite it before upgrading).
 

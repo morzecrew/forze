@@ -10,6 +10,7 @@ live in integration packages.
 from .aead import Aead, KeyedAead, bind_aead
 from .chunked import (
     DEFAULT_CHUNK_SIZE,
+    DEFAULT_MAX_CHUNK_SIZE,
     MAX_CHUNK_SIZE,
     ChunkedHeader,
     ChunkedStreamReader,
@@ -37,6 +38,7 @@ from .envelope import (
 __all__ = [
     "ENVELOPE_B64_PREFIX",
     "DEFAULT_CHUNK_SIZE",
+    "DEFAULT_MAX_CHUNK_SIZE",
     "MAX_CHUNK_SIZE",
     "Aead",
     "AesGcmAead",

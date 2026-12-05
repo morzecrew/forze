@@ -192,7 +192,11 @@ S3StorageConfig(bucket="uploads", encrypt=True)
 
 The flag covers streaming too: `upload_stream` seals the object chunk by chunk
 in bounded memory, and `download_range` on such an object decrypts only the
-chunks the range covers. An object uploaded whole is a single sealed blob, so it
+chunks the range covers. A chunk holds at most 64 MiB (`chunk_size` defaults to
+1 MiB), and a read refuses an object whose header declares more with
+`core.crypto.chunked_bad_chunk_size`. To read an object written with a larger
+chunk, raise `max_chunk_size` on `CryptoDepsModule` (or the `Keyring`) to cover
+it. An object uploaded whole is a single sealed blob, so it
 cannot be sliced — read it back whole, via `download` or `download_stream`.
 
 ### Outbox and inbox

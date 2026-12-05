@@ -40,6 +40,7 @@ from forze.application.contracts.crypto import (
 from forze.application.contracts.tenancy import TenantIdentity
 from forze.base.crypto import (
     DEFAULT_CHUNK_SIZE,
+    DEFAULT_MAX_CHUNK_SIZE,
     MAX_CHUNK_SIZE,
     Aead,
     ChunkedHeader,
@@ -333,6 +334,12 @@ class Keyring:
     TTL to bound that window: once elapsed, the entry is treated as a miss and the key
     is regenerated / re-unwrapped through the KMS (which re-checks the KEK)."""
 
+    max_chunk_size: int = DEFAULT_MAX_CHUNK_SIZE
+    """The largest chunk size a chunked stream may declare to be read (64 MiB by default):
+    a reader holds up to one chunk per frame. :meth:`encrypt_stream` writes at most the
+    default whatever this is set to. Raise it only to read objects written with a larger
+    chunk."""
+
     # ....................... #
 
     _enc_cache: OrderedDict[str, _ActiveDataKey] = attrs.field(
@@ -375,6 +382,13 @@ class Keyring:
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
+        if not 1 <= self.max_chunk_size <= MAX_CHUNK_SIZE:
+            raise exc.configuration(
+                f"Keyring max_chunk_size must be in [1, {MAX_CHUNK_SIZE}], "
+                f"got {self.max_chunk_size}",
+                code="core.crypto.chunked_bad_chunk_size",
+            )
+
         # A backend that can lock tells this keyring when it does, so no data key cached
         # here outlives the master keys it was unwrapped with.
         if isinstance(self.kms, LockableKeyManagementPort):
@@ -543,11 +557,15 @@ class Keyring:
         One data key is generated for the whole stream and wrapped in the header; each
         re-chunked piece is sealed under it with an AAD binding *aad* plus the chunk's
         position and terminator flag.
+
+        :param chunk_size: Plaintext bytes per chunk, in ``[1, DEFAULT_MAX_CHUNK_SIZE]``
+            (``chunked_bad_chunk_size`` outside it), so every reader at its default
+            ceiling can open the stream.
         """
 
-        if chunk_size < 1 or chunk_size > MAX_CHUNK_SIZE:
+        if chunk_size < 1 or chunk_size > DEFAULT_MAX_CHUNK_SIZE:
             raise exc.validation(
-                f"Chunk size must be in [1, {MAX_CHUNK_SIZE}], got {chunk_size}",
+                f"Chunk size must be in [1, {DEFAULT_MAX_CHUNK_SIZE}], got {chunk_size}",
                 code="core.crypto.chunked_bad_chunk_size",
             )
 
@@ -594,7 +612,7 @@ class Keyring:
         carries trailing bytes after it is rejected.
         """
 
-        reader = ChunkedStreamReader()
+        reader = ChunkedStreamReader(max_chunk_size=self.max_chunk_size)
         header: ChunkedHeader | None = None
         dek: bytes | None = None
         index = 0
@@ -673,7 +691,7 @@ class Keyring:
         the KMS unwrap, mirroring :meth:`decrypt_stream`.
         """
 
-        header, header_len = unpack_chunked_header(header_bytes)
+        header, header_len = unpack_chunked_header(header_bytes, max_chunk_size=self.max_chunk_size)
 
         if header.alg != self.aead.algorithm:
             raise exc.validation(

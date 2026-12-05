@@ -17,7 +17,7 @@ from forze.application.contracts.inventory import FrozenSpecRegistry, SpecPlane
 from forze.application.contracts.storage import StorageSpec
 from forze.application.execution import ExecutionRuntime
 from forze.application.execution.context import ExecutionContext
-from forze.base.crypto import DEFAULT_CHUNK_SIZE
+from forze.base.crypto import DEFAULT_CHUNK_SIZE, DEFAULT_MAX_CHUNK_SIZE, MAX_CHUNK_SIZE
 from forze.base.exceptions import exc
 from forze.base.serialization import default_model_codec
 from forze_kits.integrations._logger import logger
@@ -93,6 +93,22 @@ class ArchiveImporter:
     the same list the export's ``FullScope`` was built from), or ``"untenanted"`` for a deployment
     declared tenant-free; import refuses any mismatch, missing and extra alike. ``None`` skips
     the cross-check; refused for a per-tenant archive (its anchor is :attr:`tenant`)."""
+
+    max_chunk_size: int = DEFAULT_MAX_CHUNK_SIZE
+    """The largest chunk size a sealed archive's manifest may record (64 MiB by default):
+    import holds up to one chunk per frame, and refuses a larger one before decrypting anything.
+    :class:`ArchiveSealer` writes at most the default. Raise it only to import an archive sealed
+    with a larger ``chunk_size``."""
+
+    # ....................... #
+
+    def __attrs_post_init__(self) -> None:
+        if not 1 <= self.max_chunk_size <= MAX_CHUNK_SIZE:
+            raise exc.configuration(
+                f"ArchiveImporter max_chunk_size must be in [1, {MAX_CHUNK_SIZE}], "
+                f"got {self.max_chunk_size}",
+                code="core.crypto.chunked_bad_chunk_size",
+            )
 
     # ....................... #
 
@@ -244,6 +260,14 @@ class ArchiveImporter:
             raise exc.precondition(
                 f"Archive was sealed with {enc.algorithm!r}, but the provided sealer uses "
                 f"{self.sealer.aead.algorithm!r}. Import needs the AEAD the archive was written with."
+            )
+
+        if not 1 <= enc.chunk_size <= self.max_chunk_size:
+            raise exc.validation(
+                f"Archive chunk size must be in [1, {self.max_chunk_size}], got {enc.chunk_size}. "
+                "Raise ArchiveImporter(max_chunk_size=...) to import an archive sealed with a "
+                "larger chunk.",
+                code="core.crypto.chunked_bad_chunk_size",
             )
 
         dek = await self.sealer.unwrap(

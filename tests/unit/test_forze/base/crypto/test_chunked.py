@@ -5,6 +5,8 @@ from __future__ import annotations
 import pytest
 
 from forze.base.crypto import (
+    DEFAULT_MAX_CHUNK_SIZE,
+    MAX_CHUNK_SIZE,
     AesGcmAead,
     ChunkedHeader,
     ChunkedStreamReader,
@@ -369,11 +371,36 @@ def test_header_chunk_size_below_the_writer_range_is_refused_on_read() -> None:
     assert ei.value.code == "core.crypto.chunked_bad_chunk_size"
 
 
-def test_header_chunk_size_at_the_writer_bounds_is_read() -> None:
-    for chunk_size in (1, (1 << 32) - 1):
+def test_header_chunk_size_up_to_the_reader_ceiling_is_read() -> None:
+    for chunk_size in (1, DEFAULT_MAX_CHUNK_SIZE):
         packed = _with_chunk_size(pack_chunked_header(_header()), chunk_size)
         parsed, _len = unpack_chunked_header(packed)
         assert parsed.chunk_size == chunk_size
+
+
+def test_header_chunk_size_above_the_reader_ceiling_needs_a_raised_ceiling() -> None:
+    """A declared chunk size above the reader's ceiling is refused by both header readers
+    unless the ceiling is raised to cover it."""
+
+    packed = _with_chunk_size(pack_chunked_header(_header()), MAX_CHUNK_SIZE)
+
+    with pytest.raises(CoreException) as ei:
+        unpack_chunked_header(packed)
+    assert ei.value.code == "core.crypto.chunked_bad_chunk_size"
+
+    reader = ChunkedStreamReader()
+    reader.feed(packed)
+    with pytest.raises(CoreException) as ei:
+        reader.take_header()
+    assert ei.value.code == "core.crypto.chunked_bad_chunk_size"
+
+    parsed, _len = unpack_chunked_header(packed, max_chunk_size=MAX_CHUNK_SIZE)
+    assert parsed.chunk_size == MAX_CHUNK_SIZE
+
+    raised = ChunkedStreamReader(max_chunk_size=MAX_CHUNK_SIZE)
+    raised.feed(packed)
+    header = raised.take_header()
+    assert header is not None and header.chunk_size == MAX_CHUNK_SIZE
 
 
 def test_chunk_frame_stride_bounds_a_frame_by_the_chunk_size() -> None:

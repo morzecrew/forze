@@ -27,7 +27,7 @@ import attrs
 from forze.application.contracts.crypto import DataKey, KeyManagementPort, KeyRef
 from forze.base.crypto import (
     DEFAULT_CHUNK_SIZE,
-    MAX_CHUNK_SIZE,
+    DEFAULT_MAX_CHUNK_SIZE,
     Aead,
     AesGcmAead,
     chunk_frame_stride,
@@ -74,9 +74,10 @@ class ArchiveSealer:
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
-        if not 1 <= self.chunk_size <= MAX_CHUNK_SIZE:
+        if not 1 <= self.chunk_size <= DEFAULT_MAX_CHUNK_SIZE:
             raise exc.configuration(
-                f"ArchiveSealer chunk_size must be in [1, {MAX_CHUNK_SIZE}], got {self.chunk_size}",
+                f"ArchiveSealer chunk_size must be in [1, {DEFAULT_MAX_CHUNK_SIZE}], "
+                f"got {self.chunk_size}",
                 code="core.crypto.chunked_bad_chunk_size",
             )
 
