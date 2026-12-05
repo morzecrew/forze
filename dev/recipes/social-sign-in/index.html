@@ -7113,7 +7113,8 @@ callback, where the session is.</p>
 <li>Only the <code>id_token</code> is a JWT the verifier accepts — the providers' opaque
   <code>access_token</code> / <code>refresh_token</code> are not bearer credentials for your API.</li>
 <li>Issuer, <abbr title="JSON Web Key Set">JWKS</abbr>, and audience defaults are baked into each preset; override them on
-  the config only for non-standard deployments.</li>
+  the config only for non-standard deployments. An overridden endpoint must be
+  <code>https</code> (plain <code>http</code> only on a loopback host).</li>
 <li>VK is the exception on verification: VK ID publishes no <abbr title="JSON Web Key Set">JWKS</abbr>, so the VK preset
   validates the <code>id_token</code> by server-side introspection at VK's <code>public_info</code>
   endpoint (trust comes from TLS to <code>id.vk.ru</code>) instead of a local signature check.</li>

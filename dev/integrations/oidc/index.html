@@ -7086,8 +7086,10 @@ every issuer:</p>
   yourself, so a remote file cannot widen the allowlist. It does trust the document
   for endpoint locations, which may sit on other hosts than the issuer (Google's do);
   when that trust is not acceptable, pin the endpoints by hand.</li>
-<li>Discovery, introspection and whoami endpoints must be <code>https</code> (plain <code>http</code> only
-  on a loopback host); redirects are not followed.</li>
+<li>Discovery, <abbr title="JSON Web Key Set">JWKS</abbr>, introspection and whoami endpoints must be <code>https</code> (plain <code>http</code>
+  only on a loopback host), and so must a vendor preset's token, <abbr title="JSON Web Key Set">JWKS</abbr> and
+  <code>public_info</code> endpoints. Discovery, introspection and whoami do not follow
+  redirects.</li>
 <li>Introspection and whoami fail closed. An inactive, revoked, expired, foreign-issuer
   or foreign-audience token is an authentication failure with one shape
   (<code>invalid_oidc_token</code>; <code>invalid_session_token</code> for whoami), and so is a time claim
@@ -7112,8 +7114,11 @@ every issuer:</p>
 <li>Kratos lets users edit their own <code>traits</code>: read roles from <code>metadata</code>
   (<code>metadata_public</code>, admin-written), never from <code>traits</code>. <code>_forze.email</code> is not
   proof the user owns the address.</li>
-<li><code>JwksKeyProvider</code>'s <code>cache_ttl</code> and <code>timeout</code> are <code>timedelta</code>s. Issuer and
-  audience are required by default.</li>
+<li><code>JwksKeyProvider</code>'s <code>cache_ttl</code> and <code>timeout</code> are <code>timedelta</code>s. A key the IdP
+  removes from its <abbr title="JSON Web Key Set">JWKS</abbr> stops verifying within <code>cache_ttl</code> (5 minutes by default).
+  A <abbr title="JSON Web Key Set">JWKS</abbr> that cannot be fetched past <code>cache_ttl</code> fails verification, and the fetch
+  is retried at most every 30 s. <code>cache_keys</code> is deprecated and has no effect.
+  Issuer and audience are required by default.</li>
 <li><code>require_nonce=True</code> (on the verifier or <code>OidcIdpPreset</code>) rejects tokens
   missing a <code>nonce</code> claim — presence-only; bind the nonce <em>value</em> in your
   callback handler with <code>verify_id_token_nonce</code>.</li>
