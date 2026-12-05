@@ -19,6 +19,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - ...
 
+### Security
+
+- **Kafka `SSL` and `SASL_SSL` connect over verified TLS.** Every producer, consumer and admin client checks the broker's certificate and hostname against the system trust store, or against a PEM CA file named by the new `ssl_cafile` on `KafkaConfig` and `KafkaSettings`.
+
 ## [0.27.0] - 2026-12-05
 
 ### Added
