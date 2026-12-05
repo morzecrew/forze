@@ -172,12 +172,13 @@ from forze.application.integrations.authz import (
     check_permission_providers,
     check_provider_timeout,
 )
-from forze.application.integrations.crypto import DeterministicFieldCipher, Keyring
+from forze.application.integrations.crypto import Keyring
 from forze.base.exceptions import exc
 from forze.base.primitives import MappingConverter, StrKey, StrKeyMapping
 from forze_mock.adapters import (
     MockAnalyticsRegistry,
     MockDerivedRegistry,
+    MockDeterministicFieldCipher,
     MockDynamicReadRegistry,
     MockHttpRegistry,
     MockInferenceRegistry,
@@ -577,7 +578,7 @@ class MockDepsModule(DepsModule):
             aead=crypto_aead,
             directory=crypto_directory,
         )
-        crypto_deterministic = DeterministicFieldCipher(root=b"mock-deterministic-root-secret!!")
+        crypto_deterministic = MockDeterministicFieldCipher()
 
         resilience_executor = (
             PassthroughResilienceExecutor()

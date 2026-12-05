@@ -10,7 +10,7 @@ from forze_mock.adapters.analytics_resolvers import (
 )
 from forze_mock.adapters.cache import MockCacheAdapter
 from forze_mock.adapters.counter import MockCounterAdapter, MockCounterAdminAdapter
-from forze_mock.adapters.crypto import MockKeyManagement
+from forze_mock.adapters.crypto import MockDeterministicFieldCipher, MockKeyManagement
 from forze_mock.adapters.derived_values import (
     MockDerivedRegistry,
     MockDerivedSource,
@@ -109,6 +109,7 @@ __all__ = [
     "MockHttpRegistry",
     "MockCounterAdapter",
     "MockCounterAdminAdapter",
+    "MockDeterministicFieldCipher",
     "MockKeyManagement",
     "MockCacheAdapter",
     "MockIdempotencyAdapter",
