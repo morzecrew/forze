@@ -27,6 +27,7 @@ from forze.application.contracts.domain import drain_domain_events
 from forze.application.contracts.guarantees import (
     NonOverlapping,
     SerializedBy,
+    StorageGuarantee,
     UniqueTogether,
 )
 from forze.application.contracts.querying import QueryFilterExpression, QueryValueCaster
@@ -141,7 +142,7 @@ class MockDocumentCommandMixin(Generic[R, D, C, U]):
         self._check_guarantees(store, pk, row, deferred=current_mvcc_tx() is None)
         store[pk] = row
 
-        if self.spec.guarantees:
+        if self._kept_guarantees():
             self._mark_guarantee_recheck(pk)
             # Recorded when the adapter was built too; again here for a write through a port
             # cached before a `clear()` emptied the record.
@@ -152,6 +153,27 @@ class MockDocumentCommandMixin(Generic[R, D, C, U]):
                 tenant_scoped=self.tenant_aware,
                 check=self._check_guarantees,
             )
+
+    # ....................... #
+
+    def _kept_guarantees(self) -> tuple[StorageGuarantee, ...]:
+        """The declared guarantees, plus a uniqueness for each unique required index.
+
+        A unique required index is not a guarantee, since nothing refuses a store that cannot
+        keep one. But Postgres, Mongo and SQLite each refuse a duplicate on one, so the mock
+        keeps it as the uniqueness it is, or a test that passes here fails there. It holds as
+        their indexes hold it: over every row of the tenant, a soft-deleted one included, with
+        a null counting as one value unless the entry sets ``skip_null``.
+        """
+
+        return (
+            *self.spec.guarantees,
+            *(
+                UniqueTogether(fields=index.fields, skip_null=index.skip_null)
+                for index in self.spec.required_indexes
+                if index.unique
+            ),
+        )
 
     # ....................... #
 
@@ -176,7 +198,7 @@ class MockDocumentCommandMixin(Generic[R, D, C, U]):
         commit recheck calls this with the default, so it judges every guarantee.
         """
 
-        for guarantee in self.spec.guarantees:
+        for guarantee in self._kept_guarantees():
             match guarantee:
                 case UniqueTogether() if deferred or guarantee.holds == "always":
                     self._refuse_duplicate(store, pk, row, guarantee)
@@ -1220,7 +1242,7 @@ class MockDocumentCommandMixin(Generic[R, D, C, U]):
             for pk, row in staged.items():
                 store[pk] = row
 
-                if self.spec.guarantees:
+                if self._kept_guarantees():
                     self._mark_guarantee_recheck(pk)
 
         await drain_domain_events(

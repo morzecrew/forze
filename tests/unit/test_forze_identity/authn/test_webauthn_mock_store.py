@@ -11,6 +11,7 @@ from forze.testing import context_from_deps
 from forze_mock import MockDepsModule, MockState
 from tests.support.webauthn_conformance import (
     run_bound_assertion_scenario,
+    run_concurrent_duplicate_scenario,
     run_concurrent_login_scenario,
     run_enrolment_race_scenario,
     run_paging_scenario,
@@ -34,6 +35,10 @@ async def test_register_log_in_revoke_and_deactivate() -> None:
 
 async def test_concurrent_logins_of_one_passkey() -> None:
     await run_concurrent_login_scenario(_context())
+
+
+async def test_a_concurrent_duplicate_credential_is_refused() -> None:
+    await run_concurrent_duplicate_scenario(_context())
 
 
 async def test_a_list_past_one_page() -> None:
