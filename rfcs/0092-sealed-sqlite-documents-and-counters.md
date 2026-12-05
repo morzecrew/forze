@@ -727,6 +727,7 @@ Each at port build, with `configuration`, unless noted:
 - **Divergence from the mock on unique indexes.** This store refuses a duplicate on a unique
   `required_indexes` entry and the mock does not. A test that passes on the mock can then fail
   here. That is the store being right. The mock catches up in a separate change (row 25).
+  **Closed by #1086.**
 
 ## 10. Unresolved questions
 
