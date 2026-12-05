@@ -123,6 +123,12 @@ def _derive(secret: bytes, label: bytes) -> bytes:
     `CursorTokenSigner.sign`/`verify` (:73, :79) MAC under the v2 key, and
     `CursorTokenCipher.seal`/`open` (:136, :146) seal under it. The raw-secret and SHA-256 keys
     survive only behind `accept_v1`, inside decode.
+  - **A break for direct callers.** The overlap lives in decode, which reads the marker. `seal`,
+    `open`, `sign` and `verify` see a bare body or payload with no marker, so they could tell v1
+    from v2 only by trying keys. They move to v2 at once: a v1 body passed to `open`, or a v1
+    signature to `verify`, fails even while `accept_v1` is on. forze calls them only from the
+    token codec (`cursor_token.py:909`, `:915`, `:970`, `:975`), so only an app that calls them
+    directly is affected, and the CHANGELOG lists it as a breaking change.
   - The AEAD label carries `Aead.algorithm`. A deployment that switches AES-256-GCM to
     ChaCha20-Poly1305 under one secret therefore gets a different key, not the same key under
     another algorithm.
@@ -180,7 +186,8 @@ def _derive(secret: bytes, label: bytes) -> bytes:
   `2.` and `eyJ` prefixes with junk. Decode only ever raises `core.validation`, never another
   exception.
 - **Overlap.** A v1 token minted by the previous release opens under `accept_v1=True`. The
-  same token is refused once the switch is off.
+  same token is refused once the switch is off. A v1 body passed straight to `open`, and a v1
+  signature straight to `verify`, fail under `accept_v1=True`, which pins the documented break.
 
 ## 7. Docs
 
@@ -202,6 +209,9 @@ def _derive(secret: bytes, label: bytes) -> bytes:
   any cursor-key change. Row 5 records the alternative.
 - **An app pins v1 tokens in tests or fixtures.** They stop decoding once the overlap ends.
   Mitigation: the CHANGELOG notice and the overlap release itself.
+- **An app calls `open` or `verify` directly.** It gets no overlap: a v1 body or signature fails at
+  once (row 9). Accepted, since forze itself never does and an overlap there would need trial
+  keys. Mitigation: the CHANGELOG lists it as a breaking change.
 - **Labels drift in a later refactor.** Every existing cursor would silently fail. Mitigation:
   the pinned derivation vectors in §6.
 
@@ -221,6 +231,7 @@ None blocking. Rows 6 and 7 are demand-gated by design, not open.
 | 6 | `ASSUMED` | No cursor TTL in this RFC. A token is already bound to its query by `CursorBinding`, and a TTL adds a clock dependency to stateless pagination for no reported need. If wanted later, an authenticated issued-at field can be added compatibly, because decode ignores payload keys it does not know. Demand-gated. |
 | 7 | `ASSUMED` | No `previous_secret` overlap for rotating the cursor secret. The docs define rotation as a hard cutover with a one-time 422, which suits query state. Demand-gated. |
 | 8 | `ASSUMED` | No new error codes. Every refusal remains the uniform `core.validation` "Invalid cursor token", so a failure discloses nothing about which check failed. |
+| 9 | `ASSUMED` | The overlap covers tokens, through `decode_keyset_v1`, and not the public `seal`/`open`/`sign`/`verify` methods. Those see no marker, so they switch to the v2 keys at once, and a v1 body or signature passed to them directly fails even under `accept_v1`. Recorded as a breaking change in the CHANGELOG. An overlap there would need trial keys, which row 2 rules out, and forze calls them only from the codec. |
 
 ## 12. Phasing
 
