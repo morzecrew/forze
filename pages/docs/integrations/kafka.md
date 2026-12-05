@@ -36,7 +36,8 @@ per-tenant cluster instead (with `routed_client_lifecycle_step`).
 ### Settings
 
 `KafkaSettings` holds the seed brokers as a list and joins them into aiokafka's
-`bootstrap_servers` string, alongside the SASL credentials. The delivery guarantees
+`bootstrap_servers` string, alongside the TLS trust (`ssl_cafile`) and the SASL
+credentials. The delivery guarantees
 (`acks`, idempotence) are deliberately not settings — see
 [connection settings](index.md#connection-settings).
 
@@ -72,7 +73,9 @@ lifecycle = LifecyclePlan.from_steps(
 with an **idempotent producer** (broker-side dedup of retried produces), and no
 auto-commit knob at all — the consumer runner commits explicitly, after
 processing. Security is `PLAINTEXT` by default; set `security_protocol` (and the
-`sasl_*` fields) for authenticated clusters.
+`sasl_*` fields) for authenticated clusters. `SSL` and `SASL_SSL` verify the broker's
+certificate and hostname against the system trust store; point `ssl_cafile` at a PEM
+file to trust a private CA instead.
 
 ## What it provides
 
