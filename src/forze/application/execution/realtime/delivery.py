@@ -31,6 +31,7 @@ from forze.application.integrations.realtime import RealtimeMailbox
 from forze.base.exceptions import CoreException, ExceptionKind, exc
 from forze.base.logging import Logger
 from forze.base.primitives import HlcTimestamp, StrKey
+from forze.base.validators import require_bool_flags
 
 from .observability import RealtimeGatewayStats
 
@@ -190,6 +191,11 @@ class RealtimeDelivery:
 
     logger: Logger = _default_logger
     """Where rejections, drops and failed live emits are logged."""
+
+    # ....................... #
+
+    def __attrs_post_init__(self) -> None:
+        require_bool_flags(self, "bind_tenant_from_headers")
 
     # ....................... #
 

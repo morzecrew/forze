@@ -47,6 +47,7 @@ from forze.application.contracts.storage import StorageSpec, UploadedObject
 from forze.base.exceptions import exc
 from forze.base.logging import Logger
 from forze.base.primitives import monotonic, run_cpu, utcnow
+from forze.base.validators import require_bool_flags
 
 from .shared import (
     budget_seconds,
@@ -284,6 +285,8 @@ class SubprocessSandboxConfig:
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
+        require_bool_flags(self, "acknowledge_network_egress")
+
         if self.wall_clock_ceiling <= timedelta():
             raise exc.configuration(
                 "SubprocessSandboxConfig.wall_clock_ceiling must be positive.",

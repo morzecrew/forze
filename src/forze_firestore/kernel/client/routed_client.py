@@ -22,6 +22,7 @@ from forze.application.execution import WiringFinding
 from forze.base.exceptions import exc
 from forze.base.primitives import JsonDict
 from forze.base.primitives.fingerprint import stable_fingerprint
+from forze.base.validators import require_bool_flags
 
 from .client import INSECURE_EMULATOR_FINDING, FirestoreClient
 from .port import FirestoreClientPort
@@ -62,6 +63,13 @@ class RoutedFirestoreClient(
         default="Tenant ID is required for routed Firestore access",
         init=False,
     )
+
+    # ....................... #
+
+    def __attrs_post_init__(self) -> None:
+        super().__attrs_post_init__()
+
+        require_bool_flags(self, "allow_insecure_emulator")
 
     # ....................... #
 

@@ -27,6 +27,7 @@ from forze.application.integrations.crypto import is_payload_cipher_missing
 from forze.application.integrations.outbox import decrypt_consumed_payload
 from forze.base.exceptions import CoreException, exc, exception_egress_policy
 from forze.base.primitives import StrKey, uuid4
+from forze.base.validators import require_bool_flags
 
 from .._logger import logger
 from ..inbox import process_with_inbox
@@ -226,6 +227,8 @@ class CommitStreamGroupConsumer[M]:
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
+        require_bool_flags(self, "bind_tenant_from_headers")
+
         if self.max_attempts < 1:
             raise exc.configuration("max_attempts must be >= 1")
 

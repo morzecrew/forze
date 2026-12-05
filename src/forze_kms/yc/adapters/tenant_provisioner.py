@@ -15,6 +15,7 @@ from typing import final
 import attrs
 
 from forze.application.contracts.tenancy import TenantIdentity, TenantProvisionerPort
+from forze.base.validators import require_bool_flags
 
 from ..kernel.client import YcKmsClientPort
 from .key_directory import YcKmsKeyDirectory
@@ -47,6 +48,11 @@ class YcKmsTenantProvisioner(TenantProvisionerPort):
 
     allow_deletion: bool = False
     """When ``True``, ``deprovision`` deletes the tenant's key (destructive). Default off."""
+
+    # ....................... #
+
+    def __attrs_post_init__(self) -> None:
+        require_bool_flags(self, "allow_deletion")
 
     # ....................... #
 

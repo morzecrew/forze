@@ -1,0 +1,29 @@
+"""Opt-in flags that relax a guarantee accept only ``True`` or ``False``."""
+
+from typing import Any
+
+import pytest
+
+from forze_cli.ops import AnonymousIdentity, OpsApp
+from tests.support import ops_cli_app as sample
+from tests.support.opt_in_flags import assert_flag_takes_only_a_bool, flag_case
+
+pytestmark = pytest.mark.unit
+
+# ----------------------- #
+
+
+@pytest.mark.parametrize(
+    ("cls", "flag", "required"),
+    [
+        flag_case(
+            OpsApp,
+            "include_writes",
+            registry=sample.REGISTRY,
+            runtime=sample.runtime,
+            identity=AnonymousIdentity(),
+        ),
+    ],
+)
+def test_flag_takes_only_a_bool(cls: Any, flag: str, required: dict[str, Any]) -> None:
+    assert_flag_takes_only_a_bool(cls, flag, required)

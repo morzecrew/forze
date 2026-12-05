@@ -19,6 +19,7 @@ from forze.application.execution.context import (
     InvocationSurface,
 )
 from forze.application.execution.ingress import mint_invocation_metadata
+from forze.base.validators import require_bool_flags
 
 from ._routes import path_is_listed
 from .address import FORWARDED_FOR_HEADER, TrustedProxies, client_address
@@ -123,6 +124,11 @@ class InvocationMetadataMiddleware:
             lambda self: TrustedProxies.parse(self.trusted_proxies), takes_self=True
         ),
     )
+
+    # ....................... #
+
+    def __attrs_post_init__(self) -> None:
+        require_bool_flags(self, "allow_raw_websockets")
 
     # ....................... #
 

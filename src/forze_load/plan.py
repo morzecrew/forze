@@ -15,6 +15,7 @@ import attrs
 import httpx
 
 from forze.base.exceptions import exc
+from forze.base.validators import require_bool_flags
 
 from ._target import require_path
 from .auth import Auth, AuthSession, HeadersFn
@@ -301,6 +302,11 @@ class LoadPlan:
 
     seed: int = 0
     """Seed for scenario picks, arrivals and :attr:`Call.rng`."""
+
+    # ....................... #
+
+    def __attrs_post_init__(self) -> None:
+        require_bool_flags(self, "allow_writes")
 
 
 # ....................... #

@@ -36,6 +36,7 @@ from forze.application.contracts.authz.value_objects import (
 from forze.application.integrations.authz import DEFAULT_PROVIDER_TIMEOUT, derive_permissions
 from forze.base.exceptions import exc
 from forze.base.primitives import utcnow, uuid7
+from forze.base.validators import require_bool_flags
 from forze_mock.state import MockState
 
 if TYPE_CHECKING:
@@ -219,6 +220,11 @@ class MockDelegationPort(DelegationPort):
     route: str = "main"
     allow_by_default: bool = False
 
+    def __attrs_post_init__(self) -> None:
+        require_bool_flags(self, "allow_by_default")
+
+    # ....................... #
+
     async def may_act(
         self,
         actor_id: UUID,
@@ -279,6 +285,11 @@ class MockAuthzDecisionPort(AuthzDecisionPort):
 
     ctx: ExecutionContext | None = None
     """The execution context providers read through; set when there are providers."""
+
+    # ....................... #
+
+    def __attrs_post_init__(self) -> None:
+        require_bool_flags(self, "allow_by_default")
 
     # ....................... #
 
@@ -362,6 +373,11 @@ class MockAuthzScopePort(AuthzScopePort):
     """
 
     allow_sensitive_by_default: bool = False
+
+    def __attrs_post_init__(self) -> None:
+        require_bool_flags(self, "allow_sensitive_by_default")
+
+    # ....................... #
 
     async def scope_document(
         self,

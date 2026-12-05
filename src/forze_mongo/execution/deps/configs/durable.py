@@ -6,6 +6,7 @@ import attrs
 
 from forze.application.contracts.resolution import RelationSpec, coerce_relation_spec
 from forze.application.contracts.tenancy import TenantAwareIntegrationConfig
+from forze.base.validators import require_bool_flags
 
 # ----------------------- #
 
@@ -64,6 +65,11 @@ class MongoDurableRunConfig(TenantAwareIntegrationConfig):
     not just visibility — all are tenant-scoped and unfenced, so anyone who can resolve this
     key can stop, requeue or delete any run their tenant can list.
     """
+
+    # ....................... #
+
+    def __attrs_post_init__(self) -> None:
+        require_bool_flags(self, "admin")
 
 
 # ....................... #

@@ -17,6 +17,7 @@ from forze.application.execution.context import (
     ExecutionContextFactory,
 )
 from forze.base.exceptions import CoreException, ExceptionKind, exc
+from forze.base.validators import require_bool_flags
 
 from ..exceptions import build_core_exception_response
 from ..security import AuthnRequirement, resolve_authn_ingress, resolve_tenant_identity
@@ -133,6 +134,11 @@ class SecurityContextMiddleware:
     :func:`~forze_fastapi.run_startup_checks`) fails the boot on that, on a bypassed path
     that serves a generated operation route, and on the two middlewares carrying different
     sets."""
+
+    # ....................... #
+
+    def __attrs_post_init__(self) -> None:
+        require_bool_flags(self, "trust_tenant_header", "allow_raw_websockets")
 
     # ....................... #
 

@@ -54,6 +54,7 @@ from forze.application.contracts.tenancy.routed_client_base import RoutedTenantC
 from forze.base.exceptions import exc
 from forze.base.logging import get_logger
 from forze.base.primitives import JsonDict, utcnow, uuid7
+from forze.base.validators import require_bool_flags
 
 from ..kernel.client import MongoClientPort
 from ..kernel.relation import resolve_mongo_named_resource
@@ -148,6 +149,8 @@ class MongoDatabaseTenantProvisioner(TenantProvisionerPort):
         allowed — a shared database with per-tenant collections is a real deployment, and
         this then registers tenants into it — but it may not be paired with a drop.
         """
+
+        require_bool_flags(self, "drop_on_deprovision")
 
         if isinstance(self.client, RoutedTenantClientBase):
             raise exc.configuration(

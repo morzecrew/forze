@@ -15,6 +15,7 @@ from forze.application.execution.ingress import refuse_sensitive, select_operati
 from forze.application.execution.operations import FrozenOperationRegistry
 from forze.base.exceptions import exc
 from forze.base.primitives import StrKey, StrKeyMapping
+from forze.base.validators import require_bool_flags
 
 # ----------------------- #
 
@@ -132,6 +133,11 @@ class OpsApp:
         init=False, default=attrs.Factory(lambda self: _exposure(self), takes_self=True)
     )
     """Exposed command name → operation key."""
+
+    # ....................... #
+
+    def __attrs_post_init__(self) -> None:
+        require_bool_flags(self, "include_writes")
 
 
 # ....................... #

@@ -69,6 +69,7 @@ from forze.application.integrations.authn import (
 )
 from forze.base.exceptions import exc
 from forze.base.primitives import StrKey
+from forze.base.validators import require_bool_flags
 from forze.domain.models import BaseDTO, Document
 from forze_identity.authz.application import policy_principal_spec
 from forze_identity.authz.domain.models.policy_principal import ReadPolicyPrincipal
@@ -466,6 +467,11 @@ class ConfigurableMappingTableResolver:
 
     provision_on_first_sight: bool = False
     """Whether the resolver mints new principal ids on unknown subjects."""
+
+    # ....................... #
+
+    def __attrs_post_init__(self) -> None:
+        require_bool_flags(self, "provision_on_first_sight")
 
     # ....................... #
 
@@ -1052,6 +1058,11 @@ class ConfigurableReauthentication:
 
     # ....................... #
 
+    def __attrs_post_init__(self) -> None:
+        require_bool_flags(self, "acknowledge_no_lockout")
+
+    # ....................... #
+
     def __call__(self, ctx: ExecutionContext, spec: AuthnSpec) -> ReauthenticationPort:
         knowledge = (
             self.knowledge
@@ -1366,6 +1377,11 @@ class ConfigurableMfa:
     source_limit: ConfigurableSourceLimit | None = None
     """The module's one source limit, the login's; with :attr:`lockout` and a client address a
     ``password`` factor counts on the login keys' backstops. ``None`` without one."""
+
+    # ....................... #
+
+    def __attrs_post_init__(self) -> None:
+        require_bool_flags(self, "acknowledge_no_lockout")
 
     # ....................... #
 

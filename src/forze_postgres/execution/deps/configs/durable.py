@@ -7,6 +7,7 @@ import attrs
 from forze.application.contracts.resolution import RelationSpec, coerce_relation_spec
 from forze.application.contracts.tenancy import TenantAwareIntegrationConfig
 from forze.base.exceptions import exc
+from forze.base.validators import require_bool_flags
 
 # ----------------------- #
 
@@ -92,6 +93,11 @@ class PostgresDurableRunConfig(TenantAwareIntegrationConfig):
     are tenant-scoped and unfenced, so anyone who can resolve this key can stop, requeue or
     delete any run their tenant can list. Wire it where that is intended.
     """
+
+    # ....................... #
+
+    def __attrs_post_init__(self) -> None:
+        require_bool_flags(self, "admin")
 
 
 # ....................... #

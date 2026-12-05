@@ -23,6 +23,7 @@ from forze.application.execution.resilience.read_retry import retry_read
 from forze.base.exceptions import exc
 from forze.base.primitives import JsonDict
 from forze.base.primitives.owned_temp_path import OwnedTempPath
+from forze.base.validators import require_bool_flags
 
 from .._logger import logger
 from .errors import exc_interceptor
@@ -140,6 +141,11 @@ class BigQueryClient(BigQueryClientPort):
     __api_is_dev: bool = attrs.field(default=False, init=False)
     __session: Any = attrs.field(default=None, init=False)
     __init_lock: asyncio.Lock = attrs.field(factory=asyncio.Lock, init=False)
+
+    # ....................... #
+
+    def __attrs_post_init__(self) -> None:
+        require_bool_flags(self, "allow_insecure_emulator")
 
     # ....................... #
 

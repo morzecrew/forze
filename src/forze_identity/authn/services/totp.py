@@ -10,6 +10,7 @@ import attrs
 
 from forze.base.exceptions import exc
 from forze.base.primitives import secure_random_bytes
+from forze.base.validators import require_bool_flags
 
 from ..domain.models.factors import TotpAlgorithm
 
@@ -55,6 +56,8 @@ class TotpConfig:
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
+        require_bool_flags(self, "acknowledge_plaintext", "acknowledge_no_lockout")
+
         if not isinstance(self.issuer, str) or not self.issuer.strip():
             raise exc.configuration("TotpConfig.issuer must not be empty")
 
