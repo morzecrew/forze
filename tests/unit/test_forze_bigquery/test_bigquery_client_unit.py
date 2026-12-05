@@ -329,3 +329,14 @@ async def test_a_polled_job_returns_its_results() -> None:
         result = await client.run_query("SELECT 7 AS n", timeout=timedelta(seconds=5))
 
     assert result.rows == [{"n": 7}]
+
+
+def test_bigquery_client_emulator_opt_in_cannot_change_after_construction() -> None:
+    import attrs
+
+    from forze_bigquery.kernel.client.client import BigQueryClient
+
+    client = BigQueryClient()
+
+    with pytest.raises(attrs.exceptions.FrozenAttributeError):
+        client.allow_insecure_emulator = True

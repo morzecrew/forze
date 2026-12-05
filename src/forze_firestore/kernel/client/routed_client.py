@@ -49,7 +49,7 @@ class RoutedFirestoreClient(
     secret_ref_for_tenant: Callable[[UUID], SecretRef] | Mapping[UUID, SecretRef]
     tenant_provider: Callable[[], UUID | None]
     max_cached_tenants: int = 100
-    allow_insecure_emulator: bool = False
+    allow_insecure_emulator: bool = attrs.field(default=False, on_setattr=attrs.setters.frozen)
     """Passed to each tenant's :class:`FirestoreClient`: accept a non-loopback
     ``FIRESTORE_EMULATOR_HOST``, reached without TLS or credentials. A finding a production
     posture refuses (:meth:`posture_findings`)."""

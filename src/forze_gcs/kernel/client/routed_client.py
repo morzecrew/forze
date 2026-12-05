@@ -42,7 +42,7 @@ class RoutedGCSClient(RoutedObjectStorageClientBase[GCSClient], GCSClientPort):
     tenant_provider: Callable[[], UUID | None]
     client_config: GCSConfig | None = None
     max_cached_tenants: int = 100
-    allow_insecure_emulator: bool = False
+    allow_insecure_emulator: bool = attrs.field(default=False, on_setattr=attrs.setters.frozen)
     """Passed to each tenant's :class:`GCSClient`: reach a non-loopback
     ``STORAGE_EMULATOR_HOST`` as an emulator. A finding a production posture refuses
     (:meth:`posture_findings`)."""

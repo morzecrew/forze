@@ -94,7 +94,9 @@ class GcpKmsClient(GcpKmsClientPort):
     :attr:`allow_insecure_emulator`, gets an insecure gRPC channel.
     """
 
-    allow_insecure_emulator: bool = attrs.field(default=False, kw_only=True)
+    allow_insecure_emulator: bool = attrs.field(
+        default=False, kw_only=True, on_setattr=attrs.setters.frozen
+    )
     """Treat a non-loopback ``endpoint`` as a plaintext emulator: no TLS and no
     credentials, with a warning at startup, and a finding a production posture refuses
     (:meth:`posture_findings`). A loopback or ``unix:`` endpoint is always treated that

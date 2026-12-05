@@ -53,7 +53,7 @@ class RoutedBigQueryClient(
     tenant_provider: Callable[[], UUID | None]
     client_config: BigQueryConfig | None = None
     max_cached_tenants: int = 100
-    allow_insecure_emulator: bool = False
+    allow_insecure_emulator: bool = attrs.field(default=False, on_setattr=attrs.setters.frozen)
     """Passed to each tenant's :class:`BigQueryClient`: reach a non-loopback
     ``BIGQUERY_EMULATOR_HOST`` as an emulator. A finding a production posture refuses
     (:meth:`posture_findings`)."""

@@ -174,3 +174,14 @@ def test_a_production_posture_boots_otherwise(allow: bool, env: str | None) -> N
     client = FirestoreClient(allow_insecure_emulator=allow)
 
     build_runtime(FirestoreDepsModule(client=client), posture=_posture(env))
+
+
+def test_firestore_client_emulator_opt_in_cannot_change_after_construction() -> None:
+    import attrs
+
+    from forze_firestore.kernel.client.client import FirestoreClient
+
+    client = FirestoreClient()
+
+    with pytest.raises(attrs.exceptions.FrozenAttributeError):
+        client.allow_insecure_emulator = True

@@ -110,7 +110,9 @@ posture refuses it unless an ``Exempt`` names ``bigquery_client``."""
 class BigQueryClient(BigQueryClientPort):
     """Async BigQuery client backed by :mod:`gcloud.aio.bigquery`."""
 
-    allow_insecure_emulator: bool = attrs.field(default=False, kw_only=True)
+    allow_insecure_emulator: bool = attrs.field(
+        default=False, kw_only=True, on_setattr=attrs.setters.frozen
+    )
     """Reach a non-loopback ``BIGQUERY_EMULATOR_HOST`` as an emulator, without credentials,
     with a warning at startup and a finding a production posture refuses
     (:meth:`posture_findings`). A loopback host is always reached that way. Without this,

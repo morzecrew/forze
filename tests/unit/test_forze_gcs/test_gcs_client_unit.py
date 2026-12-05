@@ -487,3 +487,14 @@ async def test_head_object_include_tags_is_a_free_no_op() -> None:
     assert with_flag == without_flag
     assert dict(with_flag.tags) == {"env": "dev"}
     assert fake_storage.download_metadata.await_count == 2
+
+
+def test_gcs_client_emulator_opt_in_cannot_change_after_construction() -> None:
+    import attrs
+
+    from forze_gcs.kernel.client.client import GCSClient
+
+    client = GCSClient()
+
+    with pytest.raises(attrs.exceptions.FrozenAttributeError):
+        client.allow_insecure_emulator = True

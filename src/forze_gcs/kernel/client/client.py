@@ -150,7 +150,9 @@ class GCSClient(GCSClientPort):
     operations (depth tracking only; teardown happens in :meth:`close`).
     """
 
-    allow_insecure_emulator: bool = attrs.field(default=False, kw_only=True)
+    allow_insecure_emulator: bool = attrs.field(
+        default=False, kw_only=True, on_setattr=attrs.setters.frozen
+    )
     """Reach a non-loopback ``STORAGE_EMULATOR_HOST`` as an emulator, without TLS
     verification or credentials, with a warning at startup and a finding a production
     posture refuses (:meth:`posture_findings`). A loopback host is always reached that way.

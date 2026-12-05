@@ -185,7 +185,9 @@ class _PendingFirestoreTx:
 class FirestoreClient(FirestoreClientPort):
     """Firestore client with re-entrant transaction scopes."""
 
-    allow_insecure_emulator: bool = attrs.field(default=False, kw_only=True)
+    allow_insecure_emulator: bool = attrs.field(
+        default=False, kw_only=True, on_setattr=attrs.setters.frozen
+    )
     """Accept a non-loopback ``FIRESTORE_EMULATOR_HOST``, which the SDK reaches without TLS
     or credentials, with a warning at startup. A loopback host is always accepted; another
     one is refused unless this is set, and setting it is a finding a production posture
