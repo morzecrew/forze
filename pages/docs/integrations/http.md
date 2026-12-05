@@ -290,6 +290,8 @@ The details stay on the exception for your code; a client sees none of them.
   `http_cleartext_credential`, before a byte leaves. Where a sidecar
   terminates TLS, set `HttpServiceConfig(allow_cleartext_credentials=True)`: it warns at
   wiring, and a production posture refuses it unless you exempt `http_service:<name>`.
+  Either way, such an operation never follows a redirect, whatever the client's
+  `follow_redirects` says: a `3xx` answer is refused like any other non-success.
 - When the caller has a [deadline](../running-in-prod/deadlines.md) bound, the adapter
   forwards the remaining budget as an `X-Forze-Deadline-Budget` header so a
   downstream Forze service can inherit it; opt out per service with

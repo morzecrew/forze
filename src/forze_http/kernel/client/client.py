@@ -466,6 +466,7 @@ class HttpClient(HttpClientPort):
         headers: Mapping[str, str] | None = None,
         timeout: float | None = None,
         raise_for_status: bool = True,
+        follow_redirects: bool | None = None,
     ) -> httpx.Response:
         client = self._require_client()
 
@@ -491,6 +492,9 @@ class HttpClient(HttpClientPort):
                 data=data,
                 headers=headers,
                 timeout=request_timeout,
+                follow_redirects=(
+                    httpx.USE_CLIENT_DEFAULT if follow_redirects is None else follow_redirects
+                ),
                 extensions=self.__extensions(),
             ) as streaming:
                 response = await _buffered(streaming, max_bytes)
@@ -515,6 +519,7 @@ class HttpClient(HttpClientPort):
         headers: Mapping[str, str] | None = None,
         timeout: float | None = None,
         raise_for_status: bool = True,
+        follow_redirects: bool | None = None,
     ) -> AsyncGenerator[httpx.Response]:
         client = self._require_client()
         request_timeout = timeout if timeout is not None else httpx.USE_CLIENT_DEFAULT
@@ -528,6 +533,9 @@ class HttpClient(HttpClientPort):
                 data=data,
                 headers=headers,
                 timeout=request_timeout,
+                follow_redirects=(
+                    httpx.USE_CLIENT_DEFAULT if follow_redirects is None else follow_redirects
+                ),
                 extensions=self.__extensions(),
             ) as streaming:
                 # A rejected response is read whole under the same cap as `request`, so the

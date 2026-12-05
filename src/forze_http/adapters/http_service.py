@@ -420,8 +420,7 @@ class HttpServiceAdapter(HttpServicePort):
         headers = governed_headers(self.config, headers)
 
         form = operation.body_encoding == "form"
-
-        return {
+        outgoing: dict[str, Any] = {
             "method": operation.method,
             "url": url,
             "params": query,
@@ -430,6 +429,13 @@ class HttpServiceAdapter(HttpServicePort):
             "headers": headers,
             "timeout": self.config.timeout.total_seconds(),
         }
+
+        if operation.sends_credential:
+            # Only the destination judged gets the credential: a redirect is returned, and
+            # refused as any other non-success answer, never followed.
+            outgoing["follow_redirects"] = False
+
+        return outgoing
 
     # ....................... #
 

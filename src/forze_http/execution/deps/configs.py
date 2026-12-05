@@ -166,7 +166,11 @@ class HttpServiceConfig(TenantAwareIntegrationConfig):
     Without it such an operation is refused at a non-loopback ``http`` destination. Set it where
     a service mesh terminates TLS in a sidecar, so the hop is plaintext and the network is not.
     The opt-in warns at wiring and is reported to a production posture, which refuses it unless
-    the service is exempted with a reason."""
+    the service is exempted with a reason.
+
+    Such an operation never follows a redirect, opted in or not and whatever the client's
+    ``follow_redirects`` says: a ``3xx`` answer is refused like any other non-success, so the
+    credential goes only to the destination that was judged."""
 
     # ....................... #
 

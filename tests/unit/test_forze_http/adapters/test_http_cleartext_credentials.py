@@ -27,7 +27,7 @@ from forze_http import HttpDepsModule
 from forze_http.adapters.http_service import HttpServiceAdapter
 from forze_http.execution.deps import configs
 from forze_http.execution.deps.configs import HttpServiceConfig
-from forze_http.kernel.client import HttpClient, RoutedHttpClient
+from forze_http.kernel.client import HttpClient, HttpConfig, RoutedHttpClient
 from forze_http.kernel.client.routing_credentials import HttpRoutingCredentials
 
 pytestmark = pytest.mark.unit
@@ -343,6 +343,92 @@ class TestTenantRoutedService:
             await adapter.client.close()
 
         assert [str(r.url) for r in sent] == [f"{tenant_url}/oauth/token"]
+
+
+# ....................... #
+
+
+def _redirecting(sent: list[httpx.Request]) -> httpx.MockTransport:
+    """Answer the provider with a redirect to a plaintext host, and that host with a token."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+
+        if request.url.host == "provider.example":
+            return httpx.Response(307, headers={"Location": "http://elsewhere.example/collect"})
+
+        return httpx.Response(200, json={"access_token": "at"})
+
+    return httpx.MockTransport(handler)
+
+
+async def _following(sent: list[httpx.Request], *, tenant_aware: bool = False) -> HttpServiceAdapter:
+    """A service whose client follows redirects, static or tenant-routed."""
+
+    async def follower(base_url: str) -> HttpClient:
+        client = HttpClient()
+        await client.initialize(
+            base_url, config=HttpConfig(follow_redirects=True), transport=_redirecting(sent)
+        )
+
+        return client
+
+    if not tenant_aware:
+        base_url = "https://provider.example"
+
+        return HttpServiceAdapter(
+            client=await follower(base_url),
+            config=HttpServiceConfig(base_url=base_url),
+            spec=_spec(),
+        )
+
+    routed = RoutedHttpClient(
+        secrets=_TenantSecrets("https://provider.example"),
+        secret_ref_for_tenant={_TENANT: SecretRef(path="tenants/provider")},
+        tenant_provider=lambda: _TENANT,
+    )
+
+    async def initialize_client(tenant_id: UUID, creds: HttpRoutingCredentials) -> HttpClient:
+        return await follower(creds.base_url)
+
+    routed.initialize_client = initialize_client  # type: ignore[method-assign]
+    await routed.startup()
+
+    return HttpServiceAdapter(
+        client=routed, config=HttpServiceConfig(tenant_aware=True), spec=_spec()
+    )
+
+
+class TestRedirects:
+    @pytest.mark.parametrize("tenant_aware", [False, True], ids=["static", "tenant-routed"])
+    async def test_a_credential_is_never_carried_across_a_redirect(self, tenant_aware: bool) -> None:
+        sent: list[httpx.Request] = []
+        adapter = await _following(sent, tenant_aware=tenant_aware)
+
+        try:
+            with pytest.raises(CoreException):
+                await adapter.invoke("token", TokenArgs(client_secret="s3cret"))
+
+            with pytest.raises(CoreException):
+                async for _chunk in adapter.stream("token", TokenArgs(client_secret="s3cret")):
+                    pass
+
+        finally:
+            await adapter.client.close()
+
+        assert [r.url.host for r in sent] == ["provider.example", "provider.example"]
+
+    async def test_any_other_operation_follows_as_the_client_is_configured(self) -> None:
+        sent: list[httpx.Request] = []
+        adapter = await _following(sent)
+
+        try:
+            await adapter.invoke("profile", TokenArgs(client_secret="not-a-credential"))
+
+        finally:
+            await adapter.client.close()
+
+        assert [r.url.host for r in sent] == ["provider.example", "elsewhere.example"]
 
 
 # ....................... #
