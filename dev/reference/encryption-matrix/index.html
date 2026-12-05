@@ -6245,6 +6245,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#constructions" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Constructions
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#not-encrypted" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -6260,6 +6271,17 @@
     <span class="md-ellipsis">
       <span class="md-typeset">
         Keys &amp; enforcement
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#crypto-census" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Crypto census
       </span>
     </span>
   </a>
@@ -6861,6 +6883,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#constructions" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Constructions
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#not-encrypted" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -6876,6 +6909,17 @@
     <span class="md-ellipsis">
       <span class="md-typeset">
         Keys &amp; enforcement
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#crypto-census" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Crypto census
       </span>
     </span>
   </a>
@@ -6982,7 +7026,8 @@
 <p>The narrative is in <a href="../../identity-tenancy-enc/encryption/">Encryption</a>; this is the
 exhaustive surface. Forze uses envelope encryption — a <abbr title="Key Management Service">KMS</abbr>-held KEK wraps short-lived
 DEKs; every ciphertext is an <code>EncryptedEnvelope</code> bound to associated data (<abbr title="Additional Authenticated Data">AAD</abbr>), which
-includes the tenant wherever the surface has one. Coverage is <strong>opt-in per spec</strong>, except on
+includes the tenant wherever the surface has one. Searchable fields and cursor tokens are the
+exceptions; <a href="#constructions">Constructions</a> names the primitive behind each surface. Coverage is <strong>opt-in per spec</strong>, except on
 the <a href="#sealed-by-default">stores that seal by default</a>, and <strong>fail-closed</strong>: a surface that
 marks something for encryption but finds no keyring refuses to persist plaintext.</p>
 <h2 id="field-level-surfaces-one-shared-policy">Field-level surfaces (one shared policy)<a class="headerlink" href="#field-level-surfaces-one-shared-policy" title="Permanent link">&para;</a></h2>
@@ -7006,6 +7051,9 @@ table.</p>
 <th><code>searchable</code></th>
 <th><code>binds_record_id</code></th>
 <th>Fail-closed code</th>
+<th>Purpose</th>
+<th>Primitive and strength</th>
+<th>Evidence</th>
 </tr>
 </thead>
 <tbody>
@@ -7015,6 +7063,9 @@ table.</p>
 <td>yes</td>
 <td>yes (randomized fields only)</td>
 <td><code>&lt;backend&gt;.document.encryption_wiring</code> (<code>postgres</code>, <code>mongo</code>, <code>firestore</code>, <code>mock</code>)</td>
+<td><code>aead_storage</code>; <code>deterministic</code> for <code>searchable</code></td>
+<td><a href="#constructions">envelope AEAD</a>; <a href="#constructions">field SIV</a> for <code>searchable</code></td>
+<td>configured</td>
 </tr>
 <tr>
 <td>Search</td>
@@ -7022,6 +7073,9 @@ table.</p>
 <td>yes (rewrites equality filters)</td>
 <td>inherited</td>
 <td><code>core.search.encryption_wiring</code></td>
+<td><code>aead_storage</code>; <code>deterministic</code> for <code>searchable</code></td>
+<td><a href="#constructions">envelope AEAD</a>; <a href="#constructions">field SIV</a> for <code>searchable</code></td>
+<td>configured</td>
 </tr>
 <tr>
 <td>Analytics / warehouse</td>
@@ -7029,6 +7083,9 @@ table.</p>
 <td>yes (equality only)</td>
 <td>with <code>sealed_by</code> only — each query returns the document's <code>id</code>; <strong>rejected</strong> otherwise (ingested rows have no id)</td>
 <td><code>core.analytics.encryption_wiring</code></td>
+<td><code>aead_storage</code>; <code>deterministic</code> for <code>searchable</code></td>
+<td><a href="#constructions">envelope AEAD</a>; <a href="#constructions">field SIV</a> for <code>searchable</code></td>
+<td>configured</td>
 </tr>
 <tr>
 <td>Graph</td>
@@ -7036,6 +7093,9 @@ table.</p>
 <td>yes</td>
 <td>nodes + key-addressed edges; <strong>rejected</strong> for endpoint-identity edges</td>
 <td><code>core.graph.encryption_wiring</code></td>
+<td><code>aead_storage</code>; <code>deterministic</code> for <code>searchable</code></td>
+<td><a href="#constructions">envelope AEAD</a>; <a href="#constructions">field SIV</a> for <code>searchable</code></td>
+<td>configured</td>
 </tr>
 <tr>
 <td>Procedure params</td>
@@ -7043,6 +7103,9 @@ table.</p>
 <td>yes</td>
 <td><strong>rejected</strong> — params have no stable id</td>
 <td><code>core.procedures.encryption_wiring</code></td>
+<td><code>aead_storage</code>; <code>deterministic</code> for <code>searchable</code></td>
+<td><a href="#constructions">envelope AEAD</a>; <a href="#constructions">field SIV</a> for <code>searchable</code></td>
+<td>configured</td>
 </tr>
 </tbody>
 </table>
@@ -7074,6 +7137,9 @@ table.</p>
 <th>Coverage</th>
 <th>Reach</th>
 <th>Backends</th>
+<th>Purpose</th>
+<th>Primitive and strength</th>
+<th>Evidence</th>
 </tr>
 </thead>
 <tbody>
@@ -7082,48 +7148,90 @@ table.</p>
 <td>whole object or chunked stream (<code>encrypt=True</code>)</td>
 <td>client-side — backend stores only the envelope</td>
 <td>S3, GCS, local directory, mock</td>
+<td><code>aead_storage</code></td>
+<td><a href="#constructions">envelope AEAD</a>, whole or <a href="#constructions">chunked</a></td>
+<td>configured</td>
 </tr>
 <tr>
 <td>Outbox</td>
 <td>whole payload (<code>OutboxEncryptionTier</code>)</td>
 <td><code>none</code> / <code>at_rest</code> (relay decrypts before publish) / <code>end_to_end</code> (consumer decrypts after dedup)</td>
 <td>Postgres / Mongo store → any transport</td>
+<td><code>aead_storage</code></td>
+<td><a href="#constructions">envelope AEAD</a></td>
+<td>configured</td>
 </tr>
 <tr>
 <td>Direct queue / stream / pub-sub</td>
 <td>whole payload</td>
 <td><code>none</code> / <code>end_to_end</code> only (no store, so no <code>at_rest</code>)</td>
 <td>SQS, RabbitMQ, Redis, Kafka, Inngest</td>
+<td><code>aead_storage</code></td>
+<td><a href="#constructions">envelope AEAD</a></td>
+<td>configured</td>
 </tr>
 <tr>
 <td>Idempotency result</td>
 <td>whole cached result (<code>encrypt_result=True</code>)</td>
 <td>at rest (sealed on commit, opened on replay; metadata stays plaintext)</td>
 <td>Redis, Postgres</td>
+<td><code>aead_storage</code></td>
+<td><a href="#constructions">envelope AEAD</a></td>
+<td>configured</td>
 </tr>
 <tr>
 <td>Document cache</td>
 <td>the cached body of a document whose spec field-encrypts, automatically</td>
 <td>at rest in the cache (the early-refresh metadata stays plaintext; the in-process L1 holds live objects)</td>
 <td>Postgres, Mongo, Firestore when a keyring is wired; SQLite always</td>
+<td><code>aead_storage</code></td>
+<td><a href="#constructions">envelope AEAD</a></td>
+<td>configured</td>
 </tr>
 <tr>
 <td>Durable runs and steps</td>
 <td>run input and output (<code>encrypt=True</code> on the run config), step results (<code>encrypt=True</code> on the step config)</td>
 <td>at rest</td>
 <td>Postgres, Mongo</td>
+<td><code>aead_storage</code></td>
+<td><a href="#constructions">envelope AEAD</a></td>
+<td>configured</td>
 </tr>
 <tr>
 <td>Durable events</td>
 <td>whole event payload (<code>DurableFunctionEventSpec(encrypt=True)</code>); the <code>_forze</code> context envelope stays plaintext</td>
 <td>sender to handler — Inngest sees only the sealed payload</td>
 <td>Inngest</td>
+<td><code>aead_storage</code></td>
+<td><a href="#constructions">envelope AEAD</a></td>
+<td>configured</td>
 </tr>
 <tr>
 <td>Temporal payloads</td>
 <td>every workflow and activity payload — inputs, outputs, signals, queries (<code>TemporalConfig(encrypt_payloads=True)</code>)</td>
 <td>client-side — sealed on the wire and in Temporal's datastore</td>
 <td>Temporal</td>
+<td><code>aead_storage</code></td>
+<td><a href="#constructions">envelope AEAD</a></td>
+<td>configured</td>
+</tr>
+<tr>
+<td><a href="../../running-in-prod/portability/">Portable archives</a></td>
+<td>every data file and blob of an export (<code>export_archive(..., sealer=...)</code>)</td>
+<td>at rest — one data key per archive, wrapped by the <abbr title="Key Management Service">KMS</abbr>; the manifest stays plaintext</td>
+<td>local directory</td>
+<td><code>aead_storage</code></td>
+<td><a href="#constructions">chunked envelope AEAD</a></td>
+<td>configured</td>
+</tr>
+<tr>
+<td><a href="../../identity-tenancy-enc/cursor-tokens/">Cursor tokens</a></td>
+<td>the keyset cursor payload (<code>cursor_token_cipher=CursorTokenCipher(secret=...)</code>)</td>
+<td>client-held — the token is opaque to the client</td>
+<td>every keyset-paginated backend</td>
+<td><code>aead_storage</code></td>
+<td><a href="#constructions">cursor cipher</a></td>
+<td>configured</td>
 </tr>
 </tbody>
 </table>
@@ -7165,6 +7273,9 @@ files. Turning sealing off, where it can be turned off at all, takes an explicit
 <th><abbr title="Additional Authenticated Data">AAD</abbr></th>
 <th>Fail-closed code</th>
 <th>Backends</th>
+<th>Purpose</th>
+<th>Primitive and strength</th>
+<th>Evidence</th>
 </tr>
 </thead>
 <tbody>
@@ -7175,6 +7286,9 @@ files. Turning sealing off, where it can be turned off at all, takes an explicit
 <td><code>(tenant, ref)</code></td>
 <td><code>core.configuration</code></td>
 <td>Postgres, Mongo, mock</td>
+<td><code>aead_storage</code></td>
+<td><a href="#constructions">envelope AEAD</a></td>
+<td>configured</td>
 </tr>
 <tr>
 <td>TOTP secrets</td>
@@ -7183,6 +7297,9 @@ files. Turning sealing off, where it can be turned off at all, takes an explicit
 <td>the principal, no tenant — enrolment and login run under different tenants</td>
 <td><code>totp_keyring_missing</code></td>
 <td>the authn module's credential documents</td>
+<td><code>aead_storage</code></td>
+<td><a href="#constructions">envelope AEAD</a></td>
+<td>configured</td>
 </tr>
 <tr>
 <td>SQLite documents and counters</td>
@@ -7191,6 +7308,9 @@ files. Turning sealing off, where it can be turned off at all, takes an explicit
 <td><code>(file, kind, spec, record)</code>, no tenant — the rows are deployment-wide</td>
 <td><code>core.crypto.payload_cipher_missing</code></td>
 <td>SQLite</td>
+<td><code>aead_storage</code>; <code>deterministic</code> and <code>mac</code> for row refs</td>
+<td><a href="#constructions">envelope AEAD</a>; <a href="#constructions">SQLite refs</a></td>
+<td>configured</td>
 </tr>
 <tr>
 <td>Series</td>
@@ -7199,6 +7319,9 @@ files. Turning sealing off, where it can be turned off at all, takes an explicit
 <td><code>(series, tier, instant)</code>, no tenant</td>
 <td><code>core.crypto.payload_cipher_missing</code></td>
 <td>SQLite, mock</td>
+<td><code>aead_storage</code></td>
+<td><a href="#constructions">envelope AEAD</a></td>
+<td>configured</td>
 </tr>
 </tbody>
 </table>
@@ -7208,6 +7331,57 @@ files. Turning sealing off, where it can be turned off at all, takes an explicit
 <li><strong>TOTP, SQLite and series</strong> never pass plaintext through: a sealed TOTP adapter refuses a
   plain row, a SQLite row that does not open is refused and left untouched, and a series
   file that does not open is set aside whole.</li>
+</ul>
+<h2 id="constructions">Constructions<a class="headerlink" href="#constructions" title="Permanent link">&para;</a></h2>
+<p>Each <strong>Primitive and strength</strong> cell above names one of these. <strong>Evidence</strong> reads <code>configured</code>
+everywhere: it records what the code builds when you configure the surface, not something
+observed at runtime.</p>
+<table>
+<thead>
+<tr>
+<th>Construction</th>
+<th>Purpose</th>
+<th>Primitive and strength</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Envelope AEAD</td>
+<td><code>aead_storage</code></td>
+<td>AES-256-GCM by default, or ChaCha20-Poly1305 (<code>CryptoDepsModule(aead=...)</code>). A 32-byte data key from the <abbr title="Key Management Service">KMS</abbr> backend, a fresh 96-bit random nonce per seal, a 128-bit tag. AES-GCM seals only under a 32-byte key, and still opens values written under a 16- or 24-byte key.</td>
+</tr>
+<tr>
+<td>Chunked envelope AEAD</td>
+<td><code>aead_storage</code></td>
+<td>The envelope AEAD per chunk, each chunk bound to its index and to whether it is the last, so reordering and truncation fail to open.</td>
+</tr>
+<tr>
+<td>Field SIV</td>
+<td><code>deterministic</code></td>
+<td>AES-256-SIV under a 64-byte key per tenant and field, derived by HKDF-SHA256 from a <code>deterministic_root</code> of at least 32 bytes.</td>
+</tr>
+<tr>
+<td>SQLite refs</td>
+<td><code>deterministic</code>, <code>mac</code></td>
+<td>A row's id is sealed by AES-SIV and a counter's key is an HMAC-SHA256, both under a 32-byte key the file keeps sealed by the keyring. With a 32-byte key, AES-SIV is AES-128-SIV.</td>
+</tr>
+<tr>
+<td>Cursor cipher</td>
+<td><code>aead_storage</code>, <code>kdf</code></td>
+<td>The envelope AEAD (AES-256-GCM by default) under a 32-byte key derived as SHA-256 of the static <code>secret</code> (at least 32 bytes) and a fixed label. No <abbr title="Key Management Service">KMS</abbr> is involved.</td>
+</tr>
+<tr>
+<td>Key wrap</td>
+<td><code>key_wrap</code></td>
+<td>The data key is wrapped by the backend's KEK. AWS <abbr title="Key Management Service">KMS</abbr>, Google Cloud <abbr title="Key Management Service">KMS</abbr>, Yandex Cloud <abbr title="Key Management Service">KMS</abbr> and Vault Transit hold the KEK themselves. <code>LocalKeyManagement</code> wraps with AES-256-GCM under an HKDF-SHA256 subkey of a 32-byte master key, with a fresh 32-byte salt per wrap.</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li><strong>Server-side encryption</strong> is the storage backend's own, set per route — <code>S3StorageConfig.sse</code>
+  (<abbr title="Server-Side Encryption">SSE</abbr>-S3 or <abbr title="Server-Side Encryption">SSE</abbr>-<abbr title="Key Management Service">KMS</abbr>) or <code>GCSStorageConfig.kms_key_name</code> (<abbr title="Customer-Managed Encryption Keys">CMEK</abbr>). Forze passes the setting to
+  the backend and runs no cipher for it, so it has no construction here and does not count
+  toward <code>required_encryption</code>. It combines with client-side <code>encrypt=True</code>.</li>
 </ul>
 <h2 id="not-encrypted">Not encrypted<a class="headerlink" href="#not-encrypted" title="Permanent link">&para;</a></h2>
 <table>
@@ -7253,7 +7427,9 @@ files. Turning sealing off, where it can be turned off at all, takes an explicit
   data. (<code>DataKey.key_version</code> records the version only where the provider reports one.)
   The self-hosted <code>LocalKeyManagement</code> is the exception by design: it wraps under
   operator-supplied 32-byte master keys held <strong>in the process</strong>, so your secret delivery is
-  its whole trust model. It has no key versions, so rotation is by key replacement, and the
+  its whole trust model. <code>PassphraseKeyFile</code> keeps those keys on disk sealed with AES-256-GCM
+  under an Argon2id key derived from an operator passphrase (t=3, p=4, 256 MiB by default).
+  <code>LocalKeyManagement</code> has no key versions, so rotation is by key replacement, and the
   overlap needs the outgoing key kept in the key map (not just the directory) until the
   sweep finishes.</p>
 <table>
@@ -7303,6 +7479,68 @@ files. Turning sealing off, where it can be turned off at all, takes an explicit
   generation, unwraps, and cache hit/miss.</p>
 </li>
 </ul>
+<h2 id="crypto-census">Crypto census<a class="headerlink" href="#crypto-census" title="Permanent link">&para;</a></h2>
+<p>Forze keeps a census of every direct cryptographic call in its own source, in
+<a href="https://github.com/morzecrew/forze/blob/main/tests/unit/crypto_census.toml"><code>tests/unit/crypto_census.toml</code></a>. A row names a function and the primitives it calls, the purpose
+they serve, the algorithm, the key size the code actually uses, and whether an external protocol,
+such as TOTP or WebAuthn, fixes the construction. A quality check fails when a call has
+no row, a row has no call, or a row's primitives no longer match the code. The census describes
+forze's source, not your deployment, and is not part of the installed package.</p>
+<p>A row's <code>findings</code> are recorded classifications, not vulnerabilities:</p>
+<table>
+<thead>
+<tr>
+<th>Code</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>hash-as-kdf</code></td>
+<td>A key derived with SHA-256 or HMAC rather than HKDF.</td>
+</tr>
+<tr>
+<td><code>short-floor</code></td>
+<td>A configurable length floor below 32 bytes, where every default is 32.</td>
+</tr>
+<tr>
+<td><code>aes-128-siv</code></td>
+<td>AES-SIV under a 32-byte key, which is AES-128-SIV, where other SIV sites use AES-256-SIV.</td>
+</tr>
+<tr>
+<td><code>secret-input-fast-hash</code></td>
+<td>Secret material reaches a cheap one-way function whose output stays in process memory.</td>
+</tr>
+<tr>
+<td><code>guessable-digest</code></td>
+<td>An unkeyed digest of low-entropy input, used as an id.</td>
+</tr>
+<tr>
+<td><code>verification-substitute</code></td>
+<td>A cache hit stands in for verifying a token.</td>
+</tr>
+<tr>
+<td><code>unauthenticated-digest</code></td>
+<td>A digest inside a record that carries no signature.</td>
+</tr>
+<tr>
+<td><code>not-a-commitment</code></td>
+<td>An additive digest documented as no integrity check, which must never be relied on as one.</td>
+</tr>
+<tr>
+<td><code>no-provider-context</code></td>
+<td>A <abbr title="Key Management Service">KMS</abbr> adapter that sends the provider no encryption context.</td>
+</tr>
+<tr>
+<td><code>unused-seam</code></td>
+<td>A cryptographic API with no caller in forze's source.</td>
+</tr>
+<tr>
+<td><code>test-double</code></td>
+<td>Provides no protection, by design; for tests only.</td>
+</tr>
+</tbody>
+</table>
 
 
 
