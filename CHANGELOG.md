@@ -9,7 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **Object storage in a local directory.** `forze[localfs]` serves the storage contracts from a bucket directory under one absolute root (`LocalFsClient`, `LocalFsDepsModule`, `LocalFsStorageConfig`, `localfs_lifecycle_step`), standard library only. A crash leaves the old object or the new one, never a mix, and startup reaps what it left. POSIX only, not over NFS; presigned URLs and `direct_transfer` specs are refused, and tenancy goes up to `namespace`.
+- ...
+
+### Changed
+
+- ...
+
+### Fixed
+
+- ...
+
+## [0.27.0] - 2026-12-05
+
+### Added
+
+- **Object storage in a local directory.** `forze[localfs]` serves storage from one absolute root (`LocalFsClient`, `LocalFsDepsModule`, `LocalFsStorageConfig`, `localfs_lifecycle_step`); a crash never leaves a mix. POSIX only; presigned URLs and `direct_transfer` are refused; tenancy up to `namespace`.
 
 - **Row-level security on Postgres document routes.** `rls=True` sets the module's `session_settings` (tenant, principal or a callable) on every statement, in a transaction, refuses a call missing a value, and checks once that RLS is active on the table.
 
@@ -17,45 +31,68 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Embeddings from any `/v1/embeddings` server.** `HttpEmbeddingsDepsModule` serves `ctx.embeddings.provider(spec)`, and so vector search, from OpenAI, DashScope's compatible mode, vLLM, TEI or Ollama, with its own client and `embeddings_http_lifecycle_step`. A reply that does not fit the spec's dimensions is refused.
 
-- **S3 storages can each name a client, with credentials that arrive at runtime.** `S3StorageConfig(client=...)` serves one storage from another endpoint (the module's `client` becomes optional; `s3_lifecycle_step(client=...)` starts a named one). `DeferredS3Client` asks an app-supplied provider for `S3ClientCredentials` on first use and again after `invalidate()`, near `expires_at`, or after the store rejects them; with none, calls refuse with `unavailable`, code `core.storage.credentials_unavailable` (`CREDENTIALS_UNAVAILABLE_CODE`). Its presigned URLs expire no later than the credentials that signed them.
+- **S3 storages can each name a client.** `S3StorageConfig(client=...)` serves one storage from another endpoint; the module's `client` becomes optional, and `s3_lifecycle_step(client=...)` starts a named one.
+
+- **S3 credentials can arrive at runtime.** `DeferredS3Client` asks an app's provider for `S3ClientCredentials` on first use, after `invalidate()`, near `expires_at` or on rejection; without them calls refuse (`CREDENTIALS_UNAVAILABLE_CODE`), and presigned URLs never outlive them.
 
 - **S3 takes temporary credentials.** `session_token` on `s3_lifecycle_step`, `S3Client.initialize`, `S3Settings` and `S3RoutingCredentials` goes with the key pair, which it requires. A token passed this way is not refreshed.
-- **An app can check the `password` factor's secret itself.** A route in `AuthnDepsModule(knowledge_factors=...)` answers the password re-check and the `password` second factor through its own `KnowledgeFactorPort` (`KnowledgeFactorDepPort`); forze keeps the lockout, the events and `amr=pwd`. Such a route, and a password route with a `password_verifiers` entry, needs no `kernel.password`.
-- **An edge guard for apps that browsers reach directly.** `EdgeGuardMiddleware` refuses a `Host` the app does not serve (421 `edge_host_refused`) and an unsafe request whose `Origin` is not in `origins` or `cross_origins`, cookie or not (403 `edge_origin_refused`), except an absent one on `no_origin_paths`; it sets `SecureHeaders` on every response. `check_edge_guard`, run by `run_startup_checks`, refuses a forze middleware other than CORS outside it. `build_core_exception_response` takes `status=`.
-- **A purge of expired authn sessions.** `authn_session_purge_lifecycle_step()` deletes `authn_token_sessions` rows a `retention` (30 days) after they expire, so a replayed rotated refresh token is still caught as reuse until then; a retention of zero or less is refused. The table declares an `expires_at` index, which `forze schema diff --specs` prints. On `MockDepsModule` the step purges the stand-in token lifecycle's sessions by the same rule, through `SessionPurgePort` (`SessionPurgeDepKey`, `MockSessionPurgePort`).
-- **A limit per source on failed logins.** `AuthnDepsModule(source_limit=SourceLimitConfig(...))`, and `MockDepsModule` alike, counts failed password and passkey checks per client address, in process or on `source_limit_counter_route`, and refuses a source over it with `source_limited` (429) and `SOURCE_LIMITED`. With `lockout` set too, the lockout counts per (login, source), with a backstop per login that familiar sources skip. `InvocationMetadataMiddleware(trusted_proxies=...)` binds the address from `X-Forwarded-For` for `ctx.inv_ctx.get_client_address()`; an app's own checks use `SourceLimitDepKey`.
-- **An app's documents and counters can live sealed in local SQLite files.** `SqliteDepsModule` gains `store`, `documents`, `counters` and `tx`: the document and counter contracts, with transactions, over `<store>.db` and `<store>.counters.db`, each row sealed whole by the keyring, so the identity plane runs on one machine with no database server (`SqliteDocumentAdapter`, `SqliteCounter`, `SqliteTxManager`).
+
+- **An app can check the `password` factor's secret itself.** A route in `AuthnDepsModule(knowledge_factors=...)` answers the re-check and second factor via its own `KnowledgeFactorPort` (`KnowledgeFactorDepPort`); forze keeps lockout, events and `amr=pwd`. It, like `password_verifiers`, needs no `kernel.password`.
+
+- **An edge guard.** `EdgeGuardMiddleware` refuses an unserved `Host` (421 `edge_host_refused`) and an unsafe request whose `Origin` is outside `origins`/`cross_origins` (403 `edge_origin_refused`), and sets `SecureHeaders`.
+
+- **The edge guard is checked at startup.** `check_edge_guard`, in `run_startup_checks`, refuses a forze middleware other than CORS outside the guard. `build_core_exception_response` takes `status=`.
+
+- **A purge of expired authn sessions.** `authn_session_purge_lifecycle_step()` deletes `authn_token_sessions` rows a `retention` (30 days, positive) after expiry, so a replayed rotated refresh token is caught as reuse; `forze schema diff --specs` prints its `expires_at` index. The mock purges via `SessionPurgeDepKey`.
+
+- **Documents and counters sealed in local SQLite files.** `SqliteDepsModule` gains `store`, `documents`, `counters` and `tx`: both contracts, with transactions, each row sealed by the keyring, so identity runs on one machine with no database server (`SqliteDocumentAdapter`, `SqliteCounter`, `SqliteTxManager`).
 
 - **A purge of lapsed SQLite counters.** `sqlite_counter_purge_lifecycle_step(specs=...)` deletes the lapsed counters of every spec in each named route's store, on an interval. It requires `SQLITE_CLIENT_CAPABILITY`, which `sqlite_lifecycle_step` now provides.
 
-- **The edge guard caps request bodies.** `EdgeGuardMiddleware` takes `max_body` and `body_limits`, a cap per route template where the smallest match wins. A `Content-Length` over the cap is refused before the app runs, and a chunked body is counted, never buffered, and cut off where it passes the cap: 413 `edge_body_too_large`, with `Connection: close` on HTTP/1.x.
-- **A rerank port.** `ctx.rerank.model(RerankSpec(...)).rerank(query, documents, top_n=...)` returns `RerankHit`s best first, ties by index, on a read-plane `RerankDepKey`. `HttpRerankDepsModule` serves it from a Cohere-style `/v1/rerank` or DashScope's compatible endpoint, with its own client and `rerank_http_lifecycle_step`; `MockRerank` scores by query-word overlap, and `MockRerankRegistry` programs a scorer.
-- **A limit per source on failed credential checks.** `AuthnDepsModule(source_limit=SourceLimitConfig(...))`, and `MockDepsModule` alike, counts failed checks per client address (password and passkey logins, a password change's current password, reauthentication, the TOTP confirmation and second factors), in process or on `source_limit_counter_route`, and refuses a source over it with `source_limited` (429) and `SOURCE_LIMITED`. With `lockout` set too, the lockout counts per (login, source), with a backstop per login that familiar sources skip, and a multi-factor ticket counts on its login's pair. `InvocationMetadataMiddleware(trusted_proxies=...)` binds the address from `X-Forwarded-For` for `ctx.inv_ctx.get_client_address()`; an app's own checks use `SourceLimitDepKey`.
+- **The edge guard caps request bodies.** `EdgeGuardMiddleware` takes `max_body` and `body_limits` (per route template, smallest wins). An over-cap `Content-Length` is refused before the app runs; a chunked body is counted, never buffered, and cut at the cap: 413 `edge_body_too_large`, `Connection: close` on HTTP/1.x.
+
+- **A rerank port.** `ctx.rerank.model(RerankSpec(...)).rerank(query, documents, top_n=...)` returns `RerankHit`s best first (`RerankDepKey`). `HttpRerankDepsModule` serves Cohere-style `/v1/rerank` or DashScope with `rerank_http_lifecycle_step`; `MockRerank` scores word overlap, `MockRerankRegistry` programs one.
+
+- **A limit per source on failed credential checks.** `AuthnDepsModule(source_limit=SourceLimitConfig(...))` (and the mock) counts failed password, passkey and second-factor checks per client address, in process or on `source_limit_counter_route`; over it, `source_limited` (429). Apps use `SourceLimitDepKey`.
+
+- **Lockout per login and source.** With `source_limit` set, `lockout` counts per (login, source), with a per-login backstop that familiar sources skip; a multi-factor ticket counts on its pair. `InvocationMetadataMiddleware(trusted_proxies=...)` reads `X-Forwarded-For` for `ctx.inv_ctx.get_client_address()`.
 
 - **`forze schema --deps` and `--specs` take a factory.** Either may name a callable taking no arguments that returns the deps module, or the spec registry, as `forze dst`, `mock serve`, `ops` and `load run` already allow.
 
-- **Passkeys at several names.** `WebAuthnConfig.extra_relying_parties` takes `WebAuthnRelyingParty` values beside the primary `rp_id`; the page's origin picks one per ceremony, and each passkey works only at the relying party it was registered at (`WebAuthnCredentialInfo.rp_id`). Handles, `max_credentials`, listed passkeys and hinted decoys are kept per relying party. With extras, a start with no origin or an unlisted one is refused (`webauthn_origin_required`, `webauthn_origin_unknown`); the FastAPI start routes fill `origin` from the `Origin` header.
+- **Passkeys at several names.** `WebAuthnConfig.extra_relying_parties` takes `WebAuthnRelyingParty`s beside `rp_id`; the origin picks one, and a passkey works only at its own (`WebAuthnCredentialInfo.rp_id`). With extras, a missing or unknown origin is refused (`webauthn_origin_required`, `webauthn_origin_unknown`).
 
 ### Changed
 
 - **The Scalar docs page sends its own `Content-Security-Policy`.** It allows Scalar's CDN, its fonts and the page's inline script, so an app's stricter policy no longer blanks it, and connections to the app's API servers and its document's sign-in endpoints; `connect_origins=` names more.
-- **Startup checks Postgres document tables** (**Breaking** for production deployments with unvalidated document routes): a runtime with a spec registry validates forze's own document tables once a startup step opens the Postgres client, naming the release that added a missing column, and under a production posture a document route no startup step validates refuses the boot as `postgres_document:<route>`. Wire `PostgresLifecycleModule(documents=..., specs=...)`, or exempt the route with `Exempt`. A step providing `POSTGRES_MIGRATIONS_CAPABILITY` runs before every schema check. New: `LifecycleContributor`, `LifecycleStep.covers`, `GraphStep.after`, `ExecutionRuntime.scope_deps`.
+
+- **Startup checks Postgres document tables** (**Breaking** in production for unvalidated document routes) once a startup step opens the client; in production an unvalidated route refuses boot (`postgres_document:<route>`). Wire `PostgresLifecycleModule(documents=..., specs=...)` or `Exempt` it.
+
+- **Lifecycle steps can contribute and cover others.** New: `LifecycleContributor`, `LifecycleStep.covers`, `GraphStep.after`, `ExecutionRuntime.scope_deps`. A step providing `POSTGRES_MIGRATIONS_CAPABILITY` runs before every schema check.
 
 - **`DurableRunAdminPort` gains `get_run(run_id)`** (**Breaking** for implementers): one run, scoped and decrypted as `list_runs` is, or `None`.
 
 - **`ReauthenticationAdapter` and `MfaAdapter` take `knowledge` in place of `password_svc` and `pa_qry`** (**Breaking** for code constructing them): pass `knowledge=PasswordAccountKnowledgeFactor(password_svc=..., pa_qry=...)`, from `forze_identity.authn.adapters`, for the password-account check.
-- **`WebAuthnCeremonyPort.begin_registration`/`begin_login`, `MfaPort.challenge` and `ReauthenticationPort.begin_reauthentication` take an `origin` keyword** (**Breaking** for implementers). The passkey store records `rp_id`; a passkey without one belongs to the primary. **Required migration** on Postgres `authn_webauthn_credentials`: run `forze schema diff --specs` before upgrading, which adds the nullable `rp_id` column. Before making another relying party the primary, set `rp_id` to the old primary's id where it is null.
+
+- **`WebAuthnCeremonyPort.begin_registration`/`begin_login`, `MfaPort.challenge` and `ReauthenticationPort.begin_reauthentication` take `origin`** (**Breaking** for implementers). **Required migration:** `forze schema diff --specs` adds nullable `authn_webauthn_credentials.rp_id`; fill nulls before moving the primary.
 
 ### Fixed
 
-- **An allowed origin written with its default port matches the browser's.** `CookieCsrf`, `AllowlistCORSMiddleware`, the realtime WebSocket and the edge guard's `cross_origins` drop `:443` from an `https` entry and `:80` from an `http` one, so `https://app.example:443` admits `Origin: https://app.example`; it matched nothing. `EdgeGuardMiddleware.origins` still refuses a default port.
-- **The same-host origin pass takes a default port in `Host`.** `CookieCsrf` and the realtime WebSocket refused `Origin: https://app.example.com` with `Host: app.example.com:443`, as a proxy may send it, unless the origin was allowlisted; the origin scheme's default port now counts as no port on both sides. Another scheme's default port, or any other port, still has to match.
+- **An allowed origin written with its default port matches the browser's.** `CookieCsrf`, `AllowlistCORSMiddleware`, the realtime WebSocket and the edge guard's `cross_origins` drop `:443` from `https` and `:80` from `http` entries, which matched nothing; `EdgeGuardMiddleware.origins` still refuses a default port.
+
+- **The same-host origin pass takes a default port in `Host`.** `CookieCsrf` and the realtime WebSocket refused `Origin: https://app.example.com` with `Host: app.example.com:443`, as proxies send it, unless allowlisted; the scheme's default port now counts as no port on both sides.
+
 - **A wildcard host in an origin allowlist is refused.** An entry such as `https://*.example.com` in `allowed_origins`, `cross_origins` or `EdgeGuardMiddleware.origins` raises `configuration` at construction; it was taken as an exact origin and matched nothing. A port range or `*` on a loopback host is unchanged.
-- **Counters refuse a `bool` or a non-integer value or step.** `reset(True)` stored a boolean on the mock, Mongo and Firestore, and `decr(by=True)` decremented by one. A counter value or step must now be a Python `int`, checked by the new `validate_counter_integer`: a `bool`, a `float` or a numpy integer is refused as `precondition` (convert a numpy value with `int(...)` first).
+
+- **Counters refuse a `bool` or a non-integer value or step.** `reset(True)` stored a boolean on the mock, Mongo and Firestore. Values and steps must be a Python `int` (new `validate_counter_integer`); a `bool`, `float` or numpy integer is refused as `precondition` (convert numpy values with `int(...)`).
+
 - **The session and challenge purges skip a store whose keys are locked.** A lockable store, such as sealed SQLite over `LockableKeyManagement`, logged a failure with a traceback on every tick until the operator unlocked it; the tick now skips it quietly, as the SQLite counter purge does.
-- **Every counter checks a step against the range before the write.** `incr(by=2**63)` on a counter at -1 stored the largest value on the mock and Firestore; Postgres, Redis and Mongo left the step to the store, which refused it as `precondition` or a retried `infrastructure`. Every backend now refuses it with `counter_value_out_of_range` and stores nothing.
+
+- **Every counter checks a step against the range before the write.** `incr(by=2**63)` at -1 stored the largest value on the mock and Firestore, and the other stores refused it inconsistently. Every backend now refuses it with `counter_value_out_of_range` and stores nothing.
+
 - **`LoggingMiddleware` logs a client disconnect as one.** A `ClientDisconnect` raised below it is logged at `info` as `Client disconnected` and answered with nothing; it was logged as a critical unhandled exception and answered with a 500.
+
 - **The mock model ports refuse a tenant-aware route with no tenant bound.** The mock inference, embeddings and rerank ports served such a call; they now raise `tenant_required`, as the HTTP adapters do, so a test catches a route left without its tenant.
+
 - **A passed second factor or password change survives a lockout counter outage.** A counter failing while it reset the lockout keys raised, though the ticket, recovery code or new password was already spent or stored. Now the outage is logged and the check stands (`settle_success`).
 
 - **A routed Postgres transaction refuses a call for another ambient tenant.** Such a call ran on that tenant's database, outside the transaction, and committed on its own. It now raises `postgres_tenant_changed_in_transaction`.
@@ -74,7 +111,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **A cancelled request no longer stalls the process during a shared document load.** Only that request stops now; the load and the other requests waiting on it finish.
 
-- **`CookieCsrf` and the realtime WebSocket origin check count the scheme in their same-host pass.** A request that arrived over `https` or `wss` takes only an `https` origin, and `Sec-Fetch-Site: cross-site` is never same host. An app behind a TLS-terminating proxy that does not pass the scheme on is unaffected for `https` origins.
+- **`CookieCsrf` and the realtime WebSocket origin check count the scheme in their same-host pass.** A request over `https` or `wss` takes only an `https` origin, and `Sec-Fetch-Site: cross-site` is never same host. Behind a TLS-terminating proxy, `https` origins are unaffected.
 
 - **The generated storage upload route checks its size cap before it reads the request body.** A request over `max_upload_size` is refused with the same 422 `upload_too_large` as before.
 
@@ -3325,7 +3362,8 @@ Execution and mapping refactor, middleware-first usecases, split search/cache/do
 
 - Packaging metadata for PyOCI classifiers.
 
-[unreleased]: https://github.com/morzecrew/forze/compare/v0.26.0...HEAD
+[unreleased]: https://github.com/morzecrew/forze/compare/v0.27.0...HEAD
+[0.27.0]: https://github.com/morzecrew/forze/compare/v0.26.0...v0.27.0
 [0.26.0]: https://github.com/morzecrew/forze/compare/v0.25.0...v0.26.0
 [0.25.0]: https://github.com/morzecrew/forze/compare/v0.24.1...v0.25.0
 [0.24.1]: https://github.com/morzecrew/forze/compare/v0.24.0...v0.24.1
