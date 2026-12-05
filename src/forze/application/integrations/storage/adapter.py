@@ -1211,6 +1211,11 @@ class ObjectStorageAdapter(
         authenticated terminator flag before any range is served (see
         :meth:`_open_chunk_at`). The last frame is already fetched to learn the exact
         plaintext total, so the verification adds no extra reads.
+
+        Plaintext is placed by the header's chunk size and frames by the stride, so the
+        two must agree: the opened last frame authenticates its index, and with it the
+        stride, and its own length gives the per-frame overhead. A header whose chunk
+        size does not match the frames (``chunked_bad_chunk_size``) serves no bytes.
         """
 
         opener = await self._streaming_cipher().open_chunked_stream(
@@ -1248,9 +1253,19 @@ class ObjectStorageAdapter(
         # the last frame also proves it is the stream's authentic terminator.
         num_chunks = -(-(raw_total - opener.header_len) // stride)  # ceil division
         last_index = num_chunks - 1
-        last_plaintext = await self._open_chunk_at(
+        last_plaintext, last_frame_len = await self._open_chunk_at(
             bucket, key, opener, stride, last_index, last_index, raw_total, etag
         )
+        frame_overhead = last_frame_len - len(last_plaintext)
+
+        if len(last_plaintext) > chunk_size or (
+            last_index > 0 and stride != chunk_size + frame_overhead
+        ):
+            raise exc.validation(
+                "Chunked object's header chunk size does not match its stored frames",
+                code="core.crypto.chunked_bad_chunk_size",
+            )
+
         plaintext_total = last_index * chunk_size + len(last_plaintext)
 
         if start >= plaintext_total:
@@ -1266,9 +1281,11 @@ class ObjectStorageAdapter(
             out += (
                 last_plaintext
                 if index == last_index
-                else await self._open_chunk_at(
-                    bucket, key, opener, stride, index, last_index, raw_total, etag
-                )
+                else (
+                    await self._open_chunk_at(
+                        bucket, key, opener, stride, index, last_index, raw_total, etag
+                    )
+                )[0]
             )
 
         front = start - first_chunk * chunk_size
@@ -1294,8 +1311,9 @@ class ObjectStorageAdapter(
         last_index: int,
         raw_total: int,
         etag: str,
-    ) -> bytes:
-        """Fetch and decrypt a single chunk by index (ranged GET of its frame, pinned to *etag*).
+    ) -> tuple[bytes, int]:
+        """Fetch and decrypt a single chunk by index (ranged GET of its frame, pinned to *etag*),
+        returning ``(plaintext, frame_length)``.
 
         Beyond AEAD authentication, the frame's terminator flag is checked against
         the stored layout: the last stored frame must carry it — otherwise the
@@ -1312,7 +1330,7 @@ class ObjectStorageAdapter(
                 bucket=bucket, key=key, start=offset, end=end, if_match=etag
             )
 
-        frame, _consumed = parse_frame(body.data, 0)
+        frame, frame_len = parse_frame(body.data, 0)
 
         if index == last_index and not frame.is_final:
             raise exc.validation(
@@ -1326,7 +1344,7 @@ class ObjectStorageAdapter(
                 code="core.crypto.chunked_trailing_data",
             )
 
-        return opener.open_frame(index, frame)
+        return opener.open_frame(index, frame), frame_len
 
     # ....................... #
 

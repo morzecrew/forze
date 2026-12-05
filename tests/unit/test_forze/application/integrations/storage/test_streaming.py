@@ -820,3 +820,46 @@ async def test_a_raised_reader_ceiling_reads_an_object_with_a_larger_chunk_size(
     assert (await adapter.download(key)).data == data
     assert await _collect((await adapter.download_stream(key)).chunks) == data
     assert (await adapter.download_range(key, start=3, end=9)).data == data[3:10]
+
+
+@pytest.mark.parametrize(("size", "declared"), [(300, 128), (300, 48), (50, 16)])
+async def test_encrypted_ranged_read_refuses_a_header_chunk_size_its_frames_do_not_match(
+    size: int, declared: int
+) -> None:
+    """The authentic last frame binds the declared chunk size to the stored layout, so a
+    ranged read of an object whose header disagrees with its frames serves no bytes."""
+
+    client = _FakeClient()
+    adapter = _adapter(client, cipher=_keyring(), stream_part_size=1 << 20)
+    data = bytes((i * 13) % 256 for i in range(size))
+    stored = await adapter.upload_stream(_aiter(data), filename="f.bin", chunk_size=64)
+
+    blob = bytearray(client.objects[stored.key])
+    header_len, _stride = _chunk_layout(bytes(blob))
+    blob[header_len - 4 : header_len] = declared.to_bytes(4, "big")
+    client.objects[stored.key] = bytes(blob)
+
+    for start in (0, size // 2, size - 10):
+        with pytest.raises(CoreException) as ei:
+            await adapter.download_range(stored.key, start=start, end=start + 9)
+        assert ei.value.code == "core.crypto.chunked_bad_chunk_size"
+
+    # The streaming path places plaintext by frame, so it still reads the object whole.
+    assert await _collect((await adapter.download_stream(stored.key)).chunks) == data
+
+
+async def test_encrypted_ranged_read_serves_every_range_of_an_honest_object() -> None:
+    client = _FakeClient()
+    adapter = _adapter(client, cipher=_keyring(), stream_part_size=1 << 20)
+    data = bytes((i * 13) % 256 for i in range(300))
+    key = await _stored_chunked_object(client, adapter)
+
+    for start, end in ((0, 0), (63, 64), (130, 139), (255, 299), (299, 299)):
+        assert (await adapter.download_range(key, start=start, end=end)).data == data[
+            start : end + 1
+        ]
+
+    # An exact multiple of the chunk size ends in a full final chunk.
+    exact = bytes(range(256))
+    stored = await adapter.upload_stream(_aiter(exact), filename="f.bin", chunk_size=64)
+    assert (await adapter.download_range(stored.key, start=190, end=255)).data == exact[190:]
