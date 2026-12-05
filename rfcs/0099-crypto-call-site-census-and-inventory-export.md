@@ -1,7 +1,6 @@
 # RFC 0099 — Crypto call-site census and inventory export
 
-- **Status:** 📝 Draft. P1 (the census, its gate and the encryption-matrix columns) is
-  execution-ready and needs nothing from another RFC. P2 (`forze crypto inventory`) waits for
+- **Status:** 🚧 In progress — P1 shipped (#1102). P2 (`forze crypto inventory`) waits for
   [RFC 0100](0100-purpose-scoped-suites-key-identities-and-crypto-assurance-in-the-production-posture.md)'s
   evidence types. P3 (a CycloneDX CBOM and `forze crypto doctor`) comes after P2 and is
   demand-gated.

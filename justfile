@@ -287,6 +287,7 @@ quality strict="false":
     just _uv_cmd "Types" {{ strict }} mypy "src"
     just _uv_cmd "Imports" {{ strict }} lint-imports
     just _uv_cmd "Determinism" {{ strict }} pytest "tests/unit/test_determinism_guard.py" -q
+    just _uv_cmd "Crypto census" {{ strict }} pytest "tests/unit/test_crypto_census_guard.py" -q
     just _uv_cmd "Sealed sort" {{ strict }} pytest "tests/unit/test_sealed_sort_guard.py" -q
     just _uv_cmd "Mock coverage" {{ strict }} pytest "tests/unit/test_mock_coverage_guard.py" -q
     just _uv_cmd "Conformance" {{ strict }} python .github/scripts/conformance_manifest.py --collect

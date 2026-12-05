@@ -36,9 +36,9 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
-# ----------------------- #
+from tests.support.source_scan import import_bindings, iter_source_files, rel
 
-_SRC = Path(__file__).resolve().parents[2] / "src"
+# ----------------------- #
 
 # Files allowed to use raw primitives: the seams' own definitions.
 _ALLOWLIST: frozenset[str] = frozenset(
@@ -142,36 +142,21 @@ _BANNED_FROM_IMPORT: dict[str, frozenset[str]] = {
 # ....................... #
 
 
-def _iter_source_files() -> list[Path]:
-    return sorted(p for p in _SRC.rglob("*.py") if "__pycache__" not in p.parts)
-
-
-def _rel(path: Path) -> str:
-    try:
-        return path.relative_to(_SRC).as_posix()
-    except ValueError:
-        return path.name  # a file outside src/ (e.g. a guard self-test fixture)
-
-
 def _violations_in(path: Path) -> list[str]:
     tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
 
-    # Bare names bound to a banned primitive via ``from x import y``.
-    banned_names: set[str] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom) and node.module in _BANNED_FROM_IMPORT:
-            allowed = _BANNED_FROM_IMPORT[node.module]
-            for alias in node.names:
-                if alias.name in allowed:
-                    banned_names.add(alias.asname or alias.name)
+    modules, names = import_bindings(tree)
+
+    # Bare names bound to a banned primitive via ``from x import y``. The module is
+    # matched without its relative dots, so ``from .time import monotonic`` counts too.
+    banned_names = {
+        local
+        for local, (module, name) in names.items()
+        if name in _BANNED_FROM_IMPORT.get(module.lstrip("."), frozenset())
+    }
 
     # ``import os as o`` binds a banned module under another name.
-    module_names: dict[str, str] = {}
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            for alias in node.names:
-                if alias.name in _BANNED_ATTRS and alias.asname:
-                    module_names[alias.asname] = alias.name
+    module_names = {local: module for local, module in modules.items() if module in _BANNED_ATTRS}
 
     found: list[str] = []
     for node in ast.walk(tree):
@@ -184,7 +169,7 @@ def _violations_in(path: Path) -> list[str]:
             and node.left.func.id == "hash"
         ):
             found.append(
-                f"{_rel(path)}:{node.lineno}: hash(...) % / & "
+                f"{rel(path)}:{node.lineno}: hash(...) % / & "
                 "(use zlib.crc32 / derive_seed for cross-process-stable bucketing)"
             )
 
@@ -199,10 +184,10 @@ def _violations_in(path: Path) -> list[str]:
             if banned == "missing":
                 continue
             if banned is None or attr in banned:
-                found.append(f"{_rel(path)}:{node.lineno}: {module}.{attr}(...)")
+                found.append(f"{rel(path)}:{node.lineno}: {module}.{attr}(...)")
         # bare name(...) form, from a banned ``from`` import
         elif isinstance(func, ast.Name) and func.id in banned_names:
-            found.append(f"{_rel(path)}:{node.lineno}: {func.id}(...)")
+            found.append(f"{rel(path)}:{node.lineno}: {func.id}(...)")
 
     return found
 
@@ -212,8 +197,8 @@ def _violations_in(path: Path) -> list[str]:
 
 def test_no_raw_entropy_outside_seam() -> None:
     violations: list[str] = []
-    for path in _iter_source_files():
-        if _rel(path) in _ALLOWLIST:
+    for path in iter_source_files():
+        if rel(path) in _ALLOWLIST:
             continue
         violations.extend(_violations_in(path))
 
@@ -257,17 +242,15 @@ def _offload_violations_in(path: Path) -> list[str]:
 
     # ``import asyncio [as X]`` aliases (so ``aio.to_thread`` is caught too), and
     # ``from asyncio import to_thread`` → a banned bare ``to_thread(...)`` call.
-    asyncio_names: set[str] = {"asyncio"}
-    bare_offload: set[str] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            for alias in node.names:
-                if alias.name == "asyncio":
-                    asyncio_names.add(alias.asname or alias.name)
-        elif isinstance(node, ast.ImportFrom) and node.module == "asyncio":
-            for alias in node.names:
-                if alias.name == "to_thread":
-                    bare_offload.add(alias.asname or alias.name)
+    modules, names = import_bindings(tree)
+    asyncio_names = {"asyncio"} | {
+        local for local, module in modules.items() if module == "asyncio"
+    }
+    bare_offload = {
+        local
+        for local, (module, name) in names.items()
+        if module.lstrip(".") == "asyncio" and name == "to_thread"
+    }
 
     found: list[str] = []
     for node in ast.walk(tree):
@@ -277,24 +260,24 @@ def _offload_violations_in(path: Path) -> list[str]:
         func = node.func
         if isinstance(func, ast.Attribute):
             if func.attr == "run_in_executor":
-                found.append(f"{_rel(path)}:{node.lineno}: .run_in_executor(...)")
+                found.append(f"{rel(path)}:{node.lineno}: .run_in_executor(...)")
             elif (
                 func.attr == "to_thread"
                 and isinstance(func.value, ast.Name)
                 and func.value.id in asyncio_names
             ):
-                found.append(f"{_rel(path)}:{node.lineno}: asyncio.to_thread(...)")
+                found.append(f"{rel(path)}:{node.lineno}: asyncio.to_thread(...)")
         elif isinstance(func, ast.Name) and func.id in bare_offload:
-            found.append(f"{_rel(path)}:{node.lineno}: {func.id}(...)")
+            found.append(f"{rel(path)}:{node.lineno}: {func.id}(...)")
 
     return found
 
 
 def test_no_raw_thread_offload_in_application_layer() -> None:
     violations: list[str] = []
-    for path in _iter_source_files():
-        rel = _rel(path)
-        if not rel.startswith(_OFFLOAD_GUARDED_PREFIXES) or rel in _OFFLOAD_ALLOWLIST:
+    for path in iter_source_files():
+        rel_path = rel(path)
+        if not rel_path.startswith(_OFFLOAD_GUARDED_PREFIXES) or rel_path in _OFFLOAD_ALLOWLIST:
             continue
         violations.extend(_offload_violations_in(path))
 
