@@ -333,8 +333,9 @@ async def check_the_value_domain_is_int64(h: CounterHarness) -> None:
 
 async def check_a_non_integer_is_never_a_counter_value(h: CounterHarness) -> None:
     """``bool`` is an ``int`` to Python and ``True`` sits inside the range, so a range check
-    alone lets a counter hold ``True``. A ``bool`` or a float, as a value or as a step, is
-    refused with the shared precondition on every engine, before anything is stored. A
+    alone lets a counter hold ``True``. A ``bool``, a float, ``None`` or a string, as a value
+    or as a step, is refused with the shared precondition on every engine, before anything is
+    stored or compared. A
     ``decr`` checks its step before negating it: ``-True`` is the ``int`` -1."""
 
     suffix = h.suffix("bool")
@@ -349,6 +350,12 @@ async def check_a_non_integer_is_never_a_counter_value(h: CounterHarness) -> Non
         lambda: h.counter.incr_batch(size=True, suffix=suffix),
         lambda: h.counter.decr(by=True, suffix=suffix),
         lambda: h.counter.decr(by=1.5, suffix=suffix),
+        # Not comparable with an int at all: refused the same way, never a raw ``TypeError``.
+        lambda: h.counter.incr(by=None, suffix=suffix),
+        lambda: h.counter.incr(by="1", suffix=suffix),
+        lambda: h.counter.incr_batch(size=None, suffix=suffix),
+        lambda: h.counter.incr_batch(size="2", suffix=suffix),
+        lambda: h.counter.decr(by=None, suffix=suffix),
     ):
         with pytest.raises(CoreException, match="a counter holds an integer") as refused:
             await write()

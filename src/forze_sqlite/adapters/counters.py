@@ -243,6 +243,8 @@ class SqliteCounter(CounterPort, CounterAdminPort):
     async def incr_batch(
         self, size: int = 2, *, suffix: str | None = None, ttl: timedelta | None = None
     ) -> list[int]:
+        validate_counter_integer(size, operation="incr_batch")
+
         if size < 1:
             raise exc.precondition("Batch size must be at least 1")
 

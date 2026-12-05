@@ -114,6 +114,8 @@ class MockCounterAdapter(_MockCounterBase, CounterPort):
         suffix: str | None = None,
         ttl: timedelta | None = None,
     ) -> list[int]:
+        validate_counter_integer(size, operation="batch allocation")
+
         if size < 1:
             raise exc.precondition("Batch size must be at least 1")
 
