@@ -355,6 +355,11 @@ class RecipientOpenPort(Protocol):
   (row 15). Revocation is removal from that source (§5.7).
 - **Policy at seal.** Every recipient's suite must be in the issue set of the policy for purpose
   KEM (RFC 0100). Otherwise the whole seal is refused. It never drops that one recipient.
+- **One suite per envelope.** Every recipient's suite must also be the same one, because the
+  prefix carries one suite code and that suite fixes every stanza's lengths (§5.3). `seal` refuses
+  a recipient set with two suites as `configuration`, before any encapsulation, even when both are
+  in the issue set. Recipients of two suites need two envelopes. There is no per-stanza suite
+  code.
 - **Policy at open.** The envelope's suite must be in the read set before any decapsulation.
 - **No dep key in P1.** As RFC 0107 does with signers, consumers take a sealer or an opener as an
   argument. The first consumer resolved through a registry adds the dep key, its conformance plane
@@ -542,6 +547,7 @@ Each family names the F4 gate it serves.
   - wrong `enc` and `wrapped_dek` lengths;
   - leftover and truncated bytes;
   - a keyring suite code given to an opener, and a recipient code given to a keyring reader;
+  - a recipient set mixing two suites, both in the issue set, refused at seal;
   - `hypothesis` mutations never open to different plaintext, and peak memory stays within the
     suite bounds.
 - **Downgrade:**
@@ -663,6 +669,7 @@ Each family names the F4 gate it serves.
 | 19 | `ASSUMED` | **Remote decapsulation adapters wait for a reviewed composition over an external shared secret** (pyca's HPKE cannot take one). AWS additionally waits for an async SDK chain that exposes `Encapsulate` and `Decapsulate`. |
 | 20 | `ASSUMED` | **Contracts in `forze.application.contracts.crypto`, the construction in `forze.base.crypto`, the private-key opener in `forze_kms.local`.** No new dep key in P1 (consumers take the ports as arguments); the native implementations resolve their policy from `CryptoPolicyDepKey` (§5.11). No mock: the native implementation runs in tests. |
 | 21 | `OPEN` | **Who performs the independent review that row 1 requires, and what counts as independent.** A maintainer choice, settled before any recipient suite leaves `REVIEW_REQUIRED`. Row 1's refusal holds until then. |
+| 22 | `ASSUMED` | **One suite per envelope.** Every recipient's suite equals the suite the prefix's code names, which fixes every stanza's lengths. `seal` refuses a mixed recipient set as `configuration`, even when every suite is in the issue set; there is no per-stanza suite code. |
 
 ## 12. Phasing
 
