@@ -48,6 +48,7 @@ from forze.application.contracts.secrets import (
 )
 from forze.base.exceptions import exc
 from forze.base.primitives import JsonDict
+from forze.base.validators import require_bool_flags
 
 from ..kernel.client import MongoClientPort
 from ..kernel.uri import mongo_uri_password, mongo_uri_username, with_mongo_credentials
@@ -107,6 +108,8 @@ class MongoRotationTarget(RotationTargetPort):
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
+        require_bool_flags(self, "single_user_degraded")
+
         if self.user_pair is not None and self.single_user_degraded:
             raise exc.configuration(
                 "Choose dual-user rotation (user_pair) or single-user mode "

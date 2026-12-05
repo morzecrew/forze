@@ -43,6 +43,8 @@ class OutboxIntegrationConfig(TenantAwareIntegrationConfig):
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
+        super().__attrs_post_init__()
+
         if self.max_flush_rows <= 0:
             raise exc.configuration("max_flush_rows must be positive")
 

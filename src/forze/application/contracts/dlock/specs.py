@@ -4,6 +4,7 @@ from typing import final
 import attrs
 
 from forze.base.exceptions import exc
+from forze.base.validators import require_bool_flags
 
 from ..base import BaseSpec
 
@@ -46,5 +47,7 @@ class DistributedLockSpec(BaseSpec):
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
+        require_bool_flags(self, "requires_fencing_token", "requires_fence_advance")
+
         if self.ttl.total_seconds() <= 0:
             raise exc.configuration("TTL must be positive")

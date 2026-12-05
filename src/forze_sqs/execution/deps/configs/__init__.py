@@ -39,6 +39,8 @@ class SQSQueueConfig(TenantAwareIntegrationConfig):
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
+        super().__attrs_post_init__()
+
         if not (1024 <= self.max_batch_payload_bytes <= _SQS_MAX_MESSAGE_SIZE_CEILING):
             raise exc.configuration(
                 "SQSQueueConfig.max_batch_payload_bytes must be between 1 KiB and 1 MiB "

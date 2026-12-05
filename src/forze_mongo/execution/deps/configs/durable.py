@@ -28,6 +28,13 @@ class MongoDurableStepConfig(TenantAwareIntegrationConfig):
     When ``True`` the factory fails closed at resolve if no keyring is registered.
     """
 
+    # ....................... #
+
+    def __attrs_post_init__(self) -> None:
+        super().__attrs_post_init__()
+
+        require_bool_flags(self, "encrypt")
+
 
 # ....................... #
 
@@ -69,7 +76,9 @@ class MongoDurableRunConfig(TenantAwareIntegrationConfig):
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
-        require_bool_flags(self, "admin")
+        super().__attrs_post_init__()
+
+        require_bool_flags(self, "admin", "encrypt")
 
 
 # ....................... #

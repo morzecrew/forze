@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict
 from forze.application.contracts.base import BaseSpec
 from forze.base.exceptions import exc
 from forze.base.primitives import StrKey
+from forze.base.validators import require_bool_flags
 
 # ----------------------- #
 
@@ -162,6 +163,8 @@ class HttpOperationSpec(Generic[In, Out]):
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
+        require_bool_flags(self, "sends_credential")
+
         # A typo (``"RAW"``) would otherwise decode a CSV answer as JSON at the first call.
         if self.response_decoding not in get_args(HttpResponseDecoding):
             raise exc.configuration(

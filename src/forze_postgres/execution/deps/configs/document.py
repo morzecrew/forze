@@ -6,6 +6,7 @@ from typing import Any, Literal
 import attrs
 
 from forze.application.contracts.tenancy import TenantAwareIntegrationConfig
+from forze.base.validators import require_bool_flags
 from forze_postgres.kernel.relation import RelationSpec, coerce_relation_spec
 
 from ....kernel.gateways import PostgresBookkeepingStrategy
@@ -49,6 +50,13 @@ class PostgresReadOnlyDocumentConfig(TenantAwareIntegrationConfig):
     """Whether the relation has row-level security: every statement on it carries the deps
     module's ``session_settings``, in a transaction, and the table is checked once for RLS
     being active. Needs ``session_settings`` on the module."""
+
+    # ....................... #
+
+    def __attrs_post_init__(self) -> None:
+        super().__attrs_post_init__()
+
+        require_bool_flags(self, "rls")
 
 
 # ....................... #

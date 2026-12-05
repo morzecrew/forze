@@ -125,6 +125,8 @@ class HttpEmbeddingsConfig(TenantAwareIntegrationConfig):
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
+        super().__attrs_post_init__()
+
         # Text read from the environment is truthy, so "false" would send the dimensions.
         if not isinstance(self.send_dimensions, bool):
             raise exc.configuration(

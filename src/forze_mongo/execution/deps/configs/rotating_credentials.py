@@ -56,6 +56,8 @@ class MongoRotatingCredentialsConfig(TenantAwareIntegrationConfig):
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
+        super().__attrs_post_init__()
+
         require_bool_flags(self, "acknowledge_plaintext", "encrypt")
 
         if not self.encrypt and not self.acknowledge_plaintext:

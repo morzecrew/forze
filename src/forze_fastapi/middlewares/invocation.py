@@ -128,7 +128,7 @@ class InvocationMetadataMiddleware:
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
-        require_bool_flags(self, "allow_raw_websockets")
+        require_bool_flags(self, "allow_raw_websockets", "bind_deadline_from_header")
 
     # ....................... #
 

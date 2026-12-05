@@ -11,6 +11,7 @@ from forze.base.serialization import (
     default_model_codec,
     stored_field_names_for,
 )
+from forze.base.validators import require_bool_flags
 
 from ..base import BaseSpec
 
@@ -71,6 +72,8 @@ class InferenceSpec[In: BaseModel, Out: BaseModel](BaseSpec):
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
+        require_bool_flags(self, "capture_inputs")
+
         validate_inference_spec(self)
 
     # ....................... #

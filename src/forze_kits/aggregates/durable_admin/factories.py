@@ -8,6 +8,7 @@ from forze.application.execution.operations import OperationDescriptor
 from forze.application.execution.operations.registry import OperationRegistry
 from forze.base.exceptions import exc
 from forze.base.primitives import StrKeyNamespace
+from forze.base.validators import require_bool_args
 from forze_kits.integrations.durable import resolve_durable_run_admin
 
 from .._guards import declares_authorization
@@ -69,8 +70,15 @@ def build_durable_admin_registry(
         port with none bound acts on every tenant's runs. ``False`` for a single-tenant
         deployment.
     :raises CoreException: ``configuration`` (``durable_admin_guards_unauthorized``) when no
-        guard declares authorization and *trust_guards* is not set.
+        guard declares authorization and *trust_guards* is not set; ``configuration`` when
+        *trust_guards* or *tenant_required* is not ``True`` or ``False``.
     """
+
+    require_bool_args(
+        "build_durable_admin_registry",
+        trust_guards=trust_guards,
+        tenant_required=tenant_required,
+    )
 
     guards = tuple(guards)
 

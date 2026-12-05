@@ -10,6 +10,7 @@ from forze.application.contracts.outbox import OutboxSpec
 from forze.application.contracts.search import SearchSpec
 from forze.application.contracts.storage import StorageSpec
 from forze.base.exceptions import exc
+from forze.base.validators import require_bool_flags
 
 from .models import (
     StoredFileCreateCmd,
@@ -71,6 +72,8 @@ class StoredFileKitSpec:
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
+        require_bool_flags(self, "presign_downloads", "direct_uploads")
+
         if self.max_bytes is not None and (
             isinstance(self.max_bytes, bool)  # pyright: ignore[reportUnnecessaryIsInstance]
             or not isinstance(self.max_bytes, int)  # pyright: ignore[reportUnnecessaryIsInstance]

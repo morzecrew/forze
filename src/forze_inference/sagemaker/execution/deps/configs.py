@@ -53,6 +53,8 @@ class SageMakerInferenceConfig(TenantAwareIntegrationConfig):
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
+        super().__attrs_post_init__()
+
         # Caught here rather than at the first stream call: a cap below 1 makes
         # predict_many refuse everything and predict_stream have no servable sub-batch,
         # so it is a wiring mistake and should cost a boot, not a request.

@@ -2,6 +2,8 @@ from typing import final
 
 import attrs
 
+from forze.base.validators import require_bool_flags
+
 from ..base import MessageCodecSpec
 
 # ----------------------- #
@@ -20,3 +22,8 @@ class StreamSpec[M](MessageCodecSpec[M]):
     a transaction-dependent consumer is never silently wired onto a backend that
     only offers at-least-once + inbox dedup. Default ``False`` (the portable
     exactly-once-*effect* path). Ignored by the ack sub-model."""
+
+    # ....................... #
+
+    def __attrs_post_init__(self) -> None:
+        require_bool_flags(self, "requires_transactions")

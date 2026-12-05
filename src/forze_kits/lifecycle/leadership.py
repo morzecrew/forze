@@ -44,6 +44,7 @@ from forze.application.execution.background import (
 from forze.application.execution.context import ExecutionContext
 from forze.base.exceptions import CoreException, exc
 from forze.base.primitives import StrKey, current_entropy_source, monotonic
+from forze.base.validators import require_bool_flags
 from forze_kits.lifecycle._logger import logger
 
 if TYPE_CHECKING:
@@ -168,6 +169,8 @@ class LeadershipSpec:
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
+        require_bool_flags(self, "verify")
+
         if not self.key:
             raise exc.configuration("Leadership key must not be empty")
 

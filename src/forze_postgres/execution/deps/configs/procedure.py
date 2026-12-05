@@ -73,6 +73,8 @@ class PostgresProcedureConfig(TenantAwareIntegrationConfig):
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
+        super().__attrs_post_init__()
+
         if not self.sql.strip():
             raise exc.internal("Procedure sql must be non-empty.")
 

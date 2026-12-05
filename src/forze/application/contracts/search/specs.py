@@ -11,6 +11,7 @@ from forze.base.serialization import (
     model_codec_for,
     stored_field_names_for,
 )
+from forze.base.validators import require_bool_flags
 
 from ..base import BaseSpec
 from ..conformity import (
@@ -439,6 +440,8 @@ class SearchSpec[M: BaseModel](BaseSpec):
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
+        require_bool_flags(self, "sensitive")
+
         if self.max_results is not None and self.max_results < 1:
             raise exc.configuration(
                 f"SearchSpec {self.name!r}: max_results must be at least 1 when set."

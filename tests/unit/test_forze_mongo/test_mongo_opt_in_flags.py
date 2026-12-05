@@ -1,12 +1,14 @@
-"""Opt-in flags that relax a guarantee accept only ``True`` or ``False``."""
+"""Flags that control a guarantee accept only ``True`` or ``False``."""
 
 from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
 
+from forze.base.exceptions import CoreException
+from forze_mongo.adapters.rotation_target import MongoRotationTarget
 from forze_mongo.adapters.tenant_provisioner import MongoDatabaseTenantProvisioner
-from forze_mongo.execution.deps.configs.durable import MongoDurableRunConfig
+from forze_mongo.execution.deps.configs.durable import MongoDurableRunConfig, MongoDurableStepConfig
 from forze_mongo.execution.deps.configs.rotating_credentials import MongoRotatingCredentialsConfig
 from tests.support.opt_in_flags import assert_flag_takes_only_a_bool, flag_case
 
@@ -38,9 +40,20 @@ pytestmark = pytest.mark.unit
             exchanger=MagicMock(),
             acknowledge_plaintext=True,
         ),
+        flag_case(MongoDurableStepConfig, "encrypt", collection=("app", "steps")),
+        flag_case(MongoDurableRunConfig, "encrypt", collection=("app", "runs")),
     ],
 )
 def test_flag_takes_only_a_bool(
     cls: Any, flag: str, required: dict[str, Any], optional: bool
 ) -> None:
     assert_flag_takes_only_a_bool(cls, flag, required, optional)
+
+
+@pytest.mark.parametrize("value", ["false", 0, None], ids=repr)
+def test_single_user_degraded_takes_only_a_bool(value: object) -> None:
+    with pytest.raises(
+        CoreException,
+        match=f"single_user_degraded must be True or False, not {type(value).__name__}",
+    ):
+        MongoRotationTarget(secrets=MagicMock(), client=MagicMock(), single_user_degraded=value)

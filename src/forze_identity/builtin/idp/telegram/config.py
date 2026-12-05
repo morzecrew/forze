@@ -8,6 +8,7 @@ import attrs
 from pydantic import SecretStr
 
 from forze.base.exceptions import exc
+from forze.base.validators import require_bool_flags
 from forze_identity.oidc import OidcIdpPreset
 from forze_identity.oidc.discovery import require_https
 
@@ -56,6 +57,8 @@ class TelegramLoginOidcConfig:
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
+        require_bool_flags(self, "require_nonce")
+
         require_https(self.token_endpoint, what="Telegram token endpoint")
         require_https(self.jwks_uri, what="JWKS URI")
 

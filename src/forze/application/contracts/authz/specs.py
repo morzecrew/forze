@@ -55,4 +55,4 @@ class AuthzSpec(BaseSpec):
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
-        require_bool_flags(self, "enforce_principal_active")
+        require_bool_flags(self, "enforce_principal_active", "enforce_delegation_grant")

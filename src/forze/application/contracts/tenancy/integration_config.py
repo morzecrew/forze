@@ -2,6 +2,8 @@
 
 import attrs
 
+from forze.base.validators import require_bool_flags
+
 # ----------------------- #
 
 
@@ -15,3 +17,8 @@ class TenantAwareIntegrationConfig:
 
     tenant_aware: bool = False
     """When ``True``, adapters apply tenant filters using the execution context tenant."""
+
+    # ....................... #
+
+    def __attrs_post_init__(self) -> None:
+        require_bool_flags(self, "tenant_aware")

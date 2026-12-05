@@ -6,6 +6,7 @@ from typing import Any, final
 import attrs
 
 from forze.base.exceptions import exc
+from forze.base.validators import require_bool_flags
 
 # ----------------------- #
 
@@ -103,6 +104,8 @@ class FieldEncryption:
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
+        require_bool_flags(self, "binds_record_id", "reject_plaintext")
+
         if overlap := self.encrypted & self.searchable:
             raise exc.configuration(
                 f"FieldEncryption declares fields {sorted(overlap)} as both encrypted "

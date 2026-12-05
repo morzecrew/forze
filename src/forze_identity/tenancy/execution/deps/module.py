@@ -70,7 +70,7 @@ class TenancyDepsModule(DepsModule):
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
-        require_bool_flags(self, "verify_tenant_active")
+        require_bool_flags(self, "verify_tenant_active", "detach_keeps_roles")
 
         refuse_undeclared_overrides(
             self.tenant_resolvers,

@@ -1,4 +1,4 @@
-"""Opt-in flags that relax a guarantee accept only ``True`` or ``False``."""
+"""Flags that control a guarantee accept only ``True`` or ``False``."""
 
 from datetime import timedelta
 from typing import Any

@@ -108,6 +108,11 @@ class Scenario:
 
     # ....................... #
 
+    def __attrs_post_init__(self) -> None:
+        require_bool_flags(self, "writes")
+
+    # ....................... #
+
     @staticmethod
     def op(
         operation: str,
@@ -215,6 +220,11 @@ class OpScenario:
     path: Mapping[str, Any]
     params: Mapping[str, Any]
     body: Any
+
+    # ....................... #
+
+    def __attrs_post_init__(self) -> None:
+        require_bool_flags(self, "writes")
 
 
 @attrs.frozen(kw_only=True)

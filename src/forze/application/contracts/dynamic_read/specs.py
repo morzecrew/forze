@@ -5,6 +5,7 @@ from typing import final
 import attrs
 
 from forze.base.exceptions import exc
+from forze.base.validators import require_bool_flags
 
 from ..base import BaseSpec
 
@@ -70,6 +71,8 @@ class DynamicReadSpec(BaseSpec):
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
+        require_bool_flags(self, "capture_statements")
+
         validate_dynamic_read_spec(self)
 
     # ....................... #

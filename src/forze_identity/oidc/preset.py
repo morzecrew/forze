@@ -10,6 +10,7 @@ import httpx
 from forze.application.contracts.authn import AuthnSpec, TokenVerifierPort
 from forze.application.execution import ExecutionContext
 from forze.base.exceptions import exc
+from forze.base.validators import require_bool_flags
 
 from .claims import OidcClaimMapper
 from .discovery import OidcProviderMetadata, fetch_oidc_configuration, require_https
@@ -59,6 +60,8 @@ class OidcIdpPreset:
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
+        require_bool_flags(self, "require_nonce")
+
         require_https(self.jwks_uri, what="JWKS URI")
 
         if self.leeway.total_seconds() <= 0:

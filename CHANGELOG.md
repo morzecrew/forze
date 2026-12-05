@@ -31,7 +31,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
-- **Flags that relax a guarantee when on, or hold one when on by default, accept only `True` or `False`.** Such switches on clients, configs, middlewares and mocks, as `allow_*`, `trust_*` or `require_tenant`, raise `configuration` for `0`, `"false"` or any other value; an optional one also takes `None`.
+- **Flags that control a security guarantee accept only `True` or `False`.** Such switches on clients, configs, specs, middlewares and mocks, as `allow_*`, `require_*`, `encrypt`, `tls` or `tenant_aware`, raise `configuration` for `0`, `"false"` or any other value; an optional one also takes `None`.
 
 - **A Google Cloud KMS `endpoint` gets TLS and credentials.** Only a loopback or `unix:` endpoint is a plaintext emulator. **Breaking:** for an emulator on another host, construct `GcpKmsClient(allow_insecure_emulator=True)`; it logs a warning, and a production posture refuses it unless it exempts `gcp_kms_client`.
 

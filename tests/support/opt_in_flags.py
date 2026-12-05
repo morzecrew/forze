@@ -1,4 +1,4 @@
-"""A shared check for flags that relax a guarantee when on, or hold one when on by default.
+"""A shared check for flags that control a guarantee, in either direction.
 
 Only a real ``True`` or ``False`` builds; an optional flag also takes ``None``.
 """

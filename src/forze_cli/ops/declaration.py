@@ -134,16 +134,14 @@ class OpsApp:
     )
     """Exposed command name → operation key."""
 
-    # ....................... #
-
-    def __attrs_post_init__(self) -> None:
-        require_bool_flags(self, "include_writes")
-
 
 # ....................... #
 
 
 def _exposure(ops: OpsApp) -> StrKeyMapping[StrKey]:
+    # Runs while the instance builds, before any post-init, so the flag is checked here.
+    require_bool_flags(ops, "include_writes")
+
     catalog = ops.registry.catalog()
     exposed = select_operations(
         catalog,

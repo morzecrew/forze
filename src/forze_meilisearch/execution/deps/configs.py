@@ -102,6 +102,8 @@ class MeilisearchSearchConfig(TenantAwareIntegrationConfig):
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
+        super().__attrs_post_init__()
+
         if is_static_named_resource(self.index_uid) and not self.index_uid:
             raise exc.configuration("Meilisearch search config requires index_uid.")
 
@@ -146,6 +148,8 @@ class MeilisearchFederatedSearchConfig(TenantAwareIntegrationConfig):
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
+        super().__attrs_post_init__()
+
         if len(self.members) < 2:
             raise exc.configuration(
                 "Federated Meilisearch search requires at least two member configurations.",

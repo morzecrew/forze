@@ -360,6 +360,7 @@ class AuthnDepsModule(DepsModule):
             "acknowledge_no_lockout",
             "revoke_sessions_on_password_change",
             "revoke_sessions_on_reset",
+            "password_rehash_on_login",
         )
 
         # The annotation is not enforced at runtime: anything else must fail closed here,

@@ -335,6 +335,11 @@ class ConfigurableArgon2PasswordVerifier:
 
     # ....................... #
 
+    def __attrs_post_init__(self) -> None:
+        require_bool_flags(self, "rehash_on_login")
+
+    # ....................... #
+
     def __call__(
         self,
         ctx: ExecutionContext,

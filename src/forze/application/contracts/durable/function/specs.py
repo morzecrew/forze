@@ -8,6 +8,7 @@ from forze.application.contracts.base import BaseSpec
 from forze.base.exceptions import exc
 from forze.base.primitives import JsonDict, StrKey
 from forze.base.serialization import ModelCodec
+from forze.base.validators import require_bool_flags
 
 # ----------------------- #
 
@@ -29,6 +30,11 @@ class DurableFunctionEventSpec[M](BaseSpec):
     """When ``True`` and a keyring is wired, the event payload is sealed before it leaves
     for the durable backend and the function handler receives it decrypted (the ``_forze``
     context envelope stays plaintext for routing/context binding). Default ``False``."""
+
+    # ....................... #
+
+    def __attrs_post_init__(self) -> None:
+        require_bool_flags(self, "encrypt")
 
     # ....................... #
 

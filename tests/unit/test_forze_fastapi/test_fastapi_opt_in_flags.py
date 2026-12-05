@@ -1,4 +1,4 @@
-"""Opt-in flags that relax a guarantee accept only ``True`` or ``False``."""
+"""Flags that control a guarantee accept only ``True`` or ``False``."""
 
 from typing import Any
 from unittest.mock import MagicMock
@@ -6,6 +6,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from forze.application.contracts.authn import AuthnSpec
+from forze_fastapi.middlewares.address import TrustedProxies
 from forze_fastapi.middlewares.edge import SecureHeaders
 from forze_fastapi.middlewares.invocation import InvocationMetadataMiddleware
 from forze_fastapi.middlewares.security import SecurityContextMiddleware
@@ -54,6 +55,13 @@ _HEADER = HeaderTokenAuthn(
         flag_case(AuthnCookieCarrier, "secure"),
         flag_case(AuthnCookieCarrier, "strip_body_tokens"),
         flag_case(AuthnRequirement, "required", ingress=(_HEADER,)),
+        flag_case(TrustedProxies, "unix"),
+        flag_case(
+            InvocationMetadataMiddleware,
+            "bind_deadline_from_header",
+            app=MagicMock(),
+            ctx_dep=MagicMock(),
+        ),
     ],
 )
 def test_flag_takes_only_a_bool(

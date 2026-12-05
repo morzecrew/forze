@@ -1,4 +1,4 @@
-"""Opt-in flags that relax a guarantee accept only ``True`` or ``False``."""
+"""Flags that control a guarantee accept only ``True`` or ``False``."""
 
 from typing import Any
 from unittest.mock import MagicMock
@@ -16,6 +16,7 @@ from forze_identity.authn.domain.models.identity_mapping import ReadIdentityMapp
 from forze_identity.authn.domain.models.reset import ReadPasswordReset
 from forze_identity.authn.domain.models.session import ReadSession
 from forze_identity.authn.execution.deps.deps import (
+    ConfigurableArgon2PasswordVerifier,
     ConfigurableMappingTableResolver,
     ConfigurableMfa,
     ConfigurablePasswordLifecycle,
@@ -26,7 +27,11 @@ from forze_identity.authn.execution.deps.module import AuthnDepsModule
 from forze_identity.authn.resolvers.mapping_table import MappingTableResolver
 from forze_identity.authn.services import ResetTokenConfig, ResetTokenService
 from forze_identity.authn.services.totp import TotpConfig
+from forze_identity.authn.services.webauthn import WebAuthnConfig
+from forze_identity.builtin.idp.google.config import GoogleOidcConfig
+from forze_identity.builtin.idp.telegram.config import TelegramLoginOidcConfig
 from forze_identity.oidc import BasicClientAuth, IntrospectionConfig
+from forze_identity.oidc.preset import OidcIdpPreset
 from forze_identity.oidc.verifier import OidcTokenVerifier
 from forze_identity.tenancy.execution.deps.deps import ConfigurableTenantResolver
 from forze_identity.tenancy.execution.deps.module import TenancyDepsModule
@@ -118,6 +123,38 @@ _MAPPINGS.spec = DocumentSpec(name="identity_mappings", read=ReadIdentityMapping
         ),
         flag_case(ConfigurableTenantResolver, "verify_tenant_active"),
         flag_case(TenancyDepsModule, "verify_tenant_active"),
+        flag_case(
+            WebAuthnConfig,
+            "login_hints",
+            rp_id="example.com",
+            rp_name="App",
+            origins=("https://example.com",),
+        ),
+        flag_case(ConfigurableArgon2PasswordVerifier, "rehash_on_login", shared=MagicMock()),
+        flag_case(AuthnDepsModule, "password_rehash_on_login"),
+        flag_case(GoogleOidcConfig, "require_nonce", client_id="app"),
+        flag_case(
+            TelegramLoginOidcConfig,
+            "require_nonce",
+            client_id="1",
+            client_secret=SecretStr("s"),
+            redirect_uri="https://app.example/cb",
+        ),
+        flag_case(
+            OidcIdpPreset,
+            "require_nonce",
+            issuer="https://idp.example",
+            jwks_uri="https://idp.example/jwks",
+            audience="api",
+        ),
+        flag_case(
+            OidcTokenVerifier,
+            "require_nonce",
+            key_provider=MagicMock(),
+            issuer="https://idp.example",
+            audience="api",
+        ),
+        flag_case(TenancyDepsModule, "detach_keeps_roles"),
     ],
 )
 def test_flag_takes_only_a_bool(

@@ -361,6 +361,8 @@ class PostgresSearchConfig(TenantAwareIntegrationConfig):
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
+        super().__attrs_post_init__()
+
         if self.read_validation not in ("strict", "trusted"):
             raise exc.configuration(
                 f"read_validation must be 'strict' or 'trusted', got {self.read_validation!r}",

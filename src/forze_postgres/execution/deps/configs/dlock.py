@@ -6,6 +6,7 @@ import attrs
 
 from forze.application.contracts.resolution import RelationSpec, coerce_relation_spec
 from forze.application.contracts.tenancy import TenantAwareIntegrationConfig
+from forze.base.validators import require_bool_flags
 
 # ----------------------- #
 
@@ -24,3 +25,10 @@ class PostgresDistributedLockConfig(TenantAwareIntegrationConfig):
     from lifecycle hooks with no tenant bound. It sits outside the module's tenant-isolation
     floor, and must be neither ``tenant_aware`` nor resolve its relation per tenant, nor sit
     on a client routed per tenant."""
+
+    # ....................... #
+
+    def __attrs_post_init__(self) -> None:
+        super().__attrs_post_init__()
+
+        require_bool_flags(self, "tenant_global")

@@ -141,6 +141,8 @@ class DuckDbDynamicReadConfig(TenantAwareIntegrationConfig):
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
+        super().__attrs_post_init__()
+
         # The annotation is not enforced at runtime: a misspelt tier is refused here by name,
         # not left to the module's trusted-only check. A string is checked first, so an
         # unhashable value is refused rather than raising TypeError.

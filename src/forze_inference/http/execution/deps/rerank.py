@@ -91,6 +91,8 @@ class HttpRerankConfig(TenantAwareIntegrationConfig):
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
+        super().__attrs_post_init__()
+
         if not isinstance(self.protocol, str) or self.protocol not in _PROTOCOL_NAMES:
             raise exc.configuration(
                 f"HttpRerankConfig.protocol={self.protocol!r} is not a rerank shape this "

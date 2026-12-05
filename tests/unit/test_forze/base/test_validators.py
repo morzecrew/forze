@@ -7,7 +7,7 @@ import pytest
 from hypothesis import given, settings
 
 from forze.base.exceptions import CoreException, ExceptionKind
-from forze.base.validators import NoneValidator, require_bool_flags
+from forze.base.validators import NoneValidator, require_bool_args, require_bool_flags
 
 
 @settings(max_examples=30, deadline=None)
@@ -80,3 +80,13 @@ def test_require_bool_flags_optional_takes_none_and_refuses_other_falsy_values()
         require_bool_flags(_Owner(unset=0), "unset", optional=True)
 
     assert caught.value.summary == "_Owner: unset must be True, False or None, not int"
+
+
+def test_require_bool_args_names_the_function_and_the_argument() -> None:
+    require_bool_args("build", strict=True, loose=False)
+
+    with pytest.raises(CoreException) as caught:
+        require_bool_args("build", strict=True, loose="false")
+
+    assert caught.value.kind is ExceptionKind.CONFIGURATION
+    assert caught.value.summary == "build: loose must be True or False, not str"

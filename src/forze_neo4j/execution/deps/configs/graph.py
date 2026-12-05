@@ -70,4 +70,6 @@ class Neo4jGraphConfig(TenantAwareIntegrationConfig):
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
+        super().__attrs_post_init__()
+
         require_bool_flags(self, "allow_raw_query", "graph_algorithms")

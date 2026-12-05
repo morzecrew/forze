@@ -1,4 +1,4 @@
-"""Flags that relax or hold a guarantee accept only ``True`` or ``False``."""
+"""Flags that control a guarantee accept only ``True`` or ``False``."""
 
 from typing import Any
 from unittest.mock import MagicMock

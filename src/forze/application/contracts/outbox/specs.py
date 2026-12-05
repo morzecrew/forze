@@ -6,6 +6,7 @@ import attrs
 
 from forze.base.primitives import StrKey
 from forze.base.serialization import ModelCodec
+from forze.base.validators import require_bool_flags
 
 from ..base import BaseSpec, EncryptionReach
 from .wake import OutboxWake
@@ -103,6 +104,11 @@ class OutboxSpec[M](BaseSpec):
     wake: OutboxWake | None = None
     """Wake the background relay when a flush's rows commit, instead of leaving them for
     its next poll (default ``None``: the relay only polls). See :class:`OutboxWake`."""
+
+    # ....................... #
+
+    def __attrs_post_init__(self) -> None:
+        require_bool_flags(self, "require_transaction")
 
     # ....................... #
 

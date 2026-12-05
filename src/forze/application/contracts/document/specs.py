@@ -23,6 +23,7 @@ from forze.base.exceptions import exc
 from forze.base.primitives import advisory_lock_key
 from forze.base.scrubbing import sanitize_pydantic_errors
 from forze.base.serialization import stored_field_names_for
+from forze.base.validators import require_bool_flags
 from forze.domain.constants import ID_FIELD
 from forze.domain.models import (
     AggregateRoot,
@@ -776,6 +777,8 @@ class DocumentSpec(BaseSpec, Generic[R, D, C, U]):
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
+        require_bool_flags(self, "sensitive")
+
         if self.materialized:
             self._validate_materialized()
 
