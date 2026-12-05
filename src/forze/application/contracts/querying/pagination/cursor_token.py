@@ -113,7 +113,8 @@ class CursorTokenCipher:
     The AES-256 key is derived from *secret* (like the signer's), so this is a static-secret
     cipher, not a KMS-backed one; rotating the secret invalidates in-flight cursors (they 422
     once and the client restarts). Defaults to AES-256-GCM via :mod:`forze.base.crypto`, whose
-    nonce comes from the ambient entropy source (deterministic under simulation).
+    nonce is a fresh CSPRNG draw (:func:`~forze.base.primitives.secure_random_bytes`), random
+    even under a seeded simulation.
     """
 
     secret: bytes = attrs.field(repr=False, validator=attrs.validators.min_len(32))

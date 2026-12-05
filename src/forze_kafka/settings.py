@@ -18,6 +18,7 @@ from .kernel.client import KafkaConfig
 
 CLIENT_FIELDS = (
     "security_protocol",
+    "ssl_cafile",
     "sasl_mechanism",
     "sasl_plain_username",
     "sasl_plain_password",
@@ -37,7 +38,7 @@ variable that can turn idempotent production off is a durability bug waiting for
 
 
 class KafkaSettings(BaseModel):
-    """Bootstrap brokers, SASL credentials and client tuning for one Kafka client."""
+    """Bootstrap brokers, TLS trust, SASL credentials and client tuning for one Kafka client."""
 
     bootstrap_servers: tuple[str, ...] = ()
     """Seed brokers, each ``host`` or ``host:port``. Not one string: a list is what the
@@ -45,6 +46,10 @@ class KafkaSettings(BaseModel):
 
     security_protocol: str | None = None
     """``PLAINTEXT`` / ``SSL`` / ``SASL_PLAINTEXT`` / ``SASL_SSL``."""
+
+    ssl_cafile: str | None = None
+    """PEM file of the brokers' CA certificates for ``SSL`` / ``SASL_SSL``; unset trusts the
+    system store."""
 
     sasl_mechanism: str | None = None
     sasl_plain_username: str | None = None

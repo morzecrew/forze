@@ -69,7 +69,8 @@ keys, swap the directory (see [Per-tenant keys](#per-tenant-keys-byok) below).
     run the full field-encryption path — declared fields are sealed in `MockState`
     and every read decrypts, with the real `Keyring` enforcing the same key-ownership
     policy as production. That makes the mock's *policy* conformant; it does not make
-    a mock-backed deployment secure.
+    a mock-backed deployment secure. A [production posture](../running-in-prod/production-posture.md)
+    refuses a boot that wires it, named `key_management:mock`.
 
 ## Where data gets encrypted
 
@@ -84,7 +85,9 @@ what needs it — at a glance:
 | Idempotency result | the cached return value | whole result | at rest |
 
 Not encrypted: the **inbox** (dedup state) and the general **cache** (except a
-search route's result snapshots, sealed automatically). The full surface — reach,
+search route's result snapshots and a field-encrypting document's cached body, both sealed
+automatically). Durable runs, steps and events, Temporal payloads, rotating credentials,
+TOTP secrets and SQLite stores are sealed too. The full surface — reach,
 searchability, AAD binding, per-tenant keys, and the fail-closed code per surface
 — is the [encryption reference](../reference/encryption-matrix.md). The rest of this
 page is the per-surface detail.

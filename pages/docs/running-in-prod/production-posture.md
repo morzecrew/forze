@@ -122,8 +122,12 @@ posture = ProductionPosture(
 An exemption needs a non-blank reason, so it reads as a reviewed line. It matches a rule's
 settings path as well as an integration's target; a path that does not resolve cannot be exempted.
 
+A Vault client whose config sets `verify=False` towards a remote host is another: it accepts any
+certificate, so its config warns when built, and under a production posture the boot is refused,
+named `vault_client`.
+
 An authn module whose [eligibility gate](../integrations/authn.md#principal-eligibility) is
-`eligibility="allow_all"` is the other: it checks nobody, so deactivating a principal does not
+`eligibility="allow_all"` is another: it checks nobody, so deactivating a principal does not
 stop its authentication. It warns when constructed, and under a production posture every route it
 wires refuses the boot, named `authn_eligibility:<route>`. A deployment that has no principal
 registry to check yet writes that down:
@@ -137,6 +141,13 @@ Exempt(target="authn_eligibility:main", reason="No authorization plane yet")
 The finding is collected however the wiring is passed: from an `AuthnDepsModule` given to
 `build_runtime` as a module, and from the gate it registers on each route, so wiring handed over
 as built `Deps`, as the identity presets build it, is covered too.
+
+`MockKeyManagement`, the test key backend from `forze_mock`, protects nothing, so under a
+production posture it refuses the boot, named `key_management:mock`. It is found however it is
+wired: through `MockDepsModule`, through `CryptoDepsModule(kms=...)`, or as built `Deps`. A real
+key backend registered beside `MockDepsModule` replaces the mock one, and the finding goes with
+it. A demo deployment that holds no real data can write that down with
+`Exempt(target="key_management:mock", reason=...)`.
 
 A Postgres document route that no startup step validates against its table is a finding too,
 named `postgres_document:<route>`. With a spec registry, forze validates its own tables by

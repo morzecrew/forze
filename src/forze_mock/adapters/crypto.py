@@ -5,7 +5,9 @@
    :class:`MockKeyManagement` is **test/dev only**. It derives key-encryption
    keys deterministically from public identifiers, so it provides no real
    confidentiality — never wire it in production. A production deployment uses a
-   real key backend (a KMS / HSM / Vault transit engine).
+   real key backend (a KMS / HSM / Vault transit engine). Under a production
+   posture (:class:`~forze.application.execution.ProductionPosture`) it refuses the
+   boot, named ``key_management:mock``.
 
 The *cipher* is not mocked: the real :class:`~forze.base.crypto.AesGcmAead`
 (or another :class:`~forze.base.crypto.Aead`) is wired alongside this, so only
@@ -21,6 +23,7 @@ from typing import final
 import attrs
 
 from forze.application.contracts.crypto import DataKey, KeyRef
+from forze.application.execution import WiringFinding
 from forze.base.exceptions import exc
 from forze.base.primitives import secure_random_bytes
 
@@ -41,6 +44,27 @@ class MockKeyManagement:
     is reversible without stored state and survives serialization), which is
     exactly why it is insecure. Data keys themselves are random per call.
     """
+
+    def posture_findings(self) -> tuple[WiringFinding, ...]:
+        """One finding, so a production posture refuses the boot unless an ``Exempt`` names
+        ``key_management:mock``.
+
+        Reported from the registered provider, so it is found however the backend is wired:
+        through :class:`~forze_mock.execution.MockDepsModule`, through
+        :class:`~forze.application.execution.CryptoDepsModule`, or as built ``Deps``. A real
+        key backend registered over the mock module's fallback displaces it, and with it the
+        finding.
+        """
+
+        return (
+            WiringFinding(
+                source="forze_mock",
+                target="key_management:mock",
+                rule="is MockKeyManagement, a test-only key backend",
+            ),
+        )
+
+    # ....................... #
 
     def _kek(self, key_ref: KeyRef) -> bytes:
         version = key_ref.version or "v1"
