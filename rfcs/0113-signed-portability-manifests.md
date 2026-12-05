@@ -16,7 +16,7 @@
     - confine every path to the archive and refuse symlinks and duplicates;
     - verify every file and blob before any key is unwrapped, and the storage indexes before the
       first write;
-    - an importer given a sealer refuses a format-3 archive with no encryption record.
+    - an importer given a sealer refuses an archive with no encryption record.
   - **Trust and reporting.** Trust settings choose whether a legacy unsigned archive is accepted
     at all, and the import report says which kind it was.
   - **Offline verification.** `verify_archive`, a library function, checks an archive with keys

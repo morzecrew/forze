@@ -819,7 +819,7 @@ startup describe call (33), `transport.auth` in a preset (34), `secp256r1mlkem76
 - **Later, as each RFC lands:** catalogue entries and reporters from 0101–0114, each
   purpose joining `REPORTED_PURPOSES` with its last reporter.
 - **Sequencing across RFCs:** this RFC's P1 precedes the first phase of each RFC that uses its
-  types. The phases that start before it use none: [RFC 0099](0099-crypto-call-site-census-and-inventory-export.md)
+  types. The phases that may start before it use none: [RFC 0099](0099-crypto-call-site-census-and-inventory-export.md)
   P1, RFC 0102 P1–P2, RFC 0103 P1, RFC 0109 P1 and RFC 0110 P1–P2. RFCs 0111, 0115 and 0116 depend on
   it in no phase. RFC 0102 P1 adds `suite` to the keyring cache keys, and RFC 0104 P1, which first
   puts two AEADs behind one keyring, follows it.
