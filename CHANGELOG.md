@@ -33,6 +33,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Pool dedup keys tag connection query parameters as secrets.** A DSN's query parameters, an HTTP or inference base URL and a Socket.IO connect credential reach the in-memory key only through the one-way secret tag, as passwords already did.
 
+### Security
+
+- **Chunked ciphertext is read within a chunk-size ceiling** (**Breaking** for chunks over 64 MiB). An encrypted object or sealed archive declaring a chunk size of 0 or over `max_chunk_size` (64 MiB) is refused; writers cap `chunk_size` there. For larger chunks, raise it on `CryptoDepsModule` or `ArchiveImporter`.
+
+- **A ranged download of an encrypted object checks its header chunk size against its stored frames.** When they disagree, `download_range` raises `core.crypto.chunked_bad_chunk_size` and serves no bytes.
+
+- **A searchable value that fails to authenticate raises instead of reading as plaintext**, if shaped like its ciphertext: base64 of at least 17 bytes, not hex digits alone. Other values still read as legacy plaintext by default (**Breaking** for legacy plaintext of that shape: rewrite it before upgrading).
+
+- **AES-256-GCM seals only under a 32-byte data key** (**Breaking** for `dek_bytes=16`). `AesGcmAead` refuses a 16- or 24-byte key to encrypt (`core.crypto.dek_length_unsupported`); keep `dek_bytes` at its default of 32 on the AWS, Google Cloud and Yandex Cloud adapters. Values sealed under a shorter key still decrypt.
+
 ## [0.27.0] - 2026-12-05
 
 ### Added

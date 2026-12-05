@@ -48,7 +48,8 @@ table.
 - **`searchable` needs a stable root** (`deterministic_root` on the crypto module);
   rotate with `deterministic_previous_root` overlap + `reencrypt_documents`.
 - **Migration tolerance:** legacy plaintext in a sealed field passes through on read by
-  default (zero-downtime backfill). Set `reject_plaintext=True` on the policy once the
+  default (zero-downtime backfill), except a searchable value shaped like its ciphertext,
+  which raises when it fails to authenticate. Set `reject_plaintext=True` on the policy once the
   backfill is done — an unencrypted or unauthentic value then raises
   `core.crypto.plaintext_rejected` on every plane sharing the policy.
 
