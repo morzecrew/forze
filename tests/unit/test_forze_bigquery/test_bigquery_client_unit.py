@@ -133,6 +133,26 @@ async def test_a_remote_emulator_host_named_by_the_opt_in_is_an_emulator_and_war
 
 
 @pytest.mark.asyncio
+async def test_an_emulator_host_password_reaches_neither_the_warning_nor_the_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    host = {"BIGQUERY_EMULATOR_HOST": "http://user:s3cret@bq-emulator:9050"}
+    spy = MagicMock()
+    monkeypatch.setattr("forze_bigquery.kernel.client.client.logger", spy)
+    client = await _initialized(host, BigQueryClient(allow_insecure_emulator=True))
+    await client.close()
+
+    assert spy.warning.call_args.kwargs["api_root"] == "http://bq-emulator:9050"
+
+    with patch.dict(os.environ, host):
+        with pytest.raises(CoreException) as caught:
+            await BigQueryClient().initialize("test-project")
+
+    assert "s3cret" not in str(caught.value)
+    assert caught.value.details == {"api_root": "http://bq-emulator:9050"}
+
+
+@pytest.mark.asyncio
 async def test_an_emulator_host_set_after_startup_does_not_change_the_service() -> None:
     client = await _initialized({"BIGQUERY_EMULATOR_HOST": ""})
 

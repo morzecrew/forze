@@ -12,7 +12,7 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from ipaddress import ip_address
 from typing import Any, Final, Literal, cast, final
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlunsplit
 
 import aiohttp
 import attrs
@@ -95,6 +95,8 @@ def _emulator_is_dev(api_root: str, *, allow_insecure: bool) -> bool:
 
     parts = urlsplit(api_root if "://" in api_root else f"http://{api_root}")
     host = parts.hostname or ""
+    # What a log line or an error may show: the address without any ``user:password@``.
+    shown = urlunsplit(parts._replace(netloc=parts.netloc.rpartition("@")[2]))
 
     try:
         loopback = host == "localhost" or ip_address(host).is_loopback
@@ -108,7 +110,7 @@ def _emulator_is_dev(api_root: str, *, allow_insecure: bool) -> bool:
     if allow_insecure:
         logger.warning(
             "gcs.insecure_emulator",
-            api_root=api_root,
+            api_root=shown,
             detail=(
                 "allow_insecure_emulator is set: STORAGE_EMULATOR_HOST is reached without "
                 "TLS verification or credentials; never set it for a real service"
@@ -121,11 +123,11 @@ def _emulator_is_dev(api_root: str, *, allow_insecure: bool) -> bool:
         return False
 
     raise exc.configuration(
-        f"STORAGE_EMULATOR_HOST names {api_root!r}, a plaintext address on another host. "
+        f"STORAGE_EMULATOR_HOST names {shown!r}, a plaintext address on another host. "
         "Use https, or construct GCSClient(allow_insecure_emulator=True) to reach it as an "
         "emulator, without credentials.",
         code="gcs_emulator_cleartext",
-        details={"api_root": api_root},
+        details={"api_root": shown},
     )
 
 

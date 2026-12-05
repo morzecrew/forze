@@ -147,6 +147,24 @@ async def test_a_remote_emulator_host_named_by_the_opt_in_is_an_emulator_and_war
     assert spy.warning.call_args.args == ("gcs.insecure_emulator",)
 
 
+@pytest.mark.asyncio
+async def test_an_emulator_host_password_reaches_neither_the_warning_nor_the_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    host = "http://user:s3cret@fake-gcs:4443"
+    spy = MagicMock()
+    monkeypatch.setattr("forze_gcs.kernel.client.client.logger", spy)
+    await _initialize_against(host, GCSClient(allow_insecure_emulator=True))
+
+    assert spy.warning.call_args.kwargs["api_root"] == "http://fake-gcs:4443"
+
+    with pytest.raises(CoreException) as caught:
+        await _initialize_against(host)
+
+    assert "s3cret" not in str(caught.value)
+    assert caught.value.details == {"api_root": "http://fake-gcs:4443"}
+
+
 
 class _PostureSettings(BaseModel):
     env: str | None = None
