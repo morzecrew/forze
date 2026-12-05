@@ -13,7 +13,7 @@
   - **Budgets:** separate encrypt and decrypt limits in a `DataKeyBudget`. `max_dek_messages`
     and `dek_ttl_seconds` stay as aliases, and the defaults do not change.
   - **Fencing:** a generation counter keeps a fill that straddles `purge()` out of the cache.
-    A new `revoke()` also stops in-flight streams and frozen snapshots. A forked child purges.
+    A new `revoke()` also stops in-flight streams and frozen snapshots. A forked child revokes.
   - **Authorization inputs:** the tenant-to-key-id map expires with the decrypt bound.
 
   No wire format change. `BytesCipherPort`, `FieldCipherPort`, `StreamingBytesCipherPort` and
@@ -331,10 +331,16 @@ class Keyring:
   - [RFC 0108](0108-security-epoch-an-anti-rollback-floor-for-crypto-policy.md)'s epoch raise
     is the other planned caller.
 - **Fork.** One module-level `os.register_at_fork(after_in_child=...)` hook walks a
-  `weakref.WeakSet` of live keyrings and purges each, bumping its generation. The precedent is
-  the module-level hook at `instance.py:17-18`. It is one hook, not one per keyring, because
-  fork hooks cannot be unregistered and per-instance hooks would accumulate. A child therefore
-  never seals under its parent's key with a second, independent counter.
+  `weakref.WeakSet` of live keyrings and revokes each in the child: it empties the caches and
+  bumps both the generation and the fence. The precedent is the module-level hook at
+  `instance.py:17-18`. It is one hook, not one per keyring, because fork hooks cannot be
+  unregistered and per-instance hooks would accumulate.
+  - A purge alone would not do: a stream open at fork keeps its data key outside the caches,
+    and the bumped fence makes it refuse its next chunk in the child.
+  - The hook also replaces the 64 fill-lock stripes. A stripe held across a KMS await in the
+    parent stays held in the child, where no task exists to release it.
+  - A child therefore never seals under its parent's key with a second, independent counter.
+    The parent is untouched.
 - **Scope of a revocation.** It is per process. Across a fleet, the bound is the TTL plus a key
   disabled at the KMS: once the TTL passes, every fill meets the refusal.
 
@@ -411,7 +417,9 @@ class Keyring:
   - **Budgets.** Uses and bytes overflow. The next seal regenerates the key, and `warm` does
     not consume.
   - **Fork.** A subprocess forks after `warm`. The child's first seal costs a KMS call, and the
-    parent's counter is untouched.
+    parent's counter is untouched. A stream open at fork refuses its next chunk in the child
+    with `key_revoked`, and a child forked while a fill held a stripe fills that key without
+    hanging.
   - **In-flight work.** A stream and a frozen snapshot in flight finish across `purge()` and
     stop with `key_revoked` across `revoke()`.
   - **Concurrent rotation.** A directory repoint during concurrent fills publishes nothing
@@ -505,7 +513,7 @@ class Keyring:
 | 8 | `OPEN` | The secure-profile numbers: TTLs, uses per key, bytes per key and stream chunks. The package's 5 minutes and 2^16 are provisional. Settled by the §6 benchmark and an external cryptographic review, and consumed by RFC 0100's presets. Execution does not choose them. |
 | 9 | `ASSUMED` | A fill that straddles `purge()` serves its own call and is not cached, keeping `purge`'s "in-flight finishes" contract. A fill that straddles `revoke()` is dropped and re-resolved once. A second straddle raises `unavailable` `core.crypto.key_revoked`, a proposed code in RFC 0100's family. |
 | 10 | `ASSUMED` | `purge()` keeps its soft contract and `on_lock` keeps calling it, because the KMS docs promise in-flight work finishes. `revoke()` is the emergency path that also stops streams, openers and frozen snapshots at their next frame or open. An app opts a lock into it with `kms.on_lock(keyring.revoke)`. |
-| 11 | `ASSUMED` | A forked child purges and bumps its generation through one module-level `os.register_at_fork` hook over a `WeakSet` of keyrings. A per-seal process-id check would cost the hot path for an event that happens once. |
+| 11 | `ASSUMED` | A forked child revokes each keyring (caches emptied, generation and fence bumped, so a stream open at fork refuses its next chunk) and gets fresh fill-lock stripes, through one module-level `os.register_at_fork` hook over a `WeakSet` of keyrings. A per-seal process-id check would cost the hot path for an event that happens once. |
 | 12 | `ASSUMED` | No nonce-collision or forgery bound is claimed in docs or docstrings until a security target exists. The package's arithmetic is quoted as illustrative only, because it leaves out total blocks, tag size, forgery attempts and key count. |
 | 13 | `ASSUMED` | Revocation is per process. The fleet-wide bound is the TTL plus a key disabled at the KMS. A broadcast cannot prove instant revocation, so none is built (§8). |
 | 14 | `ASSUMED` | Tenant-to-key-id resolutions expire with the decrypt-side TTL (`dek_ttl_seconds` until P2's `decrypt_ttl`) and the generation. The previous-key lookup stays uncached for the reasons its docstring gives. |
