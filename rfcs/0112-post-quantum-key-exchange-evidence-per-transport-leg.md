@@ -327,7 +327,7 @@ forze built. The capability adapter of each driver that accepts a context (§3 t
 keyword works like this:
 
 ```python
-def client_context(self, *, groups: Sequence[str] | None = None) -> ssl.SSLContext:
+def client_context(self, *, driver_cafile: str | None, groups: Sequence[str] | None = None) -> ssl.SSLContext:
     """…RFC 0111's context, and when groups is given: set_groups(":".join(openssl_names(groups))),
     minimum_version = TLSv1_3. Raises configuration when this runtime cannot set groups — callers
     check capability first (§5.3)."""
@@ -394,8 +394,11 @@ the handshake before the driver ever connects.
 
 ### 5.6 Strict legs
 
-A leg is strict when RFC 0100's policy puts a transport requirement on its kind or target and marks
-`unknown` as refused for that path. A strict leg on a capable runtime gets:
+A leg is strict when RFC 0100's policy puts a transport requirement on it and marks
+`unknown` as refused for that path. A requirement selects legs by RFC 0100's `component_prefix`
+over `TransportLeg.target`: `None` covers every leg, `"forze_postgres:"` every Postgres leg, and a
+full target one leg. RFC 0100 has no selector by leg kind, and this RFC adds none; a kind that
+spans packages is one requirement per package prefix. A strict leg on a capable runtime gets:
 
 - **An enforced group list.** Permitted hybrid suites only (§5.7), set on the real connections'
   context.
