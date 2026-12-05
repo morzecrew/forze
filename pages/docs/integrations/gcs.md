@@ -68,6 +68,8 @@ serves by default.
 - With `tenant_aware`, object keys are prefixed per tenant.
 - **`STORAGE_EMULATOR_HOST` on loopback is an emulator**: no TLS verification and
   no credentials. Another `https` host keeps both, and another `http` host is
-  refused. For an emulator on another host, such as a compose service, set
-  `allow_insecure_emulator=True` on `GCSConfig` (or `GCSSettings`); startup then
-  logs a warning.
+  refused. For an emulator on another host, such as a compose service, construct
+  `GCSClient(allow_insecure_emulator=True)` (also on `RoutedGCSClient` and
+  `GCSSettings`); startup then logs a warning, and a
+  [production posture](../running-in-prod/production-posture.md) refuses it unless
+  it exempts `gcs_client`.

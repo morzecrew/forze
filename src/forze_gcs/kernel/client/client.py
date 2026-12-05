@@ -11,7 +11,7 @@ from collections.abc import AsyncGenerator, Mapping, Sequence
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from ipaddress import ip_address
-from typing import Any, Literal, cast, final
+from typing import Any, Final, Literal, cast, final
 from urllib.parse import urlsplit
 
 import aiohttp
@@ -19,6 +19,7 @@ import attrs
 from gcloud.aio.storage import Blob, Storage
 
 from forze.application.contracts.storage import PresignedUrl
+from forze.application.execution import WiringFinding
 from forze.application.integrations.storage.client import (
     PRESIGN_MAX_EXPIRY,
     ObjectBody,
@@ -121,12 +122,20 @@ def _emulator_is_dev(api_root: str, *, allow_insecure: bool) -> bool:
 
     raise exc.configuration(
         f"STORAGE_EMULATOR_HOST names {api_root!r}, a plaintext address on another host. "
-        "Use https, or set GCSConfig.allow_insecure_emulator (GCSSettings."
-        "allow_insecure_emulator) to reach it as an emulator, without credentials.",
+        "Use https, or construct GCSClient(allow_insecure_emulator=True) to reach it as an "
+        "emulator, without credentials.",
         code="gcs_emulator_cleartext",
         details={"api_root": api_root},
     )
 
+
+INSECURE_EMULATOR_FINDING: Final = WiringFinding(
+    source="forze_gcs",
+    target="gcs_client",
+    rule="reaches an emulator on another host without TLS or credentials",
+)
+"""What a client constructed with ``allow_insecure_emulator=True`` reports, so a production
+posture refuses it unless an ``Exempt`` names ``gcs_client``."""
 
 # ....................... #
 
@@ -140,6 +149,14 @@ class GCSClient(GCSClientPort):
     context manager yields the shared storage client for nested adapter
     operations (depth tracking only; teardown happens in :meth:`close`).
     """
+
+    allow_insecure_emulator: bool = attrs.field(default=False, kw_only=True)
+    """Reach a non-loopback ``STORAGE_EMULATOR_HOST`` as an emulator, without TLS
+    verification or credentials, with a warning at startup and a finding a production
+    posture refuses (:meth:`posture_findings`). A loopback host is always reached that way.
+    Without this, another ``https`` host keeps TLS verification and credentials, and
+    another ``http`` host is refused. Meant for an emulator on another host, such as a
+    compose service."""
 
     __storage: Storage | None = attrs.field(default=None, init=False)
     __project_id: str | None = attrs.field(default=None, init=False)
@@ -170,14 +187,14 @@ class GCSClient(GCSClientPort):
 
         ``STORAGE_EMULATOR_HOST``, when set, replaces the API root. A loopback host is
         reached as an emulator, without TLS verification or credentials; another host
-        only with :attr:`GCSConfig.allow_insecure_emulator`. Otherwise an ``https`` host
+        only with :attr:`allow_insecure_emulator`. Otherwise an ``https`` host
         keeps both, and a plaintext one is refused.
 
         :param project_id: GCP project id used for bucket operations.
         :param service_file: Optional path to a service account JSON key file.
         :param config: Optional client configuration overrides.
         :raises CoreException: ``configuration`` for a plaintext emulator host that is
-            not loopback and not named by :attr:`GCSConfig.allow_insecure_emulator`.
+            not loopback and not named by :attr:`allow_insecure_emulator`.
         """
 
         async def setup() -> None:
@@ -191,7 +208,7 @@ class GCSClient(GCSClientPort):
                 api_root = host.rstrip("/")
                 api_is_dev = _emulator_is_dev(
                     api_root,
-                    allow_insecure=config is not None and config.allow_insecure_emulator,
+                    allow_insecure=self.allow_insecure_emulator,
                 )
 
             key_file = service_file
@@ -214,6 +231,17 @@ class GCSClient(GCSClientPort):
             setup,
             ready=lambda: self.__storage is not None,
         )
+
+    # ....................... #
+
+    def posture_findings(self) -> tuple[WiringFinding, ...]:
+        """:data:`INSECURE_EMULATOR_FINDING` when :attr:`allow_insecure_emulator` is set.
+
+        The flag lives on the client rather than its startup config so a production posture
+        sees it when the deps freeze, before anything starts.
+        """
+
+        return (INSECURE_EMULATOR_FINDING,) if self.allow_insecure_emulator else ()
 
     # ....................... #
 

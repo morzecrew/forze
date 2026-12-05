@@ -6,11 +6,17 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
+from uuid import UUID
 
 import pytest
+from pydantic import BaseModel
 
+from forze.application.contracts.secrets import SecretRef
+from forze.application.execution import ProductionPosture, build_runtime
 from forze.base.exceptions import CoreException
 from forze.base.primitives.owned_temp_path import OwnedTempPath
+from forze_bigquery import BigQueryDepsModule
+from forze_bigquery.kernel.client import RoutedBigQueryClient
 from forze_bigquery.kernel.client.client import BigQueryClient, BigQueryConfig
 
 # ----------------------- #
@@ -45,13 +51,11 @@ async def test_close_unlinks_owned_service_file() -> None:
 # Emulator host
 
 
-async def _initialized(
-    env: dict[str, str], config: BigQueryConfig | None = None
-) -> BigQueryClient:
-    client = BigQueryClient()
+async def _initialized(env: dict[str, str], client: BigQueryClient | None = None) -> BigQueryClient:
+    client = client or BigQueryClient()
 
     with patch.dict(os.environ, env):
-        await client.initialize("test-project", config=config)
+        await client.initialize("test-project")
 
     return client
 
@@ -116,7 +120,7 @@ async def test_a_remote_emulator_host_named_by_the_opt_in_is_an_emulator_and_war
 
     client = await _initialized(
         {"BIGQUERY_EMULATOR_HOST": "http://bq-emulator:9050"},
-        BigQueryConfig(allow_insecure_emulator=True),
+        BigQueryClient(allow_insecure_emulator=True),
     )
 
     try:
@@ -142,6 +146,61 @@ async def test_an_emulator_host_set_after_startup_does_not_change_the_service() 
 
     finally:
         await client.close()
+
+
+class _PostureSettings(BaseModel):
+    env: str | None = None
+
+
+def _posture(env: str | None = None) -> ProductionPosture:
+    return ProductionPosture(
+        settings=_PostureSettings(env=env),
+        environment="env",
+        non_production=frozenset({"dev"}),
+        rules=(),
+    )
+
+
+def _routed(*, allow_insecure_emulator: bool) -> RoutedBigQueryClient:
+    return RoutedBigQueryClient(
+        secrets=MagicMock(),
+        secret_ref_for_tenant=lambda tid: SecretRef(path=f"tenants/{tid}/bigquery"),
+        tenant_provider=lambda: None,
+        allow_insecure_emulator=allow_insecure_emulator,
+    )
+
+
+@pytest.mark.parametrize("routed", [False, True], ids=["static", "routed"])
+def test_a_production_posture_refuses_the_emulator_opt_in(routed: bool) -> None:
+    client = (
+        _routed(allow_insecure_emulator=True)
+        if routed
+        else BigQueryClient(allow_insecure_emulator=True)
+    )
+
+    with pytest.raises(CoreException) as caught:
+        build_runtime(BigQueryDepsModule(client=client), posture=_posture())
+
+    assert "bigquery_client: " in caught.value.summary
+
+
+@pytest.mark.parametrize(("allow", "env"), [(True, "dev"), (False, None)], ids=["non-production", "no-opt-in"])
+def test_a_production_posture_boots_otherwise(allow: bool, env: str | None) -> None:
+    client = BigQueryClient(allow_insecure_emulator=allow)
+
+    build_runtime(BigQueryDepsModule(client=client), posture=_posture(env))
+
+
+@pytest.mark.asyncio
+async def test_a_routed_tenant_client_carries_the_emulator_opt_in() -> None:
+    routed = _routed(allow_insecure_emulator=True)
+    creds = MagicMock(project_id="p", service_file=None, service_account_json=None)
+
+    with patch("forze_bigquery.kernel.client.routed_client.BigQueryClient") as ctor:
+        ctor.return_value.initialize = AsyncMock()
+        await routed.initialize_client(UUID(int=1), creds)
+
+    ctor.assert_called_once_with(allow_insecure_emulator=True)
 
 
 @pytest.mark.asyncio

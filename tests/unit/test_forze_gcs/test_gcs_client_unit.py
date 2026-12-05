@@ -2,11 +2,17 @@ import os
 from datetime import timedelta
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
+from uuid import UUID
 
 import pytest
+from pydantic import BaseModel
 
+from forze.application.contracts.secrets import SecretRef
+from forze.application.execution import ProductionPosture, build_runtime
 from forze.base.exceptions import CoreException
 from forze.base.primitives.owned_temp_path import OwnedTempPath
+from forze_gcs import GCSDepsModule
+from forze_gcs.kernel.client import RoutedGCSClient
 from forze_gcs.kernel.client.client import TAG_METADATA_PREFIX, GCSClient
 from forze_gcs.kernel.client.value_objects import GCSConfig
 
@@ -63,15 +69,15 @@ async def test_initialize_uses_service_file_from_config() -> None:
 
 
 async def _initialize_against(
-    emulator_host: str, config: GCSConfig | None = None
+    emulator_host: str, client: GCSClient | None = None
 ) -> tuple[GCSClient, MagicMock]:
-    client = GCSClient()
+    client = client or GCSClient()
 
     with patch(
         "forze_gcs.kernel.client.client.Storage",
         return_value=MagicMock(),
     ) as storage_ctor, patch.dict(os.environ, {"STORAGE_EMULATOR_HOST": emulator_host}):
-        await client.initialize("test-project", config=config)
+        await client.initialize("test-project")
 
     return client, storage_ctor
 
@@ -133,12 +139,62 @@ async def test_a_remote_emulator_host_named_by_the_opt_in_is_an_emulator_and_war
 
     _, storage_ctor = await _initialize_against(
         "http://fake-gcs:4443",
-        GCSConfig(allow_insecure_emulator=True),
+        GCSClient(allow_insecure_emulator=True),
     )
 
     assert storage_ctor.call_args.kwargs["api_is_dev"] is True
     spy.warning.assert_called_once()
     assert spy.warning.call_args.args == ("gcs.insecure_emulator",)
+
+
+
+class _PostureSettings(BaseModel):
+    env: str | None = None
+
+
+def _posture(env: str | None = None) -> ProductionPosture:
+    return ProductionPosture(
+        settings=_PostureSettings(env=env),
+        environment="env",
+        non_production=frozenset({"dev"}),
+        rules=(),
+    )
+
+
+def _routed(*, allow_insecure_emulator: bool) -> RoutedGCSClient:
+    return RoutedGCSClient(
+        secrets=MagicMock(),
+        secret_ref_for_tenant=lambda tid: SecretRef(path=f"tenants/{tid}/gcs"),
+        tenant_provider=lambda: None,
+        allow_insecure_emulator=allow_insecure_emulator,
+    )
+
+
+@pytest.mark.parametrize("routed", [False, True], ids=["static", "routed"])
+def test_a_production_posture_refuses_the_emulator_opt_in(routed: bool) -> None:
+    client = _routed(allow_insecure_emulator=True) if routed else GCSClient(allow_insecure_emulator=True)
+
+    with pytest.raises(CoreException) as caught:
+        build_runtime(GCSDepsModule(client=client), posture=_posture())
+
+    assert "gcs_client: " in caught.value.summary
+
+
+@pytest.mark.parametrize(("allow", "env"), [(True, "dev"), (False, None)], ids=["non-production", "no-opt-in"])
+def test_a_production_posture_boots_otherwise(allow: bool, env: str | None) -> None:
+    build_runtime(GCSDepsModule(client=GCSClient(allow_insecure_emulator=allow)), posture=_posture(env))
+
+
+@pytest.mark.asyncio
+async def test_a_routed_tenant_client_carries_the_emulator_opt_in() -> None:
+    routed = _routed(allow_insecure_emulator=True)
+    creds = MagicMock(project_id="p", service_file=None, service_account_json=None)
+
+    with patch("forze_gcs.kernel.client.routed_client.GCSClient") as ctor:
+        ctor.return_value.initialize = AsyncMock()
+        await routed.initialize_client(UUID(int=1), creds)
+
+    ctor.assert_called_once_with(allow_insecure_emulator=True)
 
 
 def _page(names: list[str], next_token: str = "") -> dict[str, object]:

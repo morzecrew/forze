@@ -79,7 +79,7 @@ async def test_routed_gcs_eviction() -> None:
 
     instances: list[MagicMock] = []
 
-    def _make_client() -> MagicMock:
+    def _make_client(**_: object) -> MagicMock:
         inst = MagicMock()
         inst.initialize = AsyncMock()
         inst.close = AsyncMock()

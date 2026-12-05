@@ -48,12 +48,6 @@ class BigQueryConfig:
     max_append_rows: int = 10_000
     """Soft cap enforced by analytics adapter ``append``."""
 
-    allow_insecure_emulator: bool = False
-    """Reach a non-loopback ``BIGQUERY_EMULATOR_HOST`` as an emulator, without credentials,
-    with a warning at startup. A loopback host is always reached that way. Without this,
-    another ``https`` host keeps credentials, and another ``http`` host is refused. Meant
-    for an emulator on another host, such as a compose service."""
-
     # ....................... #
 
     def __attrs_post_init__(self) -> None:

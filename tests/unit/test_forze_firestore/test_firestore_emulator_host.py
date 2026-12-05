@@ -10,9 +10,12 @@ from unittest.mock import MagicMock, patch
 from uuid import UUID
 
 import pytest
+from pydantic import BaseModel
 
 from forze.application.contracts.secrets import SecretRef
+from forze.application.execution import ProductionPosture, build_runtime
 from forze.base.exceptions import CoreException
+from forze_firestore import FirestoreDepsModule
 from forze_firestore.kernel.client import FirestoreClient, RoutedFirestoreClient
 
 # ----------------------- #
@@ -137,3 +140,37 @@ async def test_a_routed_tenant_client_carries_the_opt_in() -> None:
 
     sdk.assert_called_once()
     await routed.close()
+
+
+class _PostureSettings(BaseModel):
+    env: str | None = None
+
+
+def _posture(env: str | None = None) -> ProductionPosture:
+    return ProductionPosture(
+        settings=_PostureSettings(env=env),
+        environment="env",
+        non_production=frozenset({"dev"}),
+        rules=(),
+    )
+
+
+@pytest.mark.parametrize("routed", [False, True], ids=["static", "routed"])
+def test_a_production_posture_refuses_the_emulator_opt_in(routed: bool) -> None:
+    client = (
+        _routed(allow_insecure_emulator=True)
+        if routed
+        else FirestoreClient(allow_insecure_emulator=True)
+    )
+
+    with pytest.raises(CoreException) as caught:
+        build_runtime(FirestoreDepsModule(client=client), posture=_posture())
+
+    assert "firestore_client: " in caught.value.summary
+
+
+@pytest.mark.parametrize(("allow", "env"), [(True, "dev"), (False, None)], ids=["non-production", "no-opt-in"])
+def test_a_production_posture_boots_otherwise(allow: bool, env: str | None) -> None:
+    client = FirestoreClient(allow_insecure_emulator=allow)
+
+    build_runtime(FirestoreDepsModule(client=client), posture=_posture(env))

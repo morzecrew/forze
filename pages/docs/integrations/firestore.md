@@ -66,7 +66,9 @@ lifecycle = LifecyclePlan.from_steps(
 - **A `FIRESTORE_EMULATOR_HOST` that is not loopback is refused.** The SDK reaches
   the emulator without TLS or credentials. For an emulator on another host, such
   as a compose service, construct `FirestoreClient(allow_insecure_emulator=True)`
-  (or pass the flag to `RoutedFirestoreClient`); startup then logs a warning.
+  (or pass the flag to `RoutedFirestoreClient`); startup then logs a warning, and a
+  [production posture](../running-in-prod/production-posture.md) refuses it unless
+  it exempts `firestore_client`.
 - Routed clients vary the project/database per tenant (using Application Default
   Credentials).
 - **Counters are transactional read-modify-write**, and Firestore sustains roughly

@@ -15,9 +15,11 @@ pytest.importorskip("google.cloud.kms")
 
 from google.api_core.exceptions import AlreadyExists
 from google.cloud.kms_v1.types import CryptoKeyVersion
+from pydantic import BaseModel
 
+from forze.application.execution import Exempt, ProductionPosture, build_runtime
 from forze.base.exceptions import CoreException
-from forze_kms.gcp import GcpKmsClient, GcpKmsConfig
+from forze_kms.gcp import GcpKmsClient, GcpKmsConfig, GcpKmsDepsModule
 
 # ----------------------- #
 
@@ -232,13 +234,10 @@ class TestEndpoint:
     ) -> None:
         spy = MagicMock()
         monkeypatch.setattr("forze_kms.gcp.kernel.client.client.logger", spy)
-        client = GcpKmsClient()
+        client = GcpKmsClient(allow_insecure_emulator=True)
 
         insecure, built = self._wire(monkeypatch)
-        await client.initialize(
-            endpoint="kms-emulator:9010",
-            config=GcpKmsConfig(allow_insecure_emulator=True),
-        )
+        await client.initialize(endpoint="kms-emulator:9010")
 
         insecure.assert_called_once()
         assert insecure.call_args.args == ("kms-emulator:9010",)
@@ -247,14 +246,54 @@ class TestEndpoint:
         assert spy.warning.call_args.args == ("gcp_kms.insecure_emulator",)
 
     async def test_the_opt_in_changes_nothing_without_an_endpoint(self) -> None:
-        client = GcpKmsClient()
+        client = GcpKmsClient(allow_insecure_emulator=True)
 
         with pytest.MonkeyPatch.context() as mp:
             insecure, built = self._wire(mp)
-            await client.initialize(config=GcpKmsConfig(allow_insecure_emulator=True))
+            await client.initialize()
 
         insecure.assert_not_called()
         assert built == {"credentials": None}
+
+
+class _PostureSettings(BaseModel):
+    env: str | None = None
+
+
+def _posture(env: str | None = None, *exempt: Exempt) -> ProductionPosture:
+    return ProductionPosture(
+        settings=_PostureSettings(env=env),
+        environment="env",
+        non_production=frozenset({"dev"}),
+        rules=(),
+        exempt=exempt,
+    )
+
+
+class TestPosture:
+    """The emulator opt-in is a finding a production posture refuses unless it is exempted."""
+
+    def test_a_production_posture_refuses_the_emulator_opt_in(self) -> None:
+        module = GcpKmsDepsModule(client=GcpKmsClient(allow_insecure_emulator=True))
+
+        with pytest.raises(CoreException) as caught:
+            build_runtime(module, posture=_posture())
+
+        assert "gcp_kms_client: " in caught.value.summary
+
+    @pytest.mark.parametrize(
+        ("allow", "env", "exempt"),
+        [
+            (True, "dev", ()),
+            (False, None, ()),
+            (True, None, (Exempt(target="gcp_kms_client", reason="staging emulator"),)),
+        ],
+        ids=["non-production", "no-opt-in", "exempted"],
+    )
+    def test_it_boots_otherwise(self, allow: bool, env: str | None, exempt: tuple[Exempt, ...]) -> None:
+        module = GcpKmsDepsModule(client=GcpKmsClient(allow_insecure_emulator=allow))
+
+        build_runtime(module, posture=_posture(env, *exempt))
 
 
 # ....................... #

@@ -123,7 +123,7 @@ An exemption needs a non-blank reason, so it reads as a reviewed line. It matche
 settings path as well as an integration's target; a path that does not resolve cannot be exempted.
 
 An authn module whose [eligibility gate](../integrations/authn.md#principal-eligibility) is
-`eligibility="allow_all"` is the other: it checks nobody, so deactivating a principal does not
+`eligibility="allow_all"` is another: it checks nobody, so deactivating a principal does not
 stop its authentication. It warns when constructed, and under a production posture every route it
 wires refuses the boot, named `authn_eligibility:<route>`. A deployment that has no principal
 registry to check yet writes that down:
@@ -137,6 +137,12 @@ Exempt(target="authn_eligibility:main", reason="No authorization plane yet")
 The finding is collected however the wiring is passed: from an `AuthnDepsModule` given to
 `build_runtime` as a module, and from the gate it registers on each route, so wiring handed over
 as built `Deps`, as the identity presets build it, is covered too.
+
+A Google Cloud client constructed with `allow_insecure_emulator=True` is one as well: it reaches
+an emulator on another host without TLS or credentials, so it warns at startup, and under a
+production posture the boot is refused, named `gcp_kms_client`, `gcs_client`, `bigquery_client`
+or `firestore_client`. The tenant-routed GCS, BigQuery and Firestore clients report the same
+names.
 
 A Postgres document route that no startup step validates against its table is a finding too,
 named `postgres_document:<route>`. With a spec registry, forze validates its own tables by

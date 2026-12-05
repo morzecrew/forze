@@ -35,12 +35,6 @@ class TestSettings:
 
     # ....................... #
 
-    def test_the_emulator_opt_in_reaches_the_client_config(self) -> None:
-        assert BigQuerySettings(project_id="acme").config.allow_insecure_emulator is False
-        assert BigQuerySettings(allow_insecure_emulator=True).config.allow_insecure_emulator
-
-    # ....................... #
-
     def test_field_names_match_the_client_config(self) -> None:
         """Fails the day a `BigQueryConfig` field is renamed out from under the settings."""
 

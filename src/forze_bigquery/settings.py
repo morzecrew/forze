@@ -20,7 +20,6 @@ CLIENT_FIELDS = (
     "use_legacy_sql",
     "poll_interval",
     "insert_batch_size",
-    "allow_insecure_emulator",
 )
 """Knobs :class:`BigQuerySettings` forwards, by their :class:`BigQueryConfig` name. Every
 entry is ``None`` by default and dropped when unset, so the defaults live in
@@ -50,9 +49,11 @@ class BigQuerySettings(BaseModel):
     poll_interval: timedelta | None = None
     insert_batch_size: int | None = None
 
-    allow_insecure_emulator: bool | None = None
+    allow_insecure_emulator: bool = False
     """Reach a ``BIGQUERY_EMULATOR_HOST`` on another host as an emulator, without
-    credentials. A loopback emulator needs no flag."""
+    credentials. Passed to ``BigQueryClient(allow_insecure_emulator=...)`` rather than
+    through :attr:`config`, so a production posture can refuse it; a loopback emulator needs
+    no flag."""
 
     # ....................... #
 

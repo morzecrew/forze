@@ -18,11 +18,12 @@ from forze.application.contracts.secrets import SecretRef, SecretsPort
 from forze.application.contracts.tenancy.routed_client_base import (
     StructuredSecretRoutedTenantClientBase,
 )
+from forze.application.execution import WiringFinding
 from forze.base.exceptions import exc
 from forze.base.primitives import JsonDict
 from forze.base.primitives.fingerprint import stable_fingerprint
 
-from .client import FirestoreClient
+from .client import INSECURE_EMULATOR_FINDING, FirestoreClient
 from .port import FirestoreClientPort
 from .routing_credentials import FirestoreRoutingCredentials
 
@@ -50,7 +51,8 @@ class RoutedFirestoreClient(
     max_cached_tenants: int = 100
     allow_insecure_emulator: bool = False
     """Passed to each tenant's :class:`FirestoreClient`: accept a non-loopback
-    ``FIRESTORE_EMULATOR_HOST``, reached without TLS or credentials."""
+    ``FIRESTORE_EMULATOR_HOST``, reached without TLS or credentials. A finding a production
+    posture refuses (:meth:`posture_findings`)."""
     creds_type: type[BaseModel] = attrs.field(
         default=FirestoreRoutingCredentials,
         init=False,
@@ -83,6 +85,14 @@ class RoutedFirestoreClient(
         )
 
         return client
+
+    # ....................... #
+
+    def posture_findings(self) -> tuple[WiringFinding, ...]:
+        """The tenant clients' :data:`~.client.INSECURE_EMULATOR_FINDING` when
+        :attr:`allow_insecure_emulator` is set."""
+
+        return (INSECURE_EMULATOR_FINDING,) if self.allow_insecure_emulator else ()
 
     # ....................... #
 

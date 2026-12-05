@@ -15,12 +15,7 @@ from .kernel.client import GCSConfig
 
 # ----------------------- #
 
-CLIENT_FIELDS = (
-    "service_file",
-    "timeout",
-    "signing_service_account_email",
-    "allow_insecure_emulator",
-)
+CLIENT_FIELDS = ("service_file", "timeout", "signing_service_account_email")
 """Knobs :class:`GCSSettings` forwards, by their :class:`GCSConfig` name. Every entry is
 ``None`` by default and dropped when unset, so the defaults live in :class:`GCSConfig` and
 cannot drift out of a second copy here.
@@ -46,9 +41,11 @@ class GCSSettings(BaseModel):
     """Identity used to sign URLs when the runtime credential cannot sign for itself —
     the case on every metadata-server credential, which has no private key."""
 
-    allow_insecure_emulator: bool | None = None
+    allow_insecure_emulator: bool = False
     """Reach a ``STORAGE_EMULATOR_HOST`` on another host as an emulator, without TLS
-    verification or credentials. A loopback emulator needs no flag."""
+    verification or credentials. Passed to ``GCSClient(allow_insecure_emulator=...)`` rather
+    than through :attr:`config`, so a production posture can refuse it; a loopback emulator
+    needs no flag."""
 
     # ....................... #
 

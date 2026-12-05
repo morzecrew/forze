@@ -21,13 +21,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
-- **A Google Cloud KMS `endpoint` gets TLS and credentials.** Only a loopback or `unix:` endpoint is a plaintext emulator. **Breaking:** for an emulator on another host, set `allow_insecure_emulator=True` on `GcpKmsConfig` or `GcpKmsSettings`; startup then logs a warning.
+- **A Google Cloud KMS `endpoint` gets TLS and credentials.** Only a loopback or `unix:` endpoint is a plaintext emulator. **Breaking:** for an emulator on another host, construct `GcpKmsClient(allow_insecure_emulator=True)`; it logs a warning, and a production posture refuses it unless it exempts `gcp_kms_client`.
 
-- **GCS verifies TLS and authenticates for a `STORAGE_EMULATOR_HOST` that is not loopback,** and refuses a plaintext one. **Breaking:** for an emulator on another host, set `allow_insecure_emulator=True` on `GCSConfig` or `GCSSettings`; startup then logs a warning.
+- **GCS verifies TLS and authenticates for a `STORAGE_EMULATOR_HOST` that is not loopback,** and refuses a plaintext one. **Breaking:** for an emulator on another host, construct `GCSClient(allow_insecure_emulator=True)`; it logs a warning, and a production posture refuses it unless it exempts `gcs_client`.
 
-- **BigQuery authenticates for a `BIGQUERY_EMULATOR_HOST` that is not loopback,** and refuses a plaintext one. **Breaking:** for an emulator on another host, set `allow_insecure_emulator=True` on `BigQueryConfig` or `BigQuerySettings`; startup then logs a warning.
+- **BigQuery authenticates for a `BIGQUERY_EMULATOR_HOST` that is not loopback,** and refuses a plaintext one. **Breaking:** for an emulator on another host, construct `BigQueryClient(allow_insecure_emulator=True)`; it logs a warning, and a production posture refuses it unless it exempts `bigquery_client`.
 
-- **Firestore refuses a `FIRESTORE_EMULATOR_HOST` that is not loopback,** which the SDK reaches without TLS or credentials. **Breaking:** for an emulator on another host, construct `FirestoreClient(allow_insecure_emulator=True)` (also on `RoutedFirestoreClient` and `FirestoreSettings`); startup then logs a warning.
+- **Firestore refuses a `FIRESTORE_EMULATOR_HOST` that is not loopback,** which the SDK reaches in plaintext. **Breaking:** for an emulator on another host, construct `FirestoreClient(allow_insecure_emulator=True)`; it logs a warning, and a production posture refuses it unless it exempts `firestore_client`.
 
 ## [0.27.0] - 2026-12-05
 

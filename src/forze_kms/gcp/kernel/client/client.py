@@ -10,7 +10,7 @@ import asyncio
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from ipaddress import ip_address
-from typing import Any, final
+from typing import Any, Final, final
 from urllib.parse import urlsplit
 
 import attrs
@@ -26,6 +26,7 @@ from google.cloud.kms_v1.services.key_management_service.transports import (
 )
 from google.cloud.kms_v1.types import CryptoKey, CryptoKeyVersion
 
+from forze.application.execution import WiringFinding
 from forze.base.exceptions import exc
 
 from .._logger import logger
@@ -47,6 +48,14 @@ _DESTROYABLE_STATES = frozenset(
     }
 )
 """Versions that still hold key material — the ones a teardown must destroy."""
+
+INSECURE_EMULATOR_FINDING: Final = WiringFinding(
+    source="forze_kms",
+    target="gcp_kms_client",
+    rule="reaches an emulator on another host without TLS or credentials",
+)
+"""What a client constructed with ``allow_insecure_emulator=True`` reports, so a production
+posture refuses it unless an ``Exempt`` names ``gcp_kms_client``."""
 
 # ....................... #
 
@@ -82,8 +91,15 @@ class GcpKmsClient(GcpKmsClientPort):
     reuses until :meth:`close`. Against real GCP, or any other *endpoint*, it uses
     the secure transport and application-default (or injected) credentials. Only a
     loopback or ``unix:`` endpoint, or one named an emulator by
-    :attr:`GcpKmsConfig.allow_insecure_emulator`, gets an insecure gRPC channel.
+    :attr:`allow_insecure_emulator`, gets an insecure gRPC channel.
     """
+
+    allow_insecure_emulator: bool = attrs.field(default=False, kw_only=True)
+    """Treat a non-loopback ``endpoint`` as a plaintext emulator: no TLS and no
+    credentials, with a warning at startup, and a finding a production posture refuses
+    (:meth:`posture_findings`). A loopback or ``unix:`` endpoint is always treated that
+    way; any other endpoint gets TLS and credentials unless this is set. Meant for an
+    emulator on another host, such as a compose service."""
 
     __client: KeyManagementServiceAsyncClient | None = attrs.field(default=None, init=False)
     __channel: grpc.aio.Channel | None = attrs.field(default=None, init=False)
@@ -109,8 +125,8 @@ class GcpKmsClient(GcpKmsClientPort):
         No-ops if already initialized. *endpoint* (``host:port``) overrides the
         service address; ``None`` targets real GCP. A loopback or ``unix:``
         endpoint is a plaintext emulator (insecure gRPC, no credentials), and so
-        is any other one when :attr:`GcpKmsConfig.allow_insecure_emulator` is
-        set, with a warning. Every other endpoint keeps TLS and credentials.
+        is any other one when :attr:`allow_insecure_emulator` is set, with a
+        warning. Every other endpoint keeps TLS and credentials.
         *credentials* is an optional ``google.auth`` credentials object
         (``None`` = application-default); it is ignored on the emulator path.
         """
@@ -124,7 +140,7 @@ class GcpKmsClient(GcpKmsClientPort):
 
             local = endpoint is not None and _is_local_endpoint(endpoint)
 
-            if endpoint is not None and (local or cfg.allow_insecure_emulator):
+            if endpoint is not None and (local or self.allow_insecure_emulator):
                 if not local:
                     logger.warning(
                         "gcp_kms.insecure_emulator",
@@ -162,6 +178,17 @@ class GcpKmsClient(GcpKmsClientPort):
                 self.__client = KeyManagementServiceAsyncClient(credentials=credentials)
 
             logger.trace("GCP KMS client connected", endpoint=endpoint)
+
+    # ....................... #
+
+    def posture_findings(self) -> tuple[WiringFinding, ...]:
+        """:data:`INSECURE_EMULATOR_FINDING` when :attr:`allow_insecure_emulator` is set.
+
+        The flag lives on the client rather than its startup config so a production posture
+        sees it when the deps freeze, before anything starts.
+        """
+
+        return (INSECURE_EMULATOR_FINDING,) if self.allow_insecure_emulator else ()
 
     # ....................... #
 

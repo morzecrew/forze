@@ -408,8 +408,11 @@ What a `KeyRef.key_id` names, per provider:
   `service_account_key` on `yckms_lifecycle_step`.
 - **A Google Cloud `endpoint` keeps TLS and credentials.** Only a loopback or
   `unix:` endpoint is treated as a plaintext emulator. For an emulator on another
-  host, such as a compose service, set `allow_insecure_emulator=True` on
-  `GcpKmsConfig` (or `GcpKmsSettings`); startup then logs a warning.
+  host, such as a compose service, construct
+  `GcpKmsClient(allow_insecure_emulator=True)` (the flag is also on
+  `GcpKmsSettings`); startup then logs a warning, and a
+  [production posture](../running-in-prod/production-posture.md) refuses it unless
+  it exempts `gcp_kms_client`.
 - **Rotation is transparent.** A wrapped data key is decryptable by the KMS without
   being told which version sealed it, so rotating the KEK never orphans data: new
   writes wrap under the new version while old ciphertext still decrypts. Nothing to
