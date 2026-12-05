@@ -33,7 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **A Google Cloud KMS `endpoint` gets TLS and credentials.** Only a loopback or `unix:` endpoint is a plaintext emulator. **Breaking:** for an emulator on another host, construct `GcpKmsClient(allow_insecure_emulator=True)`; it logs a warning, and a production posture refuses it unless it exempts `gcp_kms_client`.
 
-- **GCS verifies TLS and authenticates for a `STORAGE_EMULATOR_HOST` that is not loopback,** and refuses a plaintext one. **Breaking:** for an emulator on another host, construct `GCSClient(allow_insecure_emulator=True)`; it logs a warning, and a production posture refuses it unless it exempts `gcs_client`.
+- **GCS (`gcloud-aio-storage` 9.6.5+) verifies TLS and authenticates for a non-loopback `STORAGE_EMULATOR_HOST`,** and refuses plaintext. **Breaking:** for an emulator on another host, construct `GCSClient(allow_insecure_emulator=True)`; it warns, and a production posture refuses it unless it exempts `gcs_client`.
 
 - **BigQuery (`gcloud-aio-bigquery` 7.3.1+) authenticates for a non-loopback `BIGQUERY_EMULATOR_HOST`,** and refuses a plaintext one. **Breaking:** for an emulator on another host, construct `BigQueryClient(allow_insecure_emulator=True)`; it warns, and a production posture refuses it unless it exempts `bigquery_client`.
 
