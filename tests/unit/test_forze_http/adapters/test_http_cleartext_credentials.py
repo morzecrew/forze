@@ -175,6 +175,15 @@ class TestTheOptIn:
 
         assert [f.target for f in module.posture_findings()] == ["http_service:provider"]
 
+    @pytest.mark.parametrize("base_url", ["http://127.0.0.1:8080", "http://localhost"])
+    def test_the_opt_in_is_reported_on_a_loopback_http_base(self, base_url: str) -> None:
+        config = HttpServiceConfig(base_url=base_url, allow_cleartext_credentials=True)
+
+        assert config.sends_secrets_in_cleartext
+        bearer = HttpServiceConfig(base_url=base_url, default_headers={"Authorization": "Bearer t"})
+
+        assert not bearer.sends_secrets_in_cleartext
+
     def test_it_is_quiet_over_https(self, monkeypatch: pytest.MonkeyPatch) -> None:
         spy = MagicMock()
         monkeypatch.setattr(configs, "logger", spy)

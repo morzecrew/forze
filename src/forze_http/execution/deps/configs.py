@@ -4,6 +4,7 @@ import base64
 from collections.abc import Callable, Mapping
 from datetime import timedelta
 from typing import Literal, final
+from urllib.parse import urlsplit
 from uuid import UUID
 
 import attrs
@@ -230,8 +231,9 @@ class HttpServiceConfig(TenantAwareIntegrationConfig):
         an OAuth token request posts its client secret as a form field and needs no
         :class:`HttpAuthConfig` at all, so reading :attr:`auth` alone would stay silent for
         exactly the route that carries the most. :attr:`allow_cleartext_credentials` counts
-        too: it exists only to send a credential over plaintext. Loopback is never cleartext
-        here.
+        too: it exists only to send a credential over plaintext, so on any ``http`` base,
+        loopback included, it is reported. Without the opt-in, a loopback base is not
+        cleartext here.
 
         A tenant-routed service learns each tenant's URL from its secret, so none is known
         here; for one, the opt-in alone answers, whoever builds the routed client.
@@ -249,6 +251,10 @@ class HttpServiceConfig(TenantAwareIntegrationConfig):
 
         if not carries:
             return False
+
+        # The opt-in also lets a loopback credential through an environment proxy.
+        if self.allow_cleartext_credentials and urlsplit(self.base_url).scheme == "http":
+            return True
 
         return is_cleartext_destination(self.base_url)
 
