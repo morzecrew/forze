@@ -7176,7 +7176,8 @@ consumers per <code>(group, member, topics)</code>. <code>RoutedKafkaClient</cod
 per-tenant cluster instead (with <code>routed_client_lifecycle_step</code>).</p>
 <h3 id="settings">Settings<a class="headerlink" href="#settings" title="Permanent link">&para;</a></h3>
 <p><code>KafkaSettings</code> holds the seed brokers as a list and joins them into aiokafka's
-<code>bootstrap_servers</code> string, alongside the SASL credentials. The delivery guarantees
+<code>bootstrap_servers</code> string, alongside the TLS trust (<code>ssl_cafile</code>) and the SASL
+credentials. The delivery guarantees
 (<code>acks</code>, idempotence) are deliberately not settings — see
 <a href="../#connection-settings">connection settings</a>.</p>
 <h2 id="wire-it">Wire it<a class="headerlink" href="#wire-it" title="Permanent link">&para;</a></h2>
@@ -7207,7 +7208,9 @@ keyed by <code>StreamSpec.name</code>; connect from the lifecycle plan:</p>
 with an <strong>idempotent producer</strong> (broker-side dedup of retried produces), and no
 auto-commit knob at all — the consumer runner commits explicitly, after
 processing. Security is <code>PLAINTEXT</code> by default; set <code>security_protocol</code> (and the
-<code>sasl_*</code> fields) for authenticated clusters.</p>
+<code>sasl_*</code> fields) for authenticated clusters. <code>SSL</code> and <code>SASL_SSL</code> verify the broker's
+certificate and hostname against the system trust store; point <code>ssl_cafile</code> at a PEM
+file to trust a private CA instead.</p>
 <h2 id="what-it-provides">What it provides<a class="headerlink" href="#what-it-provides" title="Permanent link">&para;</a></h2>
 <table>
 <thead>
