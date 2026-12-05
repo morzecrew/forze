@@ -11,6 +11,7 @@ import pytest
 from forze.application.contracts.crypto import (
     AesGcmAead,
     ChaCha20Poly1305Aead,
+    DataKey,
     KeyRef,
     StaticKeyDirectory,
     TenantTemplateKeyDirectory,
@@ -18,7 +19,7 @@ from forze.application.contracts.crypto import (
 from forze.application.contracts.tenancy import TenantIdentity
 from forze.application.integrations.crypto import Keyring
 from forze.application.integrations.crypto.keyring import _LOCK_STRIPES
-from forze.base.crypto import unpack_envelope
+from forze.base.crypto import EncryptedEnvelope, pack_envelope, unpack_envelope
 from forze.base.exceptions import CoreException, ExceptionKind
 from forze.base.primitives import bind_time_source
 from forze_mock import MockKeyManagement
@@ -1039,3 +1040,51 @@ async def test_golden_envelope_from_the_original_code_decrypts(alg: str) -> None
         ring.decrypt_sync(blob, aad=b"other")
 
     assert excinfo.value.code == "core.crypto.aead_auth_failed"
+
+
+# ....................... #
+
+_SHORT_DEK = b"d" * 16
+
+
+class _ShortDekKms:
+    """A key manager handing out 128-bit data keys."""
+
+    async def generate_data_key(self, key_ref: KeyRef) -> DataKey:
+        return DataKey(
+            plaintext=_SHORT_DEK, wrapped=b"wrapped", key_id=key_ref.key_id, key_version=None
+        )
+
+    async def unwrap_data_key(self, *, wrapped: bytes, key_ref: KeyRef) -> bytes:
+        return _SHORT_DEK
+
+
+async def test_short_data_key_opens_existing_values_but_seals_nothing_new() -> None:
+    """Under AES-256-GCM a 128-bit data key still opens the values it sealed before, and
+    sealing a new value under it is refused."""
+
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+    ring = Keyring(
+        kms=_ShortDekKms(),
+        aead=AesGcmAead(),
+        directory=StaticKeyDirectory(KeyRef(key_id="cmk")),
+    )
+    nonce = b"n" * 12
+    existing = pack_envelope(
+        EncryptedEnvelope(
+            alg="AES-256-GCM",
+            key_id="cmk",
+            key_version=None,
+            nonce=nonce,
+            wrapped_dek=b"wrapped",
+            ciphertext=AESGCM(_SHORT_DEK).encrypt(nonce, b"written earlier", b"ctx"),
+        )
+    )
+
+    assert await ring.decrypt(existing, aad=b"ctx") == b"written earlier"
+
+    with pytest.raises(CoreException) as excinfo:
+        await ring.encrypt(b"new", tenant=None)
+
+    assert excinfo.value.code == "core.crypto.dek_length_unsupported"

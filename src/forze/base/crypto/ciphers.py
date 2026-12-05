@@ -25,8 +25,12 @@ from .aead import KeyedAead
 _NONCE_SIZE = 12
 """96-bit nonce — the standard size for both GCM and ChaCha20-Poly1305."""
 
+_AES_256_KEY_SIZE = 32
+"""The only data-key size :class:`AesGcmAead` seals under — the size its label names."""
+
 _AUTH_FAILED_CODE = "core.crypto.aead_auth_failed"
 _KEY_INVALID_CODE = "core.crypto.aead_key_invalid"
+_DEK_LENGTH_CODE = "core.crypto.dek_length_unsupported"
 
 
 # ....................... #
@@ -48,6 +52,17 @@ def _key_invalid() -> Exception:
     return exc.validation(
         "AEAD key or nonce has wrong size (check Transit key type or envelope integrity)",
         code=_KEY_INVALID_CODE,
+    )
+
+
+# ....................... #
+
+
+def _seal_key_unsupported(size: int) -> Exception:
+    return exc.configuration(
+        f"AES-256-GCM seals only under a {_AES_256_KEY_SIZE}-byte data key, got {size} "
+        "bytes; configure the key manager for 256-bit data keys",
+        code=_DEK_LENGTH_CODE,
     )
 
 
@@ -98,7 +113,9 @@ class _KeyedCipher:
 class AesGcmAead:
     """AES-256-GCM via ``cryptography`` — the default local cipher.
 
-    Expects a 32-byte data key (AES-256). The 16-byte GCM tag is appended to the
+    Seals only under a 32-byte data key (AES-256), the key size its label names. Opens
+    under a 16-, 24- or 32-byte key, so values already written under a shorter data key
+    keep decrypting. The 16-byte GCM tag is appended to the
     ciphertext, matching the :class:`~forze.base.crypto.Aead` contract.
     """
 
@@ -112,9 +129,13 @@ class AesGcmAead:
     def bind(key: bytes) -> KeyedAead | None:
         """Build the cipher for *key* once, for reuse across many seals and opens.
 
-        Returns ``None`` when *key* is unusable (wrong size), so the caller falls back
-        to :meth:`seal` / :meth:`open`, which raise for it exactly as before.
+        Returns ``None`` for any key that is not 32 bytes, so the caller falls back to
+        :meth:`seal` / :meth:`open`: sealing refuses it, and opening still accepts a
+        16- or 24-byte key.
         """
+
+        if len(key) != _AES_256_KEY_SIZE:
+            return None
 
         try:
             return _KeyedCipher(AESGCM(key))
@@ -131,6 +152,9 @@ class AesGcmAead:
         plaintext: bytes,
         aad: bytes = b"",
     ) -> tuple[bytes, bytes]:
+        if len(key) != _AES_256_KEY_SIZE:
+            raise _seal_key_unsupported(len(key))
+
         nonce = secure_random_bytes(_NONCE_SIZE)
         ciphertext = AESGCM(key).encrypt(nonce, plaintext, aad)
 
@@ -152,8 +176,9 @@ class AesGcmAead:
         except InvalidTag as error:
             raise _auth_failed() from error
 
-        # ValueError: wrong-size key — reachable via a corrupted/truncated envelope or a
-        # misconfigured Transit key type (e.g. aes128-gcm96 yielding a 16-byte DEK). A
+        # ValueError: a key that is not 16, 24 or 32 bytes, or a nonce of unsupported
+        # length — a corrupted envelope or unusable key material from the key manager.
+        # A 16- or 24-byte key opens here, so values sealed under one keep decrypting. A
         # distinct code separates key misconfiguration from genuine tampering.
         except ValueError as error:
             raise _key_invalid() from error

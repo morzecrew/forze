@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 
 import pytest
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from forze.base.crypto import Aead, AesGcmAead, ChaCha20Poly1305Aead, bind_aead
 from forze.base.exceptions import CoreException, ExceptionKind
@@ -196,3 +197,40 @@ def test_bind_aead_falls_back_for_an_aead_without_bind() -> None:
     assert bound.open(nonce=nonce, ciphertext=ciphertext, aad=b"a") == b"p"
     assert calls == [b"k", b"k"]  # the key is passed through on every call
     assert "b'k'" not in repr(bound)
+
+
+# ....................... #
+
+
+@pytest.mark.parametrize("size", [16, 24, 31])
+def test_aes_gcm_seals_only_under_a_32_byte_key(size: int) -> None:
+    """The AES-256-GCM label is only ever written over a 256-bit data key, bound or not."""
+
+    aead = AesGcmAead()
+    key = os.urandom(size)
+
+    for seal in (
+        lambda: aead.seal(key=key, plaintext=b"p"),
+        lambda: bind_aead(aead, key).seal(plaintext=b"p"),
+    ):
+        with pytest.raises(CoreException) as excinfo:
+            seal()
+
+        assert excinfo.value.code == "core.crypto.dek_length_unsupported"
+        assert excinfo.value.kind is ExceptionKind.CONFIGURATION
+
+
+@pytest.mark.parametrize("size", [16, 24])
+def test_aes_gcm_opens_values_sealed_under_a_shorter_key(size: int) -> None:
+    """Values already written under a 128- or 192-bit data key keep opening, bound or not."""
+
+    aead = AesGcmAead()
+    key = os.urandom(size)
+    nonce = os.urandom(12)
+    ciphertext = AESGCM(key).encrypt(nonce, b"written earlier", b"ctx")
+
+    assert aead.open(key=key, nonce=nonce, ciphertext=ciphertext, aad=b"ctx") == b"written earlier"
+    assert (
+        bind_aead(aead, key).open(nonce=nonce, ciphertext=ciphertext, aad=b"ctx")
+        == b"written earlier"
+    )
