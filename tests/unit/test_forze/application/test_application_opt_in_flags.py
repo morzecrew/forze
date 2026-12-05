@@ -1,6 +1,7 @@
 """Flags that control a guarantee accept only ``True`` or ``False``."""
 
 import importlib
+import sys
 from datetime import timedelta
 from typing import Any
 from unittest.mock import MagicMock
@@ -186,11 +187,19 @@ def _tenant_aware_configs() -> list[type[TenantAwareIntegrationConfig]]:
 
     while pending:
         for sub in pending.pop().__subclasses__():
-            if sub not in found and sub.__module__.startswith("forze"):
+            pending.append(sub)
+
+            if sub not in found and sub.__module__.startswith("forze") and _is_live(sub):
                 found.append(sub)
-                pending.append(sub)
 
     return found
+
+
+def _is_live(cls: type) -> bool:
+    # A slotted attrs class replaces the class it decorates. The replaced one stays in
+    # `__subclasses__()` until the garbage collector reaches it, and its methods' `super()`
+    # cells point at the replacement, so only the class its module exports is real.
+    return getattr(sys.modules[cls.__module__], cls.__qualname__, None) is cls
 
 
 @pytest.mark.parametrize("cls", _tenant_aware_configs(), ids=lambda cls: cls.__name__)
