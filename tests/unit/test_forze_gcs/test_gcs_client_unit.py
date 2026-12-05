@@ -29,6 +29,7 @@ async def test_initialize_creates_storage_client() -> None:
     storage_ctor.assert_called_once_with(
         service_file=None,
         api_root="http://localhost:4443",
+        api_is_dev=True,
     )
     assert client._GCSClient__storage is fake_storage
     assert client._GCSClient__project_id == "test-project"
@@ -56,8 +57,88 @@ async def test_initialize_uses_service_file_from_config() -> None:
 
     storage_ctor.assert_called_once_with(
         api_root=None,
+        api_is_dev=False,
         service_file="/keys/sa.json",
     )
+
+
+async def _initialize_against(
+    emulator_host: str, config: GCSConfig | None = None
+) -> tuple[GCSClient, MagicMock]:
+    client = GCSClient()
+
+    with patch(
+        "forze_gcs.kernel.client.client.Storage",
+        return_value=MagicMock(),
+    ) as storage_ctor, patch.dict(os.environ, {"STORAGE_EMULATOR_HOST": emulator_host}):
+        await client.initialize("test-project", config=config)
+
+    return client, storage_ctor
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "emulator_host",
+    ["http://localhost:4443", "http://127.0.0.2:4443", "https://[::1]:4443", "localhost:4443"],
+)
+async def test_a_loopback_emulator_host_is_reached_as_an_emulator(emulator_host: str) -> None:
+    _, storage_ctor = await _initialize_against(emulator_host)
+
+    assert storage_ctor.call_args.kwargs["api_is_dev"] is True
+
+
+@pytest.mark.asyncio
+async def test_a_remote_https_emulator_host_keeps_tls_and_credentials() -> None:
+    _, storage_ctor = await _initialize_against("https://gcs.internal.example/")
+
+    assert storage_ctor.call_args.kwargs["api_root"] == "https://gcs.internal.example"
+    assert storage_ctor.call_args.kwargs["api_is_dev"] is False
+
+
+@pytest.mark.asyncio
+async def test_the_library_verifies_tls_and_authenticates_for_a_remote_host() -> None:
+    client = GCSClient()
+
+    with patch.dict(os.environ, {"STORAGE_EMULATOR_HOST": "https://gcs.internal.example"}):
+        await client.initialize("test-project")
+
+    storage = client._GCSClient__storage
+
+    try:
+        assert storage._api_is_dev is False
+        assert storage.session._ssl is True
+
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("emulator_host", ["http://fake-gcs:4443", "fake-gcs:4443"])
+async def test_a_remote_plaintext_emulator_host_needs_the_named_opt_in(
+    emulator_host: str,
+) -> None:
+    with pytest.raises(CoreException) as caught:
+        await _initialize_against(emulator_host)
+
+    assert caught.value.code == "gcs_emulator_cleartext"
+    assert "allow_insecure_emulator" in str(caught.value)
+
+
+@pytest.mark.asyncio
+async def test_a_remote_emulator_host_named_by_the_opt_in_is_an_emulator_and_warns(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    spy = MagicMock()
+    monkeypatch.setattr("forze_gcs.kernel.client.client.logger", spy)
+
+    _, storage_ctor = await _initialize_against(
+        "http://fake-gcs:4443",
+        GCSConfig(allow_insecure_emulator=True),
+    )
+
+    assert storage_ctor.call_args.kwargs["api_is_dev"] is True
+    spy.warning.assert_called_once()
+    assert spy.warning.call_args.args == ("gcs.insecure_emulator",)
 
 
 def _page(names: list[str], next_token: str = "") -> dict[str, object]:

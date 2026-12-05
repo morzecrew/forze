@@ -10,7 +10,9 @@ import os
 from collections.abc import AsyncGenerator, Mapping, Sequence
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
+from ipaddress import ip_address
 from typing import Any, Literal, cast, final
+from urllib.parse import urlsplit
 
 import aiohttp
 import attrs
@@ -79,6 +81,56 @@ are supported within the standard 32-per-call limit."""
 # ....................... #
 
 
+def _emulator_is_dev(api_root: str, *, allow_insecure: bool) -> bool:
+    """Whether the emulator at *api_root* is reached without TLS verification or credentials.
+
+    A loopback host always is, and another host only when *allow_insecure* names it an
+    emulator. Otherwise an ``https`` host keeps TLS verification and credentials, and a
+    plaintext one is refused: credentials cannot travel to it, and without them it is
+    an emulator nobody named.
+
+    :raises CoreException: ``configuration`` for a plaintext host that is not loopback.
+    """
+
+    parts = urlsplit(api_root if "://" in api_root else f"http://{api_root}")
+    host = parts.hostname or ""
+
+    try:
+        loopback = host == "localhost" or ip_address(host).is_loopback
+
+    except ValueError:
+        loopback = False
+
+    if loopback:
+        return True
+
+    if allow_insecure:
+        logger.warning(
+            "gcs.insecure_emulator",
+            api_root=api_root,
+            detail=(
+                "allow_insecure_emulator is set: STORAGE_EMULATOR_HOST is reached without "
+                "TLS verification or credentials; never set it for a real service"
+            ),
+        )
+
+        return True
+
+    if parts.scheme == "https":
+        return False
+
+    raise exc.configuration(
+        f"STORAGE_EMULATOR_HOST names {api_root!r}, a plaintext address on another host. "
+        "Use https, or set GCSConfig.allow_insecure_emulator (GCSSettings."
+        "allow_insecure_emulator) to reach it as an emulator, without credentials.",
+        code="gcs_emulator_cleartext",
+        details={"api_root": api_root},
+    )
+
+
+# ....................... #
+
+
 @final
 @attrs.define(slots=True)
 class GCSClient(GCSClientPort):
@@ -116,9 +168,16 @@ class GCSClient(GCSClientPort):
     ) -> None:
         """Configure the client with project id and shared storage client.
 
+        ``STORAGE_EMULATOR_HOST``, when set, replaces the API root. A loopback host is
+        reached as an emulator, without TLS verification or credentials; another host
+        only with :attr:`GCSConfig.allow_insecure_emulator`. Otherwise an ``https`` host
+        keeps both, and a plaintext one is refused.
+
         :param project_id: GCP project id used for bucket operations.
         :param service_file: Optional path to a service account JSON key file.
         :param config: Optional client configuration overrides.
+        :raises CoreException: ``configuration`` for a plaintext emulator host that is
+            not loopback and not named by :attr:`GCSConfig.allow_insecure_emulator`.
         """
 
         async def setup() -> None:
@@ -126,8 +185,14 @@ class GCSClient(GCSClientPort):
             self.__config = config
 
             api_root: str | None = None
+            api_is_dev = False
+
             if host := os.environ.get("STORAGE_EMULATOR_HOST"):
                 api_root = host.rstrip("/")
+                api_is_dev = _emulator_is_dev(
+                    api_root,
+                    allow_insecure=config is not None and config.allow_insecure_emulator,
+                )
 
             key_file = service_file
 
@@ -136,9 +201,12 @@ class GCSClient(GCSClientPort):
 
             self.__credential_path = OwnedTempPath(path=key_file, owned=service_file_owned)
 
+            # `api_is_dev` is always explicit: left out, the library treats any api_root
+            # as an emulator.
             self.__storage = Storage(
                 service_file=key_file,
                 api_root=api_root,
+                api_is_dev=api_is_dev,
             )
             logger.trace("GCS client connected", project_id=project_id)
 

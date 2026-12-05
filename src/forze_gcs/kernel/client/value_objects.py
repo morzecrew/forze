@@ -34,6 +34,13 @@ class GCSConfig:
     With an explicit service-account JSON key this is ignored — URLs are
     signed locally with the key."""
 
+    allow_insecure_emulator: bool = False
+    """Reach a non-loopback ``STORAGE_EMULATOR_HOST`` as an emulator: no TLS verification
+    and no credentials, with a warning at startup. A loopback host is always reached that
+    way. Without this, another ``https`` host keeps TLS verification and credentials, and
+    another ``http`` host is refused. Meant for an emulator on another host, such as a
+    compose service."""
+
     # ....................... #
 
     def __attrs_post_init__(self) -> None:

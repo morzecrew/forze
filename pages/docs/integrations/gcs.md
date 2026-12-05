@@ -66,3 +66,8 @@ serves by default.
 - Credentials default to Application Default Credentials; pass `service_file` for
   an explicit key, or `RoutedGCSClient` for per-tenant projects.
 - With `tenant_aware`, object keys are prefixed per tenant.
+- **`STORAGE_EMULATOR_HOST` on loopback is an emulator**: no TLS verification and
+  no credentials. Another `https` host keeps both, and another `http` host is
+  refused. For an emulator on another host, such as a compose service, set
+  `allow_insecure_emulator=True` on `GCSConfig` (or `GCSSettings`); startup then
+  logs a warning.
