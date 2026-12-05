@@ -9,7 +9,7 @@ tenant quietly rather than the whole deployment loudly.
 
 from ipaddress import ip_address
 from urllib.parse import urlsplit
-from urllib.request import getproxies, proxy_bypass
+from urllib.request import getproxies
 
 # ----------------------- #
 
@@ -77,7 +77,7 @@ def is_tls_or_loopback(url: str | None) -> bool:
 
     The positive form of :func:`is_cleartext_destination`, for a caller that must refuse
     whatever it cannot vouch for: ``None``, a URL that does not parse, an ``https`` URL with
-    no host, a loopback ``http`` URL an environment proxy would carry, and any other scheme
+    no host, a loopback ``http`` URL while an environment proxy is set, and any other scheme
     are all false.
     """
 
@@ -97,23 +97,23 @@ def is_tls_or_loopback(url: str | None) -> bool:
     return (
         parts.scheme == "http"
         and is_loopback_host(parts.hostname or "")
-        and not _env_proxy_carries(parts.scheme, parts.netloc)
+        and not _env_proxy_set(parts.scheme)
     )
 
 
 # ....................... #
 
 
-def _env_proxy_carries(scheme: str, netloc: str) -> bool:
-    """Whether an environment proxy (``HTTP_PROXY``, ``ALL_PROXY``, …) would carry a request
-    for *scheme* to *netloc*, as httpx's default ``trust_env`` reads the environment. A loopback
-    destination is exempt only while the request stays on the machine; one a proxy carries
-    does not.
+def _env_proxy_set(scheme: str) -> bool:
+    """Whether an environment proxy (``HTTP_PROXY``, ``ALL_PROXY``, …) is set for *scheme*,
+    which httpx's default ``trust_env`` may send a request through.
+
+    A loopback destination is exempt only while the request stays on the machine. ``NO_PROXY``
+    is not consulted: libraries match its entries differently, so a host one of them excludes
+    another may still send through the proxy. With a proxy set, a loopback destination counts
+    as remote.
     """
 
     proxies = getproxies()
 
-    if not (proxies.get(scheme) or proxies.get("all")):
-        return False
-
-    return not proxy_bypass(netloc)
+    return bool(proxies.get(scheme) or proxies.get("all"))

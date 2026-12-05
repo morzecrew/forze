@@ -516,17 +516,19 @@ class TestTheDestinationRule:
 
         assert is_tls_or_loopback(url)
 
-    def test_a_loopback_url_an_environment_proxy_carries_is_not_vouched_for(
-        self, monkeypatch: pytest.MonkeyPatch
+    @pytest.mark.parametrize("proxy_var", ["HTTP_PROXY", "ALL_PROXY", "http_proxy"])
+    @pytest.mark.parametrize("no_proxy", [None, "localhost,127.0.0.1", ".localhost", "*"])
+    @pytest.mark.parametrize("url", ["http://127.0.0.1:8080/token", "http://localhost/token"])
+    def test_a_loopback_url_is_not_vouched_for_while_an_environment_proxy_is_set(
+        self, monkeypatch: pytest.MonkeyPatch, proxy_var: str, no_proxy: str | None, url: str
     ) -> None:
         _no_env_proxies(monkeypatch)
-        monkeypatch.setenv("HTTP_PROXY", "http://proxy.example:3128")
+        monkeypatch.setenv(proxy_var, "http://proxy.example:3128")
 
-        assert not is_tls_or_loopback("http://127.0.0.1:8080/token")
+        if no_proxy is not None:
+            monkeypatch.setenv("NO_PROXY", no_proxy)
 
-        monkeypatch.setenv("NO_PROXY", "127.0.0.1")
-
-        assert is_tls_or_loopback("http://127.0.0.1:8080/token")
+        assert not is_tls_or_loopback(url)
 
     async def test_the_opt_in_does_not_send_to_an_undetermined_destination(self) -> None:
         client = _OpaqueClient()
