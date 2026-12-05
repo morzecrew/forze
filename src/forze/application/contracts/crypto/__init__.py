@@ -1,20 +1,44 @@
 """Contracts for envelope encryption: key management, the cipher, and policy.
 
-Re-exports the dependency-light primitives from :mod:`forze.base.crypto` for a
-single import surface, and adds the async key-management port, the orchestrating
-:class:`EnvelopeCipher`, dependency keys, and the ``required_encryption`` floor.
+Re-exports the dependency-light primitives and the suite vocabulary from
+:mod:`forze.base.crypto` for a single import surface, and adds the async key-management
+port, the orchestrating :class:`EnvelopeCipher`, dependency keys, the
+``required_encryption`` floor, and crypto assurance: requirements, evidence, findings and
+policies.
 """
 
 from forze.base.crypto import (
     Aead,
     AesGcmAead,
     ChaCha20Poly1305Aead,
+    CryptoProperty,
+    CryptoPurpose,
     EncryptedEnvelope,
+    SuiteDescriptor,
+    SuiteId,
     is_envelope,
     pack_envelope,
     unpack_envelope,
 )
 
+from .assurance import (
+    COMPATIBLE,
+    REPORTED_PURPOSES,
+    CryptoAssessment,
+    CryptoEvidence,
+    CryptoEvidenceSource,
+    CryptoFinding,
+    CryptoOperation,
+    CryptoPolicy,
+    CryptoRequirement,
+    CryptoScope,
+    EvidenceLevel,
+    FindingReason,
+    FindingStatus,
+    KeyCustody,
+    Limitation,
+    assess,
+)
 from .cipher import EnvelopeCipher
 from .deps import (
     AeadDepKey,
@@ -51,7 +75,7 @@ from .ports import (
     StreamingBytesCipherPort,
     SyncKeyManagementPort,
 )
-from .value_objects import CryptoKeyringStats, DataKey, KeyRef
+from .value_objects import CryptoKeyringStats, DataKey, KeyIdentity, KeyRef
 from .wiring import (
     EncryptionTier,
     encryption_satisfies,
@@ -75,6 +99,7 @@ __all__ = [
     "SyncKeyManagementPort",
     "LockableKeyManagementPort",
     "KeyRef",
+    "KeyIdentity",
     "DataKey",
     "CryptoKeyringStats",
     "EnvelopeCipher",
@@ -106,6 +131,27 @@ __all__ = [
     "encryption_satisfies",
     "validate_required_encryption",
     "validate_required_reach",
+    # suites and assurance
+    "CryptoPurpose",
+    "CryptoProperty",
+    "SuiteId",
+    "SuiteDescriptor",
+    "CryptoScope",
+    "EvidenceLevel",
+    "KeyCustody",
+    "Limitation",
+    "REPORTED_PURPOSES",
+    "CryptoOperation",
+    "CryptoRequirement",
+    "CryptoEvidence",
+    "CryptoEvidenceSource",
+    "FindingStatus",
+    "FindingReason",
+    "CryptoFinding",
+    "CryptoAssessment",
+    "CryptoPolicy",
+    "COMPATIBLE",
+    "assess",
     # whole-payload encrypted-message marker
     "ENCRYPTED_PAYLOAD_KEY",
     "wrap_encrypted_payload",
