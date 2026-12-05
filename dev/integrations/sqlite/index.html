@@ -7347,7 +7347,7 @@ transaction manager. The identity stack over such a store is a recipe:
   longer written keeps its lapsed counters until a purge deletes them: see
   <a href="#lapsed-counters">lapsed counters</a>.</li>
 <li><strong>Unique <code>required_indexes</code> hold.</strong> A write that gives a second row a unique tuple is refused
-  with <code>conflict</code>.</li>
+  with <code>conflict</code>, as on Postgres and the mock, so a test that passes on the mock passes here.</li>
 <li><strong>A query reads every row of its spec.</strong> Filters, sorts and pages run in the process, over
   the opened rows; only a lookup by id reads one row. The store suits an app's own state, not a
   large table.</li>

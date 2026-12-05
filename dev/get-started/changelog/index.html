@@ -11873,6 +11873,9 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 <li>
 <p><strong>The mock storage reads a naive <code>if_modified_since</code> as UTC.</strong> <code>download_if_changed</code> raised <code>TypeError</code> on one; S3 and GCS read it as UTC.</p>
 </li>
+<li>
+<p><strong>The mock document store refuses a duplicate on a unique required index, as the real stores do.</strong> A write giving a second row the tuple of a unique <code>required_indexes</code> entry raises <code>conflict</code>, per tenant, with a null counting as a value unless <code>skip_null</code>, also across two transactions; the mock stored it.</p>
+</li>
 </ul>
 <h3 id="security">Security<a class="headerlink" href="#security" title="Permanent link">&para;</a></h3>
 <ul>
