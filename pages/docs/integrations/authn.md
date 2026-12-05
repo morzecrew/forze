@@ -1293,6 +1293,76 @@ issued before is then refused by its epoch, so the eligibility read has nothing 
   different one, building the eligibility gate (on the first authentication or issue) is
   refused (`authn_revocation_states_mismatch`).
 
+## Signing keys
+
+Access tokens are signed by `AuthnKernelConfig.access_token_signer`, or, without one, by an
+`Hs256Signer` built from `access_token_secret`. `access_token_verifiers` lists signers whose keys
+are still accepted, such as the previous key during a rotation. A signer's `kid` goes in the
+header of every token it signs, and selects the key on verify:
+
+| The token | Is verified by |
+|---|---|
+| carries a `kid` | the signer with that `kid`; a token whose `kid` no signer has is refused (`invalid_access_token`) |
+| carries no `kid` | the one signer without a `kid`, issuing or verifying; when every signer has one, the issuing signer |
+
+Two signers with the same `kid`, or more than one without a `kid`, are refused with
+`configuration` when the module is built.
+
+**Rotate an HS256 secret** by issuing under a new `kid` while the old secret, still without one,
+verifies the tokens it issued:
+
+```python
+from forze_identity.authn import AuthnKernelConfig
+from forze_identity.authn.services import Hs256Signer
+
+kernel = AuthnKernelConfig(
+    access_token_signer=Hs256Signer(secret=new_secret, kid="h2"),
+    access_token_verifiers=(Hs256Signer(secret=old_secret),),
+)
+```
+
+Tokens issued before the switch verify under the old secret, and new ones carry `kid: "h2"`.
+Drop the old signer once the last of its tokens has expired: `AccessTokenConfig.expires_in` plus
+the 10-second verify leeway, 15 minutes and 10 seconds by default. The next rotation goes from
+`kid` to `kid`: `"h3"` issues while `"h2"` verifies. On a fleet, first add the new signer to
+`access_token_verifiers` on every process, then switch which signer issues, so no process meets a
+`kid` it does not know yet.
+
+**After an exposure, rotate without an overlap.** Remove the old signer in the same deploy.
+Every access token it signed is then refused, and clients refresh: refresh tokens are keyed by
+their own pepper and keep working.
+
+**When another service verifies, sign with an asymmetric key.** An HS256 secret signs as well as
+verifies, so each service holding it can issue tokens too. Use `LocalAsymmetricSigner` or a key
+held in a KMS, such as [Vault Transit](vault.md), and serve the public keys with
+[`attach_jwks_route`](../reference/fastapi-routes.md#infrastructure-routes); `jwks_document`
+never includes an HS256 secret.
+
+## Password costs
+
+`PasswordConfig` sets the Argon2id costs: `time_cost=2` passes, `memory_cost=102_400` KiB
+(100 MiB), `parallelism=8` lanes, a 32-byte hash and a 16-byte salt. Each must be an integer, and
+construction refuses with `configuration` a `time_cost` or `parallelism` under 1, a `memory_cost`
+under 8 KiB per lane (`8 × parallelism`), and a `hash_length` or `salt_length` under 16.
+
+Measure the costs on the host that hashes. argon2-cffi, which `forze[authn]` installs, ships a
+benchmark:
+
+```bash
+uv run python -m argon2 -t 2 -m 102400 -p 8
+```
+
+It prints how long one verification takes with those costs, which every password login pays.
+Raise `time_cost` or `memory_cost` while that stays within what a login may cost. Memory bounds
+them as well: each hash in flight holds `memory_cost` KiB, and at most `hashing_concurrency` (4)
+run at once, so hashing peaks at `hashing_concurrency × memory_cost`, about 400 MiB with the
+defaults.
+
+New costs apply to the hashes written after the change; stored hashes keep their own and still
+verify. With `AuthnDepsModule(password_rehash_on_login=True)`, a successful login whose stored
+hash was made with other costs hashes the password again with the current ones and stores that.
+A hash nobody logs in with keeps its old costs.
+
 ## Notes
 
 - **Document-backed:** wire the account / session / identity-mapping specs to a
