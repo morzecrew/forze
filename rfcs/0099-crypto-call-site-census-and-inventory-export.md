@@ -11,7 +11,8 @@
     `just quality` gate keeps exact: a new unclassified site fails, and so does a stale row.
   - **The deployment inventory** is derived from a composed application (its frozen deps registry,
     its spec registry and RFC 0100's evidence) and exported as JSON, then as a CBOM. It never
-    carries a secret, tenant id, key id or ciphertext.
+    carries a secret, key id or ciphertext, or a tenant id that forze holds. A static route name
+    goes out as the application wrote it (§5.6).
 
   The RFC also adds purpose, strength and evidence columns to the encryption matrix. It fixes a
   bounded label vocabulary for crypto metrics. It records the outcome of the package's hash
@@ -54,7 +55,8 @@ encryption matrix gains three columns: purpose, primitive and strength, and evid
 P2 adds `forze crypto inventory --deps MODULE:ATTR [--specs MODULE:ATTR] --json`. It reads a
 composed application, never the source. It reports what that deployment actually uses: suites,
 providers, purposes, surfaces, evidence status and RFC 0100 findings. Its output schema is an
-allowlist that cannot carry secrets, tenant ids, key ids or ciphertext.
+allowlist with no field for a secret, a key id, ciphertext or a tenant id that forze holds. Route
+names go out as the application wrote them.
 
 P3 exports the same records as a CycloneDX CBOM. It adds `forze crypto doctor`, which runs RFC
 0100's checks and the self-tests of RFCs 0101 and 0112 against a composition and exits with a
@@ -330,9 +332,10 @@ forze crypto inventory --deps MODULE:ATTR [--specs MODULE:ATTR] [--retention FIL
      `expires_at`, with no key ids. It arrives as `CryptoEvidence` like any other;
   6. an operator-supplied retention file (`--retention`), merged by surface name. Forze does not
      model retention (row 12), but it validates the file: a JSON object from surface name to a
-     duration (`^[1-9][0-9]{0,3}(d|w|m|y)$`) or `"indefinite"`. A surface the inventory does not
-     list, or any other value, refuses the export with exit 2, naming the key and never echoing
-     the value, so free text cannot ride into the output;
+     duration (`^[1-9][0-9]{0,3}(d|w|m|y)$`) or `"indefinite"`. A key the inventory does not
+     list, or any other value, refuses the export with exit 2. The error names a listed surface,
+     reports an unlisted key only by its position in the file, and never echoes a value, so free
+     text reaches neither the output nor the error;
   7. declared exceptions: RFC 0100's per-suite legacy allowances (`legacy_suites`,
      `legacy_allowed_until`), RFC 0103's `LegacyPlaintext` entries (`source`, `until`), and
      posture `Exempt`s whose target is a crypto finding
@@ -357,7 +360,7 @@ free-text field, and no field that could carry a raw value:
   "forze_version": "0.27.0",
   "records": [
     {
-      "surface": "document:orders",          // route name; dynamic tenant routes appear as "dynamic", never resolved
+      "surface": "document:orders",          // static route name as written; dynamic tenant routes appear as "dynamic", never resolved
       "purpose": "aead_storage",
       "suite": "fzev1/aes-256-gcm",          // RFC 0100 suite id, or "unknown"
       "provider_namespace": "aws-kms",       // never a key id, ARN or alias
@@ -375,6 +378,11 @@ free-text field, and no field that could carry a raw value:
 - **Refusals.** A value that RFC 0100 marks as a key id, tenant id, secret or ciphertext has no
   field to go into. The serializer also refuses any string that matches the envelope prefixes
   (`FZEv`, `FZEc`, `__fz_enc__`), as a second line of defence.
+- **Route names are the application's text.** A static route name is exported as written. The
+  inventory never resolves a tenant, so no tenant id that forze holds reaches the output. It
+  cannot tell a tenant id that the application wrote into a route name, though. The reference
+  page says route names are exported verbatim. A composition that names static routes after
+  tenants renames them before it exports, or does not export.
 - **Exit codes** follow `schema.py`: 0 printed, 2 usage, 78 cannot load `--deps`/`--specs`, 1
   internal. The inventory does not judge: findings are data in its output, never its exit code.
   `doctor` judges.
@@ -483,8 +491,8 @@ Mapped to [RFC 0098](0098-cryptographic-resilience-program.md) §6 gate names wh
 - **Inventory secrecy (P2), the invariant 9 test.** A composition is built whose KMS key id,
   tenant id, deterministic root, pepper and one sealed value are distinctive planted strings. The
   JSON output and the CBOM (P3) are searched for each of them, raw and in base64 and hex. Any hit
-  fails. A retention file carrying a planted string as a value, or naming a surface the
-  inventory lacks, exits 2, and the planted string appears in neither the output nor the error.
+  fails. A retention file carrying a planted string as a value, or as a key the inventory does
+  not list, exits 2, and the planted string appears in neither the output nor the error.
 - **Inventory content (P2).**
   - A mock composition with document, search and object surfaces yields one record per surface,
     with the expected purpose and suite.
@@ -509,8 +517,9 @@ Mapped to [RFC 0098](0098-cryptographic-resilience-program.md) §6 gate names wh
 - `pages/docs/reference/crypto-cli.md`, a new reference page, documents `forze crypto inventory`
   and its output schema field by field (P2), including how to read a record's `findings`: RFC
   0100 `CryptoFinding` entries (`requirement`, `status`, `reason`), never error codes. Then
-  `--cbom` and `doctor` (P3), with the exit-code table. It says plainly that the inventory reflects one composition, not every deployment, and
-  that `unknown` means no evidence, not a pass.
+  `--cbom` and `doctor` (P3), with the exit-code table. It says plainly that the inventory reflects one composition, not every deployment,
+  that static route names are exported as written, and that `unknown` means no evidence, not a
+  pass.
 - `pages/docs/running-in-prod/observability.md` documents the label vocabulary (P2).
 - `CONTRIBUTING.md` gets one line on the test layout: a new crypto call needs a census row, and
   the gate names the file.
@@ -556,7 +565,7 @@ Mapped to [RFC 0098](0098-cryptographic-resilience-program.md) §6 gate names wh
 | # | Grade | Decision |
 | --- | --- | --- |
 | 1 | `LOCKED` | The source census and the deployment inventory are separate artifacts. The census is checked in, test-side and never shipped in the wheel. The inventory is derived from a composed application alone. Locked because P2, P3, RFC 0105's plan and RFC 0108's records read composition. Merging the two would make every deployment report depend on forze's source tree. |
-| 2 | `LOCKED` | The inventory, the CBOM and the crypto metric labels never carry a secret, tenant id, key id or ciphertext. They are enforced by an allowlist schema with no free-text field, plus a planted-value test (invariant 9, RFC 0098 row 9). Locked because consumers will pipe the output into tickets and dashboards. |
+| 2 | `LOCKED` | The inventory, the CBOM and the crypto metric labels never carry a secret, key id or ciphertext, or a tenant id that forze holds or resolves. They are enforced by an allowlist schema with no free-text field, plus a planted-value test (invariant 9, RFC 0098 row 9). A static route name is the application's own text and is exported as written; forze cannot tell a tenant id inside one, and the docs say so (§5.6). Locked because consumers will pipe the output into tickets and dashboards. |
 | 3 | `ASSUMED` | The census gate copies the determinism guard's shape (an AST walk with import resolution) and fails in both directions: unclassified, stale, drifted and malformed. It runs as its own `just quality` line. The shared walker moves to `tests/support/source_scan.py`. |
 | 4 | `ASSUMED` | A site is keyed by `(path, enclosing qualname)` with its set of primitives, never by line number. |
 | 5 | `ASSUMED` | Triggers are the stdlib and third-party crypto modules of §5.2, forze's generic entropy and fingerprint seams, and provider classes recognised by the `KeyManagementPort` or `SignerPort` method shape. Purpose-fixed non-security helpers are classified once at definition. |
