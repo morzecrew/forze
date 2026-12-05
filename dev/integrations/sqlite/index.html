@@ -7390,8 +7390,10 @@ files learns the spec names, how many rows each holds, their sizes and the count
 the read (<code>sqlite_row_unreadable</code>); it is never skipped.</p>
 <p>Sealing does not stop a rollback: an older copy of the files restores spent recovery codes and
 revoked sessions as valid rows. Keep the files where nobody can put an old copy back.</p>
-<p>Nothing deletes expired sessions yet, on any backend: every refresh adds a session row, and on
-this store every refresh then reads one more row.</p>
+<p>Every refresh adds a session row, and on this store every refresh then reads one more row.
+<a href="../authn/#purge-expired-sessions"><code>authn_session_purge_lifecycle_step</code></a> deletes a session a
+retention (30 days) after it expires, here as on the other document stores: add it to the
+lifecycle plan beside <code>sqlite_lifecycle_step</code>.</p>
 <h3 id="a-store-that-does-not-open">A store that does not open<a class="headerlink" href="#a-store-that-does-not-open" title="Permanent link">&para;</a></h3>
 <p>Unlike a series file, a store is never set aside. Setting it aside would erase every account
 and enrolled factor. A store that does not open under the current keys, such as one sealed

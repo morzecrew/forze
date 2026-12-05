@@ -6991,7 +6991,13 @@ counters file, and give the store a transaction route for the identity writes:</
                 <span class="n">lockout</span><span class="o">=</span><span class="n">LockoutConfig</span><span class="p">(</span><span class="n">threshold</span><span class="o">=</span><span class="mi">3</span><span class="p">),</span>
             <span class="p">),</span>
         <span class="p">)</span><span class="o">.</span><span class="n">freeze</span><span class="p">(),</span>
-        <span class="n">lifecycle</span><span class="o">=</span><span class="n">LifecyclePlan</span><span class="o">.</span><span class="n">from_steps</span><span class="p">(</span><span class="n">sqlite_lifecycle_step</span><span class="p">())</span><span class="o">.</span><span class="n">freeze</span><span class="p">(),</span>
+        <span class="n">lifecycle</span><span class="o">=</span><span class="n">LifecyclePlan</span><span class="o">.</span><span class="n">from_steps</span><span class="p">(</span>
+            <span class="n">sqlite_lifecycle_step</span><span class="p">(),</span>
+            <span class="c1"># Deletes the store's lapsed counters on an interval, whether or not anyone writes.</span>
+            <span class="n">sqlite_counter_purge_lifecycle_step</span><span class="p">(</span><span class="n">specs</span><span class="o">=</span><span class="p">[</span><span class="n">CounterSpec</span><span class="p">(</span><span class="n">name</span><span class="o">=</span><span class="n">LOCKOUT_COUNTER_ROUTE</span><span class="p">)]),</span>
+            <span class="c1"># Each refresh adds a session row; this deletes one a retention after it expires.</span>
+            <span class="n">authn_session_purge_lifecycle_step</span><span class="p">(),</span>
+        <span class="p">)</span><span class="o">.</span><span class="n">freeze</span><span class="p">(),</span>
     <span class="p">)</span>
 </code></pre></div>
 <ul>
@@ -7001,6 +7007,11 @@ counters file, and give the store a transaction route for the identity writes:</
   TOTP, recovery codes or passkeys adds their specs to <code>documents</code>.</li>
 <li><code>LOCKOUT_COUNTER_ROUTE</code> is the route the lockout counts failures on. The counters file never
   joins a transaction, so a failure counted inside a rolled-back one still counts.</li>
+<li><code>sqlite_counter_purge_lifecycle_step</code> deletes the lockout's lapsed counters on an interval;
+  see <a href="../../integrations/sqlite/#lapsed-counters">lapsed counters</a>.</li>
+<li><code>authn_session_purge_lifecycle_step</code> deletes a session a retention (30 days) after it
+  expires; see <a href="../../integrations/authn/#purge-expired-sessions">purge expired sessions</a>. Both
+  purges skip their ticks quietly while the keys are locked.</li>
 <li>The keys live in a <code>LockableKeyManagement</code>. In an app, unlock it from a
   <code>PassphraseKeyFile</code> when the operator enters the passphrase.</li>
 </ul>
@@ -7047,8 +7058,9 @@ locked out.</p>
   the right key file opens it. Never remove a master key the store was sealed under.</li>
 <li><strong>Keep old copies out.</strong> Sealing does not stop a rollback: putting back an older copy of the
   files restores spent recovery codes and revoked sessions as valid rows.</li>
-<li><strong>Sessions accumulate.</strong> Nothing deletes expired sessions yet, and a query on this store reads
-  every row of its spec, so each refresh adds a row every later refresh reads.</li>
+<li><strong>Sessions accumulate until purged.</strong> A query on this store reads every row of its spec, so
+  each refresh adds a row every later refresh reads, until the session purge in the wiring
+  deletes it.</li>
 <li><strong>The same specs run on a server.</strong> <a href="../provision-identity-postgres/">Provisioning on Postgres</a>
   covers the tables they need there.</li>
 </ul>

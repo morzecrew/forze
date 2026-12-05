@@ -7700,7 +7700,9 @@ its end. The store's own clock offset does not matter. A lapsed key reads as abs
 once; its storage is reclaimed by Redis itself, or by the purge, TTL index or TTL policy you
 set up on Postgres, Mongo or Firestore. On Postgres, schedule the purge with
 <code>postgres_counter_purge_lifecycle_step(specs=[CounterSpec(name=LOCKOUT_COUNTER_ROUTE)])</code>; see
-<a href="../../integrations/postgres/#notes">Postgres</a>.</p>
+<a href="../../integrations/postgres/#notes">Postgres</a>. On SQLite, each write deletes up to 100 lapsed
+counters of its spec, and <code>sqlite_counter_purge_lifecycle_step</code> deletes those of every spec on
+an interval; see <a href="../../integrations/sqlite/#lapsed-counters">SQLite</a>.</p>
 <p>A counter that cannot expire keys never breaks a login. On a Postgres counter table without
 the optional <code>expires_at timestamptz</code> column, the lockout writes its keys without a <code>ttl</code> and
 logs a warning once per refusing table naming it and the <code>ALTER TABLE</code> to run; it still

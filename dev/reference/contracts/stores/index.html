@@ -7285,10 +7285,7 @@ because one shared conformance battery asserts them against each:</p>
 that accepts allocations no real store can hold certifies bugs instead of catching them.
 One residue is deliberate and worth knowing — when an <em>allocation</em> (not a reset) crosses
 the boundary, the refusal comes from the store itself, so its error kind is the backend's
-own. What is uniform is that it refuses and changes nothing. A second residue is a known
-gap, not a choice: Postgres, Redis and Mongo leave a step out of range to the store, which
-refuses it with its own kind. The mock, Firestore and SQLite refuse it with
-<code>counter_value_out_of_range</code>.</p>
+own. What is uniform is that it refuses and changes nothing.</p>
 <p>Allocations also <strong>never join the caller's transaction</strong> — on every backend (Redis,
 Postgres, Mongo, Firestore, SQLite) the statement runs on its own connection, so a rolled-back
 transaction does not hand the number back. A sequence that could roll back would
