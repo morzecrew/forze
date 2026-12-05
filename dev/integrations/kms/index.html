@@ -7485,7 +7485,9 @@ keeps working while the <abbr title="Key Management Service">KMS</abbr> is locke
   The self-hosted backend has no key versions at all: rotating it <em>is</em> replacing
   the key (<a href="#self-hosted-keys-no-cloud">above</a>).</li>
 <li><strong>Data-key length</strong> is <code>dek_bytes</code> on the adapter — 32 bytes (AES-256) by
-  default, matching the keyring's AEAD; 16 selects AES-128.</li>
+  default, the only length the shipped ciphers seal under. 16 (AES-128) suits only
+  an AEAD built for 128-bit keys; values already sealed under a 16-byte key still
+  decrypt.</li>
 <li><strong>Teardown is opt-in and never immediate.</strong> <code>deprovision</code> does nothing unless you
   set <code>allow_deletion=True</code> — destroying a KEK makes every value wrapped under it
   unrecoverable. Even then the platform protects you: AWS drops the alias and

@@ -7238,7 +7238,10 @@ it:</p>
 <p>A per-archive data key encrypts every data file and blob, wrapped under a KEK
 whose plaintext never leaves the <a href="../../integrations/kms/"><abbr title="Key Management Service">KMS</abbr></a>; import needs the
 same sealer and fails closed without one when the manifest says the archive is
-sealed. An <strong>unsealed</strong> export whose payload is credential-adjacent — identity
+sealed. The sealer writes chunks of at most 64 MiB (<code>chunk_size</code>, 1 MiB by
+default), and import refuses an archive whose manifest records a larger one; pass
+<code>ArchiveImporter(max_chunk_size=…)</code> to import an archive sealed with a larger
+chunk. An <strong>unsealed</strong> export whose payload is credential-adjacent — identity
 specs included, or specs declaring field encryption — is refused outright unless
 <code>acknowledge_plaintext=True</code> states that a plaintext artifact is the intent.</p>
 <p>Per-tenant exports omit identity and credential specs by default (<code>sessions</code>,

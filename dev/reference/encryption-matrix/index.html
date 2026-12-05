@@ -7061,7 +7061,8 @@ table.</p>
 <li><strong><code>searchable</code> needs a stable root</strong> (<code>deterministic_root</code> on the crypto module);
   rotate with <code>deterministic_previous_root</code> overlap + <code>reencrypt_documents</code>.</li>
 <li><strong>Migration tolerance:</strong> legacy plaintext in a sealed field passes through on read by
-  default (zero-downtime backfill). Set <code>reject_plaintext=True</code> on the policy once the
+  default (zero-downtime backfill), except a searchable value shaped like its ciphertext,
+  which raises when it fails to authenticate. Set <code>reject_plaintext=True</code> on the policy once the
   backfill is done — an unencrypted or unauthentic value then raises
   <code>core.crypto.plaintext_rejected</code> on every plane sharing the policy.</li>
 </ul>
