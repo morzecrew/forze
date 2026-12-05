@@ -11988,6 +11988,9 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 <p><strong>A production posture refuses <code>MockKeyManagement</code>.</strong> A boot that wires the test key backend, through <code>MockDepsModule</code>, <code>CryptoDepsModule</code> or built <code>Deps</code>, is refused as <code>key_management:mock</code>; a demo deployment with no real data can exempt that target.</p>
 </li>
 <li>
+<p><strong>A production posture refuses <code>MockDeterministicFieldCipher</code>,</strong> the searchable-field cipher <code>MockDepsModule</code> registers, as <code>deterministic_cipher:mock</code>, wherever it is wired. A real key backend does not displace it; <code>CryptoDepsModule(deterministic_root=...)</code> does.</p>
+</li>
+<li>
 <p><strong>Pool dedup keys tag connection query parameters as secrets.</strong> A DSN's query parameters, an HTTP or inference base URL and a Socket.IO connect credential reach the in-memory key only through the one-way secret tag, as passwords already did.</p>
 </li>
 <li>
