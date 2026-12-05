@@ -1,7 +1,7 @@
 """SQLite dependency module and lifecycle step."""
 
 from collections.abc import Iterable
-from typing import Any, final
+from typing import Any, Final, final
 
 import attrs
 
@@ -49,6 +49,10 @@ from ...kernel.client import SqliteClient, safe_file_stem
 
 SqliteClientDepKey = DepKey[SqliteClient]("sqlite_client")
 """Key the :class:`SqliteClient` is registered under."""
+
+SQLITE_CLIENT_CAPABILITY: Final = "sqlite.client"
+"""Capability :func:`sqlite_lifecycle_step` provides: a step requiring it starts after that step
+and stops before the client closes."""
 
 # ....................... #
 
@@ -364,6 +368,12 @@ class SqliteShutdownHook(ClientShutdownHook):
 
 
 def sqlite_lifecycle_step(name: str = "sqlite_lifecycle") -> LifecycleStep:
-    """A lifecycle step that closes the SQLite client on shutdown; files open on first use."""
+    """A lifecycle step that closes the SQLite client on shutdown; files open on first use.
 
-    return LifecycleStep(id=name, shutdown=SqliteShutdownHook())
+    It provides :data:`SQLITE_CLIENT_CAPABILITY`, which
+    :func:`~forze_sqlite.execution.sqlite_counter_purge_lifecycle_step` requires.
+    """
+
+    return LifecycleStep(
+        id=name, shutdown=SqliteShutdownHook(), provides=(SQLITE_CLIENT_CAPABILITY,)
+    )

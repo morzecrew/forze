@@ -1,6 +1,7 @@
 """SQLite dependency factories, module and lifecycle step."""
 
 from .module import (
+    SQLITE_CLIENT_CAPABILITY,
     ConfigurableSqliteCounter,
     ConfigurableSqliteDocument,
     ConfigurableSqliteSeries,
@@ -22,4 +23,5 @@ __all__ = [
     "ConfigurableSqliteCounter",
     "SqliteShutdownHook",
     "sqlite_lifecycle_step",
+    "SQLITE_CLIENT_CAPABILITY",
 ]
