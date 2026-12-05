@@ -13516,9 +13516,11 @@ a review of the PR found symlinks that led writes and the sweep out of the root 
 upload files whose directory entries were never fsynced (D-617), and a naive
 `if_modified_since` that raised `TypeError` here and in the mock (D-618). Most
 of the gaps are names and lifetimes for files the RFC implies but does not name: the lock file,
-the temp files and the upload directory's contents. Sixty deliberate breaks, one per
-behaviour, each failed a test: fifty-eight of `src/forze_localfs` and two of the mock's
-conditional read.
+the temp files and the upload directory's contents. Seventy-one deliberate breaks, one per
+behaviour, each failed a test: sixty-nine of `src/forze_localfs` and two of the mock's
+conditional read. Eleven of them pin the failure and race paths a coverage run found no test
+reached: a write that fails mid-way leaves nothing behind, a lock file replaced while a writer
+waits is taken again, and a record whose blob is gone reads as a damaged store.
 
 ## D-602 — The lock file sits beside the record, and delete removes it
 
