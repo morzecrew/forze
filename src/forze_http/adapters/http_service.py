@@ -322,8 +322,8 @@ class HttpServiceAdapter(HttpServicePort):
 
         A credential is judged against the URL the request then uses: *url* itself when it is
         absolute (a static service's always is), or else the base URL of the client that
-        resolves it. On a tenant-routed service that is the tenant client this yields, so the
-        client judged and the client used are one. A destination that cannot be worked out
+        resolves it. On a tenant-routed service the client judged, for either kind of URL, is
+        the tenant client this yields, so the client judged and the client used are one. A destination that cannot be worked out
         is refused.
         """
 
@@ -331,20 +331,18 @@ class HttpServiceAdapter(HttpServicePort):
             yield self.client
             return
 
-        if is_absolute_url(url):
-            self._refuse_cleartext_credential(operation, url, self.client)
-            yield self.client
-            return
-
         if isinstance(self.client, RoutedHttpClient):
             async with self.client.client_scope() as tenant_client:
-                self._refuse_cleartext_credential(operation, tenant_client.base_url, tenant_client)
+                destination = url if is_absolute_url(url) else tenant_client.base_url
+                self._refuse_cleartext_credential(operation, destination, tenant_client)
                 yield tenant_client
 
             return
 
         base_url = self.client.base_url if isinstance(self.client, HttpClient) else None
-        self._refuse_cleartext_credential(operation, base_url, self.client)
+        self._refuse_cleartext_credential(
+            operation, url if is_absolute_url(url) else base_url, self.client
+        )
         yield self.client
 
     # ....................... #

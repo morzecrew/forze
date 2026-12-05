@@ -245,6 +245,7 @@ async def _routed(
     sent: list[httpx.Request],
     *,
     token_path: str = "/oauth/token",
+    recorded: bool = True,
     **config: bool,
 ) -> HttpServiceAdapter:
     routed = RoutedHttpClient(
@@ -255,7 +256,7 @@ async def _routed(
 
     async def initialize_client(tenant_id: UUID, creds: HttpRoutingCredentials) -> HttpClient:
         client = HttpClient()
-        await client.initialize(creds.base_url, transport=_recording(sent))
+        await client.initialize(creds.base_url, transport=_recording(sent) if recorded else None)
 
         return client
 
@@ -282,6 +283,33 @@ class _OpaqueClient:
 
 
 class TestTenantRoutedService:
+    async def test_an_absolute_loopback_url_is_judged_by_the_tenant_client(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _no_env_proxies(monkeypatch)
+        monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:9")
+        adapter = await _routed(
+            "https://tenant.example",
+            [],
+            token_path="http://127.0.0.1:8080/oauth/token",
+            recorded=False,
+        )
+
+        try:
+            # The tenant client is built while the proxy is set; removing it now does not move it.
+            async with adapter.client.client_scope() as tenant_client:
+                assert tenant_client.routes_through_env_proxy
+
+            monkeypatch.delenv("HTTP_PROXY")
+
+            with pytest.raises(CoreException) as excinfo:
+                await adapter.invoke("token", TokenArgs(client_secret="s3cret"))
+
+        finally:
+            await adapter.client.close()
+
+        _assert_refused(excinfo.value)
+
     async def test_a_credential_to_a_plaintext_tenant_url_is_refused(self) -> None:
         sent: list[httpx.Request] = []
         adapter = await _routed("http://tenant.example", sent)
