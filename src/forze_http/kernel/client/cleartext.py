@@ -9,6 +9,7 @@ tenant quietly rather than the whole deployment loudly.
 
 from ipaddress import ip_address
 from urllib.parse import urlsplit
+from urllib.request import getproxies, proxy_bypass
 
 # ----------------------- #
 
@@ -75,7 +76,8 @@ def is_tls_or_loopback(url: str | None) -> bool:
     """Whether a credential sent to *url* stays off the open wire: ``https``, or loopback ``http``.
 
     The positive form of :func:`is_cleartext_destination`, for a caller that must refuse
-    whatever it cannot vouch for: ``None``, a URL that does not parse, and any other scheme
+    whatever it cannot vouch for: ``None``, a URL that does not parse, an ``https`` URL with
+    no host, a loopback ``http`` URL an environment proxy would carry, and any other scheme
     are all false.
     """
 
@@ -89,6 +91,29 @@ def is_tls_or_loopback(url: str | None) -> bool:
         return False
 
     if parts.scheme == "https":
-        return True
+        # With no host, httpx joins the URL to the client's base URL, whatever its scheme.
+        return bool(parts.hostname)
 
-    return parts.scheme == "http" and is_loopback_host(parts.hostname or "")
+    return (
+        parts.scheme == "http"
+        and is_loopback_host(parts.hostname or "")
+        and not _env_proxy_carries(parts.scheme, parts.netloc)
+    )
+
+
+# ....................... #
+
+
+def _env_proxy_carries(scheme: str, netloc: str) -> bool:
+    """Whether an environment proxy (``HTTP_PROXY``, ``ALL_PROXY``, …) would carry a request
+    for *scheme* to *netloc*, as httpx's default ``trust_env`` reads the environment. A loopback
+    destination is exempt only while the request stays on the machine; one a proxy carries
+    does not.
+    """
+
+    proxies = getproxies()
+
+    if not (proxies.get(scheme) or proxies.get("all")):
+        return False
+
+    return not proxy_bypass(netloc)

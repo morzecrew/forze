@@ -356,11 +356,14 @@ class HttpServiceAdapter(HttpServicePort):
     ) -> None:
         """Refuse a credential bound for anything but ``https`` or loopback ``http``.
 
-        ``None`` — a destination nobody could work out — is refused too. A service that opted
-        in with ``allow_cleartext_credentials`` is let through; it already warned at wiring.
+        ``None`` — a destination nobody could work out — is refused too, opt-in or not. A
+        service that opted in with ``allow_cleartext_credentials`` is let through to a known
+        destination; it already warned at wiring.
         """
 
-        if self.config.allow_cleartext_credentials or is_tls_or_loopback(destination):
+        if destination is not None and (
+            self.config.allow_cleartext_credentials or is_tls_or_loopback(destination)
+        ):
             return
 
         raise exc.configuration(

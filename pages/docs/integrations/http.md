@@ -283,11 +283,14 @@ The details stay on the exception for your code; a client sees none of them.
 - **An operation whose request carries a credential is refused over plaintext.**
   Declare it with `async_http_op(..., sends_credential=True)` (or
   `HttpOperationSpec(sends_credential=True)`) — an OAuth token request, a password login —
-  and the adapter sends it only to an `https` or loopback destination. The URL checked is the
+  and the adapter sends it only to an `https` URL with a host, or to a loopback destination
+  that no environment proxy carries (no `HTTP_PROXY` or `ALL_PROXY` set, or `NO_PROXY` names
+  the host). The URL checked is the
   one requested: an absolute operation path as written, otherwise the `base_url`, or on a
   tenant-routed service the URL of the tenant client that sends it. Anything else, or a
   destination that cannot be worked out, is `configuration`, code
-  `http_cleartext_credential`, before a byte leaves. Where a sidecar
+  `http_cleartext_credential`, before a byte leaves; an undetermined destination is refused
+  even with the opt-in below. Where a sidecar
   terminates TLS, set `HttpServiceConfig(allow_cleartext_credentials=True)`: it warns at
   wiring, and a production posture refuses it unless you exempt `http_service:<name>` — on a
   tenant-routed service whatever the tenants' URLs, which are not known at wiring.

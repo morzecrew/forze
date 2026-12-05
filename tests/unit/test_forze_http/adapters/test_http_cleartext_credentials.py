@@ -493,11 +493,17 @@ def test_the_descriptor_carries_the_declaration() -> None:
     assert spec.operations["token"].sends_credential is True
 
 
+def _no_env_proxies(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+        monkeypatch.delenv(name.lower(), raising=False)
+
+
 class TestTheDestinationRule:
     @pytest.mark.parametrize(
         "url",
-        [None, "http://[::1/oauth/token", "ftp://provider.example", _PLAIN],
-        ids=["none", "unparseable", "other-scheme", "plaintext"],
+        [None, "http://[::1/oauth/token", "ftp://provider.example", _PLAIN, "https:///oauth/token"],
+        ids=["none", "unparseable", "other-scheme", "plaintext", "https-without-host"],
     )
     def test_a_credential_goes_nowhere_it_cannot_vouch_for(self, url: str | None) -> None:
         assert not is_tls_or_loopback(url)
@@ -505,8 +511,36 @@ class TestTheDestinationRule:
     @pytest.mark.parametrize(
         "url", ["https://provider.example", "http://127.0.0.1:8080", "http://localhost/token"]
     )
-    def test_https_or_loopback_is_vouched_for(self, url: str) -> None:
+    def test_https_or_loopback_is_vouched_for(self, url: str, monkeypatch: pytest.MonkeyPatch) -> None:
+        _no_env_proxies(monkeypatch)
+
         assert is_tls_or_loopback(url)
+
+    def test_a_loopback_url_an_environment_proxy_carries_is_not_vouched_for(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _no_env_proxies(monkeypatch)
+        monkeypatch.setenv("HTTP_PROXY", "http://proxy.example:3128")
+
+        assert not is_tls_or_loopback("http://127.0.0.1:8080/token")
+
+        monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+
+        assert is_tls_or_loopback("http://127.0.0.1:8080/token")
+
+    async def test_the_opt_in_does_not_send_to_an_undetermined_destination(self) -> None:
+        client = _OpaqueClient()
+        adapter = HttpServiceAdapter(
+            client=client,  # type: ignore[arg-type]
+            config=HttpServiceConfig(tenant_aware=True, allow_cleartext_credentials=True),
+            spec=_spec(),
+        )
+
+        with pytest.raises(CoreException) as excinfo:
+            await adapter.invoke("token", TokenArgs(client_secret="s3cret"))
+
+        _assert_refused(excinfo.value)
+        assert client.calls == []
 
     @pytest.mark.parametrize("url", [None, "http://[::1/oauth/token"], ids=["none", "unparseable"])
     def test_the_wiring_warning_names_only_a_plaintext_url(self, url: str | None) -> None:
