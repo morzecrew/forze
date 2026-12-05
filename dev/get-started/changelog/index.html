@@ -6051,6 +6051,35 @@
 
                 
               
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../integrations/localfs/" class="md-nav__link">
+        
+  
+  
+    <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-folder" viewBox="0 0 24 24"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>
+  
+  <span class="md-ellipsis">
+    
+  
+  Local directory
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
             </ul>
           </nav>
         
@@ -11761,6 +11790,9 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 <h3 id="added">Added<a class="headerlink" href="#added" title="Permanent link">&para;</a></h3>
 <ul>
 <li>
+<p><strong>Object storage in a local directory.</strong> <code>forze[localfs]</code> serves the storage contracts from a bucket directory under one absolute root (<code>LocalFsClient</code>, <code>LocalFsDepsModule</code>, <code>LocalFsStorageConfig</code>, <code>localfs_lifecycle_step</code>), standard library only. A crash leaves the old object or the new one, never a mix, and startup reaps what it left. POSIX only, not over NFS; presigned URLs and <code>direct_transfer</code> specs are refused, and tenancy goes up to <code>namespace</code>.</p>
+</li>
+<li>
 <p><strong>Row-level security on Postgres document routes.</strong> <code>rls=True</code> sets the module's <code>session_settings</code> (tenant, principal or a callable) on every statement, in a transaction, refuses a call missing a value, and checks once that RLS is active on the table.</p>
 </li>
 <li>
@@ -11835,6 +11867,9 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 </li>
 <li>
 <p><strong>A snapshot metrics scrape no longer answers 503 with every worker alive.</strong> A scrape that landed while its worker swept the snapshot directory could find no snapshot, or each one twice and so withheld as shared.</p>
+</li>
+<li>
+<p><strong>The mock storage reads a naive <code>if_modified_since</code> as UTC.</strong> <code>download_if_changed</code> raised <code>TypeError</code> on one; S3 and GCS read it as UTC.</p>
 </li>
 </ul>
 <h3 id="security">Security<a class="headerlink" href="#security" title="Permanent link">&para;</a></h3>

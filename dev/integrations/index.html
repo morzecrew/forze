@@ -3601,6 +3601,35 @@
 
                 
               
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="./localfs/" class="md-nav__link">
+        
+  
+  
+    <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-folder" viewBox="0 0 24 24"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>
+  
+  <span class="md-ellipsis">
+    
+  
+  Local directory
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
             </ul>
           </nav>
         
@@ -6889,7 +6918,7 @@ extras in <code>pyproject.toml</code>; each <code>forze[&lt;name&gt;]</code> map
 <tbody>
 <tr>
 <td><strong>Data</strong></td>
-<td><code>postgres</code> · <code>mongo</code> · <code>firestore</code> · <code>neo4j</code> · <code>redis</code> · <code>s3</code> · <code>gcs</code> · <code>meilisearch</code> · <code>bigquery</code> · <code>clickhouse</code> · <code>duckdb</code> · <code>sqlite</code></td>
+<td><code>postgres</code> · <code>mongo</code> · <code>firestore</code> · <code>neo4j</code> · <code>redis</code> · <code>s3</code> · <code>gcs</code> · <code>meilisearch</code> · <code>bigquery</code> · <code>clickhouse</code> · <code>duckdb</code> · <code>sqlite</code> · <code>localfs</code></td>
 </tr>
 <tr>
 <td><strong>Messaging</strong></td>
@@ -6997,9 +7026,10 @@ actually differs.</p>
 <p><code>forze.base.settings.RuntimeSettings</code> is the same idea for the process itself: the argument
 lists of <code>bootstrap_logging</code> and <code>bootstrap_telemetry</code>. See
 <a href="../running-in-prod/grafana-stack/">Grafana stack</a>.</p>
-<p>Three packages ship no settings model. <code>fastapi</code> and <code>mcp</code> are <em>inbound</em>, so there is no
+<p>Four packages ship no settings model. <code>fastapi</code> and <code>mcp</code> are <em>inbound</em>, so there is no
 connection to configure: where they bind is the deployment's uvicorn or transport concern, not
-the integration's. <code>sqlite</code> has nothing to connect to: its client takes one directory.</p>
+the integration's. <code>sqlite</code> and <code>localfs</code> have nothing to connect to: each client takes one
+directory.</p>
 <p>Everything else has one, including the ones that are barely a connection at all: <code>duckdb</code>
 is in-process, so <code>DuckDbSettings</code> carries the database path and the two resource limits
 that decide whether a query is slow or the container is killed; <code>SocketIOSettings</code> carries
