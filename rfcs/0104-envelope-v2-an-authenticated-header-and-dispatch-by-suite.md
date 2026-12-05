@@ -138,10 +138,11 @@ put a KEM on every field, and it does not make adapters choose suites.
 **`FZEv` v1** ([`envelope.py`](../src/forze/base/crypto/envelope.py)):
 
 ```text
-"FZEv" | u8 version=1 | u8 len alg | u16 len key_id | u8 len key_version | u8 len nonce | u16 len wrapped_dek | ciphertext (tail)
+"FZEv" | u8 version=1 | alg (u8) | key_id (u16) | key_version (u8) | nonce (u8) | wrapped_dek (u16) | ciphertext (tail)
 ```
 
-- Lengths are big-endian.
+- `name (uN)` is a big-endian uN length followed by that many bytes of the field (`pack_envelope`
+  :99–112). The `FZEc` diagram below uses the same notation.
 - `key_version` is empty when the provider reports none.
 - The ciphertext is the unbounded tail.
 - An unknown version raises `core.crypto.envelope_unsupported_scheme`, and a missing magic raises
@@ -319,10 +320,18 @@ A failure at step 6 raises the AEAD's `core.crypto.aead_auth_failed`. No other s
 attempted. Two suites that would both "work" cannot exist, because the parse step yields exactly
 one.
 
-**Write side.** A keyring has exactly one issue suite per purpose: policy's `issue` entry for AEAD
-storage (RFC 0100). Until RFC 0105's gate raises the minimum reader generation, that is
-`fzev1/aes-256-gcm`, and the bytes written are identical to today's. Per-tenant issue suites are
-out of scope for P2 (row 22).
+**Write side.** A keyring has exactly one issue suite per purpose and framing. From the AEAD
+storage suites in policy's `issue` set (RFC 0100), `encrypt` takes the one whose descriptor has
+`framing="whole"`, and `encrypt_stream` the one with `framing="chunked"`.
+
+- Wiring refuses with `configuration` an issue set that holds two suites of one framing, or none
+  for either.
+- A policy with no `suites` lets every catalogued suite outside `REVIEW_REQUIRED` issue (RFC
+  0100 §5.5). The keyring then issues the wired AEAD's v1 pair, as today.
+- Until RFC 0105's gate raises the minimum reader generation, the pair is `fzev1/aes-256-gcm` and
+  `fzec1/aes-256-gcm`, and the bytes written are identical to today's.
+
+Per-tenant issue suites are out of scope for P2 (row 22).
 
 **Code shape.** The proposed names are few:
 
@@ -601,8 +610,12 @@ Each family names the F4 gate it serves where one applies.
 - **Parsing/fuzz** (F4 Parsing/fuzz), `hypothesis`, already a dev dependency:
   - a mutated valid envelope either fails to parse or fails to open; it never opens to different
     plaintext;
-  - every truncation point raises a truncation error;
-  - every header byte flipped in a v2 envelope fails the AEAD;
+  - every truncation point is refused, and none opens. A cut inside the magic or a header fails
+    the parse, and a cut inside a chunked frame raises `chunked_truncated`. A cut inside a
+    whole-value ciphertext, which records no length, fails the AEAD with `aead_auth_failed`;
+  - every header byte flipped in a v2 envelope is refused, and none opens. The parse, policy,
+    bounds or authorization step may refuse it before any open, as it must for a wrap code of
+    `2`; otherwise the unwrap or the AEAD fails;
   - in a v2 envelope, unknown suite codes, bad wrap codes, bad flag bytes, leftover header
     bytes, a nonce of the wrong length, over-bound lengths, a `chunk_size` outside
     `[1, max_chunk_size]`, a frame index at the cap, a second final frame, a frame after the
@@ -743,7 +756,7 @@ Each family names the F4 gate it serves where one applies.
 | 19 | `OPEN` | **Whether to add a structured, length-framed AAD builder for new callers.** Existing callers keep their AAD strings, so the bound context does not change between v1 and v2. Settled when a new caller needs one, or when RFC 0099's census finds an AAD builder that should have one. |
 | 20 | `LOCKED` | **A v2 issue suite is refused while RFC 0105's minimum reader generation is below the generation that reads it.** v1 stays the issue suite until then. Writing v2 first would turn every old replica into a read outage. |
 | 21 | `OPEN` | **Whether the `fzev2` and `fzec2` suites add key commitment.** AES-GCM and ChaCha20-Poly1305 are not key-committing. A single wrapped key per envelope limits the exposure, and RFC 0106's multi-recipient suites need it more. Settled by the format review. |
-| 22 | `ASSUMED` | **One issue suite per purpose per keyring.** Per-tenant issue suites wait for a deployment that migrates tenants on different schedules. RFC 0105 then names it. |
+| 22 | `ASSUMED` | **One issue suite per purpose and framing per keyring:** one whole-value and one chunked suite, picked from policy's issue set by the descriptor's `framing`. Per-tenant issue suites wait for a deployment that migrates tenants on different schedules. RFC 0105 then names it. |
 | 23 | `OPEN` | **Cross-language interoperability of forze formats** (package §7: "decide whether private artifact formats need cross-language interoperability"). If it is required, the format review includes a reader in a second language against the fixtures. A maintainer choice. |
 | 24 | `ASSUMED` | **New codes:** `core.crypto.envelope_noncanonical`, plus RFC 0100's `unknown_suite` and `policy_denied`; the existing envelope codes stay. Attacker-facing rendering follows RFC 0100's normalization. |
 | 25 | `ASSUMED` | **The data key's length is checked against the suite on seal and on open.** |
