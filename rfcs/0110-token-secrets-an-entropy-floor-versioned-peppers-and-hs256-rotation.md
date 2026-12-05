@@ -367,6 +367,9 @@ class Hs256Signer:
 - A token with a `kid` selects the verifier carrying it, as today.
 - A kid-less token selects the one kid-less verifier among the issuing signer and
   `additional_verifiers`; with none, the issuing signer, as today.
+- Two verifiers sharing a `kid`, the issuing signer included, are refused at construction with
+  `configuration`, for the same reason: today the first one registered wins
+  (`access_token.py:226-227`), so a token could reach the wrong secret during an overlap.
 - Two kid-less verifiers are refused at construction with `configuration`, because which secret
   verifies would be ambiguous. Today such a configuration leaves the second one silently
   unreachable, so refusing it surfaces an overlap that never worked.
