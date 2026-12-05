@@ -286,14 +286,12 @@ COUNTER_DIVERGENCES: tuple[PlaneDivergence, ...] = (
                 behaviour="the store refuses: infrastructure (core.infrastructure), value unchanged",
             ),
         ),
-        resolution=DivergenceResolution.DECLARED,
+        resolution=DivergenceResolution.UNIFIED,
         reason=(
-            "The mock and Firestore add the step in Python, so they now check it before the "
-            "write, as SQLite does, and refuse with the shared code. Postgres, Redis and Mongo "
-            "hand the step to the store, which refuses it and changes nothing, so the battery "
-            "holds there; the kind is the store's own. Unlike a crossing of the ceiling, the "
-            "step is known up front, so those adapters could refuse it the shared way without "
-            "reading error text. Left as a known gap."
+            "Unlike a crossing of the ceiling, the step is known up front, so no engine has "
+            "to wait for the store or read its error text. Every adapter now checks the "
+            "signed step with validate_counter_value before the write, as SQLite did, and "
+            "refuses it with the shared counter_value_out_of_range, value unchanged."
         ),
         probe=(
             "tests/unit/test_forze_mock/test_mock_counter_conformance.py::"

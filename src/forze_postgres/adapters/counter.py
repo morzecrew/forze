@@ -318,7 +318,9 @@ class PostgresCounterAdapter(_PostgresCounterBase, CounterPort):
 
     async def _bump(self, by: int, suffix: str | None, ttl: timedelta | None) -> int:
         validate_counter_ttl(ttl)
+        # The step too, not only the sum: -1 plus a step past the largest value lands inside.
         validate_counter_integer(by, operation="increment")
+        validate_counter_value(by, operation="increment" if by >= 0 else "decrement")
 
         table = await self._table()
         expiry = await self._has_expiry(table, required=ttl is not None)

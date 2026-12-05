@@ -28,6 +28,11 @@ counters file, and give the store a transaction route for the identity writes:
   TOTP, recovery codes or passkeys adds their specs to `documents`.
 - `LOCKOUT_COUNTER_ROUTE` is the route the lockout counts failures on. The counters file never
   joins a transaction, so a failure counted inside a rolled-back one still counts.
+- `sqlite_counter_purge_lifecycle_step` deletes the lockout's lapsed counters on an interval;
+  see [lapsed counters](../integrations/sqlite.md#lapsed-counters).
+- `authn_session_purge_lifecycle_step` deletes a session a retention (30 days) after it
+  expires; see [purge expired sessions](../integrations/authn.md#purge-expired-sessions). Both
+  purges skip their ticks quietly while the keys are locked.
 - The keys live in a `LockableKeyManagement`. In an app, unlock it from a
   `PassphraseKeyFile` when the operator enters the passphrase.
 
@@ -53,7 +58,8 @@ locked out.
   the right key file opens it. Never remove a master key the store was sealed under.
 - **Keep old copies out.** Sealing does not stop a rollback: putting back an older copy of the
   files restores spent recovery codes and revoked sessions as valid rows.
-- **Sessions accumulate.** Nothing deletes expired sessions yet, and a query on this store reads
-  every row of its spec, so each refresh adds a row every later refresh reads.
+- **Sessions accumulate until purged.** A query on this store reads every row of its spec, so
+  each refresh adds a row every later refresh reads, until the session purge in the wiring
+  deletes it.
 - **The same specs run on a server.** [Provisioning on Postgres](provision-identity-postgres.md)
   covers the tables they need there.

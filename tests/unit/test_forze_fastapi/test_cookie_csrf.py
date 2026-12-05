@@ -354,6 +354,59 @@ class TestSameHostScheme:
             is None
         )
 
+    @pytest.mark.parametrize(
+        ("source", "host", "scheme"),
+        [
+            ("https://app.example.com", "app.example.com:443", None),
+            ("https://app.example.com", "app.example.com:443", "https"),
+            ("https://app.example.com", "app.example.com:443", "http"),
+            ("http://app.example.com", "app.example.com:80", None),
+            ("http://app.example.com", "app.example.com:80", "http"),
+            ("https://app.example.com:443/p", "app.example.com", "https"),
+            ("https://[::1]", "[::1]:443", "https"),
+            ("https://app.example.com:8443", "app.example.com:8443", "https"),
+        ],
+    )
+    def test_a_default_port_on_either_side_is_the_same_host(
+        self, source: str, host: str, scheme: str | None
+    ) -> None:
+        assert same_host_origin(source, host, scheme=scheme)
+
+    @pytest.mark.parametrize(
+        ("source", "host", "scheme"),
+        [
+            # Another scheme's default port is a port like any other.
+            ("http://app.example.com", "app.example.com:443", None),
+            ("http://app.example.com", "app.example.com:443", "http"),
+            ("https://app.example.com", "app.example.com:80", None),
+            ("http://app.example.com:443", "app.example.com", None),
+            ("http://app.example.com:443", "app.example.com", "https"),
+            # A port that is no scheme's default still matches exactly.
+            ("https://app.example.com:8443", "app.example.com", "https"),
+            ("https://app.example.com", "app.example.com:8443", "https"),
+            ("https://app.example.com:8443", "app.example.com:9443", "https"),
+            ("http://[::1]", "[::1]:443", None),
+            ("https://[::1]", "[::1]:4430", None),
+            ("https://[::1]:443", "[::1]:80", None),
+        ],
+    )
+    def test_another_port_or_scheme_is_not_the_same_host(
+        self, source: str, host: str, scheme: str | None
+    ) -> None:
+        assert not same_host_origin(source, host, scheme=scheme)
+
+    def test_the_gate_takes_a_host_that_names_the_default_port(self) -> None:
+        assert (
+            CookieCsrf().rejection(
+                method="POST",
+                host="app.example.com:443",
+                origin="https://app.example.com",
+                referer=None,
+                scheme="https",
+            )
+            is None
+        )
+
     @pytest.mark.asyncio
     async def test_the_cookie_ingress_reads_the_scheme_and_fetch_site(self) -> None:
         for request in (

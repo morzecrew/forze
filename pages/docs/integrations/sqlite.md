@@ -241,8 +241,10 @@ the read (`sqlite_row_unreadable`); it is never skipped.
 Sealing does not stop a rollback: an older copy of the files restores spent recovery codes and
 revoked sessions as valid rows. Keep the files where nobody can put an old copy back.
 
-Nothing deletes expired sessions yet, on any backend: every refresh adds a session row, and on
-this store every refresh then reads one more row.
+Every refresh adds a session row, and on this store every refresh then reads one more row.
+[`authn_session_purge_lifecycle_step`](authn.md#purge-expired-sessions) deletes a session a
+retention (30 days) after it expires, here as on the other document stores: add it to the
+lifecycle plan beside `sqlite_lifecycle_step`.
 
 ### A store that does not open
 
