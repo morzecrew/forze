@@ -795,10 +795,9 @@ def _manifest_sections(
 def _verify_files(src: Path, manifest: Manifest) -> None:
     """Refuse a file the manifest lists twice, then check every listed file's checksum.
 
-    The exporter lists each file once. A repeated entry would replay the same rows a second
-    time, after the first pass already changed the target — and under ``on_conflict="fail"``
-    abort halfway. :func:`archive_path` refuses every non-canonical spelling, so equal strings
-    are the only way left to list one file twice.
+    The exporter lists each file once, so a repeated entry is refused. :func:`archive_path`
+    refuses every non-canonical spelling, so equal strings are the only way left to list one
+    file twice.
     """
 
     counts = Counter(archive_file.path for archive_file in manifest.files)
