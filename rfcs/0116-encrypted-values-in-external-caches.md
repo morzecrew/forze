@@ -217,12 +217,23 @@ class EncryptingCachePort(PortProxy):            # inner: the adapter's CachePor
     have cached a one-key `{"__fz_enc__": …}` object itself. Once the flag is on, a read takes it
     for a wrapper, fails to open it and raises. It never returns as a value or a miss. Enabling
     the flag on a cache that may hold such a value therefore starts from an empty keyspace:
-    clear the cache, or enable it under a new spec name. After enabling, an app's value of that
-    shape is sealed like any other and never collides.
+    clear its keys, or move it to a keyspace no earlier writer used. Each adapter states what
+    gives it one:
+    - Redis builds keys from the configured `namespace`, never the spec name
+      ([`factories/cache.py`](../src/forze_redis/execution/deps/factories/cache.py) :36–38;
+      [`adapters/cache.py`](../src/forze_redis/adapters/cache.py) :159–160). Two specs on one
+      namespace share entries, so only a new `namespace` is a new keyspace.
+    - The mock's namespace defaults to the spec name
+      ([`factories.py`](../src/forze_mock/execution/factories.py) :879), so there a new spec
+      name is one.
+
+    After enabling, an app's value of that shape is sealed like any other and never collides.
   - **Legacy entries drain within the longest TTL any writer set before enabling.** A per-entry
     `ttl` or `CacheSpec.age_ttl.max_ttl` can exceed `CacheSpec.ttl`. The clock starts when the
     last instance without the flag stops writing. To drain sooner, clear the keyspace when
-    enabling.
+    enabling. The mock accepts a TTL but never expires an entry
+    ([`cache.py`](../src/forze_mock/adapters/cache.py) :151–152), so on the mock nothing drains:
+    clear its state when enabling.
 - **`DocumentCache`.** It keeps its own seal. Under `encrypt_values` a field-encrypted
   document's body is sealed twice. That costs one extra AEAD call on an already-cached data
   key, which is small next to the network round trip, and it keeps the document seal
@@ -330,7 +341,7 @@ class EncryptingCachePort(PortProxy):            # inner: the adapter's CachePor
 | 11 | `ASSUMED` | Without a keyring, resolution refuses (`core.crypto.cache_encryption_wiring`, proposed), never writing plaintext. This is the same fail-closed shape as `IdempotencySpec.encrypt_result`. |
 | 12 | `ASSUMED` | The stale matrix row (`encryption-matrix.md:83`) and its twin in `encryption.md` (:85-86) are corrected now, independent of the decorator, since both understate what already ships. |
 | 13 | `OPEN` | Whether a `get_many` entry that RFC 0103 refuses becomes a miss for that entry alone or fails the batch; a wrapper that fails to open raises either way (R1). Per-entry misses are the leaning, matching `DocumentCache`'s per-entry decode. Settled in P1 by the cache conformance battery run under `encrypt_values`. |
-| 14 | `ASSUMED` | Enabling the flag recognizes any stored one-key `{"__fz_enc__": …}` object as a wrapper, so a legacy app value of that shape raises on read. Enabling therefore starts from an empty keyspace when the cache may hold one: clear it, or use a new spec name. Otherwise legacy entries drain within the longest TTL any writer set before enabling, counted from the last write without the flag. |
+| 14 | `ASSUMED` | Enabling the flag recognizes any stored one-key `{"__fz_enc__": …}` object as a wrapper, so a legacy app value of that shape raises on read. Enabling therefore starts from an empty keyspace when the cache may hold one: clear it, or move to a keyspace no earlier writer used, which on Redis means a new `namespace` (the spec name never reaches its keys) and on the mock a new spec name. Otherwise legacy entries drain within the longest TTL any writer set before enabling, counted from the last write without the flag; the mock never expires an entry, so there they stay until cleared. |
 
 ## 12. Phasing
 
