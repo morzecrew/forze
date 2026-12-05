@@ -72,7 +72,10 @@ def build_session(url: str, *, retry: Retry) -> requests.Session:
 class VaultClient(VaultClientPort):
     """Async-friendly Vault KV v2 reader using a blocking ``hvac`` client in a thread pool."""
 
-    config: VaultConfig
+    config: VaultConfig = attrs.field(on_setattr=attrs.setters.frozen)
+    """Fixed once built: :meth:`posture_findings` is read before startup and has to stay
+    true of the config the client connects with."""
+
     _client: Any = attrs.field(default=None, init=False, repr=False)
     _lifecycle: GuardedLifecycle = attrs.field(factory=GuardedLifecycle, init=False)
     _renew_task: asyncio.Task[None] | None = attrs.field(default=None, init=False, repr=False)

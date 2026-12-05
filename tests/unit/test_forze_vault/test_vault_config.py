@@ -154,3 +154,14 @@ class TestPosture:
     )
     def test_it_boots_otherwise(self, url: str, verify: bool, env: str | None) -> None:
         build_runtime(self._module(url, verify=verify), posture=self._posture(env))
+
+
+def test_vault_client_config_cannot_be_replaced_after_construction() -> None:
+    import attrs
+
+    from forze_vault.kernel.client import VaultClient
+
+    client = VaultClient(config=VaultConfig(url="https://vault.example.com", token="t"))
+
+    with pytest.raises(attrs.exceptions.FrozenAttributeError):
+        client.config = VaultConfig(url="https://vault.example.com", token="t", verify=False)
