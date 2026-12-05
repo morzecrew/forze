@@ -23,7 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Chunked encrypted objects are read within their declared chunk size.** A header declaring a chunk size of zero is refused, a ranged download refuses a frame larger than the chunk size, and archive import bounds each frame by the chunk size its manifest records. `ArchiveSealer` refuses a `chunk_size` below 1.
 
-- **A searchable value that fails to authenticate raises instead of reading as plaintext.** That covers a value shaped like its ciphertext: base64 of at least 17 bytes, not only hex digits. Other values still read as legacy plaintext by default; rewrite legacy plaintext of that shape before marking a field searchable.
+- **A searchable value that fails to authenticate raises instead of reading as plaintext**, if shaped like its ciphertext: base64 of at least 17 bytes, not hex digits alone. Other values still read as legacy plaintext by default (**Breaking** for legacy plaintext of that shape: rewrite it before upgrading).
 
 - **AES-256-GCM seals only under a 32-byte data key** (**Breaking** for `dek_bytes=16`). `AesGcmAead` refuses a 16- or 24-byte key to encrypt (`core.crypto.dek_length_unsupported`); keep `dek_bytes` at its default of 32 on the AWS, Google Cloud and Yandex Cloud adapters. Values sealed under a shorter key still decrypt.
 
