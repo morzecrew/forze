@@ -16,6 +16,7 @@ from forze.application.contracts.counter import (
     CounterCapabilities,
     CounterEntry,
     CounterPort,
+    validate_counter_integer,
     validate_counter_ttl,
     validate_counter_value,
 )
@@ -286,6 +287,9 @@ class FirestoreCounterAdapter(_FirestoreCounterBase, CounterPort):
 
     async def _step(self, by: int, suffix: str | None, ttl: timedelta | None) -> int:
         validate_counter_ttl(ttl)
+        # The step too, not only the sum: -1 plus a step past the largest value lands inside.
+        validate_counter_integer(by, operation="increment")
+        validate_counter_value(by, operation="increment" if by >= 0 else "decrement")
 
         if by == 0:
             return await self._read(suffix)
@@ -314,6 +318,8 @@ class FirestoreCounterAdapter(_FirestoreCounterBase, CounterPort):
         suffix: str | None = None,
         ttl: timedelta | None = None,
     ) -> list[int]:
+        validate_counter_integer(size, operation="increment")
+
         if size < 1:
             raise exc.precondition("Batch size must be at least 1")
 
@@ -337,6 +343,9 @@ class FirestoreCounterAdapter(_FirestoreCounterBase, CounterPort):
         ttl: timedelta | None = None,
     ) -> int:
         logger.debug("Decrementing counter suffix '%s' by %s", suffix, by)
+
+        # Before negating it: -True is the int -1.
+        validate_counter_integer(by, operation="decrement")
 
         return await self._step(-by, suffix, ttl)
 

@@ -24,7 +24,8 @@ The claims, in the order a reader should meet them:
    stored — the case where Redis silently accepted the write and broke the *next* caller;
 6. **the value domain is int64 and leaving it changes nothing** — the divergence that
    started this: the mock accepted 2⁶³, Postgres refused as a precondition, Mongo and Redis
-   refused as infrastructure, and Redis's ``reset`` did not refuse at all;
+   refused as infrastructure, and Redis's ``reset`` did not refuse at all. An allocation's
+   step is held to it as well as its sum, and a ``bool`` or a float is no counter value;
 7. **a fixed allocation script gives one answer** — the whole sequence compared against a
    constant rather than property by property;
 8. **two tenants across two suffixes are four disjoint sequences** — tenant and route live
@@ -130,6 +131,14 @@ class CounterHarness:
 
     Only the stores that had such a past (Postgres, Mongo, Firestore) supply it; the check
     that needs it skips elsewhere."""
+
+    checks_steps: bool = True
+    """Whether the adapter checks a step (``by``, ``size``) against the range before the store
+    sees it, and so refuses an out-of-range step the shared way.
+
+    Postgres, Redis and Mongo hand the step to the store, which refuses it and changes nothing,
+    but with a kind of its own; their legs set this ``False``. That is a known gap, not a
+    divergence the contract allows: the step is known up front."""
 
     for_tenant: Callable[[UUID], Any] | None = None
     """Optional factory building a counter bound to a given tenant, over the SAME store.
@@ -317,6 +326,76 @@ async def check_the_value_domain_is_int64(h: CounterHarness) -> None:
         await h.counter.incr_batch(5, suffix=edge)
 
     assert await h.counter.incr(by=0, suffix=edge) == COUNTER_MAX_VALUE - 1
+
+
+# ....................... #
+
+
+async def check_a_non_integer_is_never_a_counter_value(h: CounterHarness) -> None:
+    """``bool`` is an ``int`` to Python and ``True`` sits inside the range, so a range check
+    alone lets a counter hold ``True``. A ``bool``, a float, ``None`` or a string, as a value
+    or as a step, is refused with the shared precondition on every engine, before anything is
+    stored or compared. A
+    ``decr`` checks its step before negating it: ``-True`` is the ``int`` -1."""
+
+    suffix = h.suffix("bool")
+    await h.counter.reset(5, suffix=suffix)
+
+    for write in (
+        lambda: h.counter.reset(True, suffix=suffix),
+        lambda: h.counter.reset(False, suffix=suffix),
+        lambda: h.counter.reset(1.5, suffix=suffix),
+        lambda: h.counter.incr(by=True, suffix=suffix),
+        lambda: h.counter.incr(by=1.5, suffix=suffix),
+        lambda: h.counter.incr_batch(size=True, suffix=suffix),
+        lambda: h.counter.decr(by=True, suffix=suffix),
+        lambda: h.counter.decr(by=1.5, suffix=suffix),
+        # Not comparable with an int at all: refused the same way, never a raw ``TypeError``.
+        lambda: h.counter.incr(by=None, suffix=suffix),
+        lambda: h.counter.incr(by="1", suffix=suffix),
+        lambda: h.counter.incr_batch(size=None, suffix=suffix),
+        lambda: h.counter.incr_batch(size="2", suffix=suffix),
+        lambda: h.counter.decr(by=None, suffix=suffix),
+    ):
+        with pytest.raises(CoreException, match="a counter holds an integer") as refused:
+            await write()
+
+        assert refused.value.kind is ExceptionKind.PRECONDITION
+
+    value = await h.counter.incr(by=0, suffix=suffix)
+
+    assert (value, type(value)) == (5, int), "nothing was stored"
+
+
+# ....................... #
+
+
+async def check_a_step_outside_the_range_is_refused_even_when_the_sum_is_inside(
+    h: CounterHarness,
+) -> None:
+    """The step itself is a value the store must hold, not only the sum it produces.
+
+    From -1, a step one past the largest value lands exactly on it, so a check of the sum
+    alone accepts a step no backend can take as an argument. Refused with the shared
+    ``counter_value_out_of_range`` where the adapter checks the step
+    (:attr:`CounterHarness.checks_steps`), and by the store elsewhere.
+    """
+
+    suffix = h.suffix("step")
+    await h.counter.reset(-1, suffix=suffix)
+
+    for step in (
+        lambda: h.counter.incr(by=COUNTER_MAX_VALUE + 1, suffix=suffix),
+        lambda: h.counter.incr_batch(size=COUNTER_MAX_VALUE + 1, suffix=suffix),
+        lambda: h.counter.decr(by=COUNTER_MIN_VALUE, suffix=suffix),
+    ):
+        with pytest.raises(CoreException) as refused:
+            await step()
+
+        if h.checks_steps:
+            assert refused.value.code == COUNTER_VALUE_OUT_OF_RANGE_CODE
+
+    assert await h.counter.incr(by=0, suffix=suffix) == -1, "nothing was stored"
 
 
 # ....................... #
@@ -640,6 +719,8 @@ COUNTER_BATTERY: tuple[Check, ...] = (
     check_a_reset_outside_the_domain_is_refused_before_it_is_stored,
     check_the_value_domain_is_int64,
     check_crossing_the_ceiling_is_refused_whole,
+    check_a_non_integer_is_never_a_counter_value,
+    check_a_step_outside_the_range_is_refused_even_when_the_sum_is_inside,
     check_suffixes_are_independent_partitions,
     check_tenants_and_suffixes_are_four_disjoint_sequences,
     check_the_frozen_allocation_script_gives_one_answer,
