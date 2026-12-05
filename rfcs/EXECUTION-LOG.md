@@ -13820,9 +13820,9 @@ waits is taken again, and a record whose blob is gone reads as a damaged store.
 - **Row 24, honored.** P3 was built after P2 (#1070) shipped.
 - **Rows 1 and 13** are not touched: a directory store has no credentials and no endpoint.
 
-# Unit 70 · RFC 0110 P1 — HS256 key ids and password cost checks (#TBD)
+# Unit 70 · RFC 0110 P1 — HS256 key ids and password cost checks (#1106)
 
-Branch `feat/token-secret-rotation`, PR #TBD. §12's P1: §5.3 (`Hs256Signer.kid`, the routing rule,
+Branch `feat/token-secret-rotation`, PR #1106. §12's P1: §5.3 (`Hs256Signer.kid`, the routing rule,
 the kid-less refusal), §5.6 (`PasswordConfig` checks and the calibration docs), their tests and the
 authn docs sections. P2's peppers and P3's strict presets and evidence are not built. Row 1, the
 only `OPEN` row, is a release decision outside P1: `MIN_TOKEN_BYTES` stays 16. No `LOCKED` row was
