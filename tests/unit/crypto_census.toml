@@ -1,0 +1,1925 @@
+# Crypto call-site census: one row per logical crypto site in src/.
+#
+# test_crypto_census_guard.py keeps this file exact. A row is keyed by `path` and `function`
+# (the enclosing qualname; a class body or attrs factory counts as the class, module level
+# as `<module>`) and lists every primitive the guard finds there in `primitives`.
+#
+# purpose        a crypto purpose (aead_storage, deterministic, key_wrap, kem, signature, mac,
+#                kdf, password_hash, commitment, bearer_secret, transport) or a non-security
+#                class (fingerprint, pseudonym, identifier, simulation, test_double; the last
+#                only under src/forze_mock/). A nonce takes the purpose it serves.
+# algorithm      the construction, as the code builds it.
+# strength       the key size or security level the code actually uses; "n/a" for a
+#                non-security purpose.
+# protocol_fixed true when an external protocol fixes the construction, named in `protocol`.
+# findings       recorded classification findings, not vulnerabilities.
+# owner          who changes the site if it changes: an RFC, or the package.
+#
+# A row records the code at the commit that lands it.
+
+[[site]]
+path = "src/forze/application/contracts/authn/events.py"
+function = "credential_digest"
+primitives = ["hashlib.sha256"]
+purpose = "pseudonym"
+algorithm = "SHA-256 of the presented value, first 16 hex chars"
+strength = "n/a"
+protocol_fixed = false
+owner = "forze"
+note = "Log and event pseudonym of a passkey credential id or user handle; neither is a secret."
+
+[[site]]
+path = "src/forze/application/contracts/authn/events.py"
+function = "login_digest"
+primitives = ["hashlib.sha256"]
+purpose = "pseudonym"
+algorithm = "SHA-256 over 'lockout:' + the lowercased login"
+strength = "n/a"
+protocol_fixed = false
+owner = "forze"
+note = "Unpeppered by design, as pseudonymization rather than secrecy; keys the lockout counters and AuthnEvent.login_digest."
+
+[[site]]
+path = "src/forze/application/contracts/authn/events.py"
+function = "principal_digest"
+primitives = ["hashlib.sha256"]
+purpose = "pseudonym"
+algorithm = "SHA-256 over 'lockout-principal:' + the principal id"
+strength = "n/a"
+protocol_fixed = false
+owner = "forze"
+note = "Lockout counter and event key for checks keyed on a principal."
+
+[[site]]
+path = "src/forze/application/contracts/fleet/value_objects.py"
+function = "_weight"
+primitives = ["hashlib.blake2b"]
+purpose = "fingerprint"
+algorithm = "BLAKE2b-64 over key and member id"
+strength = "n/a"
+protocol_fixed = false
+owner = "forze"
+note = "Rendezvous ranking weight, equal in every process."
+
+[[site]]
+path = "src/forze/application/contracts/inventory/registry.py"
+function = "FrozenSpecRegistry.fingerprint"
+primitives = ["stable_payload_fingerprint"]
+purpose = "fingerprint"
+algorithm = "SHA-256 over canonical JSON (stable_payload_fingerprint)"
+strength = "n/a"
+protocol_fixed = false
+owner = "forze"
+note = "Spec-inventory fingerprint over every entry's shape."
+
+[[site]]
+path = "src/forze/application/contracts/inventory/registry.py"
+function = "FrozenSpecRegistry.spec_fingerprint"
+primitives = ["stable_payload_fingerprint"]
+purpose = "fingerprint"
+algorithm = "SHA-256 over canonical JSON (stable_payload_fingerprint)"
+strength = "n/a"
+protocol_fixed = false
+owner = "forze"
+note = "One spec's inventory fingerprint."
+
+[[site]]
+path = "src/forze/application/contracts/querying/pagination/cursor_token.py"
+function = "CursorBinding.digest"
+primitives = ["hashlib.sha256"]
+purpose = "commitment"
+algorithm = "SHA-256 over canonical JSON of the spec, tenant and filter binding"
+strength = "SHA-256, 256-bit digest"
+protocol_fixed = false
+owner = "forze"
+note = "Carried inside a MAC'd or AEAD-sealed cursor token; decode compares it with the request's binding."
+
+[[site]]
+path = "src/forze/application/contracts/querying/pagination/cursor_token.py"
+function = "CursorTokenCipher"
+primitives = ["hashlib.sha256"]
+purpose = "kdf"
+algorithm = "SHA-256(secret || 'forze.cursor.token.aead-key')"
+strength = "256-bit key from a secret of at least 32 bytes"
+protocol_fixed = false
+findings = ["hash-as-kdf"]
+owner = "RFC 0115"
+note = "Key derived once per cipher; the signer uses the raw secret."
+
+[[site]]
+path = "src/forze/application/contracts/querying/pagination/cursor_token.py"
+function = "CursorTokenSigner.sign"
+primitives = ["hashlib.sha256", "hmac.new"]
+purpose = "mac"
+algorithm = "HMAC-SHA256 over the encoded payload"
+strength = "the raw secret, at least 32 bytes"
+protocol_fixed = false
+owner = "forze"
+
+[[site]]
+path = "src/forze/application/contracts/querying/pagination/cursor_token.py"
+function = "CursorTokenSigner.verify"
+primitives = ["hmac.compare_digest"]
+purpose = "mac"
+algorithm = "constant-time compare of HMAC-SHA256 tags"
+strength = "the raw secret, at least 32 bytes"
+protocol_fixed = false
+owner = "forze"
+
+[[site]]
+path = "src/forze/application/contracts/querying/pagination/cursor_token.py"
+function = "decode_keyset_v1"
+primitives = ["hmac.compare_digest"]
+purpose = "commitment"
+algorithm = "constant-time compare of the embedded binding digest"
+strength = "SHA-256, 256-bit digest"
+protocol_fixed = false
+owner = "forze"
+note = "Checks the CursorBinding digest once the token's MAC or AEAD has passed."
+
+[[site]]
+path = "src/forze/application/contracts/querying/pagination/cursor_token.py"
+function = "fingerprint_filter"
+primitives = ["hashlib.sha256"]
+purpose = "commitment"
+algorithm = "SHA-256 over canonical JSON of the filter"
+strength = "SHA-256, 256-bit digest"
+protocol_fixed = false
+owner = "forze"
+note = "The filter leg of the cursor binding."
+
+[[site]]
+path = "src/forze/application/contracts/secrets/versioning.py"
+function = "content_secret_version"
+primitives = ["hashlib.sha256"]
+purpose = "fingerprint"
+algorithm = "SHA-256 hex of the secret text"
+strength = "n/a"
+protocol_fixed = false
+findings = ["guessable-digest"]
+owner = "forze"
+note = "Version id for the env, directory, mapping and file secret stores. No current path exports a version for a human-chosen secret; re-check on any new export."
+
+[[site]]
+path = "src/forze/application/contracts/tenancy/fingerprint.py"
+function = "ensure_dsn_fingerprint"
+primitives = ["connection_string_fingerprint", "stable_fingerprint"]
+purpose = "fingerprint"
+algorithm = "SHA-256 over the DSN fingerprint and extra parts"
+strength = "n/a"
+protocol_fixed = false
+owner = "forze"
+note = "Routed-client pool dedup key; the DSN's password and query reach only the secret tag."
+
+[[site]]
+path = "src/forze/application/contracts/tenancy/routed_client_base.py"
+function = "StructuredSecretRoutedTenantClientBase.ensure_access_fingerprint._fingerprint"
+primitives = ["stable_fingerprint"]
+purpose = "fingerprint"
+algorithm = "SHA-256 over the credential fingerprint and extra parts"
+strength = "n/a"
+protocol_fixed = false
+owner = "forze"
+note = "Routed-client pool dedup key."
+
+[[site]]
+path = "src/forze/application/execution/operations/registry/registries.py"
+function = "FrozenOperationRegistry.fingerprint"
+primitives = ["stable_payload_fingerprint"]
+purpose = "fingerprint"
+algorithm = "SHA-256 over canonical JSON (stable_payload_fingerprint)"
+strength = "n/a"
+protocol_fixed = false
+owner = "forze"
+note = "Operation-catalog fingerprint."
+
+[[site]]
+path = "src/forze/application/execution/operations/registry/registries.py"
+function = "FrozenOperationRegistry.operation_fingerprint"
+primitives = ["stable_payload_fingerprint"]
+purpose = "fingerprint"
+algorithm = "SHA-256 over canonical JSON (stable_payload_fingerprint)"
+strength = "n/a"
+protocol_fixed = false
+owner = "forze"
+note = "One operation's fingerprint."
+
+[[site]]
+path = "src/forze/application/execution/operations/run/invoke.py"
+function = "_rendered"
+primitives = ["hashlib.sha256"]
+purpose = "fingerprint"
+algorithm = "SHA-256 of the rendered body, first 16 hex chars"
+strength = "n/a"
+protocol_fixed = false
+owner = "forze"
+note = "Trace oracle digest."
+
+[[site]]
+path = "src/forze/application/hooks/idempotency/plans.py"
+function = "_hash_args"
+primitives = ["stable_payload_fingerprint"]
+purpose = "fingerprint"
+algorithm = "SHA-256 over canonical JSON of the arguments (stable_payload_fingerprint)"
+strength = "n/a"
+protocol_fixed = false
+owner = "forze"
+note = "Idempotency payload hash: the same key with different arguments is refused."
+
+[[site]]
+path = "src/forze/application/integrations/authn/orchestrator.py"
+function = "webauthn_lockout_key"
+primitives = ["hashlib.sha256"]
+purpose = "pseudonym"
+algorithm = "SHA-256 over 'lockout-webauthn:' + the credential id"
+strength = "n/a"
+protocol_fixed = false
+owner = "forze"
+note = "Lockout counter key for passkey logins, outside the login digest's namespace."
+
+[[site]]
+path = "src/forze/application/integrations/authn/source_limit.py"
+function = "SourceLimiter.source"
+primitives = ["hashlib.sha256"]
+purpose = "pseudonym"
+algorithm = "SHA-256 over 'lockout-source:' + the client network"
+strength = "n/a"
+protocol_fixed = false
+owner = "forze"
+note = "A pseudonym, not a secret, as its module documents."
+
+[[site]]
+path = "src/forze/application/integrations/authn/source_limit.py"
+function = "backstop_lockout_key"
+primitives = ["hashlib.sha256"]
+purpose = "fingerprint"
+algorithm = "SHA-256 over 'lockout-backstop:' + a lockout digest"
+strength = "n/a"
+protocol_fixed = false
+owner = "forze"
+note = "Counter key over an already digested lockout key."
+
+[[site]]
+path = "src/forze/application/integrations/authn/source_limit.py"
+function = "pair_lockout_key"
+primitives = ["hashlib.sha256"]
+purpose = "fingerprint"
+algorithm = "SHA-256 over 'lockout-pair:' + a lockout digest + a source digest"
+strength = "n/a"
+protocol_fixed = false
+owner = "forze"
+note = "Counter key over already digested parts."
+
+[[site]]
+path = "src/forze/application/integrations/crypto/deterministic.py"
+function = "DeterministicFieldCipher._derive"
+primitives = ["cryptography.hazmat.primitives.hashes.SHA256", "cryptography.hazmat.primitives.kdf.hkdf.HKDF"]
+purpose = "kdf"
+algorithm = "HKDF-SHA256, salt 'forze.det.hkdf.v1', info 'forze.det|tenant|field', L=64"
+strength = "64-byte key from a root of at least 32 bytes"
+protocol_fixed = false
+owner = "forze"
+note = "One AES-256-SIV key per (tenant, field)."
+
+[[site]]
+path = "src/forze/application/integrations/crypto/deterministic.py"
+function = "DeterministicFieldCipher.encrypt"
+primitives = ["cryptography.hazmat.primitives.ciphers.aead.AESSIV"]
+purpose = "deterministic"
+algorithm = "AES-256-SIV, empty associated data"
+strength = "64-byte key (AES-256-SIV)"
+protocol_fixed = false
+owner = "forze"
+
+[[site]]
+path = "src/forze/application/integrations/crypto/deterministic.py"
+function = "DeterministicFieldCipher.search_variants"
+primitives = ["cryptography.hazmat.primitives.ciphers.aead.AESSIV"]
+purpose = "deterministic"
+algorithm = "AES-256-SIV under the current and the previous root"
+strength = "64-byte key (AES-256-SIV)"
+protocol_fixed = false
+owner = "forze"
+note = "Equality search across a root rotation."
+
+[[site]]
+path = "src/forze/application/integrations/crypto/deterministic.py"
+function = "_aessiv_decrypt"
+primitives = ["cryptography.exceptions.InvalidTag", "cryptography.hazmat.primitives.ciphers.aead.AESSIV"]
+purpose = "deterministic"
+algorithm = "AES-256-SIV decrypt, current key then previous"
+strength = "64-byte key (AES-256-SIV)"
+protocol_fixed = false
+owner = "forze"
+
+[[site]]
+path = "src/forze/application/integrations/search/snapshot.py"
+function = "_sha256_fingerprint_payload"
+primitives = ["stable_payload_fingerprint"]
+purpose = "fingerprint"
+algorithm = "SHA-256 over canonical JSON of the query shape (stable_payload_fingerprint)"
+strength = "n/a"
+protocol_fixed = false
+owner = "forze"
+note = "Search result-snapshot key."
+
+[[site]]
+path = "src/forze/base/crypto/ciphers.py"
+function = "AesGcmAead.bind"
+primitives = ["cryptography.hazmat.primitives.ciphers.aead.AESGCM"]
+purpose = "aead_storage"
+algorithm = "AES-256-GCM (pyca AESGCM), built once per data key"
+strength = "32-byte data key; any other size falls back to seal and open"
+protocol_fixed = false
+owner = "forze"
+
+[[site]]
+path = "src/forze/base/crypto/ciphers.py"
+function = "AesGcmAead.open"
+primitives = ["cryptography.exceptions.InvalidTag", "cryptography.hazmat.primitives.ciphers.aead.AESGCM"]
+purpose = "aead_storage"
+algorithm = "AES-GCM decrypt"
+strength = "16-, 24- or 32-byte key, so values sealed under a shorter legacy key still open"
+protocol_fixed = false
+owner = "forze"
+note = "Sealing refuses anything but a 32-byte key."
+
+[[site]]
+path = "src/forze/base/crypto/ciphers.py"
+function = "AesGcmAead.seal"
+primitives = ["cryptography.hazmat.primitives.ciphers.aead.AESGCM", "secure_random_bytes"]
+purpose = "aead_storage"
+algorithm = "AES-256-GCM, fresh CSPRNG nonce per seal"
+strength = "32-byte data key only; 96-bit nonce, 128-bit tag"
+protocol_fixed = false
+owner = "forze"
+
+[[site]]
+path = "src/forze/base/crypto/ciphers.py"
+function = "ChaCha20Poly1305Aead.bind"
+primitives = ["cryptography.hazmat.primitives.ciphers.aead.ChaCha20Poly1305"]
+purpose = "aead_storage"
+algorithm = "ChaCha20-Poly1305 (pyca), built once per data key"
+strength = "32-byte key"
+protocol_fixed = false
+owner = "forze"
+
+[[site]]
+path = "src/forze/base/crypto/ciphers.py"
+function = "ChaCha20Poly1305Aead.open"
+primitives = ["cryptography.exceptions.InvalidTag", "cryptography.hazmat.primitives.ciphers.aead.ChaCha20Poly1305"]
+purpose = "aead_storage"
+algorithm = "ChaCha20-Poly1305 decrypt"
+strength = "32-byte key"
+protocol_fixed = false
+owner = "forze"
+
+[[site]]
+path = "src/forze/base/crypto/ciphers.py"
+function = "ChaCha20Poly1305Aead.seal"
+primitives = ["cryptography.hazmat.primitives.ciphers.aead.ChaCha20Poly1305", "secure_random_bytes"]
+purpose = "aead_storage"
+algorithm = "ChaCha20-Poly1305, fresh CSPRNG nonce per seal"
+strength = "32-byte key; 96-bit nonce, 128-bit tag"
+protocol_fixed = false
+owner = "forze"
+
+[[site]]
+path = "src/forze/base/crypto/ciphers.py"
+function = "_KeyedCipher.open"
+primitives = ["cryptography.exceptions.InvalidTag"]
+purpose = "aead_storage"
+algorithm = "AES-256-GCM or ChaCha20-Poly1305 decrypt under a bound key"
+strength = "32-byte key"
+protocol_fixed = false
+owner = "forze"
+
+[[site]]
+path = "src/forze/base/crypto/ciphers.py"
+function = "_KeyedCipher.seal"
+primitives = ["secure_random_bytes"]
+purpose = "aead_storage"
+algorithm = "fresh CSPRNG nonce per seal under a bound key"
+strength = "32-byte key; 96-bit nonce"
+protocol_fixed = false
+owner = "forze"
+
+[[site]]
+path = "src/forze/base/primitives/entropy_source.py"
+function = "derive_seed"
+primitives = ["hashlib.blake2b"]
+purpose = "fingerprint"
+algorithm = "BLAKE2b-64 over seed and label"
+strength = "n/a"
+protocol_fixed = false
+owner = "forze"
+note = "Sub-seed derivation and stable bucketing; never a secret."
+
+[[site]]
+path = "src/forze/base/primitives/entropy_source.py"
+function = "secure_token_urlsafe"
+primitives = ["secure_random_bytes"]
+purpose = "bearer_secret"
+algorithm = "CSPRNG bytes, base64url without padding"
+strength = "the caller's byte count"
+protocol_fixed = false
+owner = "forze"
+note = "The generic token seam: each caller is a row of its own."
+
+[[site]]
+path = "src/forze/base/primitives/fingerprint.py"
+function = "advisory_lock_key"
+primitives = ["hashlib.blake2b"]
+purpose = "fingerprint"
+algorithm = "BLAKE2b-64 over length-prefixed typed parts"
+strength = "n/a"
+protocol_fixed = false
+owner = "forze"
+note = "Advisory-lock key, equal in every process and release."
+
+[[site]]
+path = "src/forze/base/primitives/fingerprint.py"
+function = "build_routing_fingerprint"
+primitives = ["secret_dedup_fingerprint", "stable_fingerprint"]
+purpose = "fingerprint"
+algorithm = "SHA-256 over the public parts, joined to a scrypt tag per secret part"
+strength = "n/a"
+protocol_fixed = false
+owner = "forze"
+note = "LRU pool dedup key; secret parts never reach the fast hash."
+
+[[site]]
+path = "src/forze/base/primitives/fingerprint.py"
+function = "gcp_credential_dedup_tag"
+primitives = ["secret_dedup_fingerprint"]
+purpose = "fingerprint"
+algorithm = "scrypt tag of inline service-account JSON"
+strength = "n/a"
+protocol_fixed = false
+owner = "forze"
+note = "Pool dedup tag; never embeds the raw JSON."
+
+[[site]]
+path = "src/forze/base/primitives/fingerprint.py"
+function = "secret_dedup_fingerprint"
+primitives = ["hashlib.scrypt"]
+purpose = "fingerprint"
+algorithm = "scrypt N=2, r=8, p=1, fixed domain salt, 64-byte output"
+strength = "n/a"
+protocol_fixed = false
+findings = ["secret-input-fast-hash"]
+owner = "forze"
+note = "Minimal cost by design: every caller keys process memory (pool dedup tags, the Socket.IO shared identity), never a persisted, exported or sent value. A use that crosses a process boundary needs a tag keyed by a process-local key."
+
+[[site]]
+path = "src/forze/base/primitives/fingerprint.py"
+function = "stable_fingerprint"
+primitives = ["hashlib.sha256"]
+purpose = "fingerprint"
+algorithm = "SHA-256 over 0x1f-joined parts"
+strength = "n/a"
+protocol_fixed = false
+owner = "forze"
+note = "Cache and pool-dedup keys; each caller is a row of its own."
+
+[[site]]
+path = "src/forze/base/primitives/fingerprint.py"
+function = "stable_payload_fingerprint"
+primitives = ["hashlib.sha256"]
+purpose = "fingerprint"
+algorithm = "SHA-256 over canonical JSON"
+strength = "n/a"
+protocol_fixed = false
+owner = "forze"
+note = "Cache and dedup keys; each caller is a row of its own."
+
+[[site]]
+path = "src/forze/base/primitives/striped_locks.py"
+function = "StripedAsyncLocks.for_key"
+primitives = ["hashlib.blake2b"]
+purpose = "fingerprint"
+algorithm = "BLAKE2b-64 of the key"
+strength = "n/a"
+protocol_fixed = false
+owner = "forze"
+note = "Lock stripe choice."
+
+[[site]]
+path = "src/forze/base/primitives/uuid.py"
+function = "_hash_from_any"
+primitives = ["hashlib.sha256"]
+purpose = "identifier"
+algorithm = "SHA-256 truncated to 128 bits"
+strength = "n/a"
+protocol_fixed = false
+owner = "forze"
+note = "Deterministic UUID from a value."
+
+[[site]]
+path = "src/forze/base/serialization/pydantic.py"
+function = "pydantic_model_hash"
+primitives = ["hashlib.sha256"]
+purpose = "fingerprint"
+algorithm = "SHA-256 over canonical JSON of the model"
+strength = "n/a"
+protocol_fixed = false
+owner = "forze"
+note = "Model hash."
+
+[[site]]
+path = "src/forze_bigquery/kernel/client/routing_credentials.py"
+function = "routing_credential_dedup_tag"
+primitives = ["secret_dedup_fingerprint"]
+purpose = "fingerprint"
+algorithm = "scrypt tag of inline key JSON (secret_dedup_fingerprint)"
+strength = "n/a"
+protocol_fixed = false
+owner = "forze_bigquery"
+note = "Pool dedup tag."
+
+[[site]]
+path = "src/forze_bigquery/kernel/client/routing_credentials.py"
+function = "routing_fingerprint"
+primitives = ["stable_fingerprint"]
+purpose = "fingerprint"
+algorithm = "SHA-256 of the project id, joined to the credential tag"
+strength = "n/a"
+protocol_fixed = false
+owner = "forze_bigquery"
+note = "Routed-client pool dedup key."
+
+[[site]]
+path = "src/forze_dst/oracle/coverage.py"
+function = "behavioral_fingerprint"
+primitives = ["hashlib.blake2b"]
+purpose = "fingerprint"
+algorithm = "BLAKE2b-128 over the behaviour shape"
+strength = "n/a"
+protocol_fixed = false
+owner = "forze_dst"
+note = "Coverage key."
+
+[[site]]
+path = "src/forze_duckdb/kernel/client/routed_client.py"
+function = "_require_pem"
+primitives = ["ssl.SSLError", "ssl.create_default_context"]
+purpose = "transport"
+algorithm = "ssl.create_default_context(cafile=...) to parse the CA bundle"
+strength = "no TLS leg here: the context only proves the CA bundle loads"
+protocol_fixed = false
+owner = "forze_duckdb"
+note = "The engine's own TLS uses the bundle; driver TLS options are outside this census."
+
+[[site]]
+path = "src/forze_fastapi/docs.py"
+function = "_content_security_policy"
+primitives = ["hashlib.sha256"]
+purpose = "commitment"
+algorithm = "'sha256-' + base64(SHA-256(inline script))"
+strength = "SHA-256"
+protocol_fixed = true
+protocol = "CSP Level 2 hash-source"
+owner = "forze_fastapi"
+note = "Lets the browser run exactly the docs page's inline scripts."
+
+[[site]]
+path = "src/forze_fastapi/routes/_snapshots.py"
+function = "_file_name"
+primitives = ["hashlib.sha256"]
+purpose = "fingerprint"
+algorithm = "SHA-256 of the instance id, first 32 hex chars"
+strength = "n/a"
+protocol_fixed = false
+owner = "forze_fastapi"
+note = "Metrics snapshot file name."
+
+[[site]]
+path = "src/forze_fastapi/routes/storage.py"
+function = "_strong_body_etag"
+primitives = ["hashlib.md5"]
+purpose = "fingerprint"
+algorithm = "MD5 (usedforsecurity=False)"
+strength = "n/a"
+protocol_fixed = false
+owner = "forze_fastapi"
+note = "Strong ETag of a response body."
+
+[[site]]
+path = "src/forze_firestore/kernel/client/routed_client.py"
+function = "RoutedFirestoreClient.credential_fingerprint"
+primitives = ["stable_fingerprint"]
+purpose = "fingerprint"
+algorithm = "SHA-256 over project id and database"
+strength = "n/a"
+protocol_fixed = false
+owner = "forze_firestore"
+note = "Routed-client pool dedup key; no secret part."
+
+[[site]]
+path = "src/forze_gcs/kernel/client/routing_credentials.py"
+function = "routing_credential_dedup_tag"
+primitives = ["secret_dedup_fingerprint"]
+purpose = "fingerprint"
+algorithm = "scrypt tag of inline key JSON (secret_dedup_fingerprint)"
+strength = "n/a"
+protocol_fixed = false
+owner = "forze_gcs"
+note = "Pool dedup tag."
+
+[[site]]
+path = "src/forze_gcs/kernel/client/routing_credentials.py"
+function = "routing_fingerprint"
+primitives = ["stable_fingerprint"]
+purpose = "fingerprint"
+algorithm = "SHA-256 of the project id, joined to the credential tag"
+strength = "n/a"
+protocol_fixed = false
+owner = "forze_gcs"
+note = "Routed-client pool dedup key."
+
+[[site]]
+path = "src/forze_identity/authn/adapters/recovery_codes.py"
+function = "RecoveryCodesAdapter._match"
+primitives = ["hmac.compare_digest"]
+purpose = "mac"
+algorithm = "constant-time compare of HMAC-SHA256 digests, run for every entry"
+strength = "pepper of at least 32 bytes"
+protocol_fixed = false
+owner = "forze_identity"
+
+[[site]]
+path = "src/forze_identity/authn/adapters/webauthn.py"
+function = "WebAuthnAdapter._attest"
+primitives = ["fido2.cbor.decode", "fido2.cbor.encode", "fido2.webauthn.AttestationObject"]
+purpose = "signature"
+algorithm = "fido2 attestation-object parse; the COSE public key is stored as CBOR"
+strength = "the authenticator's key under the configured COSE algorithms (default -7, -8, -257)"
+protocol_fixed = true
+protocol = "W3C WebAuthn"
+owner = "forze_identity"
+
+[[site]]
+path = "src/forze_identity/authn/adapters/webauthn.py"
+function = "WebAuthnAdapter._check_authenticator_data"
+primitives = ["hashlib.sha256", "hmac.compare_digest"]
+purpose = "commitment"
+algorithm = "SHA-256(rp_id) compared in constant time with rpIdHash"
+strength = "SHA-256"
+protocol_fixed = true
+protocol = "W3C WebAuthn"
+owner = "forze_identity"
+
+[[site]]
+path = "src/forze_identity/authn/adapters/webauthn.py"
+function = "WebAuthnAdapter._check_client_data"
+primitives = ["hmac.compare_digest"]
+purpose = "signature"
+algorithm = "constant-time compare of the returned challenge"
+strength = "32-byte random challenge"
+protocol_fixed = true
+protocol = "W3C WebAuthn"
+owner = "forze_identity"
+
+[[site]]
+path = "src/forze_identity/authn/adapters/webauthn.py"
+function = "WebAuthnAdapter._check_signature"
+primitives = ["cryptography.exceptions.InvalidSignature", "fido2.cbor.decode", "fido2.cose.CoseKey.parse", "hashlib.sha256"]
+purpose = "signature"
+algorithm = "COSE verify over authenticatorData || SHA-256(clientDataJSON)"
+strength = "the stored credential's algorithm, which must match its key"
+protocol_fixed = true
+protocol = "W3C WebAuthn; COSE (RFC 9053)"
+owner = "forze_identity"
+
+[[site]]
+path = "src/forze_identity/authn/adapters/webauthn.py"
+function = "WebAuthnAdapter._verify_assertion"
+primitives = ["fido2.webauthn.AuthenticatorData"]
+purpose = "signature"
+algorithm = "fido2 AuthenticatorData parse"
+strength = "parse only; _check_signature verifies"
+protocol_fixed = true
+protocol = "W3C WebAuthn"
+owner = "forze_identity"
+
+[[site]]
+path = "src/forze_identity/authn/adapters/webauthn.py"
+function = "WebAuthnAdapter.begin_assertion"
+primitives = ["secure_random_bytes"]
+purpose = "signature"
+algorithm = "32 CSPRNG bytes, base64url, as the challenge"
+strength = "256-bit challenge"
+protocol_fixed = true
+protocol = "W3C WebAuthn"
+owner = "forze_identity"
+
+[[site]]
+path = "src/forze_identity/authn/adapters/webauthn.py"
+function = "WebAuthnAdapter.begin_login"
+primitives = ["secure_random_bytes"]
+purpose = "signature"
+algorithm = "32 CSPRNG bytes, base64url, as the challenge"
+strength = "256-bit challenge"
+protocol_fixed = true
+protocol = "W3C WebAuthn"
+owner = "forze_identity"
+
+[[site]]
+path = "src/forze_identity/authn/adapters/webauthn.py"
+function = "WebAuthnAdapter.begin_registration"
+primitives = ["secure_random_bytes"]
+purpose = "signature"
+algorithm = "32 CSPRNG bytes, base64url, as the challenge"
+strength = "256-bit challenge"
+protocol_fixed = true
+protocol = "W3C WebAuthn"
+owner = "forze_identity"
+
+[[site]]
+path = "src/forze_identity/authn/adapters/webauthn.py"
+function = "_check_public_key"
+primitives = ["cryptography.exceptions.InvalidSignature", "fido2.cose.CoseKey.parse"]
+purpose = "signature"
+algorithm = "COSE key parse and a probe verify of an empty signature"
+strength = "a usability probe; no signature is trusted here"
+protocol_fixed = true
+protocol = "COSE (RFC 9053)"
+owner = "forze_identity"
+
+[[site]]
+path = "src/forze_identity/authn/adapters/webauthn.py"
+function = "_same"
+primitives = ["hmac.compare_digest"]
+purpose = "signature"
+algorithm = "constant-time compare of base64url user handles"
+strength = "public values; constant time keeps the steps uniform"
+protocol_fixed = false
+owner = "forze_identity"
+note = "A WebAuthn assertion check."
+
+[[site]]
+path = "src/forze_identity/authn/adapters/webauthn.py"
+function = "check_algorithms"
+primitives = ["fido2.cose.CoseKey.supported_algorithms"]
+purpose = "signature"
+algorithm = "COSE algorithm allowlist checked against fido2's supported set"
+strength = "the configured algorithms (default -7, -8, -257)"
+protocol_fixed = true
+protocol = "COSE (RFC 9053)"
+owner = "forze_identity"
+
+[[site]]
+path = "src/forze_identity/authn/services/_hmac_token.py"
+function = "HmacTokenService.calculate_token_digest"
+primitives = ["hashlib.sha256", "hmac.new"]
+purpose = "mac"
+algorithm = "HMAC-SHA256 over the decoded token bytes"
+strength = "pepper of at least 32 bytes"
+protocol_fixed = false
+owner = "forze_identity"
+note = "Refresh, challenge, reset and invite tokens are stored as this digest."
+
+[[site]]
+path = "src/forze_identity/authn/services/_hmac_token.py"
+function = "HmacTokenService.generate_token"
+primitives = ["secure_random_bytes"]
+purpose = "bearer_secret"
+algorithm = "CSPRNG bytes, base64url without padding"
+strength = "32 bytes by default; the configurable floor is 16"
+protocol_fixed = false
+findings = ["short-floor"]
+owner = "RFC 0110"
+note = "MIN_TOKEN_BYTES = 16; every shipped default is 32."
+
+[[site]]
+path = "src/forze_identity/authn/services/_hmac_token.py"
+function = "HmacTokenService.verify_token"
+primitives = ["hmac.compare_digest"]
+purpose = "mac"
+algorithm = "constant-time compare of HMAC-SHA256 digests"
+strength = "pepper of at least 32 bytes"
+protocol_fixed = false
+owner = "forze_identity"
+
+[[site]]
+path = "src/forze_identity/authn/services/access_token.py"
+function = "<module>"
+primitives = ["cryptography.hazmat.primitives.asymmetric.ec.EllipticCurvePublicKey", "cryptography.hazmat.primitives.asymmetric.ed25519.Ed25519PublicKey", "cryptography.hazmat.primitives.asymmetric.ed448.Ed448PublicKey", "cryptography.hazmat.primitives.asymmetric.rsa.RSAPublicKey"]
+purpose = "signature"
+algorithm = "immutable verification-key types a cached verification may be compared against (RSA, EC, Ed25519, Ed448 public keys, str, bytes)"
+strength = "the configured verifier's key"
+protocol_fixed = false
+owner = "forze_identity"
+
+[[site]]
+path = "src/forze_identity/authn/services/access_token.py"
+function = "AccessTokenService._decode"
+primitives = ["hashlib.sha256", "jwt.decode", "jwt.get_unverified_header"]
+purpose = "commitment"
+algorithm = "SHA-256(token) keys the verify cache; on a miss, jwt.decode with the verifier's one algorithm"
+strength = "SHA-256, 256-bit digest"
+protocol_fixed = false
+findings = ["verification-substitute"]
+owner = "RFC 0109"
+note = "A cache hit stands in for verifying the signature, so collision resistance is load-bearing. The unverified header is read only to pick the verifier by kid."
+
+[[site]]
+path = "src/forze_identity/authn/services/access_token.py"
+function = "AccessTokenService.issue_token"
+primitives = ["jwt.utils.base64url_encode"]
+purpose = "signature"
+algorithm = "JWS compact serialization; the signer port signs"
+strength = "the configured signer's key"
+protocol_fixed = true
+protocol = "RFC 7515"
+owner = "forze_identity"
+
+[[site]]
+path = "src/forze_identity/authn/services/access_token.py"
+function = "AccessTokenService.verify_token"
+primitives = ["jwt.ExpiredSignatureError", "jwt.InvalidTokenError"]
+purpose = "signature"
+algorithm = "maps PyJWT expiry and invalid-token errors to authentication failures"
+strength = "the configured verifier's key"
+protocol_fixed = true
+protocol = "RFC 7519"
+owner = "forze_identity"
+
+[[site]]
+path = "src/forze_identity/authn/services/access_token.py"
+function = "_check_times"
+primitives = ["jwt.ExpiredSignatureError", "jwt.ImmatureSignatureError", "jwt.InvalidTokenError"]
+purpose = "signature"
+algorithm = "exp, iat and nbf checks with leeway, raised as PyJWT errors"
+strength = "a claim check; no key involved"
+protocol_fixed = true
+protocol = "RFC 7519"
+owner = "forze_identity"
+
+[[site]]
+path = "src/forze_identity/authn/services/api_key.py"
+function = "ApiKeyService.calculate_key_digest"
+primitives = ["hashlib.sha256", "hmac.new"]
+purpose = "mac"
+algorithm = "HMAC-SHA256 over the key's UTF-8 text"
+strength = "pepper of at least 32 bytes"
+protocol_fixed = false
+owner = "forze_identity"
+
+[[site]]
+path = "src/forze_identity/authn/services/api_key.py"
+function = "ApiKeyService.generate_key"
+primitives = ["secure_random_bytes"]
+purpose = "bearer_secret"
+algorithm = "CSPRNG bytes, base64url without padding, optional prefix"
+strength = "32 bytes by default; the configurable floor is 16"
+protocol_fixed = false
+findings = ["short-floor"]
+owner = "RFC 0110"
+note = "The same MIN_TOKEN_BYTES floor as the HMAC tokens."
+
+[[site]]
+path = "src/forze_identity/authn/services/api_key.py"
+function = "ApiKeyService.verify_key"
+primitives = ["hmac.compare_digest"]
+purpose = "mac"
+algorithm = "constant-time compare of HMAC-SHA256 digests"
+strength = "pepper of at least 32 bytes"
+protocol_fixed = false
+owner = "forze_identity"
+
+[[site]]
+path = "src/forze_identity/authn/services/password.py"
+function = "PasswordService._require_hasher"
+primitives = ["argon2.PasswordHasher"]
+purpose = "password_hash"
+algorithm = "Argon2id (argon2-cffi PasswordHasher)"
+strength = "defaults t=2, m=100 MiB, p=8, 32-byte hash, 16-byte salt"
+protocol_fixed = false
+owner = "forze_identity"
+
+[[site]]
+path = "src/forze_identity/authn/services/password.py"
+function = "PasswordService.password_needs_rehash"
+primitives = ["argon2.exceptions.InvalidHash"]
+purpose = "password_hash"
+algorithm = "Argon2id parameter check"
+strength = "defaults t=2, m=100 MiB, p=8"
+protocol_fixed = false
+owner = "forze_identity"
+
+[[site]]
+path = "src/forze_identity/authn/services/password.py"
+function = "PasswordService.verify_password_sync"
+primitives = ["argon2.exceptions.InvalidHash", "argon2.exceptions.VerificationError", "argon2.exceptions.VerifyMismatchError"]
+purpose = "password_hash"
+algorithm = "Argon2id verify"
+strength = "defaults t=2, m=100 MiB, p=8"
+protocol_fixed = false
+owner = "forze_identity"
+
+[[site]]
+path = "src/forze_identity/authn/services/recovery_codes.py"
+function = "RecoveryCodeService.digest"
+primitives = ["hashlib.sha256", "hmac.new"]
+purpose = "mac"
+algorithm = "HMAC-SHA256 over the normalized code"
+strength = "pepper of at least 32 bytes"
+protocol_fixed = false
+owner = "forze_identity"
+
+[[site]]
+path = "src/forze_identity/authn/services/recovery_codes.py"
+function = "RecoveryCodeService.generate"
+primitives = ["secure_random_bytes"]
+purpose = "bearer_secret"
+algorithm = "10 codes of 10 Crockford base32 characters from CSPRNG bytes"
+strength = "50 bits per code; single use and lockout-gated"
+protocol_fixed = false
+owner = "forze_identity"
+
+[[site]]
+path = "src/forze_identity/authn/services/refresh_token.py"
+function = "RefreshTokenService.calculate_bound_token_digest"
+primitives = ["hashlib.sha256", "hmac.new"]
+purpose = "mac"
+algorithm = "K = HMAC-SHA256(pepper, label); HMAC-SHA256(K, framed audience || token digest)"
+strength = "pepper of at least 32 bytes"
+protocol_fixed = false
+findings = ["hash-as-kdf"]
+owner = "RFC 0110"
+
+[[site]]
+path = "src/forze_identity/authn/services/refresh_token.py"
+function = "RefreshTokenService.calculate_token_digest"
+primitives = ["hashlib.sha256", "hmac.new"]
+purpose = "mac"
+algorithm = "K = HMAC-SHA256(pepper, label); HMAC-SHA256(K, random '.' context segment)"
+strength = "pepper of at least 32 bytes"
+protocol_fixed = false
+findings = ["hash-as-kdf"]
+owner = "RFC 0110"
+
+[[site]]
+path = "src/forze_identity/authn/services/revocation_states.py"
+function = "StateMacKeys.verify"
+primitives = ["hmac.compare_digest"]
+purpose = "mac"
+algorithm = "constant-time compare under the active key and every previous key"
+strength = "keys of at least 32 bytes"
+protocol_fixed = false
+owner = "forze_identity"
+
+[[site]]
+path = "src/forze_identity/authn/services/revocation_states.py"
+function = "_mac"
+primitives = ["hashlib.sha256", "hmac.new"]
+purpose = "mac"
+algorithm = "K = HMAC-SHA256(secret, label); HMAC-SHA256(K, message)"
+strength = "keys of at least 32 bytes"
+protocol_fixed = false
+findings = ["hash-as-kdf"]
+owner = "RFC 0110"
+
+[[site]]
+path = "src/forze_identity/authn/services/signing.py"
+function = "<module>"
+primitives = ["cryptography.hazmat.primitives.asymmetric.ec.SECP256R1", "cryptography.hazmat.primitives.asymmetric.ec.SECP384R1", "cryptography.hazmat.primitives.asymmetric.ec.SECP521R1"]
+purpose = "signature"
+algorithm = "ES256/ES384/ES512 curve map (P-256, P-384, P-521)"
+strength = "the curve each ES algorithm names"
+protocol_fixed = true
+protocol = "RFC 7518"
+owner = "forze_identity"
+
+[[site]]
+path = "src/forze_identity/authn/services/signing.py"
+function = "Hs256Signer"
+primitives = ["provider:SignerPort"]
+purpose = "mac"
+algorithm = "HS256 token signer (provider shape)"
+strength = "secret of at least 32 bytes"
+protocol_fixed = true
+protocol = "RFC 7518 (HS256)"
+owner = "forze_identity"
+
+[[site]]
+path = "src/forze_identity/authn/services/signing.py"
+function = "Hs256Signer.sign"
+primitives = ["jwt.algorithms.HMACAlgorithm", "jwt.algorithms.HMACAlgorithm.SHA256"]
+purpose = "mac"
+algorithm = "HMAC-SHA256 through PyJWT's HMACAlgorithm"
+strength = "secret of at least 32 bytes"
+protocol_fixed = true
+protocol = "RFC 7518 (HS256)"
+owner = "forze_identity"
+
+[[site]]
+path = "src/forze_identity/authn/services/signing.py"
+function = "LocalAsymmetricSigner"
+primitives = ["provider:SignerPort"]
+purpose = "signature"
+algorithm = "RS256-512, ES256-512 or EdDSA under an in-process private key (provider shape)"
+strength = "the operator's key: RSA modulus as supplied, EC curve matched to the algorithm, Ed25519"
+protocol_fixed = true
+protocol = "RFC 7518"
+owner = "forze_identity"
+
+[[site]]
+path = "src/forze_identity/authn/services/signing.py"
+function = "_asymmetric_algorithm"
+primitives = ["jwt.algorithms.ECAlgorithm", "jwt.algorithms.OKPAlgorithm", "jwt.algorithms.RSAAlgorithm"]
+purpose = "signature"
+algorithm = "PyJWT RSAAlgorithm, ECAlgorithm or OKPAlgorithm for the configured algorithm"
+strength = "the operator's key: RSA modulus as supplied, EC curve matched to the algorithm, Ed25519"
+protocol_fixed = true
+protocol = "RFC 7518"
+owner = "forze_identity"
+
+[[site]]
+path = "src/forze_identity/authn/services/totp.py"
+function = "generate_totp_secret"
+primitives = ["secure_random_bytes"]
+purpose = "mac"
+algorithm = "CSPRNG bytes as long as the HMAC output"
+strength = "20, 32 or 64 bytes for SHA-1, SHA-256, SHA-512"
+protocol_fixed = true
+protocol = "RFC 4226"
+owner = "forze_identity"
+
+[[site]]
+path = "src/forze_identity/authn/services/totp.py"
+function = "hotp"
+primitives = ["hmac.new"]
+purpose = "mac"
+algorithm = "HMAC-SHA1 (default), HMAC-SHA256 or HMAC-SHA512 with dynamic truncation"
+strength = "20-, 32- or 64-byte secret; 6-8 digits"
+protocol_fixed = true
+protocol = "RFC 4226; RFC 6238"
+owner = "forze_identity"
+note = "SHA-1 is the default for authenticator-app compatibility."
+
+[[site]]
+path = "src/forze_identity/authn/services/totp.py"
+function = "match_step"
+primitives = ["hmac.compare_digest"]
+purpose = "mac"
+algorithm = "constant-time compare across the step window"
+strength = "6-8 digits, window 0-2"
+protocol_fixed = true
+protocol = "RFC 6238"
+owner = "forze_identity"
+
+[[site]]
+path = "src/forze_identity/authn/services/webauthn.py"
+function = "_keyed"
+primitives = ["hashlib.sha256", "hmac.new"]
+purpose = "mac"
+algorithm = "HMAC-SHA256 under the pepper over label, login and extras"
+strength = "pepper of at least 32 bytes"
+protocol_fixed = false
+owner = "forze_identity"
+note = "A keyed PRF for user handles and decoy credential ids."
+
+[[site]]
+path = "src/forze_identity/authn/services/webauthn.py"
+function = "hinted_credential_ids"
+primitives = ["cryptography.hazmat.primitives.hashes.SHA256", "cryptography.hazmat.primitives.kdf.hkdf.HKDF"]
+purpose = "kdf"
+algorithm = "HKDF-SHA256, no salt, info 'forze:webauthn', length picked per decoy"
+strength = "keyed by a 32-byte HMAC-SHA256 output under the pepper"
+protocol_fixed = false
+owner = "forze_identity"
+note = "Decoy credential ids for logins with no passkey."
+
+[[site]]
+path = "src/forze_identity/authn/testing.py"
+function = "SoftwareAuthenticator._authenticator_data"
+primitives = ["hashlib.sha256"]
+purpose = "commitment"
+algorithm = "SHA-256(rp_id) as rpIdHash"
+strength = "SHA-256"
+protocol_fixed = true
+protocol = "W3C WebAuthn"
+owner = "forze_identity"
+note = "A software authenticator for tests, shipped in src."
+
+[[site]]
+path = "src/forze_identity/authn/testing.py"
+function = "SoftwareAuthenticator.create"
+primitives = ["cryptography.hazmat.primitives.asymmetric.ec.SECP256R1", "cryptography.hazmat.primitives.asymmetric.ec.generate_private_key", "secure_random_bytes"]
+purpose = "signature"
+algorithm = "P-256 key generation; random credential id"
+strength = "ECDSA P-256; 16-byte credential id by default"
+protocol_fixed = true
+protocol = "W3C WebAuthn"
+owner = "forze_identity"
+note = "A software authenticator for tests, shipped in src."
+
+[[site]]
+path = "src/forze_identity/authn/testing.py"
+function = "SoftwareAuthenticator.get"
+primitives = ["cryptography.hazmat.primitives.asymmetric.ec.ECDSA", "cryptography.hazmat.primitives.hashes.SHA256", "hashlib.sha256"]
+purpose = "signature"
+algorithm = "ECDSA P-256 with SHA-256 over authenticatorData || SHA-256(clientDataJSON)"
+strength = "ECDSA P-256"
+protocol_fixed = true
+protocol = "W3C WebAuthn"
+owner = "forze_identity"
+note = "A software authenticator for tests, shipped in src."
+
+[[site]]
+path = "src/forze_identity/builtin/idp/telegram/widget.py"
+function = "TelegramWidgetVerifier._hash_matches"
+primitives = ["hashlib.sha256", "hmac.compare_digest", "hmac.new"]
+purpose = "mac"
+algorithm = "HMAC-SHA256 under SHA-256(bot token) over the data-check string; constant-time compare"
+strength = "256-bit key derived from the bot token"
+protocol_fixed = true
+protocol = "Telegram Login Widget"
+owner = "forze_identity"
+
+[[site]]
+path = "src/forze_identity/builtin/local/api_key_verifier.py"
+function = "LocalApiKeyVerifier.verify_api_key"
+primitives = ["secrets.compare_digest"]
+purpose = "bearer_secret"
+algorithm = "constant-time compare against static keys"
+strength = "operator-chosen static keys, compared as given"
+protocol_fixed = false
+owner = "forze_identity"
+note = "A development preset."
+
+[[site]]
+path = "src/forze_identity/oauth/callback.py"
+function = "read_authorization_callback"
+primitives = ["hmac.compare_digest"]
+purpose = "bearer_secret"
+algorithm = "constant-time compare of the returned OAuth state"
+strength = "256-bit state from generate_state"
+protocol_fixed = false
+owner = "forze_identity"
+
+[[site]]
+path = "src/forze_identity/oauth/pkce.py"
+function = "generate_pkce"
+primitives = ["hashlib.sha256", "secure_token_urlsafe"]
+purpose = "commitment"
+algorithm = "S256: base64url(SHA-256(verifier)); the verifier is 48 CSPRNG bytes, base64url"
+strength = "SHA-256; 384-bit verifier"
+protocol_fixed = true
+protocol = "RFC 7636 (S256)"
+owner = "forze_identity"
+
+[[site]]
+path = "src/forze_identity/oauth/state.py"
+function = "generate_nonce"
+primitives = ["secure_token_urlsafe"]
+purpose = "signature"
+algorithm = "32 CSPRNG bytes, base64url"
+strength = "256-bit nonce"
+protocol_fixed = true
+protocol = "OpenID Connect Core 1.0 (nonce)"
+owner = "forze_identity"
+note = "Binds the ID token to the login attempt."
+
+[[site]]
+path = "src/forze_identity/oauth/state.py"
+function = "generate_state"
+primitives = ["secure_token_urlsafe"]
+purpose = "bearer_secret"
+algorithm = "32 CSPRNG bytes, base64url"
+strength = "256-bit state"
+protocol_fixed = false
+owner = "forze_identity"
+note = "CSRF state for the authorization redirect."
+
+[[site]]
+path = "src/forze_identity/oidc/_cache.py"
+function = "TokenCache._key"
+primitives = ["hashlib.sha256"]
+purpose = "commitment"
+algorithm = "SHA-256(token)"
+strength = "SHA-256, 256-bit digest"
+protocol_fixed = false
+findings = ["verification-substitute"]
+owner = "RFC 0109"
+note = "Keys the remote verdict cache: a hit stands in for asking the issuer again."
+
+[[site]]
+path = "src/forze_identity/oidc/introspection.py"
+function = "PrivateKeyJwtAuth.__attrs_post_init__"
+primitives = ["jwt.PyJWTError"]
+purpose = "signature"
+algorithm = "signs one assertion at construction to prove the key loads"
+strength = "the client's asymmetric key (RS256 by default)"
+protocol_fixed = true
+protocol = "RFC 7523"
+owner = "forze_identity"
+
+[[site]]
+path = "src/forze_identity/oidc/introspection.py"
+function = "PrivateKeyJwtAuth.assertion"
+primitives = ["jwt.encode", "secure_token_urlsafe"]
+purpose = "signature"
+algorithm = "jwt.encode with the configured asymmetric algorithm; 60 s lifetime; 16-byte random jti"
+strength = "the client's key (RS256 by default); 128-bit jti"
+protocol_fixed = true
+protocol = "RFC 7523"
+owner = "forze_identity"
+
+[[site]]
+path = "src/forze_identity/oidc/keys.py"
+function = "JwksKeyProvider.get_signing_key"
+primitives = ["jwt.InvalidTokenError", "jwt.PyJWKClientError"]
+purpose = "signature"
+algorithm = "PyJWKClient key lookup by the token's kid"
+strength = "the issuer's published keys"
+protocol_fixed = true
+protocol = "RFC 7517"
+owner = "forze_identity"
+
+[[site]]
+path = "src/forze_identity/oidc/keys.py"
+function = "_JwksClient"
+primitives = ["jwt.jwks_client.PyJWKClient"]
+purpose = "signature"
+algorithm = "PyJWKClient subclass that waits after a failed fetch"
+strength = "the issuer's published keys"
+protocol_fixed = true
+protocol = "RFC 7517"
+owner = "forze_identity"
+
+[[site]]
+path = "src/forze_identity/oidc/keys.py"
+function = "_JwksClient.fetch_data"
+primitives = ["jwt.PyJWKClientConnectionError", "jwt.PyJWTError"]
+purpose = "signature"
+algorithm = "JWKS fetch with a retry wait"
+strength = "the issuer's published keys"
+protocol_fixed = true
+protocol = "RFC 7517"
+owner = "forze_identity"
+
+[[site]]
+path = "src/forze_identity/oidc/nonce.py"
+function = "verify_id_token_nonce"
+primitives = ["hmac.compare_digest", "jwt.InvalidTokenError", "jwt.decode"]
+purpose = "signature"
+algorithm = "constant-time compare of the nonce claim; claims are read without verifying the signature, which the token verifier checks"
+strength = "256-bit nonce"
+protocol_fixed = true
+protocol = "OpenID Connect Core 1.0 (nonce)"
+owner = "forze_identity"
+
+[[site]]
+path = "src/forze_identity/oidc/verifier.py"
+function = "OidcTokenVerifier.verify_token"
+primitives = ["jwt.ExpiredSignatureError", "jwt.InvalidTokenError", "jwt.decode"]
+purpose = "signature"
+algorithm = "jwt.decode against an algorithm allowlist (default RS256) with leeway"
+strength = "the issuer's keys"
+protocol_fixed = true
+protocol = "RFC 7519"
+owner = "forze_identity"
+
+[[site]]
+path = "src/forze_inngest/execution/registration.py"
+function = "_bind_invocation"
+primitives = ["uuid.uuid5"]
+purpose = "identifier"
+algorithm = "UUIDv5 (SHA-1) of the run id"
+strength = "n/a"
+protocol_fixed = true
+protocol = "RFC 9562 (UUIDv5)"
+owner = "forze_inngest"
+note = "Correlation id fallback."
+
+[[site]]
+path = "src/forze_kafka/kernel/client/client.py"
+function = "_tls_context"
+primitives = ["ssl.create_default_context"]
+purpose = "transport"
+algorithm = "ssl.create_default_context(cafile=...)"
+strength = "Python's default context: TLS 1.2 minimum, certificate and hostname verification"
+protocol_fixed = false
+owner = "forze_kafka"
+
+[[site]]
+path = "src/forze_kits/domain/preview/binding.py"
+function = "canonical_fingerprint"
+primitives = ["hashlib.sha256"]
+purpose = "fingerprint"
+algorithm = "'sha256-c1:' + SHA-256 over canonical text"
+strength = "n/a"
+protocol_fixed = false
+owner = "forze_kits"
+note = "Staleness check between preview and commit under the caller's own authorization, not a proof against an adversary. Using it as one needs a new prefix and a new review."
+
+[[site]]
+path = "src/forze_kits/integrations/durable/runner.py"
+function = "_run_correlation_id"
+primitives = ["uuid.uuid5"]
+purpose = "identifier"
+algorithm = "UUIDv5 (SHA-1) of the run id"
+strength = "n/a"
+protocol_fixed = true
+protocol = "RFC 9562 (UUIDv5)"
+owner = "forze_kits"
+
+[[site]]
+path = "src/forze_kits/integrations/portability/format.py"
+function = "JsonlWriter.write"
+primitives = ["hashlib.sha256"]
+purpose = "fingerprint"
+algorithm = "sum of per-row SHA-256 mod 2^256"
+strength = "n/a"
+protocol_fixed = false
+findings = ["not-a-commitment"]
+owner = "forze_kits"
+note = "Order-independent content digest, documented as no integrity check and never computed for a sealed file. Never to be promoted to a commitment."
+
+[[site]]
+path = "src/forze_kits/integrations/portability/format.py"
+function = "_BlobSink"
+primitives = ["hashlib.sha256"]
+purpose = "commitment"
+algorithm = "SHA-256 of the blob bytes, used as its file name"
+strength = "SHA-256"
+protocol_fixed = false
+findings = ["unauthenticated-digest"]
+owner = "RFC 0113"
+note = "Import checks each blob against this digest; the manifest that lists it carries no signature."
+
+[[site]]
+path = "src/forze_kits/integrations/portability/format.py"
+function = "_HashingSink"
+primitives = ["hashlib.sha256"]
+purpose = "commitment"
+algorithm = "SHA-256 over a data file's bytes as written"
+strength = "SHA-256"
+protocol_fixed = false
+findings = ["unauthenticated-digest"]
+owner = "RFC 0113"
+note = "Recorded in the manifest, which is plaintext and carries no signature."
+
+[[site]]
+path = "src/forze_kits/integrations/portability/format.py"
+function = "file_sha256"
+primitives = ["hashlib.sha256"]
+purpose = "commitment"
+algorithm = "SHA-256 over a file's bytes"
+strength = "SHA-256"
+protocol_fixed = false
+findings = ["unauthenticated-digest"]
+owner = "RFC 0113"
+note = "Import verifies each file against the manifest's digest."
+
+[[site]]
+path = "src/forze_kits/integrations/realtime/mailbox.py"
+function = "_cursor_id"
+primitives = ["uuid.uuid5"]
+purpose = "identifier"
+algorithm = "UUIDv5 (SHA-1) of tenant, principal and client key"
+strength = "n/a"
+protocol_fixed = true
+protocol = "RFC 9562 (UUIDv5)"
+owner = "forze_kits"
+
+[[site]]
+path = "src/forze_kits/integrations/secrets/rotator.py"
+function = "SecretRotator._rotate._create"
+primitives = ["secure_token_urlsafe"]
+purpose = "bearer_secret"
+algorithm = "secure_token_urlsafe(minted_bytes)"
+strength = "32 bytes by default; the configurable floor is 16"
+protocol_fixed = false
+findings = ["short-floor"]
+owner = "RFC 0110"
+
+[[site]]
+path = "src/forze_kms/aws/adapters/key_management.py"
+function = "AwsKmsKeyManagement"
+primitives = ["provider:KeyManagementPort"]
+purpose = "key_wrap"
+algorithm = "AWS KMS GenerateDataKey and Decrypt, KeyId pinned on decrypt (provider shape)"
+strength = "the provider's KEK; 32-byte data keys (AES_256) by default, 16 accepted, which the AES-256-GCM sealer refuses"
+protocol_fixed = false
+findings = ["no-provider-context"]
+owner = "RFC 0104"
+note = "Sends no EncryptionContext; isolation rests on per-tenant keys and the payload AAD."
+
+[[site]]
+path = "src/forze_kms/gcp/adapters/key_management.py"
+function = "GcpKmsKeyManagement"
+primitives = ["provider:KeyManagementPort"]
+purpose = "key_wrap"
+algorithm = "Cloud KMS Encrypt and Decrypt of a locally minted data key (provider shape)"
+strength = "the provider's KEK; 32-byte data keys (AES_256) by default, 16 accepted, which the AES-256-GCM sealer refuses"
+protocol_fixed = false
+findings = ["no-provider-context"]
+owner = "RFC 0104"
+note = "Sends no additional authenticated data."
+
+[[site]]
+path = "src/forze_kms/gcp/adapters/key_management.py"
+function = "GcpKmsKeyManagement.generate_data_key"
+primitives = ["secure_random_bytes"]
+purpose = "key_wrap"
+algorithm = "data key from the CSPRNG, wrapped by Cloud KMS Encrypt"
+strength = "32-byte data key by default, 16 accepted"
+protocol_fixed = false
+owner = "forze_kms"
+
+[[site]]
+path = "src/forze_kms/local/adapters/key_management.py"
+function = "LocalKeyManagement"
+primitives = ["provider:KeyManagementPort"]
+purpose = "key_wrap"
+algorithm = "AES-256-GCM wrap under an HKDF subkey of an in-process master key (provider shape)"
+strength = "32-byte master keys"
+protocol_fixed = false
+owner = "forze_kms"
+
+[[site]]
+path = "src/forze_kms/local/adapters/key_management.py"
+function = "LocalKeyManagement._wrap_subkey"
+primitives = ["cryptography.hazmat.primitives.hashes.SHA256", "cryptography.hazmat.primitives.kdf.hkdf.HKDF"]
+purpose = "kdf"
+algorithm = "HKDF-SHA256, 32-byte random salt per wrap, info 'forze-local-kms-wrap-subkey-v2', L=32"
+strength = "32-byte subkey from a 32-byte master key"
+protocol_fixed = false
+owner = "forze_kms"
+
+[[site]]
+path = "src/forze_kms/local/adapters/key_management.py"
+function = "LocalKeyManagement.fingerprint"
+primitives = ["hashlib.sha256"]
+purpose = "fingerprint"
+algorithm = "SHA-256, domain-separated, over key ids and the SHA-256 of each master key"
+strength = "n/a"
+protocol_fixed = false
+owner = "forze_kms"
+note = "Logged at construction. The input is 256-bit random key material, so the digest names the key set without revealing anything guessable."
+
+[[site]]
+path = "src/forze_kms/local/adapters/key_management.py"
+function = "LocalKeyManagement.generate_data_key_sync"
+primitives = ["secure_random_bytes"]
+purpose = "key_wrap"
+algorithm = "32-byte CSPRNG data key and salt; AES-256-GCM wrap under the HKDF subkey, AAD 'forze-local-kms|id|version'"
+strength = "32-byte data key and master key"
+protocol_fixed = false
+owner = "forze_kms"
+
+[[site]]
+path = "src/forze_kms/local/adapters/key_management.py"
+function = "LockableKeyManagement"
+primitives = ["provider:KeyManagementPort"]
+purpose = "key_wrap"
+algorithm = "locked wrapper around LocalKeyManagement (provider shape)"
+strength = "32-byte master keys once unlocked"
+protocol_fixed = false
+owner = "forze_kms"
+
+[[site]]
+path = "src/forze_kms/local/key_file.py"
+function = "PassphraseKeyFile._kek"
+primitives = ["cryptography.hazmat.primitives.kdf.argon2.Argon2id"]
+purpose = "kdf"
+algorithm = "Argon2id (pyca), 16-byte salt, 32-byte output"
+strength = "defaults t=3, p=4, m=256 MiB; floor t=3, p=4, m=64 MiB"
+protocol_fixed = false
+owner = "forze_kms"
+note = "Derives the key-file KEK from the passphrase."
+
+[[site]]
+path = "src/forze_kms/local/key_file.py"
+function = "PassphraseKeyFile._write"
+primitives = ["cryptography.hazmat.primitives.ciphers.aead.AESGCM", "secure_random_bytes"]
+purpose = "key_wrap"
+algorithm = "AES-256-GCM over the key file, header as AAD; fresh 16-byte salt and 12-byte nonce per write"
+strength = "32-byte KEK"
+protocol_fixed = false
+owner = "forze_kms"
+
+[[site]]
+path = "src/forze_kms/local/key_file.py"
+function = "PassphraseKeyFile.add_key"
+primitives = ["secure_random_bytes"]
+purpose = "key_wrap"
+algorithm = "32 CSPRNG bytes as a new master key"
+strength = "32-byte master key"
+protocol_fixed = false
+owner = "forze_kms"
+
+[[site]]
+path = "src/forze_kms/local/key_file.py"
+function = "PassphraseKeyFile.create"
+primitives = ["secure_random_bytes"]
+purpose = "key_wrap"
+algorithm = "32 CSPRNG bytes as the first master key"
+strength = "32-byte master key"
+protocol_fixed = false
+owner = "forze_kms"
+
+[[site]]
+path = "src/forze_kms/local/key_file.py"
+function = "PassphraseKeyFile.unlock"
+primitives = ["cryptography.exceptions.InvalidTag", "cryptography.hazmat.primitives.ciphers.aead.AESGCM"]
+purpose = "key_wrap"
+algorithm = "AES-256-GCM decrypt of the key file under the Argon2id KEK"
+strength = "32-byte KEK"
+protocol_fixed = false
+owner = "forze_kms"
+
+[[site]]
+path = "src/forze_kms/yc/adapters/key_management.py"
+function = "YcKmsKeyManagement"
+primitives = ["provider:KeyManagementPort"]
+purpose = "key_wrap"
+algorithm = "Yandex Cloud KMS GenerateDataKey and Decrypt (provider shape)"
+strength = "the provider's KEK; 32-byte data keys (AES_256) by default, 16 accepted, which the AES-256-GCM sealer refuses"
+protocol_fixed = false
+findings = ["no-provider-context"]
+owner = "RFC 0104"
+note = "Sends no aad_context."
+
+[[site]]
+path = "src/forze_load/_wire.py"
+function = "WebSocket._send"
+primitives = ["secure_random_bytes"]
+purpose = "transport"
+algorithm = "4 CSPRNG bytes as each frame's mask"
+strength = "32-bit mask per frame"
+protocol_fixed = true
+protocol = "RFC 6455"
+owner = "forze_load"
+note = "WebSocket framing in the load kit's client, not TLS."
+
+[[site]]
+path = "src/forze_load/_wire.py"
+function = "accept_for"
+primitives = ["hashlib.sha1"]
+purpose = "transport"
+algorithm = "SHA-1 (usedforsecurity=False) of the key and the protocol GUID, base64"
+strength = "SHA-1; a handshake echo, not a security property"
+protocol_fixed = true
+protocol = "RFC 6455"
+owner = "forze_load"
+note = "WebSocket handshake in the load kit's client, not TLS."
+
+[[site]]
+path = "src/forze_load/_wire.py"
+function = "ws_connect"
+primitives = ["secure_random_bytes"]
+purpose = "transport"
+algorithm = "16 CSPRNG bytes, base64, as Sec-WebSocket-Key"
+strength = "128-bit nonce"
+protocol_fixed = true
+protocol = "RFC 6455"
+owner = "forze_load"
+note = "WebSocket handshake in the load kit's client, not TLS."
+
+[[site]]
+path = "src/forze_load/catalog.py"
+function = "resolve"
+primitives = ["hashlib.sha256"]
+purpose = "fingerprint"
+algorithm = "SHA-256 over canonical OpenAPI JSON"
+strength = "n/a"
+protocol_fixed = false
+owner = "forze_load"
+note = "OpenAPI document hash."
+
+[[site]]
+path = "src/forze_localfs/kernel/disk.py"
+function = "_Object.of"
+primitives = ["hashlib.sha256"]
+purpose = "fingerprint"
+algorithm = "SHA-256 of the object key"
+strength = "n/a"
+protocol_fixed = false
+owner = "forze_localfs"
+note = "Object directory name, so a key never dictates a path."
+
+[[site]]
+path = "src/forze_localfs/kernel/disk.py"
+function = "_write_blob"
+primitives = ["hashlib.sha256"]
+purpose = "fingerprint"
+algorithm = "SHA-256 of the object bytes"
+strength = "n/a"
+protocol_fixed = false
+owner = "forze_localfs"
+note = "ETag."
+
+[[site]]
+path = "src/forze_localfs/kernel/disk.py"
+function = "put_part"
+primitives = ["hashlib.sha256"]
+purpose = "fingerprint"
+algorithm = "SHA-256 of the part bytes"
+strength = "n/a"
+protocol_fixed = false
+owner = "forze_localfs"
+note = "Part ETag."
+
+[[site]]
+path = "src/forze_mock/adapters/crypto.py"
+function = "MockKeyManagement"
+primitives = ["provider:KeyManagementPort"]
+purpose = "test_double"
+algorithm = "data key XOR the SHA-256 of the public key ref (provider shape)"
+strength = "n/a"
+protocol_fixed = false
+findings = ["test-double"]
+owner = "RFC 0100"
+note = "Protects nothing by design; a production posture refuses it."
+
+[[site]]
+path = "src/forze_mock/adapters/crypto.py"
+function = "MockKeyManagement._kek"
+primitives = ["hashlib.sha256"]
+purpose = "test_double"
+algorithm = "SHA-256('mock-kek|id|version')"
+strength = "n/a"
+protocol_fixed = false
+findings = ["test-double"]
+owner = "RFC 0100"
+note = "Derived from public values, by design."
+
+[[site]]
+path = "src/forze_mock/adapters/crypto.py"
+function = "MockKeyManagement.generate_data_key_sync"
+primitives = ["secure_random_bytes"]
+purpose = "test_double"
+algorithm = "32-byte CSPRNG data key XOR the derived KEK"
+strength = "n/a"
+protocol_fixed = false
+findings = ["test-double"]
+owner = "RFC 0100"
+
+[[site]]
+path = "src/forze_mock/adapters/embeddings.py"
+function = "MockHashEmbeddingsProvider._one"
+primitives = ["hashlib.sha256"]
+purpose = "simulation"
+algorithm = "SHA-256 per dimension as fake vector components"
+strength = "n/a"
+protocol_fixed = false
+owner = "forze_mock"
+
+[[site]]
+path = "src/forze_mock/adapters/storage.py"
+function = "MockStorageAdapter._etag"
+primitives = ["hashlib.md5"]
+purpose = "fingerprint"
+algorithm = "MD5 (usedforsecurity=False)"
+strength = "n/a"
+protocol_fixed = true
+protocol = "S3 ETag convention"
+owner = "forze_mock"
+
+[[site]]
+path = "src/forze_mock/adapters/stream.py"
+function = "_partition_for"
+primitives = ["hashlib.blake2b"]
+purpose = "fingerprint"
+algorithm = "BLAKE2b-64 of the selector"
+strength = "n/a"
+protocol_fixed = false
+owner = "forze_mock"
+note = "Partition choice."
+
+[[site]]
+path = "src/forze_mock/persistence.py"
+function = "<module>"
+primitives = ["hashlib.blake2b"]
+purpose = "fingerprint"
+algorithm = "BLAKE2b-64 over the persisted field names"
+strength = "n/a"
+protocol_fixed = false
+owner = "forze_mock"
+note = "Schema hash of the persisted field set."
+
+[[site]]
+path = "src/forze_postgres/adapters/search/_vector_sql.py"
+function = "vector_fingerprint"
+primitives = ["hashlib.blake2b"]
+purpose = "fingerprint"
+algorithm = "BLAKE2b-128 of the vector's float64 bytes"
+strength = "n/a"
+protocol_fixed = false
+owner = "forze_postgres"
+note = "Vector snapshot key."
+
+[[site]]
+path = "src/forze_postgres/adapters/tenant_provisioner.py"
+function = "_advisory_key"
+primitives = ["hashlib.blake2b"]
+purpose = "fingerprint"
+algorithm = "BLAKE2b-64 of the role name"
+strength = "n/a"
+protocol_fixed = false
+owner = "forze_postgres"
+note = "Advisory lock key."
+
+[[site]]
+path = "src/forze_postgres/adapters/tenant_provisioner.py"
+function = "_scram_sha_256_verifier"
+primitives = ["hashlib.pbkdf2_hmac", "hashlib.sha256", "hmac.digest", "secure_random_bytes"]
+purpose = "password_hash"
+algorithm = "SCRAM-SHA-256: PBKDF2-HMAC-SHA256, then HMAC-SHA256 and SHA-256 for the stored and server keys"
+strength = "4096 iterations, 16-byte salt"
+protocol_fixed = true
+protocol = "RFC 5802; RFC 7677 (PostgreSQL verifier format)"
+owner = "forze_postgres"
+note = "The login role's verifier for a provisioned tenant."
+
+[[site]]
+path = "src/forze_postgres/execution/lifecycle/delivery_retention.py"
+function = "_lock_key"
+primitives = ["hashlib.blake2b"]
+purpose = "fingerprint"
+algorithm = "BLAKE2b-64 of the log's table name"
+strength = "n/a"
+protocol_fixed = false
+owner = "forze_postgres"
+note = "Advisory lock of one delivery log's rotation."
+
+[[site]]
+path = "src/forze_postgres/kernel/catalog/introspect/introspector.py"
+function = "PostgresIntrospector._where_cache_fingerprint"
+primitives = ["hashlib.sha256"]
+purpose = "fingerprint"
+algorithm = "SHA-256 of the WHERE SQL and params, first 24 hex chars"
+strength = "n/a"
+protocol_fixed = false
+owner = "forze_postgres"
+note = "Introspection cache key."
+
+[[site]]
+path = "src/forze_postgres/kernel/catalog/owned/render.py"
+function = "default_partition_name"
+primitives = ["hashlib.sha256"]
+purpose = "fingerprint"
+algorithm = "SHA-256 of the parent name, first 8 hex chars"
+strength = "n/a"
+protocol_fixed = false
+owner = "forze_postgres"
+note = "Identifier disambiguation."
+
+[[site]]
+path = "src/forze_redis/adapters/idempotency.py"
+function = "RedisIdempotencyAdapter.__key_digest"
+primitives = ["hashlib.sha256"]
+purpose = "fingerprint"
+algorithm = "SHA-256 of the caller's key"
+strength = "n/a"
+protocol_fixed = false
+owner = "forze_redis"
+note = "Normalizes an untrusted key into a fixed-size Redis key."
+
+[[site]]
+path = "src/forze_sandbox/container/kernel/client.py"
+function = "ContainerEngine._hijack"
+primitives = ["ssl.create_default_context"]
+purpose = "transport"
+algorithm = "ssl.create_default_context() with server_hostname"
+strength = "Python's default context: TLS 1.2 minimum, certificate and hostname verification"
+protocol_fixed = false
+owner = "forze_sandbox"
+note = "Used for an https:// engine endpoint."
+
+[[site]]
+path = "src/forze_socketio/connection.py"
+function = "_credential_key"
+primitives = ["secret_dedup_fingerprint"]
+purpose = "commitment"
+algorithm = "scrypt tag (secret_dedup_fingerprint) of the auth payload's canonical JSON"
+strength = "64-byte scrypt output; collision resistance from its HMAC-SHA256 core"
+protocol_fixed = false
+findings = ["verification-substitute"]
+owner = "RFC 0109"
+note = "Keys the identity one Engine.IO connection shares across namespaces: a hit stands in for resolving the credential again."
+
+[[site]]
+path = "src/forze_sqlite/adapters/counters.py"
+function = "SqliteCounter._open"
+primitives = ["cryptography.exceptions.InvalidTag"]
+purpose = "aead_storage"
+algorithm = "keyring decrypt of a counter row, AAD (file, kind, spec, record)"
+strength = "the keyring's AEAD: AES-256-GCM by default, 32-byte data key"
+protocol_fixed = false
+owner = "forze_sqlite"
+
+[[site]]
+path = "src/forze_sqlite/adapters/documents.py"
+function = "_SqliteGateway._open"
+primitives = ["cryptography.exceptions.InvalidTag"]
+purpose = "deterministic"
+algorithm = "AES-SIV decrypt of each row's ref (ref_id)"
+strength = "32-byte file key, which makes it AES-128-SIV"
+protocol_fixed = false
+findings = ["aes-128-siv"]
+owner = "RFC 0092"
+
+[[site]]
+path = "src/forze_sqlite/kernel/sealed.py"
+function = "SealedFile._probe"
+primitives = ["secure_random_bytes"]
+purpose = "deterministic"
+algorithm = "32 CSPRNG bytes as the file's token key, sealed by the keyring"
+strength = "32-byte token key"
+protocol_fixed = false
+owner = "forze_sqlite"
+note = "The key serves both token_ref (HMAC) and id_ref (AES-SIV)."
+
+[[site]]
+path = "src/forze_sqlite/kernel/sealed.py"
+function = "id_ref"
+primitives = ["cryptography.hazmat.primitives.ciphers.aead.AESSIV"]
+purpose = "deterministic"
+algorithm = "AES-SIV over the record id, spec as associated data"
+strength = "32-byte file key, which makes it AES-128-SIV"
+protocol_fixed = false
+findings = ["aes-128-siv"]
+owner = "RFC 0092"
+
+[[site]]
+path = "src/forze_sqlite/kernel/sealed.py"
+function = "ref_id"
+primitives = ["cryptography.hazmat.primitives.ciphers.aead.AESSIV"]
+purpose = "deterministic"
+algorithm = "AES-SIV decrypt of a ref, spec as associated data"
+strength = "32-byte file key, which makes it AES-128-SIV"
+protocol_fixed = false
+findings = ["aes-128-siv"]
+owner = "RFC 0092"
+
+[[site]]
+path = "src/forze_sqlite/kernel/sealed.py"
+function = "token_ref"
+primitives = ["hashlib.sha256", "hmac.new"]
+purpose = "mac"
+algorithm = "HMAC-SHA256 over length-framed parts"
+strength = "32-byte token key"
+protocol_fixed = false
+owner = "forze_sqlite"
+note = "Keyed lookup of a counter row."
+
+[[site]]
+path = "src/forze_vault/adapters/jwt_signer.py"
+function = "VaultTransitSigner"
+primitives = ["provider:SignerPort"]
+purpose = "signature"
+algorithm = "Vault Transit sign, RS256, ES256 or EdDSA; the private key stays in Vault (provider shape)"
+strength = "the Transit key: rsa, ecdsa-p256 or ed25519, version pinned per signer"
+protocol_fixed = true
+protocol = "RFC 7518"
+owner = "forze_vault"
+
+[[site]]
+path = "src/forze_vault/adapters/jwt_signer.py"
+function = "VaultTransitSigner._public_key"
+primitives = ["cryptography.hazmat.primitives.asymmetric.ed25519.Ed25519PublicKey.from_public_bytes", "cryptography.hazmat.primitives.serialization.load_pem_public_key"]
+purpose = "signature"
+algorithm = "PEM or raw Ed25519 public-key load from Transit"
+strength = "the Transit key: rsa, ecdsa-p256 or ed25519"
+protocol_fixed = false
+owner = "forze_vault"
+
+[[site]]
+path = "src/forze_vault/adapters/jwt_signer.py"
+function = "VaultTransitSigner.public_jwk"
+primitives = ["jwt.algorithms.ECAlgorithm", "jwt.algorithms.ECAlgorithm.SHA256", "jwt.algorithms.OKPAlgorithm", "jwt.algorithms.RSAAlgorithm", "jwt.algorithms.RSAAlgorithm.SHA256"]
+purpose = "signature"
+algorithm = "JWK export of the Transit public key"
+strength = "the Transit key: rsa, ecdsa-p256 or ed25519"
+protocol_fixed = true
+protocol = "RFC 7517"
+owner = "forze_vault"
+
+[[site]]
+path = "src/forze_vault/adapters/key_management.py"
+function = "VaultTransitKeyManagement"
+primitives = ["provider:KeyManagementPort"]
+purpose = "key_wrap"
+algorithm = "Vault Transit datakey/plaintext and decrypt (provider shape)"
+strength = "the Transit key (aes256-gcm96 by default when provisioned); 256-bit data keys, Vault's default"
+protocol_fixed = false
+findings = ["no-provider-context", "unused-seam"]
+owner = "RFC 0104 (no-provider-context); RFC 0105 (unused-seam)"
+note = "Sends no Transit context. The client's transit_rewrap has no caller in src/."
+
+[[site]]
+path = "src/forze_vault/kernel/client/client.py"
+function = "VaultClient._transit_sign_sync"
+primitives = ["jwt.utils.base64url_decode"]
+purpose = "signature"
+algorithm = "decodes the JWS-marshalled signature Transit returns"
+strength = "the Transit key"
+protocol_fixed = true
+protocol = "RFC 7515"
+owner = "forze_vault"
