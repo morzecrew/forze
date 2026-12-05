@@ -329,7 +329,10 @@ forze crypto inventory --deps MODULE:ATTR [--specs MODULE:ATTR] [--retention FIL
   5. RFC 0105's per-surface migration evidence: the observed suite histogram and its
      `expires_at`, with no key ids. It arrives as `CryptoEvidence` like any other;
   6. an operator-supplied retention file (`--retention`), merged by surface name. Forze does not
-     model retention (row 12);
+     model retention (row 12), but it validates the file: a JSON object from surface name to a
+     duration (`^[1-9][0-9]{0,3}(d|w|m|y)$`) or `"indefinite"`. A surface the inventory does not
+     list, or any other value, refuses the export with exit 2, naming the key and never echoing
+     the value, so free text cannot ride into the output;
   7. declared exceptions: RFC 0100's per-suite legacy allowances (`legacy_suites`,
      `legacy_allowed_until`), RFC 0103's `LegacyPlaintext` entries (`source`, `until`), and
      posture `Exempt`s whose target is a crypto finding
@@ -480,7 +483,8 @@ Mapped to [RFC 0098](0098-cryptographic-resilience-program.md) §6 gate names wh
 - **Inventory secrecy (P2), the invariant 9 test.** A composition is built whose KMS key id,
   tenant id, deterministic root, pepper and one sealed value are distinctive planted strings. The
   JSON output and the CBOM (P3) are searched for each of them, raw and in base64 and hex. Any hit
-  fails.
+  fails. A retention file carrying a planted string as a value, or naming a surface the
+  inventory lacks, exits 2, and the planted string appears in neither the output nor the error.
 - **Inventory content (P2).**
   - A mock composition with document, search and object surfaces yields one record per surface,
     with the expected purpose and suite.
