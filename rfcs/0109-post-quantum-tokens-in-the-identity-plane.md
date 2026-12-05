@@ -80,7 +80,8 @@ An ML-DSA-65 access token with forze's full claim set measures 4,878 bytes, so i
 browser cookie. ML-DSA tokens therefore go to machine clients in an `Authorization` header.
 Browsers keep a classical token, which strict presets record as legacy, until RFC 0058's opaque
 session exists. Their post-quantum path is that session, which carries no signature at all. The
-cookie carrier refuses an oversized cookie loudly, rather than letting the browser drop it.
+cookie carrier refuses an ML-DSA token and an oversized cookie loudly, rather than letting the
+browser carry or drop it.
 
 ML-DSA passkeys already work when an app lists them. This RFC adds the size bounds, the tests and
 a per-credential algorithm field, and leaves the defaults alone.
@@ -402,15 +403,19 @@ the seam, so nothing outside the service changes either way.
 - **P2:** `_IMMUTABLE_KEY` gains the three ML-DSA public-key classes, which meet its condition
   (§3, probed). It drops `dsa.DSAPublicKey`, which no JWS algorithm uses.
 - **P3:** the cache inputs become
-  `(kid, suite, key, issuer, audience, policy_epoch)`.
+  `(kid, suite, key, issuer, audience, floor_revision)`.
   - The `kid` and key equality together stand for the key's identity and immutable version. A
     rotation that keeps a `kid` but changes the key still misses.
   - `suite` is the verifier's algorithm.
-  - `policy_epoch` is the floor epoch the process holds (RFC 0108 §5.5), not the epoch a
-    policy declares in code. It is read when the verification begins, when a floor is wired,
-    and is a constant otherwise.
-  - A hit needs every component equal, so a raised floor or a key change takes effect on the next
-    request, not after the TTL.
+  - `floor_revision` is the process's floor revision (RFC 0108 §5.5), not the epoch a policy
+    declares in code. It rises on every observed raise and every new withdrawal, so a withdrawal
+    that leaves the epoch unchanged still misses. It is read when the verification begins, when a
+    floor is wired, and is a constant otherwise.
+  - A hit needs every component equal, so a raised floor, a withdrawal or a key change takes
+    effect on the next request, not after the TTL.
+  - On a miss, when a floor is wired, the verifier's suite must be in the effective `verify` set
+    (RFC 0108 §5.1), so a token under a suite withdrawn from `verify` is refused as
+    `invalid_access_token` from the next request.
 - **What stays:** failures are never cached, time claims are checked on every hit, and session and
   revocation checks run after every hit.
 
@@ -437,6 +442,13 @@ the seam, so nothing outside the service changes either way.
   - It is a runtime check because `forze_fastapi` cannot import `forze_identity` (the "Nothing
     imports forze_identity" contract in `pyproject.toml`), so the carrier never sees the signer.
   - The guard holds for every suite. Today's classical tokens sit far below it.
+- **The suite guard (P1).** An ML-DSA-44 token (3,693 bytes) passes the size guard, so size alone
+  does not hold row 8. Before it sets the access cookie, `apply` reads the token's JOSE header
+  when the value is a three-segment compact JWS, and refuses an `alg` in the ML-DSA family
+  whatever the size: `configuration`, code `authn_cookie_suite_refused`, naming the cookie and
+  never its value. A three-segment value whose header it cannot read is refused the same way.
+  Reading the header takes only base64url and JSON, so the import contract holds. A value that is not a compact JWS, such as RFC 0058's opaque session id, carries no
+  header and is judged by size alone.
 - **One module issues one suite.** One authn module has one `AccessTokenService` (§3). How a
   deployment issues ML-DSA to machine clients and a classical suite to browsers from one app (one
   authn module per audience, or a per-route signer) is settled in P2 (row 14).
@@ -446,11 +458,15 @@ the seam, so nothing outside the service changes either way.
 `jwks_document` needs no change: `MlDsaSigner.public_jwk()` returns an AKP JWK, and the document
 lists every asymmetric signer it is given. The order is fixed by what verifiers can read:
 
-1. **Publish.** Add the `MlDsaSigner` to `access_token_verifiers` (verify-only overlap) and to the
-   JWKS provider while the classical signer still issues. Classical keys stay in the document.
-   PyJWT consumers skip the AKP entry in a mixed set (§3, probed) and keep verifying. A JWKS
-   holding AKP keys only would make every PyJWT consumer fail to load it, so the document never
-   drops its last classical key while such consumers remain.
+1. **Check consumers, then publish.** Before the AKP key is published, the operator lists every
+   JWKS consumer and checks that each loads a mixed set. PyJWT consumers skip the AKP entry (§3,
+   probed) and keep verifying. A consumer that refuses the whole set is upgraded first, or the AKP
+   key is published at a second path, through a second `attach_jwks_route`, while the existing
+   path stays classical-only until no such consumer reads it. Then add the `MlDsaSigner` to
+   `access_token_verifiers` (verify-only overlap) and to the JWKS provider while the classical
+   signer still issues. Classical keys stay in the document. A JWKS holding AKP keys only would
+   make every PyJWT consumer fail to load it, so the document never drops its last classical key
+   while such consumers remain.
 2. **Upgrade every verifier.** Inside forze that is one `AccessTokenService` per authn route, which
    HTTP and both realtime transports share. MCP takes API keys and has nothing to upgrade. Outside
    forze, every JWKS consumer must verify RFC 9964 before step 3. Forze cannot see them, so the
@@ -510,7 +526,8 @@ An external IdP's signature algorithm is fixed by the IdP and cannot be set loca
     commonly serve keys from another host than the issuer.
   - **Cache bound:** `JwksKeyProvider.cache_ttl`, the key set's refresh bound, is capped at 5
     minutes, as `AccessTokenConfig` and `TokenCache` already are. A key absent from the most
-    recently fetched key set stops verifying within that bound.
+    recently fetched key set stops verifying within that bound. The bound covers every key cache
+    on the path: the provider's per-key cache is bounded by the same TTL, or off.
   - **Transport policy:** the JWKS fetch accepts the TLS context RFC 0111's transport policy
     supplies, so that leg carries evidence like every other.
 - **Introspection over verified transport** (RFC 7662) stays the alternative where an IdP's
@@ -552,8 +569,8 @@ ML-DSA passkeys are already shipped as an opt-in (§3). What remains:
   through the same `AccessTokenService` (`ws.py:11`, `:131-133`). Socket.IO disconnects expired
   connections through an opt-in lifecycle step (`connection_lifecycle.py:55-59`). So once a
   suite's verifier is dropped, a connection admitted under it lasts at most one access-token
-  lifetime, and a reauth under it is refused. Closing live connections the moment a policy epoch
-  rises belongs to RFC 0108, which owns the epoch.
+  lifetime, and a reauth under it is refused. Closing live connections the moment the floor
+  changes belongs to RFC 0108, which owns the epoch and the floor revision.
 - **The token's claims, codes and lifetimes do not change.**
 
 ### Alternatives considered
@@ -606,7 +623,8 @@ Mapped to the package's F4 gate names where one applies.
   ML-DSA is refused when the signer's `MlDsaSigningKey` is built (tested with the self-test patched to report none).
 - **Cache** (`test_access_token_verify_cache.py`):
   - an ML-DSA key is cached and a changed key under the same `kid` misses;
-  - a changed epoch misses (P3);
+  - a raise, and a withdrawal at an unchanged epoch, each miss, and a token under a suite
+    withdrawn from `verify` is then refused (P3);
   - time claims and session checks still run on a hit.
 - **JWKS** (`tests/unit/test_forze_fastapi/test_jwks_route.py`):
   - the document carries AKP beside RSA;
@@ -616,7 +634,9 @@ Mapped to the package's F4 gate names where one applies.
 - **Browser and gateway:**
   - `AuthnCookieCarrier.apply` refuses a 4,097-byte name-plus-value with `authn_cookie_too_large`
     and accepts 4,096;
-  - an ML-DSA-65 token through the carrier is refused;
+  - ML-DSA-44 and ML-DSA-65 tokens through the carrier are each refused with
+    `authn_cookie_suite_refused`, the ML-DSA-44 one below the size limit, and a classical token
+    passes;
   - an integration test sends an ML-DSA-87 bearer token through the FastAPI stack under uvicorn,
     and asserts the server's header limit admits it;
   - proxies are deployment facts, recorded in the docs, not tested.
@@ -630,8 +650,8 @@ Mapped to the package's F4 gate names where one applies.
   - defaults unchanged.
 - **OIDC** (`tests/unit/test_forze_oidc/`):
   - `cache_ttl` above 5 minutes refused;
-  - a key absent from the served JWKS is refused within `cache_ttl` of the change, on a fake
-    clock;
+  - a key that verified a token, then left the served JWKS, is refused within `cache_ttl` of the
+    change, on a fake clock;
   - a discovered endpoint outside `allowed_endpoint_hosts` refused;
   - evidence classifies an RS256 verifier as legacy.
 - **Load** (`tests/perf/test_forze_identity/test_access_token_perf.py`):
@@ -649,9 +669,10 @@ browser's drop is not), and remote JWKS consumers.
   - `MlDsaSigner`, and that it is for machine clients;
   - the measured size table;
   - `max_token_bytes`;
-  - the four-step migration of §5.5 as a runbook, with the line "list every relying party that
-    reads your JWKS before step 3";
-  - the cookie guard and its code;
+  - the four-step migration of §5.5 as a runbook, with the lines "list every relying party that
+    reads your JWKS, and check that each loads a mixed set, before step 1" and "each must verify
+    RFC 9964 before step 3";
+  - the cookie guards and their codes;
   - the passkey algorithm table, the ML-DSA opt-in with the body-size note, and the sentence
     "registering an algorithm does not mean authenticators implement it".
 - [`recipes/external-bootstrap-forze-jwt.md`](../pages/docs/recipes/external-bootstrap-forze-jwt.md):
@@ -660,7 +681,8 @@ browser's drop is not), and remote JWKS consumers.
   - an IdP's algorithm is the IdP's;
   - the legacy/`unknown` classification;
   - `allowed_endpoint_hosts` and the TTL cap.
-- [`reference/errors.md`](../pages/docs/reference/errors.md): `authn_cookie_too_large`.
+- [`reference/errors.md`](../pages/docs/reference/errors.md): `authn_cookie_too_large` and
+  `authn_cookie_suite_refused`.
 - [`reference/fastapi-routes.md`](../pages/docs/reference/fastapi-routes.md): the JWKS route lists
   AKP keys.
 - [`identity-tenancy-enc/identity.md`](../pages/docs/identity-tenancy-enc/identity.md): one
@@ -709,8 +731,9 @@ browser's drop is not), and remote JWKS consumers.
   - it is interop-tested against an independent implementation, and fuzzed;
   - row 2 replaces it with PyJWT's when one ships and passes the same tests.
 - **A JWKS consumer that is not PyJWT** may handle an unknown `kty` differently: refusing the whole
-  set instead of skipping the key. Mitigation: the runbook's step 2 lists consumers, and the docs
-  say to check each one.
+  set instead of skipping the key. Mitigation: the runbook's step 1 checks each consumer before
+  the AKP key is published, and while a consumer that refuses a mixed set remains, the AKP key
+  is published at a second path and the existing one stays classical-only.
 - **Tokens forze did not issue stop verifying.** Row 5's parse is exact to what `issue_token`
   writes. Another holder of a shared HS256 secret (RFC 0110 §5.5) may mint tokens with other header
   members (`cty`, `x5t`, `crit`) or a padded segment; those are refused after P1. Mitigation: the
@@ -746,16 +769,16 @@ browser's drop is not), and remote JWKS consumers.
 | 4 | `LOCKED` | RFC 9964 exactly: an empty context; the exact ASCII signing input; no prehash, no external mu and no forze context; AKP JWKs with `pub` the raw public key; `priv` never published. External verifiers interoperate only with the standard form, so a departure breaks every relying party. |
 | 5 | `ASSUMED` | Every access token, every suite, passes one strict parse before any hash, lookup or signature: `max_token_bytes` (default 8,192), three canonical base64url segments, no duplicate JSON members, header members a subset of `alg`/`typ`/`kid`, and `typ` equal to `JWT` when present. Forze-issued tokens already satisfy it, so legacy tokens pass; a token another holder of a shared HS256 secret minted may not (§9). |
 | 6 | `ASSUMED` | `MlDsaSigner(signing_key, kid)` takes RFC 0101's `MlDsaSigningKey`: the algorithm is derived from its parameter set, and `kid` is required. A backend without working ML-DSA is refused when the key is built, by 0101's `ensure_native`, so length checks and the refusal are 0101's for every consumer. Keys are built from the seed. Local keys only; a KMS-held signer is an RFC 0107 adapter. |
-| 7 | `ASSUMED` | The verify cache admits the ML-DSA public-key classes, which compare by value and are immutable on `cryptography` 50.0.2 (probed), and drops `dsa.DSAPublicKey`. In P3 its inputs become `(kid, suite, key, issuer, audience, policy_epoch)`, with the epoch from RFC 0108 when wired. Failures stay uncached; time, session and revocation checks run on every hit. |
+| 7 | `ASSUMED` | The verify cache admits the ML-DSA public-key classes, which compare by value and are immutable on `cryptography` 50.0.2 (probed), and drops `dsa.DSAPublicKey`. In P3 its inputs become `(kid, suite, key, issuer, audience, floor_revision)`, with RFC 0108's floor revision when wired, which rises on every raise and every new withdrawal; a miss checks the verifier's suite against the effective `verify` set. Failures stay uncached; time, session and revocation checks run on every hit. |
 | 8 | `LOCKED` | An ML-DSA access token never rides a browser cookie, and no token is split across cookies. The browser's post-quantum path is RFC 0058's opaque session; until it ships, browsers keep a classical token, recorded legacy under strict presets. Grounded in a measurement: an ML-DSA-65 token is 4,878 bytes against a 4 KB cookie. Locked because the carrier guard, the machine-client scope of P2 and RFC 0058's sequencing all rest on it. |
 | 9 | `OPEN` | Whether a later release adds ML-DSA (COSE −49) to `WebAuthnConfig.algorithms`' defaults, and in which position. Authenticators pick the first listed algorithm they support. Settled by RFC 0101's floor (so `check_algorithms` cannot refuse a default on a supported install) and by evidence of authenticator support. Until then the defaults stay `(-7, -8, -257)`. |
 | 10 | `ASSUMED` | Passkey bounds and reporting: the stored COSE key is capped at 4,096 decoded bytes at registration; core's `WebAuthnCredentialInfo` gains a defaulted `alg: int \| None`, filled by the adapter, and `AuthnWebAuthnCredentialDTO` carries it; the docs state the request-body size ML-DSA-87 passkeys need. Migration is enrolment beside the old passkey, proof by login, then revocation. |
 | 11 | `ASSUMED` | Verification runs on the event loop, as ES256 does today. Off-loading is added only when the §6 benchmark shows ML-DSA verify blocking the loop measurably. |
-| 12 | `ASSUMED` | Migration order: publish the AKP key beside the classical keys; upgrade every verifier (one service per authn route in forze, plus each external JWKS consumer); issue, only once RFC 0110 P1 has shipped and the classical issuer carries a `kid`, since a kid-less token otherwise routes to the new issuer and is refused; retire after `expires_in` plus the leeway. The JWKS document keeps a classical key while classical-only consumers remain, because PyJWT refuses an AKP-only set and skips AKP in a mixed one (probed). |
+| 12 | `ASSUMED` | Migration order: check that every JWKS consumer loads a mixed set, and while one does not, keep its path classical-only and publish the AKP key at a second path; then publish the AKP key beside the classical keys; upgrade every verifier (one service per authn route in forze, plus each external JWKS consumer); issue, only once RFC 0110 P1 has shipped and the classical issuer carries a `kid`, since a kid-less token otherwise routes to the new issuer and is refused; retire after `expires_in` plus the leeway. The JWKS document keeps a classical key while classical-only consumers remain, because PyJWT refuses an AKP-only set and skips AKP in a mixed one (probed). |
 | 13 | `OPEN` | When RFC 0058 is scheduled. This RFC gives it a reason (the browser's post-quantum path) but not the named deployment its status line asks for. A maintainers' decision; the browser phase (P4) waits on it. |
 | 14 | `OPEN` | How one app issues ML-DSA to machine clients and a classical suite to browsers: one authn module per audience, or a per-route signer on one module. Settled in P2 by whether two authn modules with distinct routes merge in one registry. |
-| 15 | `ASSUMED` | `AuthnCookieCarrier.apply` refuses a cookie whose name plus value exceeds 4,096 bytes, with `configuration`, code `authn_cookie_too_large`, naming the cookie and never its value. It is a runtime check because `forze_fastapi` may not import `forze_identity`. |
-| 16 | `ASSUMED` | OIDC requirements: `JwksKeyProvider.cache_ttl` is capped at 5 minutes, and a key absent from the most recently fetched set stops verifying within it; `OidcIdpPreset.allowed_endpoint_hosts` is optional, covers every endpoint the preset uses, and is required under strict presets (otherwise `unknown`); algorithms are never read from a JWK or a document; the JWKS fetch takes RFC 0111's TLS context. |
+| 15 | `ASSUMED` | `AuthnCookieCarrier.apply` refuses a cookie whose name plus value exceeds 4,096 bytes, with `configuration`, code `authn_cookie_too_large`, naming the cookie and never its value. It also refuses an access token whose compact-JWS header names an ML-DSA `alg`, whatever its size, with code `authn_cookie_suite_refused`, because ML-DSA-44 fits under the size limit. Both are runtime checks because `forze_fastapi` may not import `forze_identity`. |
+| 16 | `ASSUMED` | OIDC requirements: `JwksKeyProvider.cache_ttl` is capped at 5 minutes, and a key absent from the most recently fetched set stops verifying within it, so the provider's per-key cache is bounded by the same TTL, or off; `OidcIdpPreset.allowed_endpoint_hosts` is optional, covers every endpoint the preset uses, and is required under strict presets (otherwise `unknown`); algorithms are never read from a JWK or a document; the JWKS fetch takes RFC 0111's TLS context. |
 | 17 | `ASSUMED` | Evidence (P3): the authn module reports RFC 0100 `CryptoEvidence` per issuing signer, per verifier, per passkey algorithm set and per OIDC verifier. The issue and verify suites are checked against the policy at wiring (`core.crypto.policy_denied`). HS256 is classified as a symmetric MAC in one trust domain (RFC 0110), classical public-key suites as legacy, and external IdPs as legacy or `unknown`. The evidence records configuration, not what remote verifiers accept. |
 | 18 | `ASSUMED` | `authz` is untouched. Signed grants are at most authenticity evidence, and principal epochs and delegation keep governing access whatever suite signed the token. |
 
@@ -763,7 +786,7 @@ browser's drop is not), and remote JWKS consumers.
 
 - **P1, execution-ready, one PR:**
   - §5.1 (strict parse and `max_token_bytes`);
-  - §5.4's cookie guard;
+  - §5.4's cookie guards, size and suite;
   - §5.7's OIDC requirements;
   - §5.8 (passkey bounds, the DTO field and ML-DSA passkey tests);
   - the parsing, downgrade, cookie, passkey and OIDC tests, and the docs for these.
@@ -778,7 +801,8 @@ browser's drop is not), and remote JWKS consumers.
 
   This differs from F4's ordering, which puts F-08 after F-07: the local signer needs no general
   signing port. Only a KMS-held signer waits for RFC 0107.
-- **P3, after RFCs 0100 and 0108:** §5.3's epoch, §5.6's evidence and policy checks.
+- **P3, after RFCs 0100 and 0108:** §5.3's floor revision and miss-path policy check, §5.6's
+  evidence and policy checks.
 - **P4, after RFC 0058 ships (row 13):** browsers move to opaque sessions. This RFC adds nothing
   there beyond the legacy row disappearing for routes that switch.
 - **Demand-gated:** a KMS-held ML-DSA signer (after RFC 0107), ML-DSA passkeys in the defaults
