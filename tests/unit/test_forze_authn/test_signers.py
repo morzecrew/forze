@@ -184,6 +184,8 @@ def test_local_asymmetric_signer_refuses_an_unsupported_algorithm(alg: str) -> N
 
 _RSA = rsa.generate_private_key(public_exponent=65537, key_size=2048)
 _EC = ec.generate_private_key(ec.SECP256R1())
+_EC384 = ec.generate_private_key(ec.SECP384R1())
+_EC521 = ec.generate_private_key(ec.SECP521R1())
 _ED = ed25519.Ed25519PrivateKey.generate()
 
 
@@ -191,7 +193,9 @@ _ED = ed25519.Ed25519PrivateKey.generate()
     ("key", "alg"),
     [
         *((_RSA, alg) for alg in ("RS256", "RS384", "RS512")),
-        *((_EC, alg) for alg in ("ES256", "ES384", "ES512")),
+        (_EC, "ES256"),
+        (_EC384, "ES384"),
+        (_EC521, "ES512"),
         (_ED, "EdDSA"),
     ],
 )
@@ -201,8 +205,24 @@ def test_local_asymmetric_signer_accepts_each_supported_algorithm(key: object, a
 
 @pytest.mark.parametrize(
     ("key", "alg"),
-    [(_EC, "RS256"), (_RSA, "ES256"), (_EC, "EdDSA"), (b"not-a-key", "RS256")],
-    ids=["ec-as-rs256", "rsa-as-es256", "ec-as-eddsa", "bytes-as-rs256"],
+    [
+        (_EC, "RS256"),
+        (_RSA, "ES256"),
+        (_EC, "EdDSA"),
+        (b"not-a-key", "RS256"),
+        (_EC, "ES384"),
+        (_EC, "ES512"),
+        (_EC384, "ES256"),
+    ],
+    ids=[
+        "ec-as-rs256",
+        "rsa-as-es256",
+        "ec-as-eddsa",
+        "bytes-as-rs256",
+        "p256-as-es384",
+        "p256-as-es512",
+        "p384-as-es256",
+    ],
 )
 def test_local_asymmetric_signer_refuses_a_key_that_does_not_sign_with_its_algorithm(
     key: object, alg: str

@@ -17,6 +17,7 @@ from collections.abc import Awaitable
 from typing import Any, Final, Protocol, final
 
 import attrs
+from cryptography.hazmat.primitives.asymmetric import ec
 from jwt.algorithms import ECAlgorithm, HMACAlgorithm, OKPAlgorithm, RSAAlgorithm
 
 from forze.base.exceptions import exc
@@ -66,6 +67,14 @@ class SignerPort(Protocol):
 _ASYMMETRIC_ALGORITHMS: Final = frozenset(
     {"RS256", "RS384", "RS512", "ES256", "ES384", "ES512", "EdDSA"},
 )
+
+
+_EC_CURVES: Final[dict[str, type[ec.EllipticCurve]]] = {
+    "ES256": ec.SECP256R1,
+    "ES384": ec.SECP384R1,
+    "ES512": ec.SECP521R1,
+}
+"""The curve each ``ES*`` algorithm names (RFC 7518 §3.4): its JWK's ``crv`` must match."""
 
 
 def _asymmetric_algorithm(algorithm: str) -> RSAAlgorithm | ECAlgorithm | OKPAlgorithm:
@@ -137,15 +146,21 @@ class LocalAsymmetricSigner:
 
     def __attrs_post_init__(self) -> None:
         algorithm = _asymmetric_algorithm(self.algorithm)
+        refused = exc.configuration(
+            f"LocalAsymmetricSigner private_key does not sign with {self.algorithm}",
+        )
 
         try:
             algorithm.sign(b"", self.private_key)
 
         except (AttributeError, TypeError, ValueError):
             # Not chained: a key error could quote key material.
-            raise exc.configuration(
-                f"LocalAsymmetricSigner private_key does not sign with {self.algorithm}",
-            ) from None
+            raise refused from None
+
+        curve = _EC_CURVES.get(self.algorithm)
+
+        if curve is not None and not isinstance(self.private_key.curve, curve):
+            raise refused
 
     async def sign(self, signing_input: bytes) -> bytes:
         return _asymmetric_algorithm(self.algorithm).sign(signing_input, self.private_key)
