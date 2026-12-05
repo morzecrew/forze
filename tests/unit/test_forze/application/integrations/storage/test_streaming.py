@@ -693,3 +693,173 @@ def _conditional_body(client: _FakeClient, key: str):  # type: ignore[name-defin
         return ObjectBody(data=client.objects[key], content_type="application/octet-stream")
 
     return _download_bytes_conditional
+
+
+# ....................... #
+# ranged reads stay within the declared chunk size
+
+
+async def _stored_chunked_object(client: _FakeClient, adapter: ObjectStorageAdapter) -> str:
+    data = bytes((i * 13) % 256 for i in range(300))  # 5 chunks of 64 (last short)
+    stored = await adapter.upload_stream(_aiter(data), filename="f.bin", chunk_size=64)
+    return stored.key
+
+
+async def test_encrypted_ranged_read_refuses_a_header_chunk_size_of_zero() -> None:
+    client = _FakeClient()
+    adapter = _adapter(client, cipher=_keyring(), stream_part_size=1 << 20)
+    key = await _stored_chunked_object(client, adapter)
+
+    blob = bytearray(client.objects[key])
+    header_len, _stride = _chunk_layout(bytes(blob))
+    blob[header_len - 4 : header_len] = (0).to_bytes(4, "big")
+    client.objects[key] = bytes(blob)
+
+    with pytest.raises(CoreException) as ei:
+        await adapter.download_range(key, start=0, end=10)
+    assert ei.value.code == "core.crypto.chunked_bad_chunk_size"
+
+
+async def test_encrypted_ranged_read_refuses_a_frame_beyond_the_declared_chunk_size() -> None:
+    """The per-chunk stride is bounded by the header's chunk size before any frame is fetched,
+    matching the streaming reader's per-frame bound."""
+
+    client = _FakeClient()
+    adapter = _adapter(client, cipher=_keyring(), stream_part_size=1 << 20)
+    key = await _stored_chunked_object(client, adapter)
+
+    blob = bytearray(client.objects[key])
+    header_len, _stride = _chunk_layout(bytes(blob))
+    ct_len_at = header_len + 2 + blob[header_len + 1]  # is_final + nonce length + nonce
+    blob[ct_len_at : ct_len_at + 4] = (1 << 30).to_bytes(4, "big")
+    client.objects[key] = bytes(blob)
+    client.range_reads.clear()
+
+    with pytest.raises(CoreException) as ei:
+        await adapter.download_range(key, start=0, end=10)
+    assert ei.value.code == "core.crypto.chunked_frame_too_large"
+    assert len(client.range_reads) == 1  # only the header probe was fetched
+
+
+async def test_encrypted_reads_refuse_a_header_chunk_size_above_the_reader_ceiling() -> None:
+    """The declared chunk size is checked against the keyring's ceiling when the header is
+    parsed, so neither a ranged nor a streamed read fetches or buffers a frame for it."""
+
+    from forze.base.crypto import MAX_CHUNK_SIZE
+
+    client = _FakeClient()
+    adapter = _adapter(client, cipher=_keyring(), stream_part_size=1 << 20)
+    key = await _stored_chunked_object(client, adapter)
+
+    blob = bytearray(client.objects[key])
+    header_len, _stride = _chunk_layout(bytes(blob))
+    blob[header_len - 4 : header_len] = MAX_CHUNK_SIZE.to_bytes(4, "big")
+    ct_len_at = header_len + 2 + blob[header_len + 1]
+    blob[ct_len_at : ct_len_at + 4] = (1 << 30).to_bytes(4, "big")
+    client.objects[key] = bytes(blob)
+    client.range_reads.clear()
+
+    with pytest.raises(CoreException) as ei:
+        await adapter.download_range(key, start=0, end=10)
+    assert ei.value.code == "core.crypto.chunked_bad_chunk_size"
+    assert len(client.range_reads) == 1  # only the header probe was fetched
+
+    with pytest.raises(CoreException) as ei:
+        dl = await adapter.download_stream(key)
+        await _collect(dl.chunks)
+    assert ei.value.code == "core.crypto.chunked_bad_chunk_size"
+
+
+async def _object_declaring_chunk_size(
+    client: _FakeClient, ring: Keyring, key: str, data: bytes, *, chunk_size: int
+) -> None:
+    """Store *data* as one final chunk under a header declaring *chunk_size*."""
+
+    from forze.application.contracts.crypto import KeyRef as _KeyRef
+    from forze.base.crypto import ChunkedHeader, pack_chunked_header, seal_chunk
+
+    aad = _adapter(client, cipher=ring)._encryption_aad("bucket", key)
+    data_key = await ring.kms.generate_data_key(_KeyRef(key_id="cmk"))
+    header = pack_chunked_header(
+        ChunkedHeader(
+            alg=ring.aead.algorithm,
+            key_id=data_key.key_id,
+            key_version=data_key.key_version,
+            wrapped_dek=data_key.wrapped,
+            chunk_size=chunk_size,
+        )
+    )
+    frame = seal_chunk(
+        ring.aead, key=data_key.plaintext, base_aad=aad, index=0, is_final=True, plaintext=data
+    )
+    client.objects[key] = header + frame
+    client.content_types[key] = "application/octet-stream"
+
+
+async def test_a_raised_reader_ceiling_reads_an_object_with_a_larger_chunk_size() -> None:
+    from forze.base.crypto import DEFAULT_MAX_CHUNK_SIZE
+
+    client = _FakeClient()
+    key = "written/with-a-large-chunk"
+    data = b"an object written with a large chunk size"
+    kms = MockKeyManagement()
+    directory = StaticKeyDirectory(KeyRef(key_id="cmk"))
+    default = Keyring(kms=kms, aead=AesGcmAead(), directory=directory)
+    raised = Keyring(
+        kms=kms, aead=AesGcmAead(), directory=directory, max_chunk_size=DEFAULT_MAX_CHUNK_SIZE * 2
+    )
+    await _object_declaring_chunk_size(
+        client, default, key, data, chunk_size=DEFAULT_MAX_CHUNK_SIZE + 1
+    )
+
+    with pytest.raises(CoreException) as ei:
+        await _adapter(client, cipher=default).download(key)
+    assert ei.value.code == "core.crypto.chunked_bad_chunk_size"
+
+    adapter = _adapter(client, cipher=raised, stream_part_size=1 << 20)
+    assert (await adapter.download(key)).data == data
+    assert await _collect((await adapter.download_stream(key)).chunks) == data
+    assert (await adapter.download_range(key, start=3, end=9)).data == data[3:10]
+
+
+@pytest.mark.parametrize(("size", "declared"), [(300, 128), (300, 48), (50, 16)])
+async def test_encrypted_ranged_read_refuses_a_header_chunk_size_its_frames_do_not_match(
+    size: int, declared: int
+) -> None:
+    """The authentic last frame binds the declared chunk size to the stored layout, so a
+    ranged read of an object whose header disagrees with its frames serves no bytes."""
+
+    client = _FakeClient()
+    adapter = _adapter(client, cipher=_keyring(), stream_part_size=1 << 20)
+    data = bytes((i * 13) % 256 for i in range(size))
+    stored = await adapter.upload_stream(_aiter(data), filename="f.bin", chunk_size=64)
+
+    blob = bytearray(client.objects[stored.key])
+    header_len, _stride = _chunk_layout(bytes(blob))
+    blob[header_len - 4 : header_len] = declared.to_bytes(4, "big")
+    client.objects[stored.key] = bytes(blob)
+
+    for start in (0, size // 2, size - 10):
+        with pytest.raises(CoreException) as ei:
+            await adapter.download_range(stored.key, start=start, end=start + 9)
+        assert ei.value.code == "core.crypto.chunked_bad_chunk_size"
+
+    # The streaming path places plaintext by frame, so it still reads the object whole.
+    assert await _collect((await adapter.download_stream(stored.key)).chunks) == data
+
+
+async def test_encrypted_ranged_read_serves_every_range_of_an_honest_object() -> None:
+    client = _FakeClient()
+    adapter = _adapter(client, cipher=_keyring(), stream_part_size=1 << 20)
+    data = bytes((i * 13) % 256 for i in range(300))
+    key = await _stored_chunked_object(client, adapter)
+
+    for start, end in ((0, 0), (63, 64), (130, 139), (255, 299), (299, 299)):
+        assert (await adapter.download_range(key, start=start, end=end)).data == data[
+            start : end + 1
+        ]
+
+    # An exact multiple of the chunk size ends in a full final chunk.
+    exact = bytes(range(256))
+    stored = await adapter.upload_stream(_aiter(exact), filename="f.bin", chunk_size=64)
+    assert (await adapter.download_range(stored.key, start=190, end=255)).data == exact[190:]

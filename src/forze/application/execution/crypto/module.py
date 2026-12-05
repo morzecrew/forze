@@ -25,7 +25,7 @@ from forze.application.contracts.crypto import (
 )
 from forze.application.contracts.deps import DepKey, Deps
 from forze.application.integrations.crypto import DeterministicFieldCipher, Keyring
-from forze.base.crypto import Aead
+from forze.base.crypto import DEFAULT_MAX_CHUNK_SIZE, Aead
 
 # ----------------------- #
 
@@ -59,6 +59,11 @@ class CryptoDepsModule:
     enc_cache_max: int = 1024
     """Maximum active data keys / tenant→key entries the keyring keeps (LRU). Bounds
     memory in deployments with many distinct tenants/keys; eviction just re-fetches."""
+
+    max_chunk_size: int = DEFAULT_MAX_CHUNK_SIZE
+    """Largest declared chunk size the keyring reads from a chunked stream (see
+    :class:`Keyring.max_chunk_size`). Raise it only to read objects written with a larger
+    chunk."""
 
     deterministic_root: bytes | None = attrs.field(default=None, repr=False)
     """Stable root secret (>= 32 bytes) enabling searchable (deterministic) fields.
@@ -95,6 +100,7 @@ class CryptoDepsModule:
             decrypt_cache_max=self.decrypt_cache_max,
             enc_cache_max=self.enc_cache_max,
             dek_ttl_seconds=self.dek_ttl_seconds,
+            max_chunk_size=self.max_chunk_size,
         )
 
         deps: dict[DepKey[Any], Any] = {

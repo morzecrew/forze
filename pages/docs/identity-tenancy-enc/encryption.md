@@ -69,7 +69,8 @@ keys, swap the directory (see [Per-tenant keys](#per-tenant-keys-byok) below).
     run the full field-encryption path — declared fields are sealed in `MockState`
     and every read decrypts, with the real `Keyring` enforcing the same key-ownership
     policy as production. That makes the mock's *policy* conformant; it does not make
-    a mock-backed deployment secure.
+    a mock-backed deployment secure. A [production posture](../running-in-prod/production-posture.md)
+    refuses a boot that wires it, named `key_management:mock`.
 
 ## Where data gets encrypted
 
@@ -84,7 +85,9 @@ what needs it — at a glance:
 | Idempotency result | the cached return value | whole result | at rest |
 
 Not encrypted: the **inbox** (dedup state) and the general **cache** (except a
-search route's result snapshots, sealed automatically). The full surface — reach,
+search route's result snapshots and a field-encrypting document's cached body, both sealed
+automatically). Durable runs, steps and events, Temporal payloads, rotating credentials,
+TOTP secrets and SQLite stores are sealed too. The full surface — reach,
 searchability, AAD binding, per-tenant keys, and the fail-closed code per surface
 — is the [encryption reference](../reference/encryption-matrix.md). The rest of this
 page is the per-surface detail.
@@ -115,9 +118,13 @@ can't be copied between rows — it applies only to randomized fields, never
 searchable ones (whose ciphertext must stay record-independent to compare).
 
 By default the read path **tolerates plaintext** in a sealed field, so you can
-enable encryption on a live table and backfill without downtime. That tolerance
-is also a fail-open hole once the backfill is done — a ciphertext swapped for
-chosen plaintext would be accepted. Set `reject_plaintext=True` on the policy
+enable encryption on a live table and backfill without downtime. The one value it
+never takes as plaintext is a searchable value shaped like its ciphertext — base64
+of at least 17 bytes, not hex digits alone — that fails to authenticate: that is
+ciphertext under another root, tenant or field, and the read raises. Rewrite
+legacy plaintext of that shape before upgrading (or before marking the field
+`searchable`). The tolerance is also a fail-open hole once the backfill is done —
+a ciphertext swapped for chosen plaintext would be accepted. Set `reject_plaintext=True` on the policy
 after backfill: a non-ciphertext (or unauthentic searchable) value in a sealed
 field then raises `core.crypto.plaintext_rejected` on read, and id-bound
 ciphertext stops accepting the legacy pre-binding fallback.
@@ -188,7 +195,11 @@ S3StorageConfig(bucket="uploads", encrypt=True)
 
 The flag covers streaming too: `upload_stream` seals the object chunk by chunk
 in bounded memory, and `download_range` on such an object decrypts only the
-chunks the range covers. An object uploaded whole is a single sealed blob, so it
+chunks the range covers. A chunk holds at most 64 MiB (`chunk_size` defaults to
+1 MiB), and a read refuses an object whose header declares more with
+`core.crypto.chunked_bad_chunk_size`. To read an object written with a larger
+chunk, raise `max_chunk_size` on `CryptoDepsModule` (or the `Keyring`) to cover
+it. An object uploaded whole is a single sealed blob, so it
 cannot be sliced — read it back whole, via `download` or `download_stream`.
 
 ### Outbox and inbox

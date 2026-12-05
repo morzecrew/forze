@@ -61,6 +61,7 @@ def test_keyring_cache_and_ttl_knobs_are_forwarded() -> None:
         dek_ttl_seconds=30.0,
         decrypt_cache_max=16,
         enc_cache_max=8,
+        max_chunk_size=128 << 20,
     )
     keyring = context_from_modules(module).deps.provide(KeyringDepKey)
 
@@ -68,6 +69,7 @@ def test_keyring_cache_and_ttl_knobs_are_forwarded() -> None:
     assert keyring.dek_ttl_seconds == 30.0
     assert keyring.decrypt_cache_max == 16
     assert keyring.enc_cache_max == 8
+    assert keyring.max_chunk_size == 128 << 20
 
 
 def test_keyring_defaults_match_when_knobs_unset() -> None:
@@ -77,3 +79,4 @@ def test_keyring_defaults_match_when_knobs_unset() -> None:
     assert keyring.dek_ttl_seconds is None
     assert keyring.decrypt_cache_max == 1024
     assert keyring.enc_cache_max == 1024
+    assert keyring.max_chunk_size == 64 << 20

@@ -26,10 +26,15 @@ Needs a Vault server with a KV v2 mount.
 `VaultSettings` is the mountable form of `VaultConfig`: address, token, mount points and
 namespace as a pydantic model. The address must be `https://` unless it is a loopback one
 — the token rides on every request and every response carries a secret, so `http://` to
-anything but this machine puts both on the wire. On a loopback address the client stops
-honouring `HTTP_PROXY`, since `requests` would otherwise route even a localhost request
-(and its token) through the proxy. See
+anything but this machine puts both on the wire. `VaultConfig` holds the same rule, so a
+client built without the settings model is held to it too. On a loopback address the
+client stops honouring `HTTP_PROXY`, since `requests` would otherwise route even a
+localhost request (and its token) through the proxy. See
 [connection settings](index.md#connection-settings).
+
+`verify=False` towards a remote host is for development: the config logs a warning when it
+is built, and a [production posture](../running-in-prod/production-posture.md) refuses the
+boot, named `vault_client`. Point `verify` at a CA bundle for a Vault behind a private CA.
 
 ## Wire it
 
@@ -71,7 +76,8 @@ lifecycle = LifecyclePlan.from_steps(vault_lifecycle_step())
 - **Transit** is a separate mount from KV. `VaultTransitKeyManagement` is the KMS
   backend for [envelope encryption](../identity-tenancy-enc/encryption.md) (the KEK never
   leaves Vault), `VaultTransitTenantProvisioner` creates a tenant's Transit key
-  on onboarding, and `VaultTransitSigner` signs JWTs without the private key leaving
+  on onboarding (its `key_type` takes the types `hvac` can create, and refuses any
+  other when constructed), and `VaultTransitSigner` signs JWTs without the private key leaving
   Vault: `RS256` with an `rsa-2048` (or larger) key, `ES256` with `ecdsa-p256`, and
   `EdDSA` with `ed25519`, whose public key the JWKS serves as an `OKP` key.
 - **Rotating a signing key in place** (`transit/keys/<k>/rotate`):

@@ -27,6 +27,7 @@ import attrs
 from forze.application.contracts.crypto import DataKey, KeyManagementPort, KeyRef
 from forze.base.crypto import (
     DEFAULT_CHUNK_SIZE,
+    DEFAULT_MAX_CHUNK_SIZE,
     Aead,
     AesGcmAead,
     chunk_frame_stride,
@@ -69,6 +70,16 @@ class ArchiveSealer:
     key_ref: KeyRef | None = None
     aead: Aead = attrs.field(factory=AesGcmAead)
     chunk_size: int = DEFAULT_CHUNK_SIZE
+
+    # ....................... #
+
+    def __attrs_post_init__(self) -> None:
+        if not 1 <= self.chunk_size <= DEFAULT_MAX_CHUNK_SIZE:
+            raise exc.configuration(
+                f"ArchiveSealer chunk_size must be in [1, {DEFAULT_MAX_CHUNK_SIZE}], "
+                f"got {self.chunk_size}",
+                code="core.crypto.chunked_bad_chunk_size",
+            )
 
     # ....................... #
 
@@ -131,10 +142,18 @@ class ArchiveCipher:
     # ....................... #
 
     def open(self, path: Path, *, base_aad: str) -> Iterator[bytes]:
-        """Yield the decrypted bytes of a sealed file, one frame's worth at a time."""
+        """Yield the decrypted bytes of a sealed file, one frame's worth at a time.
+
+        Each frame is bounded by :attr:`chunk_size`, so an importer builds this cipher with the
+        chunk size the archive's manifest records.
+        """
 
         return _decrypt_frames(
-            path, aead=self.aead, dek=self.dek, base_aad=base_aad.encode("utf-8")
+            path,
+            aead=self.aead,
+            dek=self.dek,
+            base_aad=base_aad.encode("utf-8"),
+            chunk_size=self.chunk_size,
         )
 
 
@@ -206,11 +225,14 @@ class _SealingSink:
 # ....................... #
 
 
-def _decrypt_frames(path: Path, *, aead: Aead, dek: bytes, base_aad: bytes) -> Iterator[bytes]:
+def _decrypt_frames(
+    path: Path, *, aead: Aead, dek: bytes, base_aad: bytes, chunk_size: int
+) -> Iterator[bytes]:
     """Yield the decrypted bytes of an ``FZEc``-sealed file, streaming and bounded-memory.
 
     A file whose stream ends before an ``is_final`` frame is a truncated archive and raises rather
-    than returning a short read — the reader never treats a cut-off stream as complete.
+    than returning a short read — the reader never treats a cut-off stream as complete. A frame
+    declaring more ciphertext than *chunk_size* can hold is refused before it is buffered.
     """
 
     buf = bytearray()
@@ -226,7 +248,7 @@ def _decrypt_frames(path: Path, *, aead: Aead, dek: bytes, base_aad: bytes) -> I
 
             while True:
                 view = cast("bytes", buf)  # runtime-safe: the parsers only read, never mutate
-                stride = chunk_frame_stride(view, 0)
+                stride = chunk_frame_stride(view, 0, chunk_size=chunk_size)
 
                 if stride is None or stride > len(buf):
                     break

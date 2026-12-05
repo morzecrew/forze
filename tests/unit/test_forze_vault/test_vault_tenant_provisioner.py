@@ -1,5 +1,6 @@
 """Unit tests for the Vault Transit tenant provisioner + create/delete-key client methods."""
 
+from typing import get_args
 from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
@@ -7,12 +8,15 @@ import pytest
 
 pytest.importorskip("hvac")
 
+import hvac
+from hvac.constants.transit import ALLOWED_KEY_TYPES
 from hvac.exceptions import InvalidPath, VaultError
 
 from forze.application.contracts.crypto import TenantTemplateKeyDirectory
 from forze.application.contracts.tenancy import TenantIdentity
-from forze.base.exceptions import CoreException
+from forze.base.exceptions import CoreException, ExceptionKind
 from forze_vault import VaultTransitTenantProvisioner
+from forze_vault.adapters.tenant_provisioner import VaultTransitKeyType
 from forze_vault.kernel.client import VaultClient, VaultClientPort, VaultConfig
 
 # ----------------------- #
@@ -50,6 +54,23 @@ async def test_client_create_key_wraps_vault_errors() -> None:
 
     with pytest.raises(CoreException):
         await client.transit_create_key("tenant-1", key_type="aes256-gcm96")
+
+
+async def test_client_create_key_reports_a_type_hvac_refuses_as_configuration() -> None:
+    """hvac validates the type before any request, so the refusal is a fixed fact about the
+    configuration, not a fault another attempt could clear."""
+
+    client = VaultClient(config=_config())
+    client._client = hvac.Client(url="http://127.0.0.1:8200", token="t")
+
+    with pytest.raises(CoreException) as caught:
+        await client.transit_create_key("tenant-1", key_type="aes128-gcm96")
+
+    assert caught.value.kind is ExceptionKind.CONFIGURATION
+
+
+def test_every_offered_key_type_is_one_hvac_creates() -> None:
+    assert set(get_args(VaultTransitKeyType)) <= set(ALLOWED_KEY_TYPES)
 
 
 async def test_client_delete_key_enables_deletion_first() -> None:
@@ -115,6 +136,13 @@ async def test_provision_honours_custom_key_type() -> None:
     client.transit_create_key.assert_awaited_once_with(
         f"tenant-{tenant.tenant_id}", key_type="ecdsa-p256"
     )
+
+
+def test_provisioner_refuses_a_key_type_it_cannot_create() -> None:
+    with pytest.raises(CoreException, match="aes128-gcm96") as caught:
+        _provisioner(MagicMock(spec=VaultClientPort), key_type="aes128-gcm96")
+
+    assert caught.value.kind is ExceptionKind.CONFIGURATION
 
 
 async def test_deprovision_is_noop_by_default() -> None:
