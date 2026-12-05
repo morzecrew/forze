@@ -48,6 +48,9 @@ class RoutedFirestoreClient(
     secret_ref_for_tenant: Callable[[UUID], SecretRef] | Mapping[UUID, SecretRef]
     tenant_provider: Callable[[], UUID | None]
     max_cached_tenants: int = 100
+    allow_insecure_emulator: bool = False
+    """Passed to each tenant's :class:`FirestoreClient`: accept a non-loopback
+    ``FIRESTORE_EMULATOR_HOST``, reached without TLS or credentials."""
     creds_type: type[BaseModel] = attrs.field(
         default=FirestoreRoutingCredentials,
         init=False,
@@ -72,7 +75,7 @@ class RoutedFirestoreClient(
         tenant_id: UUID,
         creds: FirestoreRoutingCredentials,
     ) -> FirestoreClient:
-        client = FirestoreClient()
+        client = FirestoreClient(allow_insecure_emulator=self.allow_insecure_emulator)
 
         await client.initialize(
             project_id=creds.project_id,

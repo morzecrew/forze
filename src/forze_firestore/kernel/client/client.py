@@ -1,10 +1,13 @@
 """Firestore async client with context-bound transactions."""
 
 import asyncio
+import os
 from collections.abc import AsyncGenerator, Mapping, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
 from contextvars import ContextVar
+from ipaddress import ip_address
 from typing import Any, final
+from urllib.parse import urlsplit
 
 import attrs
 from google.cloud.firestore_v1 import (
@@ -40,6 +43,48 @@ document being at most 1 MiB, so neither limit binds a batch of names. The bound
 call holds in flight: at most 100 documents (100 MiB at the document maximum, about 100 KiB
 for identity rows), for one more round trip per hundred ids.
 """
+
+
+def _check_emulator_host(host: str, *, allow_insecure: bool) -> None:
+    """Accept a ``FIRESTORE_EMULATOR_HOST`` the SDK may reach without TLS or credentials.
+
+    The SDK reaches whatever host the variable names in plaintext, with anonymous
+    credentials, so only a loopback host is accepted on its own; another host needs
+    *allow_insecure* and is accepted with a warning.
+
+    :raises CoreException: ``configuration`` for a host that is not loopback.
+    """
+
+    try:
+        hostname = urlsplit(host if "://" in host else f"//{host}").hostname or ""
+        loopback = hostname == "localhost" or ip_address(hostname).is_loopback
+
+    except ValueError:
+        loopback = False
+
+    if loopback:
+        return
+
+    if not allow_insecure:
+        raise exc.configuration(
+            f"FIRESTORE_EMULATOR_HOST names {host!r}, which is not a loopback address; the "
+            "client would reach it without TLS or credentials. Unset it, or construct "
+            "FirestoreClient(allow_insecure_emulator=True) to reach it as an emulator.",
+            code="firestore_emulator_cleartext",
+            details={"emulator_host": host},
+        )
+
+    logger.warning(
+        "firestore.insecure_emulator",
+        emulator_host=host,
+        detail=(
+            "allow_insecure_emulator is set: FIRESTORE_EMULATOR_HOST is reached without TLS "
+            "or credentials; never set it for a real service"
+        ),
+    )
+
+
+# ....................... #
 
 
 def _snapshot_to_dict(snapshot: Any) -> JsonDict:
@@ -128,6 +173,12 @@ class _PendingFirestoreTx:
 class FirestoreClient(FirestoreClientPort):
     """Firestore client with re-entrant transaction scopes."""
 
+    allow_insecure_emulator: bool = attrs.field(default=False, kw_only=True)
+    """Accept a non-loopback ``FIRESTORE_EMULATOR_HOST``, which the SDK reaches without TLS
+    or credentials, with a warning at startup. A loopback host is always accepted; another
+    one is refused unless this is set. Meant for an emulator on another host, such as a
+    compose service."""
+
     __client: AsyncClient | None = attrs.field(default=None, init=False)
     __project_id: str | None = attrs.field(default=None, init=False)
     __database_id: str | None = attrs.field(default=None, init=False)
@@ -169,11 +220,18 @@ class FirestoreClient(FirestoreClientPort):
         ``lazy_transaction`` (default ``True``) defers ``_begin`` until the first
         operation inside a transaction scope; set ``False`` to begin eagerly at
         scope entry.
+
+        :raises CoreException: ``configuration`` when ``FIRESTORE_EMULATOR_HOST`` names
+            a host that is not loopback and :attr:`allow_insecure_emulator` is unset.
         """
 
         async with self.__init_lock:
             if self.__client is not None:
                 return
+
+            # Read by the SDK too, as it builds the client below.
+            if (host := os.environ.get("FIRESTORE_EMULATOR_HOST")) is not None:
+                _check_emulator_host(host, allow_insecure=self.allow_insecure_emulator)
 
             self.__project_id = project_id
             self.__database_id = database

@@ -27,6 +27,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **BigQuery authenticates for a `BIGQUERY_EMULATOR_HOST` that is not loopback,** and refuses a plaintext one. **Breaking:** for an emulator on another host, set `allow_insecure_emulator=True` on `BigQueryConfig` or `BigQuerySettings`; startup then logs a warning.
 
+- **Firestore refuses a `FIRESTORE_EMULATOR_HOST` that is not loopback,** which the SDK reaches without TLS or credentials. **Breaking:** for an emulator on another host, construct `FirestoreClient(allow_insecure_emulator=True)` (also on `RoutedFirestoreClient` and `FirestoreSettings`); startup then logs a warning.
+
 ## [0.27.0] - 2026-12-05
 
 ### Added
