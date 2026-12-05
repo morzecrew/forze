@@ -41,6 +41,12 @@ class GCSSettings(BaseModel):
     """Identity used to sign URLs when the runtime credential cannot sign for itself —
     the case on every metadata-server credential, which has no private key."""
 
+    allow_insecure_emulator: bool = False
+    """Reach a ``STORAGE_EMULATOR_HOST`` on another host as an emulator, without TLS
+    verification or credentials. Passed to ``GCSClient(allow_insecure_emulator=...)`` rather
+    than through :attr:`config`, so a production posture can refuse it; a loopback emulator
+    needs no flag."""
+
     # ....................... #
 
     def require_project_id(self) -> str:

@@ -49,6 +49,12 @@ class BigQuerySettings(BaseModel):
     poll_interval: timedelta | None = None
     insert_batch_size: int | None = None
 
+    allow_insecure_emulator: bool = False
+    """Reach a ``BIGQUERY_EMULATOR_HOST`` on another host as an emulator, without
+    credentials. Passed to ``BigQueryClient(allow_insecure_emulator=...)`` rather than
+    through :attr:`config`, so a production posture can refuse it; a loopback emulator needs
+    no flag."""
+
     # ....................... #
 
     def require_project_id(self) -> str:

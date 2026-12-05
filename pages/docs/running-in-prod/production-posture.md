@@ -142,6 +142,12 @@ The finding is collected however the wiring is passed: from an `AuthnDepsModule`
 `build_runtime` as a module, and from the gate it registers on each route, so wiring handed over
 as built `Deps`, as the identity presets build it, is covered too.
 
+A Google Cloud client constructed with `allow_insecure_emulator=True` is one as well: it reaches
+an emulator on another host without TLS or credentials, so it warns at startup, and under a
+production posture the boot is refused, named `gcp_kms_client`, `gcs_client`, `bigquery_client`
+or `firestore_client`. The tenant-routed GCS, BigQuery and Firestore clients report the same
+names.
+
 `MockKeyManagement`, the test key backend from `forze_mock`, protects nothing, so under a
 production posture it refuses the boot, named `key_management:mock`. It is found however it is
 wired: through `MockDepsModule`, through `CryptoDepsModule(kms=...)`, or as built `Deps`. A real

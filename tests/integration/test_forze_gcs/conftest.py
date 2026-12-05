@@ -2,6 +2,7 @@
 
 import os
 import shutil
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 import pytest
@@ -18,6 +19,9 @@ from forze_gcs.kernel.client.client import GCSClient
 FAKE_GCS_IMAGE = "fsouza/fake-gcs-server:latest"
 FAKE_GCS_PORT = 4443
 TEST_PROJECT_ID = "forze-gcs-test"
+
+_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+
 
 
 def _ensure_docker() -> None:
@@ -62,7 +66,9 @@ def fake_gcs_container():
 @pytest_asyncio.fixture(scope="function")
 async def gcs_client(fake_gcs_container: str) -> GCSClient:
     """Provides an initialized GCS client connected to fake-gcs-server."""
-    client = GCSClient()
+    # A remote Docker host serves the plaintext emulator on a non-loopback address.
+    host = urlsplit(fake_gcs_container).hostname
+    client = GCSClient(allow_insecure_emulator=host not in _LOOPBACK_HOSTS)
     _ = fake_gcs_container
     await client.initialize(TEST_PROJECT_ID)
 

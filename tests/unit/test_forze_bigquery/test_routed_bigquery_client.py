@@ -1,6 +1,7 @@
 """Unit tests for :class:`~forze_bigquery.kernel.client.RoutedBigQueryClient`."""
 
 import json
+import os
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import UUID
@@ -77,7 +78,7 @@ async def test_routed_bigquery_eviction() -> None:
 
     instances: list[MagicMock] = []
 
-    def _make_client() -> MagicMock:
+    def _make_client(**_: object) -> MagicMock:
         inst = MagicMock()
         inst.initialize = AsyncMock()
         inst.close = AsyncMock()
@@ -158,6 +159,44 @@ async def test_routed_bigquery_inline_json_temp_file_removed_on_eviction() -> No
     await routed.close()
     for path in temp_paths:
         assert not Path(path).exists()
+
+
+@pytest.mark.asyncio
+async def test_routed_bigquery_removes_the_inline_key_file_when_a_tenant_client_is_refused() -> (
+    None
+):
+    secrets = _MemSecrets({_T1: {"project_id": "p1", "service_account_json": _SA_JSON}})
+    temp_paths: list[str] = []
+
+    def _track_credential_file(creds, *, prefix: str):
+        credential_path = _credential_file_for_init(creds, prefix=prefix)
+        if credential_path.owned and credential_path.path is not None:
+            temp_paths.append(credential_path.path)
+        return credential_path
+
+    routed = RoutedBigQueryClient(
+        secrets=secrets,
+        secret_ref_for_tenant=_ref,
+        tenant_provider=lambda: _T1,
+        max_cached_tenants=1,
+    )
+    await routed.startup()
+
+    with (
+        patch(
+            "forze_bigquery.kernel.client.routed_client.credential_file_for_init",
+            side_effect=_track_credential_file,
+        ),
+        patch.dict(os.environ, {"BIGQUERY_EMULATOR_HOST": "http://bq-emulator:9050"}),
+    ):
+        with pytest.raises(CoreException) as caught:
+            await routed.health()
+
+    assert caught.value.code == "bigquery_emulator_cleartext"
+    assert temp_paths
+    assert not Path(temp_paths[0]).exists()
+
+    await routed.close()
 
 
 @pytest.mark.asyncio

@@ -22,6 +22,11 @@ class FirestoreSettings(BaseModel):
     """Firestore's own name for the unnamed database. A project with several databases
     names the one this process talks to; the parentheses are part of the value."""
 
+    allow_insecure_emulator: bool = False
+    """Accept a ``FIRESTORE_EMULATOR_HOST`` on another host, reached without TLS or
+    credentials. Passed to ``FirestoreClient(allow_insecure_emulator=...)`` rather than to
+    the lifecycle step; a loopback emulator needs no flag."""
+
     # ....................... #
 
     def require_project_id(self) -> str:

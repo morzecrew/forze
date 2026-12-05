@@ -10,9 +10,10 @@ from gcloud.aio.storage import Storage
 from pydantic import BaseModel
 
 from forze.application.contracts.secrets import SecretRef, SecretsPort
+from forze.application.execution import WiringFinding
 from forze.application.integrations.storage import RoutedObjectStorageClientBase
 
-from .client import GCSClient
+from .client import INSECURE_EMULATOR_FINDING, GCSClient
 from .port import GCSClientPort
 from .routing_credentials import (
     GCSRoutingCredentials,
@@ -41,6 +42,10 @@ class RoutedGCSClient(RoutedObjectStorageClientBase[GCSClient], GCSClientPort):
     tenant_provider: Callable[[], UUID | None]
     client_config: GCSConfig | None = None
     max_cached_tenants: int = 100
+    allow_insecure_emulator: bool = attrs.field(default=False, on_setattr=attrs.setters.frozen)
+    """Passed to each tenant's :class:`GCSClient`: reach a non-loopback
+    ``STORAGE_EMULATOR_HOST`` as an emulator. A finding a production posture refuses
+    (:meth:`posture_findings`)."""
     creds_type: type[BaseModel] = attrs.field(default=GCSRoutingCredentials, init=False)
     backend: str = attrs.field(default="GCS", init=False)
     credential_file_prefix: str = attrs.field(default="forze-gcs-", init=False)
@@ -57,20 +62,34 @@ class RoutedGCSClient(RoutedObjectStorageClientBase[GCSClient], GCSClientPort):
         tenant_id: UUID,
         creds: GCSRoutingCredentials,
     ) -> GCSClient:
-        client = GCSClient()
+        client = GCSClient(allow_insecure_emulator=self.allow_insecure_emulator)
         credential_path = credential_file_for_init(
             creds,
             prefix=self.credential_file_prefix,
         )
 
-        await client.initialize(
-            creds.project_id,
-            service_file=credential_path.path,
-            service_file_owned=credential_path.owned,
-            config=self.client_config,
-        )
+        # A refused client never takes the key file over, so it is removed here.
+        try:
+            await client.initialize(
+                creds.project_id,
+                service_file=credential_path.path,
+                service_file_owned=credential_path.owned,
+                config=self.client_config,
+            )
+
+        except BaseException:
+            credential_path.release()
+            raise
 
         return client
+
+    # ....................... #
+
+    def posture_findings(self) -> tuple[WiringFinding, ...]:
+        """The tenant clients' :data:`~.client.INSECURE_EMULATOR_FINDING` when
+        :attr:`allow_insecure_emulator` is set."""
+
+        return (INSECURE_EMULATOR_FINDING,) if self.allow_insecure_emulator else ()
 
     @asynccontextmanager
     async def client(self) -> AsyncGenerator[Storage]:

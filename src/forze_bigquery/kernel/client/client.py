@@ -9,13 +9,16 @@ import math
 import os
 from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
 from datetime import timedelta
-from typing import Any, TypeVar, final
+from ipaddress import ip_address
+from typing import Any, Final, TypeVar, final
+from urllib.parse import urlsplit, urlunsplit
 
 import attrs
 from aiohttp import ClientSession
 from gcloud.aio.bigquery import Job, Table, query_response_to_dict
 from pydantic import BaseModel
 
+from forze.application.execution import WiringFinding
 from forze.application.execution.resilience.read_retry import retry_read
 from forze.base.exceptions import exc
 from forze.base.primitives import JsonDict
@@ -37,6 +40,79 @@ T = TypeVar("T")
 
 _MAX_INSERT_ERRORS = 50
 
+_API_ROOT = "https://www.googleapis.com/bigquery/v2"
+"""The service's own API root, passed explicitly when no emulator is set: left to the
+library, ``BIGQUERY_EMULATOR_HOST`` would be read again for every job and table."""
+
+# ....................... #
+
+
+def _emulator_is_dev(api_root: str, *, allow_insecure: bool) -> bool:
+    """Whether the emulator at *api_root* is reached without credentials.
+
+    A loopback host always is, and another host only when *allow_insecure* names it an
+    emulator. Otherwise an ``https`` host keeps credentials, and a plaintext one is
+    refused: credentials cannot travel to it, and without them it is an emulator nobody
+    named.
+
+    :raises CoreException: ``configuration`` for a plaintext host that is not loopback, or
+        one that does not parse.
+    """
+
+    try:
+        parts = urlsplit(api_root if "://" in api_root else f"http://{api_root}")
+
+    except ValueError:
+        # The parser's own message quotes the address, credentials and all.
+        raise exc.configuration(
+            "BIGQUERY_EMULATOR_HOST is not a valid URL.", code="bigquery_emulator_invalid_url"
+        ) from None
+
+    host = parts.hostname or ""
+    # What a log line or an error may show: scheme and address, no credentials, path or query.
+    shown = urlunsplit((parts.scheme, parts.netloc.rpartition("@")[2], "", "", ""))
+
+    try:
+        loopback = host == "localhost" or ip_address(host).is_loopback
+
+    except ValueError:
+        loopback = False
+
+    if loopback:
+        return True
+
+    if allow_insecure:
+        logger.warning(
+            "bigquery.insecure_emulator",
+            api_root=shown,
+            detail=(
+                "allow_insecure_emulator is set: BIGQUERY_EMULATOR_HOST is reached without "
+                "credentials; never set it for a real service"
+            ),
+        )
+
+        return True
+
+    if parts.scheme == "https":
+        return False
+
+    raise exc.configuration(
+        f"BIGQUERY_EMULATOR_HOST names {shown!r}, a plaintext address on another host. "
+        "Use https, or construct BigQueryClient(allow_insecure_emulator=True) to reach it as "
+        "an emulator, without credentials.",
+        code="bigquery_emulator_cleartext",
+        details={"api_root": shown},
+    )
+
+
+INSECURE_EMULATOR_FINDING: Final = WiringFinding(
+    source="forze_bigquery",
+    target="bigquery_client",
+    rule="reaches an emulator on another host without TLS or credentials",
+)
+"""What a client constructed with ``allow_insecure_emulator=True`` reports, so a production
+posture refuses it unless an ``Exempt`` names ``bigquery_client``."""
+
 # ....................... #
 
 
@@ -45,6 +121,15 @@ _MAX_INSERT_ERRORS = 50
 class BigQueryClient(BigQueryClientPort):
     """Async BigQuery client backed by :mod:`gcloud.aio.bigquery`."""
 
+    allow_insecure_emulator: bool = attrs.field(
+        default=False, kw_only=True, on_setattr=attrs.setters.frozen
+    )
+    """Reach a non-loopback ``BIGQUERY_EMULATOR_HOST`` as an emulator, without credentials,
+    with a warning at startup and a finding a production posture refuses
+    (:meth:`posture_findings`). A loopback host is always reached that way. Without this,
+    another ``https`` host keeps credentials, and another ``http`` host is refused. Meant
+    for an emulator on another host, such as a compose service."""
+
     __project_id: str | None = attrs.field(default=None, init=False)
     __config: BigQueryConfig | None = attrs.field(default=None, init=False)
     __credential_path: OwnedTempPath = attrs.field(
@@ -52,6 +137,7 @@ class BigQueryClient(BigQueryClientPort):
         init=False,
     )
     __api_root: str | None = attrs.field(default=None, init=False)
+    __api_is_dev: bool = attrs.field(default=False, init=False)
     __session: Any = attrs.field(default=None, init=False)
     __init_lock: asyncio.Lock = attrs.field(factory=asyncio.Lock, init=False)
 
@@ -65,7 +151,16 @@ class BigQueryClient(BigQueryClientPort):
         service_file_owned: bool = False,
         config: BigQueryConfig | None = None,
     ) -> None:
-        """Configure project, credentials, and shared HTTP session."""
+        """Configure project, credentials, and shared HTTP session.
+
+        ``BIGQUERY_EMULATOR_HOST``, when set, replaces the API root. A loopback host is
+        reached as an emulator, without credentials; another host only with
+        :attr:`allow_insecure_emulator`. Otherwise an ``https`` host keeps
+        credentials, and a plaintext one is refused.
+
+        :raises CoreException: ``configuration`` for a plaintext emulator host that is
+            not loopback and not named by :attr:`allow_insecure_emulator`.
+        """
 
         async with self.__init_lock:
             # Guard on the last-assigned field so a partial failure (e.g. session
@@ -73,18 +168,39 @@ class BigQueryClient(BigQueryClientPort):
             if self.__session is not None:
                 return
 
+            cfg = config or BigQueryConfig()
+            api_root: str | None = None
+            api_is_dev = False
+
+            if host := os.environ.get("BIGQUERY_EMULATOR_HOST"):
+                api_root = host.rstrip("/")
+                api_is_dev = _emulator_is_dev(
+                    api_root,
+                    allow_insecure=self.allow_insecure_emulator,
+                )
+
             self.__project_id = project_id
-            self.__config = config or BigQueryConfig()
+            self.__config = cfg
             self.__credential_path = OwnedTempPath(
                 path=service_file,
                 owned=service_file_owned,
             )
 
-            if host := os.environ.get("BIGQUERY_EMULATOR_HOST"):
-                self.__api_root = host.rstrip("/")
-
+            self.__api_root = api_root
+            self.__api_is_dev = api_is_dev
             self.__session = ClientSession()
             logger.trace("BigQuery client connected", project_id=project_id)
+
+    # ....................... #
+
+    def posture_findings(self) -> tuple[WiringFinding, ...]:
+        """:data:`INSECURE_EMULATOR_FINDING` when :attr:`allow_insecure_emulator` is set.
+
+        The flag lives on the client rather than its startup config so a production posture
+        sees it when the deps freeze, before anything starts.
+        """
+
+        return (INSECURE_EMULATOR_FINDING,) if self.allow_insecure_emulator else ()
 
     # ....................... #
 
@@ -116,6 +232,7 @@ class BigQueryClient(BigQueryClientPort):
                 self.__project_id = None
                 self.__config = None
                 self.__api_root = None
+                self.__api_is_dev = False
 
             errors = [e for e in (session_error, cred_error) if e is not None]
 
@@ -213,7 +330,8 @@ class BigQueryClient(BigQueryClientPort):
             project=self.__require_project_id(),
             service_file=self.__credential_path.path,
             session=self.__require_session(),
-            api_root=self.__api_root,
+            api_root=self.__api_root or _API_ROOT,
+            api_is_dev=self.__api_is_dev,
         )
 
     # ....................... #
@@ -225,7 +343,8 @@ class BigQueryClient(BigQueryClientPort):
             project=self.__require_project_id(),
             service_file=self.__credential_path.path,
             session=self.__require_session(),
-            api_root=self.__api_root,
+            api_root=self.__api_root or _API_ROOT,
+            api_is_dev=self.__api_is_dev,
         )
 
     # ....................... #
