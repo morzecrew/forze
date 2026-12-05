@@ -34,7 +34,7 @@ from forze.application.execution.context import ExecutionContext
 from forze.base.primitives import JsonDict
 
 from .export import ArchiveExporter
-from .format import data_suffix, read_rows
+from .format import archive_path, data_suffix, read_rows
 from .import_ import ArchiveImporter
 from .manifest import Manifest
 from .scope import ExportScope, TenantScope
@@ -197,7 +197,7 @@ async def _archive_projection(archive: Path) -> _ArchiveProjection:
     canonical serialization — equality as multisets of rows (identical duplicates collapse).
     """
 
-    manifest = Manifest.model_validate_json((archive / "manifest.json").read_text())
+    manifest = Manifest.model_validate_json(archive_path(archive, "manifest.json").read_text())
     codec = manifest.compression
 
     documents: dict[str, dict[str, JsonDict]] = {}
@@ -206,7 +206,7 @@ async def _archive_projection(archive: Path) -> _ArchiveProjection:
     graphs: dict[str, dict[str, JsonDict]] = {}
 
     for archive_file in manifest.files:
-        path = archive / archive_file.path
+        path = archive_path(archive, archive_file.path)
         section, rel = _split_section(archive_file.path)
 
         if rel.startswith("documents/"):

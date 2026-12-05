@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import re
 from collections.abc import AsyncIterator, Sequence
 from pathlib import Path
 from typing import Any, Literal, cast
@@ -35,7 +36,7 @@ from ._core import (
 )
 from ._crypt import ArchiveCipher, ArchiveSealer
 from ._graph import edge_create_from_row, edge_file, node_file
-from .format import Compression, data_suffix, read_blob, read_rows, verify_file
+from .format import Compression, archive_path, data_suffix, read_blob, read_rows, verify_file
 from .manifest import FORMAT_VERSION, ArchiveFile, Manifest
 from .planes import ExportPlan, plan_export
 from .report import CounterImport, DocumentImport, GraphImport, ImportReport, StorageImport
@@ -46,6 +47,7 @@ _DOCUMENTS_PREFIX = "documents/"
 _BLOBS_PREFIX = "blobs/"
 _GRAPH_PREFIX = "graph/"
 _COUNTERS_PREFIX = "counters/"
+_SHA256_HEX = re.compile(r"[0-9a-f]{64}")
 
 
 # ....................... #
@@ -305,7 +307,7 @@ class ArchiveImporter:
 
         async def keyed_creates() -> AsyncIterator[KeyedCreate[Any]]:
             async for row in read_rows(
-                src / archive_file.path,
+                archive_path(src, archive_file.path),
                 compression=compression,
                 cipher=cipher,
                 base_aad=section.file_aad(archive_file.path),
@@ -354,20 +356,28 @@ class ArchiveImporter:
 
         spec = cast("StorageSpec", entry.spec)
         command = ctx.storage.command(spec)
-        objects_dir = src / section.prefix / "blobs" / route / "objects"
+        objects = f"{section.prefix}blobs/{route}/objects/"
 
         uploaded = 0
 
         async for row in read_rows(
-            src / index_file.path,
+            archive_path(src, index_file.path),
             compression=compression,
             cipher=cipher,
             base_aad=section.file_aad(index_file.path),
         ):
             key = str(row["key"])
             sha256 = str(row["sha256"])
+
+            if _SHA256_HEX.fullmatch(sha256) is None:
+                # The object's file name is its digest, so anything else names no object.
+                raise exc.precondition(
+                    f"Archive blob index {index_file.path!r} names an object by {sha256[:16]!r}, "
+                    "which is not a SHA-256 digest."
+                )
+
             chunks = read_blob(
-                objects_dir / sha256,
+                archive_path(src, objects + sha256),
                 expected_sha256=sha256,
                 chunk_size=DEFAULT_CHUNK_SIZE,
                 cipher=cipher,
@@ -416,7 +426,7 @@ class ArchiveImporter:
 
         restored = 0
         async for row in read_rows(
-            src / archive_file.path,
+            archive_path(src, archive_file.path),
             compression=compression,
             cipher=cipher,
             base_aad=section.file_aad(archive_file.path),
@@ -512,7 +522,7 @@ class ArchiveImporter:
             create_codec = default_model_codec(node.create)
 
             async for row in read_rows(
-                src / archive_file.path,
+                archive_path(src, archive_file.path),
                 compression=compression,
                 cipher=cipher,
                 base_aad=section.file_aad(archive_file.path),
@@ -527,7 +537,7 @@ class ArchiveImporter:
             kind = Path(archive_file.path).name.removesuffix(data_suffix(compression))
 
             async for row in read_rows(
-                src / archive_file.path,
+                archive_path(src, archive_file.path),
                 compression=compression,
                 cipher=cipher,
                 base_aad=section.file_aad(archive_file.path),
@@ -578,7 +588,7 @@ async def import_archive(
 
 
 def _load_manifest(src: Path) -> Manifest:
-    path = src / "manifest.json"
+    path = archive_path(src, "manifest.json")
 
     if not path.exists():
         raise exc.precondition(
@@ -783,7 +793,7 @@ def _manifest_sections(
 
 def _verify_files(src: Path, manifest: Manifest) -> None:
     for archive_file in manifest.files:
-        verify_file(src / archive_file.path, archive_file.sha256)
+        verify_file(archive_path(src, archive_file.path), archive_file.sha256)
 
 
 # ....................... #

@@ -18,7 +18,7 @@ import gzip
 import hashlib
 import io
 from collections.abc import AsyncGenerator, AsyncIterator, Iterator
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, BinaryIO, Final, Literal, Protocol, cast
 
 import attrs
@@ -285,6 +285,52 @@ def file_sha256(path: Path) -> str:
             digest.update(chunk)
 
     return digest.hexdigest()
+
+
+# ....................... #
+
+
+def archive_path(src: Path, relative: str) -> Path:
+    """The file a manifest path names, confined to the archive directory *src*.
+
+    A manifest path is relative, ``/``-separated and canonical — no empty, ``.`` or ``..``
+    segment — which is the only form the exporter writes. Resolved, it must land exactly where
+    it reads, so no component below *src* is a link; and a path that exists must be a regular
+    file, so a device or a pipe is never opened as data. Every file an import reads comes
+    through here, so one archive cannot reach a file outside itself.
+
+    :param src: The archive directory.
+    :param relative: The path as the manifest records it.
+    :returns: The file under the resolved *src*; it may not exist yet, which
+        :func:`verify_file` reports.
+    :raises CoreException: ``precondition`` when the path is not a plain relative path, passes
+        through a link, or names something other than a regular file.
+    """
+
+    pure = PurePosixPath(relative)
+
+    if pure.is_absolute() or ".." in pure.parts or pure.as_posix() != relative:
+        raise exc.precondition(
+            f"Archive path {relative!r} is not a plain relative path inside the archive."
+        )
+
+    path = src.resolve() / relative
+
+    try:
+        resolved = path.resolve()
+
+    except (OSError, RuntimeError) as error:
+        raise exc.precondition(f"Archive path {relative!r} cannot be resolved.") from error
+
+    if resolved != path:
+        raise exc.precondition(
+            f"Archive path {relative!r} passes through a link or leaves the archive."
+        )
+
+    if path.exists() and not path.is_file():
+        raise exc.precondition(f"Archive path {relative!r} is not a regular file.")
+
+    return path
 
 
 # ....................... #
