@@ -388,7 +388,9 @@ free-text field, and no field that could carry a raw value:
   `doctor` judges.
 
 **Metric label vocabulary.** Crypto metrics may carry only these label keys: `purpose`,
-`suite`, `provider_namespace`, `operation` (issue, read, verify, recovery) and `outcome`. P2 adds
+`suite`, `provider_namespace`, `operation` (issue, read, verify, recovery), `outcome`, and `plane`
+(RFC 0103's closed set of source kinds: `fields`, `storage`, `outbox`, `queue`, `stream`, `pubsub`,
+`cache`, `idempotency`, `snapshot`, `durable`, `rotating_credential`, `temporal`). P2 adds
 the set as a core constant, `CRYPTO_METRIC_LABELS`, in `contracts/crypto`. A unit test asserts
 that every instrument a crypto module registers stays within it. `instrument_crypto`'s existing
 `forze.keyring` and `forze.crypto.path` attributes (`observability.py` :587, :610-614) are
@@ -576,7 +578,7 @@ Mapped to [RFC 0098](0098-cryptographic-resilience-program.md) §6 gate names wh
 | 10 | `ASSUMED` | The encryption matrix gains purpose, primitive-and-strength and evidence columns, written by hand in P1 and verified against census rows. A drift check is demand-gated. |
 | 11 | `ASSUMED` | `forze crypto` is one Typer group in `forze_cli`, holding this RFC's `inventory` and `doctor` and RFC 0108's `epoch`. RFC 0105's migration commands go through `forze ops`, since `forze_cli` cannot import the `forze_kits` driver. `inventory` takes `--deps` and `--specs` as `forze schema` does, makes no network call, and exits with `schema.py`'s codes. Findings are data in its output, never its exit status. It reads every source, RFC 0105's suite histogram included, from the loaded composition through core protocols, and never imports `forze_kits` or `forze_identity`. |
 | 12 | `OPEN` | Where declared retention lives: an operator file merged at export (P2's default), or a field on RFC 0100's `CryptoRequirement`. Settled by RFC 0100. |
-| 13 | `ASSUMED` | Crypto metric labels are limited to `purpose`, `suite`, `provider_namespace`, `operation` and `outcome`, held in one core constant and checked by a unit test. Counters belong to their owning RFCs. |
+| 13 | `ASSUMED` | Crypto metric labels are limited to `purpose`, `suite`, `provider_namespace`, `operation`, `outcome` and RFC 0103's closed `plane`, held in one core constant and checked by a unit test. Counters belong to their owning RFCs. |
 | 14 | `ASSUMED` | The CBOM is a rendering of the inventory's records with no extra field. Its CycloneDX version is pinned when built, and it is built on a deployment's request. |
 | 15 | `ASSUMED` | `doctor` judges where `inventory` does not: exit 0 for pass, 10 for unknown, 11 for fail. It opens connections only with `--probe`, and a probe never sends a credential. |
 
