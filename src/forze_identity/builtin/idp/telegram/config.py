@@ -9,6 +9,7 @@ from pydantic import SecretStr
 
 from forze.base.exceptions import exc
 from forze_identity.oidc import OidcIdpPreset
+from forze_identity.oidc.discovery import require_https
 
 # ----------------------- #
 
@@ -55,6 +56,9 @@ class TelegramLoginOidcConfig:
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
+        require_https(self.token_endpoint, what="Telegram token endpoint")
+        require_https(self.jwks_uri, what="JWKS URI")
+
         if self.leeway.total_seconds() <= 0:
             raise exc.configuration("Leeway must be positive")
 

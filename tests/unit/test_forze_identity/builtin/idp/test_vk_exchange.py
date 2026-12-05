@@ -8,7 +8,7 @@ import httpx
 import jwt
 import pytest
 
-from forze.base.exceptions import CoreException
+from forze.base.exceptions import CoreException, ExceptionKind
 from forze_identity.builtin.idp.vk import (
     VK_ID_OIDC_ISSUER,
     VkIdOidcConfig,
@@ -153,3 +153,26 @@ def test_vk_config_defaults() -> None:
     assert config.issuer == VK_ID_OIDC_ISSUER
     assert config.token_endpoint == "https://id.vk.ru/oauth2/auth"
     assert config.public_info_endpoint == "https://id.vk.ru/oauth2/public_info"
+
+
+@pytest.mark.parametrize("field", ["token_endpoint", "public_info_endpoint"])
+def test_vk_endpoint_overrides_must_be_https(field: str) -> None:
+    with pytest.raises(CoreException) as ei:
+        VkIdOidcConfig(
+            client_id="1",
+            redirect_uri="https://x/cb",
+            **{field: "http://id.example/endpoint"},
+        )
+
+    assert ei.value.kind is ExceptionKind.CONFIGURATION
+
+
+def test_vk_endpoint_overrides_accept_loopback_http() -> None:
+    config = VkIdOidcConfig(
+        client_id="1",
+        redirect_uri="https://x/cb",
+        token_endpoint="http://localhost:8080/token",
+        public_info_endpoint="http://localhost:8080/public_info",
+    )
+
+    assert config.token_endpoint == "http://localhost:8080/token"
