@@ -9,10 +9,13 @@ require_kms_gcp()
 import asyncio
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+from ipaddress import ip_address
 from typing import Any, final
+from urllib.parse import urlsplit
 
 import attrs
 import grpc
+from google.api_core.client_options import ClientOptions
 from google.api_core.exceptions import AlreadyExists
 from google.auth.credentials import Credentials
 from google.cloud.kms_v1.services.key_management_service import (
@@ -48,15 +51,38 @@ _DESTROYABLE_STATES = frozenset(
 # ....................... #
 
 
+def _is_local_endpoint(endpoint: str) -> bool:
+    """Whether a gRPC *endpoint* stays on this machine: a ``unix:`` socket or a loopback host.
+
+    A name counts only when it is literally ``localhost``; what another name resolves to is
+    not something a config can know.
+    """
+
+    if endpoint.startswith("unix:"):
+        return True
+
+    try:
+        host = urlsplit(f"//{endpoint}").hostname or ""
+
+        return host == "localhost" or ip_address(host).is_loopback
+
+    except ValueError:
+        return False
+
+
+# ....................... #
+
+
 @final
 @attrs.define(slots=True)
 class GcpKmsClient(GcpKmsClientPort):
     """Async GCP KMS client over ``google-cloud-kms``.
 
     :meth:`initialize` builds one long-lived async client that every operation
-    reuses until :meth:`close`. Against real GCP it uses the default secure
-    transport and application-default (or injected) credentials; against a
-    plaintext emulator (*endpoint* set) it builds an insecure gRPC channel.
+    reuses until :meth:`close`. Against real GCP, or any other *endpoint*, it uses
+    the secure transport and application-default (or injected) credentials. Only a
+    loopback or ``unix:`` endpoint, or one named an emulator by
+    :attr:`GcpKmsConfig.allow_insecure_emulator`, gets an insecure gRPC channel.
     """
 
     __client: KeyManagementServiceAsyncClient | None = attrs.field(default=None, init=False)
@@ -80,11 +106,13 @@ class GcpKmsClient(GcpKmsClientPort):
     ) -> None:
         """Open the long-lived async KMS client.
 
-        No-ops if already initialized. *endpoint* points at a plaintext
-        emulator (``host:port``, insecure gRPC); ``None`` targets real GCP with
-        the default secure transport. *credentials* is an optional
-        ``google.auth`` credentials object (``None`` = application-default);
-        it is ignored on the emulator path.
+        No-ops if already initialized. *endpoint* (``host:port``) overrides the
+        service address; ``None`` targets real GCP. A loopback or ``unix:``
+        endpoint is a plaintext emulator (insecure gRPC, no credentials), and so
+        is any other one when :attr:`GcpKmsConfig.allow_insecure_emulator` is
+        set, with a warning. Every other endpoint keeps TLS and credentials.
+        *credentials* is an optional ``google.auth`` credentials object
+        (``None`` = application-default); it is ignored on the emulator path.
         """
 
         async with self.__init_lock:
@@ -94,7 +122,19 @@ class GcpKmsClient(GcpKmsClientPort):
             cfg = config if config is not None else GcpKmsConfig()
             self.__request_timeout = cfg.request_timeout
 
-            if endpoint is not None:
+            local = endpoint is not None and _is_local_endpoint(endpoint)
+
+            if endpoint is not None and (local or cfg.allow_insecure_emulator):
+                if not local:
+                    logger.warning(
+                        "gcp_kms.insecure_emulator",
+                        endpoint=endpoint,
+                        detail=(
+                            "allow_insecure_emulator is set: the KMS endpoint is reached "
+                            "without TLS or credentials; never set it for a real service"
+                        ),
+                    )
+
                 channel = grpc.aio.insecure_channel(endpoint, options=_EMULATOR_CHANNEL_OPTS)
 
                 try:
@@ -111,6 +151,12 @@ class GcpKmsClient(GcpKmsClientPort):
 
                 self.__channel = channel
                 self.__client = client
+
+            elif endpoint is not None:
+                self.__client = KeyManagementServiceAsyncClient(
+                    credentials=credentials,
+                    client_options=ClientOptions(api_endpoint=endpoint),
+                )
 
             else:
                 self.__client = KeyManagementServiceAsyncClient(credentials=credentials)

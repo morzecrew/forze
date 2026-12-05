@@ -173,6 +173,93 @@ class TestLifecycle:
 # ....................... #
 
 
+class TestEndpoint:
+    """Which transport an ``endpoint`` gets: plaintext only for a local or named emulator."""
+
+    @staticmethod
+    def _wire(mp: pytest.MonkeyPatch) -> tuple[MagicMock, dict[str, Any]]:
+        insecure = MagicMock(return_value=MagicMock())
+        built: dict[str, Any] = {}
+
+        def _factory(**kwargs: Any) -> MagicMock:
+            built.update(kwargs)
+
+            return _gcp()
+
+        mp.setattr("forze_kms.gcp.kernel.client.client.grpc.aio.insecure_channel", insecure)
+        mp.setattr(
+            "forze_kms.gcp.kernel.client.client.KeyManagementServiceGrpcAsyncIOTransport",
+            MagicMock(),
+        )
+        mp.setattr(
+            "forze_kms.gcp.kernel.client.client.KeyManagementServiceAsyncClient",
+            _factory,
+        )
+
+        return insecure, built
+
+    async def test_a_remote_endpoint_keeps_tls_and_credentials(self) -> None:
+        credentials = MagicMock()
+        client = GcpKmsClient()
+
+        with pytest.MonkeyPatch.context() as mp:
+            insecure, built = self._wire(mp)
+            await client.initialize(endpoint="kms.internal.example:443", credentials=credentials)
+
+        insecure.assert_not_called()
+        assert built["credentials"] is credentials
+        assert built["client_options"].api_endpoint == "kms.internal.example:443"
+
+    @pytest.mark.parametrize(
+        "endpoint",
+        ["localhost:9010", "127.0.0.1:9010", "127.0.0.2:9010", "[::1]:9010", "unix:///tmp/kms"],
+    )
+    async def test_a_local_endpoint_opens_the_plaintext_emulator_channel(
+        self, endpoint: str
+    ) -> None:
+        client = GcpKmsClient()
+
+        with pytest.MonkeyPatch.context() as mp:
+            insecure, built = self._wire(mp)
+            await client.initialize(endpoint=endpoint)
+
+        insecure.assert_called_once()
+        assert insecure.call_args.args == (endpoint,)
+        assert "credentials" not in built
+
+    async def test_a_remote_emulator_is_plaintext_only_when_named_and_warns(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        spy = MagicMock()
+        monkeypatch.setattr("forze_kms.gcp.kernel.client.client.logger", spy)
+        client = GcpKmsClient()
+
+        insecure, built = self._wire(monkeypatch)
+        await client.initialize(
+            endpoint="kms-emulator:9010",
+            config=GcpKmsConfig(allow_insecure_emulator=True),
+        )
+
+        insecure.assert_called_once()
+        assert insecure.call_args.args == ("kms-emulator:9010",)
+        assert "credentials" not in built
+        spy.warning.assert_called_once()
+        assert spy.warning.call_args.args == ("gcp_kms.insecure_emulator",)
+
+    async def test_the_opt_in_changes_nothing_without_an_endpoint(self) -> None:
+        client = GcpKmsClient()
+
+        with pytest.MonkeyPatch.context() as mp:
+            insecure, built = self._wire(mp)
+            await client.initialize(config=GcpKmsConfig(allow_insecure_emulator=True))
+
+        insecure.assert_not_called()
+        assert built == {"credentials": None}
+
+
+# ....................... #
+
+
 class TestCryptoOperations:
     async def test_encrypt_wraps_under_the_named_key(self) -> None:
         inner = _gcp()

@@ -35,9 +35,10 @@ over operator-provided master keys, with no extra to install — see
 ## Settings
 
 Each cloud KMS ships its own: `AwsKmsSettings` (region, optional endpoint override,
-optional static credentials, refusing a half-set pair), `GcpKmsSettings` (emulator endpoint
-and timeout — credentials are ambient) and `YcKmsSettings` (an IAM *or* OAuth token, never
-both). See [connection settings](index.md#connection-settings).
+optional static credentials, refusing a half-set pair), `GcpKmsSettings` (endpoint
+override, emulator opt-in and timeout — credentials are ambient) and `YcKmsSettings`
+(an IAM *or* OAuth token, never both). See
+[connection settings](index.md#connection-settings).
 
 ## Wire it
 
@@ -405,6 +406,10 @@ What a `KeyRef.key_id` names, per provider:
   `access_key_id` / `secret_access_key` on `awskms_lifecycle_step`, `credentials`
   on `gcpkms_lifecycle_step`, and `iam_token` / `oauth_token` /
   `service_account_key` on `yckms_lifecycle_step`.
+- **A Google Cloud `endpoint` keeps TLS and credentials.** Only a loopback or
+  `unix:` endpoint is treated as a plaintext emulator. For an emulator on another
+  host, such as a compose service, set `allow_insecure_emulator=True` on
+  `GcpKmsConfig` (or `GcpKmsSettings`); startup then logs a warning.
 - **Rotation is transparent.** A wrapped data key is decryptable by the KMS without
   being told which version sealed it, so rotating the KEK never orphans data: new
   writes wrap under the new version while old ciphertext still decrypts. Nothing to

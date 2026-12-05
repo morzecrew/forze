@@ -22,7 +22,8 @@ class GcpKmsStartupHook(LifecycleHook):
     """Startup hook that initializes the GCP KMS client from the deps container."""
 
     endpoint: str | None = None
-    """Plaintext emulator endpoint (``host:port``); ``None`` targets real GCP."""
+    """Service address override (``host:port``); ``None`` targets real GCP. Plaintext
+    only for a loopback endpoint or with :attr:`GcpKmsConfig.allow_insecure_emulator`."""
 
     credentials: Credentials | None = attrs.field(default=None, repr=False)
     """Optional ``google.auth`` credentials; ``None`` = application-default."""
@@ -66,7 +67,8 @@ def gcpkms_lifecycle_step(
     """Build a lifecycle step for GCP KMS client init and shutdown.
 
     :param name: Step name for collision detection.
-    :param endpoint: Optional plaintext emulator endpoint (``host:port``).
+    :param endpoint: Optional service address override (``host:port``). Plaintext only
+        for a loopback endpoint or with :attr:`GcpKmsConfig.allow_insecure_emulator`.
     :param credentials: Optional ``google.auth`` credentials (``None`` = ADC).
     :param config: Optional client config.
     :returns: Lifecycle step with startup and shutdown hooks.

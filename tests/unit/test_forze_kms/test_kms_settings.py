@@ -47,6 +47,14 @@ class TestGcpKmsSettings:
         assert set(CLIENT_FIELDS) <= {field.name for field in attrs.fields(GcpKmsConfig)}
         assert set(CLIENT_FIELDS) <= set(GcpKmsSettings.model_fields)
 
+    def test_the_emulator_opt_in_reaches_the_client_config(self) -> None:
+        pytest.importorskip("google.cloud.kms")
+
+        from forze_kms.gcp.settings import GcpKmsSettings
+
+        assert GcpKmsSettings().config.allow_insecure_emulator is False
+        assert GcpKmsSettings(allow_insecure_emulator=True).config.allow_insecure_emulator
+
 
 # ....................... #
 

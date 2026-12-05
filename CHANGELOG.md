@@ -19,6 +19,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - ...
 
+### Security
+
+- **A Google Cloud KMS `endpoint` gets TLS and credentials.** Only a loopback or `unix:` endpoint is a plaintext emulator. **Breaking:** for an emulator on another host, set `allow_insecure_emulator=True` on `GcpKmsConfig` or `GcpKmsSettings`; startup then logs a warning.
+
 ## [0.27.0] - 2026-12-05
 
 ### Added
