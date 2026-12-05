@@ -27,6 +27,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Kafka `SSL` and `SASL_SSL` connect over verified TLS.** Every producer, consumer and admin client checks the broker's certificate and hostname against the system trust store, or against a PEM CA file named by the new `ssl_cafile` on `KafkaConfig` and `KafkaSettings`.
 
+### Security
+
+- **A production posture refuses `MockKeyManagement`.** A boot that wires the test key backend, through `MockDepsModule`, `CryptoDepsModule` or built `Deps`, is refused as `key_management:mock`; a demo deployment with no real data can exempt that target.
+
+- **Pool dedup keys tag connection query parameters as secrets.** A DSN's query parameters, an HTTP or inference base URL and a Socket.IO connect credential reach the in-memory key only through the one-way secret tag, as passwords already did.
+
 ## [0.27.0] - 2026-12-05
 
 ### Added

@@ -1,9 +1,11 @@
 """Tests for :mod:`forze.base.primitives.fingerprint`."""
 
+import hashlib
 import os
 import subprocess
 import sys
 import textwrap
+from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta, timezone, tzinfo
 from decimal import Decimal
 from enum import Enum, StrEnum
@@ -29,6 +31,8 @@ from forze_clickhouse.kernel.client.routing_credentials import (
     ClickHouseRoutingCredentials,
     routing_fingerprint,
 )
+from forze_http.kernel.client import routing_credentials as http_routing
+from forze_inference.http.kernel import routing_credentials as inference_routing
 
 # ----------------------- #
 
@@ -248,6 +252,78 @@ def test_connection_string_fingerprint_differs_by_query_params() -> None:
     fp_c = connection_string_fingerprint(f"{base}?dedup=bbb")
 
     assert fp_a != fp_b != fp_c
+
+
+@pytest.fixture
+def sha256_inputs(monkeypatch: pytest.MonkeyPatch) -> list[bytes]:
+    """Every input handed to ``hashlib.sha256`` while the test runs."""
+
+    seen: list[bytes] = []
+    real = hashlib.sha256
+
+    def spy(data: bytes = b"", **kwargs: object) -> object:
+        seen.append(bytes(data))
+        return real(data, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(hashlib, "sha256", spy)
+
+    return seen
+
+
+@pytest.mark.parametrize(
+    "dsn",
+    [
+        "postgresql://u@db:5432/app?sslmode=verify-full&sslpassword=hunter2-value",
+        "redis://db:6379/0?password=hunter2-value",
+        "mongodb://db:27017/app?authMechanismProperties=AWS_SESSION_TOKEN:hunter2-value",
+    ],
+)
+def test_connection_string_fingerprint_keeps_query_values_out_of_a_fast_hash(
+    dsn: str, sha256_inputs: list[bytes]
+) -> None:
+    fp = connection_string_fingerprint(dsn)
+
+    assert sha256_inputs, "the public parts are hashed"
+    assert not any(b"hunter2-value" in data for data in sha256_inputs)
+    assert "hunter2-value" not in fp
+
+
+@pytest.mark.parametrize(
+    "fingerprint",
+    [
+        lambda url: http_routing.routing_fingerprint(
+            http_routing.HttpRoutingCredentials(base_url=url)
+        ),
+        lambda url: inference_routing.routing_fingerprint(
+            inference_routing.InferenceHttpRoutingCredentials(base_url=url)
+        ),
+    ],
+    ids=["http", "inference"],
+)
+def test_an_http_base_url_stays_out_of_a_fast_hash(
+    fingerprint: Callable[[str], str], sha256_inputs: list[bytes]
+) -> None:
+    a = fingerprint("https://u:hunter2-value@api.example/v1?key=hunter2-value")
+    b = fingerprint("https://u:other@api.example/v1?key=other")
+
+    assert sha256_inputs, "the public parts are hashed"
+    assert not any(b"hunter2-value" in data for data in sha256_inputs)
+    assert a != b
+    assert a == fingerprint("https://u:hunter2-value@api.example/v1?key=hunter2-value")
+
+
+def test_connection_string_fingerprint_tells_query_values_apart() -> None:
+    base = "postgresql://u@db:5432/app?sslmode=verify-full"
+
+    assert connection_string_fingerprint(f"{base}&sslpassword=a") == (
+        connection_string_fingerprint(f"{base}&sslpassword=a")
+    )
+    assert connection_string_fingerprint(f"{base}&sslpassword=a") != (
+        connection_string_fingerprint(f"{base}&sslpassword=b")
+    )
+    assert connection_string_fingerprint(base) != connection_string_fingerprint(
+        base.replace("verify-full", "require")
+    )
 
 
 @pytest.mark.parametrize(

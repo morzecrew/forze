@@ -64,7 +64,8 @@ from forze.base.exceptions import CoreException, exc
 from forze.base.primitives import (
     HlcTimestamp,
     current_entropy_source,
-    stable_payload_fingerprint,
+    secret_dedup_fingerprint,
+    stable_json_bytes,
     utcnow,
 )
 
@@ -236,10 +237,11 @@ def _credential_key(auth: Any) -> str | None:
     cannot be taken (then the connect is authenticated on its own).
 
     No payload fingerprints too: the credential is then the handshake's cookie, header or
-    query parameter, which every namespace of one Engine.IO connection shares."""
+    query parameter, which every namespace of one Engine.IO connection shares. The payload is
+    a credential, so it is reduced by the one-way secret tag, never a fast hash."""
 
     try:
-        return stable_payload_fingerprint(auth)
+        return secret_dedup_fingerprint(stable_json_bytes(auth).decode("utf-8"))
 
     except (TypeError, ValueError):
         return None

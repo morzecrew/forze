@@ -31,15 +31,16 @@ class InferenceHttpRoutingCredentials(BaseModel):
 def routing_fingerprint(creds: InferenceHttpRoutingCredentials) -> str:
     """Stable fingerprint for tenant credential rotation.
 
-    Header values can carry credentials (``Authorization``), so they go through the one-way
-    secret KDF rather than the fast public hash.
+    Header values can carry credentials (``Authorization``), and so can the base URL
+    (userinfo, a query key), so both go through the one-way secret KDF rather than the fast
+    public hash.
     """
 
     header_items = [f"{k}:{v}" for k, v in sorted((creds.headers or {}).items())]
 
     return build_routing_fingerprint(
-        public=[creds.base_url],
-        secret=[creds.bearer_token, *header_items],
+        public=[],
+        secret=[creds.base_url, creds.bearer_token, *header_items],
     )
 
 

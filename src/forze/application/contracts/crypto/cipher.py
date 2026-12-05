@@ -9,7 +9,8 @@ Phase 0 generates a data key per value; data-key caching / reuse (one key per
 tenant per key version) is a later optimization layered above this seam.
 """
 
-from typing import final
+import inspect
+from typing import TYPE_CHECKING, final
 
 import attrs
 
@@ -24,6 +25,9 @@ from forze.base.crypto import (
 from .ports import KeyManagementPort
 from .value_objects import KeyRef
 
+if TYPE_CHECKING:
+    from forze.application.execution import WiringFinding
+
 # ----------------------- #
 
 
@@ -37,6 +41,16 @@ class EnvelopeCipher:
 
     aead: Aead
     """Local authenticated cipher applied under each data key."""
+
+    # ....................... #
+
+    def posture_findings(self) -> tuple["WiringFinding", ...]:
+        """The key backend's own posture findings, so a production posture judges the backend
+        however this cipher is wired, built ``Deps`` included."""
+
+        report = getattr(self.kms, "posture_findings", None)
+
+        return tuple(report()) if inspect.ismethod(report) else ()
 
     # ....................... #
 

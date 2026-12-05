@@ -241,9 +241,10 @@ def gcp_credential_dedup_tag(
 def connection_string_fingerprint(dsn: str) -> str:
     """Fingerprint a connection URL/DSN for LRU dedup.
 
-    Includes scheme, the full host list, path, username, sorted query parameters,
-    and a one-way password tag when a password is present in the URI (the raw
-    password is never stored).
+    Includes scheme, the full host list, path and username, plus one-way tags for the
+    password and the sorted query parameters. Query parameters are tagged like the
+    password because a DSN can carry a credential there (``password``, ``sslpassword``,
+    a session token), and neither reaches a fast hash.
 
     The host list is taken from the raw netloc (after stripping any
     ``user:pass@`` userinfo) rather than ``parsed.hostname``/``parsed.port``:
@@ -256,7 +257,7 @@ def connection_string_fingerprint(dsn: str) -> str:
     parsed = urlparse(dsn)
     query = parse_qs(parsed.query)
     # All query parameters (sslmode, options, …) are canonicalized here; no
-    # need to also list any individually below.
+    # need to also list any individually below. Tagged as a secret: any may be one.
     query_canonical = "&".join(f"{key}={query[key][0]}" for key in sorted(query))
 
     # Authority after any userinfo; ``rpartition`` matches how urllib splits the
@@ -269,9 +270,8 @@ def connection_string_fingerprint(dsn: str) -> str:
             hosts,
             parsed.path or "",
             parsed.username or "",
-            query_canonical,
         ],
-        secret=[parsed.password],
+        secret=[parsed.password, query_canonical],
     )
 
 

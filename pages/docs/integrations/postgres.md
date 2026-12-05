@@ -45,6 +45,10 @@ pg_settings.dsn      # SecretStr("postgresql://postgres:@db.internal:5432/orders
 pg_settings.config   # PostgresConfig, from the pool fields that are set
 ```
 
+With `ssl=True`, libpq verifies the server against `~/.postgresql/root.crt` unless
+`PGSSLROOTCERT` names another CA file; `PGSSLROOTCERT=system` (libpq 16 or later) uses the system
+trust store. If the file is missing and `PGSSLROOTCERT` is unset, the connection is refused.
+
 A plain `BaseModel`, not a `BaseSettings`: mount it on your own root settings class, which
 owns the environment prefix and delimiter. `host` has no default — an unset one raises a
 configuration error naming the setting rather than connecting to whatever is on localhost.
