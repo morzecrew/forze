@@ -7241,7 +7241,11 @@ because one shared conformance battery asserts them against each:</p>
 <li>an untouched counter reads as <strong>0</strong>, so the first <code>incr()</code> returns 1;</li>
 <li>values are <strong>signed 64-bit</strong>. An allocation or reset that would leave that range is
   refused and the stored value is unchanged — never wrapped, never clamped. A <code>reset</code>
-  is checked before it is stored, so it cannot succeed and break the <em>next</em> allocation;</li>
+  is checked before it is stored, so it cannot succeed and break the <em>next</em> allocation.
+  A step (<code>by</code>, <code>size</code>) outside the range is refused too, even when the sum would land
+  inside. A value or step must be a Python <code>int</code>, so a <code>bool</code>, a <code>float</code> or a numpy
+  integer, such as <code>reset(True)</code>, <code>incr(by=1.5)</code> or <code>decr(by=True)</code>, is refused
+  (<code>precondition</code>) on every backend (convert a numpy value with <code>int(...)</code> first);</li>
 <li>counters are <strong>not</strong> required to be non-negative: <code>decr</code> below zero is legal, and a
   negative <code>by</code> is an ordinary decrease;</li>
 <li><code>incr(by=0)</code> returns the current value without moving it — the one read the port offers.
@@ -7252,7 +7256,10 @@ because one shared conformance battery asserts them against each:</p>
 that accepts allocations no real store can hold certifies bugs instead of catching them.
 One residue is deliberate and worth knowing — when an <em>allocation</em> (not a reset) crosses
 the boundary, the refusal comes from the store itself, so its error kind is the backend's
-own. What is uniform is that it refuses and changes nothing.</p>
+own. What is uniform is that it refuses and changes nothing. A second residue is a known
+gap, not a choice: Postgres, Redis and Mongo leave a step out of range to the store, which
+refuses it with its own kind. The mock, Firestore and SQLite refuse it with
+<code>counter_value_out_of_range</code>.</p>
 <p>Allocations also <strong>never join the caller's transaction</strong> — on every backend (Redis,
 Postgres, Mongo, Firestore, SQLite) the statement runs on its own connection, so a rolled-back
 transaction does not hand the number back. A sequence that could roll back would
