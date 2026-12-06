@@ -43,6 +43,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **`AuthnDepsModule` reports crypto evidence for its secrets, built `Deps` included:** token lengths, pepper rings, shared secrets, HMAC access-token signers, Argon2id costs. A token under 32 random bytes never passes a `key_256` requirement; keys it cannot see read `unknown`. Nothing is judged unless a policy asks.
 
+- **A transport floor judges each outbound leg where its client is created, in report mode.** `ProductionPosture(transport=TransportPolicy(...))` declares it; a finding warns once per target. `enforce=True` refuses in production with `core.transport.refused`; `Exempt` a target or declare a sidecar with `LocalLeg`.
+
+- **HTTP, identity provider and served-model legs meet the transport floor.** Each httpx and JWKS leg is admitted before it connects, as is a request or redirect leaving its base URL. A policy `ca_file` or TLS 1.3 floor builds the verifying context, keeping httpx's roots unless it names a CA; proxies still apply.
+
+- **Postgres legs meet the transport floor.** Pools, tenant pools, rotation checks, wake listeners and `forze schema` are judged from the effective `sslmode`, hosts and TLS floor, undetermined where GSSAPI may replace TLS. A policy `ca_file` or TLS 1.3 floor fills `sslrootcert` and `ssl_min_protocol_version` where unset.
+
+- **MongoDB legs meet the transport floor.** The client, tenant clients and rotation checks are judged from `tls` (on by default for `mongodb+srv`) and the `tlsInsecure` and `tlsAllowInvalid*` options, without resolving SRV names. A policy `ca_file` fills `tlsCAFile` on a TLS leg that sets none.
+
+- **Redis legs meet the transport floor.** Clients and tenant clients are judged from the `rediss`/`unix` scheme and the `ssl_cert_reqs`, `ssl_check_hostname`, `ssl_min_version` and verify-flag options. A policy `ca_file` or TLS 1.3 floor fills `ssl_ca_certs` or `ssl_min_version` where a `rediss` URL leaves it unset.
+
+- **KMS and Vault legs meet the transport floor.** AWS, GCP and Yandex Cloud KMS clients and Vault's are judged before they connect, from the endpoint, the emulator setting or `verify`. A plaintext emulator off loopback is a finding. Vault takes a policy CA file where `verify` is `True`; none takes a TLS 1.3 floor.
+
 - **`forze crypto inventory --deps MODULE:ATTR [--specs ...] [--retention FILE] --json` prints a composition's crypto:** each reporting component and sealed surface with its purpose, suite, evidence level and policy findings. It reads the frozen registry only, and never prints a secret or key id.
 
 - **`CRYPTO_METRIC_LABELS` closes the label keys a crypto metric may carry:** `purpose`, `suite`, `provider_namespace`, `operation`, `outcome` and `plane`, each emitted as `forze.crypto.<key>`. The keyring counters keep `forze.keyring` and `forze.crypto.path`.
@@ -71,6 +83,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **A `*_pepper` field of `AuthnKernelConfig` and a token, API-key or recovery-code service's `pepper` hold a `PepperRing`.** **Breaking:** read `.active.secret` for the bytes; a pepper under 32 bytes raises `configuration` instead of `ValueError`.
 
+- **A Postgres connection string that does not parse fails when the client initializes,** with code `postgres_dsn_invalid` and without its text, instead of at the first query.
+
 ### Fixed
 
 - **A keyring's remembered key lookups follow the directory.** It reads the current key again before refusing an envelope's key id, and a slow lookup never replaces one that started later, so a cached or late answer does not undo a rotation or repoint.
@@ -88,6 +102,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`LocalAsymmetricSigner` refuses an RSA key under 2048 bits,** raising `configuration` when it is built.
 
 - **The Vault client follows a redirect from an `https` address only to another `https` address,** and refuses any other with `infrastructure`. **Breaking** for a Vault that redirects to `http`: serve the redirect target over `https`.
+
+- **The `authn` and `oidc` extras need PyJWT 2.15 or later,** whose key-set client does not follow a redirect away from the JWKS URI. **Breaking** for an app that pins `pyjwt` below 2.15: raise the pin to 2.15 or later.
 
 - **A CLI command whose app target fails or exits while it is imported, built or frozen prints the error's type, never its message or exit status:** `forze schema`, `forze crypto`, `forze ops` and `forze dst` exit `78`, `forze mock serve` `1` and `forze load run` `2`; `forze dst replay` skips that target's seeds.
 

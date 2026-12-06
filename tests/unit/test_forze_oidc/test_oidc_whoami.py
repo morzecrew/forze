@@ -287,7 +287,7 @@ def test_configuration_refused(kwargs: dict[str, Any], match: str) -> None:
         WhoamiSessionVerifier(config=WhoamiConfig(**{**base, **kwargs}))
 
 
-def test_factory_builds_the_verifier_once() -> None:
+def test_every_call_shares_the_one_verdict_cache() -> None:
     config = WhoamiConfig(endpoint=ENDPOINT, issuer=ISSUER, credential_style="cookie")
     factory = ConfigurableWhoamiVerifier(config=config)
     spec = AuthnSpec(name="web", enabled_methods=frozenset({"token"}))
@@ -295,4 +295,4 @@ def test_factory_builds_the_verifier_once() -> None:
     first = factory(MagicMock(), spec)
 
     assert isinstance(first, WhoamiSessionVerifier)
-    assert factory(MagicMock(), spec) is first
+    assert factory(MagicMock(), spec).cache is first.cache

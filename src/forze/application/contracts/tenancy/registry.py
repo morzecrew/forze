@@ -165,6 +165,12 @@ class TenantClientRegistry[C, R]:
         self.__fingerprint_times.pop(tenant_id, None)
         await self.__registry.evict(tenant_id)
 
+    async def evict_all(self) -> None:
+        """Evict every tenant's client; one in use is disposed when its last use ends."""
+
+        for tenant_id in self.__registry.cached_keys():
+            await self.evict(tenant_id)
+
     # ....................... #
 
     def cached_tenant_ids(self) -> tuple[UUID, ...]:

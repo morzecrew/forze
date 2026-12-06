@@ -47,6 +47,7 @@ the auth code for an `id_token` first, then run the
     VK returns on the callback:
 
     ```python
+    from forze.application.contracts.transport import transport_guard_of
     from forze_identity.oauth import generate_pkce
     from forze_identity.builtin.idp.vk import (
         VkIdOidcConfig, vk_identity_deps, exchange_authorization_code,
@@ -59,6 +60,7 @@ the auth code for an `id_token` first, then run the
     # keep the code_verifier in the session.
     tokens = await exchange_authorization_code(
         config, code=auth_code, code_verifier=code_verifier, device_id=device_id,
+        transport_guard=transport_guard_of(ctx.deps),
     )
     id_token = tokens.id_token  # opaque access/refresh stay server-side
     ```
@@ -69,6 +71,7 @@ the auth code for an `id_token` first, then run the
     from BotFather and no `device_id`:
 
     ```python
+    from forze.application.contracts.transport import transport_guard_of
     from forze_identity.oauth import generate_pkce
     from forze_identity.builtin.idp.telegram import (
         TelegramLoginOidcConfig, telegram_login_identity_deps, exchange_authorization_code,
@@ -83,6 +86,7 @@ the auth code for an `id_token` first, then run the
 
     tokens = await exchange_authorization_code(
         config, code=auth_code, code_verifier=code_verifier,
+        transport_guard=transport_guard_of(ctx.deps),
     )
     id_token = tokens.id_token
     ```

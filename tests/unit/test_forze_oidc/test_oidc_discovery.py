@@ -9,6 +9,7 @@ import pytest
 
 pytest.importorskip("jwt")
 
+from forze.application.contracts.transport import DEFAULT_TRANSPORT_GUARD
 from forze.base.exceptions import CoreException, ExceptionKind
 from forze_identity.oidc import (
     ClaimsPath,
@@ -223,7 +224,7 @@ async def test_from_issuer_fills_preset_and_keeps_metadata() -> None:
     # The document's alg list (which includes HS256) never widens the allowlist.
     assert tuple(preset.algorithms) == ("ES256",)
 
-    verifier = ConfigurableOidcIdpVerifier(preset=preset)._verifier
+    verifier = ConfigurableOidcIdpVerifier(preset=preset)._verifiers[DEFAULT_TRANSPORT_GUARD]
 
     assert verifier.claim_mapper is mapper
     assert verifier.issuer == ISSUER

@@ -35,8 +35,9 @@ def test_configurable_oidc_idp_verifier_builds_token_verifier() -> None:
 
 
 def test_verifier_and_jwks_provider_built_once_and_reused() -> None:
-    """The verifier (and its JWKS key provider) must be reused across calls, so the
-    JWKS cache spans requests instead of re-fetching per verification (amplifier)."""
+    """The verifier (and its JWKS key provider) must be reused across calls under one scope
+    guard, so the JWKS cache spans requests instead of re-fetching per verification
+    (amplifier)."""
 
     preset = OidcIdpPreset(
         issuer="https://issuer.example",
@@ -45,8 +46,9 @@ def test_verifier_and_jwks_provider_built_once_and_reused() -> None:
     )
     factory = ConfigurableOidcIdpVerifier(preset=preset)
 
-    first = factory(MagicMock(), _spec())
-    second = factory(MagicMock(), _spec())
+    ctx = MagicMock()
+    first = factory(ctx, _spec())
+    second = factory(ctx, _spec())
 
     assert first is second  # same verifier instance
     assert first.key_provider is second.key_provider  # same (caching) JWKS provider

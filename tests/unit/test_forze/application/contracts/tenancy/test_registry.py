@@ -211,3 +211,36 @@ async def test_cached_tenant_ids_tracks_fingerprint_lifecycle() -> None:
 
 async def _async_return[T](value: T) -> T:
     return value
+
+
+@pytest.mark.parametrize("guarded", [False, True])
+async def test_evict_all_reaches_a_tenant_whose_fingerprint_aged_out(guarded: bool) -> None:
+    disposed: list[str] = []
+    first, second = UUID(int=1), UUID(int=2)
+
+    async def dispose(client: str) -> None:
+        disposed.append(client)
+
+    registry: TenantClientRegistry[str, str] = TenantClientRegistry(
+        max_entries=1,
+        create=lambda tid: _async_return(f"client-{tid.int}"),
+        dispose=dispose,
+        guarded=guarded,
+    )
+    await registry.startup()
+
+    # Both tenants share one client; the second's fingerprint pushes the first's out.
+    for tenant_id in (first, second):
+        registry.set_fingerprint(tenant_id, "shared")
+
+        async with registry.use(tenant_id):
+            pass
+
+    registry.set_fingerprint(UUID(int=3), "other")
+    assert first not in registry.cached_tenant_ids()
+
+    await registry.evict_all()
+
+    assert disposed == ["client-1"]
+    assert registry.peek(first) is None
+    assert registry.peek(second) is None

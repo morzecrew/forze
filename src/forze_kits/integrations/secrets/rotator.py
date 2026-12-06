@@ -65,6 +65,7 @@ from forze.application.contracts.secrets import (
     validate_secret_writes_supported,
     validate_versioned_reads_supported,
 )
+from forze.application.contracts.transport import transport_guard_of
 from forze.application.execution.context import ExecutionContext
 from forze.base.exceptions import ExceptionKind, exc
 from forze.base.primitives import JsonDict, current_time_source, utcnow
@@ -275,6 +276,14 @@ class SecretRotator:
 
     # ....................... #
 
+    def _bind_transport_guard(self, ctx: ExecutionContext) -> None:
+        """Hand a target that opens its own verify connection the scope's guard."""
+
+        bind = getattr(self.target, "bind_transport_guard", None)
+
+        if callable(bind):
+            bind(transport_guard_of(ctx.deps))
+
     async def _rotate(
         self,
         ctx: ExecutionContext,
@@ -284,6 +293,7 @@ class SecretRotator:
     ) -> JsonDict:
         secrets = ctx.deps.provide(SecretsDepKey)
         admin = ctx.deps.provide(SecretsAdminDepKey)
+        self._bind_transport_guard(ctx)
 
         # Fail closed before minting anything — a read-only store cannot rotate,
         # and an unversioned store cannot serve the promote gate below.
@@ -481,6 +491,7 @@ class SecretRotator:
         assert_owned: Callable[[], Awaitable[None]] | None = None,
     ) -> JsonDict:
         secrets = ctx.deps.provide(SecretsDepKey)
+        self._bind_transport_guard(ctx)
 
         validate_versioned_reads_supported(
             secrets_capabilities_of(secrets), backend=type(secrets).__name__

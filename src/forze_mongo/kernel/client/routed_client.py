@@ -19,9 +19,11 @@ from pymongo.asynchronous.database import AsyncDatabase
 
 from forze.application.contracts.secrets import SecretRef, SecretsPort
 from forze.application.contracts.tenancy.routed_client_base import DsnRoutedTenantClientBase
+from forze.application.contracts.transport import TransportLeg
 from forze.base.exceptions import exc
 from forze.base.primitives import JsonDict
 
+from .. import transport
 from .client import MongoClient
 from .port import MongoClientPort, MongoUpdate
 from .value_objects import MongoConfig, MongoTransactionOptions
@@ -58,6 +60,9 @@ class RoutedMongoClient(DsnRoutedTenantClientBase[MongoClient], MongoClientPort)
 
     # ....................... #
 
+    def transport_leg(self, creds: str) -> TransportLeg:
+        return transport.leg(creds, target=self.leg_target)
+
     async def initialize_client(self, tenant_id: UUID, creds: str) -> MongoClient:
         client = MongoClient()
 
@@ -65,6 +70,8 @@ class RoutedMongoClient(DsnRoutedTenantClientBase[MongoClient], MongoClientPort)
             creds,
             db_name=self.database_name_for_tenant(tenant_id),
             config=self.mongo_config,
+            transport_guard=self.transport_guard,
+            transport_target=self.leg_target,
         )
 
         return client

@@ -22,6 +22,7 @@ from forze.application.contracts.querying import (
     hold_cursor_cipher,
     hold_cursor_signer,
 )
+from forze.application.contracts.transport import TransportGuard, TransportGuardDepKey
 from forze.base.exceptions import CoreException, DenialPosture, bind_denial_posture, exc
 from forze.base.primitives import (
     CpuExecutor,
@@ -385,7 +386,7 @@ class ExecutionRuntime:
             )
 
         guard = self._reconcile_spec_registry()
-        scope_deps = self.deps
+        scope_deps = self._with_transport_guard(self.deps)
 
         if guard is not None:
             scope_deps = attrs.evolve(scope_deps, inventory_guard=guard)
@@ -395,6 +396,36 @@ class ExecutionRuntime:
             scope_deps = attrs.evolve(scope_deps, posture_findings=findings)
 
         self.__scope_deps.set(scope_deps)
+
+    # ....................... #
+
+    def _with_transport_guard(self, deps: FrozenDepsRegistry) -> FrozenDepsRegistry:
+        """*deps* with the transport guard this runtime's posture implies bound, for every
+        client its scopes create to admit its legs with. Without a posture nothing is bound,
+        and a client admits with the default guard, which reports and never refuses."""
+
+        if deps.store.exists(TransportGuardDepKey):
+            raise exc.configuration(
+                f"{TransportGuardDepKey.name} is bound by the runtime from its posture; set "
+                "ProductionPosture.transport instead of registering a guard.",
+            )
+
+        posture = self.posture
+
+        if posture is None:
+            return deps
+
+        transport_guard = TransportGuard(
+            policy=posture.transport,
+            production=posture.is_production,
+            exempt=frozenset(entry.target for entry in posture.exempt),
+        )
+        store = attrs.evolve(
+            deps.store,
+            plain_deps={**deps.store.plain_deps, TransportGuardDepKey: transport_guard},
+        )
+
+        return attrs.evolve(deps, store=store)
 
     # ....................... #
 

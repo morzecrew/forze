@@ -7,6 +7,7 @@ import attrs
 
 from forze.application.contracts.deps import DepKey
 from forze.application.contracts.execution import LifecycleHook, LifecycleStep
+from forze.application.contracts.transport import transport_guard_of
 from forze.application.execution.lifecycle.builtin import (
     ClientShutdownHook,
 )
@@ -37,6 +38,9 @@ class InferenceHttpStartupHook(LifecycleHook):
     base_url: str
     """Model-serving endpoint base URL."""
 
+    step_id: str = "inference_http_client"
+    """The step's id; the endpoint leg is judged under ``forze_inference:<step_id>``."""
+
     default_headers: Mapping[str, str] | None = attrs.field(default=None, repr=False)
     """Headers sent on every request (auth tokens resolved by the composition root)."""
 
@@ -64,6 +68,8 @@ class InferenceHttpStartupHook(LifecycleHook):
             default_headers=self.default_headers,
             timeout_s=self.timeout_s,
             transport_factory=self.transport_factory,
+            transport_guard=transport_guard_of(ctx.deps),
+            transport_target=f"forze_inference:{self.step_id}",
         )
 
 
@@ -104,6 +110,7 @@ def inference_http_lifecycle_step(
         depends_on=depends_on,
         startup=InferenceHttpStartupHook(
             base_url=base_url,
+            step_id=str(name),
             default_headers=default_headers,
             timeout_s=timeout_s,
             transport_factory=transport_factory,
@@ -136,6 +143,7 @@ def embeddings_http_lifecycle_step(
         depends_on=depends_on,
         startup=InferenceHttpStartupHook(
             base_url=base_url,
+            step_id=str(name),
             default_headers=default_headers,
             timeout_s=timeout_s,
             transport_factory=transport_factory,
@@ -169,6 +177,7 @@ def rerank_http_lifecycle_step(
         depends_on=depends_on,
         startup=InferenceHttpStartupHook(
             base_url=base_url,
+            step_id=str(name),
             default_headers=default_headers,
             timeout_s=timeout_s,
             transport_factory=transport_factory,

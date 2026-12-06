@@ -10,6 +10,7 @@ from forze.application.contracts.http import (
     HttpServiceSpec,
 )
 from forze.application.contracts.secrets import SecretsDepKey
+from forze.application.contracts.transport import TransportGuard, transport_guard_of
 from forze.application.execution import ExecutionContext
 from forze.base.exceptions import exc
 from forze_http.adapters.http_service import HttpServiceAdapter
@@ -30,7 +31,9 @@ class ConfigurableHttpService(HttpServiceDepPort):
         validator=attrs.validators.instance_of(HttpServiceConfig),
     )
 
-    _service_routed: RoutedHttpClient | None = attrs.field(init=False, default=None)
+    _service_routed: dict[TransportGuard, RoutedHttpClient] = attrs.field(init=False, factory=dict)
+    """The tenant-routed client for each scope guard, so each scope's tenants are admitted under
+    its own."""
 
     # ....................... #
 
@@ -60,19 +63,29 @@ class ConfigurableHttpService(HttpServiceDepPort):
             return dep_client
 
         if self.config.secret_ref_for_tenant is not None:
-            if self._service_routed is None:
-                self._service_routed = RoutedHttpClient(
-                    secrets=ctx.deps.provide(SecretsDepKey),
-                    secret_ref_for_tenant=self.config.secret_ref_for_tenant,
-                    tenant_provider=ctx.inv_ctx.get_tenant,
-                    backend=f"http.{spec.name}",
-                    # A tenant-routed service learns its URL from each tenant's secret, so
-                    # the config's own cleartext check never sees one. The declaration
-                    # travels with the client instead, and the check runs per tenant.
-                    egress_sensitive=self.config.egress_sensitive,
+            guard = transport_guard_of(ctx.deps)
+            routed = self._service_routed.get(guard)
+
+            if routed is None:
+                routed = self._service_routed.setdefault(
+                    guard,
+                    RoutedHttpClient(
+                        secrets=ctx.deps.provide(SecretsDepKey),
+                        secret_ref_for_tenant=self.config.secret_ref_for_tenant,
+                        tenant_provider=ctx.inv_ctx.get_tenant,
+                        backend=f"http.{spec.name}",
+                        # A tenant-routed service learns its URL from each tenant's secret, so
+                        # the config's own cleartext check never sees one. The declaration
+                        # travels with the client instead, and the check runs per tenant.
+                        egress_sensitive=self.config.egress_sensitive,
+                        # One routed client per service, so its tenants' legs carry the
+                        # service's target, which an existing exemption already names.
+                        transport_guard=guard,
+                        transport_target=f"http_service:{spec.name}",
+                    ),
                 )
 
-            return self._service_routed
+            return routed
 
         if isinstance(dep_client, RoutedHttpClient):
             return dep_client

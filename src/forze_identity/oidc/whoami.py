@@ -19,10 +19,12 @@ from forze.application.contracts.authn import (
     TokenVerifierPort,
     VerifiedAssertion,
 )
+from forze.application.contracts.transport import TransportGuard, transport_guard_of
 from forze.application.execution import ExecutionContext
 from forze.base.exceptions import exc
 from forze.base.primitives import utcnow
 
+from .._transport import admit_url
 from ._cache import TokenCache
 from .claims import OidcClaimMapper
 from .discovery import require_https, require_timeout
@@ -176,6 +178,10 @@ class WhoamiSessionVerifier(TokenVerifierPort):
     transport: httpx.AsyncBaseTransport | None = attrs.field(default=None, eq=False)
     """Optional httpx transport override (inject :class:`httpx.MockTransport` in tests)."""
 
+    transport_guard: TransportGuard | None = attrs.field(default=None, eq=False)
+    """The guard the leg is admitted with; ``None`` reports and never refuses. The factory hands
+    each scope a verifier carrying that scope's guard."""
+
     cache: TokenCache = attrs.field(
         eq=False,
         repr=False,
@@ -187,8 +193,9 @@ class WhoamiSessionVerifier(TokenVerifierPort):
             takes_self=True,
         ),
     )
-    """Active verdicts by credential digest. One per verifier: the key is the credential alone,
-    so a cache shared with another verifier would serve that verifier's verdicts here."""
+    """Active verdicts by credential digest. One per config: the key is the credential alone,
+    so a cache shared with a verifier of another config would serve that verifier's verdicts
+    here."""
 
     # ....................... #
 
@@ -227,7 +234,18 @@ class WhoamiSessionVerifier(TokenVerifierPort):
         # shortcut: a client per call, as the VK verifier and the code-exchange helpers do, so
         # a cache miss pays a TLS handshake; a lifecycle-closed client if miss latency matters.
         try:
-            async with httpx.AsyncClient(timeout=cfg.timeout, transport=self.transport) as client:
+            async with httpx.AsyncClient(
+                timeout=cfg.timeout,
+                transport=self.transport,
+                verify=admit_url(
+                    cfg.endpoint,
+                    target="forze_identity:whoami",
+                    guard=self.transport_guard,
+                    injected=self.transport is not None,
+                    driver_default=httpx.create_ssl_context,
+                )
+                or True,
+            ) as client:
                 response = await client.get(cfg.endpoint, headers=headers)
 
         except httpx.HTTPError as e:
@@ -321,9 +339,9 @@ class WhoamiSessionVerifier(TokenVerifierPort):
 @final
 @attrs.define(slots=True, kw_only=True, frozen=True)
 class ConfigurableWhoamiVerifier:
-    """Build :class:`WhoamiSessionVerifier` once and return it for every call.
+    """Build :class:`WhoamiSessionVerifier` once and hand each call a copy under its scope's guard.
 
-    Built once so its verdict cache spans requests; wire this as the route's
+    Every copy shares the one verdict cache, so it spans requests; wire this as the route's
     ``TokenVerifierPort`` factory and do not reconstruct it per request.
     """
 
@@ -347,5 +365,7 @@ class ConfigurableWhoamiVerifier:
         ctx: ExecutionContext,
         spec: AuthnSpec,
     ) -> TokenVerifierPort:
-        _ = ctx, spec
-        return self._verifier
+        _ = spec
+
+        # The scope's own guard admits its leg; the verdict cache stays the one built here.
+        return attrs.evolve(self._verifier, transport_guard=transport_guard_of(ctx.deps))

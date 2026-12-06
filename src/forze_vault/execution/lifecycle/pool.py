@@ -6,6 +6,7 @@ import attrs
 
 from forze.application.contracts.deps import DepKey
 from forze.application.contracts.execution import LifecycleHook, LifecycleStep
+from forze.application.contracts.transport import transport_guard_of
 from forze.application.execution import ExecutionContext
 from forze.application.execution.lifecycle.builtin import ClientShutdownHook
 
@@ -20,9 +21,15 @@ from ..deps import VaultClientDepKey
 class VaultStartupHook(LifecycleHook):
     """Startup hook that initializes the Vault client from the deps container."""
 
+    step_id: str = "vault_lifecycle"
+    """The step's id; the leg is judged under ``forze_vault:<step_id>``."""
+
     async def __call__(self, ctx: ExecutionContext) -> None:
         vault_client = cast(VaultClient, ctx.deps.provide(VaultClientDepKey))
-        await vault_client.initialize()
+        await vault_client.initialize(
+            transport_guard=transport_guard_of(ctx.deps),
+            transport_target=f"forze_vault:{self.step_id}",
+        )
 
 
 # ....................... #
@@ -48,6 +55,6 @@ def vault_lifecycle_step(name: str = "vault_lifecycle") -> LifecycleStep:
 
     return LifecycleStep(
         id=name,
-        startup=VaultStartupHook(),
+        startup=VaultStartupHook(step_id=name),
         shutdown=VaultShutdownHook(),
     )
