@@ -142,3 +142,13 @@ def test_a_handle_key_is_needed_only_mid_rotation_with_hints_on(
     ring: bytes | PepperRing, hints: bool, key: bytes | None
 ) -> None:
     _module(ring, hints=hints, key=key)
+
+
+@pytest.mark.parametrize("key", [b"", b"k" * 31, "k" * 32, bytearray(b"k" * 32)])
+def test_a_handle_key_under_the_secret_minimum_or_not_bytes_is_refused(key: Any) -> None:
+    ctx = context_from_deps(MockDepsModule()())
+
+    with pytest.raises(CoreException) as refused:
+        _adapter(ctx, LEGACY, handle_key=key)
+
+    assert refused.value.kind.value == "configuration"

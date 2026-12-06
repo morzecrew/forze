@@ -45,6 +45,7 @@ from ..domain.models.webauthn import (
     ReadWebAuthnCredential,
     UpdateWebAuthnCredentialCmd,
 )
+from ..services.constants import MIN_SECRET_BYTES
 from ..services.revocation_states import remember_admitted_session
 from ..services.webauthn import (
     MAX_CREDENTIAL_ID_BYTES,
@@ -267,6 +268,13 @@ class WebAuthnAdapter(WebAuthnVerifierPort, WebAuthnCeremonyPort):
     def __attrs_post_init__(self) -> None:
         forbid_cache_and_history(self.qry.spec, self.cmd.spec, label="Passkey")
         check_algorithms(self.config.algorithms)
+
+        if self.handle_key is not None and (
+            type(self.handle_key) is not bytes or len(self.handle_key) < MIN_SECRET_BYTES
+        ):
+            raise exc.configuration(
+                f"WebAuthnAdapter.handle_key must be bytes of at least {MIN_SECRET_BYTES}"
+            )
 
         if self.config.login_hints and self.pa_qry is None:
             raise exc.configuration(
