@@ -284,3 +284,42 @@ async def test_a_value_longer_than_the_byte_bound_reads_no_key() -> None:
         await ring.encrypt(b"x" * 11, tenant=None)
 
     assert directory.reads == 0
+
+
+# ....................... #
+# the chunk bound on a stream
+
+
+async def _stream(ring: Keyring, size: int) -> list[bytes]:
+    async def source() -> Any:
+        yield b"x" * size
+
+    pieces: list[bytes] = []
+
+    async for piece in ring.encrypt_stream(source(), tenant=None, chunk_size=4):
+        pieces.append(piece)
+
+    return pieces
+
+
+async def test_each_stream_seals_up_to_its_chunk_bound() -> None:
+    ring = _ring(budget=DataKeyBudget(stream_max_chunks=3))
+
+    assert len(await _stream(ring, 12)) == 4  # the header, then three chunks
+    assert len(await _stream(ring, 12)) == 4  # a stream's chunks count against its own key
+
+
+async def test_a_stream_is_refused_at_the_chunk_past_its_bound() -> None:
+    ring = _ring(budget=DataKeyBudget(stream_max_chunks=3))
+    pieces: list[bytes] = []
+
+    async def source() -> Any:
+        yield b"x" * 13
+
+    with pytest.raises(CoreException) as refused:
+        async for piece in ring.encrypt_stream(source(), tenant=None, chunk_size=4):
+            pieces.append(piece)
+
+    assert refused.value.kind is ExceptionKind.VALIDATION
+    assert refused.value.code == "core.crypto.value_over_budget"
+    assert len(pieces) == 4  # the header and three chunks went out before the fourth

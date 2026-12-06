@@ -145,6 +145,14 @@ def _over_budget(size: int, limit: int) -> Exception:
     )
 
 
+def _stream_over_budget(limit: int) -> Exception:
+    return exc.validation(
+        f"The stream reached more chunks than the {limit} one data key may seal "
+        "(DataKeyBudget.stream_max_chunks); raise the bound or the chunk size.",
+        code="core.crypto.value_over_budget",
+    )
+
+
 def _purged() -> Exception:
     return exc.unavailable(
         "The keyring's cache lost this pre-pass's keys again (a purge, a revoke or a TTL) "
@@ -1014,9 +1022,12 @@ class Keyring:
         :raises CoreException: ``unavailable`` ``core.crypto.key_revoked`` at the next
             chunk once :meth:`revoke` runs, the data key's arrival included, and in place
             of the KMS call's own error when that call fails across a revoke.
+        :raises CoreException: ``validation`` ``core.crypto.value_over_budget`` at the chunk
+            that would pass :attr:`DataKeyBudget.stream_max_chunks`.
         """
 
         fence = self._fence
+        max_chunks = self._budget.stream_max_chunks
 
         if chunk_size < 1 or chunk_size > DEFAULT_MAX_CHUNK_SIZE:
             raise exc.validation(
@@ -1050,6 +1061,9 @@ class Keyring:
 
         async for chunk, is_final in _rechunk(plaintext, chunk_size):
             self._check_fence(fence)
+
+            if max_chunks is not None and index >= max_chunks:
+                raise _stream_over_budget(max_chunks)
 
             yield seal_chunk(
                 self.aead,

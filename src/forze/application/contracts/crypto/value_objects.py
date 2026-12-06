@@ -105,8 +105,8 @@ class DataKey:
 class DataKeyBudget:
     """How far a keyring may use one data key, sealing and opening bounded apart.
 
-    The defaults are a keyring's own: ``2**20`` seals per active data key, no byte bound and
-    no TTL on either path. Each bound retires a key, never refuses a seal: the seal takes a fresh data
+    The defaults are a keyring's own: ``2**20`` seals per active data key, no byte bound, no
+    TTL on either path and no chunk bound on a stream. Each bound retires a key, never refuses a seal: the seal takes a fresh data
     key from the key backend instead. A short :attr:`decrypt_ttl` beside a long
     :attr:`encrypt_ttl` keeps unwrapped keys briefly while one active key seals many values.
     """
@@ -119,6 +119,11 @@ class DataKeyBudget:
     before the seal that would pass it, and a single value longer than the bound is refused
     with ``core.crypto.value_over_budget``. Streams take a fresh key each and are not
     counted here."""
+
+    stream_max_chunks: int | None = None
+    """Chunks sealed under one stream's data key, ``None`` for no bound. A stream that reaches
+    one more is refused at that chunk with ``core.crypto.value_over_budget``, after the
+    chunks before it were written."""
 
     encrypt_ttl: timedelta | None = None
     """Lifetime of a cached active data key. ``None`` keeps it until its uses run out, it is
@@ -138,11 +143,15 @@ class DataKeyBudget:
                 code="core.crypto.bad_data_key_budget",
             )
 
-        if self.encrypt_max_bytes is not None and self.encrypt_max_bytes < 1:
-            raise exc.configuration(
-                f"DataKeyBudget encrypt_max_bytes must be at least 1, got {self.encrypt_max_bytes}",
-                code="core.crypto.bad_data_key_budget",
-            )
+        for name, bound in (
+            ("encrypt_max_bytes", self.encrypt_max_bytes),
+            ("stream_max_chunks", self.stream_max_chunks),
+        ):
+            if bound is not None and bound < 1:
+                raise exc.configuration(
+                    f"DataKeyBudget {name} must be at least 1, got {bound}",
+                    code="core.crypto.bad_data_key_budget",
+                )
 
         for name, ttl in (("encrypt_ttl", self.encrypt_ttl), ("decrypt_ttl", self.decrypt_ttl)):
             if ttl is not None and ttl <= timedelta(0):
