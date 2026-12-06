@@ -11989,11 +11989,16 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 <h2 id="unreleased"><a href="https://github.com/morzecrew/forze/compare/v0.28.0...HEAD">Unreleased</a><a class="headerlink" href="#unreleased" title="Permanent link">&para;</a></h2>
 <h3 id="added">Added<a class="headerlink" href="#added" title="Permanent link">&para;</a></h3>
 <ul>
-<li>...</li>
+<li><strong><code>Hs256Signer(kid=...)</code> lets an HS256 secret rotate with an overlap.</strong> The <code>kid</code> goes in the token header and selects the secret on verify. Issue under a new <code>kid</code> and keep the old signer, without one, in <code>access_token_verifiers</code> until its tokens expire.</li>
 </ul>
 <h3 id="changed">Changed<a class="headerlink" href="#changed" title="Permanent link">&para;</a></h3>
 <ul>
-<li>...</li>
+<li>
+<p><strong>A token without a <code>kid</code> verifies under the one signer without a <code>kid</code>,</strong> issuing or in <code>access_token_verifiers</code>, else under the issuing signer. <strong>Breaking:</strong> two signers sharing a <code>kid</code>, or two without one, now raise <code>configuration</code> when the access-token service is built; give each key its own <code>kid</code>.</p>
+</li>
+<li>
+<p><strong><code>PasswordConfig</code> checks its costs at construction,</strong> raising <code>configuration</code> for a non-integer, a <code>time_cost</code>, <code>parallelism</code> or <code>hashing_concurrency</code> under 1, a <code>memory_cost</code> under 8 KiB per lane, or a <code>hash_length</code> or <code>salt_length</code> under 16. <strong>Breaking</strong> for lengths under 16: raise them; stored hashes still verify.</p>
+</li>
 </ul>
 <h3 id="fixed">Fixed<a class="headerlink" href="#fixed" title="Permanent link">&para;</a></h3>
 <ul>

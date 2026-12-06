@@ -4337,6 +4337,28 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#signing-keys" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Signing keys
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#password-costs" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Password costs
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#notes" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -7237,6 +7259,28 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#signing-keys" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Signing keys
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#password-costs" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Password costs
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#notes" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -8882,6 +8926,76 @@ issued before is then refused by its epoch, so the eligibility read has nothing 
   different one, building the eligibility gate (on the first authentication or issue) is
   refused (<code>authn_revocation_states_mismatch</code>).</li>
 </ul>
+<h2 id="signing-keys">Signing keys<a class="headerlink" href="#signing-keys" title="Permanent link">&para;</a></h2>
+<p>Access tokens are signed by <code>AuthnKernelConfig.access_token_signer</code>, or, without one, by an
+<code>Hs256Signer</code> built from <code>access_token_secret</code>. <code>access_token_verifiers</code> lists signers whose keys
+are still accepted, such as the previous key during a rotation. A signer's <code>kid</code> goes in the
+header of every token it signs, and selects the key on verify:</p>
+<table>
+<thead>
+<tr>
+<th>The token</th>
+<th>Is verified by</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>carries a <code>kid</code></td>
+<td>the signer with that <code>kid</code>; a token whose <code>kid</code> no signer has is refused (<code>invalid_access_token</code>)</td>
+</tr>
+<tr>
+<td>carries no <code>kid</code></td>
+<td>the one signer without a <code>kid</code>, issuing or verifying; when every signer has one, the issuing signer</td>
+</tr>
+</tbody>
+</table>
+<p>Two signers with the same <code>kid</code>, or more than one without a <code>kid</code>, are refused with
+<code>configuration</code> when the module is built.</p>
+<p><strong>Rotate an HS256 secret</strong> by issuing under a new <code>kid</code> while the old secret, still without one,
+verifies the tokens it issued:</p>
+<div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">forze_identity.authn</span><span class="w"> </span><span class="kn">import</span> <span class="n">AuthnKernelConfig</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">forze_identity.authn.services</span><span class="w"> </span><span class="kn">import</span> <span class="n">Hs256Signer</span>
+
+<span class="n">kernel</span> <span class="o">=</span> <span class="n">AuthnKernelConfig</span><span class="p">(</span>
+    <span class="n">access_token_signer</span><span class="o">=</span><span class="n">Hs256Signer</span><span class="p">(</span><span class="n">secret</span><span class="o">=</span><span class="n">new_secret</span><span class="p">,</span> <span class="n">kid</span><span class="o">=</span><span class="s2">"h2"</span><span class="p">),</span>
+    <span class="n">access_token_verifiers</span><span class="o">=</span><span class="p">(</span><span class="n">Hs256Signer</span><span class="p">(</span><span class="n">secret</span><span class="o">=</span><span class="n">old_secret</span><span class="p">),),</span>
+<span class="p">)</span>
+</code></pre></div>
+<p>Tokens issued before the switch verify under the old secret, and new ones carry <code>kid: "h2"</code>.
+Drop the old signer once the last of its tokens has expired: <code>AccessTokenConfig.expires_in</code> plus
+the 10-second verify leeway, 15 minutes and 10 seconds by default. The next rotation goes from
+<code>kid</code> to <code>kid</code>: <code>"h3"</code> issues while <code>"h2"</code> verifies. On a fleet, first add the new signer to
+<code>access_token_verifiers</code> on every process, then switch which signer issues, so no process meets a
+<code>kid</code> it does not know yet.</p>
+<p><strong>After an exposure, rotate without an overlap.</strong> Remove the old signer in the same deploy.
+Every access token it signed is then refused, and clients refresh: refresh tokens are keyed by
+their own pepper and keep working.</p>
+<p><strong>When another service verifies, sign with an asymmetric key.</strong> An HS256 secret signs as well as
+verifies, so each service holding it can issue tokens too. Use <code>LocalAsymmetricSigner</code> or a key
+held in a <abbr title="Key Management Service">KMS</abbr>, such as <a href="../vault/">Vault Transit</a>, and serve the public keys with
+<a href="../../reference/fastapi-routes/#infrastructure-routes"><code>attach_jwks_route</code></a>; <code>jwks_document</code>
+never includes an HS256 secret.</p>
+<h2 id="password-costs">Password costs<a class="headerlink" href="#password-costs" title="Permanent link">&para;</a></h2>
+<p><code>PasswordConfig</code> sets the Argon2id costs: <code>time_cost=2</code> passes, <code>memory_cost=102_400</code> KiB
+(100 MiB), <code>parallelism=8</code> lanes, a 32-byte hash and a 16-byte salt. Each must be an integer, and
+construction refuses with <code>configuration</code> a <code>time_cost</code>, <code>parallelism</code> or <code>hashing_concurrency</code>
+under 1, a <code>memory_cost</code> under 8 KiB per lane (<code>8 × parallelism</code>), and a <code>hash_length</code> or
+<code>salt_length</code> under 16.</p>
+<p>Measure the costs on the host that hashes. argon2-cffi, which <code>forze[authn]</code> installs, ships a
+benchmark:</p>
+<div class="highlight"><pre><span></span><code>uv<span class="w"> </span>run<span class="w"> </span>python<span class="w"> </span>-m<span class="w"> </span>argon2<span class="w"> </span>-t<span class="w"> </span><span class="m">2</span><span class="w"> </span>-m<span class="w"> </span><span class="m">102400</span><span class="w"> </span>-p<span class="w"> </span><span class="m">8</span>
+</code></pre></div>
+<p>It prints how long one verification takes with those costs, which a password login pays when
+its stored hash was made with them. Raise <code>time_cost</code> or <code>memory_cost</code> while that stays within
+what a login may cost. Memory bounds them as well: each hash in flight holds <code>memory_cost</code> KiB,
+and at most <code>hashing_concurrency</code> (4) run at once, so hashing peaks at
+<code>hashing_concurrency × memory_cost</code>, about 400 MiB with the defaults.</p>
+<p>New costs apply to the hashes written after the change; stored hashes keep their own and still
+verify. A verify runs with the costs its stored hash was made with, so after lowering the costs,
+logins against older hashes still take their old time and memory until those hashes are
+rehashed. With <code>AuthnDepsModule(password_rehash_on_login=True)</code>, a successful login whose stored
+hash was made with other costs hashes the password again with the current ones and stores that.
+A hash nobody logs in with keeps its old costs.</p>
 <h2 id="notes">Notes<a class="headerlink" href="#notes" title="Permanent link">&para;</a></h2>
 <ul>
 <li><strong>Document-backed:</strong> wire the account / session / identity-mapping specs to a
