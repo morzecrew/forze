@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import secrets
+from datetime import UTC, datetime
 from uuid import uuid4
 
 import jwt
@@ -11,6 +12,7 @@ from cryptography.hazmat.primitives.asymmetric import ec, ed25519, rsa
 from jwt import PyJWK
 
 from forze.base.exceptions import CoreException, ExceptionKind
+from forze_identity.authn import AuthnKernelConfig, build_authn_shared_services
 from forze_identity.authn.services import (
     AccessTokenConfig,
     AccessTokenService,
@@ -231,3 +233,178 @@ def test_local_asymmetric_signer_refuses_a_key_that_does_not_sign_with_its_algor
         LocalAsymmetricSigner(private_key=key, algorithm=alg)
 
     assert excinfo.value.kind is ExceptionKind.CONFIGURATION
+
+
+# ....................... #
+# HS256 key ids
+
+
+def _hs(kid: str | None = None) -> Hs256Signer:
+    return Hs256Signer(secret=secrets.token_bytes(32), kid=kid)
+
+
+def _kidless_token_from_an_earlier_release(signer: Hs256Signer) -> str:
+    """A token as releases before ``Hs256Signer.kid`` minted it: no ``kid`` in the header."""
+
+    now = int(datetime.now(UTC).timestamp())
+    token = jwt.encode(
+        {"iss": "it", "aud": "api", "sub": str(uuid4()), "iat": now, "exp": now + 900},
+        signer.secret,
+        algorithm="HS256",
+        headers={"typ": "JWT"},
+    )
+    assert "kid" not in jwt.get_unverified_header(token)
+
+    return token
+
+
+async def _refused(svc: AccessTokenService, token: str) -> None:
+    with pytest.raises(CoreException) as excinfo:
+        await svc.verify_token(token)
+
+    assert excinfo.value.code == "invalid_access_token"
+
+
+async def test_a_kidless_hs256_signer_issues_and_verifies_as_before() -> None:
+    old = Hs256Signer(secret=secrets.token_bytes(32))  # as configured before kid existed
+    svc = _svc(old)
+
+    token = await svc.issue_token(principal_id=uuid4())
+
+    assert jwt.get_unverified_header(token) == {"alg": "HS256", "typ": "JWT"}
+    assert (await svc.verify_token(token))["sub"]
+    assert (await svc.verify_token(_kidless_token_from_an_earlier_release(old)))["sub"]
+
+
+async def test_hs256_kid_is_written_to_the_header_and_selects_the_secret() -> None:
+    signer = _hs("h2")
+    token = await _svc(signer).issue_token(principal_id=uuid4())
+
+    assert jwt.get_unverified_header(token)["kid"] == "h2"
+    await _refused(_svc(_hs("h2")), token)  # same kid, another secret
+
+
+async def test_an_hs256_secret_rotates_with_an_overlap() -> None:
+    """A planned rotation: the new secret issues under a kid, the old one verifies the tokens
+    issued before it, and the next rotation goes kid to kid."""
+
+    old, h2 = _hs(), _hs("h2")
+    before = _kidless_token_from_an_earlier_release(old)
+    issued_by_old = await _svc(old).issue_token(principal_id=uuid4())
+
+    # On a fleet, every process first learns the new key while the old one still issues.
+    staged = AccessTokenService(signer=old, config=_CFG, additional_verifiers=(h2,))
+
+    overlap = AccessTokenService(signer=h2, config=_CFG, additional_verifiers=(old,))
+    during = await overlap.issue_token(principal_id=uuid4())
+
+    assert jwt.get_unverified_header(during)["kid"] == "h2"
+    for token in (before, issued_by_old, during):
+        assert (await overlap.verify_token(token))["sub"]
+        assert (await staged.verify_token(token))["sub"]
+
+    # The overlap is over: the old secret is dropped.
+    settled = _svc(h2)
+    assert (await settled.verify_token(during))["sub"]
+    await _refused(settled, before)
+    await _refused(settled, issued_by_old)
+
+    # The next rotation: h3 issues, h2 verifies.
+    h3 = _hs("h3")
+    next_overlap = AccessTokenService(signer=h3, config=_CFG, additional_verifiers=(h2,))
+    after = await next_overlap.issue_token(principal_id=uuid4())
+
+    assert (await next_overlap.verify_token(during))["sub"]
+    assert (await next_overlap.verify_token(after))["sub"]
+    await _refused(next_overlap, before)
+
+
+async def test_a_kidless_token_verifies_under_a_kid_issuer_with_no_kidless_verifier() -> None:
+    issuer = _hs("h1")
+
+    assert (await _svc(issuer).verify_token(_kidless_token_from_an_earlier_release(issuer)))["sub"]
+
+
+async def test_a_kidless_token_verifies_under_the_kidless_verifier_not_the_kid_issuer() -> None:
+    old, issuer = _hs(), _hs("h2")
+    svc = AccessTokenService(signer=issuer, config=_CFG, additional_verifiers=(old,))
+
+    assert (await svc.verify_token(_kidless_token_from_an_earlier_release(old)))["sub"]
+    await _refused(svc, _kidless_token_from_an_earlier_release(issuer))
+
+
+@pytest.mark.parametrize(
+    ("issuer", "verifiers"),
+    [
+        pytest.param(lambda: _hs(), lambda: (_hs(),), id="kidless-issuer-and-verifier"),
+        pytest.param(lambda: _hs("h2"), lambda: (_hs(), _hs()), id="two-kidless-verifiers"),
+        pytest.param(
+            lambda: _hs(),
+            lambda: (LocalAsymmetricSigner(private_key=_EC, algorithm="ES256"),),
+            id="kidless-hs256-and-es256",
+        ),
+    ],
+)
+def test_two_kidless_signers_are_refused(issuer, verifiers) -> None:  # type: ignore[no-untyped-def]
+    with pytest.raises(CoreException, match="no kid") as excinfo:
+        AccessTokenService(signer=issuer(), config=_CFG, additional_verifiers=verifiers())
+
+    assert excinfo.value.kind is ExceptionKind.CONFIGURATION
+
+
+@pytest.mark.parametrize(
+    ("issuer", "verifiers"),
+    [
+        pytest.param(lambda: _hs("h1"), lambda: (_hs("h1"),), id="issuer-and-verifier"),
+        pytest.param(lambda: _hs("h3"), lambda: (_hs("h1"), _hs("h1")), id="two-verifiers"),
+        pytest.param(
+            lambda: LocalAsymmetricSigner(private_key=_RSA, algorithm="RS256", kid="k1"),
+            lambda: (_hs("k1"),),
+            id="rs256-and-hs256",
+        ),
+    ],
+)
+def test_two_signers_sharing_a_kid_are_refused(issuer, verifiers) -> None:  # type: ignore[no-untyped-def]
+    with pytest.raises(CoreException, match="share the kid") as excinfo:
+        AccessTokenService(signer=issuer(), config=_CFG, additional_verifiers=verifiers())
+
+    assert excinfo.value.kind is ExceptionKind.CONFIGURATION
+
+
+async def test_an_hs256_token_is_refused_by_an_rs256_verifier_with_its_kid() -> None:
+    token = await _svc(_hs("k1")).issue_token(principal_id=uuid4())
+    rs256 = LocalAsymmetricSigner(private_key=_RSA, algorithm="RS256", kid="k1")
+
+    await _refused(_svc(rs256), token)
+
+
+@pytest.mark.parametrize("kid", ["", 1, b"h1"])
+def test_an_hs256_kid_must_be_a_non_empty_string(kid: object) -> None:
+    with pytest.raises(CoreException) as excinfo:
+        Hs256Signer(secret=secrets.token_bytes(32), kid=kid)  # type: ignore[arg-type]
+
+    assert excinfo.value.kind is ExceptionKind.CONFIGURATION
+
+
+async def test_a_kid_hs256_signer_publishes_nothing() -> None:
+    assert await jwks_document(_hs("h2")) == {"keys": []}
+
+
+def test_the_kernel_builds_an_hs256_overlap_and_refuses_two_kidless_signers() -> None:
+    old, new = secrets.token_bytes(32), secrets.token_bytes(32)
+
+    overlap = build_authn_shared_services(
+        AuthnKernelConfig(
+            access_token_signer=Hs256Signer(secret=new, kid="h2"),
+            access_token_verifiers=(Hs256Signer(secret=old),),
+        )
+    )
+    assert overlap.access_svc is not None
+
+    with pytest.raises(CoreException, match="no kid"):
+        build_authn_shared_services(
+            AuthnKernelConfig(
+                access_token_secret=new,
+                access_token_verifiers=(Hs256Signer(secret=old),),
+            )
+        )

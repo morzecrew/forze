@@ -192,9 +192,14 @@ class AccessTokenService:
     config: AccessTokenConfig = attrs.field(factory=AccessTokenConfig)
 
     additional_verifiers: tuple[SignerPort, ...] = attrs.field(factory=tuple)
-    """Extra signers whose keys are also **accepted on verify**, selected by the
-    token's ``kid``. Holds the previous key during a rotation overlap so in-flight
-    tokens keep verifying until they expire; drop it once they have."""
+    """Extra signers whose keys are also **accepted on verify**. Holds the previous key during
+    a rotation overlap so in-flight tokens keep verifying until they expire; drop it once they
+    have.
+
+    A token's ``kid`` selects the signer carrying it. A token without one selects the one
+    signer without a ``kid``, the issuing signer included, or the issuing signer when every
+    signer has one. Two signers sharing a ``kid``, or two without one, raise
+    ``configuration`` at construction."""
 
     # Cumulative observability counters (sampled by ``instrument_signing``).
     _n_signed: int = attrs.field(default=0, init=False)
@@ -203,7 +208,8 @@ class AccessTokenService:
 
     # ``kid`` -> verifier, resolved once so per-request verify is an O(1) lookup
     # rather than a linear scan that also rebuilds the candidate tuple each call.
-    _verifier_by_kid: dict[str, SignerPort] = attrs.field(
+    # ``None`` -> the verifier for tokens without a ``kid``.
+    _verifier_by_kid: dict[str | None, SignerPort] = attrs.field(
         factory=dict,
         init=False,
         repr=False,
@@ -220,11 +226,30 @@ class AccessTokenService:
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
-        # First match wins (the issuing signer takes precedence over rotation
-        # overlap keys), matching the prior in-order scan.
+        kidless: list[SignerPort] = []
+
         for candidate in (self.signer, *self.additional_verifiers):
-            if candidate.kid is not None and candidate.kid not in self._verifier_by_kid:
-                self._verifier_by_kid[candidate.kid] = candidate
+            kid = candidate.kid
+
+            if kid is None:
+                kidless.append(candidate)
+
+            elif kid in self._verifier_by_kid:
+                raise exc.configuration(
+                    f"Two access-token signers share the kid {kid!r}: give each key its own kid",
+                )
+
+            else:
+                self._verifier_by_kid[kid] = candidate
+
+        if len(kidless) > 1:
+            raise exc.configuration(
+                "More than one access-token signer has no kid, so a token without one has no "
+                "single key to verify under: give the issuing signer a kid and keep only the "
+                "previous signer without one",
+            )
+
+        self._verifier_by_kid[None] = kidless[0] if kidless else self.signer
 
     # ....................... #
 
@@ -307,12 +332,9 @@ class AccessTokenService:
     def _verifier_for(self, kid: str | None) -> SignerPort:
         """Select the signer to verify with, by the token header's ``kid``.
 
-        No ``kid`` (symmetric / legacy) → the issuing signer. A ``kid`` that
-        matches no configured key is rejected as an invalid token.
+        No ``kid`` → the one signer without a ``kid``, or the issuing signer when every signer
+        has one. A ``kid`` that matches no configured key is rejected as an invalid token.
         """
-
-        if kid is None:
-            return self.signer
 
         verifier = self._verifier_by_kid.get(kid)
 

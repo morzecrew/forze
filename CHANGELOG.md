@@ -9,11 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`Hs256Signer(kid=...)` lets an HS256 secret rotate with an overlap.** The `kid` goes in the token header and selects the secret on verify. Issue under a new `kid` and keep the old signer, without one, in `access_token_verifiers` until its tokens expire.
+
 - **`Keyring.revoke()` drops every cached key and stops work in flight.** A stream, ranged read or decrypt snapshot raises `core.crypto.key_revoked` at its next chunk or open; `purge()` lets it finish. Register it with `kms.on_lock(keyring.revoke)`; a forked child starts revoked.
 
 - **`Keyring.decrypt_unscoped` opens an envelope for a decoder with no scope to name,** such as the Temporal payload codec, which now uses it. Four keyring counters join the metrics: `forze.crypto.budget_rotations`, `fenced_fills`, `unscoped_decrypts` and `revocations`.
 
 ### Changed
+
+- **A token without a `kid` verifies under the one signer without a `kid`,** issuing or in `access_token_verifiers`, else under the issuing signer. **Breaking:** two signers sharing a `kid`, or two without one, now raise `configuration` when the access-token service is built; give each key its own `kid`.
+
+- **`PasswordConfig` checks its costs at construction,** raising `configuration` for a non-integer, a `time_cost`, `parallelism` or `hashing_concurrency` under 1, a `memory_cost` under 8 KiB per lane, or a `hash_length` or `salt_length` under 16. **Breaking** for lengths under 16: raise them; stored hashes still verify.
 
 - **A keyring call with no tenant opens only the deployment's key or its previous one.** **Breaking:** any other raises `core.crypto.key_id_unauthorized`, and a `YcKmsKeyDirectory` needs a `default_key_id`; pass the tenant, declare a replaced key as previous, or call `Keyring.decrypt_unscoped`.
 
