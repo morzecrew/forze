@@ -909,6 +909,7 @@ keys = [
     "resilience_port_policies",
     "embeddings_provider",
     "crypto.evidence",
+    "transport.guard",
 ]
 reason = """
 Kernel-side ports with a single in-process implementation registered by the execution layer \

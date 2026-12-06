@@ -6,6 +6,7 @@ import pytest
 
 pytest.importorskip("hvac")
 
+from forze.application.contracts.transport import DEFAULT_TRANSPORT_GUARD
 from forze.application.execution import ExecutionContext
 from forze_vault.execution import VaultClientDepKey, vault_lifecycle_step
 from forze_vault.execution.lifecycle import VaultShutdownHook, VaultStartupHook
@@ -21,11 +22,14 @@ async def test_vault_startup_hook_initializes_client() -> None:
 
     ctx = MagicMock(spec=ExecutionContext)
     ctx.deps.provide = MagicMock(return_value=client)
+    ctx.deps.exists = MagicMock(return_value=False)
 
     await VaultStartupHook()(ctx)
 
     ctx.deps.provide.assert_called_once_with(VaultClientDepKey)
-    client.initialize.assert_awaited_once()
+    client.initialize.assert_awaited_once_with(
+        transport_guard=DEFAULT_TRANSPORT_GUARD, transport_target="forze_vault:vault_lifecycle"
+    )
 
 
 def test_vault_lifecycle_step_exposes_hooks() -> None:

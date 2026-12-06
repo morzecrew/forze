@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from pydantic import SecretStr
 
+from forze.application.contracts.transport import DEFAULT_TRANSPORT_GUARD
 from forze.application.execution import Deps, LifecyclePlan
 from forze.application.execution.lifecycle.builtin import routed_client_lifecycle_step
 from forze_redis.execution.deps import RedisClientDepKey
@@ -30,6 +31,8 @@ async def test_redis_startup_hook_initializes_client() -> None:
     client.initialize.assert_awaited_once_with(
         SecretStr("redis://localhost:6379/0"),
         config=config,
+        transport_guard=DEFAULT_TRANSPORT_GUARD,
+        transport_target="forze_redis:redis_lifecycle",
     )
 
 

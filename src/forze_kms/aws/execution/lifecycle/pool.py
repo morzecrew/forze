@@ -7,6 +7,7 @@ from pydantic import SecretStr
 
 from forze.application.contracts.deps import DepKey
 from forze.application.contracts.execution import LifecycleHook, LifecycleStep
+from forze.application.contracts.transport import transport_guard_of
 from forze.application.execution.context import ExecutionContext
 from forze.application.execution.lifecycle.builtin import ClientShutdownHook
 from forze.base.serialization.pydantic import pydantic_secret_converter
@@ -41,6 +42,9 @@ class AwsKmsStartupHook(LifecycleHook):
     config: AwsKmsConfig | None = attrs.field(default=None, repr=False)
     """Optional botocore config for retries, timeouts, etc."""
 
+    step_id: str = "awskms_lifecycle"
+    """The step's id; the leg is judged under ``forze_kms:<step_id>``."""
+
     # ....................... #
 
     async def __call__(self, ctx: ExecutionContext) -> None:
@@ -52,6 +56,8 @@ class AwsKmsStartupHook(LifecycleHook):
             access_key_id=self.access_key_id,
             secret_access_key=self.secret_access_key,
             config=self.config,
+            transport_guard=transport_guard_of(ctx.deps),
+            transport_target=f"forze_kms:{self.step_id}",
         )
 
 
@@ -92,6 +98,7 @@ def awskms_lifecycle_step(
     return LifecycleStep(
         id=name,
         startup=AwsKmsStartupHook(
+            step_id=name,
             endpoint=endpoint,
             region_name=region_name,
             access_key_id=access_key_id,

@@ -8,6 +8,7 @@ recorded result, so each exit code is reached without a database.
 from __future__ import annotations
 
 from collections.abc import Sequence
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -358,6 +359,31 @@ class TestDiff:
 
         assert result.exit_code == code
         assert message in result.stderr
+
+    def test_the_probe_judges_its_leg_before_it_connects(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import psycopg
+
+        from forze.application.contracts.transport import guard as guard_module
+
+        order: list[str] = []
+        spy = MagicMock()
+        spy.warning.side_effect = lambda *args, **kwargs: order.append(kwargs["rule"])
+
+        async def connect(*args: object, **kwargs: object) -> None:
+            order.append("connect")
+            raise psycopg.OperationalError("connection failed: the database system is starting up")
+
+        monkeypatch.setattr(guard_module, "logger", spy)
+        monkeypatch.setattr(guard_module, "_REPORTED", set())
+        monkeypatch.setattr(psycopg.AsyncConnection, "connect", connect)
+        monkeypatch.setenv(schema_cli.DSN_ENV, "postgresql://reader@db.example/app?sslmode=disable")
+
+        runner.invoke(app, ["schema", "diff", "--deps", _DEPS])
+
+        assert order == ["plaintext transport", "connect"]
+        assert spy.warning.call_args.kwargs["target"] == "forze_cli:schema"
 
     def test_a_skipped_relation_is_never_reported_in_sync(
         self, monkeypatch: pytest.MonkeyPatch

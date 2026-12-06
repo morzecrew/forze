@@ -68,6 +68,7 @@ every issuer:
 
 ## Notes
 
+- **Transport floor.** Discovery, JWKS, introspection and code-exchange legs are judged under `forze_identity:<component>`; [identity providers](../running-in-prod/transport-security.md#http-identity-providers-and-served-models) lists what passes.
 - The verifier only proves the credential; the **resolver** decides the principal —
   register `ConfigurableMappingTableResolver` (production SSO) or
   `ConfigurableDeterministicUuidResolver` under `AuthnDepsModule.resolvers`.

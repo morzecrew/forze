@@ -1,7 +1,7 @@
 # RFC 0111 — TLS on every outbound leg in the production posture
 
-- **Status:** 📝 Draft — the first phase is execution-ready: the core value objects, report mode,
-  and the HTTP, database and KMS adapters. Later phases follow by driver group. Making enforcement
+- **Status:** 🚧 In progress — P1 shipped (#1120): the core value objects, report mode, and the
+  HTTP, database and KMS adapters. Later phases follow by driver group. Making enforcement
   the default is a release decision (row 8).
 - **Scope:** A classical transport floor for every network leg forze opens, judged per driver and
   refused in production unless the deployment exempts it. No post-quantum work: RFC 0112 adds that

@@ -9,6 +9,11 @@ import attrs
 import httpx
 
 from forze.application.contracts.authn import AuthnSpec, TokenVerifierPort
+from forze.application.contracts.transport import (
+    DEFAULT_TRANSPORT_GUARD,
+    TransportGuard,
+    transport_guard_of,
+)
 from forze.application.execution import ExecutionContext
 from forze.base.exceptions import exc
 from forze.base.validators import require_bool_flags
@@ -144,6 +149,7 @@ class OidcIdpPreset:
         audience: str | Sequence[str],
         timeout: float = 10.0,
         transport: httpx.AsyncBaseTransport | None = None,
+        transport_guard: TransportGuard | None = None,
         **overrides: Any,
     ) -> Self:
         """Build a preset from the issuer's discovery document.
@@ -157,12 +163,15 @@ class OidcIdpPreset:
         :param audience: Required ``aud`` value(s).
         :param timeout: Discovery request timeout in seconds.
         :param transport: Optional httpx transport (inject a mock in tests).
+        :param transport_guard: The guard the discovery leg is admitted with; ``None`` reports.
         :param overrides: Further preset fields.
         :returns: The preset.
         :raises CoreException: When discovery fails or the document is refused.
         """
 
-        metadata = await fetch_oidc_configuration(issuer, timeout=timeout, transport=transport)
+        metadata = await fetch_oidc_configuration(
+            issuer, timeout=timeout, transport=transport, transport_guard=transport_guard
+        )
 
         return cls(
             issuer=metadata.issuer,
@@ -181,11 +190,12 @@ class OidcIdpPreset:
 class ConfigurableOidcIdpVerifier:
     """Build :class:`OidcTokenVerifier` from a frozen :class:`OidcIdpPreset`.
 
-    The verifier — and its :class:`JwksKeyProvider` — is built **once** at construction
-    and reused for every call, so the JWKS cache (and its ``PyJWKClient``) spans requests.
-    Rebuilding it per verification would discard the cache and turn every token-auth'd
-    request into an outbound JWKS fetch (an amplifier against the IdP). Wire this factory
-    once (the ``TokenVerifierPort`` provider); do not reconstruct it per request.
+    The verifier — and its :class:`JwksKeyProvider` — is built **once** per scope guard and
+    reused for every call under it, so the JWKS cache (and its ``PyJWKClient``) spans requests,
+    while each guard admits and configures a key-set client of its own. Rebuilding it per
+    verification would discard the cache and turn every token-auth'd request into an outbound
+    JWKS fetch (an amplifier against the IdP). Wire this factory once (the
+    ``TokenVerifierPort`` provider); do not reconstruct it per request.
     """
 
     preset: OidcIdpPreset
@@ -193,20 +203,24 @@ class ConfigurableOidcIdpVerifier:
 
     # ....................... #
 
-    _verifier: OidcTokenVerifier = attrs.field(
+    _verifiers: dict[TransportGuard, OidcTokenVerifier] = attrs.field(
         init=False,
         repr=False,
-        default=attrs.Factory(lambda self: self._build_verifier(), takes_self=True),
+        default=attrs.Factory(
+            lambda self: {DEFAULT_TRANSPORT_GUARD: self._build_verifier(DEFAULT_TRANSPORT_GUARD)},
+            takes_self=True,
+        ),
     )
-    """The verifier built once from :attr:`preset`, reused across calls."""
+    """The verifier built from :attr:`preset` for each scope guard, reused across its calls.
+    The default guard's is built at construction, so a bad preset fails at wiring."""
 
     # ....................... #
 
     def _build_verifier(  # pyright: ignore[reportUnusedFunction]
-        self,
+        self, guard: TransportGuard
     ) -> OidcTokenVerifier:
         return OidcTokenVerifier(
-            key_provider=JwksKeyProvider(jwks_uri=self.preset.jwks_uri),
+            key_provider=JwksKeyProvider(jwks_uri=self.preset.jwks_uri, transport_guard=guard),
             algorithms=tuple(self.preset.algorithms),
             audience=self.preset.audience,
             issuer=self.preset.issuer,
@@ -227,5 +241,11 @@ class ConfigurableOidcIdpVerifier:
         ctx: ExecutionContext,
         spec: AuthnSpec,
     ) -> TokenVerifierPort:
-        _ = ctx, spec
-        return self._verifier
+        _ = spec
+        guard = transport_guard_of(ctx.deps)
+        verifier = self._verifiers.get(guard)
+
+        if verifier is None:
+            verifier = self._verifiers.setdefault(guard, self._build_verifier(guard))
+
+        return verifier

@@ -25,8 +25,14 @@ if TYPE_CHECKING:
     # value, so keep it off the import path.
     from types_aiobotocore_kms.client import KMSClient as AsyncKmsClient
 
+from forze.application.contracts.transport import (
+    DEFAULT_TRANSPORT_GUARD,
+    TransportGuard,
+    TransportLeg,
+)
 from forze.base.exceptions import exc
 
+from .. import transport
 from .._logger import logger
 from .errors import exc_interceptor
 from .port import AwsKmsClientPort
@@ -54,6 +60,8 @@ class AwsKmsClient(AwsKmsClientPort):
 
     __opts: AwsKmsConnectionOpts | None = attrs.field(default=None, init=False)
     __session: aioboto3.Session | None = attrs.field(default=None, init=False)
+    __leg: TransportLeg | None = attrs.field(default=None, init=False)
+    """The leg admitted when the client opened; a guard a later call brings judges it again."""
 
     __persistent_client: AsyncKmsClient | None = attrs.field(default=None, init=False)
     """Long-lived KMS client opened by :meth:`initialize`, shared by all callers."""
@@ -74,10 +82,12 @@ class AwsKmsClient(AwsKmsClientPort):
         access_key_id: str | None = None,
         secret_access_key: str | SecretStr | None = None,
         config: AwsKmsConfig | None = None,
+        transport_guard: TransportGuard | None = None,
+        transport_target: str = "forze_kms:AwsKmsClient",
     ) -> None:
         """Configure the client and open a long-lived ``aioboto3`` KMS client.
 
-        No-ops if already initialized. Concurrent calls serialize on an internal
+        Opens nothing if already initialized. Concurrent calls serialize on an internal
         lock. *endpoint* is optional (``None`` lets botocore resolve the real AWS
         KMS endpoint from the region); pass it for an S3-compatible/LocalStack
         endpoint. *region_name*, when given, overrides ``config.region_name``.
@@ -86,16 +96,32 @@ class AwsKmsClient(AwsKmsClientPort):
         *secret_access_key* ``None`` the default botocore credential chain
         resolves them (env, shared config, container/instance roles). Passing
         only one of the two raises a configuration error.
+
+        :param transport_guard: The guard the leg is admitted with before anything connects;
+            ``None`` reports and never refuses. On an open client it judges the
+            leg the client opened, and the call raises where it refuses that leg.
+        :param transport_target: The target the leg is judged under.
+        :raises CoreException: ``configuration``, code ``core.transport.refused``, when the
+            guard refuses the leg.
         """
 
         async with self.__init_lock:
             if self.__session is not None:
+                # Opened by an earlier call: a guard this one brings judges the open leg too.
+                if transport_guard is not None and self.__leg is not None:
+                    transport_guard.admit(attrs.evolve(self.__leg, target=transport_target))
+
                 return
 
             cfg = config if config is not None else AwsKmsConfig()
 
             if region_name is not None:
                 cfg = attrs.evolve(cfg, region_name=region_name)
+
+            guard = transport_guard or DEFAULT_TRANSPORT_GUARD
+            leg = transport.leg(endpoint, cfg.region_name, target=transport_target)
+            guard.admit(leg)
+            self.__leg = leg
 
             aio_config = cfg.to_aio_config()
 
