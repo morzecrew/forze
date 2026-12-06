@@ -17250,3 +17250,356 @@ the proxy case of D-940 and the module-only shape of D-941. D-946's test pins a 
   `test_crypto_evidence.py::test_the_freeze_keeps_the_records_and_refuses_nothing_by_default`.
 - **RFC 0100 row 37, honored.** Only `unobservable` is used, and no free-text limitation is
   written (D-931, D-932).
+
+---
+
+# Unit 79 · RFC 0099 P2 — the crypto inventory
+
+Branch `feat/crypto-inventory`. §9's P2: `forze crypto inventory --json`, `CRYPTO_METRIC_LABELS`
+and its test, the secrecy and layering tests, and the CLI reference page. The inventory reads
+what the deps registry's freeze kept, `crypto_assessment` and the crypto posture findings, and
+calls no reporter itself (D-1001), so a composition wired as modules and as the `Deps` they build
+prints the same document. What it cannot observe reads `unknown`, and nothing it lists reads as a
+pass without a finding that says so. It reads and reports only: no default changes and nothing a
+deployment stores is touched. Row 12, the only `OPEN` row, is decided as an operator file
+(D-1010). No `LOCKED` row was departed from. `--cbom`, `doctor`, `Exempt`s and `dynamic` routes
+are P3's or wait on a reporter (D-1007, D-1008, D-1015).
+
+**Drift count: 1.** Sixteen entries, D-1000 to D-1015: fifteen `spec-gap`, one `drift`. The drift
+is D-1014: the first pass gave a document or counter spec no record of its own unless it sealed
+fields, though §6 asks for a record per document surface and SQLite seals every such row by
+default. It was fixed on the branch (the `🐛 fix(cli)` commit). The spec gaps are the record's
+shape and joins (D-1000 to D-1006), what the inventory cannot reach yet (D-1007, D-1008, D-1015),
+and the details §5.6 leaves open (D-1009 to D-1013).
+
+Thirty-two deliberate breaks, one per check. Each was applied to the committed code, checked to
+have applied, run against the tests, and restored with `git checkout --`. Thirty-one failed a test
+at once. One survived the first pass: dropping the filter that keeps `posture_findings` to crypto
+ones, since no composition in the suite raised a finding of another source. The `✅ test(cli)`
+commit adds a provider whose own finding names a route, and the break then failed it. One break
+leaked provider state into the output to show the planted-value test sees a leak; it named the
+KMS key id, the tenant id and the master key. Every case of the new test module fails against the
+source before the branch, where the command does not exist, and the metric-label test fails there
+on the missing constant.
+
+## D-1000 — A record per reported component and purpose, and one per sealed spec surface
+
+- **Touches:** row 11 (`ASSUMED`): the inventory reads every source from the loaded
+  composition; §5.6's sources 1 and 2 and its JSON, whose example record is a surface
+  (`document:orders`).
+- **Built:**
+  - Each evidence record the freeze collected becomes one inventory record whose `surface` is
+    the record's `component`, such as `crypto.kms`, `crypto.keyring/fzev1` or
+    `authn.api_key:partner`.
+  - With `--specs`, each catalogued spec adds one record per sealed field set: `encrypted`
+    under `aead_storage`, `searchable` under `deterministic`, with the spec's label
+    (`document:orders`) as its `surface` (D-1004, D-1005).
+  - Identical records collapse to one. `CryptoDepsModule` registers its key backend beside the
+    keyring that holds it, so the freeze reports the backend twice (D-892), and a duplicate
+    line would say nothing new. Records are sorted by surface and purpose, so two runs over one
+    composition print the same bytes.
+- **Evidence:** `test_crypto_inventory.py::test_a_composition_lists_each_component_and_sealed_surface`,
+  `::test_a_backend_reported_twice_is_listed_once`.
+- **Class:** `spec-gap`. §5.6's example has a surface for every record and does not say what a
+  record is when evidence names components, not surfaces.
+- **Proposed row:** new `ASSUMED`: a record is one reported `(component, purpose)` or one sealed
+  field set of a catalogued spec; identical records collapse.
+
+## D-1001 — The inventory reads what the freeze kept
+
+- **Touches:** row 11 (`ASSUMED`); §5.6 (`--deps` "freezes it if needed and walks
+  `store.providers()` ..., exactly as posture polling does").
+- **Built:**
+  - The command freezes a `DepsRegistry`, or takes a `FrozenDepsRegistry` as it is, and reads
+    its `crypto_assessment`: the evidence and the findings the freeze judged. It reads the crypto
+    entries of `posture_findings` too. It never calls a module's or a provider's
+    `crypto_evidence()` itself.
+  - A production posture reads the same frozen result, so this is how posture polling reads it.
+    The freeze collected that evidence from `store.providers()`, and every shipped reporter is a
+    provider, so the records read the same over modules and over the `Deps` they build.
+  - Polling the providers again was rejected. Its findings could disagree with the ones the
+    freeze judged, since the freeze also adds its entropy record.
+  - A `FrozenDepsRegistry` built by hand carries no assessment. It exits 78 and says to freeze a
+    `DepsRegistry`, rather than print an inventory with nothing in it.
+- **Evidence:** `grep -rn "def crypto_evidence" src` lists providers only (key backends, keyring,
+  envelope cipher, deterministic ciphers, archive sealer, mocks, the authn module's
+  `_CryptoEvidence` provider, `ConfigurableLocalApiKeyVerifier`);
+  `test_crypto_inventory.py::test_modules_and_built_deps_print_the_same_inventory`,
+  `::test_a_frozen_registry_built_by_hand_is_a_configuration_error`.
+- **Class:** `spec-gap`. §5.6 says to walk the providers and does not say whether the inventory
+  walks them again or reads the frozen result.
+- **Proposed row:** 11 amendment `ASSUMED`: the inventory reads `crypto_assessment` and the crypto
+  `posture_findings` of the frozen registry, and calls no reporter itself.
+
+## D-1002 — What each field reads when evidence says nothing
+
+- **Touches:** §5.6's JSON (`suite` "or `unknown`", `provider_namespace` "never a key id",
+  `key_count` "a count only", `evidence` "RFC 0100 level, or `unknown`"); RFC 0100 row 2
+  (`LOCKED`): `unknown` is never `pass`.
+- **Built:**
+  - `suite`: the negotiated suite, else the configured one, else `unknown`.
+  - `provider_namespace`: the record's `implementation`. For a key backend that is its namespace
+    (`aws-kms`, `forze_kms.local`); for a keyring record it is the AEAD class (`AesGcmAead`). No
+    evidence field holds a namespace apart from `implementation`.
+  - `key_count`: `unknown` on every record. No evidence field carries a count of key versions, so
+    no record can state one.
+  - `evidence`: the record's level, or `unknown` when no record serves the surface.
+- **Evidence:** `src/forze/application/contracts/crypto/assurance.py` (`CryptoEvidence` has no
+  count field); `test_crypto_inventory.py::test_a_surface_nothing_reports_reads_unknown`.
+- **Class:** `spec-gap`. The JSON names `provider_namespace` and `key_count`, and RFC 0100's
+  evidence carries neither.
+- **Proposed row:** none for `provider_namespace`. `key_count` takes a count when evidence
+  carries one, and `unknown` until then.
+
+## D-1003 — Five fields the RFC's record does not list
+
+- **Touches:** unlisted. Nearest: row 2 (`LOCKED`): an allowlist schema with no free-text field;
+  §5.6 (`--specs` "adds each route's encrypted, searchable and record-bound field sets"); RFC
+  0100 §5.9 (`fzsiv1/aes-256-siv`'s leakage is "printed beside every searchable surface
+  (0099 ...)"); the brief's rule that what cannot be observed shows as `unknown` or
+  `unobservable`, never as passing.
+- **Built:** every record also carries:
+  - `limitations`: the record's closed limitation codes, so a presence record reads
+    `unobservable` instead of a plain `configured`;
+  - `synthetic`: whether a test double reported it, which no policy needs to ask about;
+  - `leakage`: the catalogued suite's leakage, or `unknown` without a suite;
+  - `fields` and `record_bound`: a spec record's sealed fields and `binds_record_id`, `null` on
+    a component record.
+
+  Each holds a closed code, a bool, or a field name. A field name is the application's own text,
+  as a route name is, and §5.6 says `--specs` adds the field sets.
+- **Evidence:** `test_crypto_inventory.py::test_a_presence_record_reads_unobservable`,
+  `::test_a_test_double_is_flagged_without_a_policy`,
+  `::test_a_composition_lists_each_component_and_sealed_surface` (leakage and field sets).
+- **Class:** `spec-gap`. No row is departed from: row 2 holds, since no added field can carry a
+  secret, key id, ciphertext or tenant id.
+- **Proposed row:** §5.6 amendment `ASSUMED`: a record carries `limitations`, `synthetic`,
+  `leakage`, `fields` and `record_bound` besides the JSON's ten fields.
+
+## D-1004 — A sealed field set takes the evidence of the component that seals it
+
+- **Touches:** §5.6's source 2 and its example (`document:orders` with a suite and a namespace).
+- **Built:** an `encrypted` set is sealed by the keyring under `KeyringDepKey` in the whole-value
+  format, so its record copies the `crypto.keyring/fzev1` record: suite, namespace, level,
+  limitations and findings. A `searchable` set copies the `crypto.deterministic` record. With no
+  such record the spec record reads `unknown`. A keyring reporting several data-key sizes gives
+  one spec record per size, as it gives one keyring record per size.
+- **Evidence:** `src/forze/application/integrations/crypto/keyring.py` (`crypto_evidence` names
+  `crypto.keyring/fzev1`); `src/forze/application/integrations/crypto/deterministic.py`
+  (`DeterministicCipherDepKey.name`);
+  `test_crypto_inventory.py::test_a_composition_lists_each_component_and_sealed_surface`,
+  `::test_a_surface_nothing_reports_reads_unknown`.
+- **Class:** `spec-gap`. The example joins a surface to a suite and a namespace without saying
+  how.
+- **Proposed row:** new `ASSUMED`: an `encrypted` set reports through the keyring's whole-value
+  record and a `searchable` set through the deterministic cipher's.
+
+## D-1005 — A surface its backend seals by configuration reads `unknown`
+
+- **Touches:** §6 ("A mock composition with document, search and object surfaces yields one record
+  per surface, with the expected purpose and suite"); the brief's rule that what cannot be
+  observed is never left out.
+- **Built:** with `--specs`, each catalogued spec on the `storage`, `outbox`, `queue`, `stream`,
+  `pubsub` or `idempotency` plane gets one `aead_storage` record that reads `unknown`. Whether
+  such a surface is sealed is set in its backend's configuration (`encrypt=True`,
+  `encrypt_result=True`, an outbox tier), which neither the spec nor any evidence carries, so the
+  inventory cannot see it. §6's "expected suite" for an object surface cannot be built: no record
+  states one.
+- **Evidence:** `pages/docs/reference/encryption-matrix.md` § Whole-payload & object surfaces
+  (coverage set by backend configuration);
+  `test_crypto_inventory.py::test_a_composition_lists_each_component_and_sealed_surface` (the
+  storage record).
+- **Class:** `spec-gap`.
+- **Proposed row:** new `ASSUMED`: a catalogued spec whose sealing is backend configuration
+  reads `unknown` until its backend reports evidence.
+
+## D-1006 — Where findings go, and the policy beside them
+
+- **Touches:** §5.6's source 3 and the record's `findings`.
+- **Built:**
+  - A finding goes on each record whose component it names, when the purpose of the finding's
+    requirement is the record's. `authn.api_key` reports `bearer_secret` and `mac`, so the
+    component alone would put a `mac` finding on the bearer record. Purposes are compared by
+    value (D-896).
+  - A finding no record matched (`no_reporter`, `no_component`) has no component. It goes in a
+    top-level `findings` list, so it is never left out.
+  - A top-level `policy` gives the assessed policy's name and mode, or `null`, since a finding
+    means nothing without the policy it was judged under.
+- **Evidence:** `test_crypto_inventory.py::test_findings_land_on_the_record_of_their_purpose`,
+  `::test_a_requirement_nothing_matched_is_listed_at_the_top`.
+- **Class:** `spec-gap`.
+- **Proposed row:** none.
+
+## D-1007 — Declared exceptions: legacy allowances only
+
+- **Touches:** §5.6's source 7 (legacy allowances, RFC 0103's `LegacyPlaintext` entries, and
+  posture `Exempt`s whose target is a crypto finding); RFC 0100 §9 ("the inventory lists
+  exemptions").
+- **Built:**
+  - Each requirement with `legacy_suites` appears in a top-level `exceptions` list as its kind
+    (`legacy_suites`), its target (the requirement id) and its expiry. The suites and the owner
+    stay in the declaration, as §5.6 says of free text.
+  - The crypto posture findings the freeze escalated appear in a top-level `posture_findings`
+    list, as target and `exemptable`.
+  - `Exempt`s are not listed. They live on `ProductionPosture`, which the application gives the
+    runtime or `check_wiring`, and `--deps` names a registry that does not hold it.
+  - RFC 0103 has not shipped `LegacyPlaintext`, so there is nothing to read.
+- **Evidence:** `src/forze/application/execution/posture.py` (`ProductionPosture.exempt`);
+  `grep -rn LegacyPlaintext src` finds nothing;
+  `test_crypto_inventory.py::test_legacy_allowances_and_crypto_posture_findings_are_listed`.
+- **Class:** `spec-gap`. Where the exemptions live could have been read before code.
+- **Proposed row:** new `ASSUMED`: the inventory lists `Exempt`s once it can read the posture,
+  through a flag of its own or through `doctor` (P3).
+
+## D-1008 — No record reads `dynamic`
+
+- **Touches:** §5.6's JSON (`surface`: "dynamic tenant routes appear as `dynamic`, never
+  resolved"); §6 ("A tenant-resolver route appears as `dynamic`").
+- **Built:** nothing. A surface comes from a spec's name or an evidence record's component, and
+  both are static. A tenant resolver is a backend configuration detail, such as a Postgres
+  relation resolver, and neither the spec registry nor any evidence carries it. The inventory
+  resolves no tenant, so no tenant id can reach the output this way. §6's case is not built.
+- **Evidence:** `src/forze_postgres/execution/deps/owned.py` (`_is_dynamic` reads the Postgres
+  config); `src/forze/application/contracts/inventory/value_objects.py` (a `SpecRef` is a plane
+  and a name).
+- **Class:** `spec-gap`.
+- **Proposed row:** new `ASSUMED`: `dynamic` appears when a reporter states that a component's
+  route is resolved per tenant.
+
+## D-1009 — The ciphertext refusal also reads base64, and exits 78
+
+- **Touches:** row 2 (`LOCKED`); §5.6 ("The serializer also refuses any string that matches the
+  envelope prefixes (`FZEv`, `FZEc`, `__fz_enc__`)").
+- **Built:** before printing, every string in the output, keys included, is checked for `FZEv`,
+  `FZEc`, `__fz_enc__` and `ENVELOPE_B64_PREFIX`. A stored sealed field is the base64 of its
+  envelope, which starts with `RlpF` and never contains `FZEv`. A match exits 78, naming the
+  field's path and not its value; a key that matches is named by its position in its object.
+  The strings come from the composition (component, route and field names), so the remedy is a
+  configuration change.
+- **Evidence:** `src/forze/base/crypto/envelope.py` (`ENVELOPE_B64_PREFIX`);
+  `test_crypto_inventory.py::test_a_value_shaped_like_ciphertext_is_refused_unechoed`,
+  `::test_a_ciphertext_shaped_key_is_named_by_position`.
+- **Class:** `spec-gap`. The RFC names the raw prefixes and no exit code.
+- **Proposed row:** none.
+
+## D-1010 — Row 12: retention is an operator file
+
+- **Touches:** row 12 (`OPEN`): where declared retention lives, "settled by RFC 0100"; §5.6's
+  source 6.
+- **Built:** the operator file, P2's default. RFC 0100 added no retention field to
+  `CryptoRequirement`, so nothing else could hold it. `--retention FILE` takes a JSON object from
+  a listed surface to a duration or `"indefinite"`. The duration is matched whole, so `"7y\n"` is
+  refused. A key the inventory does not list is named by its 1-based position. A file that
+  cannot be read or parsed, or is not an object, exits 2 without echoing its text. A surface with
+  several records gives each of them its retention.
+- **Evidence:** `grep -n -i retention rfcs/0100-*.md` finds nothing;
+  `test_crypto_inventory.py::TestRetention`.
+- **Class:** `spec-gap`, `decided`: the row is `OPEN`, and RFC 0100, which was to settle it,
+  did not.
+- **Proposed row:** 12, settled `ASSUMED`: retention is an operator file merged at export; a field
+  on `CryptoRequirement` is not added.
+
+## D-1011 — `--json` is required
+
+- **Touches:** row 11 (`ASSUMED`); §5.6's synopsis, which writes `--json` unbracketed.
+- **Built:** without `--json` the command exits 2 and says JSON is the only format. P3's
+  `--cbom` would be the second format.
+- **Evidence:** `test_crypto_inventory.py::test_without_json_it_is_a_usage_error`.
+- **Class:** `spec-gap`. The synopsis marks the flag as required and says nothing about leaving it
+  out.
+- **Proposed row:** none.
+
+## D-1012 — The metric-label test finds every crypto instrument by its constant
+
+- **Touches:** row 13 (`ASSUMED`); §5.6 ("A unit test asserts that every instrument a crypto
+  module registers stays within it").
+- **Built:** `CRYPTO_METRIC_LABELS` holds the six keys bare, in `contracts/crypto/assurance.py`.
+  The test runs `instrument_crypto` on a meter it reads back, strips `forze.crypto.` from each
+  label, and allows only the set plus the grandfathered `forze.keyring` and `forze.crypto.path`.
+  It also requires a data point from every `CRYPTO_*_COUNTER` constant in `observability.py`, so
+  a crypto instrument added without its constant, or never observed, fails it.
+- **Evidence:** `test_crypto_telemetry.py::test_every_crypto_instrument_stays_within_the_label_vocabulary`.
+- **Class:** `spec-gap`. The RFC does not say how the test finds "every instrument".
+- **Proposed row:** none.
+
+## D-1013 — A graph's sealed kinds are surfaces of their own
+
+- **Touches:** §5.6's source 2 (`--specs` "adds each route's encrypted, searchable and
+  record-bound field sets").
+- **Built:** a graph module spec declares field encryption per node and edge kind, not on the
+  module. Each kind with a non-empty policy is a surface named `graph:<module>/<kind>`, so two
+  kinds sealing different fields stay apart. A kind with no policy adds nothing.
+- **Evidence:** `src/forze/application/contracts/graph/specs.py` (`encryption` on
+  `GraphNodeSpec` and `GraphEdgeSpec`);
+  `test_crypto_inventory.py::test_a_graph_reports_each_sealed_kind`.
+- **Class:** `spec-gap`. §5.6 speaks of a route's field sets, and a graph route has one per kind.
+- **Proposed row:** none.
+
+## D-1014 — A document or counter spec gets a whole-payload record
+
+- **Touches:** §6 ("A mock composition with document, search and object surfaces yields one record
+  per surface"); the brief's rule that what cannot be observed is never left out; D-1005.
+- **Built:** the first pass gave a document spec records only for its sealed field sets, and a
+  counter spec none, so a document sealing no field had no record. SQLite seals every document
+  and counter row by default, and that is the backend's choice, which no spec or evidence
+  carries. Each spec on the `document` or `counter` plane now gets the whole-payload
+  `aead_storage` record D-1005 gives object storage and messaging, with `fields` set to `null`,
+  reading `unknown`. A document that seals fields keeps those records beside it. Records sort by
+  `fields` after surface and purpose, so the two `aead_storage` records of one document keep
+  their order.
+- **Evidence:** `pages/docs/reference/encryption-matrix.md` § Sealed by default (SQLite documents
+  and counters);
+  `test_crypto_inventory.py::test_a_composition_lists_each_component_and_sealed_surface`
+  (`document:notes` and `counter:visits` whole-payload records).
+- **Class:** `drift`. §6 asks for a record per document surface, and the first pass built a
+  document sealing no field without one. Found while writing the reference page, fixed on the
+  branch.
+- **Proposed row:** D-1005's row widened: a catalogued spec on the `document`, `counter`,
+  `storage`, `outbox`, `queue`, `stream`, `pubsub` or `idempotency` plane gets a whole-payload
+  record reading `unknown` until its backend reports evidence.
+
+## D-1015 — §6's content cases, as far as a reporter exists
+
+- **Touches:** §6's inventory content cases (a mock composition; a provider without evidence;
+  RFC 0105's migration evidence as `observed_suites` counts and `evidence_expires_at`).
+- **Built:**
+  - The content test composes a keyring over `LocalKeyManagement` rather than the mock module,
+    since `MockKeyManagement` reports itself synthetic and matches no requirement. The mock
+    backend has its own case: it reads `synthetic` and raises its posture finding.
+  - A provider without evidence: a key backend of the application's own reads `unobservable`
+    and `unknown`, never a guessed suite; a sealed set nothing reports reads `unknown`.
+  - RFC 0105 ships no reporter of observed suites yet, so the migration case uses a reporter of
+    the application's own. Its suites print as counts and its expiry in UTC, and the key id it
+    puts in `provider_version` and `parameters` stays out, since neither is on the allowlist.
+- **Evidence:** `grep -rn "observed_suites=" src` finds no reporter outside the contract;
+  `test_crypto_inventory.py::test_a_composition_lists_each_component_and_sealed_surface`,
+  `::test_a_test_double_is_flagged_without_a_policy`,
+  `::test_a_presence_record_reads_unobservable`,
+  `::test_a_surface_nothing_reports_reads_unknown`,
+  `::test_migration_evidence_prints_counts_and_expiry_only`.
+- **Class:** `spec-gap`. RFC 0105's reporter not having shipped could be read before code.
+- **Proposed row:** none. The migration case moves onto RFC 0105's reporter when it ships.
+
+## Close-out: `LOCKED` rows
+
+- **Row 1, honored.** The inventory is derived from the composed application alone. The command
+  reads the frozen deps registry and the spec registry it is pointed at, and never the census:
+  `grep -n "census" src/forze_cli/crypto.py` prints nothing, and nothing under `tools/` or
+  `tests/` is imported by `src/forze_cli`.
+- **Row 2, honored.** Each record is built field by field from an allowlist (`_record`); the
+  evidence's `parameters`, `provider_version`, `scope`, `custody` and a requirement's `owner` are
+  never read into it. Identifiers the application declares (component, spec, field, policy and
+  requirement names) are exported as written, as row 2 says of route names. A string carrying an
+  envelope marker refuses the export (D-1009), and a retention file's values and unlisted keys
+  are never echoed (D-1010). The planted-value test searches the output for the KMS key id, tenant
+  id, master key, deterministic root, pepper and a sealed value, raw, base64, URL-safe base64,
+  unpadded base64 and hex, and the metric labels are closed by `CRYPTO_METRIC_LABELS`:
+  `test_crypto_inventory.py::test_no_planted_secret_reaches_the_output`,
+  `::test_only_crypto_posture_findings_are_listed`,
+  `::test_migration_evidence_prints_counts_and_expiry_only`, `::TestRetention`,
+  `test_crypto_telemetry.py::test_every_crypto_instrument_stays_within_the_label_vocabulary`.
+- **RFC 0100 row 2, honored.** No record reads `pass` without a finding that says so. A field
+  with no evidence reads `unknown` (D-1002), a surface nothing reports keeps its record (D-1004,
+  D-1005, D-1014), and `key_count` is `unknown` on every record:
+  `test_crypto_inventory.py::test_a_surface_nothing_reports_reads_unknown`,
+  `::test_a_presence_record_reads_unobservable`.
