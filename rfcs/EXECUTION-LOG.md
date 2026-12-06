@@ -14555,7 +14555,7 @@ deployment configured before the field existed does, and fails.
 
 ---
 
-# Unit 71 · RFC 0110 P2 — versioned peppers (#TBD)
+# Unit 71 · RFC 0110 P2 — versioned peppers (#1110)
 
 Branch `feat/token-peppers`. §12's P2: §5.2 in full (`Pepper`, `PepperRing`, tagged digests,
 candidate lookups in every adapter that finds a row by digest, `webauthn_handle_key`), the pepper
