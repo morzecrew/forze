@@ -64,9 +64,11 @@ def _catalogued_suite(aead: Aead, *, chunked: bool) -> SuiteId | None:
         return None
 
 
-def _read_table(dispatch: "SuiteDispatch") -> Mapping[tuple[str, bool], Aead] | None:
-    """The AEAD that opens each suite *dispatch* may read, keyed by the v1 label and framing
-    that name the suite, or ``None`` for an AEAD outside the catalogue.
+def _read_table(
+    dispatch: "SuiteDispatch",
+) -> tuple[Mapping[str, Aead], Mapping[str, Aead]] | None:
+    """The AEAD that opens each suite *dispatch* may read, keyed by the v1 label that names the
+    suite, for whole values and for chunked streams; ``None`` for an AEAD outside the catalogue.
 
     Keyed by what a header carries, so a read finds its AEAD in one lookup; every key is a row of
     the closed v1 table, so a label outside it finds nothing."""
@@ -76,7 +78,8 @@ def _read_table(dispatch: "SuiteDispatch") -> Mapping[tuple[str, bool], Aead] | 
 
     own = dispatch.aead.algorithm
     policy = dispatch.policy
-    table: dict[tuple[str, bool], Aead] = {}
+    whole: dict[str, Aead] = {}
+    chunked_table: dict[str, Aead] = {}
 
     for framework in _FRAMEWORK_AEADS:
         # The wired AEAD opens its own suites, as it always has. Any other suite is opened by
@@ -89,9 +92,9 @@ def _read_table(dispatch: "SuiteDispatch") -> Mapping[tuple[str, bool], Aead] | 
             # The wired AEAD's own suites always open: it seals under them whatever the policy
             # says, so refusing them would refuse the reader's own writes.
             if framework.algorithm == own or (policy is not None and policy.permits("read", suite)):
-                table[framework.algorithm, chunked] = opener
+                (chunked_table if chunked else whole)[framework.algorithm] = opener
 
-    return MappingProxyType(table)
+    return MappingProxyType(whole), MappingProxyType(chunked_table)
 
 
 # ....................... #
@@ -120,13 +123,25 @@ class SuiteDispatch:
     """The policy whose read set decides which other framework suites open beside the AEAD's
     own; ``None`` reads the AEAD's own only."""
 
-    _table: Mapping[tuple[str, bool], Aead] | None = attrs.field(
+    _table: tuple[Mapping[str, Aead], Mapping[str, Aead]] | None = attrs.field(
         init=False,
         repr=False,
         eq=False,
         default=attrs.Factory(_read_table, takes_self=True),
     )
-    """Each readable suite's AEAD, compiled once; ``None`` for an AEAD outside the catalogue."""
+    """Each readable suite's AEAD, whole-value then chunked, compiled once; ``None`` for an AEAD
+    outside the catalogue."""
+
+    whole_labels: frozenset[str] = attrs.field(
+        init=False,
+        eq=False,
+        default=attrs.Factory(
+            lambda self: frozenset(self._table[0] if self._table else (self.aead.algorithm,)),
+            takes_self=True,
+        ),
+    )
+    """The header labels of the whole-value suites this reader opens: a label outside it makes
+    :meth:`aead_for` raise, so a hot path may test membership and call it only then."""
 
     # ....................... #
 
@@ -162,7 +177,7 @@ class SuiteDispatch:
 
             return self.aead
 
-        opener = table.get((alg, chunked))
+        opener = table[chunked].get(alg)
 
         if opener is not None:
             return opener

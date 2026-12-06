@@ -515,9 +515,8 @@ class Keyring:
     kms: KeyManagementPort
     """Backend that generates and unwraps data keys."""
 
-    aead: Aead = attrs.field(on_setattr=attrs.setters.frozen)
-    """Local authenticated cipher applied under each data key. Fixed once the keyring is built,
-    since its suite dispatch is compiled from it."""
+    _aead: Aead = attrs.field(alias="aead")
+    """Local authenticated cipher applied under each data key (see :attr:`aead`)."""
 
     directory: KeyDirectoryPort
     """Resolves a tenant to its key-encryption-key reference."""
@@ -547,12 +546,8 @@ class Keyring:
     default whatever this is set to. Raise it only to read objects written with a larger
     chunk."""
 
-    policy: CryptoPolicy | None = attrs.field(default=None, on_setattr=attrs.setters.frozen)
-    """The deployment's crypto policy, whose read set decides which other framework suites this
-    keyring opens: each value is opened with the AEAD of the suite its header names, and a suite
-    outside the set is refused before any key lookup. The suites of :attr:`aead` always open, and
-    with ``None`` they are the only ones, as before. Writes always seal under :attr:`aead`.
-    ``CryptoDepsModule`` passes its ``required_crypto``. Fixed once the keyring is built."""
+    _policy: CryptoPolicy | None = attrs.field(default=None, alias="policy")
+    """The deployment's crypto policy (see :attr:`policy`)."""
 
     # ....................... #
 
@@ -626,6 +621,26 @@ class Keyring:
 
     # ....................... #
 
+    @property
+    def aead(self) -> Aead:
+        """Local authenticated cipher applied under each data key. Read-only: the keyring's
+        suite dispatch is compiled from it when the keyring is built."""
+
+        return self._aead
+
+    @property
+    def policy(self) -> CryptoPolicy | None:
+        """The deployment's crypto policy, whose read set decides which other framework suites
+        this keyring opens: each value is opened with the AEAD of the suite its header names,
+        and a suite outside the set is refused before any key lookup. The suites of :attr:`aead`
+        always open, and with ``None`` they are the only ones, as before. Writes always seal
+        under :attr:`aead`. ``CryptoDepsModule`` passes its ``required_crypto``. Read-only, like
+        :attr:`aead`."""
+
+        return self._policy
+
+    # ....................... #
+
     def __attrs_post_init__(self) -> None:
         if self._budget_given is None:
             self._budget = _alias_budget(self._max_dek_messages, self._dek_ttl_seconds)
@@ -643,7 +658,7 @@ class Keyring:
                 code="core.crypto.chunked_bad_chunk_size",
             )
 
-        self._suites = SuiteDispatch(self.aead, self.policy)
+        self._suites = SuiteDispatch(self._aead, self._policy)
 
         # A backend that can lock tells this keyring when it does, so no data key cached
         # here outlives the master keys it was unwrapped with.
@@ -737,8 +752,8 @@ class Keyring:
         backend = key_backend_evidence(self.kms)
 
         return (
-            *aead_storage_evidence("crypto.keyring/fzev1", self.aead, backend, chunked=False),
-            *aead_storage_evidence("crypto.keyring/fzec1", self.aead, backend, chunked=True),
+            *aead_storage_evidence("crypto.keyring/fzev1", self._aead, backend, chunked=False),
+            *aead_storage_evidence("crypto.keyring/fzec1", self._aead, backend, chunked=True),
             *backend,
         )
 
@@ -877,7 +892,7 @@ class Keyring:
     # ....................... #
 
     def _enc_key(self, key_ref: KeyRef) -> _EncKey:
-        return (key_ref.key_id, key_ref.version, self.aead.algorithm)
+        return (key_ref.key_id, key_ref.version, self._aead.algorithm)
 
     # ....................... #
 
@@ -1057,7 +1072,7 @@ class Keyring:
         nonce, ciphertext = dek.cipher.seal(plaintext=plaintext, aad=aad)
 
         envelope = EncryptedEnvelope(
-            alg=self.aead.algorithm,
+            alg=self._aead.algorithm,
             key_id=dek.key_id,
             key_version=dek.key_version,
             nonce=nonce,
@@ -1167,7 +1182,7 @@ class Keyring:
 
         yield pack_chunked_header(
             ChunkedHeader(
-                alg=self.aead.algorithm,
+                alg=self._aead.algorithm,
                 key_id=data_key.key_id,
                 key_version=data_key.key_version,
                 wrapped_dek=data_key.wrapped,
@@ -1184,7 +1199,7 @@ class Keyring:
                 raise _stream_over_budget(max_chunks)
 
             yield seal_chunk(
-                self.aead,
+                self._aead,
                 key=data_key.plaintext,
                 base_aad=aad,
                 index=index,
@@ -1462,7 +1477,7 @@ class Keyring:
 
         return pack_envelope(
             EncryptedEnvelope(
-                alg=self.aead.algorithm,
+                alg=self._aead.algorithm,
                 key_id=active.key_id,
                 key_version=active.key_version,
                 nonce=nonce,
@@ -1506,7 +1521,9 @@ class Keyring:
         envelope's suite is checked against :attr:`policy` before the cache is read.
         """
 
-        self._suites.aead_for(envelope.alg, chunked=False)
+        if envelope.alg not in self._suites.whole_labels:
+            self._suites.aead_for(envelope.alg, chunked=False)  # raises for a label outside it
+
         cipher = self._cached_dek(_dec_key(_scope(tenant), envelope))
 
         if cipher is None:
@@ -1553,10 +1570,16 @@ class Keyring:
             return
 
         scope = _scope(tenant)
-        batch = list(envelopes)
-        aeads = [self._suites.aead_for(envelope.alg, chunked=False) for envelope in batch]
+        suites = self._suites
+        batch = tuple(envelopes)
 
-        for envelope, aead in zip(batch, aeads, strict=True):
+        readable = suites.whole_labels
+
+        for envelope in batch:  # every suite is checked before the first key check
+            if envelope.alg not in readable:
+                suites.aead_for(envelope.alg, chunked=False)  # raises for a label outside it
+
+        for envelope in batch:
             self._authorize_key_id_sync(envelope.key_id, tenant)
             key = _dec_key(scope, envelope)
 
@@ -1566,6 +1589,7 @@ class Keyring:
                     key_ref=KeyRef(key_id=envelope.key_id, version=envelope.key_version),
                 )
                 self._n_unwrapped += 1
+                aead = suites.aead_for(envelope.alg, chunked=False)
                 self._store_dek(key, bind_aead(aead, dek))
 
     # ....................... #
@@ -1615,7 +1639,7 @@ class Keyring:
 
         data_key = kms.generate_data_key_sync(key_ref)
         self._n_generated += 1
-        cipher = bind_aead(self.aead, data_key.plaintext)
+        cipher = bind_aead(self._aead, data_key.plaintext)
 
         active = _ActiveDataKey(
             cipher=cipher,
@@ -1644,7 +1668,7 @@ class Keyring:
         an unwrap left, is kept.
         """
 
-        key = (scope, active.key_id, active.key_version, self.aead.algorithm, active.wrapped)
+        key = (scope, active.key_id, active.key_version, self._aead.algorithm, active.wrapped)
         expires_at = self._deadline(self._budget.decrypt_ttl)
 
         if expires_at is None or (
@@ -1836,7 +1860,7 @@ class Keyring:
                 self._n_fenced += 1
                 return None
 
-            cipher = bind_aead(self.aead, data_key.plaintext)
+            cipher = bind_aead(self._aead, data_key.plaintext)
 
             active = _ActiveDataKey(
                 cipher=cipher,

@@ -366,10 +366,10 @@ class TestAKeyringUnderAPolicy:
     def test_its_aead_and_policy_are_fixed_once_built(self) -> None:
         ring = _ring(AesGcmAead(), policy=_READS_BOTH)
 
-        with pytest.raises(attrs.exceptions.FrozenAttributeError):
+        with pytest.raises(AttributeError):
             ring.aead = ChaCha20Poly1305Aead()  # type: ignore[misc]
 
-        with pytest.raises(attrs.exceptions.FrozenAttributeError):
+        with pytest.raises(AttributeError):
             ring.policy = None  # type: ignore[misc]
 
 
