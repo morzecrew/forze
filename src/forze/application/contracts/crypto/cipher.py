@@ -86,7 +86,9 @@ def _read_table(dispatch: "SuiteDispatch") -> Mapping[tuple[str, bool], Aead] | 
         for chunked in (False, True):
             suite = v1_suite(framework.algorithm, chunked=chunked).id
 
-            if framework.algorithm == own if policy is None else policy.permits("read", suite):
+            # The wired AEAD's own suites always open: it seals under them whatever the policy
+            # says, so refusing them would refuse the reader's own writes.
+            if framework.algorithm == own or (policy is not None and policy.permits("read", suite)):
                 table[framework.algorithm, chunked] = opener
 
     return MappingProxyType(table)
@@ -102,9 +104,9 @@ class SuiteDispatch:
 
     A reader (the keyring, :class:`EnvelopeCipher`) builds one from the AEAD it is wired with
     and its policy. A header's label maps through the closed v1 table to exactly one suite, the
-    suite must be in the policy's read set, and the value is then opened with that suite's AEAD
-    alone: a failed open is never retried under another suite. With no policy, a reader reads
-    its own AEAD's suites only, as before.
+    suite must be the wired AEAD's own or in the policy's read set, and the value is then opened
+    with that suite's AEAD alone: a failed open is never retried under another suite. With no
+    policy, a reader reads its own AEAD's suites only, as before.
 
     An AEAD whose label the table does not know keeps the single-AEAD path it always had: it
     opens values that carry its own label and nothing else, reports no suite, and is warned about
@@ -115,7 +117,8 @@ class SuiteDispatch:
     """The AEAD the reader is wired with, which also seals its writes."""
 
     policy: CryptoPolicy | None = None
-    """The policy whose read set decides which suites open; ``None`` reads the AEAD's own."""
+    """The policy whose read set decides which other framework suites open beside the AEAD's
+    own; ``None`` reads the AEAD's own only."""
 
     _table: Mapping[tuple[str, bool], Aead] | None = attrs.field(
         init=False,
@@ -262,8 +265,9 @@ class EnvelopeCipher:
     """Local authenticated cipher applied under each data key."""
 
     policy: CryptoPolicy | None = None
-    """The policy whose read set decides which suites :meth:`decrypt` opens; ``None`` opens the
-    suite :attr:`aead` seals, as before (see :class:`SuiteDispatch`)."""
+    """The policy whose read set decides which other framework suites :meth:`decrypt` opens
+    beside the one :attr:`aead` seals; ``None`` opens that one only, as before (see
+    :class:`SuiteDispatch`)."""
 
     _suites: SuiteDispatch = attrs.field(
         init=False,

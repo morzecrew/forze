@@ -515,8 +515,9 @@ class Keyring:
     kms: KeyManagementPort
     """Backend that generates and unwraps data keys."""
 
-    aead: Aead
-    """Local authenticated cipher applied under each data key."""
+    aead: Aead = attrs.field(on_setattr=attrs.setters.frozen)
+    """Local authenticated cipher applied under each data key. Fixed once the keyring is built,
+    since its suite dispatch is compiled from it."""
 
     directory: KeyDirectoryPort
     """Resolves a tenant to its key-encryption-key reference."""
@@ -546,12 +547,12 @@ class Keyring:
     default whatever this is set to. Raise it only to read objects written with a larger
     chunk."""
 
-    policy: CryptoPolicy | None = None
-    """The deployment's crypto policy, whose read set decides which suites this keyring opens:
-    each value is opened with the AEAD of the suite its header names, and a suite outside the
-    set is refused before any key lookup. ``None`` opens the suites of :attr:`aead` only, as
-    before. Writes always seal under :attr:`aead`. ``CryptoDepsModule`` passes its
-    ``required_crypto``."""
+    policy: CryptoPolicy | None = attrs.field(default=None, on_setattr=attrs.setters.frozen)
+    """The deployment's crypto policy, whose read set decides which other framework suites this
+    keyring opens: each value is opened with the AEAD of the suite its header names, and a suite
+    outside the set is refused before any key lookup. The suites of :attr:`aead` always open, and
+    with ``None`` they are the only ones, as before. Writes always seal under :attr:`aead`.
+    ``CryptoDepsModule`` passes its ``required_crypto``. Fixed once the keyring is built."""
 
     # ....................... #
 
@@ -1752,8 +1753,12 @@ class Keyring:
         fence = self._fence
         scope = _scope(tenant)
         ciphers: dict[_DecKey, KeyedAead] = {}
+        batch = list(envelopes)
 
-        for envelope in envelopes:
+        for envelope in batch:  # every suite is checked before the first cache read
+            self._suites.aead_for(envelope.alg, chunked=False)
+
+        for envelope in batch:
             key = _dec_key(scope, envelope)
 
             if key not in ciphers:

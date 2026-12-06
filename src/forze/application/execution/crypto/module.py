@@ -112,10 +112,9 @@ class CryptoDepsModule:
     refuses; in ``report`` mode it is only logged. Independent of :attr:`required_reach` and of
     every route's ``required_encryption``.
 
-    The keyring takes it too, as :attr:`Keyring.policy`: its read set decides which suites the
-    keyring opens, so values sealed under another framework AEAD read beside those of
-    :attr:`aead` once it permits them. With no policy the keyring reads :attr:`aead`'s suites
-    only."""
+    The keyring takes it too, as :attr:`Keyring.policy`: values sealed under another framework
+    AEAD read beside those of :attr:`aead` once its read set permits them. The suites of
+    :attr:`aead` always read; with no policy they are the only ones."""
 
     # ....................... #
 

@@ -316,6 +316,7 @@ class TestAKeyringUnderAPolicy:
 
         sync_attempts = [
             lambda: reader.decrypt_sync(whole),
+            lambda: reader.freeze_decryptor([permitted, unpack_envelope(whole)]),
             lambda: reader.freeze_decryptor([]).decrypt_sync(whole),
         ]
 
@@ -332,16 +333,44 @@ class TestAKeyringUnderAPolicy:
 
         assert (kms.unwrapped, directory.reads) == (0, 0)
 
-    async def test_the_read_set_governs_the_wired_aead_s_own_suite_too(self) -> None:
-        sealed = await _ring(AesGcmAead()).encrypt(b"v", tenant=None)
-        chacha_only = CryptoPolicy(
-            name="reads-chacha", suites={"issue": _CHACHA, "read": _CHACHA}, mode="report"
+    @pytest.mark.parametrize(
+        ("suites", "reads_the_other"),
+        [({"issue": _CHACHA, "read": _CHACHA}, True), ({"issue": _AES}, False), ({}, False)],
+        ids=["reads-the-other-only", "no-read-key", "no-operation"],
+    )
+    async def test_the_wired_aead_s_own_suites_open_whatever_the_read_set_says(
+        self, suites: dict[str, frozenset[str]], reads_the_other: bool
+    ) -> None:
+        kms = MockKeyManagement()
+        ring = _ring(AesGcmAead(), kms, policy=CryptoPolicy(name="narrow", suites=suites))
+        sealed = await ring.encrypt(b"own", tenant=None)
+        stream = await _drain(
+            ring.encrypt_stream(_one(b"own stream"), tenant=None, chunk_size=64)  # type: ignore[arg-type]
         )
 
-        with pytest.raises(CoreException) as refused:
-            await _ring(AesGcmAead(), policy=chacha_only).decrypt(sealed)
+        # Its own writes always read back: refusing them would refuse what it just sealed.
+        assert await ring.decrypt(sealed) == b"own"
+        assert await _drain(ring.decrypt_stream(_one(stream))) == b"own stream"
 
-        assert _code(refused) == "core.crypto.policy_denied"
+        other = await _ring(ChaCha20Poly1305Aead(), kms).encrypt(b"other", tenant=None)
+
+        if reads_the_other:
+            assert await ring.decrypt(other) == b"other"
+
+        else:
+            with pytest.raises(CoreException) as refused:
+                await ring.decrypt(other)
+
+            assert _code(refused) == "core.crypto.policy_denied"
+
+    def test_its_aead_and_policy_are_fixed_once_built(self) -> None:
+        ring = _ring(AesGcmAead(), policy=_READS_BOTH)
+
+        with pytest.raises(attrs.exceptions.FrozenAttributeError):
+            ring.aead = ChaCha20Poly1305Aead()  # type: ignore[misc]
+
+        with pytest.raises(attrs.exceptions.FrozenAttributeError):
+            ring.policy = None  # type: ignore[misc]
 
 
 # ....................... #
