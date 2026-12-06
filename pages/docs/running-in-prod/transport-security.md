@@ -92,6 +92,9 @@ that wraps it, else with the guard of the scope the rotation runs in.
   carries it. A request or redirect that leaves an admitted base URL is judged as its own leg,
   and so is a served-model request to another scheme, host or port.
 - **Undetermined:** an `https` leg over an httpx transport you injected, which forze did not build.
+- **Code exchange:** `exchange_authorization_code` (VK, Telegram) is a function your handler
+  calls, not a client a step opens. Pass it `transport_guard=transport_guard_of(ctx.deps)`;
+  without it the token endpoint's leg is reported, never refused.
 - **Passes with:** `https://`.
 - **Trust roots:** what httpx trusts, `SSL_CERT_FILE` or `SSL_CERT_DIR` and then certifi's
   bundle, for httpx legs; the system's store for JWKS fetches. A policy-built context keeps

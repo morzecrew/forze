@@ -90,6 +90,9 @@ async def exchange_authorization_code(
     the returned ``id_token`` is bound to it via
     :func:`forze_identity.oidc.verify_id_token_nonce` — a missing or mismatched
     ``nonce`` claim raises an authentication error. ``None`` skips the binding.
+
+    :param transport_guard: The guard the token endpoint's leg is admitted with: pass
+        ``transport_guard_of(ctx.deps)``. Without it the leg is reported, never refused.
     """
 
     data: dict[str, str] = {
