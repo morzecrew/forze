@@ -37,6 +37,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **`AuthnDepsModule` reports crypto evidence for its secrets, built `Deps` included:** token lengths, pepper rings, shared secrets, HMAC access-token signers, Argon2id costs. A token under 32 random bytes never passes a `key_256` requirement; keys it cannot see read `unknown`. Nothing is judged unless a policy asks.
 
+- **`forze crypto inventory --deps MODULE:ATTR [--specs ...] [--retention FILE] --json` prints a composition's crypto:** each reporting component and sealed surface with its purpose, suite, evidence level and policy findings. It reads the frozen registry only, and never prints a secret or key id.
+
 - **`CRYPTO_METRIC_LABELS` closes the label keys a crypto metric may carry:** `purpose`, `suite`, `provider_namespace`, `operation`, `outcome` and `plane`, each emitted as `forze.crypto.<key>`. The keyring counters keep `forze.keyring` and `forze.crypto.path`.
 
 ### Changed

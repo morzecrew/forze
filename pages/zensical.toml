@@ -234,6 +234,7 @@ nav = [
             "reference/realtime-protocol.md",
             "reference/ops-cli.md",
             "reference/schema-cli.md",
+            "reference/crypto-cli.md",
         ] },
         { "Operations" = [
             "reference/errors.md",

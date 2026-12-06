@@ -1,0 +1,144 @@
+---
+title: Crypto CLI
+icon: lucide/terminal
+summary: The forze crypto inventory command, its JSON output field by field, and its exit codes
+---
+
+The background is [Crypto assurance](../running-in-prod/production-posture.md#crypto-assurance);
+this page is the contract a script or an auditor relies on.
+
+## Commands
+
+```text
+forze crypto inventory --deps MODULE:ATTR [--specs MODULE:ATTR] [--retention FILE] --json
+```
+
+`--deps` names the application's `DepsRegistry` or `FrozenDepsRegistry`, or a callable taking no
+arguments that returns either. A `DepsRegistry` is frozen first, as the runtime freezes it, and
+the inventory reads what that freeze kept: the crypto evidence its providers reported, the
+findings of the policy registered under `CryptoPolicyDepKey`, and the crypto posture findings. It
+reads the same records whether the application is wired as modules or as the `Deps` they build.
+A `FrozenDepsRegistry` built by hand carries no assessment and is refused.
+
+`--specs` names the application's `SpecRegistry` or `FrozenSpecRegistry`, or a callable taking no
+arguments that returns either. It adds a record for each sealed field set of each catalogued
+spec, and for each catalogued surface whose sealing its backend's configuration sets.
+
+`--retention` names a JSON file mapping a surface the inventory lists to a retention, merged into
+every record of that surface.
+
+`--json` is required: JSON is the only format.
+
+The command opens no connection and makes no network call. It reports and never judges: a
+failing finding is data in the output, not the exit code.
+
+## What the inventory covers
+
+- **One composition.** It describes the composition you point it at, not every deployment of the
+  application. Run it against each one you need to describe.
+- **What reports evidence.** A component that reports nothing appears only if a component holding
+  it reports for it, such as a keyring passing on its key backend's records.
+- **`unknown` means no evidence**, never a pass. A record that cannot back a pass says why in
+  `limitations`.
+- **Route names are your text.** A static route or spec name is printed as you wrote it. The
+  inventory resolves no tenant, so no tenant id forze holds reaches the output, but it cannot
+  tell a tenant id you wrote into a route name. A composition that names static routes after
+  tenants renames them before it exports, or does not export.
+- **No secret.** No field holds a secret, a key id, ciphertext or a tenant id forze holds. As a
+  second line, a value to print that carries an envelope marker (`FZEv`, `FZEc`, `__fz_enc__`, or
+  the base64 prefix of a sealed value) refuses the whole export.
+
+## Output
+
+```json
+{
+  "format": "forze.crypto.inventory/v1",
+  "forze_version": "0.29.0",
+  "policy": {"name": "compatible/1", "mode": "report"},
+  "records": [
+    {
+      "surface": "document:notes",
+      "purpose": "aead_storage",
+      "suite": "fzev1/aes-256-gcm",
+      "provider_namespace": "AesGcmAead",
+      "key_count": "unknown",
+      "evidence": "configured",
+      "limitations": [],
+      "synthetic": false,
+      "leakage": ["length"],
+      "observed_suites": null,
+      "evidence_expires_at": null,
+      "fields": ["secret"],
+      "record_bound": true,
+      "findings": [{"requirement": "aead_storage", "status": "pass", "reason": "satisfied"}],
+      "retention": "7y"
+    }
+  ],
+  "findings": [{"requirement": "deterministic", "status": "unknown", "reason": "no_reporter"}],
+  "exceptions": [],
+  "posture_findings": []
+}
+```
+
+| Field | What it holds |
+|---|---|
+| `format` | `forze.crypto.inventory/v1`. A change to the shape is a new version |
+| `forze_version` | The installed forze version |
+| `policy` | The assessed policy's `name` and `mode`, or `null` when none is registered |
+| `records` | One per component that reports evidence, and with `--specs` one per sealed surface; sorted by `surface`, then `purpose`, with identical records listed once |
+| `findings` | Findings no record matched: a requirement whose purpose nothing reports |
+| `exceptions` | Each requirement's legacy allowance, as `kind` (`legacy_suites`), `target` (the requirement id) and `expires_at`; its suites and owner stay in your declaration |
+| `posture_findings` | Each crypto posture finding the freeze raised, as `target` and `exemptable`: what a production posture refuses unless an `Exempt` names it |
+
+### A record
+
+| Field | What it holds |
+|---|---|
+| `surface` | A component's name, such as `crypto.kms`, `crypto.keyring/fzev1` or `authn.api_key:partner`, or a spec's label, such as `document:notes`; a graph's kinds are `graph:<module>/<kind>` |
+| `purpose` | The crypto purpose, such as `aead_storage`, `deterministic`, `key_wrap` or `bearer_secret` |
+| `suite` | The negotiated suite, else the configured one, else `unknown` |
+| `provider_namespace` | What implements it: a key backend's namespace, such as `aws-kms` or `forze_kms.local`, or the class, such as `AesGcmAead`; `unknown` with no evidence. Never a key id, ARN or alias |
+| `key_count` | `unknown`: no evidence counts key versions yet |
+| `evidence` | How the component knows: `configured`, `supported`, `negotiated` or `verified`; `unknown` with no evidence |
+| `limitations` | Why the record cannot back a pass: `not_enforced`, `not_verified`, `unobservable` |
+| `synthetic` | `true` when a test double reported it, which satisfies nothing |
+| `leakage` | What the suite reveals by construction, such as `equality` and `length`; `unknown` without a catalogued suite |
+| `observed_suites` | Suites seen in use, with counts only, or `null` when the component reports none |
+| `evidence_expires_at` | When the evidence stops counting, in UTC, or `null` for the life of the process |
+| `fields` | A spec record's sealed fields; `null` on a component record |
+| `record_bound` | Whether the sealed fields bind the record's id (`binds_record_id`); `null` on a component record |
+| `findings` | The policy's findings on this record: `requirement`, `status` (`pass`, `fail`, `unknown`, `not_applicable`) and `reason`. A finding is data, never an error code |
+| `retention` | The retention `--retention` gives the surface, or `null` |
+
+A spec record reports through the component that seals it: `encrypted` fields through the
+keyring's whole-value record, `crypto.keyring/fzev1`, and `searchable` fields through the
+deterministic cipher's, `crypto.deterministic`. It copies that record's suite, evidence and
+findings, or reads `unknown` when nothing reports. A surface on the `storage`, `outbox`, `queue`,
+`stream`, `pubsub` or `idempotency` plane is sealed by its backend's configuration, which nothing
+reports, so it reads `unknown` under `aead_storage`.
+
+A finding names a component, not a record, so each record of one component and purpose carries
+every finding on that pair.
+
+## Retention file
+
+```json
+{"document:notes": "7y", "crypto.kms": "indefinite"}
+```
+
+A key is a `surface` the inventory lists. A value is a duration, one to four digits with no
+leading zero followed by `d`, `w`, `m` or `y`, or `"indefinite"`. Forze does not model retention;
+it checks the file and merges it.
+
+A key the inventory does not list, a value of any other form, or a file that cannot be read, is
+not JSON or is not an object refuses the export with exit `2`. The error names a listed surface,
+or an unlisted key by its position in the file, and never echoes a value.
+
+## Exit codes
+
+| Code | Meaning |
+|---|---|
+| `0` | Printed |
+| `1` | Internal error |
+| `2` | Usage error: `--json` missing, or the `--retention` file refused |
+| `78` | Configuration: `--deps` or `--specs` does not load or name a registry, the registry does not freeze or carries no crypto assessment, or a value to print looks like ciphertext |

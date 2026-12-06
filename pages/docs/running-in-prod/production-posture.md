@@ -235,6 +235,8 @@ more. A component that cannot describe itself, such as a key backend of your own
 `unknown` under every requirement it matches; exempting its target, with the reason, is how a
 deployment accepts that. The frozen registry keeps the whole assessment, every record and every
 finding, as `crypto_assessment`; without a policy it holds the records and no findings.
+`forze crypto inventory` prints it as JSON, with the sealed surfaces of your spec registry
+([Crypto CLI](../reference/crypto-cli.md)).
 
 Key backends, keyrings and the deterministic cipher report however they are wired, as
 `CryptoDepsModule` or as the `Deps` it builds. A keyring reports its two records, an
