@@ -17603,3 +17603,151 @@ on the missing constant.
   D-1005, D-1014), and `key_count` is `unknown` on every record:
   `test_crypto_inventory.py::test_a_surface_nothing_reports_reads_unknown`,
   `::test_a_presence_record_reads_unobservable`.
+
+**Drift count: 9.** Twenty-four entries, D-1000 to D-1023: fifteen `spec-gap`, nine `drift`.
+D-1016 to D-1023 were raised by a review of the branch, and each is a defect fixed on it. Three
+broke row 2's promise that the command prints no ciphertext or secret: a finding's log line
+(D-1016), a load error (D-1018) and a retention error (D-1020). Two broke RFC 0100 row 2's
+promise that nothing unobserved reads as passing: a sealed set copied a pass with nothing serving
+its spec (D-1017), and a record with no evidence stated `synthetic: false` and no limitations
+(D-1023). The rest are a crash on a nested retention file (D-1019), output that depended on
+registration order (D-1021) and a parity claim the registry does not keep (D-1022). The fixes
+added fifteen breaks, each applied to the committed code, checked to have applied, run, and
+restored with `git checkout --`. Each failed a test at once. Every new test failed before its
+fix, except D-1022's, which is a docs change with no test.
+
+## D-1016 — The freeze's finding logs no longer reach the command's output
+
+- **Raised by a review of the branch.**
+- **Touches:** row 2 (`LOCKED`); D-1009.
+- **Built:** the freeze logs each finding as `Crypto finding crypto:<requirement>:<component>`,
+  before the ciphertext refusal runs, so a component shaped like ciphertext reached stderr while
+  the command refused to print it. The deps registry's log records are now dropped while the
+  composition loads and freezes, by a filter on its logger that is removed on exit. Loading is
+  covered too, since a factory or a module may freeze the registry itself. Every finding is in
+  the printed inventory, so nothing is lost.
+- **Evidence:** `test_crypto_inventory.py::test_a_value_shaped_like_ciphertext_is_refused_unechoed`
+  (now under a policy, frozen by the command and by a factory, reading the captured log and
+  checking the filter is gone afterwards).
+- **Class:** `drift`. Row 2 and D-1009 promise the value is never echoed, and the refusal path
+  echoed it.
+- **Proposed row:** none.
+
+## D-1017 — A sealed field set takes the sealer's evidence only where its spec is served
+
+- **Raised by a review of the branch.**
+- **Touches:** RFC 0100 row 2 (`LOCKED`): `unknown` is never `pass`; D-1004.
+- **Built:** D-1004 copied the keyring's or the deterministic cipher's record onto a sealed set
+  whenever the sealer was wired, so a composition that shares the spec registry but serves no
+  document printed its documents as sealed and passing. The record now copies the sealer's
+  evidence only when the registry would resolve one of the ports of the spec's plane under the
+  spec's name, through `FrozenDeps.resolvable` with the plane's keys from `PLANE_DEP_KEYS`: a
+  provider registered for that route, or for every route. Otherwise it reads `unknown`.
+- **Evidence:** `test_crypto_inventory.py::test_a_sealed_set_takes_the_sealer_s_evidence_only_where_its_spec_is_served`
+  (no backend, a routed backend, one routed for other names, and a plain backend, each wired as
+  modules, as built `Deps` and mixed).
+- **Class:** `drift`.
+- **Proposed row:** D-1004's row amended: a sealed set reports through its sealer only where the
+  registry serves the spec.
+
+## D-1018 — A load failure prints its type, not its message
+
+- **Raised by a review of the branch.**
+- **Touches:** row 2 (`LOCKED`); the brief's rule that no connection credential is printed.
+- **Built:** the inventory reused `forze schema`'s loader, which printed an `ImportError`'s,
+  `AttributeError`'s or `ValueError`'s message and let anything else out as a traceback. A
+  pydantic validation error at import carries its input value, and a syntax error's traceback
+  shows its source line, so either could print a DSN with its password. The shared loader now
+  exits 78 on any failure while importing or building the target, with the error's type alone,
+  and the module's name for `ModuleNotFoundError`. A configuration refusal keeps its summary. This
+  changes `forze schema` too: a target that crashes while building exits 78 rather than 1 with a
+  traceback, and the changelog says so under `Fixed`.
+- **Evidence:** `test_schema_command.py::test_a_target_that_fails_to_load_prints_its_error_type_not_its_message`
+  (`schema sql --deps`, `schema sql --specs` and `crypto inventory --deps`),
+  `::test_a_missing_module_is_named`, `::TestSql::test_a_bug_in_a_factory_prints_its_type_only`,
+  `::test_a_bug_in_the_deps_module_prints_its_type_only`.
+- **Class:** `drift`. The loader could have been read before the command reused it.
+- **Proposed row:** none.
+
+## D-1019 — A retention file nested too deep is refused
+
+- **Raised by a review of the branch.**
+- **Touches:** D-1010 (a file that cannot be parsed exits 2).
+- **Built:** a file nested deeper than the parser recurses raised an uncaught `RecursionError`.
+  It is now refused with exit 2 like any other unreadable file.
+- **Evidence:** `test_crypto_inventory.py::TestRetention::test_a_file_that_is_not_an_object_is_refused_unechoed`
+  (`too-deep`).
+- **Class:** `drift`. D-1010 refuses a file that does not parse, and this one crashed instead.
+- **Proposed row:** none.
+
+## D-1020 — A retention error names its entry by position
+
+- **Raised by a review of the branch.**
+- **Touches:** row 2 (`LOCKED`); §6 (a planted retention string "appears in neither the output
+  nor the error"); D-1010.
+- **Built:** a value that was not a retention named its surface, and the error ran before the
+  ciphertext refusal, so a surface shaped like ciphertext was echoed. Every retention error now
+  names the entry by its 1-based position and echoes neither key nor value.
+- **Evidence:** `test_crypto_inventory.py::TestRetention::test_an_entry_for_a_ciphertext_shaped_surface_is_named_by_position`,
+  `::test_a_value_that_is_not_a_retention_is_refused_unechoed`.
+- **Class:** `drift`.
+- **Proposed row:** none.
+
+## D-1021 — Tied records keep one order
+
+- **Raised by a review of the branch.**
+- **Touches:** D-1000 ("two runs over one composition print the same bytes").
+- **Built:** two records of one surface, purpose and field set, such as one purpose reported by
+  two implementations, kept registration order, so swapping two registrations changed the
+  output. The serialized record is now the last sort key. The stability test ran one composition
+  twice and could not see it.
+- **Evidence:** `test_crypto_inventory.py::test_records_tied_on_surface_and_purpose_print_in_one_order`.
+- **Class:** `drift`. D-1000 claimed stable output, and the sort left ties to registration.
+- **Proposed row:** none.
+
+## D-1022 — The wiring parity claim covers what providers report
+
+- **Raised by a review of the branch.**
+- **Touches:** D-1001; the reference page.
+- **Built:** the page said the inventory reads the same records however the application is
+  wired. The freeze also reads a deps module that reports evidence or posture findings itself,
+  and built `Deps` carry no module, so such a module's records appear only when it is passed as
+  a module. That is the registry's behaviour, so the page now scopes the claim to what registered
+  providers report, which every forze component does, and says what a module of the
+  application's own loses. No code changed.
+- **Evidence:** `pages/docs/reference/crypto-cli.md` § Commands;
+  `src/forze/application/execution/deps/registry.py` (`_provider_findings`, and evidence read
+  from modules only when they are passed as modules).
+- **Class:** `drift`. The claim was written wider than D-1001's evidence.
+- **Proposed row:** none.
+
+## D-1023 — A record with no evidence states nothing about synthesis or limitations
+
+- **Raised by a review of the branch.**
+- **Touches:** RFC 0100 row 2 (`LOCKED`); D-1003; the brief's rule that what is not observed
+  shows as `unknown` or `unobservable`.
+- **Built:** a record nothing reports, such as a whole-payload record or a sealed set whose spec
+  is not served, printed `synthetic: false` and `limitations: []`, two facts nothing observed.
+  Both are now `null` without evidence, and the reference page's field table says so.
+- **Evidence:** `test_crypto_inventory.py::test_a_surface_nothing_reports_reads_unknown`
+  (the unserved searchable set and the `counter:visits` whole-payload record).
+- **Class:** `drift`.
+- **Proposed row:** D-1003 amended: `synthetic` and `limitations` are `null` on a record with no
+  evidence.
+
+## Close-out, revised: `LOCKED` rows
+
+The close-out above claimed rows 2 and RFC 0100 row 2 honored, and the review found five ways
+the first pass broke them (D-1016 to D-1018, D-1020, D-1023). With the fixes:
+
+- **Row 1, honored,** unchanged.
+- **Row 2, honored.** No path of the command prints ciphertext, a secret or a credential: not a
+  finding's log line, a load error or a retention error. The planted-value and refusal tests
+  now cover those paths:
+  `test_crypto_inventory.py::test_a_value_shaped_like_ciphertext_is_refused_unechoed`,
+  `::TestRetention`,
+  `test_schema_command.py::test_a_target_that_fails_to_load_prints_its_error_type_not_its_message`.
+- **RFC 0100 row 2, honored.** A sealed set copies a pass only where its spec is served, and a
+  record with no evidence states no fact:
+  `test_crypto_inventory.py::test_a_sealed_set_takes_the_sealer_s_evidence_only_where_its_spec_is_served`,
+  `::test_a_surface_nothing_reports_reads_unknown`.
