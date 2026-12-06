@@ -22,7 +22,7 @@ A `FrozenDepsRegistry` built by hand carries no assessment and is refused.
 
 `--specs` names the application's `SpecRegistry` or `FrozenSpecRegistry`, or a callable taking no
 arguments that returns either. It adds a record for each sealed field set of each catalogued
-spec, and for each catalogued surface whose sealing its backend's configuration sets.
+spec, and one for each spec whose whole payload its backend may seal.
 
 `--retention` names a JSON file mapping a surface the inventory lists to a retention, merged into
 every record of that surface.
@@ -85,7 +85,7 @@ failing finding is data in the output, not the exit code.
 | `format` | `forze.crypto.inventory/v1`. A change to the shape is a new version |
 | `forze_version` | The installed forze version |
 | `policy` | The assessed policy's `name` and `mode`, or `null` when none is registered |
-| `records` | One per component that reports evidence, and with `--specs` one per sealed surface; sorted by `surface`, then `purpose`, with identical records listed once |
+| `records` | One per component that reports evidence, and with `--specs` one per sealed field set and whole payload of each spec; sorted by `surface`, `purpose` and `fields`, with identical records listed once |
 | `findings` | Findings no record matched: a requirement whose purpose nothing reports |
 | `exceptions` | Each requirement's legacy allowance, as `kind` (`legacy_suites`), `target` (the requirement id) and `expires_at`; its suites and owner stay in your declaration |
 | `posture_findings` | Each crypto posture finding the freeze raised, as `target` and `exemptable`: what a production posture refuses unless an `Exempt` names it |
@@ -105,17 +105,20 @@ failing finding is data in the output, not the exit code.
 | `leakage` | What the suite reveals by construction, such as `equality` and `length`; `unknown` without a catalogued suite |
 | `observed_suites` | Suites seen in use, with counts only, or `null` when the component reports none |
 | `evidence_expires_at` | When the evidence stops counting, in UTC, or `null` for the life of the process |
-| `fields` | A spec record's sealed fields; `null` on a component record |
-| `record_bound` | Whether the sealed fields bind the record's id (`binds_record_id`); `null` on a component record |
+| `fields` | A spec record's sealed fields; `null` on a component record and on a whole-payload record |
+| `record_bound` | Whether the sealed fields bind the record's id (`binds_record_id`); `null` where `fields` is |
 | `findings` | The policy's findings on this record: `requirement`, `status` (`pass`, `fail`, `unknown`, `not_applicable`) and `reason`. A finding is data, never an error code |
 | `retention` | The retention `--retention` gives the surface, or `null` |
 
 A spec record reports through the component that seals it: `encrypted` fields through the
 keyring's whole-value record, `crypto.keyring/fzev1`, and `searchable` fields through the
 deterministic cipher's, `crypto.deterministic`. It copies that record's suite, evidence and
-findings, or reads `unknown` when nothing reports. A surface on the `storage`, `outbox`, `queue`,
-`stream`, `pubsub` or `idempotency` plane is sealed by its backend's configuration, which nothing
-reports, so it reads `unknown` under `aead_storage`.
+findings, or reads `unknown` when nothing reports.
+
+A spec on the `document`, `counter`, `storage`, `outbox`, `queue`, `stream`, `pubsub` or
+`idempotency` plane also gets a whole-payload record: `aead_storage` with `fields` set to `null`.
+Whether its backend seals the whole payload is that backend's configuration or default (SQLite
+seals every document and counter row), which nothing reports, so the record reads `unknown`.
 
 A finding names a component, not a record, so each record of one component and purpose carries
 every finding on that pair.

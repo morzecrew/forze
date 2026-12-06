@@ -9,6 +9,7 @@ from uuid import UUID
 
 from pydantic import BaseModel
 
+from forze.application.contracts.counter import CounterSpec
 from forze.application.contracts.crypto import COMPATIBLE, FieldEncryption, KeyRef
 from forze.application.contracts.deps import DepKey, Deps
 from forze.application.contracts.document import DocumentSpec
@@ -123,5 +124,6 @@ specs = SpecRegistry().register(
         sealed_by="notes",
     ),
     StorageSpec(name="attachments"),
+    CounterSpec(name="visits"),
 )
-"""A document and a search over it sealing two fields, and an object store."""
+"""A document and a search over it sealing two fields, an object store and a counter."""

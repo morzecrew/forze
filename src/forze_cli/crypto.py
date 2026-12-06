@@ -1,9 +1,10 @@
 """``forze crypto``: what a composed application's crypto is, read from its composition.
 
 ``inventory`` prints one JSON document: a record per component that reports crypto evidence,
-and with ``--specs`` a record per sealed surface, each with its purpose, suite, evidence level
-and the findings of the registered crypto policy. It reads what the deps registry's freeze
-collected, opens no connection, and never judges: findings are data, not the exit code.
+and with ``--specs`` a record per sealed field set and per spec whose whole payload its backend
+may seal, each with its purpose, suite, evidence level and the findings of the registered crypto
+policy. It reads what the deps registry's freeze collected, opens no connection, and never
+judges: findings are data, not the exit code.
 
 Its schema is an allowlist. No field holds a secret, a key id, ciphertext or a tenant id that
 forze holds; a static route name is printed as the application wrote it. Evidence nothing
@@ -53,9 +54,10 @@ FORMAT: Final = "forze.crypto.inventory/v1"
 _UNKNOWN: Final = "unknown"
 
 _SEALED_BY_BACKEND: Final = frozenset(
-    {"storage", "outbox", "queue", "stream", "pubsub", "idempotency"}
+    {"document", "counter", "storage", "outbox", "queue", "stream", "pubsub", "idempotency"}
 )
-"""Planes whose sealing a backend's configuration sets, which no spec or evidence carries."""
+"""Planes whose whole payload a backend may seal by its configuration or by default (SQLite seals
+every document and counter row), which no spec or evidence carries."""
 
 _RETENTION: Final = re.compile(r"[1-9][0-9]{0,3}[dwmy]")
 
@@ -65,8 +67,9 @@ _DEPS_HELP: Final = (
 )
 
 _SPECS_HELP: Final = (
-    "The application's SpecRegistry or FrozenSpecRegistry, as 'module:attribute'. Adds a "
-    "record per sealed field set and per surface its backend seals by configuration."
+    "The application's SpecRegistry or FrozenSpecRegistry, or a zero-argument callable "
+    "returning one, as 'module:attribute'. Adds a record per sealed field set, and one per "
+    "spec whose whole payload its backend may seal."
 )
 
 _RETENTION_HELP: Final = (
@@ -240,7 +243,7 @@ def _inventory(
         label = entry.ref.label()
         sealed = list(_sealed_sets(label, entry.spec))
 
-        if not sealed and entry.plane.value in _SEALED_BY_BACKEND:
+        if entry.plane.value in _SEALED_BY_BACKEND:
             records.append(_record(label, CryptoPurpose.AEAD_STORAGE, None, []))
 
         for surface, policy_fields in sealed:
@@ -274,7 +277,9 @@ def _inventory(
         "format": FORMAT,
         "forze_version": __version__,
         "policy": None if policy is None else {"name": policy.name, "mode": policy.mode},
-        "records": sorted(unique.values(), key=lambda r: (r["surface"], r["purpose"])),
+        "records": sorted(
+            unique.values(), key=lambda r: (r["surface"], r["purpose"], r["fields"] or [])
+        ),
         "findings": [
             {"requirement": f.requirement, "status": f.status, "reason": f.reason}
             for f in assessment.findings

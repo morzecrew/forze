@@ -98,6 +98,14 @@ def _one(document: dict[str, Any], surface: str, purpose: str) -> dict[str, Any]
     return record
 
 
+def _sealed(document: dict[str, Any], surface: str, purpose: str) -> dict[str, Any]:
+    """The record of *surface*'s sealed field set under *purpose*, beside its whole-payload one."""
+
+    (record,) = [r for r in _records(document, surface) if r["purpose"] == purpose and r["fields"]]
+
+    return record
+
+
 class _SilentBackend:
     """A key backend of the application's own, which reports nothing about itself."""
 
@@ -148,19 +156,21 @@ def test_a_composition_lists_each_component_and_sealed_surface() -> None:
     ] == [
         ("authn.api_key", "bearer_secret", "unknown", "configured"),
         ("authn.api_key", "mac", "unknown", "configured"),
+        ("counter:visits", "aead_storage", "unknown", "unknown"),
         ("crypto.deterministic", "deterministic", "fzsiv1/aes-256-siv", "configured"),
         ("crypto.keyring/fzec1", "aead_storage", "fzec1/aes-256-gcm", "configured"),
         ("crypto.keyring/fzev1", "aead_storage", "fzev1/aes-256-gcm", "configured"),
         ("crypto.kms", "key_wrap", "kms/local-v2", "configured"),
+        # Whether a backend seals the whole row is its configuration: SQLite does by default.
+        ("document:notes", "aead_storage", "unknown", "unknown"),
         ("document:notes", "aead_storage", "fzev1/aes-256-gcm", "configured"),
         ("document:notes", "deterministic", "fzsiv1/aes-256-siv", "configured"),
         ("search:notes_search", "aead_storage", "fzev1/aes-256-gcm", "configured"),
         ("search:notes_search", "deterministic", "fzsiv1/aes-256-siv", "configured"),
-        # Whether an object store seals is its backend's configuration, which nothing reports.
         ("storage:attachments", "aead_storage", "unknown", "unknown"),
     ]
 
-    encrypted = _one(document, "document:notes", "aead_storage")
+    encrypted = _sealed(document, "document:notes", "aead_storage")
     searchable = _one(document, "document:notes", "deterministic")
 
     assert (encrypted["fields"], encrypted["record_bound"]) == (["secret"], True)
@@ -235,7 +245,7 @@ def test_a_surface_nothing_reports_reads_unknown(monkeypatch: pytest.MonkeyPatch
     }
     assert (searchable["fields"], searchable["findings"]) == (["email"], [])
     # The encrypted set still reports through the keyring.
-    assert _one(document, "document:notes", "aead_storage")["suite"] == "fzev1/aes-256-gcm"
+    assert _sealed(document, "document:notes", "aead_storage")["suite"] == "fzev1/aes-256-gcm"
 
 
 def test_a_presence_record_reads_unobservable(monkeypatch: pytest.MonkeyPatch) -> None:
