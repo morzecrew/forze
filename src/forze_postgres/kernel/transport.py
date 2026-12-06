@@ -118,7 +118,8 @@ def _channel(hosts: object, addresses: object) -> tuple[str | None, Channel, boo
 
 
 def leg(dsn: str, *, target: str) -> TransportLeg:
-    """The leg libpq opens for *dsn*: its effective ``sslmode`` (``prefer`` when unset), its
+    """The leg libpq opens for *dsn*: its effective ``sslmode`` (``prefer`` when unset, or
+    ``verify-full`` when ``sslrootcert`` is ``system`` on libpq 16 and later), its
     hosts (a socket directory is a Unix leg, which libpq never encrypts), and its TLS floor.
 
     :param dsn: A conninfo string or URI.
@@ -138,9 +139,14 @@ def leg(dsn: str, *, target: str) -> TransportLeg:
     # A list with a Unix socket in it may connect in plaintext, and no declaration covers it.
     if channel != "unix" and not mixed:
         mode = _setting(params, service, "sslmode")
+
+        if mode is None:
+            # libpq 16 and later default to verify-full with the system's roots.
+            system = _setting(params, service, "sslrootcert") == "system"
+            mode = "verify-full" if system and pq.version() >= 160000 else "prefer"
+
         encrypted, chain, hostname = _MODES.get(
-            "prefer" if mode is None else mode if isinstance(mode, str) else "",
-            (None, None, None),
+            mode if isinstance(mode, str) else "", (None, None, None)
         )
 
         if encrypted is not False:

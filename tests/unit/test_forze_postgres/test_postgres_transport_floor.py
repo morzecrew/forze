@@ -8,6 +8,7 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from psycopg import pq
 
 from forze.application.contracts.secrets import PendingCredential, SecretRef, SecretVersion
 from forze.application.contracts.transport import (
@@ -204,6 +205,59 @@ class TestTheLeg:
 
         assert _facts(dsn) == facts
         assert TransportGuard().findings(transport.leg(dsn, target="forze_postgres:t")) == rules
+
+    @pytest.mark.parametrize(
+        ("dsn", "env"),
+        [
+            ("host=127.0.0.1 port=9 sslrootcert=system", {}),
+            ("postgresql://127.0.0.1:9/app?sslrootcert=system", {}),
+            ("host=127.0.0.1 port=9", {"PGSSLROOTCERT": "system"}),
+            ("host=127.0.0.1 port=9 sslrootcert=system", {"PGSSLMODE": "verify-ca"}),
+            ("host=127.0.0.1 port=9 sslmode=verify-ca sslrootcert=system", {}),
+            ("host=127.0.0.1 port=9 sslrootcert=/etc/ca.pem", {}),
+            ("host=127.0.0.1 port=9", {}),
+        ],
+        ids=["keyword", "uri", "variable", "variable-mode", "keyword-mode", "ca-file", "unset"],
+    )
+    def test_an_unset_sslmode_reads_as_libpq_s_default(
+        self, dsn: str, env: dict[str, str], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        modes = {
+            "prefer": (None, False, False),
+            "verify-ca": (True, True, False),
+            "verify-full": (True, True, True),
+        }
+
+        for name, value in env.items():
+            monkeypatch.setenv(name, value)
+
+        started = pq.PGconn.connect_start(dsn.encode())
+
+        try:
+            effective = next(
+                option.val.decode()
+                for option in started.info
+                if option.keyword == b"sslmode" and option.val is not None
+            )
+
+        finally:
+            started.finish()
+
+        derived = transport.leg(dsn, target="forze_postgres:t")
+
+        assert (derived.encrypted, derived.verifies_chain, derived.verifies_hostname) == modes[
+            effective
+        ]
+
+    def test_before_libpq_16_system_is_a_file_name(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(transport.pq, "version", lambda: 150000)
+
+        assert _facts("host=db.example sslrootcert=system")[1:4] == (None, False, False)
+
+    def test_under_a_service_an_unset_sslmode_stays_undetermined(self) -> None:
+        derived = transport.leg("host=db.example sslrootcert=system service=prod", target="t:x")
+
+        assert TransportGuard().findings(derived) == (UNDETERMINED,)
 
     def test_the_leg_carries_the_host_and_never_the_password(self) -> None:
         derived = transport.leg(_PLAINTEXT, target="forze_postgres:t")
