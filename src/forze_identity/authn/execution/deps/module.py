@@ -36,6 +36,11 @@ from forze.application.contracts.authn import (
     WebAuthnCredentialLifecycleDepKey,
     WebAuthnVerifierDepKey,
 )
+from forze.application.contracts.crypto import (
+    CryptoEvidence,
+    CryptoEvidenceSource,
+    CryptoPurpose,
+)
 from forze.application.contracts.deps import Deps, DepsModule
 from forze.application.execution import WiringFinding
 from forze.application.integrations.authn import (
@@ -55,6 +60,7 @@ from ...services import TotpConfig
 from ...services.webauthn import WebAuthnConfig
 from .configs import (
     AuthnKernelConfig,
+    authn_crypto_evidence,
     build_authn_shared_services,
     validate_shared_matches_route_sets,
 )
@@ -590,6 +596,47 @@ class AuthnDepsModule(DepsModule):
             # The value, not str(): a ``(str, Enum)`` route renders as ``Routes.MAIN``.
             for route in sorted(str.__str__(route) for route in self._eligibility_routes())
         )
+
+    # ....................... #
+
+    def crypto_evidence(self) -> tuple[CryptoEvidence, ...]:
+        """Crypto evidence for the kernel's secrets (:func:`authn_crypto_evidence`), and for
+        each verifier override that reports none of its own.
+
+        Such an override verifies keys or passwords the module cannot see, so it gets a presence
+        record, ``authn.api_key:<route>`` (``bearer_secret``) or ``authn.password:<route>``
+        (``password_hash``), carrying ``unobservable``: it reads ``unknown`` under every
+        requirement it matches, never ``pass``. Nothing is reported when the module registers no
+        route. Read from configuration only.
+        """
+
+        if self.kernel is None or not self._eligibility_routes():
+            return ()
+
+        records = list(authn_crypto_evidence(build_authn_shared_services(self.kernel)))
+        overrides: tuple[tuple[str, CryptoPurpose, StrKeyMapping[object] | None], ...] = (
+            ("authn.api_key", CryptoPurpose.BEARER_SECRET, self.api_key_verifiers),
+            ("authn.password", CryptoPurpose.PASSWORD_HASH, self.password_verifiers),
+        )
+
+        for surface, purpose, factories in overrides:
+            for route, factory in sorted(
+                (factories or {}).items(), key=lambda item: str.__str__(item[0])
+            ):
+                # Registered as a provider, a factory that reports is polled at the freeze.
+                if not isinstance(factory, type) and isinstance(factory, CryptoEvidenceSource):
+                    continue
+
+                records.append(
+                    CryptoEvidence(
+                        component=f"{surface}:{str.__str__(route)}",
+                        purpose=purpose,
+                        implementation=type(factory).__qualname__,
+                        limitations=frozenset({"unobservable"}),
+                    )
+                )
+
+        return tuple(records)
 
     # ....................... #
 

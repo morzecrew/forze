@@ -9,6 +9,7 @@ from forze.application.contracts.authn import (
     AuthnSpec,
     PrincipalEligibilityPort,
 )
+from forze.application.contracts.crypto import CryptoEvidence, CryptoPurpose
 from forze.application.contracts.document import DocumentQueryDepKey
 from forze.application.contracts.tenancy import TenantResolverDepPort, TenantResolverPort
 from forze.application.execution import ExecutionContext
@@ -40,6 +41,22 @@ class ConfigurableLocalApiKeyVerifier:
     ) -> ApiKeyVerifierPort:
         _ = ctx, spec
         return LocalApiKeyVerifier(config=self.config)
+
+    # ....................... #
+
+    def crypto_evidence(self) -> tuple[CryptoEvidence, ...]:
+        """``authn.api_key.local``, ``unobservable``: an operator writes the keys, so how much
+        entropy they hold cannot be seen, and the record reads ``unknown`` under every
+        requirement it matches."""
+
+        return (
+            CryptoEvidence(
+                component="authn.api_key.local",
+                purpose=CryptoPurpose.BEARER_SECRET,
+                implementation=LocalApiKeyVerifier.__qualname__,
+                limitations=frozenset({"unobservable"}),
+            ),
+        )
 
 
 # ....................... #
