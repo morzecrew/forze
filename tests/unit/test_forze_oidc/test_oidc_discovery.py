@@ -281,6 +281,19 @@ async def test_from_issuer_keeps_discovered_endpoints_on_allowed_hosts() -> None
     assert preset.allowed_endpoint_hosts == frozenset({"idp.example"})
 
 
+async def test_an_endpoint_the_document_leaves_out_is_not_checked() -> None:
+    document = _document(introspection_endpoint=None, token_endpoint=None, userinfo_endpoint=None)
+
+    preset = await OidcIdpPreset.from_issuer(
+        ISSUER,
+        audience="a",
+        transport=_transport(document),
+        allowed_endpoint_hosts={"idp.example"},
+    )
+
+    assert preset.metadata is not None and preset.metadata.userinfo_endpoint is None
+
+
 @pytest.mark.parametrize(
     "field", ["jwks_uri", "introspection_endpoint", "token_endpoint", "userinfo_endpoint"]
 )
@@ -324,3 +337,21 @@ def test_a_configured_jwks_uri_is_checked_beside_the_metadata() -> None:
         )
 
     assert "jwks_uri" in caught.value.summary
+
+
+def test_an_endpoint_that_does_not_parse_is_refused_as_configuration() -> None:
+    metadata = OidcProviderMetadata(
+        issuer=ISSUER, jwks_uri=f"{ISSUER}/certs", introspection_endpoint="https://[::1/x"
+    )
+
+    with pytest.raises(CoreException) as caught:
+        OidcIdpPreset(
+            issuer=ISSUER,
+            jwks_uri=f"{ISSUER}/certs",
+            audience="a",
+            metadata=metadata,
+            allowed_endpoint_hosts={"idp.example"},
+        )
+
+    assert caught.value.kind is ExceptionKind.CONFIGURATION
+    assert "introspection_endpoint" in caught.value.summary

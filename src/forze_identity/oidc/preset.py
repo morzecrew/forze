@@ -116,9 +116,18 @@ class OidcIdpPreset:
                 ("userinfo_endpoint", self.metadata.userinfo_endpoint),
             ]
 
+        # A URL is never echoed, as require_https does not: it is named by its field.
         for name, url in endpoints:
-            # The URL is not echoed, as require_https does not: it is named by the field.
-            if url is not None and urlsplit(url).hostname not in allowed:
+            if url is None:
+                continue
+
+            try:
+                host = urlsplit(url).hostname
+
+            except ValueError as error:
+                raise exc.configuration(f"The OIDC {name} is not a parseable URL") from error
+
+            if host not in allowed:
                 raise exc.configuration(
                     f"The OIDC {name} is on a host outside allowed_endpoint_hosts",
                 )
