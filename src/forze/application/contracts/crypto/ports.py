@@ -167,10 +167,12 @@ class BytesCipherPort(Protocol):
         """Decrypt a packed envelope; the key is resolved from the envelope itself.
 
         :param aad: Must equal the value passed to :meth:`encrypt`.
-        :param tenant: When given, the envelope's key id is checked against the
+        :param tenant: The call's scope. The envelope's key id is checked against the
             tenant's own key-encryption key *before* any KMS unwrap, so a caller
             cannot make the backend unwrap under a key id it names but does not own
-            (a cross-tenant confused-deputy). ``None`` skips the check (single-key).
+            (a cross-tenant confused-deputy). ``None`` is the deployment's scope: the
+            key id must be the one the key directory resolves for no tenant (or its
+            previous key), as for :meth:`encrypt` with ``tenant=None``.
         :raises CoreException: ``validation`` on a malformed envelope, an
             authentication failure (tamper / wrong ``aad`` / wrong tenant), or a
             ``core.crypto.key_id_unauthorized`` key-id/tenant mismatch.
@@ -197,10 +199,23 @@ class FieldCipherPort(Protocol):
 
     A sync call with a cold cache raises rather than blocking, surfacing a
     missing pre-pass as a wiring bug.
+
+    **Scoped opens.** The base sync opens take no tenant. A cipher whose decrypt cache
+    is keyed by scope, as the keyring's is, also takes ``tenant=`` on
+    :meth:`decrypt_sync`, on ``decrypt_envelope_sync`` and on ``freeze_decryptor``, and
+    finds a data key only when it names the tenant :meth:`ensure_unwrapped` ran under.
+    Such a call with no tenant looks in the deployment's scope, so after a tenant's
+    pre-pass it raises ``core.crypto.cipher_not_warm``. The field codec detects the
+    keyword and passes the pre-pass's tenant; a direct caller passes it too. A cipher
+    without the keyword keeps the signatures below.
     """
 
     def warm(self, tenant: TenantIdentity | None) -> Awaitable[None]:
-        """Pre-resolve *tenant*'s active data key for subsequent sync encrypts."""
+        """Pre-resolve *tenant*'s active data key for subsequent sync encrypts.
+
+        Reads the key directory each time, so a repoint reaches sync encrypts from the
+        next warm; a sync encrypt cannot read the directory itself.
+        """
 
         ...  # pragma: no cover
 
@@ -212,11 +227,13 @@ class FieldCipherPort(Protocol):
     ) -> Awaitable[None]:
         """Unwrap and cache the data keys for *envelopes* for sync decrypts.
 
-        :param tenant: When given, each envelope's key id is checked against the
-            tenant's key-encryption key before it is unwrapped, so a foreign key id
+        :param tenant: The call's scope (``None`` for the deployment's, as in
+            :meth:`BytesCipherPort.decrypt`). Each envelope's key id is checked against
+            the scope's key-encryption key before it is unwrapped, so a foreign key id
             fails closed (``core.crypto.key_id_unauthorized``) with no KMS call.
             The check runs whether or not the data key is already cached — a warm
-            cache never bypasses it.
+            cache never bypasses it. A scoped cipher's sync open finds these keys only
+            when it names the same tenant (see the class's scoped opens).
         """
 
         ...  # pragma: no cover
@@ -230,6 +247,12 @@ class FieldCipherPort(Protocol):
     ) -> bytes:
         """Encrypt synchronously against the warmed cache.
 
+        Seals under the tenant's most recently remembered key lookup, which a
+        :meth:`warm`, an async encrypt or a decrypt's key check can refresh. When that key
+        has no usable active data key, as after a key check that found a repointed key, it
+        raises ``cipher_not_warm`` until the next :meth:`warm`, rather than seal under the
+        key it replaced.
+
         :raises CoreException: ``internal`` ``core.crypto.cipher_not_warm`` when
             the tenant's active data key has not been :meth:`warm`-ed.
         """
@@ -239,8 +262,12 @@ class FieldCipherPort(Protocol):
     def decrypt_sync(self, blob: bytes, *, aad: bytes = b"") -> bytes:
         """Decrypt synchronously against the warmed cache.
 
+        A scoped cipher also takes ``tenant=``, which must be the one
+        :meth:`ensure_unwrapped` ran under (see the class's scoped opens).
+
         :raises CoreException: ``internal`` ``core.crypto.cipher_not_warm`` when
-            the envelope's data key is not cached (run :meth:`ensure_unwrapped`).
+            the envelope's data key is not cached under the call's scope (run
+            :meth:`ensure_unwrapped` with the same tenant).
         """
 
         ...  # pragma: no cover
@@ -320,10 +347,11 @@ class StreamingBytesCipherPort(Protocol):
     ) -> AsyncIterator[bytes]:
         """Yield plaintext chunks for a chunked-AEAD stream produced by :meth:`encrypt_stream`.
 
-        *aad* must equal the base value passed to :meth:`encrypt_stream`. When *tenant*
-        is given, the header's key id is authorized against the tenant's own key before
-        the data key is unwrapped (confused-deputy guard). A stream that ends without a
-        terminating chunk (truncation) or carries trailing bytes is rejected.
+        *aad* must equal the base value passed to :meth:`encrypt_stream`. The header's
+        key id is authorized against the call's scope — *tenant*'s own key, or the
+        deployment's for ``None`` — before the data key is unwrapped (confused-deputy
+        guard). A stream that ends without a terminating chunk (truncation) or carries
+        trailing bytes is rejected.
 
         :raises CoreException: ``validation`` on a malformed/truncated stream, an
             authentication failure, an algorithm mismatch, or a

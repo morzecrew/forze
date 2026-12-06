@@ -40,11 +40,16 @@ def _file(path: Path) -> PassphraseKeyFile:
     return PassphraseKeyFile(path, **_TINY)
 
 
-def _keyring(keys: dict[str, bytearray], key_id: str = "k1") -> Keyring:
+def _keyring(
+    keys: dict[str, bytearray], key_id: str = "k1", previous: str | None = None
+) -> Keyring:
     return Keyring(
         kms=LocalKeyManagement(keys),
         aead=AesGcmAead(),
-        directory=StaticKeyDirectory(KeyRef(key_id=key_id)),
+        directory=StaticKeyDirectory(
+            KeyRef(key_id=key_id),
+            previous_key_ref=None if previous is None else KeyRef(key_id=previous),
+        ),
     )
 
 
@@ -447,7 +452,7 @@ async def test_add_and_remove_keys_compose_with_a_rotation_overlap(tmp_path: Pat
     assert set(overlap) == {"k1", "k2"}
 
     new = await _keyring(overlap, key_id="k2").encrypt(b"new", tenant=None)
-    assert await _keyring(overlap, key_id="k2").decrypt(old) == b"old"
+    assert await _keyring(overlap, key_id="k2", previous="k1").decrypt(old) == b"old"
 
     _file(path).remove_key(PASSPHRASE, "k1")
     after = _file(path).unlock(PASSPHRASE)

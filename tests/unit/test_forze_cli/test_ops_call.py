@@ -307,9 +307,11 @@ class TestEnvelope:
         self, app_name: str, exit_code: int, code: str
     ) -> None:
         # The mock's default manager refuses writes in a read-only root, so the read's commit
-        # is no commit point; the no-op manager lets writes through, so it still is one.
+        # is no commit point; the no-op manager lets writes through, so it still is one. The
+        # deadline must land after the commit: a pause on a loaded runner outlasted a 50 ms
+        # budget, so the budget is a full second.
         result = _call(
-            "probe.read", "--input", '{"seconds": 5}', "--timeout", "0.05", app_name=app_name
+            "probe.read", "--input", '{"seconds": 5}', "--timeout", "1", app_name=app_name
         )
 
         assert _error(result, exit_code)["code"] == code

@@ -8,19 +8,21 @@ and on the wire while staying transparent to handlers.
 **Per-tenant BYOK.** ``encode`` runs in the request scope (a handler calling
 ``start_workflow``/signals), so it resolves the bound tenant via *tenant_provider* and
 seals under that tenant's key — consistent with every other encryption seam. ``decode``
-runs context-free on the worker, but needs no tenant: the self-describing
-:class:`EncryptedEnvelope` records the ``key_id``, so the keyring resolves the right
-per-tenant key straight from the envelope. Tenant isolation therefore comes from the
-per-tenant *key* (recorded in the envelope), which is why the AAD stays tenant-independent
-(domain-only) — the worker decode never depends on ambient context. The whole inner
-``Payload`` is sealed so its original encoding survives; a payload we did not encrypt
-(legacy / non-Forze producer) passes through untouched. Without a *tenant_provider* it
-falls back to the deployment's default key (``tenant=None``).
+runs context-free on the worker, so it has no tenant to name: the self-describing
+:class:`EncryptedEnvelope` records the ``key_id``, and a cipher that offers
+``decrypt_unscoped`` (the keyring does) opens it there, counted as an unscoped decrypt. A
+cipher without it is called through the port's ``decrypt`` with no tenant, and what that
+means stays its own contract. Tenant isolation therefore comes from the per-tenant *key*
+(recorded in the envelope), which is why the AAD stays tenant-independent (domain-only) —
+the worker decode never depends on ambient context. The whole inner ``Payload`` is sealed
+so its original encoding survives; a payload we did not encrypt (legacy / non-Forze
+producer) passes through untouched. Without a *tenant_provider* it falls back to the
+deployment's default key (``tenant=None``).
 """
 
 import dataclasses
-from collections.abc import Callable, Sequence
-from typing import final
+from collections.abc import Awaitable, Callable, Sequence
+from typing import Protocol, final, runtime_checkable
 
 import attrs
 from temporalio.api.common.v1 import Payload
@@ -40,6 +42,16 @@ _DURABLE_AAD = b"forze.durable"
 
 Kept tenant-free so the context-free worker ``decode`` never needs ambient context; the
 per-tenant *key* (self-described in the envelope) provides cross-tenant isolation."""
+
+# ....................... #
+
+
+@runtime_checkable
+class _SupportsUnscopedDecrypt(Protocol):
+    """A cipher with a named, counted decrypt for a decoder that has no scope to give."""
+
+    def decrypt_unscoped(self, blob: bytes, *, aad: bytes = b"") -> Awaitable[bytes]: ...
+
 
 # ....................... #
 
@@ -72,6 +84,7 @@ class EncryptingPayloadCodec(PayloadCodec):
     # ....................... #
 
     async def decode(self, payloads: Sequence[Payload]) -> list[Payload]:
+        cipher = self.cipher
         out: list[Payload] = []
 
         for payload in payloads:
@@ -80,7 +93,11 @@ class EncryptingPayloadCodec(PayloadCodec):
                 out.append(payload)
                 continue
 
-            raw = await self.cipher.decrypt(payload.data, aad=_DURABLE_AAD)
+            raw = await (
+                cipher.decrypt_unscoped(payload.data, aad=_DURABLE_AAD)
+                if isinstance(cipher, _SupportsUnscopedDecrypt)
+                else cipher.decrypt(payload.data, aad=_DURABLE_AAD)
+            )
             inner = Payload()
             inner.ParseFromString(raw)
             out.append(inner)
