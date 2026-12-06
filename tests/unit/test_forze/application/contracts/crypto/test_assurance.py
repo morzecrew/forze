@@ -412,6 +412,15 @@ class TestMatching:
 
             assert _findings(_requirement(purpose=purpose)) == [expected]
 
+    def test_a_purpose_given_as_its_text_judges_like_the_member(self) -> None:
+        # CryptoRequirement and CryptoEvidence accept the value as plain text.
+        requirement = _requirement(purpose="aead_storage")
+
+        assert _findings(requirement, _record(**_GCM_KEY)) == [("pass", "satisfied")]
+        assert _findings(_requirement(), _record(purpose="aead_storage", **_GCM_KEY)) == [
+            ("pass", "satisfied")
+        ]
+
     def test_reported_purposes_are_curated_per_release(self) -> None:
         # A purpose joins only when every framework component using it reports. key_wrap
         # waits for the portability archive sealer, whose key backend no registry polls.

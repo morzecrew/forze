@@ -207,3 +207,28 @@ def test_a_backend_reporting_no_key_wrap_record_is_reported_present_beside_its_r
     )
     # A size of another purpose is no data-key size.
     assert [dict(r.parameters) for r in own] == [{}, {}]
+
+
+class _TextPurpose(_SilentBackend):
+    """A backend that names its record's purpose as plain text."""
+
+    def crypto_evidence(self) -> tuple[CryptoEvidence, ...]:
+        return (
+            CryptoEvidence(
+                component="crypto.kms",
+                purpose="key_wrap",  # type: ignore[arg-type]
+                implementation="app",
+                parameters={"key": 16},
+            ),
+        )
+
+
+def test_a_key_wrap_purpose_given_as_text_carries_its_data_key_size() -> None:
+    records = _keyring(_TextPurpose()).crypto_evidence()
+
+    assert [dict(r.parameters) for r in records if r.purpose == CryptoPurpose.AEAD_STORAGE] == [
+        {"key": 16},
+        {"key": 16},
+    ]
+    # The text record counts as key wrapping, so no presence record is added.
+    assert [r.component for r in records].count("crypto.kms") == 1

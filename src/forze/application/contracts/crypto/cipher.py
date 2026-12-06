@@ -94,7 +94,7 @@ def aead_storage_evidence(
         dict.fromkeys(
             record.parameters["key"]
             for record in backend
-            if record.purpose is CryptoPurpose.KEY_WRAP and "key" in record.parameters
+            if record.purpose == CryptoPurpose.KEY_WRAP and "key" in record.parameters
         )
     )
 
