@@ -255,12 +255,20 @@ def test_a_surface_nothing_reports_reads_unknown(monkeypatch: pytest.MonkeyPatch
     document = _of(monkeypatch, registry, specs=support.specs)
     searchable = _one(document, "document:notes", "deterministic")
 
-    assert {k: searchable[k] for k in ("suite", "provider_namespace", "evidence", "leakage")} == {
+    unobserved = ("suite", "provider_namespace", "evidence", "leakage", "synthetic", "limitations")
+
+    # Nothing observed it, so nothing says whether a test double did or what limits it.
+    assert {k: searchable[k] for k in unobserved} == {
         "suite": "unknown",
         "provider_namespace": "unknown",
         "evidence": "unknown",
         "leakage": "unknown",
+        "synthetic": None,
+        "limitations": None,
     }
+    whole = _one(document, "counter:visits", "aead_storage")
+
+    assert {k: whole[k] for k in unobserved} == {k: searchable[k] for k in unobserved}
     assert (searchable["fields"], searchable["findings"]) == (["email"], [])
     # The encrypted set still reports through the keyring.
     assert _sealed(document, "document:notes", "aead_storage")["suite"] == "fzev1/aes-256-gcm"

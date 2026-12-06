@@ -184,8 +184,8 @@ def _record(
         "provider_namespace": _UNKNOWN if evidence is None else evidence.implementation,
         "key_count": _UNKNOWN,
         "evidence": _UNKNOWN if evidence is None else str(evidence.level),
-        "limitations": [] if evidence is None else sorted(evidence.limitations),
-        "synthetic": evidence is not None and evidence.synthetic,
+        "limitations": None if evidence is None else sorted(evidence.limitations),
+        "synthetic": None if evidence is None else evidence.synthetic,
         "leakage": _UNKNOWN if descriptor is None else sorted(map(str, descriptor.leakage)),
         "observed_suites": (
             dict(sorted(evidence.observed_suites.items()))

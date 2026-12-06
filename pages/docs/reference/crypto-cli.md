@@ -100,8 +100,8 @@ failing finding is data in the output, not the exit code.
 | `provider_namespace` | What implements it: a key backend's namespace, such as `aws-kms` or `forze_kms.local`, or the class, such as `AesGcmAead`; `unknown` with no evidence. Never a key id, ARN or alias |
 | `key_count` | `unknown`: no evidence counts key versions yet |
 | `evidence` | How the component knows: `configured`, `supported`, `negotiated` or `verified`; `unknown` with no evidence |
-| `limitations` | Why the record cannot back a pass: `not_enforced`, `not_verified`, `unobservable` |
-| `synthetic` | `true` when a test double reported it, which satisfies nothing |
+| `limitations` | Why the record cannot back a pass: `not_enforced`, `not_verified`, `unobservable`; `null` with no evidence |
+| `synthetic` | `true` when a test double reported it, which satisfies nothing; `null` with no evidence |
 | `leakage` | What the suite reveals by construction, such as `equality` and `length`; `unknown` without a catalogued suite |
 | `observed_suites` | Suites seen in use, with counts only, or `null` when the component reports none |
 | `evidence_expires_at` | When the evidence stops counting, in UTC, or `null` for the life of the process |
