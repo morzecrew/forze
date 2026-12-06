@@ -120,6 +120,28 @@ Skim it, or search for a single word.
 
 ---
 
+## Crypto assurance
+
+**Crypto purpose**
+:   What a use of cryptography is for: storage envelopes, searchable equality, key wrapping, signatures, a TLS leg and a few more. The set is closed (`CryptoPurpose`); a requirement, a suite and a key each name one.
+
+**Suite**
+:   One fixed wire construction, named by a suite id such as `fzev1/aes-256-gcm` and by a numeric code. Neither ever changes meaning. The catalogue (`SUITE_CATALOGUE`) ships with forze, an application cannot add to it, and an unknown id is refused.
+
+**Evidence**
+:   What a component reports about one purpose (`CryptoEvidence`): the suite it is configured with or negotiated, where its keys live, and how it knows — configured, supported, negotiated or verified.
+
+**Limitation**
+:   A code on evidence saying why it cannot back a pass: `not_enforced`, `not_verified` or `unobservable`, and no other. Any one makes the finding `unknown`; it never turns a `fail` into anything else.
+
+**Finding**
+:   The outcome of judging one evidence record against one requirement: `pass`, `fail`, `unknown` or `not_applicable`, with a reason. A policy is met only when every finding passes or does not apply. There is no score.
+
+**Preset**
+:   A named bundle of crypto requirements, such as `COMPATIBLE`. Presets are bundles, not a ranking, and a shipped preset never changes: a change is a new preset with a new name.
+
+---
+
 ## Patterns
 
 **CQRS**
