@@ -10,6 +10,7 @@ import pytest
 from forze.application.contracts.crypto import (
     AesGcmAead,
     ChaCha20Poly1305Aead,
+    CryptoEvidence,
     CryptoPolicy,
     CryptoPurpose,
     CryptoRequirement,
@@ -51,6 +52,26 @@ class _CallableField(_SilentBackend):
 
     def __init__(self) -> None:
         self.crypto_evidence = lambda: ()
+
+
+class _AlsoSigns(_SilentBackend):
+    """A backend that reports a signing key beside its key wrapping, each with a size."""
+
+    def crypto_evidence(self) -> tuple[CryptoEvidence, ...]:
+        return (
+            CryptoEvidence(
+                component="crypto.kms",
+                purpose=CryptoPurpose.KEY_WRAP,
+                implementation="app",
+                parameters={"key": 32},
+            ),
+            CryptoEvidence(
+                component="crypto.kms/sign",
+                purpose=CryptoPurpose.SIGNATURE,
+                implementation="app",
+                parameters={"key": 64},
+            ),
+        )
 
 
 def _keyring(kms: Any = None, aead: Any = None) -> Keyring:
@@ -138,3 +159,13 @@ def test_a_backend_that_reports_nothing_is_reported_present_and_unobservable(
     )
     # No data-key size is known, so the keyring's records carry none.
     assert [dict(r.parameters) for r in own] == [{}, {}]
+
+
+def test_data_key_sizes_come_from_the_backend_s_key_wrap_records_only() -> None:
+    records = _keyring(_AlsoSigns()).crypto_evidence()
+
+    assert [
+        (r.component, dict(r.parameters))
+        for r in records
+        if r.purpose is CryptoPurpose.AEAD_STORAGE
+    ] == [("crypto.keyring/fzev1", {"key": 32}), ("crypto.keyring/fzec1", {"key": 32})]
