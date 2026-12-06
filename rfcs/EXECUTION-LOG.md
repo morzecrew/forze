@@ -14302,10 +14302,10 @@ parameters to compare it with (D-802). No `LOCKED` row was departed from.
 discovery: the ML-KEM vectors §5.5 names cannot all be checked against pyca. Its decapsulation keys
 load only in seed form, and its `encapsulate()` takes no message, so there is no encapsulation known
 answer. D-802 is the one that leaves a row unmet as written: row 7's table cannot equal RFC 0100's
-descriptors while none exist. Only the floor commit is breaking. Forty-six deliberate breaks each failed
+descriptors while none exist. Only the floor commit is breaking. Forty-nine deliberate breaks each failed
 a test:
 
-- 45 in a harness: 23 of the wrappers, 4 of the cross-implementation check, 11 of the self-test and
+- 48 in a harness: 25 of the wrappers, 4 of the cross-implementation check, 12 of the self-test and
   7 of the vectors and their selection;
 - 1 of the floor guard.
 
@@ -14319,7 +14319,7 @@ Three findings came out of that work:
   the first harness run. Reading showed that the post-init gate refuses after a real load, so deleting
   the loaders' own gate would have stayed green. The loaders now meet a backend that refuses.
 - One break first read as a miss because Python loaded the previous break's bytecode: same file
-  size, same second. The harness now clears bytecode before each run, and all 45 are red.
+  size, same second. The harness now clears bytecode before each run, and all 48 are red.
 
 ## D-800 — ML-KEM decapsulation answers come from the seed-format set; encapsulation has none
 
@@ -14549,3 +14549,27 @@ Three findings came out of that work:
   - **The lock.** It stays at 50.0.2.
   - **Tested at the floor.** The floor leg runs the unit suite at 50.0.0, and it was run locally
     (D-808).
+
+## Self-audit findings (2026-12-06)
+
+A pass over the whole branch after the entries above. It found four defects, all fixed on the
+branch.
+
+- **Two refusals had no test.** Patch coverage of the new source was 97%: 197 of 203 lines. The
+  six uncovered lines were the `key_invalid` mapping of a load the backend refuses and the
+  self-test's `failed` branch for an unexpected error. The second is the branch the recursing
+  doubles had been reaching by accident. Both now have tests, which break three ways in the
+  harness, and coverage is 203 of 203.
+- **The floor's changelog entry named 49's feature as 50's.** Signing over an external mu came in
+  49; what 50 adds is computing that mu incrementally. The entry now says so.
+- **The changelog said `ensure_native()` reports.** It refuses; `native_self_test()` reports.
+- **`errors.md` left out three facts.** It did not list `mu_hasher()` under
+  `pq_argument_invalid`, or a key of another parameter set under `key_invalid`. It also said every
+  message names the parameter set, which the fixed `signature_invalid` message does not.
+
+Still open:
+
+- **The first self-test can run twice.** Two threads making the first call at once may both run
+  the checks. `functools.cache` keeps one result, and the checks have no side effects.
+- **A finalized hasher raises pyca's own error.** Updating or finalizing an `MlDsaMuHasher` a
+  second time raises `AlreadyFinalized`, not a forze error.
