@@ -64,16 +64,19 @@ def _catalogued_suite(aead: Aead, *, chunked: bool) -> SuiteId | None:
         return None
 
 
-def _read_table(dispatch: "SuiteDispatch") -> Mapping[SuiteId, Aead] | None:
-    """The AEAD that opens each suite *dispatch* may read, or ``None`` for an AEAD outside the
-    catalogue."""
+def _read_table(dispatch: "SuiteDispatch") -> Mapping[tuple[str, bool], Aead] | None:
+    """The AEAD that opens each suite *dispatch* may read, keyed by the v1 label and framing
+    that name the suite, or ``None`` for an AEAD outside the catalogue.
+
+    Keyed by what a header carries, so a read finds its AEAD in one lookup; every key is a row of
+    the closed v1 table, so a label outside it finds nothing."""
 
     if _catalogued_suite(dispatch.aead, chunked=False) is None:
         return None
 
     own = dispatch.aead.algorithm
     policy = dispatch.policy
-    table: dict[SuiteId, Aead] = {}
+    table: dict[tuple[str, bool], Aead] = {}
 
     for framework in _FRAMEWORK_AEADS:
         # The wired AEAD opens its own suites, as it always has. Any other suite is opened by
@@ -84,7 +87,7 @@ def _read_table(dispatch: "SuiteDispatch") -> Mapping[SuiteId, Aead] | None:
             suite = v1_suite(framework.algorithm, chunked=chunked).id
 
             if framework.algorithm == own if policy is None else policy.permits("read", suite):
-                table[suite] = opener
+                table[framework.algorithm, chunked] = opener
 
     return MappingProxyType(table)
 
@@ -114,7 +117,7 @@ class SuiteDispatch:
     policy: CryptoPolicy | None = None
     """The policy whose read set decides which suites open; ``None`` reads the AEAD's own."""
 
-    _table: Mapping[SuiteId, Aead] | None = attrs.field(
+    _table: Mapping[tuple[str, bool], Aead] | None = attrs.field(
         init=False,
         repr=False,
         eq=False,
@@ -156,10 +159,12 @@ class SuiteDispatch:
 
             return self.aead
 
-        opener = table.get(v1_suite(alg, chunked=chunked).id)
+        opener = table.get((alg, chunked))
 
         if opener is not None:
             return opener
+
+        v1_suite(alg, chunked=chunked)  # a label outside the table: unknown_suite
 
         if self.policy is None:
             raise _algorithm_mismatch(alg, self.aead.algorithm)
