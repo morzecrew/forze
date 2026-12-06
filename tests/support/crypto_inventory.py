@@ -12,9 +12,9 @@ from pydantic import BaseModel
 from forze.application.contracts.counter import CounterSpec
 from forze.application.contracts.crypto import COMPATIBLE, FieldEncryption, KeyRef
 from forze.application.contracts.deps import DepKey, Deps
-from forze.application.contracts.document import DocumentSpec
+from forze.application.contracts.document import DocumentQueryDepKey, DocumentSpec
 from forze.application.contracts.inventory import SpecRegistry
-from forze.application.contracts.search import SearchSpec
+from forze.application.contracts.search import SearchQueryDepKey, SearchSpec
 from forze.application.contracts.storage import StorageSpec
 from forze.application.contracts.tenancy import TenantIdentity
 from forze.application.execution import CryptoDepsModule, DepsRegistry
@@ -58,6 +58,22 @@ def _gate(ctx: Any, spec: Any) -> Any:
     raise AssertionError("not called")
 
 
+class _Backend:
+    """A document and search backend of the application's own, serving the specs below by name."""
+
+    def __init__(self, document: str = "notes", search: str = "notes_search") -> None:
+        self.document = document
+        self.search = search
+
+    def __call__(self) -> Deps:
+        return Deps.routed(
+            {
+                DocumentQueryDepKey: {self.document: object()},
+                SearchQueryDepKey: {self.search: object()},
+            }
+        )
+
+
 crypto = CryptoDepsModule(
     kms=LocalKeyManagement(keys={KEY_ID: MASTER}),
     directory=_TenantDirectory(),
@@ -69,12 +85,13 @@ authn = AuthnDepsModule(
     authn={"main": frozenset({"api_key"})},
     eligibility=_gate,
 )
+backend = _Backend()
 seed = Deps.plain({DepKey[_SealedSeed]("app.seed"): _SealedSeed()})
 
-from_modules = DepsRegistry.from_modules(crypto, authn).with_deps(seed)
+from_modules = DepsRegistry.from_modules(crypto, authn, backend).with_deps(seed)
 """The application wired as modules."""
 
-from_deps = DepsRegistry.from_deps(crypto(), authn(), seed)
+from_deps = DepsRegistry.from_deps(crypto(), authn(), backend(), seed)
 """The same application wired as the ``Deps`` its modules build."""
 
 

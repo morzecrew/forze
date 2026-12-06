@@ -113,7 +113,10 @@ failing finding is data in the output, not the exit code.
 A spec record reports through the component that seals it: `encrypted` fields through the
 keyring's whole-value record, `crypto.keyring/fzev1`, and `searchable` fields through the
 deterministic cipher's, `crypto.deterministic`. It copies that record's suite, evidence and
-findings, or reads `unknown` when nothing reports.
+findings only when the registry serves the spec: a provider of one of its plane's ports is
+registered under the spec's name, or for every name. Otherwise, or when nothing reports, it
+reads `unknown`. A worker that shares the application's spec registry but wires no document
+backend shows its documents as `unknown`, not as sealed.
 
 A spec on the `document`, `counter`, `storage`, `outbox`, `queue`, `stream`, `pubsub` or
 `idempotency` plane also gets a whole-payload record: `aead_storage` with `fields` set to `null`.

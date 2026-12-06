@@ -33,6 +33,7 @@ from forze.application.contracts.crypto import (
     SuiteId,
 )
 from forze.application.contracts.deps import DepKey, Deps
+from forze.application.contracts.document import DocumentQueryDepKey
 from forze.application.contracts.graph import (
     GraphEdgeDirectionality,
     GraphEdgeEndpoint,
@@ -41,6 +42,7 @@ from forze.application.contracts.graph import (
     GraphNodeSpec,
 )
 from forze.application.contracts.inventory import SpecRegistry
+from forze.application.contracts.search import SearchQueryDepKey
 from forze.application.execution import (
     CryptoDepsModule,
     DepsRegistry,
@@ -235,7 +237,8 @@ def test_records_are_ordered_and_stable() -> None:
 
 def test_a_surface_nothing_reports_reads_unknown(monkeypatch: pytest.MonkeyPatch) -> None:
     # A keyring with no deterministic root: the searchable set has nothing to report through.
-    document = _of(monkeypatch, DepsRegistry.from_modules(_keyring()), specs=support.specs)
+    registry = DepsRegistry.from_modules(_keyring(), support.backend)
+    document = _of(monkeypatch, registry, specs=support.specs)
     searchable = _one(document, "document:notes", "deterministic")
 
     assert {k: searchable[k] for k in ("suite", "provider_namespace", "evidence", "leakage")} == {
@@ -247,6 +250,54 @@ def test_a_surface_nothing_reports_reads_unknown(monkeypatch: pytest.MonkeyPatch
     assert (searchable["fields"], searchable["findings"]) == (["email"], [])
     # The encrypted set still reports through the keyring.
     assert _sealed(document, "document:notes", "aead_storage")["suite"] == "fzev1/aes-256-gcm"
+
+
+def _wired(wiring: str, *modules: Any) -> DepsRegistry:
+    if wiring == "modules":
+        return DepsRegistry.from_modules(*modules)
+
+    if wiring == "deps":
+        return DepsRegistry.from_deps(*(module() for module in modules))
+
+    first, *rest = modules
+
+    return DepsRegistry.from_modules(first).with_deps(*(module() for module in rest))
+
+
+@pytest.mark.parametrize("wiring", ["modules", "deps", "mixed"])
+@pytest.mark.parametrize(
+    ("backend", "served"),
+    [
+        (None, False),
+        (support.backend, True),
+        # Registered for other names, so nothing serves these specs.
+        (support._Backend(document="orders", search="orders_search"), False),
+        # One provider for every name, as a mock backend registers.
+        (
+            lambda: Deps.plain({DocumentQueryDepKey: object(), SearchQueryDepKey: object()}),
+            True,
+        ),
+    ],
+    ids=["no-backend", "backend", "other-routes", "plain-backend"],
+)
+def test_a_sealed_set_takes_the_sealer_s_evidence_only_where_its_spec_is_served(
+    monkeypatch: pytest.MonkeyPatch, wiring: str, backend: Any, served: bool
+) -> None:
+    modules = (support.crypto,) if backend is None else (support.crypto, backend)
+    document = _of(monkeypatch, _wired(wiring, *modules), specs=support.specs)
+
+    for surface in ("document:notes", "search:notes_search"):
+        encrypted = _sealed(document, surface, "aead_storage")
+        searchable = _sealed(document, surface, "deterministic")
+
+        assert [encrypted["suite"], searchable["suite"]] == (
+            ["fzev1/aes-256-gcm", "fzsiv1/aes-256-siv"] if served else ["unknown", "unknown"]
+        )
+        assert bool(encrypted["findings"]) is served
+        assert (encrypted["fields"], searchable["fields"]) == (["secret"], ["email"])
+
+    # The sealers themselves report either way.
+    assert _one(document, "crypto.keyring/fzev1", "aead_storage")["suite"] == "fzev1/aes-256-gcm"
 
 
 def test_a_presence_record_reads_unobservable(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -49,6 +49,7 @@ if TYPE_CHECKING:
     )
     from forze.application.contracts.inventory import FrozenSpecRegistry
     from forze.application.execution import FrozenDepsRegistry
+    from forze.application.execution.deps import FrozenDeps
 
 # ----------------------- #
 
@@ -223,6 +224,18 @@ def _sealed_sets(label: str, spec: Any) -> Iterator[tuple[str, Any]]:
             yield surface, policy
 
 
+def _served(deps: FrozenDeps, entry: Any) -> bool:
+    """Whether *deps* would resolve one of the ports of *entry*'s plane under the spec's name: a
+    provider registered for that route, or for every route, as the runtime resolves it."""
+
+    from forze.application.contracts.deps import DepKey
+    from forze.application.contracts.inventory import PLANE_DEP_KEYS
+
+    return any(
+        deps.resolvable(DepKey[Any](name), route=entry.name) for name in PLANE_DEP_KEYS[entry.plane]
+    )
+
+
 def _inventory(
     frozen: FrozenDepsRegistry,
     assessment: CryptoAssessment,
@@ -247,6 +260,7 @@ def _inventory(
 
     purpose_of = {r.id: r.purpose for r in policy.requirements} if policy else {}
     evidence = assessment.evidence
+    deps = frozen.resolve()
 
     def findings(component: str, purpose: CryptoPurpose | str) -> list[dict[str, str]]:
         return [
@@ -260,6 +274,7 @@ def _inventory(
     ]
     # Each sealed field set reports through the component that seals it: randomized fields
     # through the keyring's whole-value format, searchable ones through the deterministic cipher.
+    # Only where the registry serves the spec: a catalogued spec nothing serves seals nothing.
     sealers = (
         (CryptoPurpose.AEAD_STORAGE, "encrypted", f"{KeyringDepKey.name}/fzev1"),
         (CryptoPurpose.DETERMINISTIC, "searchable", DeterministicCipherDepKey.name),
@@ -268,6 +283,7 @@ def _inventory(
     for entry in () if specs is None else specs.entries:
         label = entry.ref.label()
         sealed = list(_sealed_sets(label, entry.spec))
+        reporting = evidence if sealed and _served(deps, entry) else ()
 
         if entry.plane.value in _SEALED_BY_BACKEND:
             records.append(_record(label, CryptoPurpose.AEAD_STORAGE, None, []))
@@ -281,7 +297,7 @@ def _inventory(
 
                 bound = purpose is CryptoPurpose.AEAD_STORAGE and policy_fields.binds_record_id
                 served: list[CryptoEvidence | None] = [
-                    e for e in evidence if e.component == sealer and e.purpose == purpose
+                    e for e in reporting if e.component == sealer and e.purpose == purpose
                 ]
 
                 for record in served or [None]:
