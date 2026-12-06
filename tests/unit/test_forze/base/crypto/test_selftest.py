@@ -132,6 +132,21 @@ def test_a_wrong_known_answer_is_failed(monkeypatch: pytest.MonkeyPatch) -> None
         ensure_native("ml-kem-768")
 
 
+class _Erring:
+    """A build whose ML-DSA-87 load raises an error that is not ``UnsupportedAlgorithm``."""
+
+    @classmethod
+    def from_seed_bytes(cls, data: bytes) -> Any:
+        raise RuntimeError("backend error")
+
+
+@pytest.mark.usefixtures("fresh")
+def test_an_unexpected_error_is_failed(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(pyca_mldsa, "MLDSA87PrivateKey", _Erring)
+
+    assert dict(native_self_test().results) == _passed_except(ml_dsa_87="failed")
+
+
 # The real classes, taken before any test swaps them, for the doubles below to wrap.
 _MLDSA44 = pyca_mldsa.MLDSA44PrivateKey
 _MLKEM768 = pyca_mlkem.MLKEM768PrivateKey

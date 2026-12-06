@@ -276,3 +276,21 @@ def test_construction_is_refused_unless_the_self_test_passed(
     _refused(lambda: MlDsaSigningKey.from_seed("ml-dsa-65", _SEED), *unsupported)
     _refused(lambda: MlDsaVerifyingKey.from_public_bytes("ml-dsa-65", raw_public), *unsupported)
     _refused(lambda: MlDsaSigningKey.from_seed("ml-dsa-44", _SEED), *unsupported)
+
+
+class _ValueRefusingBackend:
+    @classmethod
+    def from_seed_bytes(cls, data: bytes) -> Any:
+        raise ValueError("refused by the backend")
+
+    @classmethod
+    def from_public_bytes(cls, data: bytes) -> Any:
+        raise ValueError("refused by the backend")
+
+
+def test_bytes_the_backend_refuses_to_load_are_key_invalid(monkeypatch: pytest.MonkeyPatch) -> None:
+    selftest.native_self_test()
+    monkeypatch.setitem(mldsa._PYCA, "ml-dsa-65", (_ValueRefusingBackend, _ValueRefusingBackend))
+
+    _refused(lambda: MlDsaSigningKey.from_seed("ml-dsa-65", _SEED), *_KEY_INVALID)
+    _refused(lambda: MlDsaVerifyingKey.from_public_bytes("ml-dsa-65", bytes(1952)), *_KEY_INVALID)
