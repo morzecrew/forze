@@ -238,5 +238,5 @@ class TestCrashOutput:
 
         assert process.returncode == 78
         assert stdout == ""
-        assert "the declaration refuses itself" in stderr
+        assert "RuntimeError" in stderr
         assert "marker-in-a-local" not in stderr

@@ -11,7 +11,6 @@ import io
 import json
 import math
 import os
-import traceback
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -59,7 +58,7 @@ def _load(ref: str | None) -> OpsApp:
         )
         raise typer.Exit(EXIT_USAGE)
 
-    from forze_cli.loader import load_object
+    from forze_cli.loader import describe_load_failure, load_object
 
     try:
         target = load_object(f"{module}:{attr}")
@@ -67,9 +66,10 @@ def _load(ref: str | None) -> OpsApp:
         if callable(target) and not isinstance(target, OpsApp):
             target = target()
 
-    # The operator needs the traceback to fix their own module; printed without locals.
-    except Exception:
-        traceback.print_exc()
+    except Exception as error:
+        typer.echo(
+            f"Cannot load the OpsApp {module}:{attr}: {describe_load_failure(error)}", err=True
+        )
         raise typer.Exit(EXIT_CONFIG) from None
 
     if not isinstance(target, OpsApp):

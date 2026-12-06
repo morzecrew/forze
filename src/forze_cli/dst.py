@@ -7,7 +7,7 @@ the common case needs no driver script — point at your registry-backed simulat
 
 from __future__ import annotations
 
-import importlib
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -15,7 +15,7 @@ import typer
 
 from forze.base.primitives import utcnow
 from forze_cli._compat import require_dst
-from forze_cli.loader import load_simulation
+from forze_cli.loader import describe_load_failure, load_object, load_simulation
 from forze_dst import PCTScheduler, RandomScheduler, SimulationConfig, Strategy
 from forze_dst.artifacts import (
     RegressionEntry,
@@ -59,6 +59,22 @@ def _ensure_extra() -> None:  # pyright: ignore[reportUnusedFunction]
     """Guard every ``dst`` command on the DST extra being installed."""
 
     require_dst()
+
+
+# ....................... #
+
+
+def _loaded[T](load: Callable[[str], T], target: str) -> T:
+    """What *load* returns for *target*, or exit 78 naming why it does not load: by its type,
+    unless the loader or a configuration refused it, since a message can echo the app's
+    configuration."""
+
+    try:
+        return load(target)
+
+    except Exception as error:
+        typer.echo(f"Cannot load {target!r}: {describe_load_failure(error)}", err=True)
+        raise typer.Exit(code=78) from None
 
 
 # ....................... #
@@ -257,7 +273,7 @@ def run(
 ) -> None:
     """Explore an auto-derived scenario; print the counterexample (exit 1 if one is found)."""
 
-    sim = load_simulation(target)
+    sim = _loaded(load_simulation, target)
 
     if not sim.invariants:
         # No invariants → DST has nothing to assert (e.g. an ad-hoc bare registry). Say so
@@ -353,11 +369,7 @@ def campaign(
 ) -> None:
     """Detection-time campaigns over a misuse corpus; print the survival/FP summary."""
 
-    def _registry(target: str) -> Any:
-        module_name, _, attr = target.partition(":")
-        return getattr(importlib.import_module(module_name), attr)
-
-    mutants: list[MisuseMutant] = list(_registry(corpus))
+    mutants: list[MisuseMutant] = list(_loaded(load_object, corpus))
     campaign_records: list[CampaignRecord] = []
     for mutant in mutants:
         typer.echo(f"· {mutant.mutant_id} ({campaigns} campaigns × strategies)")
@@ -378,7 +390,7 @@ def campaign(
         explore = mutants[0].killing.explore
         if explore is None:
             raise typer.BadParameter("the corpus's first mutant carries no explore knobs")
-        control_registry: list[MisuseControl] = list(_registry(controls))
+        control_registry: list[MisuseControl] = list(_loaded(load_object, controls))
         for control in control_registry:
             typer.echo(f"· {control.control_id} ({fp_runs} runs × strategies)")
             fp_records.extend(
@@ -437,7 +449,7 @@ def coverage(
     if the sweep hit an invariant violation (printing the minimized counterexample too).
     """
 
-    sim = load_simulation(target)
+    sim = _loaded(load_simulation, target)
     seed_list = _parse_seeds(seeds)
 
     stats = sim.coverage(
@@ -517,7 +529,10 @@ def replay(
             # confirmed violations — non-zero exit either way), and keep replaying the other targets.
             errors += len(group)
             checked += len(group)
-            typer.echo(f"✗ target {app!r} could not be loaded ({e}); {len(group)} seed(s) skipped")
+            typer.echo(
+                f"✗ target {app!r} could not be loaded ({describe_load_failure(e)}); "
+                f"{len(group)} seed(s) skipped"
+            )
             continue
 
         fingerprint = sim.fingerprint()
@@ -585,7 +600,7 @@ def topology(
 ) -> None:
     """Print the recovered reactive cascade topology (who triggers whom, via which events)."""
 
-    sim = load_simulation(target)
+    sim = _loaded(load_simulation, target)
     typer.echo(sim.reactive_map().format())
 
 
@@ -601,7 +616,7 @@ def derive(
 ) -> None:
     """Print the auto-derived scenario — the inferred arrange and act rules."""
 
-    sim = load_simulation(target)
+    sim = _loaded(load_simulation, target)
     scenario = sim.derive_scenario()
 
     arrange = ", ".join(rule.op for rule in scenario.arrange)

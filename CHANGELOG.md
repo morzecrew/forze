@@ -77,7 +77,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **The Vault client honours `VaultConfig.verify`,** verifying against a CA bundle path when given one and skipping verification for `False`.
 
-- **A CLI command that cannot load its `--deps` or `--specs` target prints the error's type, not its message,** and exits `78`, whatever was raised while importing or building it.
+- **A CLI command that cannot import or build its app target prints the error's type, not its message:** `forze schema`, `forze crypto`, `forze ops` and `forze dst` exit `78`, `forze mock serve` `1` and `forze load run` `2`; `forze dst replay` skips that target's seeds.
 
 ### Security
 

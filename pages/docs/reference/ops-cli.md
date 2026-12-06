@@ -145,7 +145,11 @@ Two failures write nothing to stdout:
 | When | Output | Exit |
 |---|---|---|
 | Parsing the arguments | Click's usage text on stderr | 2 |
-| Loading the declaration: no `--app`, an import error, a declaration that refuses itself, an object that is not an `OpsApp` | a message, or the traceback without locals, on stderr | 2 when none is named, else 78 |
+| Loading the declaration: no `--app`, an import error, a declaration that refuses itself, an object that is not an `OpsApp` | a message on stderr | 2 when none is named, else 78 |
+
+A declaration that fails to import or build is reported by its error's type alone, since its
+message or traceback can echo a secret from the configuration. A configuration refusal keeps
+its summary.
 
 ## Exit codes
 

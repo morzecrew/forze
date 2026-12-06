@@ -29,6 +29,61 @@ from forze_dst import Simulation
 # ----------------------- #
 
 
+class TargetRefusal(Exception):
+    """A refusal the loader raises about a reference or the object it names, worded from the
+    reference alone, so it is safe to print."""
+
+
+class _NoSingleTarget(TargetRefusal, ValueError):
+    """A reference or module that names no single target."""
+
+
+class _NotATarget(TargetRefusal, TypeError):
+    """An object that is not what the command drives."""
+
+
+def configuration_refusal(error: BaseException) -> str | None:
+    """The summary of *error* when it is forze refusing a configuration, else ``None``."""
+
+    from forze.base.exceptions import CoreException, ExceptionKind
+
+    if isinstance(error, CoreException) and error.kind is ExceptionKind.CONFIGURATION:
+        return error.summary
+
+    return None
+
+
+def describe_load_failure(error: BaseException) -> str:
+    """What a command may print about *error*, raised while importing or building the target a
+    user pointed it at: a configuration refusal's summary, the loader's own refusal, or else the
+    error's type alone, with the missing name for a :class:`ModuleNotFoundError` or an
+    :class:`AttributeError`.
+
+    Never the message or the traceback of anything else: a validation error at import carries
+    its input value, and a syntax error's traceback shows its source line, so either can echo a
+    secret from the application's configuration.
+    """
+
+    if (summary := configuration_refusal(error)) is not None:
+        return summary
+
+    if isinstance(error, TargetRefusal):
+        return str(error)
+
+    what = type(error).__name__
+
+    if isinstance(error, ModuleNotFoundError) and error.name:
+        return f"{what} (no module named {error.name!r})"
+
+    if isinstance(error, AttributeError) and error.name:
+        return f"{what} (no attribute {error.name!r})"
+
+    return what
+
+
+# ....................... #
+
+
 def _ensure_cwd_importable() -> None:
     cwd = os.getcwd()
     if cwd not in sys.path:
@@ -71,7 +126,9 @@ def load_object(ref: str) -> Any:
     module_path, separator, attr_path = ref.partition(":")
 
     if not separator or not module_path or not attr_path:
-        raise ValueError(f"expected an import string of the form 'module:attribute', got {ref!r}")
+        raise _NoSingleTarget(
+            f"expected an import string of the form 'module:attribute', got {ref!r}"
+        )
 
     obj: Any = importlib.import_module(module_path)
 
@@ -133,7 +190,7 @@ def _discover(module_path: str) -> Simulation:
         return simulations[0]
 
     if len(simulations) > 1:
-        raise ValueError(
+        raise _NoSingleTarget(
             f"{module_path!r} exposes several Simulations — name one with 'module:attr'"
         )
 
@@ -143,11 +200,11 @@ def _discover(module_path: str) -> Simulation:
         return _coerce(registries[0])  # type: ignore[return-value]  # not None for a registry
 
     if len(registries) > 1:
-        raise ValueError(
+        raise _NoSingleTarget(
             f"{module_path!r} exposes several registries — name one with 'module:attr'"
         )
 
-    raise ValueError(
+    raise _NoSingleTarget(
         f"{module_path!r} exposes no Simulation or FrozenOperationRegistry; "
         "expose one, or point at it with 'module:attribute'"
     )
@@ -175,7 +232,7 @@ def load_simulation(ref: str) -> Simulation:
         if simulation is not None:
             return simulation
 
-    raise TypeError(
+    raise _NotATarget(
         f"{ref!r} is not a Simulation or FrozenOperationRegistry "
         "(or a zero-arg callable returning one)"
     )

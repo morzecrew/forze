@@ -7,10 +7,12 @@ re-declared: the declaration carries the app's own factory, and the CLI supplies
 
 from __future__ import annotations
 
+from typing import NoReturn
+
 import typer
 
 from forze_cli._compat import require_mock_server
-from forze_cli.loader import load_object
+from forze_cli.loader import describe_load_failure, load_object
 
 # ----------------------- #
 
@@ -42,6 +44,17 @@ def _refuse_unless_callable_bare(target: object, ref: str) -> None:
 # ....................... #
 
 
+def _cannot_load(ref: str, error: Exception) -> NoReturn:
+    """Exit 1, as every refusal of the target does, naming *error* by its type: its message
+    can echo the application's configuration."""
+
+    typer.echo(f"Cannot load {ref!r}: {describe_load_failure(error)}", err=True)
+    raise typer.Exit(code=1) from None
+
+
+# ....................... #
+
+
 @mock_app_cli.command("serve")
 def serve(
     ref: str = typer.Argument(
@@ -65,15 +78,24 @@ def serve(
     from forze_mock.server import MockApp
     from forze_mock.server import serve as serve_mock
 
-    target = load_object(ref)
+    try:
+        target = load_object(ref)
+
+    except Exception as error:
+        _cannot_load(ref, error)
 
     if callable(target) and not isinstance(target, MockApp):  # pyright: ignore[reportUnnecessaryIsInstance]
         # The signature is checked *before* the call, not by catching TypeError around it:
         # the `MockApp` class itself and a factory needing arguments are both callable and
         # both are the same user mistake, but a factory that raises TypeError internally is
-        # a real bug and has to keep its traceback.
+        # a real bug, reported as one.
         _refuse_unless_callable_bare(target, ref)
-        target = target()
+
+        try:
+            target = target()
+
+        except Exception as error:
+            _cannot_load(ref, error)
 
     if not isinstance(target, MockApp):
         typer.echo(

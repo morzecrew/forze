@@ -20,7 +20,7 @@ import typer
 
 from forze.base.exceptions import CoreException
 from forze_cli._compat import require_load
-from forze_cli.loader import load_object
+from forze_cli.loader import configuration_refusal, describe_load_failure, load_object
 
 # ----------------------- #
 
@@ -140,18 +140,19 @@ def run_command(
         if callable(target) and not isinstance(target, LoadPlan):
             target = target()
 
-    # A plan module or factory that builds a refused credential or profile is a refusal too.
-    except CoreException as error:
-        typer.echo(f"refused: {error.summary}", err=True)
-        raise typer.Exit(code=2) from error
-
-    except (ValueError, ImportError, AttributeError) as error:
-        typer.echo(f"cannot load {ref!r}: {error}", err=True)
-        raise typer.Exit(code=2) from error
-
-    # Anything else a plan module or factory raises, or exits with, is a bug in the plan.
-    except (Exception, SystemExit) as error:
+    except SystemExit as error:
         _plan_failed(error, "the plan's module or factory")
+
+    # A plan module or factory that builds a refused credential or profile is a refusal; any
+    # other failure is named by its type, since its message can echo the plan's configuration.
+    except Exception as error:
+        if (summary := configuration_refusal(error)) is not None:
+            typer.echo(f"refused: {summary}", err=True)
+
+        else:
+            typer.echo(f"cannot load {ref!r}: {describe_load_failure(error)}", err=True)
+
+        raise typer.Exit(code=2) from None
 
     if not isinstance(target, LoadPlan):
         typer.echo(

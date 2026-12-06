@@ -200,7 +200,7 @@ class TestRun:
         result = runner.invoke(app, ["load", "run", f"{_PLANS}:crashing_factory"])
 
         assert result.exit_code == 2, result.output
-        assert "factory raised RuntimeError" in result.output
+        assert "RuntimeError" in result.output
 
     def test_an_unknown_model_is_a_usage_error_not_a_plan_failure(self) -> None:
         result = runner.invoke(app, ["load", "run", f"{_PLANS}:plan", "--model", "sideways"])

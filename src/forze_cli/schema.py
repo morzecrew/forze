@@ -36,7 +36,7 @@ import typer
 
 from forze._version import __version__
 from forze_cli._compat import require_postgres
-from forze_cli.loader import bare_call_refusal, load_object
+from forze_cli.loader import bare_call_refusal, describe_load_failure, load_object
 
 if TYPE_CHECKING:
     from forze.application.contracts.inventory import FrozenSpecRegistry, SpecRegistry
@@ -107,24 +107,13 @@ def _fail(message: str, code: int) -> NoReturn:
 def _load(ref: str, flag: str, accepted: Callable[[object], bool]) -> object:
     """The object *ref* names, or what it returns when it is a zero-argument factory.
 
-    Any failure while it imports, or while its factory runs, exits 78. A deps module refusing
-    its configuration is reported by its summary; any other failure by its type alone, since
-    its message or traceback can echo the configuration that failed, such as a DSN in a
-    validation error or the source line of a syntax error.
+    Any failure while it imports, or while its factory runs, exits 78 and is reported as
+    :func:`~forze_cli.loader.describe_load_failure` words it: a configuration refusal by its
+    summary, anything else by its type alone.
     """
 
-    from forze.base.exceptions import CoreException, ExceptionKind
-
     def refused(error: Exception) -> NoReturn:
-        if isinstance(error, CoreException) and error.kind is ExceptionKind.CONFIGURATION:
-            _fail(f"Cannot load {flag} {ref!r}: {error.summary}", EXIT_CONFIG)
-
-        what = type(error).__name__
-
-        if isinstance(error, ModuleNotFoundError) and error.name:
-            what = f"{what} (no module named {error.name!r})"
-
-        _fail(f"Cannot load {flag} {ref!r} as 'module:attribute': {what}.", EXIT_CONFIG)
+        _fail(f"Cannot load {flag} {ref!r}: {describe_load_failure(error)}", EXIT_CONFIG)
 
     try:
         obj = load_object(ref)
