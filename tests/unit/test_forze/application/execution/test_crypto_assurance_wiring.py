@@ -21,6 +21,7 @@ from forze.application.contracts.crypto import (
     CryptoPurpose,
     CryptoRequirement,
     DataKey,
+    DataKeyBudget,
     EnvelopeCipher,
     KeyCustody,
     KeyRef,
@@ -219,6 +220,25 @@ class TestTheFreezeCollectsEvidence:
 
         assert DepsRegistry.from_modules(module).freeze().posture_findings == ()
         assert DepsRegistry.from_deps(module()).freeze().posture_findings == ()
+
+    def test_a_budgeted_keyring_reads_the_same_over_the_module_and_its_built_deps(
+        self,
+    ) -> None:
+        storage = CryptoRequirement(id="storage", purpose=CryptoPurpose.AEAD_STORAGE)
+        budget = DataKeyBudget(
+            encrypt_max_uses=1 << 16,
+            encrypt_ttl=timedelta(minutes=5),
+            decrypt_ttl=timedelta(minutes=5),
+        )
+        module = _module(required_crypto=_enforcing(storage), budget=budget)
+        over_module = DepsRegistry.from_modules(module).freeze().crypto_assessment
+        over_deps = DepsRegistry.from_deps(module()).freeze().crypto_assessment
+
+        assert over_module is not None and over_deps is not None
+        assert over_module.findings == over_deps.findings
+        assert [r.component for r in over_module.evidence] == [
+            r.component for r in over_deps.evidence
+        ]
 
     def test_built_deps_report_the_keyring_that_was_kept(self) -> None:
         directory = StaticKeyDirectory(KeyRef(key_id=KEY_ID))

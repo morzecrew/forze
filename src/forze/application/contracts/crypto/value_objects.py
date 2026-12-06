@@ -1,10 +1,13 @@
-"""Crypto contract value objects: key references, key identities and data keys."""
+"""Crypto contract value objects: key references, key identities, data keys and their budget."""
 
-from typing import final
+from contextvars import ContextVar
+from datetime import timedelta
+from typing import Final, final
 
 import attrs
 
 from forze.base.crypto import CryptoPurpose
+from forze.base.exceptions import exc
 
 # ----------------------- #
 
@@ -100,6 +103,113 @@ class DataKey:
 
 @final
 @attrs.define(slots=True, frozen=True, kw_only=True)
+class DataKeyBudget:
+    """How far a keyring may use one data key, sealing and opening bounded apart.
+
+    The defaults are a keyring's own: ``2**20`` seals per active data key, no byte bound, no
+    TTL on either path and no chunk bound on a stream. A use, byte or TTL bound retires a key
+    rather than refuse a seal, which takes a fresh data key from the key backend instead; only
+    a single value longer than the byte bound, and a stream's chunk past its bound, are
+    refused. A short :attr:`decrypt_ttl` beside a long :attr:`encrypt_ttl` keeps unwrapped
+    keys briefly while one active key seals many values.
+
+    Each count is an ``int`` of at least one (not a ``bool``) and each TTL a positive
+    ``timedelta``; anything else is refused with ``core.crypto.bad_data_key_budget``.
+    """
+
+    encrypt_max_uses: int = 1 << 20
+    """Seals per active data key. A key is retired before the seal that would pass it."""
+
+    encrypt_max_bytes: int | None = None
+    """Plaintext bytes sealed per active data key, ``None`` for no bound. A key is retired
+    before the seal that would pass it, and a single value longer than the bound is refused
+    with ``core.crypto.value_over_budget``. Streams take a fresh key each and are not
+    counted here."""
+
+    stream_max_chunks: int | None = None
+    """Chunks sealed under one stream's data key, ``None`` for no bound. A stream that reaches
+    one more is refused at that chunk with ``core.crypto.value_over_budget``, after the
+    chunks before it were written."""
+
+    encrypt_ttl: timedelta | None = None
+    """Lifetime of a cached active data key. ``None`` keeps it until its uses run out, it is
+    evicted, or the keyring is purged or revoked."""
+
+    decrypt_ttl: timedelta | None = None
+    """Lifetime of an unwrapped data key, the copy a seal keeps for reading its own write back
+    included, and of a scope's resolved key reference. ``None`` keeps them until eviction or a
+    purge or revocation."""
+
+    # ....................... #
+
+    def __attrs_post_init__(self) -> None:
+        for name, bound in (
+            ("encrypt_max_uses", self.encrypt_max_uses),
+            ("encrypt_max_bytes", self.encrypt_max_bytes),
+            ("stream_max_chunks", self.stream_max_chunks),
+        ):
+            if bound is None and name != "encrypt_max_uses":
+                continue
+
+            # A float would bound at its ceiling and NaN at nothing; ``bool`` is an ``int``.
+            if isinstance(bound, bool) or not isinstance(bound, int):
+                raise exc.configuration(
+                    f"DataKeyBudget {name} must be an int, got {bound!r}",
+                    code="core.crypto.bad_data_key_budget",
+                )
+
+            if bound < 1:
+                raise exc.configuration(
+                    f"DataKeyBudget {name} must be at least 1, got {bound}",
+                    code="core.crypto.bad_data_key_budget",
+                )
+
+        for name, ttl in (("encrypt_ttl", self.encrypt_ttl), ("decrypt_ttl", self.decrypt_ttl)):
+            if ttl is not None and not isinstance(ttl, timedelta):
+                raise exc.configuration(
+                    f"DataKeyBudget {name} must be a timedelta, got {ttl!r}",
+                    code="core.crypto.bad_data_key_budget",
+                )
+
+            if ttl is None or ttl > timedelta(0):
+                continue
+
+            if not _ZERO_TTL_ALLOWED.get():  # set only by _expiring_at_once, which passes zero
+                raise exc.configuration(
+                    f"DataKeyBudget {name} must be above zero, got {ttl}",
+                    code="core.crypto.bad_data_key_budget",
+                )
+
+
+_ZERO_TTL_ALLOWED: Final[ContextVar[bool]] = ContextVar("_ZERO_TTL_ALLOWED", default=False)
+"""Set only while :func:`_expiring_at_once` builds its budget."""
+
+
+def _expiring_at_once(encrypt_max_uses: int) -> DataKeyBudget:
+    """A budget whose data keys expire the moment they are cached, sealing and opening alike.
+
+    What a keyring's ``dek_ttl_seconds`` at or under zero has always meant, and the only budget
+    with a zero TTL: :class:`DataKeyBudget` refuses one.
+    """
+
+    allowed = _ZERO_TTL_ALLOWED.set(True)
+
+    try:
+        return DataKeyBudget(
+            encrypt_max_uses=encrypt_max_uses,
+            encrypt_ttl=timedelta(0),
+            decrypt_ttl=timedelta(0),
+        )
+
+    finally:
+        _ZERO_TTL_ALLOWED.reset(allowed)
+
+
+# ....................... #
+
+
+@final
+@attrs.define(slots=True, frozen=True, kw_only=True)
 class CryptoKeyringStats:
     """Cumulative, monotonic counters describing a keyring's KMS + cache activity.
 
@@ -126,7 +236,8 @@ class CryptoKeyringStats:
     ``cipher_not_warm`` — a missing async pre-pass. Healthy deployments sit at ~0."""
 
     budget_rotations: int = 0
-    """Active data keys retired by a bound (their use count or TTL) and replaced."""
+    """Active data keys retired by a bound of their :class:`DataKeyBudget` (their uses, bytes
+    or TTL) and replaced."""
 
     fenced_fills: int = 0
     """Fills kept out of the cache because a purge or revocation ran while their KMS call

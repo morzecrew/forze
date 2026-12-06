@@ -572,7 +572,7 @@ def instrument_crypto(
       that matters — it should sit at ~0; a sustained rate means a gateway read/write path
       is skipping ``warm`` / ``ensure_unwrapped``.
     - ``forze.crypto.budget_rotations`` (observable counter): active data keys retired by
-      their use bound or TTL.
+      their use bound, byte bound or TTL.
     - ``forze.crypto.fenced_fills`` (observable counter): fills kept out of the cache because
       a purge or revocation ran while their KMS call was out.
     - ``forze.crypto.unscoped_decrypts`` (observable counter): decrypts that named no scope
@@ -642,7 +642,7 @@ def instrument_crypto(
         CRYPTO_BUDGET_ROTATIONS_COUNTER,
         callbacks=[_observe(lambda s: s.budget_rotations)],
         unit="1",
-        description="Cumulative active data keys retired by their use bound or TTL.",
+        description="Cumulative active data keys retired by their use bound, byte bound or TTL.",
     )
     meter.create_observable_counter(
         CRYPTO_FENCED_FILLS_COUNTER,
