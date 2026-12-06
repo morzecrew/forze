@@ -14425,7 +14425,7 @@ behaviour change. P2's `DataKeyBudget` and P3 are not built, and every default i
 16 was the one `OPEN` row in P1's reach and is settled in D-701; row 8 is P2's. The one `LOCKED`
 row, row 1, was honored.
 
-**Drift count: 0.** Thirty-one entries, D-700 to D-730: twenty-five `spec-gap`, six `discovery`; D-711 to D-730 came from reviews of the PR. The
+**Drift count: 0.** Thirty-two entries, D-700 to D-731: twenty-six `spec-gap`, six `discovery`; D-711 to D-731 came from reviews of the PR. The
 discoveries are row 16's answer, which the codec's call order decides (D-701), a series store
 that would have set rows aside on S2's new refusal (D-707), and a `Keyring` that attrs left
 unhashable, which the fork hook's `WeakSet` needs (D-708). The gap with the widest reach is S2's
@@ -14963,6 +14963,21 @@ no tenant, and a portability test matching the old refusal message.
   scope with no entry, not an ordering across scopes.
 - **Evidence:** the comparison in `_remember_key_ref`, and D-724's two tests, which each drop the
   scope's own entry. Raised by a review of the PR.
+- **Class:** `spec-gap`.
+- **Proposed row:** none.
+
+## D-731 — Correction to D-729: the remembered key is a ceiling, not a guarantee
+
+- **Touches:** D-729, whose "a value under a key the directory has moved out of current ... still
+  opens" in that window reads as certain. D-729 is not edited.
+- **Built:** no code change. The window D-729 names is an upper bound. The remembered key can go
+  sooner: a later directory answer for the scope replaces it (a refusal's re-read, a fill or a
+  `warm`), and the per-scope map's LRU bound evicts it when `enc_cache_max` scopes are held. After
+  either, a value under the old key meets the directory's current answer and is refused. So a key
+  the directory stops naming may keep opening until the TTL, `purge()` or `revoke()`, and no
+  longer; the encryption page now says "may".
+- **Evidence:** `_remember_key_ref` overwrites the scope's entry on each answer it keeps, and its
+  eviction loop pops the oldest scope past `enc_cache_max`. Raised by a review of the PR.
 - **Class:** `spec-gap`.
 - **Proposed row:** none.
 
