@@ -42,7 +42,7 @@ from forze.application.contracts.graph import (
     GraphNodeSpec,
 )
 from forze.application.contracts.inventory import SpecRegistry
-from forze.application.contracts.search import SearchQueryDepKey
+from forze.application.contracts.search import SearchQueryDepKey, SearchResultSnapshotDepKey
 from forze.application.execution import (
     CryptoDepsModule,
     DepsRegistry,
@@ -299,8 +299,10 @@ def _wired(wiring: str, *modules: Any) -> DepsRegistry:
             lambda: Deps.plain({DocumentQueryDepKey: object(), SearchQueryDepKey: object()}),
             True,
         ),
+        # A result-snapshot store sits on the search plane but serves no search's fields.
+        (lambda: Deps.plain({SearchResultSnapshotDepKey: object()}), False),
     ],
-    ids=["no-backend", "backend", "other-routes", "plain-backend"],
+    ids=["no-backend", "backend", "other-routes", "plain-backend", "snapshot-only"],
 )
 def test_a_sealed_set_takes_the_sealer_s_evidence_only_where_its_spec_is_served(
     monkeypatch: pytest.MonkeyPatch, wiring: str, backend: Any, served: bool
@@ -504,7 +506,39 @@ def test_a_graph_reports_each_sealed_kind(monkeypatch: pytest.MonkeyPatch) -> No
     )
 
     assert [(r["surface"], r["fields"]) for r in document["records"] if r["fields"]] == [
-        ("graph:clinic/Patient", ["diagnosis"])
+        ("graph:clinic/node/Patient", ["diagnosis"])
+    ]
+
+
+def test_a_node_kind_and_an_edge_kind_of_one_name_are_two_surfaces(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _Read(BaseModel):
+        id: str
+        note: str | None = None
+
+    sealed = support.FieldEncryption(encrypted=frozenset({"note"}))
+    graph = GraphModuleSpec(
+        name="audit",
+        nodes=(GraphNodeSpec(name="Event", read=_Read, encryption=sealed),),
+        edges=(
+            GraphEdgeSpec(
+                name="Event",
+                read=_Read,
+                identity="endpoints",
+                endpoints=(GraphEdgeEndpoint(from_kind="Event", to_kind="Event"),),
+                directionality=GraphEdgeDirectionality.DIRECTED,
+                encryption=sealed,
+            ),
+        ),
+    )
+    document = _of(
+        monkeypatch, DepsRegistry.from_modules(_keyring()), specs=SpecRegistry().register(graph)
+    )
+
+    assert sorted(r["surface"] for r in document["records"] if r["fields"]) == [
+        "graph:audit/edge/Event",
+        "graph:audit/node/Event",
     ]
 
 

@@ -205,14 +205,15 @@ def _record(
 
 def _sealed_sets(label: str, spec: Any) -> Iterator[tuple[str, Any]]:
     """Each field-encryption policy *spec* declares, with the surface it seals: the spec's
-    own, and a graph's per node or edge kind."""
+    own, and a graph's per node or edge kind, named with its category, since a node kind and an
+    edge kind may share a name."""
 
     from forze.application.contracts.crypto import FieldEncryption
 
     for surface, owner in (
         (label, spec),
-        *((f"{label}/{kind.name}", kind) for kind in getattr(spec, "nodes", ())),
-        *((f"{label}/{kind.name}", kind) for kind in getattr(spec, "edges", ())),
+        *((f"{label}/node/{kind.name}", kind) for kind in getattr(spec, "nodes", ())),
+        *((f"{label}/edge/{kind.name}", kind) for kind in getattr(spec, "edges", ())),
     ):
         policy = getattr(owner, "encryption", None)
 
@@ -220,15 +221,47 @@ def _sealed_sets(label: str, spec: Any) -> Iterator[tuple[str, Any]]:
             yield surface, policy
 
 
+def _serving_keys(spec: Any, plane: Any) -> frozenset[str]:
+    """The names of the ports that take *spec* itself, and so serve its field sets: its plane's,
+    narrowed on the search plane to the ports of the spec's own type. A result-snapshot store
+    sits on that plane too, but it keeps a search's ordered ids and serves no field."""
+
+    from forze.application.contracts.inventory import PLANE_DEP_KEYS, SpecPlane
+    from forze.application.contracts.search import (
+        FederatedSearchQueryDepKey,
+        FederatedSearchSpec,
+        HubSearchQueryDepKey,
+        HubSearchSpec,
+        SearchCommandDepKey,
+        SearchManagementDepKey,
+        SearchQueryDepKey,
+        SearchSpec,
+    )
+
+    if plane is not SpecPlane.SEARCH:
+        return PLANE_DEP_KEYS[plane]
+
+    by_type = (
+        (SearchSpec, (SearchQueryDepKey, SearchCommandDepKey, SearchManagementDepKey)),
+        (HubSearchSpec, (HubSearchQueryDepKey,)),
+        (FederatedSearchSpec, (FederatedSearchQueryDepKey,)),
+    )
+
+    return next(
+        (frozenset(k.name for k in keys) for kind, keys in by_type if isinstance(spec, kind)),
+        frozenset(),
+    )
+
+
 def _served(deps: FrozenDeps, entry: Any) -> bool:
-    """Whether *deps* would resolve one of the ports of *entry*'s plane under the spec's name: a
+    """Whether *deps* would resolve a port that takes *entry*'s spec under the spec's name: a
     provider registered for that route, or for every route, as the runtime resolves it."""
 
     from forze.application.contracts.deps import DepKey
-    from forze.application.contracts.inventory import PLANE_DEP_KEYS
 
     return any(
-        deps.resolvable(DepKey[Any](name), route=entry.name) for name in PLANE_DEP_KEYS[entry.plane]
+        deps.resolvable(DepKey[Any](name), route=entry.name)
+        for name in _serving_keys(entry.spec, entry.plane)
     )
 
 
