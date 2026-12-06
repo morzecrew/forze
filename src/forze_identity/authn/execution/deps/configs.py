@@ -308,10 +308,11 @@ def authn_crypto_evidence(shared: AuthnSharedServices) -> tuple[CryptoEvidence, 
     - ``mac``, one per pepper ring (the same names and ``authn.recovery_codes``): whether the
       active pepper is named, how many previous ones the ring keeps, and the other components
       holding one of its secrets, never an id or a value;
-    - ``mac`` for an HMAC access-token issuer (``authn.access_token.issue``): whether it has a
-      ``kid``, and for an :class:`Hs256Signer` the components sharing its secret. Any other HMAC
-      signer hides its key, so its record is ``unobservable``. An asymmetric issuer reports
-      nothing here;
+    - ``mac`` for an HMAC access-token issuer (``authn.access_token.issue``) and one per HMAC
+      verifier kept beside it (``authn.access_token.verify``): whether it has a ``kid``, and for
+      an :class:`Hs256Signer` the components sharing its secret, the access token's other
+      signers aside. Any other HMAC signer hides its key, so its record is ``unobservable``. An
+      asymmetric signer reports nothing here;
     - ``password_hash`` (``authn.password``): ``argon2id`` and its three costs.
 
     :param shared: The services built from the kernel.
@@ -333,20 +334,24 @@ def authn_crypto_evidence(shared: AuthnSharedServices) -> tuple[CryptoEvidence, 
         peppered.append(("authn.recovery_codes", shared.recovery_code_svc))
 
     access = shared.access_svc
+    access_signers: tuple[tuple[str, tuple[SignerPort, ...]], ...] = (
+        (
+            ("authn.access_token.issue", (access.signer,)),
+            ("authn.access_token.verify", access.additional_verifiers),
+        )
+        if access is not None
+        else ()
+    )
     holders: defaultdict[bytes, set[str]] = defaultdict(set)
 
     for name, svc in peppered:
         for pepper in svc.pepper.peppers:
             holders[pepper.secret].add(name)
 
-    if access is not None:
-        for name, signers in (
-            ("authn.access_token.issue", (access.signer,)),
-            ("authn.access_token.verify", access.additional_verifiers),
-        ):
-            for signer in signers:
-                if isinstance(signer, Hs256Signer):
-                    holders[signer.secret].add(name)
+    for name, signers in access_signers:
+        for signer in signers:
+            if isinstance(signer, Hs256Signer):
+                holders[signer.secret].add(name)
 
     def shared_with(own: Collection[str], secrets: Iterable[bytes]) -> str:
         others = {name for secret in secrets for name in holders[secret]} - set(own)
@@ -381,36 +386,41 @@ def authn_crypto_evidence(shared: AuthnSharedServices) -> tuple[CryptoEvidence, 
         for name, svc in peppered
     )
 
-    issuer = access.signer if access is not None else None
+    def signer_record(component: str, signer: SignerPort) -> CryptoEvidence | None:
+        parameters: dict[str, str] = {
+            "algorithm": f"jws/{signer.algorithm.lower()}",
+            "kid": "unset" if signer.kid is None else "set",
+        }
 
-    if isinstance(issuer, Hs256Signer):
-        records.append(
-            CryptoEvidence(
-                component="authn.access_token.issue",
+        if isinstance(signer, Hs256Signer):
+            return CryptoEvidence(
+                component=component,
                 purpose=CryptoPurpose.MAC,
-                implementation=type(issuer).__qualname__,
+                implementation=type(signer).__qualname__,
                 parameters={
-                    "algorithm": "jws/hs256",
-                    "kid": "unset" if issuer.kid is None else "set",
-                    "shared_with": shared_with(_ACCESS_TOKEN, (issuer.secret,)),
+                    **parameters,
+                    "shared_with": shared_with(_ACCESS_TOKEN, (signer.secret,)),
                 },
                 observed_properties=_KEY_256,
             )
-        )
 
-    elif issuer is not None and issuer.algorithm.startswith("HS"):
-        records.append(
-            CryptoEvidence(
-                component="authn.access_token.issue",
+        if signer.algorithm.startswith("HS"):
+            return CryptoEvidence(
+                component=component,
                 purpose=CryptoPurpose.MAC,
-                implementation=type(issuer).__qualname__,
-                parameters={
-                    "algorithm": f"jws/{issuer.algorithm.lower()}",
-                    "kid": "unset" if issuer.kid is None else "set",
-                },
+                implementation=type(signer).__qualname__,
+                parameters=parameters,
                 limitations=frozenset({"unobservable"}),
             )
-        )
+
+        return None
+
+    records.extend(
+        record
+        for name, signers in access_signers
+        for signer in signers
+        if (record := signer_record(name, signer)) is not None
+    )
 
     if shared.password_svc is not None:
         costs = shared.password_svc.config

@@ -348,6 +348,7 @@ def test_a_secret_shared_across_purposes_names_the_components_and_no_value() -> 
         "authn.api_key": "authn.access_token.verify",
         "authn.recovery_codes": "none",
         "authn.access_token.issue": "authn.challenge_token",
+        "authn.access_token.verify": "authn.api_key",
     }
 
     text = repr(records) + str(records)
@@ -406,6 +407,56 @@ def test_an_hmac_signer_that_hides_its_key_reads_unknown() -> None:
         CryptoRequirement(id="mac", purpose=MAC, required_properties=KEY_256),
     ):
         assert _findings(records, requirement)["authn.access_token.issue"][0] == "unknown"
+
+
+def test_each_hmac_verifier_reports_and_one_that_hides_its_key_reads_unknown() -> None:
+    kernel = _kernel(
+        access_token_secret=None,
+        access_token_signer=Hs256Signer(secret=ACCESS, kid="new"),
+        access_token_verifiers=(
+            Hs256Signer(secret=REFRESH, kid="old"),
+            # A one-byte key, say: the kernel cannot tell.
+            _Signer("HS256", kid="app"),
+            _Signer("RS256", kid="rsa"),
+        ),
+    )
+    records = _evidence(_module(kernel))
+    verify = [r for r in records if r.component == "authn.access_token.verify"]
+
+    assert [
+        (r.purpose, r.implementation, r.parameters, r.limitations, r.observed_properties)
+        for r in verify
+    ] == [
+        (
+            MAC,
+            "Hs256Signer",
+            {"algorithm": "jws/hs256", "kid": "set", "shared_with": "authn.refresh_token"},
+            frozenset(),
+            KEY_256,
+        ),
+        (
+            MAC,
+            "_Signer",
+            {"algorithm": "jws/hs256", "kid": "set"},
+            frozenset({"unobservable"}),
+            frozenset(),
+        ),
+    ]
+    assert _by_key(records)[("authn.access_token.issue", MAC)].parameters["shared_with"] == "none"
+
+    assessment = assess(
+        CryptoPolicy(
+            name="app/1",
+            requirements=(CryptoRequirement(id="mac", purpose=MAC, required_properties=KEY_256),),
+        ),
+        records,
+        now=datetime.now(UTC),
+    )
+
+    assert not assessment.satisfied
+    assert {
+        f.status for f in assessment.findings if f.component == "authn.access_token.verify"
+    } == {"pass", "unknown"}
 
 
 def test_an_overriding_verifier_reads_unknown_never_pass() -> None:
