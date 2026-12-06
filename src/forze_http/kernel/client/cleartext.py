@@ -8,10 +8,9 @@ tenant quietly rather than the whole deployment loudly.
 """
 
 from urllib.parse import urlsplit
-from urllib.request import getproxies
 
-# The transport guard asks the same question; one predicate answers it for both.
-from forze.application.contracts.transport import is_loopback_host
+# The transport guard asks the same questions; one predicate answers each for both.
+from forze.application.contracts.transport import env_proxy_set, is_loopback_host
 
 # ----------------------- #
 
@@ -91,21 +90,3 @@ def is_tls_or_loopback(url: str | None, *, proxied: bool = False) -> bool:
         and not proxied
         and not env_proxy_set(parts.scheme)
     )
-
-
-# ....................... #
-
-
-def env_proxy_set(scheme: str) -> bool:
-    """Whether an environment proxy (``HTTP_PROXY``, ``ALL_PROXY``, …) is set for *scheme*,
-    which httpx's default ``trust_env`` may send a request through.
-
-    A loopback destination is exempt only while the request stays on the machine. ``NO_PROXY``
-    is not consulted: libraries match its entries differently, so a host one of them excludes
-    another may still send through the proxy. With a proxy set, a loopback destination counts
-    as remote.
-    """
-
-    proxies = getproxies()
-
-    return bool(proxies.get(scheme) or proxies.get("all"))

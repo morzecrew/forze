@@ -11,8 +11,14 @@ from forze.application.contracts.secrets import SecretRef, SecretsPort
 from forze.application.contracts.tenancy.routed_client_base import (
     StructuredSecretRoutedTenantClientBase,
 )
+from forze.application.contracts.transport import DEFAULT_TRANSPORT_GUARD, TransportLeg
 
-from .client import DEFAULT_REQUEST_TIMEOUT_S, InferenceHttpClient, InferenceTransportFactory
+from .client import (
+    DEFAULT_REQUEST_TIMEOUT_S,
+    InferenceHttpClient,
+    InferenceTransportFactory,
+    endpoint_leg,
+)
 from .port import InferenceHttpClientPort
 from .routing_credentials import (
     InferenceHttpRoutingCredentials,
@@ -62,6 +68,14 @@ class RoutedInferenceHttpClient(
     def credential_fingerprint(self, creds: BaseModel) -> str:
         return routing_fingerprint(cast(InferenceHttpRoutingCredentials, creds))
 
+    def transport_leg(self, creds: InferenceHttpRoutingCredentials) -> TransportLeg:
+        return endpoint_leg(
+            creds.base_url,
+            target=self.leg_target,
+            guard=self.transport_guard or DEFAULT_TRANSPORT_GUARD,
+            injected=self.transport_factory is not None,
+        )
+
     # ....................... #
 
     async def initialize_client(
@@ -76,6 +90,8 @@ class RoutedInferenceHttpClient(
             default_headers=credential_headers(creds),
             timeout_s=self.timeout_s,
             transport_factory=self.transport_factory,
+            transport_guard=self.transport_guard,
+            transport_target=self.leg_target,
         )
 
         return client

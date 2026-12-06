@@ -1323,6 +1323,7 @@ DEP003 = [
     "types_aiobotocore_kms",
     "grpc",                  # used directly by forze_kms.gcp for an emulator insecure channel; ships via google-cloud-kms
     "yandex",                # forze_kms.yc imports the generated KMS stubs; ships inside the yandexcloud dist
+    "certifi",               # httpx's own trust anchors, which a policy-built context keeps; ships with httpx
     "typing_extensions",
     "pydantic_core",
 ]

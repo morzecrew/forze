@@ -1,0 +1,402 @@
+"""httpx legs: derivation, the client's admission, the destination hook, and real TLS peers."""
+
+from __future__ import annotations
+
+import socket
+from typing import Any
+from unittest.mock import MagicMock
+from uuid import uuid4
+
+import httpx
+import pytest
+from pydantic import BaseModel
+
+from forze.application.contracts.transport import (
+    PLAINTEXT,
+    TRANSPORT_REFUSED,
+    UNDETERMINED,
+    TlsFloor,
+    TransportGuard,
+    TransportPolicy,
+    url_leg,
+)
+from forze.application.contracts.transport import guard as guard_module
+from forze.application.execution import Exempt, ProductionPosture, build_runtime
+from forze.base.exceptions import CoreException
+from forze_http import http_lifecycle_step
+from forze_http.execution.deps.configs import HttpServiceConfig
+from forze_http.execution.deps.factories import ConfigurableHttpService
+from forze_http.execution.deps.module import HttpDepsModule
+from forze_http.kernel.client import HttpClient, HttpRoutingCredentials, RoutedHttpClient
+from forze_http.kernel.client.transport import leg
+from tests.support.tls_peer import Pki, TlsPeer, make_pki
+
+# ----------------------- #
+
+CANARY = "canary-3d1f9e"
+
+
+def _target() -> str:
+    return f"forze_http:{uuid4().hex[:8]}"
+
+
+@pytest.fixture
+def spy(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
+    logger = MagicMock()
+    monkeypatch.setattr(guard_module, "logger", logger)
+
+    return logger
+
+
+@pytest.fixture(autouse=True)
+def _no_env_proxy(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
+        monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture(scope="module")
+def pki(tmp_path_factory: pytest.TempPathFactory) -> Pki:
+    return make_pki(tmp_path_factory.mktemp("pki"))
+
+
+def _enforcing(**kwargs: Any) -> TransportGuard:
+    return TransportGuard(policy=TransportPolicy(enforce=True, **kwargs), production=True)
+
+
+# ....................... #
+
+
+class TestTheLeg:
+    @pytest.fixture(autouse=True)
+    def _offline(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        def refuse(*args: object, **kwargs: object) -> None:
+            raise AssertionError("a leg derivation touched the network")
+
+        monkeypatch.setattr(socket.socket, "connect", refuse)
+        monkeypatch.setattr(socket, "getaddrinfo", refuse)
+
+    @pytest.mark.parametrize(
+        ("url", "injected", "facts"),
+        [
+            ("https://api.example.com/v1", False, (True, True, True, TlsFloor.TLS1_2, "tcp")),
+            ("http://api.example.com", False, (False, None, None, None, "tcp")),
+            ("http://localhost:8080", False, (False, None, None, None, "loopback")),
+            ("https://api.example.com", True, (None, None, None, None, "tcp")),
+            ("http://api.example.com", True, (False, None, None, None, "tcp")),
+            ("ftp://api.example.com", False, (None, None, None, None, "tcp")),
+            ("https://[::1", False, (None, None, None, None, "tcp")),
+        ],
+        ids=["https", "http", "loopback-http", "injected-https", "injected-http", "ftp", "unparseable"],
+    )
+    def test_facts_per_url(self, url: str, injected: bool, facts: tuple[Any, ...]) -> None:
+        derived = leg(url, target="forze_http:t", guard=TransportGuard(), injected=injected)
+
+        assert (
+            derived.encrypted,
+            derived.verifies_chain,
+            derived.verifies_hostname,
+            derived.min_tls,
+            derived.channel,
+        ) == facts
+        assert derived.policy_context is False
+
+    def test_the_leg_carries_no_userinfo_path_or_query(self) -> None:
+        derived = leg(
+            "https://user:pw@api.example.com/v1?key=k", target="t:x", guard=TransportGuard(), injected=False
+        )
+
+        assert derived.host == "api.example.com"
+
+    def test_a_plaintext_leg_is_plaintext_alone(self) -> None:
+        derived = leg("http://api.example.com", target="t:x", guard=TransportGuard(), injected=True)
+
+        assert TransportGuard().findings(derived) == (PLAINTEXT,)
+
+    def test_an_injected_transport_is_undetermined(self) -> None:
+        derived = leg("https://api.example.com", target="t:x", guard=TransportGuard(), injected=True)
+
+        assert TransportGuard().findings(derived) == (UNDETERMINED,)
+
+    def test_a_policy_that_asks_puts_the_handshake_on_its_context(self) -> None:
+        guard = TransportGuard(policy=TransportPolicy(min_tls=TlsFloor.TLS1_3))
+
+        derived = leg("https://api.example.com", target="t:x", guard=guard, injected=False)
+
+        assert derived.policy_context is True
+        assert derived.min_tls is TlsFloor.TLS1_3
+
+    def test_an_environment_proxy_is_recorded_and_makes_loopback_remote(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("HTTPS_PROXY", "http://proxy.internal:3128")
+
+        derived = leg("https://localhost:8443", target="t:x", guard=TransportGuard(), injected=False)
+
+        assert derived.proxied is True
+        assert derived.channel == "tcp"
+        # A transport forze did not build reads no environment proxy forze can see.
+        injected = url_leg(
+            "https://localhost", target="t:x", kind="http", policy=TransportPolicy(), injected=True
+        )
+        assert injected.proxied is False
+        assert injected.channel == "loopback"
+
+
+# ....................... #
+
+
+class TestTheClient:
+    async def test_a_refused_base_leg_opens_nothing(self) -> None:
+        client = HttpClient()
+        transport = httpx.MockTransport(lambda request: httpx.Response(200))
+
+        with pytest.raises(CoreException) as caught:
+            await client.initialize(
+                "http://api.example.com", transport=transport, transport_guard=_enforcing()
+            )
+
+        assert caught.value.code == TRANSPORT_REFUSED
+        assert client.in_flight_requests() is None
+
+    async def test_report_mode_warns_once_and_opens(self, spy: MagicMock) -> None:
+        client = HttpClient()
+        target = _target()
+
+        await client.initialize("http://api.example.com", transport_target=target)
+
+        try:
+            assert client.in_flight_requests() == 0
+            assert spy.warning.call_args.kwargs == spy.warning.call_args.kwargs | {
+                "target": target,
+                "rule": PLAINTEXT,
+            }
+
+        finally:
+            await client.close()
+
+    async def test_a_refusal_carries_no_value(self) -> None:
+        with pytest.raises(CoreException) as caught:
+            await HttpClient().initialize(
+                "http://user:pw-9c1e@api-4471.example.com", transport_guard=_enforcing()
+            )
+
+        for text in (caught.value.summary, repr(caught.value.details)):
+            assert "pw-9c1e" not in text
+            assert "api-4471" not in text
+
+
+class TestDestinations:
+    async def test_an_off_route_plaintext_url_and_a_redirect_to_one_are_judged(
+        self, spy: MagicMock
+    ) -> None:
+        sent: list[str] = []
+        target = _target()
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            sent.append(str(request.url))
+
+            if request.url.host == "svc.example":
+                return httpx.Response(302, headers={"Location": "http://elsewhere.example/x"})
+
+            return httpx.Response(200)
+
+        guard = TransportGuard(
+            policy=TransportPolicy(enforce=True),
+            production=True,
+            exempt=frozenset({"http_service:svc"}),
+        )
+        client = HttpClient()
+        client.admit_service("https://svc.example", target="http_service:svc")
+        await client.initialize(
+            transport=httpx.MockTransport(handler), transport_guard=guard, transport_target=target
+        )
+
+        try:
+            # Under the admitted (and exempt) base URL: not judged again.
+            response = await client.request("GET", "https://svc.example/a", raise_for_status=False)
+            assert response.status_code == 302
+
+            for call in (
+                lambda: client.request("GET", "http://elsewhere.example/y"),
+                lambda: client.request("GET", "https://svc.example/a", follow_redirects=True),
+            ):
+                with pytest.raises(CoreException) as caught:
+                    await call()
+
+                assert caught.value.details == {"target": target, "rules": [PLAINTEXT]}
+
+            assert sent == ["https://svc.example/a", "https://svc.example/a"]
+
+        finally:
+            await client.close()
+
+    async def test_in_report_mode_a_destination_warns_under_the_client_s_target(
+        self, spy: MagicMock
+    ) -> None:
+        target = _target()
+        client = HttpClient()
+        await client.initialize(
+            "https://svc.example",
+            transport=httpx.MockTransport(lambda request: httpx.Response(200)),
+            transport_target=target,
+        )
+
+        try:
+            await client.request("GET", "http://elsewhere.example/y")
+
+        finally:
+            await client.close()
+
+        rules = {call.kwargs["rule"] for call in spy.warning.call_args_list if call.kwargs["target"] == target}
+
+        assert PLAINTEXT in rules
+
+
+# ....................... #
+
+
+class TestRealPeers:
+    async def _get(self, url: str, guard: TransportGuard) -> httpx.Response:
+        client = HttpClient()
+        await client.initialize(url, transport_guard=guard)
+
+        try:
+            return await client.request("GET", "/", headers={"Authorization": f"Bearer {CANARY}"})
+
+        finally:
+            await client.close()
+
+    async def test_the_policy_ca_verifies_a_good_peer(self, pki: Pki) -> None:
+        with TlsPeer(mode="good", pki=pki) as peer:
+            response = await self._get(peer.url, _enforcing(ca_file=pki.ca_file))
+
+        assert response.status_code == 200
+        assert CANARY.encode() in peer.received
+
+    async def test_without_the_policy_ca_httpx_keeps_its_own_anchors(self, pki: Pki) -> None:
+        with TlsPeer(mode="good", pki=pki) as peer:
+            with pytest.raises(CoreException):
+                await self._get(peer.url, TransportGuard())
+
+        assert bytes(peer.received) == b""
+
+    @pytest.mark.parametrize("mode", ["wrong_hostname", "untrusted"])
+    async def test_a_bad_certificate_is_refused_before_any_byte(self, pki: Pki, mode: Any) -> None:
+        with TlsPeer(mode=mode, pki=pki) as peer:
+            with pytest.raises(CoreException):
+                await self._get(peer.url, _enforcing(ca_file=pki.ca_file))
+
+        assert peer.accepts >= 1
+        assert bytes(peer.received) == b""
+
+    async def test_a_tls12_peer_meets_the_default_floor_not_tls13(self, pki: Pki) -> None:
+        with TlsPeer(mode="tls12", pki=pki) as peer:
+            assert (await self._get(peer.url, _enforcing(ca_file=pki.ca_file))).status_code == 200
+
+        with TlsPeer(mode="tls12", pki=pki) as peer:
+            with pytest.raises(CoreException):
+                await self._get(peer.url, _enforcing(ca_file=pki.ca_file, min_tls=TlsFloor.TLS1_3))
+
+        assert bytes(peer.received) == b""
+
+    async def test_a_plaintext_peer_is_refused_before_it_accepts(self, pki: Pki) -> None:
+        with TlsPeer(mode="plaintext", pki=pki) as peer:
+            with pytest.raises(CoreException) as caught:
+                await self._get(peer.url.replace("localhost", "127.0.0.1"), _enforcing())
+
+        assert caught.value.code == TRANSPORT_REFUSED
+        assert peer.accepts == 0
+
+    async def test_a_policy_built_client_still_routes_through_the_environment_proxy(
+        self, pki: Pki, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        with TlsPeer(mode="plaintext", pki=pki) as proxy:
+            monkeypatch.setenv("HTTPS_PROXY", proxy.url)
+
+            with pytest.raises(CoreException):
+                await self._get("https://api.example.test", TransportGuard(policy=TransportPolicy(ca_file=pki.ca_file)))
+
+        assert bytes(proxy.received).startswith(b"CONNECT api.example.test:443")
+
+
+# ....................... #
+
+
+class _Settings(BaseModel):
+    env: str | None = None
+
+
+class TestStaticServices:
+    def _runtime(self, base_url: str, **posture: Any) -> Any:
+        module = HttpDepsModule(
+            client=HttpClient(), services={"ledger": HttpServiceConfig(base_url=base_url)}
+        )
+
+        return build_runtime(
+            module,
+            lifecycle_steps=http_lifecycle_step(),
+            posture=ProductionPosture(
+                settings=_Settings(),
+                transport=TransportPolicy(enforce=True),
+                **posture,
+            ),
+        )
+
+    async def test_a_plaintext_service_refuses_the_boot(self) -> None:
+        runtime = self._runtime("http://ledger.internal")
+
+        with pytest.raises(CoreException) as caught:
+            async with runtime.scope():
+                pass
+
+        assert caught.value.details == {"target": "http_service:ledger", "rules": [PLAINTEXT]}
+
+    async def test_its_exemption_lets_it_boot(self) -> None:
+        runtime = self._runtime(
+            "http://ledger.internal",
+            exempt=(Exempt(target="http_service:ledger", reason="mesh sidecar terminates TLS"),),
+        )
+
+        async with runtime.scope():
+            pass
+
+    async def test_a_verified_service_boots(self) -> None:
+        async with self._runtime("https://ledger.example").scope():
+            pass
+
+    def test_a_module_without_a_static_service_adds_no_step(self) -> None:
+        module = HttpDepsModule(client=HttpClient())
+
+        assert module.lifecycle_steps(None, MagicMock()) == ()
+
+
+class TestRoutedTenants:
+    def test_a_plaintext_tenant_leg_is_plaintext(self) -> None:
+        routed = RoutedHttpClient(
+            secrets=MagicMock(), secret_ref_for_tenant={}, tenant_provider=lambda: None
+        )
+
+        derived = routed.transport_leg(HttpRoutingCredentials(base_url="http://tenant.example"))
+
+        assert TransportGuard().findings(derived) == (PLAINTEXT,)
+        assert derived.target == "forze_http:RoutedHttpClient"
+
+    def test_a_service_s_routed_client_carries_its_target_and_the_scope_s_guard(self) -> None:
+        guard = _enforcing()
+        ctx = MagicMock()
+        ctx.deps.exists.return_value = True
+        ctx.deps.provide.side_effect = lambda key, **kwargs: {
+            "transport.guard": guard,
+        }.get(key.name, MagicMock())
+        factory = ConfigurableHttpService(
+            config=HttpServiceConfig(tenant_aware=True, secret_ref_for_tenant={})
+        )
+
+        spec = MagicMock()
+        spec.name = "ledger"
+
+        routed = factory._resolve_client(ctx, spec)
+
+        assert isinstance(routed, RoutedHttpClient)
+        assert routed.transport_guard is guard
+        assert routed.leg_target == "http_service:ledger"

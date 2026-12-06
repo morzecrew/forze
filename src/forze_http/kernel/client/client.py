@@ -15,6 +15,7 @@ require_http()
 import attrs
 import httpx
 
+from forze.application.contracts.transport import DEFAULT_TRANSPORT_GUARD, TransportGuard
 from forze.base.exceptions import exc
 from forze.base.exceptions._utils import reraise_mapped
 from forze.base.primitives import GuardedLifecycle, JsonDict
@@ -23,6 +24,8 @@ from .._logger import logger
 from .cleartext import env_proxy_set, is_absolute_url
 from .errors import RETRY_AFTER_HEADERS_EXTENSION, exc_interceptor
 from .port import HttpClientPort
+from .transport import leg as transport_leg
+from .transport import policy_verify
 from .value_objects import HttpConfig, RetryAfterHeader
 
 # ----------------------- #
@@ -316,6 +319,13 @@ class HttpClient(HttpClientPort):
     __default_headers: dict[str, str] = attrs.field(factory=dict, init=False)
     __lifecycle: GuardedLifecycle = attrs.field(factory=GuardedLifecycle, init=False)
     __in_flight: int = attrs.field(default=0, init=False)
+    __guard: TransportGuard = attrs.field(default=DEFAULT_TRANSPORT_GUARD, init=False)
+    __target: str = attrs.field(default="forze_http:HttpClient", init=False)
+    __injected: bool = attrs.field(default=False, init=False)
+    __admitted: list[str] = attrs.field(factory=list, init=False)
+    """Base URLs whose leg was admitted; a destination under one is not judged again."""
+    __services: list[tuple[str, str]] = attrs.field(factory=list, init=False)
+    """Each declared service's base URL and target, judged when the client opens."""
 
     # ....................... #
 
@@ -370,17 +380,40 @@ class HttpClient(HttpClientPort):
         config: HttpConfig | None = None,
         default_headers: Mapping[str, str] | None = None,
         transport: httpx.AsyncBaseTransport | None = None,
+        transport_guard: TransportGuard | None = None,
+        transport_target: str = "forze_http:HttpClient",
     ) -> None:
         """Open the client, once; a call on an open client does nothing but close *transport*.
 
+        The leg to *base_url* and to each declared service is admitted before the client is
+        built, and every other destination before its hop connects, redirects included.
+
         :param transport: The transport to use, which the client then owns: an open client, or
-            one that cannot be built, closes it unused.
+            one that cannot be built, closes it unused. A leg over it is judged undetermined,
+            since forze cannot see how it verifies.
+        :param transport_guard: The guard legs are admitted with; ``None`` reports and never
+            refuses.
+        :param transport_target: The target this client's own legs are judged under.
+        :raises CoreException: ``configuration``, code ``core.transport.refused``, when the
+            guard refuses a leg; nothing is opened.
         """
 
         owned = False
 
         async def setup() -> None:
             nonlocal owned
+            guard = transport_guard or DEFAULT_TRANSPORT_GUARD
+            self.__guard = guard
+            self.__target = transport_target
+            self.__injected = transport is not None
+            self.__admitted = []
+
+            if base_url is not None:
+                self.__admit(base_url, transport_target)
+
+            for service_url, service_target in self.__services:
+                self.__admit(service_url, service_target)
+
             cfg = config or HttpConfig()
             self.__base_url = base_url
             self.__max_response_bytes = cfg.max_response_bytes
@@ -398,7 +431,14 @@ class HttpClient(HttpClientPort):
                 "timeout": timeout,
                 "follow_redirects": cfg.follow_redirects,
                 "headers": self.__default_headers,
+                # httpx runs it before every hop, a followed redirect included.
+                "event_hooks": {"request": [self.__judge_destination]},
             }
+
+            # Given to the client, not to a transport of forze's own: httpx then carries it to
+            # the proxy routes it builds from the environment, so no route changes.
+            if transport is None and (verify := policy_verify(guard)) is not None:
+                client_kwargs["verify"] = verify
 
             if base_url is not None:
                 client_kwargs["base_url"] = base_url
@@ -423,6 +463,43 @@ class HttpClient(HttpClientPort):
             # Until a client holds it, the transport has no owner: close it.
             if transport is not None and not owned and transport is not self.__transport:
                 await transport.aclose()
+
+    # ....................... #
+
+    def __admit(self, url: str, target: str) -> None:
+        self.__guard.admit(
+            transport_leg(url, target=target, guard=self.__guard, injected=self.__injected)
+        )
+        self.__admitted.append(url)
+
+    async def __judge_destination(self, request: httpx.Request) -> None:
+        url = str(request.url)
+
+        if any(_is_under(url, admitted) for admitted in self.__admitted):
+            return
+
+        # A destination of its own, judged under the client's target; not admitted for later.
+        self.__guard.admit(
+            transport_leg(url, target=self.__target, guard=self.__guard, injected=self.__injected)
+        )
+
+    def admit_service(self, base_url: str, *, target: str) -> None:
+        """Judge a declared service's leg, now if the client is open, else when it opens.
+
+        A request under *base_url* is then not judged again.
+
+        :param base_url: The service's base URL.
+        :param target: Its target, ``http_service:<name>``.
+        :raises CoreException: ``configuration``, code ``core.transport.refused``, when the
+            client is open and the guard refuses the leg.
+        """
+
+        # A runtime entered again runs its startup step again.
+        if (base_url, target) not in self.__services:
+            self.__services.append((base_url, target))
+
+        if self.__client is not None:
+            self.__admit(base_url, target)
 
     # ....................... #
 
@@ -452,6 +529,7 @@ class HttpClient(HttpClientPort):
             self.__transport = None
             self.__base_url = None
             self.__env_proxied = False
+            self.__admitted = []
             logger.trace("HTTP client closed")
 
     # ....................... #

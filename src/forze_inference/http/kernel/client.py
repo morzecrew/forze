@@ -10,8 +10,15 @@ require_inference_http()
 # ....................... #
 
 import attrs
+import certifi
 import httpx
 
+from forze.application.contracts.transport import (
+    DEFAULT_TRANSPORT_GUARD,
+    TransportGuard,
+    TransportLeg,
+    url_leg,
+)
 from forze.base.exceptions import exc
 from forze.base.logging import get_logger
 from forze.base.primitives import GuardedLifecycle
@@ -94,6 +101,19 @@ def _translate_status(status: int, body_bytes: int) -> Exception:
 # ....................... #
 
 
+def endpoint_leg(
+    base_url: str, *, target: str, guard: TransportGuard, injected: bool
+) -> TransportLeg:
+    """The leg an endpoint client opens to *base_url*, read without I/O."""
+
+    return url_leg(
+        base_url, target=target, kind="inference", policy=guard.policy, injected=injected
+    )
+
+
+# ....................... #
+
+
 @final
 @attrs.define(slots=True)
 class InferenceHttpClient(InferenceHttpClientPort):
@@ -113,14 +133,23 @@ class InferenceHttpClient(InferenceHttpClientPort):
         timeout_s: float = DEFAULT_REQUEST_TIMEOUT_S,
         transport: httpx.AsyncBaseTransport | None = None,
         transport_factory: InferenceTransportFactory | None = None,
+        transport_guard: TransportGuard | None = None,
+        transport_target: str = "forze_inference:InferenceHttpClient",
     ) -> None:
         """Open the client, once; a call on an open client does nothing but close *transport*.
 
+        The leg to *base_url* is admitted before anything is built.
+
         :param transport: The transport to use, which the client then owns: an open client
-            closes it unused.
+            closes it unused. A leg over it, or over one *transport_factory* builds, is judged
+            undetermined, since forze cannot see how it verifies.
         :param transport_factory: Builds the transport, only when the client opens, so a
             repeated call builds none. Not with *transport*.
-        :raises CoreException: ``configuration`` when both are given.
+        :param transport_guard: The guard the leg is admitted with; ``None`` reports and never
+            refuses.
+        :param transport_target: The target the leg is judged under.
+        :raises CoreException: ``configuration`` when both are given, or with code
+            ``core.transport.refused`` when the guard refuses the leg.
         """
 
         if transport is not None and transport_factory is not None:
@@ -132,11 +161,20 @@ class InferenceHttpClient(InferenceHttpClientPort):
 
         async def setup() -> None:
             nonlocal taken
+            guard = transport_guard or DEFAULT_TRANSPORT_GUARD
+            injected = transport is not None or transport_factory is not None
+            guard.admit(
+                endpoint_leg(base_url, target=transport_target, guard=guard, injected=injected)
+            )
             client_kwargs: dict[str, Any] = {
                 "base_url": base_url,
                 "timeout": httpx.Timeout(timeout_s),
                 "headers": dict(default_headers or {}),
             }
+
+            # On the client rather than a transport, so httpx keeps the environment proxy.
+            if not injected and guard.policy.asks_for_context:
+                client_kwargs["verify"] = guard.policy.client_context(driver_cafile=certifi.where())
 
             used = transport_factory() if transport_factory is not None else transport
             taken = True

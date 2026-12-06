@@ -23,7 +23,9 @@ from .policy import (
     TransportLeg,
     TransportPolicy,
     channel_of,
+    env_proxy_set,
     is_loopback_host,
+    url_leg,
 )
 
 # ----------------------- #
@@ -47,6 +49,8 @@ __all__ = [
     "TransportLeg",
     "TransportPolicy",
     "channel_of",
+    "env_proxy_set",
     "is_loopback_host",
     "transport_guard_of",
+    "url_leg",
 ]

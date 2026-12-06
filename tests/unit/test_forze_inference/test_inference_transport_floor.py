@@ -1,0 +1,140 @@
+"""The served-model endpoint leg is admitted before its client opens."""
+
+from __future__ import annotations
+
+from typing import Any
+from unittest.mock import MagicMock
+
+import httpx
+import pytest
+
+from forze.application.contracts.transport import (
+    PLAINTEXT,
+    TRANSPORT_REFUSED,
+    UNDETERMINED,
+    TransportGuard,
+    TransportGuardDepKey,
+    TransportPolicy,
+)
+from forze.application.contracts.transport import guard as guard_module
+from forze.base.exceptions import CoreException
+from forze_inference.http import (
+    InferenceHttpClient,
+    InferenceHttpClientDepKey,
+    InferenceHttpRoutingCredentials,
+    RoutedInferenceHttpClient,
+    inference_http_lifecycle_step,
+)
+from tests.support.tls_peer import Pki, TlsPeer, make_pki
+
+# ----------------------- #
+
+
+@pytest.fixture(autouse=True)
+def spy(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
+    logger = MagicMock()
+    monkeypatch.setattr(guard_module, "logger", logger)
+
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
+        monkeypatch.delenv(name, raising=False)
+
+    return logger
+
+
+def _enforcing(**kwargs: Any) -> TransportGuard:
+    return TransportGuard(policy=TransportPolicy(enforce=True, **kwargs), production=True)
+
+
+async def test_a_refused_endpoint_builds_no_transport() -> None:
+    built: list[httpx.AsyncBaseTransport] = []
+
+    def factory() -> httpx.AsyncBaseTransport:
+        built.append(httpx.MockTransport(lambda request: httpx.Response(200)))
+
+        return built[-1]
+
+    client = InferenceHttpClient()
+
+    with pytest.raises(CoreException) as caught:
+        await client.initialize(
+            "http://models.internal", transport_factory=factory, transport_guard=_enforcing()
+        )
+
+    assert caught.value.details == {
+        "target": "forze_inference:InferenceHttpClient",
+        "rules": [PLAINTEXT],
+    }
+    assert built == []
+
+
+async def test_a_transport_forze_did_not_build_is_undetermined() -> None:
+    with pytest.raises(CoreException) as caught:
+        await InferenceHttpClient().initialize(
+            "https://models.example",
+            transport=httpx.MockTransport(lambda request: httpx.Response(200)),
+            transport_guard=_enforcing(),
+        )
+
+    assert caught.value.details["rules"] == [UNDETERMINED]
+
+
+async def test_the_step_judges_under_its_own_name() -> None:
+    client = InferenceHttpClient()
+    step = inference_http_lifecycle_step("http://models.internal", name="scoring")
+    guard = _enforcing()
+    ctx = MagicMock()
+    ctx.deps.exists.side_effect = lambda key: key is TransportGuardDepKey
+    ctx.deps.provide.side_effect = lambda key: (
+        guard if key is TransportGuardDepKey else client if key is InferenceHttpClientDepKey else None
+    )
+
+    with pytest.raises(CoreException) as caught:
+        await step.startup(ctx)
+
+    assert caught.value.code == TRANSPORT_REFUSED
+    assert caught.value.details["target"] == "forze_inference:scoring"
+
+
+def test_a_tenant_endpoint_leg() -> None:
+    def routed(**kwargs: Any) -> RoutedInferenceHttpClient:
+        return RoutedInferenceHttpClient(
+            secrets=MagicMock(), secret_ref_for_tenant={}, tenant_provider=lambda: None, **kwargs
+        )
+
+    creds = InferenceHttpRoutingCredentials(base_url="http://tenant-models.example")
+    guard = TransportGuard()
+
+    assert guard.findings(routed().transport_leg(creds)) == (PLAINTEXT,)
+
+    https = InferenceHttpRoutingCredentials(base_url="https://tenant-models.example")
+    factory_built = routed(transport_factory=lambda: httpx.AsyncHTTPTransport())
+
+    assert guard.findings(factory_built.transport_leg(https)) == (UNDETERMINED,)
+    assert guard.findings(routed().transport_leg(https)) == ()
+
+
+async def test_the_policy_ca_verifies_a_real_peer(tmp_path: Any) -> None:
+    pki: Pki = make_pki(tmp_path)
+    client = InferenceHttpClient()
+
+    with TlsPeer(mode="good", pki=pki) as peer:
+        await client.initialize(peer.url, transport_guard=_enforcing(ca_file=pki.ca_file))
+
+        try:
+            assert await client.post_json("/v1/score", {"x": 1}) == {}
+
+        finally:
+            await client.close()
+
+    with TlsPeer(mode="untrusted", pki=pki) as peer:
+        untrusted = InferenceHttpClient()
+        await untrusted.initialize(peer.url, transport_guard=_enforcing(ca_file=pki.ca_file))
+
+        try:
+            with pytest.raises(CoreException):
+                await untrusted.post_json("/v1/score", {"x": 1})
+
+        finally:
+            await untrusted.close()
+
+    assert bytes(peer.received) == b""

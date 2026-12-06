@@ -5,6 +5,8 @@ from collections.abc import Iterable
 from enum import StrEnum
 from ipaddress import ip_address
 from typing import Final, Literal, final
+from urllib.parse import urlsplit
+from urllib.request import getproxies
 
 import attrs
 
@@ -60,6 +62,21 @@ def is_loopback_host(host: str) -> bool:
 
     except ValueError:
         return False
+
+
+def env_proxy_set(scheme: str) -> bool:
+    """Whether an environment proxy (``HTTP_PROXY``, ``ALL_PROXY``, …) is set for *scheme*,
+    which httpx's default ``trust_env``, and urllib's default opener, may send a request through.
+
+    A loopback destination is exempt only while the request stays on the machine. ``NO_PROXY``
+    is not consulted: libraries match its entries differently, so a host one of them excludes
+    another may still send through the proxy. With a proxy set, a loopback destination counts
+    as remote.
+    """
+
+    proxies = getproxies()
+
+    return bool(proxies.get(scheme) or proxies.get("all"))
 
 
 def channel_of(host: str) -> Channel:
@@ -267,3 +284,68 @@ class TransportLeg:
             raise exc.configuration(
                 "TransportLeg.min_tls must be a TlsFloor or None.", code=_DECLARATION_CODE
             )
+
+
+# ....................... #
+
+
+def url_leg(
+    url: str,
+    *,
+    target: str,
+    kind: str,
+    policy: TransportPolicy,
+    injected: bool = False,
+) -> TransportLeg:
+    """The leg to an ``http``/``https`` *url* over Python's ``ssl``, read without I/O.
+
+    A client that is not *injected* verifies with Python's default context, or with
+    :meth:`TransportPolicy.client_context` when the policy asks for one: the caller hands that
+    context to the handshake whenever the leg says ``policy_context``. An injected transport is
+    one forze did not build, so an ``https`` leg over it is undetermined; ``http`` is plaintext
+    whatever carries it, and any other scheme, or a URL that does not parse, is undetermined.
+    A client forze builds reads environment proxies, so the leg records whether one carries it;
+    a loopback host then is not local.
+
+    :param url: The destination.
+    :param target: What the leg is judged and exempted under.
+    :param kind: What the leg reaches.
+    :param policy: The policy the leg is judged under.
+    :param injected: Whether the client was handed a transport forze did not build.
+    :returns: The leg, carrying the host and never the path, query or userinfo.
+    """
+
+    try:
+        parts = urlsplit(url)
+        scheme, host = parts.scheme, parts.hostname
+
+    except ValueError:
+        scheme, host = "", None
+
+    policy_context = not injected and policy.asks_for_context
+    proxied = not injected and scheme in ("http", "https") and env_proxy_set(scheme)
+    encrypted: bool | None = None
+    verified: bool | None = None
+    min_tls: TlsFloor | None = None
+
+    if scheme == "http":
+        encrypted = False
+
+    elif scheme == "https" and not injected:
+        encrypted = verified = True
+        # Python's default client context negotiates TLS 1.2 and up.
+        min_tls = policy.min_tls if policy_context else TlsFloor.TLS1_2
+
+    return TransportLeg(
+        target=target,
+        kind=kind,
+        host=host,
+        channel="tcp" if proxied or not host else channel_of(host),
+        encrypted=encrypted,
+        verifies_chain=verified,
+        verifies_hostname=verified,
+        min_tls=min_tls,
+        stack="python-ssl",
+        policy_context=policy_context,
+        proxied=proxied,
+    )
