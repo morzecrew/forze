@@ -113,11 +113,12 @@ runs in. Either one refusing halts the run.
 
 ## KMS
 
-- **AWS:** the endpoint passed to the client, else `AWS_ENDPOINT_URL_KMS`, then
-  `AWS_ENDPOINT_URL` (unless `AWS_IGNORE_CONFIGURED_ENDPOINT_URLS=true`), else the regional
-  `https` endpoint. An endpoint in the shared config file is not read. Its hostname check cannot be
-  read from aiobotocore's settings, so the leg is undetermined, and so is its chain behind an
-  environment proxy.
+- **AWS:** the endpoint passed to the client, else the one botocore configures:
+  `AWS_ENDPOINT_URL_KMS`, `AWS_ENDPOINT_URL`, then the active profile's `services` section and
+  `endpoint_url` in the shared config file, unless `ignore_configured_endpoint_urls` is set. Else
+  the regional `https` endpoint. A config file that cannot be read leaves the leg undetermined.
+  Its hostname check cannot be read from aiobotocore's settings, so the leg is undetermined, and
+  so is its chain behind an environment proxy.
 - **GCP:** an emulator endpoint (loopback, `unix:`, or any with `allow_insecure_emulator=True`) is
   plaintext: a local leg on loopback or a socket, a `plaintext transport` finding otherwise. Every
   other endpoint is gRPC's TLS, chain and hostname verified against gRPC's roots.

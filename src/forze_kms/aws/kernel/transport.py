@@ -1,7 +1,12 @@
-"""The transport leg aiobotocore opens to AWS KMS, read without I/O."""
+"""The transport leg aiobotocore opens to AWS KMS, read without network I/O."""
 
 import os
+from typing import cast
 from urllib.parse import urlsplit
+
+import botocore.session
+from botocore.configprovider import ConfiguredEndpointProvider
+from botocore.exceptions import BotoCoreError
 
 from forze.application.contracts.transport import (
     TlsFloor,
@@ -13,22 +18,45 @@ from forze.application.contracts.transport import (
 # ----------------------- #
 
 
-def endpoint_url(endpoint: str | None, region_name: str | None) -> str | None:
-    """The URL the client sends to: *endpoint*, else the environment's, else the regional one.
+def _configured_endpoint() -> str | None:
+    """The KMS endpoint botocore configures for a client given none, with botocore's own
+    resolver: ``AWS_ENDPOINT_URL_KMS``, ``AWS_ENDPOINT_URL``, then the active profile's
+    ``services`` section and ``endpoint_url`` in the shared config file, none of them where
+    ``ignore_configured_endpoint_urls`` is set. ``""``, which names no scheme, where that file
+    cannot be read.
+    """
 
-    botocore reads ``AWS_ENDPOINT_URL_KMS`` and then ``AWS_ENDPOINT_URL`` unless
-    ``AWS_IGNORE_CONFIGURED_ENDPOINT_URLS`` is true. An endpoint in the shared config file is
-    not read here. ``None`` when no region names the regional endpoint either.
+    try:
+        session = botocore.session.Session()
+
+        if session.get_config_variable("ignore_configured_endpoint_urls"):
+            return None
+
+        provider = ConfiguredEndpointProvider(
+            full_config=session.full_config,
+            scoped_config=session.get_scoped_config(),
+            client_name="kms",
+        )
+
+        return cast(str | None, provider.provide())
+
+    except BotoCoreError:
+        return ""
+
+
+def endpoint_url(endpoint: str | None, region_name: str | None) -> str | None:
+    """The URL the client sends to: *endpoint*, else the configured one, else the regional one.
+
+    ``None`` when no region names the regional endpoint either.
     """
 
     if endpoint is not None:
         return endpoint
 
-    if os.environ.get("AWS_IGNORE_CONFIGURED_ENDPOINT_URLS", "").lower() != "true":
-        configured = os.environ.get("AWS_ENDPOINT_URL_KMS") or os.environ.get("AWS_ENDPOINT_URL")
+    configured = _configured_endpoint()
 
-        if configured:
-            return configured
+    if configured is not None:
+        return configured
 
     region = region_name or os.environ.get("AWS_REGION") or os.environ.get("AWS_DEFAULT_REGION")
 

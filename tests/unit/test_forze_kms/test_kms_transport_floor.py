@@ -37,6 +37,8 @@ _AWS_ENV = (
     "AWS_IGNORE_CONFIGURED_ENDPOINT_URLS",
     "AWS_REGION",
     "AWS_DEFAULT_REGION",
+    "AWS_PROFILE",
+    "AWS_DEFAULT_PROFILE",
     "HTTP_PROXY",
     "HTTPS_PROXY",
     "ALL_PROXY",
@@ -47,9 +49,12 @@ _AWS_ENV = (
 
 
 @pytest.fixture(autouse=True)
-def _clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
+def _clean_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> None:
     for name in _AWS_ENV:
         monkeypatch.delenv(name, raising=False)
+
+    # No shared config file but the one a test writes.
+    monkeypatch.setenv("AWS_CONFIG_FILE", str(tmp_path / "aws-config"))
 
 
 def _rules(derived: Any, *, production: bool = False, **policy: Any) -> tuple[str, ...]:
@@ -104,6 +109,66 @@ class TestAws:
             monkeypatch.setenv(name, value)
 
         assert _rules(aws_transport.leg(endpoint, None, target="forze_kms:t")) == rules
+
+    @pytest.mark.parametrize(
+        ("config", "env"),
+        [
+            ("[default]\nendpoint_url = http://127.0.0.1:4566\n", {}),
+            (
+                "[default]\nservices = local\n\n[services local]\nkms =\n"
+                "  endpoint_url = http://127.0.0.1:4566\n",
+                {},
+            ),
+            (
+                "[profile emulator]\nendpoint_url = http://127.0.0.1:4566\n",
+                {"AWS_PROFILE": "emulator"},
+            ),
+            (
+                "[default]\nendpoint_url = http://127.0.0.1:4566\n",
+                {"AWS_ENDPOINT_URL_KMS": "https://kms.internal"},
+            ),
+            (
+                "[default]\nendpoint_url = http://127.0.0.1:4566\n"
+                "ignore_configured_endpoint_urls = true\n",
+                {},
+            ),
+            ("", {"AWS_ENDPOINT_URL": "http://kms.internal:4566"}),
+            ("", {}),
+        ],
+        ids=["profile", "services", "named-profile", "env-first", "ignored", "env", "none"],
+    )
+    def test_the_endpoint_is_the_one_botocore_resolves(
+        self, config: str, env: dict[str, str], tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import botocore.session
+
+        (tmp_path / "aws-config").write_text(config)
+
+        for name, value in env.items():
+            monkeypatch.setenv(name, value)
+
+        resolved = (
+            botocore.session.Session()
+            .create_client(
+                "kms",
+                region_name="us-east-1",
+                aws_access_key_id="k",
+                aws_secret_access_key="s",
+            )
+            .meta.endpoint_url
+        )
+
+        assert aws_transport.endpoint_url(None, "us-east-1") == resolved
+
+    def test_a_config_file_that_cannot_be_read_leaves_the_leg_undetermined(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("AWS_PROFILE", "missing")
+
+        derived = aws_transport.leg(None, "us-east-1", target="forze_kms:t")
+
+        assert derived.encrypted is None
+        assert UNDETERMINED in _rules(derived)
 
     def test_a_loopback_emulator_is_a_local_leg(self) -> None:
         derived = aws_transport.leg("http://localhost:4566", None, target="forze_kms:t")
