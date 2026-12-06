@@ -14147,9 +14147,9 @@ A coverage run measured branch coverage of the guard and of the shared walker at
 
 ---
 
-# Unit 69 · RFC 0102 P1 — keyring cache scoping (#TBD)
+# Unit 69 · RFC 0102 P1 — keyring cache scoping (#1108)
 
-Branch `feat/keyring-cache-scoping`, PR #TBD. §12's P1: cache identity (§5.1), scope rules S1–S4
+Branch `feat/keyring-cache-scoping`, PR #1108. §12's P1: cache identity (§5.1), scope rules S1–S4
 and the call-site census (§5.2), generations, `revoke()` and the fork hook (§5.4), the
 tenant-to-key map's expiry (§5.5) and the four counters (§5.6), in one PR that carries S2's
 behaviour change. P2's `DataKeyBudget` and P3 are not built, and every default is unchanged. Row
