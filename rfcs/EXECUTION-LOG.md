@@ -14334,7 +14334,9 @@ no tenant, and a portability test matching the old refusal message.
   them. Each reads the generation before it starts and, if a purge or revoke ran meanwhile, runs
   once more in full, so what it filled is cached in the current generation. A lock that refuses
   the KMS then surfaces from the pre-pass as `core.crypto.locked`, not from the sync call after
-  it as `cipher_not_warm`. After a second straddle the sync call raises `cipher_not_warm`.
+  it as `cipher_not_warm`. A second straddle is settled by D-714 and D-721: the pre-pass returns
+  only once the sync call after it would hit, and otherwise raises `core.crypto.cache_purged`,
+  so a batch read never goes on to fail with `cipher_not_warm`.
 - **Evidence:** `test_keyring_lifecycle.py::test_a_pre_pass_that_straddles_a_purge_runs_again_so_sync_calls_hit`
   (a two-envelope batch whose purge lands after the first key is cached, then a warm) and
   `::test_a_pre_pass_that_straddles_a_lock_meets_the_locked_backend`; removing either rerun failed
