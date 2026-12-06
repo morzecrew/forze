@@ -23,13 +23,23 @@ _DECLARATION_CODE: Final = "transport_policy_declaration"
 
 
 class TlsFloor(StrEnum):
-    """The lowest TLS version a leg may negotiate."""
+    """The lowest TLS version a leg may negotiate.
 
+    1.0 and 1.1 describe a leg whose settings allow them; a policy cannot ask for them.
+    """
+
+    TLS1_0 = "1.0"
+    TLS1_1 = "1.1"
     TLS1_2 = "1.2"
     TLS1_3 = "1.3"
 
 
-_FLOOR_RANK: Final = {TlsFloor.TLS1_2: 0, TlsFloor.TLS1_3: 1}
+_FLOOR_RANK: Final = {
+    TlsFloor.TLS1_0: -2,
+    TlsFloor.TLS1_1: -1,
+    TlsFloor.TLS1_2: 0,
+    TlsFloor.TLS1_3: 1,
+}
 
 _FLOOR_VERSION: Final = {
     TlsFloor.TLS1_2: ssl.TLSVersion.TLSv1_2,
@@ -161,7 +171,7 @@ class TransportPolicy:
     """Refuse findings in production instead of logging them."""
 
     min_tls: TlsFloor = attrs.field(default=TlsFloor.TLS1_2, converter=TlsFloor)
-    """The lowest TLS version a leg may negotiate."""
+    """The lowest TLS version a leg may negotiate: 1.2 or 1.3."""
 
     ca_file: str | None = None
     """Trust anchors for contexts this policy builds. ``None`` keeps each driver's default."""
@@ -171,6 +181,11 @@ class TransportPolicy:
 
     def __attrs_post_init__(self) -> None:
         require_bool_flags(self, "enforce")
+
+        if self.min_tls not in _FLOOR_VERSION:
+            raise exc.configuration(
+                "TransportPolicy.min_tls must be TLS 1.2 or 1.3.", code=_DECLARATION_CODE
+            )
 
         if self.ca_file is not None:
             _require_text(self, "ca_file")

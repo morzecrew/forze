@@ -45,10 +45,12 @@ from forze.application.contracts.secrets import (
     RotationTargetPort,
     SecretsPort,
 )
+from forze.application.contracts.transport import DEFAULT_TRANSPORT_GUARD
 from forze.base.exceptions import exc
 from forze.base.validators import require_bool_flags
 
-from ..kernel.client import PostgresClientPort
+from ..kernel import transport
+from ..kernel.client import PostgresClient, PostgresClientPort, RoutedPostgresClient
 
 # ----------------------- #
 
@@ -254,6 +256,14 @@ class PostgresRotationTarget(RotationTargetPort):
         """Prove the pending DSN works: open a real connection and run ``SELECT 1``."""
 
         dsn = await self.secrets.resolve_str(pending.ref)
+        # Judged with the guard the client's own pool was admitted with.
+        guard = (
+            self.client.transport_guard
+            if isinstance(self.client, (PostgresClient, RoutedPostgresClient))
+            else None
+        ) or DEFAULT_TRANSPORT_GUARD
+        dsn = transport.apply(dsn, guard.policy)
+        guard.admit(transport.leg(dsn, target="forze_postgres:rotation_verify"))
 
         try:
             connection = await psycopg.AsyncConnection.connect(

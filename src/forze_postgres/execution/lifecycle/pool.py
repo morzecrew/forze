@@ -7,6 +7,7 @@ from pydantic import SecretStr
 
 from forze.application.contracts.deps import DepKey
 from forze.application.contracts.execution import LifecycleHook, LifecycleStep
+from forze.application.contracts.transport import transport_guard_of
 from forze.application.execution.context import ExecutionContext
 from forze.application.execution.lifecycle.builtin import (
     ClientShutdownHook,
@@ -32,11 +33,19 @@ class PostgresStartupHook(LifecycleHook):
     config: PostgresConfig = attrs.field(factory=PostgresConfig, repr=False)
     """Pool configuration for the client."""
 
+    step_id: str = "postgres_lifecycle"
+    """The step's id; the leg is judged under ``forze_postgres:<step_id>``."""
+
     # ....................... #
 
     async def __call__(self, ctx: ExecutionContext) -> None:
         postgres_client = cast(PostgresClient, ctx.deps.provide(PostgresClientDepKey))
-        await postgres_client.initialize(self.dsn, config=self.config)
+        await postgres_client.initialize(
+            self.dsn,
+            config=self.config,
+            transport_guard=transport_guard_of(ctx.deps),
+            transport_target=f"forze_postgres:{self.step_id}",
+        )
 
 
 # ....................... #
@@ -70,7 +79,7 @@ def postgres_lifecycle_step(
     :returns: Lifecycle step with startup and shutdown hooks.
     """
 
-    startup_hook = PostgresStartupHook(dsn=dsn, config=config)
+    startup_hook = PostgresStartupHook(dsn=dsn, config=config, step_id=name)
     shutdown_hook = PostgresShutdownHook()
 
     return LifecycleStep(

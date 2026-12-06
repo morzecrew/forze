@@ -132,6 +132,11 @@ class TestDeclarations:
     def test_the_floor_takes_its_text(self) -> None:
         assert TransportPolicy(min_tls="1.3").min_tls is TlsFloor.TLS1_3  # type: ignore[arg-type]
 
+    @pytest.mark.parametrize("floor", [TlsFloor.TLS1_0, TlsFloor.TLS1_1])
+    def test_a_policy_cannot_ask_for_a_legacy_floor(self, floor: TlsFloor) -> None:
+        with pytest.raises(CoreException, match="1.2 or 1.3"):
+            TransportPolicy(min_tls=floor)
+
     @pytest.mark.parametrize(
         ("policy", "asks"),
         [
@@ -248,6 +253,10 @@ class TestFindings:
 
         assert guard.findings(_leg()) == (FLOOR_BELOW,)
         assert guard.findings(_leg(min_tls=TlsFloor.TLS1_3)) == ()
+
+    @pytest.mark.parametrize("floor", [TlsFloor.TLS1_0, TlsFloor.TLS1_1])
+    def test_a_legacy_floor_a_leg_allows_is_below_the_default(self, floor: TlsFloor) -> None:
+        assert TransportGuard().findings(_leg(min_tls=floor)) == (FLOOR_BELOW,)
 
     def test_an_unknown_floor_never_reads_as_below(self) -> None:
         guard = TransportGuard(policy=TransportPolicy(min_tls=TlsFloor.TLS1_3))

@@ -31,6 +31,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **A transport floor judges each outbound leg where its client is created, in report mode.** `ProductionPosture(transport=TransportPolicy(...))` declares it; a finding warns once per target. `enforce=True` refuses in production with `core.transport.refused`; `Exempt` a target or declare a sidecar with `LocalLeg`.
 - **HTTP, identity provider and served-model legs meet the transport floor.** Each httpx and JWKS leg is admitted before it connects, as is a request or redirect leaving an admitted base URL. A policy `ca_file` or TLS 1.3 floor builds the verifying context; environment proxies still apply.
+- **Postgres legs meet the transport floor.** Pools, tenant pools, rotation checks, durable wake listeners and `forze schema` are judged from the effective `sslmode` (`prefer` when unset), hosts and TLS floor. A policy `ca_file` or TLS 1.3 floor fills `sslrootcert` and `ssl_min_protocol_version` where unset.
 
 - **`Keyring.decrypt_unscoped` opens an envelope for a decoder with no scope to name,** such as the Temporal payload codec, which now uses it. Four keyring counters join the metrics: `forze.crypto.budget_rotations`, `fenced_fills`, `unscoped_decrypts` and `revocations`.
 
@@ -41,6 +42,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`AuthnDepsModule` reports crypto evidence for its secrets, built `Deps` included:** token lengths, pepper rings, shared secrets, HMAC access-token signers, Argon2id costs. A token under 32 random bytes never passes a `key_256` requirement; keys it cannot see read `unknown`. Nothing is judged unless a policy asks.
 
 ### Changed
+
+- **A Postgres connection string that does not parse fails when the client initializes,** with code `postgres_dsn_invalid` and without its text, instead of at the first query.
 
 - **A production posture refuses crypto test doubles as `crypto:synthetic:<component>`, and custom or seeded entropy at boot.** **Breaking:** exempt `crypto:synthetic:crypto.kms` and `crypto:synthetic:crypto.deterministic` in place of `key_management:mock` and `deterministic_cipher:mock`.
 

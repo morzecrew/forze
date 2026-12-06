@@ -29,10 +29,15 @@ from forze.application.contracts.secrets import SecretRef, SecretsPort
 from forze.application.contracts.tenancy.routed_client_base import (
     DsnRoutedTenantClientBase,
 )
-from forze.application.contracts.transport import TransportGuard
+from forze.application.contracts.transport import (
+    DEFAULT_TRANSPORT_GUARD,
+    TransportGuard,
+    TransportLeg,
+)
 from forze.base.exceptions import exc
 from forze.base.primitives import JsonDict
 
+from .. import transport
 from .client import PostgresClient
 from .port import PostgresClientPort
 from .types import RowFactory
@@ -145,12 +150,19 @@ class RoutedPostgresClient(DsnRoutedTenantClientBase[PostgresClient], PostgresCl
         await super().close()
         self._gather_sem = None
 
+    def transport_leg(self, creds: str) -> TransportLeg:
+        policy = (self.transport_guard or DEFAULT_TRANSPORT_GUARD).policy
+
+        return transport.leg(transport.apply(creds, policy), target=self.leg_target)
+
     async def initialize_client(self, tenant_id: UUID, creds: str) -> PostgresClient:
         client = PostgresClient()
         await client.initialize(
             creds,
             config=self.pool_config,
             acquire_timeout=self.acquire_timeout,
+            transport_guard=self.transport_guard,
+            transport_target=self.leg_target,
         )
         self._route_dsns[id(client)] = creds
 
