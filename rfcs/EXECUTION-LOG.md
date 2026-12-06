@@ -14569,8 +14569,9 @@ report its backend wait for it (D-831). No `OPEN` row is settled here. Row 32 wa
 67 by keeping the RFC's names; this PR adds two the RFC does not give, `InMemoryCryptoEvidenceLedger`
 (D-832) and `synthetic_finding` (D-830). No `LOCKED` row was departed from.
 
-**Drift count: 1.** Seventeen entries, D-830 to D-846: fourteen `spec-gap`, two `discovery`, one
-`drift`; the last two came from a self-audit of the branch. The drift is row 36's `key_wrap`, left out of `REPORTED_PURPOSES` because a keyring in
+**Drift count: 1.** Twenty entries, D-830 to D-849: seventeen `spec-gap`, two `discovery`, one
+`drift`; D-845 and D-846 came from a self-audit of the branch, and D-847 to D-849 from a review
+of the PR. The drift is row 36's `key_wrap`, left out of `REPORTED_PURPOSES` because a keyring in
 built `Deps` does not report its backend and the file that would make it is held by #1108 (D-831).
 One discovery is that #1092 shipped a mock gate under other targets after the RFC's base, so
 building §5.7 renames them (D-830), the one breaking change; the other is that `COMPATIBLE` logs a
@@ -14585,7 +14586,7 @@ a mock's two findings into one, and failed once their tests were tightened; ever
 fifty-four new test functions failed at least once. A coverage run over the new lines then found
 one no test reached, a suite named in the policy's per-operation map; three more breaks, one per
 place a policy names a suite, each failed the widened test. Every other added line in `src` is
-covered.
+covered. The three review fixes added ten more breaks, each of which failed a test.
 
 ## D-830 — The mock gate moves to §5.7's targets
 
@@ -14853,6 +14854,67 @@ covered.
   `grep -rn PQ_STANDARD src` finds nothing.
 - **Class:** `spec-gap`. Found by the self-audit: written that way without an entry.
 - **Proposed row:** none; §12 already puts the strict path in P2.
+
+## D-847 — The ledger keeps the newest observation, not the last write
+
+- **Touches:** row 20 (`ASSUMED`): the ledger caps at `observed_at + evidence_ttl`, recheck is the
+  reporter observing again, and `invalidate` runs on a key, epoch or policy change; §5.8's
+  `record` and `invalidate`.
+- **Built:** `record` replaces the held record only with one observed at the same instant or
+  later, a tie going to the later call; it drops an observation made before the component, or
+  the whole ledger, was last invalidated, a tie again going to the observation; and it counts an
+  `observed_at` ahead of the clock from now, storing that instant as the record's `observed_at`.
+  Before, the last write won, so an observation that arrived late replaced a newer one, and one
+  made before an invalidation repopulated the ledger after it. The clamp keeps the new ordering
+  from letting one record dated ahead outrank every later observation, and outlive the TTL.
+  Instants are compared in UTC.
+- **Evidence:** `test_evidence_ledger.py::TestTheLedger::test_a_late_older_observation_does_not_replace_a_newer_one`,
+  `::test_an_observation_from_before_an_invalidation_is_dropped` and
+  `::test_an_observation_dated_ahead_counts_from_now` failed before the fix (the late record
+  replaced the newer, the pre-invalidation one was kept, and the record dated ahead expired an
+  hour late); `::test_a_newer_record_replaces_the_older` pins the tie. Breaks restoring the last
+  write, keeping the held record on a tie, dropping either invalidation floor or the clamp each
+  failed one of them. Raised by a review of the PR.
+- **Class:** `spec-gap`: §5.8 says what the ledger caps and forgets, not which of two
+  observations it keeps.
+- **Proposed row:** 20 amendment `ASSUMED` — the ledger keeps the newest observation per
+  component and purpose, ties to the later write, drops one observed before the last
+  `invalidate`, and counts one dated ahead of the clock from now.
+
+## D-848 — `ensure_evidence` judges only a record of the operation's scope
+
+- **Touches:** §5.8's `ensure_evidence(..., scope)`; §5.4's matching ("a record of scope
+  `deployment` serves every path").
+- **Built:** after selecting the requirements by the call's scope, `ensure_evidence` judges the
+  component's record only when its scope is the call's or `deployment`; a record of another scope
+  reads `unknown`/`no_component`, refused in enforce mode with `core.crypto.evidence_unknown`.
+  Before, the record was judged whatever its scope, so a record observed on one class of path
+  could satisfy a requirement that covers only another.
+- **Evidence:** `test_evidence_ledger.py::TestEnsureEvidence::test_a_record_serves_only_its_own_scope[messaging-False]`
+  did not raise before the fix; the `[external_api-True]` and `[deployment-True]` cases pin the
+  records that serve. Breaks dropping the check, refusing a deployment record, and logging the
+  mismatch as `expired` each failed a case. Raised by a review of the PR.
+- **Class:** `spec-gap`: the signature carries a scope, and neither §5.8 nor §5.4 says what a
+  record of another scope means at a point of use.
+- **Proposed row:** none.
+
+## D-849 — Every data-key size a key backend reports is judged
+
+- **Touches:** §5.6's reporter table (keyring records carry `parameters={"key": n}` "when the
+  backend reports its DEK size"); row 17 (`ASSUMED`): duplicates by `(component, purpose)` are
+  all judged.
+- **Built:** `CryptoDepsModule.crypto_evidence()` writes one keyring record per distinct data-key
+  size the backend's `key_wrap` records report, per format, instead of copying the first size
+  onto both. A backend reporting several sizes now has each judged, and a size other than the
+  suite's fails the stored-value requirement even beside a size that passes. Forze's own
+  backends report one size each, set on the backend rather than per key reference, so their
+  records are unchanged; the case is a backend of the application's own that reports several.
+- **Evidence:** `test_crypto_assurance_wiring.py::TestTheFreezeCollectsEvidence::test_every_data_key_size_the_backend_reports_is_judged`
+  failed before the fix (only the 32-byte records existed); a break keeping only the first size
+  failed it again. `dek_bytes` is a field of each remote adapter and `_DEK_SIZE` a constant of the
+  local ones. Raised by a review of the PR.
+- **Class:** `spec-gap`: the table speaks of one size and the port allows several records.
+- **Proposed row:** none.
 
 ## Close-out: `LOCKED` rows
 
