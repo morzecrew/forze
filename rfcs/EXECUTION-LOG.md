@@ -17751,3 +17751,41 @@ the first pass broke them (D-1016 to D-1018, D-1020, D-1023). With the fixes:
   record with no evidence states no fact:
   `test_crypto_inventory.py::test_a_sealed_set_takes_the_sealer_s_evidence_only_where_its_spec_is_served`,
   `::test_a_surface_nothing_reports_reads_unknown`.
+
+## D-1024 — Every command that loads an app target names a failed load by its type
+
+- **Raised while fixing D-1018:** the same loading code stood in four other commands.
+- **Touches:** row 2 (`LOCKED`); D-1018; the brief's rule that no connection credential is
+  printed.
+- **Built:** `forze ops` printed a failed import's traceback without locals, but with its
+  message. `forze load run` printed the message of an `ImportError`, `AttributeError` or
+  `ValueError` and a traceback for anything else. `forze mock serve` and every `forze dst`
+  command let the error out as a traceback, and `forze dst replay` printed its message. Each can
+  carry a DSN, as D-1018 found. One helper in the loader, `describe_load_failure`, now words
+  every failed load: a configuration refusal by its summary, the loader's own refusal of a
+  reference by its guidance, anything else by its type alone, with the missing name for a
+  `ModuleNotFoundError` or an `AttributeError`. `forze schema`'s loader uses it too. Eleven load
+  sites in four commands route through it: `ops` (one), `load run` (one), `mock serve` (import
+  and factory), and `dst` (`run`, `coverage`, `topology`, `derive`, the corpus and the controls
+  of `campaign`, and `replay`). Each keeps the code it gives any target it refuses: 78 for
+  `ops` and `dst`, 2 for `load run`, which keeps 1 for a crossed gate, and 1 for `mock serve`.
+  `dst replay` names the type and skips the target's seeds, as before. The changelog's `Fixed`
+  bullet now names every command. The load matrix moved to `test_load_failures.py`, so D-1018's
+  and the revised close-out's `test_schema_command.py` citations of it and of
+  `test_a_missing_module_is_named` now live there.
+- **Evidence:** `test_load_failures.py::test_a_target_that_fails_to_load_prints_its_error_type_not_its_message`
+  (four failing sources across `schema sql --deps`, `--specs`, `crypto inventory`, `ops list`,
+  `load run`, `mock serve`, `dst run` and `dst campaign`: 31 cases, a corpus never being
+  called), `::test_a_replayed_target_that_fails_to_load_is_named_by_its_error_type`,
+  `::test_a_missing_module_or_attribute_is_named`, `::test_the_loader_s_own_refusal_keeps_its_guidance`;
+  `test_ops_commands.py::TestFindingTheDeclaration::test_a_failing_import_prints_its_error_type_and_exits_78`,
+  `test_mock_command.py::TestMockServe::test_a_factory_that_fails_on_the_inside_is_named_by_its_type`.
+  Twenty-six new cases failed before the fix, and seven updated ones. Sixteen breaks, one per
+  path, each applied to the committed code, checked to have applied, run, and restored with
+  `git checkout --`. Each failed a test.
+- **Class:** `drift`. D-1018's fix covered the loader the inventory reuses, and the class
+  covered every command that loads a target.
+- **Proposed row:** none.
+
+**Drift count: 10.** Twenty-five entries, D-1000 to D-1024: fifteen `spec-gap`, ten `drift`.
+D-1024 extends D-1018 to the other four commands that load an app target.
