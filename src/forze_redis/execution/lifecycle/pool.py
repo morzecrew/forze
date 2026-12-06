@@ -7,6 +7,7 @@ from pydantic import SecretStr
 
 from forze.application.contracts.deps import DepKey
 from forze.application.contracts.execution import LifecycleHook, LifecycleStep
+from forze.application.contracts.transport import transport_guard_of
 from forze.application.execution.context import ExecutionContext
 from forze.application.execution.lifecycle.builtin import (
     ClientShutdownHook,
@@ -34,11 +35,19 @@ class RedisStartupHook(LifecycleHook):
     config: RedisConfig = attrs.field(factory=RedisConfig, repr=False)
     """Connection pool configuration for the client."""
 
+    step_id: str = "redis_lifecycle"
+    """The step's id; the leg is judged under ``forze_redis:<step_id>``."""
+
     # ....................... #
 
     async def __call__(self, ctx: ExecutionContext) -> None:
         redis_client = cast(RedisClient, ctx.deps.provide(RedisClientDepKey))
-        await redis_client.initialize(self.dsn, config=self.config)
+        await redis_client.initialize(
+            self.dsn,
+            config=self.config,
+            transport_guard=transport_guard_of(ctx.deps),
+            transport_target=f"forze_redis:{self.step_id}",
+        )
 
 
 # ....................... #
@@ -71,7 +80,7 @@ def redis_lifecycle_step(
     :param config: Pool configuration.
     :returns: Lifecycle step with startup and shutdown hooks.
     """
-    startup_hook = RedisStartupHook(dsn=dsn, config=config)
+    startup_hook = RedisStartupHook(dsn=dsn, config=config, step_id=name)
     shutdown_hook = RedisShutdownHook()
 
     return LifecycleStep(id=name, startup=startup_hook, shutdown=shutdown_hook)

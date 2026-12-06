@@ -204,6 +204,36 @@ owner = "forze"
 note = "A new context per leg, never cached across legs or set as a process default."
 
 [[site]]
+path = "src/forze_redis/kernel/transport.py"
+function = "<module>"
+primitives = ["ssl.TLSVersion.MAXIMUM_SUPPORTED", "ssl.TLSVersion.MINIMUM_SUPPORTED", "ssl.TLSVersion.SSLv3", "ssl.TLSVersion.TLSv1", "ssl.TLSVersion.TLSv1_1", "ssl.TLSVersion.TLSv1_2", "ssl.TLSVersion.TLSv1_3"]
+purpose = "transport"
+algorithm = "maps the ssl_min_version a redis-py URL sets to the TlsFloor a transport leg reports"
+strength = "reads a deployment's floor; legacy versions report below policy"
+protocol_fixed = false
+owner = "forze"
+
+[[site]]
+path = "src/forze_redis/kernel/transport.py"
+function = "_floor"
+primitives = ["ssl.TLSVersion"]
+purpose = "transport"
+algorithm = "parses a URL's integer ssl_min_version as an ssl.TLSVersion; an unknown value is undetermined"
+strength = "reads a deployment's floor"
+protocol_fixed = false
+owner = "forze"
+
+[[site]]
+path = "src/forze_redis/kernel/transport.py"
+function = "client_options"
+primitives = ["ssl.TLSVersion.TLSv1_3"]
+purpose = "transport"
+algorithm = "fills ssl_min_version=TLSv1_3 into a rediss pool under a TLS 1.3 policy floor, only where the URL sets none"
+strength = "TLS 1.3 minimum"
+protocol_fixed = false
+owner = "forze"
+
+[[site]]
 path = "src/forze/application/execution/operations/registry/registries.py"
 function = "FrozenOperationRegistry.fingerprint"
 primitives = ["stable_payload_fingerprint"]

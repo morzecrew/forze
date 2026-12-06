@@ -33,6 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **HTTP, identity provider and served-model legs meet the transport floor.** Each httpx and JWKS leg is admitted before it connects, as is a request or redirect leaving an admitted base URL. A policy `ca_file` or TLS 1.3 floor builds the verifying context; environment proxies still apply.
 - **Postgres legs meet the transport floor.** Pools, tenant pools, rotation checks, durable wake listeners and `forze schema` are judged from the effective `sslmode` (`prefer` when unset), hosts and TLS floor. A policy `ca_file` or TLS 1.3 floor fills `sslrootcert` and `ssl_min_protocol_version` where unset.
 - **MongoDB legs meet the transport floor.** The client, tenant clients and rotation checks are judged from `tls` (on by default for `mongodb+srv`) and the `tlsInsecure` and `tlsAllowInvalid*` options, without resolving SRV names. A policy `ca_file` fills `tlsCAFile` on a TLS leg that sets none.
+- **Redis legs meet the transport floor.** The client and tenant clients are judged from the `rediss`/`unix` scheme and the `ssl_cert_reqs`, `ssl_check_hostname`, `ssl_min_version` and verify-flag options. A policy `ca_file` or TLS 1.3 floor fills `ssl_ca_certs` and `ssl_min_version` on a `rediss` URL that sets neither.
 
 - **`Keyring.decrypt_unscoped` opens an envelope for a decoder with no scope to name,** such as the Temporal payload codec, which now uses it. Four keyring counters join the metrics: `forze.crypto.budget_rotations`, `fenced_fills`, `unscoped_decrypts` and `revocations`.
 
