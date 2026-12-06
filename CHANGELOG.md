@@ -31,6 +31,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **`Keyring.decrypt_unscoped` opens an envelope for a decoder with no scope to name,** such as the Temporal payload codec, which now uses it. Four keyring counters join the metrics: `forze.crypto.budget_rotations`, `fenced_fills`, `unscoped_decrypts` and `revocations`.
 
+- **`DataKeyBudget` bounds a keyring's sealing and opening apart.** Pass it as `CryptoDepsModule(budget=...)`: `encrypt_max_uses` and `encrypt_ttl` retire an active key; `decrypt_ttl` bounds opened keys. Defaults stay; so do the `max_dek_messages` and `dek_ttl_seconds` aliases, refused beside `budget` unless default.
+
+- **`DataKeyBudget(encrypt_max_bytes=...)` bounds the plaintext one data key seals.** A seal that would pass the bound takes a fresh key, readied by the write's warm, and a single value longer than it is refused with `core.crypto.value_over_budget` before any KMS call. No bound by default.
+
+- **`DataKeyBudget(stream_max_chunks=...)` bounds the chunks one stream seals.** `encrypt_stream` raises `core.crypto.value_over_budget` at the chunk past the bound, after the chunks before it went out. No bound by default.
+
 - **Every authn pepper can rotate as a `PepperRing`:** one active `Pepper` and up to two previous ones. A named pepper stores digests as `<id>:<hex>`; a bare `bytes` pepper keeps the bare hex. Lookups try every configured pepper, so stored rows keep working.
 
 - **`AuthnKernelConfig.webauthn_handle_key` keeps new passkey user handles and hinted-login decoys fixed while the challenge pepper rotates.** With login hints on, a challenge ring with a previous pepper and no handle key is refused at wiring.

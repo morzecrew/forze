@@ -80,7 +80,7 @@ from .ports import (
     StreamingBytesCipherPort,
     SyncKeyManagementPort,
 )
-from .value_objects import CryptoKeyringStats, DataKey, KeyIdentity, KeyRef
+from .value_objects import CryptoKeyringStats, DataKey, DataKeyBudget, KeyIdentity, KeyRef
 from .wiring import (
     EncryptionTier,
     encryption_satisfies,
@@ -106,6 +106,7 @@ __all__ = [
     "KeyRef",
     "KeyIdentity",
     "DataKey",
+    "DataKeyBudget",
     "CryptoKeyringStats",
     "EnvelopeCipher",
     "key_backend_evidence",
