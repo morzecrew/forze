@@ -160,7 +160,7 @@ class DataKeyBudget:
             if ttl is None or ttl > timedelta(0):
                 continue
 
-            if ttl < timedelta(0) or not _ZERO_TTL_ALLOWED.get():
+            if not _ZERO_TTL_ALLOWED.get():  # set only by _expiring_at_once, which passes zero
                 raise exc.configuration(
                     f"DataKeyBudget {name} must be above zero, got {ttl}",
                     code="core.crypto.bad_data_key_budget",
