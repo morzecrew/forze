@@ -1391,7 +1391,7 @@ Rotating `challenge_token_pepper` with passkey login hints on needs
 
 | Kind | What retires the old rows | Drop the previous pepper |
 |---|---|---|
-| refresh tokens | expiry; a refresh stores its successor under `active` | `RefreshTokenConfig.expires_in` after the switch, 7 days by default |
+| refresh tokens | expiry, then the [session purge](#purge-expired-sessions); a refresh stores its successor under `active` | `RefreshTokenConfig.expires_in` plus the purge's `retention` after the switch, 37 days by default; dropping it sooner ends reuse detection early for sessions stored under it |
 | invites | expiry | `InviteTokenConfig.expires_in` after the switch, 7 days by default |
 | resets | expiry | `ResetTokenConfig.expires_in` after the switch, 1 hour by default |
 | challenges | expiry | the longest challenge lifetime: `TotpConfig.enrolment_ttl` (10 minutes), `WebAuthnConfig.challenge_ttl` and `MfaPolicy.ticket_ttl` (5 minutes each) |

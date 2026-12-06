@@ -14297,7 +14297,7 @@ vectors captured by running that code, and every lookup with one candidate queri
 it did. Rows written the old way are read back through the new code on mock documents and on
 Postgres.
 
-**Drift count: 1.** Nine entries, D-770 to D-778: six `spec-gap`, two `discovery`, one `drift`.
+**Drift count: 1.** Ten entries, D-770 to D-779: six `spec-gap`, three `discovery`, one `drift`.
 The drift is row 7's two session candidates per pepper: the unbound digest is tried only under
 the unnamed pepper, because no release wrote one under a named pepper (D-770). D-774 records the
 break the feature commit is marked for: a `*_pepper` field reads back as a ring, and a short
@@ -14471,6 +14471,23 @@ staged ring of D-778.
 - **Class:** `spec-gap`.
 - **Proposed row:** 8 amendment `ASSUMED` — on a fleet, the new pepper joins `previous`
   everywhere before it becomes active.
+
+## D-779 — The old refresh pepper stays until the session purge, not only `expires_in`
+
+- **Touches:** row 8 (`ASSUMED`): "the kind's lifetime after the switch for expiring kinds"; §5.2's
+  removal table.
+- **Built:** the authn page's removal table says to keep the previous refresh pepper for
+  `RefreshTokenConfig.expires_in` plus the session purge's `retention` (37 days by default). A
+  rotated session row stays findable only while its pepper is in the ring, and reuse detection
+  lasts until the purge deletes the row, so dropping the pepper at `expires_in` would end it
+  early for rows stored under the old pepper. Invites, resets and challenges keep `expires_in`:
+  nothing reads their rows after expiry.
+- **Evidence:** the existing "Purge expired sessions" section, which sets the detection horizon
+  at the refresh lifetime plus `retention`; `RefreshTokenService.candidate_session_digests` finds
+  a row only under a pepper in the ring.
+- **Class:** `discovery`; departs row 8 for refresh tokens only.
+- **Proposed row:** amend row 8: for refresh tokens, the safe time is `expires_in` plus the
+  session purge retention.
 
 ## Close-out: `LOCKED` rows
 
