@@ -196,7 +196,7 @@ class AccessTokenConfig:
 
     max_token_bytes: int = 8192
     """The longest token accepted, in bytes, checked before anything else on every verify. It
-    fits an ML-DSA-87 token with the full claim set (6,636 bytes); a deployment issuing a
+    fits an ML-DSA-87 token with the full claim set (about 6,630 bytes); a deployment issuing a
     classical suite, whose tokens stay under 1 KB, can lower it."""
 
     # ....................... #

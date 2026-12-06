@@ -13,7 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **`OidcIdpPreset(allowed_endpoint_hosts=...)` pins where an IdP's endpoints may sit.** When set, the JWKS URI and every endpoint in the discovery document must be on a listed host, or the preset raises `configuration`. The default allows any host.
 
-- **`AuthnCookieCarrier` refuses a cookie a browser would drop.** A name and value over 4,096 bytes raise `configuration` (`authn_cookie_too_large`), and an access token whose header names an ML-DSA algorithm raises `authn_cookie_suite_refused`, before either cookie is set.
+- **`AuthnCookieCarrier` refuses a cookie a browser would drop.** A name and value over 4,096 bytes raise `configuration` (`authn_cookie_too_large`), and an access token whose header names an ML-DSA algorithm, or cannot be read, raises `authn_cookie_suite_refused`, before either cookie is set.
 
 - **Each passkey reports its algorithm.** `WebAuthnCredentialInfo` and `AuthnWebAuthnCredentialDTO` gain `alg`, the COSE id it was registered with. A registration refuses a COSE key over 4,096 bytes, and `SoftwareAuthenticator(algorithm=-49)` makes ML-DSA-65 passkeys for tests; -48 and -50 make the other sizes.
 
