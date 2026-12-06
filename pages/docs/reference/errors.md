@@ -122,6 +122,16 @@ To check it holds across a workload, add `denial_bodies_identical("notes.read", 
 `forze_dst.invariants` to a [simulation](../dst/invariants.md): it fails when one operation refuses
 with more than one rendered response.
 
+## Authn cookie codes
+
+`AuthnCookieCarrier.apply` raises these before it sets either cookie, naming the cookie and
+never its value ([cookie mode](fastapi-routes.md#cookie-mode)):
+
+| Code | Kind | Raised for |
+|------|------|------------|
+| `authn_cookie_too_large` | `configuration` | a cookie whose name and value pass 4,096 bytes, which a browser would drop |
+| `authn_cookie_suite_refused` | `configuration` | an access token whose header names an ML-DSA algorithm, or a three-part value whose header cannot be read |
+
 ## Crypto codes
 
 `core.crypto.*` names cryptographic operations and crypto policy. A refusal saying that a

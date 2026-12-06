@@ -1,10 +1,11 @@
 import hashlib
+import json
 import threading
 from collections import OrderedDict
 from collections.abc import Mapping
 from datetime import timedelta
 from math import isfinite
-from typing import Any, Final, NotRequired, TypedDict
+from typing import Any, Final, NamedTuple, NotRequired, TypedDict
 from uuid import UUID
 
 import attrs
@@ -19,6 +20,7 @@ from forze.base.primitives import monotonic, utcnow
 
 from ._authn_context import written_context
 from .signing import SignerPort
+from .webauthn import b64url_decode
 
 # ----------------------- #
 
@@ -43,6 +45,112 @@ algorithm takes a DSA key, so none is listed."""
 
 _FLAT_CLAIM: Final = (str, int, float, type(None))
 """Claim value types a cached verification may hold; a tuple, as a union costs more per check."""
+
+
+_HEADER_MEMBERS: Final = frozenset({"alg", "typ", "kid"})
+"""The header members :meth:`AccessTokenService.issue_token` writes, and the only ones a token
+may carry: none of them can point key selection at a URL or change how the token is read."""
+
+
+def _check_size(token: str, max_bytes: int) -> None:
+    """The first check, before the token is hashed or encoded: a compact JWS is ASCII, so its
+    length in characters is its length in bytes.
+
+    :raises jwt.DecodeError: *token* is longer than *max_bytes* or not ASCII.
+    """
+
+    if len(token) > max_bytes or not token.isascii():
+        raise jwt.DecodeError("The token is too long or not ASCII")
+
+
+def _json_object(raw: bytes) -> dict[str, Any]:
+    """*raw* as a JSON object in UTF-8, refusing a repeated member, the non-standard ``NaN``
+    and ``Infinity``, which :mod:`json` reads by default, and a number such as ``1e999`` that
+    overflows to infinity.
+
+    :raises jwt.DecodeError: *raw* is anything else.
+    """
+
+    def _unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        members = dict(pairs)
+
+        if len(members) != len(pairs):
+            raise ValueError("repeated member")
+
+        return members
+
+    def _refuse_constant(name: str) -> Any:
+        raise ValueError(f"{name} is not JSON")
+
+    def _finite(literal: str) -> float:
+        number = float(literal)
+
+        if not isfinite(number):
+            raise ValueError("a number overflows to infinity")
+
+        return number
+
+    try:
+        value = json.loads(
+            raw.decode("utf-8"),
+            object_pairs_hook=_unique,
+            parse_constant=_refuse_constant,
+            parse_float=_finite,
+        )
+
+    except (ValueError, RecursionError) as error:  # UnicodeDecodeError is a ValueError
+        raise jwt.DecodeError("A token segment is not a JSON object") from error
+
+    if not isinstance(value, dict):
+        raise jwt.DecodeError("A token segment is not a JSON object")
+
+    return value  # pyright: ignore[reportUnknownVariableType]
+
+
+class _Parsed(NamedTuple):
+    header: dict[str, Any]
+    """The JOSE header, checked against :data:`_HEADER_MEMBERS`."""
+
+    payload: bytes
+    """The payload segment, decoded but not yet read as JSON."""
+
+
+def _parse(token: str) -> _Parsed:
+    """Split *token* into three canonical base64url segments and read its header.
+
+    :raises jwt.DecodeError: anything but three non-empty segments, each of which encodes back
+        to itself; a header that is not a JSON object, repeats a member, has a member outside
+        :data:`_HEADER_MEMBERS`, or whose ``alg`` is not a string, ``typ`` not ``JWT`` in any
+        case, or ``kid`` not a string.
+    """
+
+    segments = token.split(".")
+
+    if len(segments) != 3 or not all(segments):
+        raise jwt.DecodeError("A token has three non-empty segments")
+
+    try:
+        header_raw, payload, _ = (b64url_decode(segment) for segment in segments)
+
+    except ValueError as error:  # binascii.Error is a ValueError
+        raise jwt.DecodeError("A token segment is not canonical base64url") from error
+
+    header = _json_object(header_raw)
+    typ = header.get("typ", "JWT")
+
+    if (
+        not header.keys() <= _HEADER_MEMBERS
+        or not isinstance(header.get("alg"), str)
+        or not isinstance(typ, str)
+        or typ.upper() != "JWT"
+        or not isinstance(header.get("kid", ""), str)
+    ):
+        raise jwt.DecodeError("The token header is not one this service issues")
+
+    return _Parsed(header=header, payload=payload)
+
+
+# ....................... #
 
 
 def _cacheable(value: object) -> bool:
@@ -96,6 +204,11 @@ class AccessTokenConfig:
     verify_cache_max_entries: int = 1024
     """Verified tokens kept; the least recently used goes first."""
 
+    max_token_bytes: int = 8192
+    """The longest token accepted, in bytes, checked before anything else on every verify. It
+    fits an ML-DSA-87 token with the full claim set (about 6,630 bytes); a deployment issuing a
+    classical suite, whose tokens stay under 1 KB, can lower it."""
+
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
@@ -116,6 +229,13 @@ class AccessTokenConfig:
             or self.verify_cache_max_entries < 1
         ):
             raise exc.configuration("Verify cache max entries must be an integer of at least 1")
+
+        if (
+            not isinstance(self.max_token_bytes, int)
+            or isinstance(self.max_token_bytes, bool)
+            or self.max_token_bytes < 1
+        ):
+            raise exc.configuration("Max token bytes must be an integer of at least 1")
 
 
 # ....................... #
@@ -333,13 +453,16 @@ class AccessTokenService:
         """Select the signer to verify with, by the token header's ``kid``.
 
         No ``kid`` → the one signer without a ``kid``, or the issuing signer when every signer
-        has one. A ``kid`` that matches no configured key is rejected as an invalid token.
+        has one.
+
+        :raises jwt.InvalidTokenError: a ``kid`` that matches no configured key, refused as
+            every other invalid token is.
         """
 
         verifier = self._verifier_by_kid.get(kid)
 
         if verifier is None:
-            raise exc.authentication("Unknown signing key", code="invalid_access_token")
+            raise jwt.InvalidTokenError("Unknown signing key")
 
         return verifier
 
@@ -347,6 +470,11 @@ class AccessTokenService:
 
     async def _decode(self, token: str, *, leeway: timedelta) -> dict[str, Any]:
         """Verify *token*'s signature and claims, reusing a recent verification of it.
+
+        Its size and characters are checked first, on every call. Without a reusable entry the
+        token is then parsed strictly (:func:`_parse`) before any key is looked up, its
+        header's ``alg`` must equal the selected verifier's, and its payload must be a JSON
+        object without a repeated member, before ``jwt.decode`` checks the signature.
 
         ``jwt.decode`` here reads no clock, so its verdict depends only on the token, the key,
         the algorithm, the issuer and the audience. An entry, keyed by the token's SHA-256, is
@@ -356,12 +484,21 @@ class AccessTokenService:
         claims are checked on every call, and only a token that passed every check is stored.
         """
 
+        _check_size(token, self.config.max_token_bytes)
+
         ttl = self.config.verify_cache_ttl.total_seconds()
         began = monotonic()
         digest = hashlib.sha256(token.encode()).digest() if ttl else b""
         hit = self._recall(digest, now=began) if ttl else None
+        parsed: _Parsed | None = None
 
-        kid = hit[1] if hit is not None else jwt.get_unverified_header(token).get("kid")
+        if hit is None:
+            parsed = _parse(token)
+            kid = parsed.header.get("kid")
+
+        else:
+            kid = hit[1]
+
         verifier = self._verifier_for(kid)
         key = await verifier.verification_key()
         inputs = (key, verifier.algorithm, self.config.issuer, self.config.audience)
@@ -372,6 +509,13 @@ class AccessTokenService:
 
         else:
             hit = None
+            parsed = parsed or _parse(token)  # an entry gone stale: its token is read again
+
+            # The configured verifier fixes the suite: the header can only agree with it.
+            if parsed.header["alg"] != verifier.algorithm:
+                raise jwt.InvalidAlgorithmError("The token's alg is not its verifier's")
+
+            _json_object(parsed.payload)
             res = jwt.decode(  # pyright: ignore[reportUnknownMemberType]
                 jwt=token,
                 key=key,

@@ -262,8 +262,10 @@ async def test_a_changed_algorithm_misses(clock: _Clock, decodes: list[str]) -> 
 
     signer.algorithm = "HS512"
 
+    # Missed and parsed again: the header's HS256 is no longer the verifier's, which refuses
+    # the token before it reaches jwt.decode.
     await _expect("invalid_access_token", svc, token)
-    assert len(decodes) == 2
+    assert len(decodes) == 1
 
 
 @pytest.mark.parametrize("field", ["issuer", "audience"])

@@ -15,6 +15,7 @@ from jwt.jwks_client import PyJWKClient
 from forze.base.exceptions import exc
 from forze.base.primitives import monotonic
 
+from ._cache import MAX_CACHE_TTL
 from .discovery import require_https
 
 # ----------------------- #
@@ -105,10 +106,10 @@ class JwksKeyProvider(SigningKeyProviderPort):
         default=timedelta(seconds=300),
         on_setattr=attrs.setters.frozen,
     )
-    """How long a fetched key set is served before it is fetched again. A key removed from
-    the JWKS stops resolving within this time. Past it, a JWKS that cannot be fetched fails
-    every lookup, and the fetch is retried at most every 30 seconds (or every ``cache_ttl``,
-    when shorter)."""
+    """How long a fetched key set is served before it is fetched again, from 1 second to 5
+    minutes. A key removed from the JWKS stops resolving within this time. Past it, a JWKS that
+    cannot be fetched fails every lookup, and the fetch is retried at most every 30 seconds (or
+    every ``cache_ttl``, when shorter)."""
 
     timeout: timedelta = attrs.field(
         default=timedelta(seconds=10),
@@ -132,8 +133,8 @@ class JwksKeyProvider(SigningKeyProviderPort):
                 stacklevel=3,
             )
 
-        if self.cache_ttl.total_seconds() < 1:
-            raise exc.configuration("Cache TTL must be at least 1 second")
+        if not timedelta(seconds=1) <= self.cache_ttl <= MAX_CACHE_TTL:
+            raise exc.configuration(f"Cache TTL must be between 1 second and {MAX_CACHE_TTL}")
 
         if self.timeout.total_seconds() < 1:
             raise exc.configuration("Timeout must be at least 1 second")

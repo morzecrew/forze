@@ -90,6 +90,10 @@ CREATE INDEX ON app.authn_api_key_accounts (key_hash);
 CREATE INDEX ON app.authn_api_key_accounts (principal_id);
 ```
 
+A digest column, `key_hash` here and `refresh_digest` or `token_digest` below, holds 64 hex
+characters, or `<id>:<hex>` under a named [pepper](../integrations/authn.md#peppers): up to 81
+characters. Keep it `text`, or let a length constraint allow 81.
+
 Sessions (`session_spec`). `authn_session_purge_lifecycle_step()` deletes a row a retention
 after its `expires_at`, over the `expires_at` index; `forze schema diff --specs` prints that
 index for a table created before it was declared:

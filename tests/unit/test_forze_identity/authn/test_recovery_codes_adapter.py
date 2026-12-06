@@ -12,7 +12,7 @@ import pytest
 from forze.application.contracts.authn import AuthnEventKind, AuthnIdentity
 from forze.base.exceptions import CoreException
 from forze.testing import context_from_deps
-from forze_identity.authn.adapters import recovery_codes as recovery_module
+from forze_identity.authn.services import _hmac_token as hmac_token_module
 from forze_identity.authn.application.specs import recovery_code_set_spec
 from forze_mock import MockDepsModule
 from tests.support.second_factor_conformance import recovery_adapter
@@ -91,7 +91,7 @@ async def test_the_comparison_visits_every_entry(monkeypatch: pytest.MonkeyPatch
         calls.append(1)
         return compare(a, b)
 
-    monkeypatch.setattr(recovery_module.hmac, "compare_digest", spy)
+    monkeypatch.setattr(hmac_token_module.hmac, "compare_digest", spy)
     # The first code: an early exit would stop after one comparison.
     await adapter.consume(principal, codes[0])
 

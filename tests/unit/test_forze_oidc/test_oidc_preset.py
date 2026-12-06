@@ -92,3 +92,61 @@ def test_preset_accepts_loopback_http_jwks_uri() -> None:
     )
 
     assert preset.jwks_uri == "http://localhost:8080/jwks"
+
+
+# ....................... #
+
+
+class TestAllowedEndpointHosts:
+    def test_a_configured_jwks_uri_on_an_allowed_host_builds(self) -> None:
+        preset = OidcIdpPreset(
+            issuer="https://issuer.example",
+            jwks_uri="https://keys.example/jwks",
+            audience="app",
+            allowed_endpoint_hosts=("issuer.example", "Keys.Example"),
+        )
+
+        assert preset.allowed_endpoint_hosts == frozenset({"issuer.example", "keys.example"})
+
+    def test_a_configured_jwks_uri_outside_them_is_refused(self) -> None:
+        with pytest.raises(CoreException) as caught:
+            OidcIdpPreset(
+                issuer="https://issuer.example",
+                jwks_uri="https://keys.example/jwks",
+                audience="app",
+                allowed_endpoint_hosts={"issuer.example"},
+            )
+
+        assert caught.value.kind is ExceptionKind.CONFIGURATION
+        assert "jwks_uri" in caught.value.summary
+
+    def test_a_host_and_port_name_the_host_alone(self) -> None:
+        preset = OidcIdpPreset(
+            issuer="https://issuer.example",
+            jwks_uri="https://issuer.example:8443/jwks",
+            audience="app",
+            allowed_endpoint_hosts={"issuer.example"},
+        )
+
+        assert preset.jwks_uri == "https://issuer.example:8443/jwks"
+
+    def test_a_subdomain_of_an_allowed_host_is_another_host(self) -> None:
+        with pytest.raises(CoreException):
+            OidcIdpPreset(
+                issuer="https://issuer.example",
+                jwks_uri="https://evil.issuer.example/jwks",
+                audience="app",
+                allowed_endpoint_hosts={"issuer.example"},
+            )
+
+    @pytest.mark.parametrize("hosts", ["issuer.example", [1], [""]])
+    def test_hosts_that_are_not_a_collection_of_names_are_refused(self, hosts: object) -> None:
+        with pytest.raises(CoreException) as caught:
+            OidcIdpPreset(
+                issuer="https://issuer.example",
+                jwks_uri="https://issuer.example/jwks",
+                audience="app",
+                allowed_endpoint_hosts=hosts,  # type: ignore[arg-type]
+            )
+
+        assert caught.value.kind is ExceptionKind.CONFIGURATION

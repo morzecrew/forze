@@ -220,12 +220,12 @@ class PasswordAccountProvisioningAdapter(PasswordAccountProvisioningPort):
             raise exc.authentication(INVITE_TOKEN_REQUIRED_MSG)
 
         try:
-            digest = svc.calculate_token_digest(invite_token)
+            digests = svc.candidate_digests(invite_token)
 
         except Exception as e:
             raise exc.authentication(INVALID_INVITE_TOKEN_MSG) from e
 
-        invite = await find_password_invite_by_digest(qry, digest)
+        invite = await find_password_invite_by_digest(qry, digests)
 
         if invite is None or invite.consumed_at is not None or invite.principal_id != principal_id:
             raise exc.authentication(INVALID_INVITE_TOKEN_MSG)

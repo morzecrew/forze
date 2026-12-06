@@ -63,6 +63,7 @@ def _credential(info: WebAuthnCredentialInfo) -> AuthnWebAuthnCredentialDTO:
         transports=list(info.transports),
         is_active=info.is_active,
         rp_id=info.rp_id,
+        alg=info.alg,
     )
 
 

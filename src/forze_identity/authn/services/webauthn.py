@@ -26,6 +26,10 @@ Requirement = Literal["required", "preferred", "discouraged"]
 MAX_CREDENTIAL_ID_BYTES: Final = 1023
 """The longest credential id WebAuthn allows."""
 
+MAX_PUBLIC_KEY_BYTES: Final = 4096
+"""The longest COSE public key a registration stores, in CBOR bytes. An ML-DSA-87 key, the
+largest a listed algorithm makes, takes about 2,600."""
+
 _MIN_DECOY_BYTES: Final = 16
 _MAX_CEREMONY: Final = timedelta(minutes=15)
 _DEFAULT_PORTS: Final = {"https": 443, "http": 80}

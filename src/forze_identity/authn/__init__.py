@@ -57,6 +57,8 @@ from .resolvers import (
 )
 from .services import (
     MIN_SECRET_BYTES,
+    Pepper,
+    PepperRing,
     RevocationStates,
     SigningStats,
     StateMacKeys,
@@ -114,6 +116,8 @@ __all__ = [
     "LoginLockoutGuard",
     "SourceLimitConfig",
     "MappingTableResolver",
+    "Pepper",
+    "PepperRing",
     "RevocationStates",
     "StateMacKeys",
     "SigningStats",

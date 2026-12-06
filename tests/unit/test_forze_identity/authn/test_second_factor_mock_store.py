@@ -47,14 +47,14 @@ async def test_a_found_challenge_is_compared_in_constant_time(
     # loosely (a collation, a prefix index) would otherwise lack.
     store = challenge_store(_context())
     token, row = await store.issue("totp_enrolment", principal_id=uuid4(), ttl=timedelta(minutes=1))
-    seen: list[tuple[str, str]] = []
+    seen: list[tuple[bytes, bytes]] = []
     compare = hmac.compare_digest
 
-    def spy(a: str, b: str) -> bool:
+    def spy(a: bytes, b: bytes) -> bool:
         seen.append((a, b))
         return compare(a, b)
 
     monkeypatch.setattr(_hmac_token.hmac, "compare_digest", spy)
 
     assert await store.find_live("totp_enrolment", token) is not None
-    assert seen == [(row.token_digest, row.token_digest)]
+    assert seen == [(row.token_digest.encode(), row.token_digest.encode())]

@@ -11,17 +11,19 @@ from typing import Any
 import pytest
 
 import forze_identity
-from forze_identity.authn import MIN_SECRET_BYTES, AuthnKernelConfig
+from forze.base.exceptions import CoreException, ExceptionKind
+from forze_identity.authn import MIN_SECRET_BYTES, AuthnKernelConfig, Pepper, PepperRing
 from forze_identity.authn.services import ApiKeyConfig, ApiKeyService, Hs256Signer
 
 # ----------------------- #
 
-SECRET_FIELDS = (
-    "access_token_secret",
+PEPPER_FIELDS = (
     "refresh_token_pepper",
     "invite_token_pepper",
     "reset_token_pepper",
     "api_key_pepper",
+    "challenge_token_pepper",
+    "recovery_code_pepper",
 )
 
 
@@ -47,21 +49,32 @@ class TestMinSecretBytes:
 
     # ....................... #
 
-    @pytest.mark.parametrize("field", SECRET_FIELDS)
-    def test_kernel_rejects_one_byte_short(self, field: str) -> None:
+    def test_kernel_rejects_a_token_secret_one_byte_short(self) -> None:
+        with pytest.raises(ValueError):
+            AuthnKernelConfig(access_token_secret=b"x" * (MIN_SECRET_BYTES - 1))
+
+    @pytest.mark.parametrize("field", (*PEPPER_FIELDS, "webauthn_handle_key"))
+    def test_kernel_rejects_a_pepper_one_byte_short(self, field: str) -> None:
         kwargs: dict[str, Any] = {field: b"x" * (MIN_SECRET_BYTES - 1)}
 
-        with pytest.raises(ValueError):
+        with pytest.raises(CoreException) as caught:
             AuthnKernelConfig(**kwargs)
+
+        assert caught.value.kind is ExceptionKind.CONFIGURATION
 
     # ....................... #
 
-    @pytest.mark.parametrize("field", SECRET_FIELDS)
-    def test_kernel_accepts_exactly_the_minimum(self, field: str) -> None:
+    def test_kernel_accepts_a_token_secret_of_exactly_the_minimum(self) -> None:
+        config = AuthnKernelConfig(access_token_secret=b"x" * MIN_SECRET_BYTES)
+
+        assert config.access_token_secret == b"x" * MIN_SECRET_BYTES
+
+    @pytest.mark.parametrize("field", PEPPER_FIELDS)
+    def test_kernel_accepts_a_pepper_of_exactly_the_minimum(self, field: str) -> None:
         kwargs: dict[str, Any] = {field: b"x" * MIN_SECRET_BYTES}
         config = AuthnKernelConfig(**kwargs)
 
-        assert getattr(config, field) == b"x" * MIN_SECRET_BYTES
+        assert getattr(config, field) == PepperRing(active=Pepper(secret=b"x" * MIN_SECRET_BYTES))
 
     # ....................... #
 
@@ -71,5 +84,8 @@ class TestMinSecretBytes:
         with pytest.raises(ValueError):
             Hs256Signer(secret=b"x" * (MIN_SECRET_BYTES - 1))
 
-        with pytest.raises(ValueError):
+        with pytest.raises(CoreException):
             ApiKeyService(pepper=b"x" * (MIN_SECRET_BYTES - 1), config=ApiKeyConfig())
+
+        with pytest.raises(CoreException):
+            Pepper(secret=b"x" * (MIN_SECRET_BYTES - 1), id="p1")

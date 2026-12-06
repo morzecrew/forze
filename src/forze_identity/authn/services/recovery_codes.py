@@ -8,7 +8,7 @@ import attrs
 
 from forze.base.primitives import secure_random_bytes
 
-from .constants import MIN_SECRET_BYTES
+from ._hmac_token import PepperRing, as_pepper_ring
 
 # ----------------------- #
 
@@ -31,8 +31,9 @@ _READ_AS: Final = str.maketrans({"O": "0", "I": "1", "L": "1", "-": None, " ": N
 class RecoveryCodeService:
     """Mint recovery codes and compute the keyed digests they are stored as."""
 
-    pepper: bytes = attrs.field(repr=False, validator=attrs.validators.min_len(MIN_SECRET_BYTES))
-    """HMAC key of the stored digests."""
+    pepper: PepperRing = attrs.field(repr=False, converter=as_pepper_ring)
+    """HMAC keys of the stored digests; a bare ``bytes`` is one unnamed pepper, whose digests are
+    the bare hex earlier releases stored."""
 
     # ....................... #
 
@@ -50,15 +51,40 @@ class RecoveryCodeService:
 
     # ....................... #
 
-    def digest(self, code: str) -> str | None:
-        """The stored digest of *code*, or ``None`` when it cannot be a code.
-
-        Case, separators and ``O``/``I``/``L`` typed for ``0``/``1``/``1`` are folded first.
-        """
+    @staticmethod
+    def _normalized(code: str) -> str | None:
+        """*code* with case, separators and ``O``/``I``/``L`` typed for ``0``/``1``/``1``
+        folded, or ``None`` when it cannot be a code."""
 
         normalized = code.upper().translate(_READ_AS)
 
         if len(normalized) != _LENGTH or any(c not in _ALPHABET for c in normalized):
             return None
 
-        return hmac.new(self.pepper, normalized.encode("ascii"), hashlib.sha256).hexdigest()
+        return normalized
+
+    def _mac(self, secret: bytes, normalized: str) -> bytes:
+        return hmac.new(secret, normalized.encode("ascii"), hashlib.sha256).digest()
+
+    def digest(self, code: str) -> str | None:
+        """The digest *code* is stored as, under the active pepper, or ``None`` when it cannot be
+        a code."""
+
+        normalized = self._normalized(code)
+
+        if normalized is None:
+            return None
+
+        active = self.pepper.active
+
+        return active.stored(self._mac(active.secret, normalized))
+
+    def verify(self, code: str, digest: str) -> bool:
+        """Whether *digest* is *code*'s, under the pepper its tag names, compared in constant
+        time."""
+
+        normalized = self._normalized(code)
+
+        return normalized is not None and self.pepper.verify(
+            digest, lambda secret: self._mac(secret, normalized)
+        )

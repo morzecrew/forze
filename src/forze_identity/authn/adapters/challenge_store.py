@@ -19,6 +19,7 @@ from ..domain.models.factors import (
     UpdateAuthnChallengeCmd,
 )
 from ..services import ChallengeTokenService
+from ..services._hmac_token import match_digests
 from ._utils import lost_write_race
 
 # ----------------------- #
@@ -92,12 +93,12 @@ class AuthnChallengeStore:
         """
 
         try:
-            digest = self.token_svc.calculate_token_digest(token)
+            digests = self.token_svc.candidate_digests(token)
 
         except ValueError:
             return None
 
-        row = await self.qry.find(filters={"$values": {"token_digest": digest}})
+        row = await self.qry.find(filters={"$values": {"token_digest": match_digests(digests)}})
 
         if (
             row is None

@@ -1,8 +1,9 @@
 """OIDC IdP preset configuration and verifier factory."""
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from datetime import timedelta
 from typing import Any, Self, final
+from urllib.parse import urlsplit
 
 import attrs
 import httpx
@@ -18,6 +19,16 @@ from .keys import JwksKeyProvider
 from .verifier import OidcTokenVerifier
 
 # ----------------------- #
+
+
+def _hosts(value: Iterable[str] | None) -> frozenset[str] | str | None:
+    """A collection of host names as a lowercase set; a bare string is kept, for
+    :meth:`OidcIdpPreset.__attrs_post_init__` to refuse as one host spelled wrong."""
+
+    if value is None or isinstance(value, str):
+        return value
+
+    return frozenset(h.lower() if isinstance(h, str) else h for h in value)  # pyright: ignore[reportUnnecessaryIsInstance]
 
 
 @final
@@ -57,6 +68,12 @@ class OidcIdpPreset:
     """The discovery document this preset was built from (see :meth:`from_issuer`), kept for
     the introspection and token endpoints it advertises."""
 
+    allowed_endpoint_hosts: frozenset[str] | None = attrs.field(default=None, converter=_hosts)
+    """The hosts the preset's endpoints may sit on: :attr:`jwks_uri` and every endpoint in
+    :attr:`metadata`, whether configured or discovered. Compared without case and without the
+    port; a subdomain is another host. ``None``, the default, allows any host, since IdPs
+    commonly serve keys from another host than the issuer."""
+
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
@@ -75,6 +92,47 @@ class OidcIdpPreset:
 
         if self.metadata is not None and self.metadata.issuer != self.issuer:
             raise exc.configuration("Preset metadata belongs to a different issuer")
+
+        self._check_endpoint_hosts()
+
+    def _check_endpoint_hosts(self) -> None:
+        allowed = self.allowed_endpoint_hosts
+
+        if allowed is None:
+            return
+
+        if isinstance(allowed, str) or not all(isinstance(h, str) and h for h in allowed):  # pyright: ignore[reportUnnecessaryIsInstance]
+            raise exc.configuration(
+                "allowed_endpoint_hosts takes a collection of host names, not one string",
+            )
+
+        endpoints: list[tuple[str, str | None]] = [("jwks_uri", self.jwks_uri)]
+
+        if self.metadata is not None:
+            endpoints += [
+                ("jwks_uri", self.metadata.jwks_uri),
+                ("introspection_endpoint", self.metadata.introspection_endpoint),
+                ("token_endpoint", self.metadata.token_endpoint),
+                ("userinfo_endpoint", self.metadata.userinfo_endpoint),
+            ]
+
+        # A URL is never echoed, as require_https does not: it is named by its field.
+        for name, url in endpoints:
+            if url is None:
+                continue
+
+            try:
+                parts = urlsplit(url)
+                host = parts.hostname
+                _ = parts.port  # read lazily: a malformed port raises only here
+
+            except ValueError as error:
+                raise exc.configuration(f"The OIDC {name} is not a parseable URL") from error
+
+            if host not in allowed:
+                raise exc.configuration(
+                    f"The OIDC {name} is on a host outside allowed_endpoint_hosts",
+                )
 
     # ....................... #
 

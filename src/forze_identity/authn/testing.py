@@ -1,5 +1,5 @@
-"""A software passkey authenticator for tests: ES256 credentials, the browser's JSON, and a knob
-for each check a relying party makes.
+"""A software passkey authenticator for tests: ES256 or ML-DSA credentials, the browser's JSON,
+and a knob for each check a relying party makes.
 
 It encodes CBOR and COSE with its own small encoder over ``cryptography``, never with fido2: a
 parser and an encoder from one library could share a mistake and still agree with each other.
@@ -9,7 +9,7 @@ import base64
 import hashlib
 import json
 from collections.abc import Mapping
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Final, Literal, TypeAlias
 from urllib.parse import urlsplit
 
 import attrs
@@ -18,10 +18,62 @@ from cryptography.hazmat.primitives.asymmetric import ec
 
 from forze.base.primitives import secure_random_bytes
 
+if TYPE_CHECKING:
+    from cryptography.hazmat.primitives.asymmetric import mldsa
+
+    _MlDsaKey: TypeAlias = (
+        "mldsa.MLDSA44PrivateKey | mldsa.MLDSA65PrivateKey | mldsa.MLDSA87PrivateKey"
+    )
+
 # ----------------------- #
 
 _UP, _UV, _BE, _BS, _AT = 0x01, 0x04, 0x08, 0x10, 0x40
 """Authenticator data flags (W3C WebAuthn §6.1)."""
+
+
+_ML_DSA: Final = {-48: "MLDSA44PrivateKey", -49: "MLDSA65PrivateKey", -50: "MLDSA87PrivateKey"}
+"""The COSE ids of ML-DSA-44, -65 and -87, and the ``cryptography`` key class of each."""
+
+
+def _new_key(algorithm: int) -> "ec.EllipticCurvePrivateKey | _MlDsaKey":
+    """An ML-DSA key of the parameter set *algorithm* names, else a P-256 key.
+
+    ``mldsa`` is imported here alone: a ``cryptography`` release without it must still build
+    P-256 credentials.
+    """
+
+    if algorithm in _ML_DSA:
+        from cryptography.hazmat.primitives.asymmetric import mldsa
+
+        return getattr(mldsa, _ML_DSA[algorithm]).generate()  # type: ignore[no-any-return]
+
+    return ec.generate_private_key(ec.SECP256R1())
+
+
+def _cose_key(key: "ec.EllipticCurvePrivateKey | _MlDsaKey", algorithm: int) -> dict[int, Any]:
+    """The COSE public key: EC2 on P-256, or AKP with the raw public key for ML-DSA."""
+
+    if isinstance(key, ec.EllipticCurvePrivateKey):
+        public = key.public_key().public_numbers()
+
+        return {
+            1: 2,
+            3: algorithm,
+            -1: 1,
+            -2: public.x.to_bytes(32, "big"),
+            -3: public.y.to_bytes(32, "big"),
+        }
+
+    return {1: 7, 3: algorithm, -1: key.public_key().public_bytes_raw()}
+
+
+def _sign(key: "ec.EllipticCurvePrivateKey | _MlDsaKey", message: bytes) -> bytes:
+    """ECDSA with SHA-256, or pure ML-DSA with the empty context, as WebAuthn signs."""
+
+    if isinstance(key, ec.EllipticCurvePrivateKey):
+        return key.sign(message, ec.ECDSA(hashes.SHA256()))
+
+    return key.sign(message)
 
 
 def _b64(raw: bytes) -> str:
@@ -86,7 +138,7 @@ class SoftwareCredential:
     """A credential the authenticator holds."""
 
     credential_id: bytes
-    key: ec.EllipticCurvePrivateKey = attrs.field(repr=False)
+    key: "ec.EllipticCurvePrivateKey | _MlDsaKey" = attrs.field(repr=False)
     rp_id: str
     user_handle: bytes = attrs.field(repr=False)
     sign_count: int = 0
@@ -134,7 +186,11 @@ class SoftwareAuthenticator:
     attestation_format: str = "none"
     attestation_statement: dict[str, Any] = attrs.field(factory=dict[str, Any])
     algorithm: int = -7
-    """The algorithm the COSE key claims; the key itself is always P-256."""
+    """The algorithm the COSE key claims. -48, -49 and -50 make an ML-DSA-44, -65 or -87 key,
+    which needs a ``cryptography`` backend with ML-DSA; any other id claims it of a P-256 key."""
+
+    cose_key: dict[int, Any] = attrs.field(factory=dict[int, Any])
+    """Members merged into the COSE public key of each credential it creates."""
 
     credential_id_length: int = 16
     """Length of the id of each credential it creates."""
@@ -182,7 +238,7 @@ class SoftwareAuthenticator:
                 if self.credential_id is not None
                 else secure_random_bytes(self.credential_id_length)
             ),
-            key=ec.generate_private_key(ec.SECP256R1()),
+            key=_new_key(self.algorithm),
             rp_id=rp_id,
             user_handle=_unb64(options["user"]["id"]),
             discoverable=self.discoverable and resident != "discouraged",
@@ -199,14 +255,7 @@ class SoftwareAuthenticator:
         self.credentials[credential.credential_id] = credential
         self.credential_id = None
 
-        public = credential.key.public_key().public_numbers()
-        cose = {
-            1: 2,
-            3: self.algorithm,
-            -1: 1,
-            -2: public.x.to_bytes(32, "big"),
-            -3: public.y.to_bytes(32, "big"),
-        }
+        cose = {**_cose_key(credential.key, self.algorithm), **self.cose_key}
         attested = (
             bytes(16)
             + len(credential.credential_id).to_bytes(2, "big")
@@ -264,9 +313,7 @@ class SoftwareAuthenticator:
 
         auth_data = self._authenticator_data(rp_id, credential)
         client_data = self._client_data("webauthn.get", options["challenge"])
-        signature = credential.key.sign(
-            auth_data + hashlib.sha256(client_data).digest(), ec.ECDSA(hashes.SHA256())
-        )
+        signature = _sign(credential.key, auth_data + hashlib.sha256(client_data).digest())
 
         if self.corrupt_signature:
             signature = signature[:-1] + bytes([signature[-1] ^ 0x01])

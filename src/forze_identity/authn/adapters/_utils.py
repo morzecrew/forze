@@ -1,4 +1,4 @@
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any
 from uuid import UUID
@@ -23,6 +23,7 @@ from ..domain.models.session import (
     Session,
     UpdateSessionCmd,
 )
+from ..services._hmac_token import match_digests
 
 # ----------------------- #
 
@@ -95,12 +96,14 @@ async def find_password_account_by_authn_identity(
 
 async def find_api_key_account_by_key_hash(
     qry: DocumentQueryPort[ReadApiKeyAccount],
-    key_hash: str,
+    key_hashes: Sequence[str],
 ) -> ReadApiKeyAccount | None:
+    """The key stored under one of *key_hashes*, the presented key's candidate digests."""
+
     return await qry.find(
         filters={
             "$values": {
-                "key_hash": key_hash,
+                "key_hash": match_digests(key_hashes),
             },
         }
     )
@@ -295,12 +298,14 @@ async def revoke_sessions_matching(
 
 async def find_password_invite_by_digest(
     qry: DocumentQueryPort[ReadPasswordInvite],
-    token_digest: str,
+    token_digests: Sequence[str],
 ) -> ReadPasswordInvite | None:
+    """The invite stored under one of *token_digests*, the token's candidate digests."""
+
     return await qry.find(
         filters={
             "$values": {
-                "token_digest": token_digest,
+                "token_digest": match_digests(token_digests),
             },
         }
     )
@@ -311,12 +316,14 @@ async def find_password_invite_by_digest(
 
 async def find_password_reset_by_digest(
     qry: DocumentQueryPort[ReadPasswordReset],
-    token_digest: str,
+    token_digests: Sequence[str],
 ) -> ReadPasswordReset | None:
+    """The reset stored under one of *token_digests*, the token's candidate digests."""
+
     return await qry.find(
         filters={
             "$values": {
-                "token_digest": token_digest,
+                "token_digest": match_digests(token_digests),
             },
         }
     )

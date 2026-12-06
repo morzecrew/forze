@@ -241,8 +241,8 @@ class ApiKeyLifecycleAdapter(ApiKeyLifecyclePort):
         rev-conditional (optimistic concurrency) against concurrent rotation.
         """
 
-        digest = self.api_key_svc.calculate_key_digest(credentials.key)
-        account = await find_api_key_account_by_key_hash(self.ak_qry, digest)
+        digests = self.api_key_svc.candidate_digests(credentials.key)
+        account = await find_api_key_account_by_key_hash(self.ak_qry, digests)
 
         if account is None or not account.is_active:
             raise exc.authentication("API key not found")

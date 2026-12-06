@@ -1,8 +1,10 @@
 # RFC 0109 — Post-quantum tokens in the identity plane
 
-- **Status:** 📝 Draft — P1 is execution-ready and needs no post-quantum primitive. P2 is gated
-  on RFC 0101's `cryptography` floor and on RFC 0110 P1. P3 is gated on RFCs 0100 and 0108. The
-  browser path is gated on RFC 0058, which is not scheduled (row 13).
+- **Status:** 🚧 In progress — P1 shipped in part (#1115): §5.7's strict-preset requirement and
+  OIDC classification moved to P3, and the JWKS fetch's TLS context waits for RFC 0111
+  (EXECUTION-LOG D-870, D-871). P2 is gated on RFC 0101's `cryptography` floor and on RFC 0110
+  P1. P3 is gated on RFCs 0100 and 0108. The browser path is gated on RFC
+  0058, which is not scheduled (row 13).
 - **Scope:** First-party access tokens signed with ML-DSA (RFC 9964 JOSE), and what has to be
   true of the identity plane before one is issued. Three phases here, and a fourth that waits on
   RFC 0058:

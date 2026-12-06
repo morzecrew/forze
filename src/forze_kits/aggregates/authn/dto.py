@@ -541,6 +541,10 @@ class AuthnWebAuthnCredentialDTO(BaseDTO):
     """The relying party the passkey works at; a passkey works only at the one it was
     registered at."""
 
+    alg: int | None = None
+    """The COSE algorithm of the passkey's key, as registered (-7 ES256, -49 ML-DSA-65, …);
+    ``None`` where the adapter does not report it."""
+
 
 # ....................... #
 

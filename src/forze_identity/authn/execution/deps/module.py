@@ -481,6 +481,25 @@ class AuthnDepsModule(DepsModule):
 
             check_algorithms(self.webauthn_config.algorithms)
 
+            kernel = self.kernel
+            ring = kernel.challenge_token_pepper if kernel is not None else None
+
+            # Without a handle key the decoys are keyed by the challenge ring's active secret,
+            # so a rotation would move them.
+            if (
+                self.webauthn_config.login_hints
+                and kernel is not None
+                and kernel.webauthn_handle_key is None
+                and ring is not None
+                and ring.previous
+            ):
+                raise exc.configuration(
+                    "Rotating the challenge pepper with passkey login hints on needs "
+                    "AuthnKernelConfig.webauthn_handle_key: set it to the challenge secret the "
+                    "decoys were keyed by before the rotation, and keep it.",
+                    code="webauthn_handle_key_missing",
+                )
+
         # Every method resolves its principal through the route's one resolver, so a
         # resolver override needs only the route; a verifier override needs its method too.
         refuse_undeclared_overrides(

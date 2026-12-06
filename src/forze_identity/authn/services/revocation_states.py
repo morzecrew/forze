@@ -44,6 +44,7 @@ from forze_identity._transaction import enlisted
 from .._logger import logger
 from ..domain.models.account import ReadApiKeyAccount
 from ..domain.models.session import ReadSession
+from ._hmac_token import match_digests
 from .constants import MIN_SECRET_BYTES
 
 # ----------------------- #
@@ -1175,47 +1176,61 @@ class ApiKeyRevocation:
 
     # ....................... #
 
-    async def _row(self, digest: str, *, lock: bool = False) -> ReadApiKeyAccount | None:
-        return await self.accounts.find(filters={"$values": {"key_hash": digest}}, for_update=lock)
+    async def _row(self, *digests: str, lock: bool = False) -> ReadApiKeyAccount | None:
+        return await self.accounts.find(
+            filters={"$values": {"key_hash": match_digests(digests)}},
+            for_update=lock,
+        )
 
-    async def find(self, digest: str) -> CachedApiKey | ReadApiKeyAccount | None:
-        """The key under *digest*: from its cached state, or from its row on a miss.
+    async def find(self, *digests: str) -> CachedApiKey | ReadApiKeyAccount | None:
+        """The key stored under one of *digests*: from its cached state, or from its row on a
+        miss.
 
-        ``None`` for a revoked or unknown key. On a miss, outside a transaction, the row read is
-        written back with ``SET NX``, so it never replaces a present state.
+        ``None`` for a revoked or unknown key. The states are read first, in order, and the rows
+        only when none of them answers. On a miss, outside a transaction, the row read is written
+        back under the digest it is stored as, with ``SET NX``, so it never replaces a present
+        state.
 
-        :param digest: The presented key's digest.
+        :param digests: The presented key's candidate digests, active pepper first.
         """
 
-        try:
-            read = await _bounded(self.config, self.states.read_api_key(digest))
+        reads: dict[str, ApiKeyStateRead] = {}
 
-        except Exception as error:
-            self.config.counters.add("fallback", "api_key")
-            logger.warning(
-                "Revocation states read failed, verifying the API key from the database: %r",
-                error,
-            )
-            return await self._row(digest)
+        for digest in digests:
+            try:
+                read = await _bounded(self.config, self.states.read_api_key(digest))
 
-        if read.state == REVOKED_STATE:
-            self.config.counters.add("hit", "api_key")
-            return None
+            except Exception as error:
+                self.config.counters.add("fallback", "api_key")
+                logger.warning(
+                    "Revocation states read failed, verifying the API key from the database: %r",
+                    error,
+                )
+                return await self._row(*digests)
 
-        if read.state is not None:
-            cached = self._live(digest, read.state, read=read)
-
-            if cached is not None:
+            if read.state == REVOKED_STATE:
                 self.config.counters.add("hit", "api_key")
-                return cached
+                return None
+
+            if read.state is not None:
+                cached = self._live(digest, read.state, read=read)
+
+                if cached is not None:
+                    self.config.counters.add("hit", "api_key")
+                    return cached
+
+            reads[digest] = read
 
         self.config.counters.add("miss", "api_key")
-        account = await self._row(digest)
+        account = await self._row(*digests)
 
         # Inside a transaction the read may predate a revocation, or be the revocation's. A
         # state present but unproven is never replaced, so there is nothing to write.
-        if read.state is None and not self.in_transaction():
-            await self._fill(digest, account, read=read)
+        if account is not None and not self.in_transaction():
+            found = reads.get(account.key_hash)
+
+            if found is not None and found.state is None:
+                await self._fill(account.key_hash, account, read=found)
 
         return account
 
