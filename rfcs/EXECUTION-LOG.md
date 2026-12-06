@@ -14569,8 +14569,8 @@ report its backend wait for it (D-831). No `OPEN` row is settled here. Row 32 wa
 67 by keeping the RFC's names; this PR adds two the RFC does not give, `InMemoryCryptoEvidenceLedger`
 (D-832) and `synthetic_finding` (D-830). No `LOCKED` row was departed from.
 
-**Drift count: 1.** Fifteen entries, D-830 to D-844: twelve `spec-gap`, two `discovery`, one
-`drift`. The drift is row 36's `key_wrap`, left out of `REPORTED_PURPOSES` because a keyring in
+**Drift count: 1.** Seventeen entries, D-830 to D-846: fourteen `spec-gap`, two `discovery`, one
+`drift`; the last two came from a self-audit of the branch. The drift is row 36's `key_wrap`, left out of `REPORTED_PURPOSES` because a keyring in
 built `Deps` does not report its backend and the file that would make it is held by #1108 (D-831).
 One discovery is that #1092 shipped a mock gate under other targets after the RFC's base, so
 building §5.7 renames them (D-830), the one breaking change; the other is that `COMPATIBLE` logs a
@@ -14582,7 +14582,10 @@ behaviour, each failed a test: twenty-two of the freeze step, six of the posture
 `CryptoDepsModule`, eight of the ledger, eleven of `ensure_evidence`, four of the mocks and seven
 of the key backends. Two survived the first pass, the ledger's TTL source and the registry folding
 a mock's two findings into one, and failed once their tests were tightened; every one of the
-fifty-four new test functions failed at least once.
+fifty-four new test functions failed at least once. A coverage run over the new lines then found
+one no test reached, a suite named in the policy's per-operation map; three more breaks, one per
+place a policy names a suite, each failed the widened test. Every other added line in `src` is
+covered.
 
 ## D-830 — The mock gate moves to §5.7's targets
 
@@ -14822,6 +14825,34 @@ fifty-four new test functions failed at least once.
   expects both warnings.
 - **Class:** `discovery`.
 - **Proposed row:** none; a question for P2's presets.
+
+## D-845 — The mock deterministic cipher reports itself, not `MockDepsModule`
+
+- **Touches:** §5.6's reporter table (`MockDepsModule`'s deterministic root: reporter
+  `MockDepsModule`); §5.7's first row ("however they are registered").
+- **Built:** `MockDeterministicFieldCipher.crypto_evidence()` reports `crypto.deterministic`,
+  `synthetic`. `MockDepsModule` registers that cipher as a provider, which the freeze step polls,
+  so the record arrives through `MockDepsModule` as the table has it, and also when the cipher is
+  registered any other way. A record from the module itself would also report a mock that a real
+  registration over the fallback has displaced.
+- **Evidence:** `test_mock_crypto.py::test_the_mock_cipher_reports_synthetic_evidence_for_its_suite`;
+  the break that gave `MockDepsModule` its own `crypto_evidence()` failed
+  `TestTheFreezeCollectsEvidence::test_a_backend_displaced_by_another_registration_reports_nothing`
+  and two cases in `test_mock_crypto.py`.
+- **Class:** `spec-gap`. Found by the self-audit: built that way without an entry.
+- **Proposed row:** none.
+
+## D-846 — The posture page's adoption path stops before the strict presets
+
+- **Touches:** §7 (`production-posture.md`: "the path `COMPATIBLE` → `PQ_STANDARD.reporting()` →
+  `PQ_STANDARD`"); §12, which puts `PQ_STANDARD` and `reporting()` in P2.
+- **Built:** the page's path is `COMPATIBLE`, then a `CryptoPolicy` of the app's own in `report`
+  mode, then `mode="enforce"`. Neither `PQ_STANDARD` nor `reporting()` exists in P1, and a page
+  naming them would point at names an import cannot find. P2 rewrites the path with its presets.
+- **Evidence:** `pages/docs/running-in-prod/production-posture.md` § Crypto assurance;
+  `grep -rn PQ_STANDARD src` finds nothing.
+- **Class:** `spec-gap`. Found by the self-audit: written that way without an entry.
+- **Proposed row:** none; §12 already puts the strict path in P2.
 
 ## Close-out: `LOCKED` rows
 
