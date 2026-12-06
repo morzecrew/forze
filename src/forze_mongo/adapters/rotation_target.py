@@ -46,7 +46,7 @@ from forze.application.contracts.secrets import (
     RotationTargetPort,
     SecretsPort,
 )
-from forze.application.contracts.transport import DEFAULT_TRANSPORT_GUARD, TransportGuard
+from forze.application.contracts.transport import TransportGuard, judging_guards
 from forze.base.exceptions import exc
 from forze.base.primitives import JsonDict, OnceCell
 from forze.base.validators import require_bool_flags
@@ -208,6 +208,8 @@ class MongoRotationTarget(RotationTargetPort):
         self._validate_dispatch_allowance()
 
         uri = await self.secrets.resolve_str(pending.ref)
+        # Judged before the user changes: a leg verify would refuse halts the run here instead.
+        self._admit_pending(uri)
         user = mongo_uri_username(uri)
         password = mongo_uri_password(uri)
 
@@ -229,21 +231,30 @@ class MongoRotationTarget(RotationTargetPort):
     # ....................... #
 
     def bind_transport_guard(self, guard: TransportGuard) -> None:
-        """Judge a verify connection with *guard* when the client exposes no guard of its own."""
+        """Judge the pending connection with *guard*, the scope's, too."""
 
         self._bound_guard.set(guard)
 
     # ....................... #
 
-    def _verify_guard(self) -> TransportGuard:
-        """The guard the client's own connection was admitted with, else the bound one."""
+    def _admit_pending(self, uri: str) -> TransportGuard:
+        """Judge the pending *uri*'s leg with the guard the client was opened with and the
+        scope's, read through any client that wraps it; the guard whose policy the verify
+        connection takes.
 
-        own = getattr(self.client, "transport_guard", None)
+        :raises CoreException: ``configuration``, code ``core.transport.refused``, where
+            either refuses.
+        """
 
-        if isinstance(own, TransportGuard):
-            return own
+        guards = judging_guards(
+            getattr(self.client, "transport_guard", None), self._bound_guard.peek()
+        )
+        leg = transport.leg(uri, target="forze_mongo:rotation_verify")
 
-        return self._bound_guard.peek() or DEFAULT_TRANSPORT_GUARD
+        for guard in guards:
+            guard.admit(leg)
+
+        return guards[0]
 
     # ....................... #
 
@@ -255,8 +266,7 @@ class MongoRotationTarget(RotationTargetPort):
         """
 
         uri = await self.secrets.resolve_str(pending.ref)
-        guard = self._verify_guard()
-        guard.admit(transport.leg(uri, target="forze_mongo:rotation_verify"))
+        guard = self._admit_pending(uri)
         millis = max(1, int(self.verify_timeout.total_seconds() * 1000))
         connection: AsyncMongoClient[JsonDict] = AsyncMongoClient(
             uri,

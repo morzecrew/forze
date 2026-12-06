@@ -31,8 +31,9 @@ runtime's guard when its static services are judged.
 A tenant-routed client handed a new guard drops the tenant clients it built under the one before,
 so each is built again, and judged, under the new one.
 
-A rotation check is judged with the guard its client was admitted with, read through any client
-that wraps it, else with the guard of the scope the rotation runs in.
+A rotation's pending connection is judged before the password changes, by the guard its client was
+admitted with, read through any client that wraps it, and by the guard of the scope the rotation
+runs in. Either one refusing halts the run.
 
 ## Postgres
 

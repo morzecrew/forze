@@ -14,6 +14,7 @@ from .guard import (
     UNDETERMINED,
     TransportGuard,
     TransportGuardDepKey,
+    judging_guards,
     transport_guard_of,
 )
 from .policy import (
@@ -54,5 +55,6 @@ __all__ = [
     "env_proxy_set",
     "is_loopback_host",
     "transport_guard_of",
+    "judging_guards",
     "url_leg",
 ]

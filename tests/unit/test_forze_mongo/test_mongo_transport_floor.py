@@ -414,6 +414,43 @@ class TestWhereItIsAdmitted:
         built.assert_not_called()
 
 
+    async def test_a_client_opened_without_a_guard_leaves_the_rotation_check_the_bound_one(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from forze_mongo.adapters import rotation_target as rotation_module
+
+        built = MagicMock()
+        monkeypatch.setattr(rotation_module, "AsyncMongoClient", built)
+        monkeypatch.setattr(client_module, "AsyncMongoClient", MagicMock())
+        secrets = MagicMock()
+        secrets.resolve_str = AsyncMock(return_value=_PLAINTEXT)
+        client = MongoClient()
+        await client.initialize("mongodb+srv://u:pw@cluster.example/app", db_name="app")
+        target = MongoRotationTarget(secrets=secrets, client=client, user_pair=("app_a", "app_b"))
+        target.bind_transport_guard(_ENFORCING)
+
+        with pytest.raises(CoreException) as caught:
+            await target.verify(None, _PENDING)
+
+        assert caught.value.details == {"target": "forze_mongo:rotation_verify", "rules": [PLAINTEXT]}
+        built.assert_not_called()
+
+    async def test_apply_judges_the_pending_leg_before_the_password_changes(self) -> None:
+        secrets = MagicMock()
+        secrets.resolve_str = AsyncMock(return_value=_PLAINTEXT)
+        client = MagicMock(spec=["db", "transport_guard"])
+        client.db = AsyncMock()
+        client.transport_guard = TransportGuard()
+        target = MongoRotationTarget(secrets=secrets, client=client, user_pair=("app_a", "app_b"))
+        target.bind_transport_guard(_ENFORCING)
+
+        with pytest.raises(CoreException) as caught:
+            await target.apply(None, _PENDING)
+
+        assert caught.value.details == {"target": "forze_mongo:rotation_verify", "rules": [PLAINTEXT]}
+        client.db.assert_not_awaited()
+
+
 # ....................... #
 
 

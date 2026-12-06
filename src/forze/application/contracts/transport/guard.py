@@ -169,6 +169,30 @@ DEFAULT_TRANSPORT_GUARD: Final[TransportGuard] = TransportGuard()
 """The guard a client uses when none was bound: report mode, never refusing."""
 
 
+def judging_guards(*candidates: object) -> tuple[TransportGuard, ...]:
+    """Every distinct guard among *candidates*, in order, for a leg each must admit.
+
+    A candidate that is not a guard is skipped, and :data:`DEFAULT_TRANSPORT_GUARD` too where
+    another is found: it never refuses, so it cannot stand in for one that does.
+
+    :param candidates: Such as the guard a client was opened with, then the scope's.
+    :returns: The guards, the first being the one whose policy the leg is built on; the
+        default alone where none is found.
+    """
+
+    found: list[TransportGuard] = []
+
+    for candidate in candidates:
+        if (
+            isinstance(candidate, TransportGuard)
+            and candidate is not DEFAULT_TRANSPORT_GUARD
+            and all(candidate is not held for held in found)
+        ):
+            found.append(candidate)
+
+    return tuple(found) or (DEFAULT_TRANSPORT_GUARD,)
+
+
 # ....................... #
 
 TransportGuardDepKey = DepKey[TransportGuard]("transport.guard")
