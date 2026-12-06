@@ -46,6 +46,13 @@ class _SilentBackend:
         raise AssertionError("not called")
 
 
+class _CallableField(_SilentBackend):
+    """A backend whose ``crypto_evidence`` is a field holding a callable, not a method."""
+
+    def __init__(self) -> None:
+        self.crypto_evidence = lambda: ()
+
+
 def _keyring(kms: Any = None, aead: Any = None) -> Keyring:
     return Keyring(
         kms=kms if kms is not None else LocalKeyManagement(keys={"cmk": b"k" * 32}),
@@ -112,13 +119,16 @@ def test_the_backend_s_records_follow_the_keyring_s_own() -> None:
     assert dict(records[0].parameters) == {"key": 32}
 
 
-def test_a_backend_that_reports_nothing_is_reported_present_and_unobservable() -> None:
-    *own, presence = _keyring(_SilentBackend()).crypto_evidence()
+@pytest.mark.parametrize("backend", [_SilentBackend, _CallableField], ids=["silent", "field"])
+def test_a_backend_that_reports_nothing_is_reported_present_and_unobservable(
+    backend: type[_SilentBackend],
+) -> None:
+    *own, presence = _keyring(backend()).crypto_evidence()
 
     assert (presence.component, presence.purpose, presence.implementation) == (
         "crypto.kms",
         CryptoPurpose.KEY_WRAP,
-        "_SilentBackend",
+        backend.__qualname__,
     )
     assert presence.limitations == frozenset({"unobservable"})
     assert (presence.custody, presence.configured_suite, dict(presence.parameters)) == (

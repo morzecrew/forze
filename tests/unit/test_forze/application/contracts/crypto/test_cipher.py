@@ -10,6 +10,7 @@ import pytest
 
 from forze.application.contracts.crypto import (
     AesGcmAead,
+    CryptoPurpose,
     EnvelopeCipher,
     KeyRef,
     is_envelope,
@@ -109,3 +110,16 @@ async def test_decrypt_rejects_non_envelope() -> None:
         await _cipher().decrypt(b"not an envelope")
 
     assert excinfo.value.kind is ExceptionKind.VALIDATION
+
+
+# ....................... #
+
+
+def test_it_reports_its_key_backend_s_evidence() -> None:
+    (record,) = _cipher().crypto_evidence()
+
+    assert (record.component, record.purpose, record.synthetic) == (
+        "crypto.kms",
+        CryptoPurpose.KEY_WRAP,
+        True,
+    )

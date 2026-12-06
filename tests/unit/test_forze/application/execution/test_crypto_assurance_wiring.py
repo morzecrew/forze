@@ -20,6 +20,7 @@ from forze.application.contracts.crypto import (
     CryptoPurpose,
     CryptoRequirement,
     DataKey,
+    EnvelopeCipher,
     KeyCustody,
     KeyRef,
     KeyringDepKey,
@@ -219,15 +220,17 @@ class TestTheFreezeCollectsEvidence:
             ("crypto.kms", "kms/local-v2", False),
         ]
 
-    def test_a_key_backend_held_only_by_a_keyring_is_judged(self) -> None:
-        keyring = Keyring(
-            kms=LocalKeyManagement(keys={KEY_ID: MASTER}),
-            aead=AesGcmAead(),
-            directory=StaticKeyDirectory(KeyRef(key_id=KEY_ID)),
+    @pytest.mark.parametrize("holder", ["keyring", "envelope_cipher"])
+    def test_a_key_backend_held_only_by_a_cipher_is_judged(self, holder: str) -> None:
+        kms = LocalKeyManagement(keys={KEY_ID: MASTER})
+        cipher = (
+            Keyring(kms=kms, aead=AesGcmAead(), directory=StaticKeyDirectory(KeyRef(key_id=KEY_ID)))
+            if holder == "keyring"
+            else EnvelopeCipher(kms=kms, aead=AesGcmAead())
         )
         deps = Deps.plain(
             {
-                DepKey[object]("app.cipher"): keyring,
+                DepKey[object]("app.cipher"): cipher,
                 CryptoPolicyDepKey: _enforcing(_REMOTE_KEY_WRAP),
             }
         )

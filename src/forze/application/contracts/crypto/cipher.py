@@ -83,6 +83,14 @@ class EnvelopeCipher:
 
     # ....................... #
 
+    def crypto_evidence(self) -> tuple[CryptoEvidence, ...]:
+        """The key backend's crypto evidence, so the backend is judged however this cipher is
+        wired; see :func:`key_backend_evidence`."""
+
+        return key_backend_evidence(self.kms)
+
+    # ....................... #
+
     async def encrypt(
         self,
         plaintext: bytes,
