@@ -123,6 +123,13 @@ class InferenceHttpClient(InferenceHttpClientPort):
     __lifecycle: GuardedLifecycle = attrs.field(factory=GuardedLifecycle, init=False)
     __leg: TransportLeg | None = attrs.field(default=None, init=False)
     """The leg admitted when the client opened; a guard a later call brings judges it again."""
+    __guard: TransportGuard = attrs.field(default=DEFAULT_TRANSPORT_GUARD, init=False)
+    """The guard a request to another origin is admitted with: the opening call's, or a later
+    call's."""
+    __built_with: TransportGuard = attrs.field(default=DEFAULT_TRANSPORT_GUARD, init=False)
+    """The guard whose policy the open client was built on, which a leg's facts follow."""
+    __target: str = attrs.field(default="forze_inference:InferenceHttpClient", init=False)
+    __injected: bool = attrs.field(default=False, init=False)
 
     # ....................... #
 
@@ -139,7 +146,8 @@ class InferenceHttpClient(InferenceHttpClientPort):
     ) -> None:
         """Open the client, once; a call on an open client opens nothing and closes *transport*.
 
-        The leg to *base_url* is admitted before anything is built.
+        The leg to *base_url* is admitted before anything is built, and a request to another
+        scheme, host or port, such as a path given as a full URL, before it is sent.
 
         :param transport: The transport to use, which the client then owns: an open client
             closes it unused. A leg over it, or over one *transport_factory* builds, is judged
@@ -168,10 +176,14 @@ class InferenceHttpClient(InferenceHttpClientPort):
             leg = endpoint_leg(base_url, target=transport_target, guard=guard, injected=injected)
             guard.admit(leg)
             self.__leg = leg
+            self.__guard = self.__built_with = guard
+            self.__target = transport_target
+            self.__injected = injected
             client_kwargs: dict[str, Any] = {
                 "base_url": base_url,
                 "timeout": httpx.Timeout(timeout_s),
                 "headers": dict(default_headers or {}),
+                "event_hooks": {"request": [self.__judge_destination]},
             }
 
             # On the client rather than a transport, so httpx keeps the environment proxy.
@@ -210,9 +222,28 @@ class InferenceHttpClient(InferenceHttpClientPort):
             if transport is not None and not taken and transport is not self.__transport:
                 await transport.aclose()
 
-        # Opened by an earlier call: a guard this one brings judges the open leg too.
+        # Opened by an earlier call: a guard this one brings judges the open leg too, and every
+        # request to another origin from then on.
         if not taken and transport_guard is not None and self.__leg is not None:
             transport_guard.admit(attrs.evolve(self.__leg, target=transport_target))
+            self.__guard = transport_guard
+            self.__target = transport_target
+
+    # ....................... #
+
+    async def __judge_destination(self, request: httpx.Request) -> None:
+        url, base = request.url, self._require_client().base_url
+
+        # Another scheme, host or port is a leg of its own, as for a path given as a full URL.
+        if (url.scheme, url.host, url.port) != (base.scheme, base.host, base.port):
+            self.__guard.admit(
+                endpoint_leg(
+                    str(url),
+                    target=self.__target,
+                    guard=self.__built_with,
+                    injected=self.__injected,
+                )
+            )
 
     # ....................... #
 

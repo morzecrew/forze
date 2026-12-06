@@ -84,7 +84,8 @@ the guard each later `initialize` brings: the call raises where that guard refus
 ## HTTP, identity providers and served models
 
 - **Read from:** the URL's scheme, and whether an environment proxy (`HTTPS_PROXY` and the like)
-  carries it. A request or redirect that leaves an admitted base URL is judged as its own leg.
+  carries it. A request or redirect that leaves an admitted base URL is judged as its own leg,
+  and so is a served-model request to another scheme, host or port.
 - **Undetermined:** an `https` leg over an httpx transport you injected, which forze did not build.
 - **Passes with:** `https://`.
 - **Trust roots:** what httpx trusts, `SSL_CERT_FILE` or `SSL_CERT_DIR` and then certifi's

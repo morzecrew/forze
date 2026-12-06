@@ -9,6 +9,7 @@ import httpx
 import pytest
 
 from forze.application.contracts.transport import (
+    LOCAL_UNDECLARED,
     PLAINTEXT,
     TRANSPORT_REFUSED,
     UNDETERMINED,
@@ -190,3 +191,44 @@ async def test_a_later_guard_judges_an_open_client_s_leg() -> None:
         await client.close()
 
     assert caught.value.details == {"target": "forze_inference:m", "rules": [PLAINTEXT]}
+
+
+async def test_a_request_to_another_origin_is_judged_before_it_is_sent(tmp_path: Any) -> None:
+    pki: Pki = make_pki(tmp_path)
+    client = InferenceHttpClient()
+
+    with TlsPeer(mode="good", pki=pki) as peer, TlsPeer(mode="plaintext", pki=pki) as elsewhere:
+        await client.initialize(peer.url, transport_guard=_enforcing(ca_file=pki.ca_file))
+
+        try:
+            assert await client.post_json("/v1/score", {"x": 1}) == {}
+
+            with pytest.raises(CoreException) as caught:
+                await client.post_json(f"{elsewhere.url}/v1/score", {"x": 1})
+
+        finally:
+            await client.close()
+
+    assert caught.value.details == {
+        "target": "forze_inference:InferenceHttpClient",
+        "rules": [LOCAL_UNDECLARED],
+    }
+    assert bytes(elsewhere.received) == b""
+
+
+async def test_a_later_guard_judges_each_request_to_another_origin() -> None:
+    client = InferenceHttpClient()
+    await client.initialize("https://models.example")
+
+    try:
+        await client.initialize(
+            "https://models.example", transport_guard=_enforcing(), transport_target="forze_inference:m"
+        )
+
+        with pytest.raises(CoreException) as caught:
+            await client.post_json("http://127.0.0.1:9/v1/score", {"x": 1})
+
+    finally:
+        await client.close()
+
+    assert caught.value.details == {"target": "forze_inference:m", "rules": [LOCAL_UNDECLARED]}
