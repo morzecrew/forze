@@ -2625,6 +2625,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#crypto-metric-labels" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Crypto metric labels
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#configure-logging-in-one-call" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -6807,6 +6818,35 @@
 
                 
               
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/crypto-cli/" class="md-nav__link">
+        
+  
+  
+    <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-terminal" viewBox="0 0 24 24"><path d="M12 19h8M4 17l6-6-6-6"/></svg>
+  
+  <span class="md-ellipsis">
+    
+  
+  Crypto CLI
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
             </ul>
           </nav>
         
@@ -7122,6 +7162,17 @@
     <span class="md-ellipsis">
       <span class="md-typeset">
         Realtime metrics
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#crypto-metric-labels" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Crypto metric labels
       </span>
     </span>
   </a>
@@ -7733,6 +7784,46 @@ connect's unacked backlog: the entries past the device's acked cursor that its r
 A tail that keeps growing means devices fall behind on acks. It is a trend, not the
 backlog's size: counting mailbox rows takes a store query, and no scrape callback runs one.
 Only a replay that finishes records; one the client leaves or the store fails does not.</p>
+<h2 id="crypto-metric-labels">Crypto metric labels<a class="headerlink" href="#crypto-metric-labels" title="Permanent link">&para;</a></h2>
+<p>A crypto metric carries only the label keys in <code>CRYPTO_METRIC_LABELS</code>, each emitted as
+<code>forze.crypto.&lt;key&gt;</code>:</p>
+<table>
+<thead>
+<tr>
+<th>Key</th>
+<th>What it carries</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>purpose</code></td>
+<td>the crypto purpose, such as <code>aead_storage</code> or <code>key_wrap</code></td>
+</tr>
+<tr>
+<td><code>suite</code></td>
+<td>the suite id, such as <code>fzev1/aes-256-gcm</code></td>
+</tr>
+<tr>
+<td><code>provider_namespace</code></td>
+<td>the key backend, such as <code>aws-kms</code>; never a key id, ARN or alias</td>
+</tr>
+<tr>
+<td><code>operation</code></td>
+<td><code>issue</code>, <code>read</code>, <code>verify</code> or <code>recovery</code></td>
+</tr>
+<tr>
+<td><code>outcome</code></td>
+<td>what the operation ended in</td>
+</tr>
+<tr>
+<td><code>plane</code></td>
+<td>the kind of source a value was sealed in, such as <code>fields</code>, <code>storage</code> or <code>outbox</code></td>
+</tr>
+</tbody>
+</table>
+<p>A tenant id, a key id or a route name never becomes a label, so the series count stays bounded
+and a dashboard holds no identifier. The <a href="../../reference/metrics/#crypto-and-kms">keyring counters</a>
+keep their <code>forze.keyring</code> and <code>forze.crypto.path</code> labels, which predate the set.</p>
 <h2 id="configure-logging-in-one-call">Configure logging in one call<a class="headerlink" href="#configure-logging-in-one-call" title="Permanent link">&para;</a></h2>
 <p><code>bootstrap_logging</code> wires the whole logging surface: the framework's own loggers
 (<code>forze.*</code>, <code>forze_kits.*</code>, and the <code>forze.integrations.*</code> adapters), any

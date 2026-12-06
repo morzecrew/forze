@@ -6686,6 +6686,35 @@
 
                 
               
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../crypto-cli/" class="md-nav__link">
+        
+  
+  
+    <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-terminal" viewBox="0 0 24 24"><path d="M12 19h8M4 17l6-6-6-6"/></svg>
+  
+  <span class="md-ellipsis">
+    
+  
+  Crypto CLI
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
             </ul>
           </nav>
         
@@ -7261,11 +7290,15 @@ the first step that can fail.</p>
 </tr>
 <tr>
 <td>Loading the declaration: no <code>--app</code>, an import error, a declaration that refuses itself, an object that is not an <code>OpsApp</code></td>
-<td>a message, or the traceback without locals, on stderr</td>
+<td>a message on stderr</td>
 <td>2 when none is named, else 78</td>
 </tr>
 </tbody>
 </table>
+<p>A declaration that fails to import or build, or exits while it does, is reported by its error's
+type alone, since its message, exit status or traceback can echo a secret from the
+configuration. A configuration refusal keeps
+its summary.</p>
 <h2 id="exit-codes">Exit codes<a class="headerlink" href="#exit-codes" title="Permanent link">&para;</a></h2>
 <p>The code is derived from the error envelope's kind, after the denial posture applies.
 Retryability is read from the kind's egress policy first.</p>

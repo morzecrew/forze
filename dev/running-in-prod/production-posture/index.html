@@ -6692,6 +6692,35 @@
 
                 
               
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/crypto-cli/" class="md-nav__link">
+        
+  
+  
+    <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-terminal" viewBox="0 0 24 24"><path d="M12 19h8M4 17l6-6-6-6"/></svg>
+  
+  <span class="md-ellipsis">
+    
+  
+  Crypto CLI
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
             </ul>
           </nav>
         
@@ -7421,7 +7450,9 @@ A preset is a bundle of requirements, not a ranking. To move to enforcement, rea
 more. A component that cannot describe itself, such as a key backend of your own, reads
 <code>unknown</code> under every requirement it matches; exempting its target, with the reason, is how a
 deployment accepts that. The frozen registry keeps the whole assessment, every record and every
-finding, as <code>crypto_assessment</code>; without a policy it holds the records and no findings.</p>
+finding, as <code>crypto_assessment</code>; without a policy it holds the records and no findings.
+<code>forze crypto inventory</code> prints it as JSON, with the sealed surfaces of your spec registry
+(<a href="../../reference/crypto-cli/">Crypto CLI</a>).</p>
 <p>Key backends, keyrings and the deterministic cipher report however they are wired, as
 <code>CryptoDepsModule</code> or as the <code>Deps</code> it builds. A keyring reports its two records, an
 <code>EnvelopeCipher</code> its one, <code>crypto.envelope/fzev1</code>, and an <code>ArchiveSealer</code> registered in <code>Deps</code>

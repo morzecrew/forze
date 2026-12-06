@@ -9173,6 +9173,35 @@
 
                 
               
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/crypto-cli/" class="md-nav__link">
+        
+  
+  
+    <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-terminal" viewBox="0 0 24 24"><path d="M12 19h8M4 17l6-6-6-6"/></svg>
+  
+  <span class="md-ellipsis">
+    
+  
+  Crypto CLI
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
             </ul>
           </nav>
         
@@ -12109,6 +12138,12 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 <li>
 <p><strong><abbr title="Key Management Service">KMS</abbr> and Vault legs meet the transport floor.</strong> AWS, GCP and Yandex Cloud <abbr title="Key Management Service">KMS</abbr> clients and Vault's are judged before they connect, from the endpoint, the emulator setting or <code>verify</code>. A plaintext emulator off loopback is a finding. Vault takes a policy CA file where <code>verify</code> is <code>True</code>; none takes a TLS 1.3 floor.</p>
 </li>
+<li>
+<p><strong><code>forze crypto inventory --deps MODULE:ATTR [--specs ...] [--retention FILE] --json</code> prints a composition's crypto:</strong> each reporting component and sealed surface with its purpose, suite, evidence level and policy findings. It reads the frozen registry only, and never prints a secret or key id.</p>
+</li>
+<li>
+<p><strong><code>CRYPTO_METRIC_LABELS</code> closes the label keys a crypto metric may carry:</strong> <code>purpose</code>, <code>suite</code>, <code>provider_namespace</code>, <code>operation</code>, <code>outcome</code> and <code>plane</code>, each emitted as <code>forze.crypto.&lt;key&gt;</code>. The keyring counters keep <code>forze.keyring</code> and <code>forze.crypto.path</code>.</p>
+</li>
 </ul>
 <h3 id="changed">Changed<a class="headerlink" href="#changed" title="Permanent link">&para;</a></h3>
 <ul>
@@ -12186,6 +12221,9 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 </li>
 <li>
 <p><strong>AWS clients (S3, SQS, <abbr title="Key Management Service">KMS</abbr>, SageMaker) verify the endpoint's certificate and hostname on every connection, including through an HTTPS proxy.</strong> <strong>Breaking:</strong> address an endpoint by a name its certificate carries, and name a private CA in <code>AWS_CA_BUNDLE</code>.</p>
+</li>
+<li>
+<p><strong>A CLI command whose app target fails or exits while it is imported, built or frozen prints the error's type, never its message or exit status:</strong> <code>forze schema</code>, <code>forze crypto</code>, <code>forze ops</code> and <code>forze dst</code> exit <code>78</code>, <code>forze mock serve</code> <code>1</code> and <code>forze load run</code> <code>2</code>; <code>forze dst replay</code> skips that target's seeds.</p>
 </li>
 </ul>
 <h2 id="0280-2026-12-05"><a href="https://github.com/morzecrew/forze/compare/v0.27.0...v0.28.0">0.28.0</a> - 2026-12-05<a class="headerlink" href="#0280-2026-12-05" title="Permanent link">&para;</a></h2>

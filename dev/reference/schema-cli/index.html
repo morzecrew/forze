@@ -22,7 +22,7 @@
         <link rel="prev" href="../ops-cli/">
       
       
-        <link rel="next" href="../errors/">
+        <link rel="next" href="../crypto-cli/">
       
       
         
@@ -6659,6 +6659,35 @@
 
                 
               
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../crypto-cli/" class="md-nav__link">
+        
+  
+  
+    <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-terminal" viewBox="0 0 24 24"><path d="M12 19h8M4 17l6-6-6-6"/></svg>
+  
+  <span class="md-ellipsis">
+    
+  
+  Crypto CLI
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
             </ul>
           </nav>
         
@@ -7370,7 +7399,10 @@ another role's build.</p>
 </tr>
 </tbody>
 </table>
-<p>A DSN that does not parse is reported without its text, which may hold a password.</p>
+<p>A DSN that does not parse is reported without its text, which may hold a password. A <code>--deps</code>
+or <code>--specs</code> target that fails to import or build, or exits while it does, is reported by its
+error's type alone, for the same reason: a validation message, an exit status or a syntax error's
+source line can echo it.</p>
 <p>The codes say what the diff found, whether or not <code>--check</code> printed it. A note, such as a
 retired column still present, changes no exit code. A refused login is told from an
 unreachable server by the server's message, so a server that localizes its messages
@@ -7432,13 +7464,13 @@ exits <code>75</code> for both.</p>
         
         
           
-          <a href="../errors/" class="md-footer__link md-footer__link--next" aria-label="Next: Errors">
+          <a href="../crypto-cli/" class="md-footer__link md-footer__link--next" aria-label="Next: Crypto CLI">
             <div class="md-footer__title">
               <span class="md-footer__direction">
                 Next
               </span>
               <div class="md-ellipsis">
-                Errors
+                Crypto CLI
               </div>
             </div>
             <div class="md-footer__button md-icon">
