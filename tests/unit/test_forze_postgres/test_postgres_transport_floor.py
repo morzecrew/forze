@@ -18,6 +18,7 @@ from forze.application.contracts.transport import (
     PLAINTEXT,
     TRANSPORT_REFUSED,
     UNDETERMINED,
+    LocalLeg,
     TlsFloor,
     TransportGuard,
     TransportPolicy,
@@ -145,7 +146,12 @@ class TestTheLeg:
             ("host=db.example sslmode=bogus", {}, ("tcp", None, None, None, TlsFloor.TLS1_2), (UNDETERMINED,)),
             ("host=db.example service=prod", {}, ("tcp", None, None, None, None), (UNDETERMINED,)),
             ("dbname=app", {"PGSERVICE": "prod"}, ("tcp", None, None, None, None), (UNDETERMINED,)),
-            ("host=db.example sslmode=verify-full service=prod", {}, ("tcp", None, None, None, None), (UNDETERMINED,)),
+            (
+                "host=db.example sslmode=verify-full service=prod",
+                {},
+                ("tcp", None, True, True, None),
+                (UNDETERMINED,),
+            ),
         ],
     )
     def test_facts_and_findings(
@@ -329,7 +335,7 @@ class TestTheLeg:
             ("disable", "host=db.example service=app", {}, True),
         ],
     )
-    def test_a_leg_gssapi_may_carry_has_no_tls_facts(
+    def test_a_leg_gssapi_may_carry_is_undetermined(
         self,
         default: str,
         dsn: str,
@@ -346,6 +352,30 @@ class TestTheLeg:
         findings = TransportGuard().findings(transport.leg(verified, target="t:x"))
 
         assert findings == ((UNDETERMINED,) if gss else ())
+
+    @pytest.mark.parametrize(
+        ("mode", "rules"),
+        [
+            ("disable", ()),
+            ("prefer", (CHAIN_OFF, HOSTNAME_OFF)),
+            ("require", (HOSTNAME_OFF,)),
+            ("verify-ca", (HOSTNAME_OFF,)),
+            ("verify-full", ()),
+        ],
+    )
+    def test_a_declared_local_leg_gssapi_may_carry_is_held_to_the_tls_it_asks_for(
+        self, mode: str, rules: tuple[str, ...], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(transport, "_default_gssencmode", lambda: "prefer")
+        declared = LocalLeg(
+            target="forze_postgres:t", channel="loopback", reachable_by="this pod", attested_by="ops"
+        )
+        guard = TransportGuard(
+            policy=TransportPolicy(enforce=True, local=(declared,)), production=True
+        )
+        dsn = f"host=127.0.0.1 sslmode={mode} ssl_min_protocol_version=TLSv1.2"
+
+        assert guard.findings(transport.leg(dsn, target="forze_postgres:t")) == rules
 
     def test_the_gssapi_default_is_the_one_libpq_reports(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.undo()

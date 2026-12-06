@@ -161,8 +161,9 @@ def leg(dsn: str, *, target: str) -> TransportLeg:
     ``verify-full`` when ``sslrootcert`` is ``system`` on libpq 16 and later), its
     hosts (a socket directory is a Unix leg, which libpq never encrypts), and its TLS floor.
 
-    Its TLS facts are undetermined where a service file may make it a Unix socket, and where
-    GSSAPI encryption may carry it in place of TLS.
+    Its TLS facts are undetermined where a service file may make it a Unix socket. Where GSSAPI
+    encryption may carry it in place of TLS, whether it is TLS is undetermined, and the TLS it
+    asks for keeps its facts.
 
     :param dsn: A conninfo string or URI.
     :param target: What the leg is judged and exempted under.
@@ -178,7 +179,7 @@ def leg(dsn: str, *, target: str) -> TransportLeg:
     hostname: bool | None = None
     min_tls: TlsFloor | None = None
 
-    if channel is None or (channel != "unix" and not mixed and _gss_possible(params, service)):
+    if channel is None:
         encrypted = None
 
     # A list with a Unix socket in it may connect in plaintext, and no declaration covers it.
@@ -203,6 +204,11 @@ def leg(dsn: str, *, target: str) -> TransportLeg:
 
             elif isinstance(version, str):
                 min_tls = _VERSIONS.get(version)
+
+        # libpq prefers GSSAPI encryption to TLS whatever sslmode says. The TLS asked for keeps
+        # its facts, so a declared local leg is still held to them.
+        if _gss_possible(params, service):
+            encrypted = None
 
     return TransportLeg(
         target=target,

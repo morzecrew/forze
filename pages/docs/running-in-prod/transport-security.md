@@ -47,8 +47,10 @@ runs in. Either one refusing halts the run.
   to keep it TCP.
 - **GSSAPI:** libpq uses GSSAPI encryption in preference to TLS, whatever `sslmode` says, unless
   `gssencmode` is `disable`. Where it is not, by its setting or by libpq's default (`prefer` in
-  most builds with GSSAPI, `disable` in psycopg's binary one), the TLS facts are undetermined.
-  Set `gssencmode=disable` to rely on TLS.
+  most builds with GSSAPI, `disable` in psycopg's binary one), whether the leg is TLS is
+  undetermined, and the TLS `sslmode` asks for is still judged: a declared local leg with
+  `sslmode=require` is refused for its unverified hostname. Set `gssencmode=disable` to rely
+  on TLS.
 - **Verification off:** `disable` is plaintext. `allow` and `prefer` may fall back to plaintext
   and verify nothing. `require` checks no hostname, and verifies the chain only when a root
   certificate happens to be present. `verify-ca` checks no hostname.
