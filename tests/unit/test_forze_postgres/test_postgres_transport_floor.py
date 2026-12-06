@@ -186,8 +186,10 @@ class TestTheLeg:
                 ("tcp", False, None, None, None),
                 (PLAINTEXT,),
             ),
+            # A service file may name a remote hostaddr for a loopback host.
+            ("host=localhost service=prod", {}, ("tcp", None, None, None, None), (UNDETERMINED,)),
         ],
-        ids=["hostaddr-list", "explicit-empty-hostaddr", "explicit-empty-host", "socket-and-host", "default-and-host", "two-addresses", "uri-socket-and-host"],
+        ids=["hostaddr-list", "explicit-empty-hostaddr", "explicit-empty-host", "socket-and-host", "default-and-host", "two-addresses", "uri-socket-and-host", "service-address"],
     )
     def test_each_host_is_judged_with_its_own_address(
         self,
