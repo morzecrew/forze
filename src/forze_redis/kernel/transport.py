@@ -36,9 +36,7 @@ def _parse(url: str) -> tuple[str, dict[str, Any]]:
     scheme = url.partition("://")[0].lower()
 
     try:
-        if scheme not in ("redis", "rediss", "unix"):
-            raise ValueError
-
+        # redis-py refuses any other scheme.
         return scheme, dict(parse_url(url))
 
     except ValueError:
