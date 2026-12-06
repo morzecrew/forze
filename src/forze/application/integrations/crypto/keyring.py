@@ -496,6 +496,11 @@ class Keyring:
     """Numbers each directory lookup as it starts, so a slow answer that read the directory
     first never replaces one that read it later."""
 
+    _forgotten: int = attrs.field(default=0, init=False)
+    """The latest start among answers dropped by eviction or expiry. A scope with no answer
+    remembers only a lookup that started after it, since a dropped answer may have been newer
+    than the one arriving. A purge needs no mark: it drops every lookup still out."""
+
     # Cumulative observability counters (sampled by ``instrument_crypto``). Plain ints:
     # increments happen on the event loop thread / sync codec path, never concurrently.
     _n_generated: int = attrs.field(default=0, init=False)
@@ -691,6 +696,7 @@ class Keyring:
 
         if self._is_expired(entry.expires_at):
             del self._tenant_key[scope]
+            self._forgotten = max(self._forgotten, entry.started)
             return None
 
         return entry.key_ref
@@ -710,7 +716,8 @@ class Keyring:
         *,
         started: int | None = None,
     ) -> None:
-        """Remember *scope*'s answer unless a lookup that started later already answered.
+        """Remember *scope*'s answer unless a lookup that started later already answered,
+        even one whose answer has since been dropped (see ``_forgotten``).
 
         *started* is the number :meth:`_start_lookup` gave the lookup; a synchronous lookup
         passes none and takes one now, since nothing ran between its read and this call.
@@ -718,16 +725,17 @@ class Keyring:
 
         started = self._start_lookup() if started is None else started
         entry = self._tenant_key.get(scope)
+        newest = self._forgotten if entry is None else entry.started
 
-        if entry is not None and entry.started > started:
+        if newest > started:
             return
 
-        _lru_put(
-            self._tenant_key,
-            scope,
-            _ResolvedKey(key_ref, self._expiry(), started),
-            cap=self.enc_cache_max,
-        )
+        self._tenant_key[scope] = _ResolvedKey(key_ref, self._expiry(), started)
+        self._tenant_key.move_to_end(scope)
+
+        while len(self._tenant_key) > self.enc_cache_max:
+            _, dropped = self._tenant_key.popitem(last=False)
+            self._forgotten = max(self._forgotten, dropped.started)
 
     # ....................... #
 

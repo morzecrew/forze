@@ -14425,7 +14425,7 @@ behaviour change. P2's `DataKeyBudget` and P3 are not built, and every default i
 16 was the one `OPEN` row in P1's reach and is settled in D-701; row 8 is P2's. The one `LOCKED`
 row, row 1, was honored.
 
-**Drift count: 0.** Twenty-four entries, D-700 to D-723: nineteen `spec-gap`, five `discovery`; D-711 to D-723 came from reviews of the PR. The
+**Drift count: 0.** Twenty-five entries, D-700 to D-724: twenty `spec-gap`, five `discovery`; D-711 to D-724 came from reviews of the PR. The
 discoveries are row 16's answer, which the codec's call order decides (D-701), a series store
 that would have set rows aside on S2's new refusal (D-707), and a `Keyring` that attrs left
 unhashable, which the fork hook's `WeakSet` needs (D-708). The gap with the widest reach is S2's
@@ -14837,6 +14837,23 @@ no tenant, and a portability test matching the old refusal message.
   Raised by a review of the PR.
 - **Class:** `spec-gap`.
 - **Proposed row:** none; §5.1's sentence gains "or, for a sync seal, from the next warm".
+
+## D-724 — A dropped answer still outranks an older lookup
+
+- **Touches:** D-720.
+- **Built:** D-720 compared start numbers only against the scope's remembered entry. Once that
+  entry was evicted by another scope or dropped on expiry, a lookup that started before it could
+  remember its older answer, and `encrypt_sync` sealed under the old key. The keyring now keeps
+  the latest start among answers dropped by eviction or expiry, and a scope with no entry
+  remembers only a lookup that started after it. The mark is shared by every scope, so an older
+  lookup elsewhere is served but not remembered and its scope reads the directory again; nothing
+  older is ever kept. A purge needs no mark, since it already drops every lookup still out.
+- **Evidence:** `test_keyring_lifecycle.py::test_a_slow_key_lookup_does_not_replace_a_later_one_that_was_evicted`
+  (`enc_cache_max=1`, the later answer evicted by another tenant's lookup), red before the change;
+  `..._that_expired` (the later answer dropped on expiry). Removing either mark fails its test.
+  Raised by a review of the PR.
+- **Class:** `spec-gap`.
+- **Proposed row:** none; folds into D-720's "a later-started lookup's answer wins".
 
 ## Close-out: `LOCKED` rows
 

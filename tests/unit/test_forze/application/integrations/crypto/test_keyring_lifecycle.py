@@ -803,6 +803,56 @@ def test_a_slow_key_lookup_from_before_a_repoint_does_not_replace_a_later_one() 
     run_simulation(scenario)
 
 
+def test_a_slow_key_lookup_does_not_replace_a_later_one_that_was_evicted() -> None:
+    async def scenario() -> None:
+        directory = _Directory(key_ref=KeyRef(key_id="cmk", version="v1"), delay=2 * _DELAY)
+        ring = _ring(directory=directory, enc_cache_max=1)
+
+        slow = asyncio.create_task(ring.encrypt(b"a", tenant=None))  # reads v1, answers at 2
+        await asyncio.sleep(_DELAY / 2)
+        directory.key_ref, directory.delay = KeyRef(key_id="cmk", version="v2"), 0.0
+        await ring.encrypt(b"b", tenant=None)  # reads v2 at once
+        await ring.encrypt(b"c", tenant=TenantIdentity(tenant_id=uuid4()))  # evicts that answer
+
+        assert unpack_envelope(await slow).key_version == "v1"
+
+        # The slow answer is older than the evicted one: a sync seal never takes it.
+        try:
+            blob = ring.encrypt_sync(b"d", tenant=None)
+
+        except CoreException as error:
+            assert error.code == "core.crypto.cipher_not_warm"
+
+        else:
+            assert unpack_envelope(blob).key_version == "v2"
+
+    run_simulation(scenario)
+
+
+def test_a_slow_key_lookup_does_not_replace_a_later_one_that_expired() -> None:
+    async def scenario() -> None:
+        directory = _Directory(key_ref=KeyRef(key_id="cmk", version="v1"), delay=3 * _DELAY)
+        ring = _ring(directory=directory, dek_ttl_seconds=_DELAY)
+
+        slow = asyncio.create_task(ring.encrypt(b"a", tenant=None))  # reads v1, answers at 3
+        await asyncio.sleep(_DELAY / 2)
+        directory.key_ref, directory.delay = KeyRef(key_id="cmk", version="v2"), 0.0
+        await ring.encrypt(b"b", tenant=None)  # reads v2 at once, fresh until 1.5
+        await asyncio.sleep(1.5 * _DELAY)
+
+        with pytest.raises(CoreException):
+            ring.encrypt_sync(b"c", tenant=None)  # finds the v2 answer expired and drops it
+
+        assert unpack_envelope(await slow).key_version == "v1"
+
+        with pytest.raises(CoreException) as cold:
+            ring.encrypt_sync(b"d", tenant=None)
+
+        assert cold.value.code == "core.crypto.cipher_not_warm"
+
+    run_simulation(scenario)
+
+
 # ....................... #
 # use budgets
 
