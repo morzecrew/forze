@@ -77,6 +77,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **`LocalAsymmetricSigner` refuses an RSA key under 2048 bits,** raising `configuration` when it is built.
 
+- **The Vault client follows a redirect from an `https` address only to another `https` address,** and refuses any other with `infrastructure`. **Breaking** for a Vault that redirects to `http`: serve the redirect target over `https`.
+
 ## [0.28.0] - 2026-12-05
 
 ### Deprecated

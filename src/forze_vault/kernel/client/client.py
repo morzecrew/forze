@@ -17,6 +17,7 @@ import hvac
 import requests
 from hvac.exceptions import InvalidPath, ParamValidationError, VaultError
 from jwt.utils import base64url_decode
+from requests import PreparedRequest, Response
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
@@ -43,15 +44,46 @@ MIN_RENEW_DELAY_SECONDS = 1.0
 # ....................... #
 
 
+class _HttpsKeepingSession(requests.Session):
+    """A session that follows a redirect from an ``https`` address only to another
+    ``https`` address."""
+
+    def rebuild_auth(self, prepared_request: PreparedRequest, response: Response) -> None:
+        """Refuse a redirect from ``https`` to any other scheme, then defer to ``requests``.
+
+        ``requests`` calls this for every redirect it follows, before sending it.
+
+        :param prepared_request: The request about to be sent to the redirect target.
+        :param response: The redirect response.
+        :raises CoreException: ``infrastructure``, for a redirect that leaves ``https``.
+        """
+
+        leaves_https = (
+            urlsplit(response.url).scheme == "https"
+            and urlsplit(prepared_request.url or "").scheme != "https"
+        )
+
+        if leaves_https:
+            raise exc.infrastructure(
+                "Vault redirected an https request to a non-https address; not following it",
+            )
+
+        super().rebuild_auth(prepared_request, response)
+
+
+# ....................... #
+
+
 def build_session(url: str, *, retry: Retry) -> requests.Session:
     """The HTTP session a Vault client talks through.
 
     :param url: The configured Vault address, read only to decide whether it is loopback.
     :param retry: Retry policy mounted on both schemes.
-    :returns: A session that retries, and that ignores the proxy environment on loopback.
+    :returns: A session that retries, follows a redirect from ``https`` only to ``https``,
+        and ignores the proxy environment on loopback.
     """
 
-    session = requests.Session()
+    session = _HttpsKeepingSession()
     session.mount("http://", HTTPAdapter(max_retries=retry))
     session.mount("https://", HTTPAdapter(max_retries=retry))
 

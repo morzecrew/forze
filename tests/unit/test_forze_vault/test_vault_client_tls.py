@@ -19,6 +19,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 
+from forze.base.exceptions import CoreException, ExceptionKind
 from forze_vault.kernel.client import VaultClient, VaultConfig
 
 # ----------------------- #
@@ -162,3 +163,43 @@ class TestVerify:
         await connect(vault.url, verify=False)
 
         assert vault.hits == [(LOOKUP, TOKEN)]
+
+
+# ....................... #
+
+
+class TestRedirects:
+    async def test_a_redirect_from_https_to_http_is_refused(
+        self, serve: Callable[..., Stub], pki: Pki
+    ) -> None:
+        plain = serve(tls=False)
+        vault = serve(tls=True, redirect_to=plain.url)
+
+        with pytest.raises(CoreException, match="not following it") as caught:
+            await connect(vault.url, verify=str(pki.ca))
+
+        assert caught.value.kind is ExceptionKind.INFRASTRUCTURE
+        assert vault.hits == [(LOOKUP, TOKEN)]
+        assert plain.hits == []
+
+    async def test_a_redirect_to_another_https_host_carries_the_token(
+        self, serve: Callable[..., Stub], pki: Pki
+    ) -> None:
+        """An HA standby redirects to its active node."""
+
+        active = serve(tls=True)
+        standby = serve(tls=True, redirect_to=active.url.replace("127.0.0.1", "localhost"))
+
+        await connect(standby.url, verify=str(pki.ca))
+
+        assert active.hits == [(LOOKUP, TOKEN)]
+
+    async def test_an_http_address_still_follows_redirects(
+        self, serve: Callable[..., Stub]
+    ) -> None:
+        target = serve(tls=False)
+        vault = serve(tls=False, redirect_to=target.url)
+
+        await connect(vault.url, verify=True)
+
+        assert target.hits == [(LOOKUP, TOKEN)]
