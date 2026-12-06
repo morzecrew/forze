@@ -162,6 +162,15 @@ def test_a_later_seal_in_the_same_scope_reads_back_for_the_decrypt_ttl_from_it(p
     run_simulation(scenario)
 
 
+async def test_a_seal_keeps_a_copy_cached_before_any_ttl_was_set() -> None:
+    ring = _ring()
+    blob = await ring.encrypt(b"a", tenant=None)  # its copy never expires
+
+    ring.dek_ttl_seconds = 30.0
+    await ring.encrypt(b"b", tenant=None)  # the same key, whose copy would now end at 30
+    assert ring.decrypt_sync(blob) == b"a"
+
+
 def test_a_seal_keeps_the_longer_lived_copy_an_unwrap_left() -> None:
     async def scenario() -> None:
         ring = _ring(budget=_budget(encrypt_ttl=20, decrypt_ttl=10))
@@ -255,8 +264,11 @@ async def test_the_aliases_set_after_construction_rebuild_the_budget() -> None:
     sealed = [await ring.encrypt(b"v", tenant=None) for _ in range(3)]
     assert len({unpack_envelope(blob).wrapped_dek for blob in sealed}) == 2
 
+    ring.max_dek_messages = 3
+    assert ring.budget == _budget(encrypt_max_uses=3, encrypt_ttl=30, decrypt_ttl=30)
+
     ring.dek_ttl_seconds = None
-    assert ring.budget == _budget(encrypt_max_uses=2)
+    assert ring.budget == _budget(encrypt_max_uses=3)
 
 
 @pytest.mark.parametrize("alias", [("max_dek_messages", 5), ("dek_ttl_seconds", 5.0)], ids=["uses", "ttl"])
@@ -423,9 +435,11 @@ async def test_a_warm_readies_the_next_key_so_no_sync_seal_within_the_byte_bound
     ring = _ring(kms=kms, budget=DataKeyBudget(encrypt_max_bytes=10))
     sizes = [10, 1, 9, 3, 8, 10, 2]
     sealed: list[bytes] = []
+    generated: list[int] = []
 
     for size in sizes:
         await ring.warm(None)
+        generated.append(kms.generated)
         sealed.append(ring.encrypt_sync(b"x" * size, tenant=None))
 
     per_key: dict[bytes, int] = {}
@@ -436,8 +450,66 @@ async def test_a_warm_readies_the_next_key_so_no_sync_seal_within_the_byte_bound
 
     assert list(per_key.values()) == [10, 10, 3, 8, 10, 2]  # none past the bound
     assert ring.stats().budget_rotations == 5
-    assert kms.generated == 6  # one per key used, each readied by the warm before
+    assert generated == [1, 2, 3, 3, 4, 5, 6]  # a fresh key needs no spare; a spent one one
     assert [ring.decrypt_sync(blob) for blob in sealed] == [b"x" * size for size in sizes]
+
+
+def test_a_spare_past_its_encrypt_ttl_is_not_taken() -> None:
+    async def scenario() -> None:
+        kms = _AsyncOnlyKms()
+        ring = _ring(kms=kms, budget=_budget(encrypt_max_bytes=10, encrypt_ttl=10))
+
+        await ring.warm(None)  # the key, filled at 0
+        ring.encrypt_sync(b"x" * 5, tenant=None)
+        await asyncio.sleep(1)
+        await ring.warm(None)  # its spare, filled at 1
+        assert kms.generated == 2
+
+        await asyncio.sleep(11)  # 12: past both
+        assert _cold(lambda: ring.encrypt_sync(b"x", tenant=None))
+
+        await ring.warm(None)
+        ring.encrypt_sync(b"x", tenant=None)
+        assert kms.generated == 3
+
+    run_simulation(scenario)
+
+
+@attrs.define(slots=True)
+class _GatedDirectory:
+    """Answers each call in turn from *answers*, holding the calls *gates* names until set."""
+
+    answers: list[KeyRef]
+    gates: dict[int, asyncio.Event]
+    calls: int = 0
+
+    async def resolve(self, tenant: TenantIdentity | None) -> KeyRef:
+        _ = tenant
+        call = self.calls
+        self.calls += 1
+
+        if call in self.gates:
+            await self.gates[call].wait()
+
+        return self.answers[min(call, len(self.answers) - 1)]
+
+
+async def test_a_warm_readies_the_key_its_scope_names_when_a_later_lookup_answered_first() -> None:
+    gate = asyncio.Event()
+    named, stale = KeyRef(key_id="y"), KeyRef(key_id="x")
+    directory = _GatedDirectory([named, stale, named, named], {1: gate})
+    kms = _AsyncOnlyKms(inner=LocalKeyManagement({"x": b"\x01" * 32, "y": b"\x02" * 32}))
+    ring = _ring(directory=directory, kms=kms, budget=DataKeyBudget(encrypt_max_bytes=10))
+    tenant = TenantIdentity(tenant_id=uuid4())
+
+    await ring.encrypt(b"x" * 5, tenant=tenant)
+    warming = asyncio.create_task(ring.warm(tenant))  # its lookup will answer the stale key
+    await asyncio.sleep(0)
+    await ring.encrypt(b"y", tenant=tenant)  # a later lookup, answering first: 6 bytes sealed
+    gate.set()
+    await warming
+
+    ring.encrypt_sync(b"z" * 5, tenant=tenant)  # 11 bytes would pass the bound: the spare seals
 
 
 async def test_a_warm_with_no_byte_bound_readies_no_second_key() -> None:
@@ -531,3 +603,32 @@ def test_a_sync_seal_whose_lookup_was_evicted_generates_a_key_as_it_always_did()
     stats = ring.stats()
     assert (stats.data_keys_generated, stats.budget_rotations, stats.encrypt_cache_hits) == (5, 0, 0)
     assert len({unpack_envelope(blob).wrapped_dek for blob in sealed}) == 5
+
+
+@attrs.define(slots=True)
+class _RepointingDirectory:
+    """Each tenant's key reference, from a mapping a test may change, answered without awaiting."""
+
+    keys: dict[TenantIdentity, KeyRef]
+
+    def resolve_sync(self, tenant: TenantIdentity | None) -> KeyRef:
+        assert tenant is not None
+        return self.keys[tenant]
+
+    async def resolve(self, tenant: TenantIdentity | None) -> KeyRef:
+        return self.resolve_sync(tenant)
+
+
+def test_a_sync_seal_whose_key_was_repointed_generates_one_for_the_new_key() -> None:
+    tenant_a, tenant_b = TenantIdentity(tenant_id=uuid4()), TenantIdentity(tenant_id=uuid4())
+    directory = _RepointingDirectory({tenant_a: KeyRef(key_id="x"), tenant_b: KeyRef(key_id="y")})
+    kms = LocalKeyManagement({"x": b"\x01" * 32, "y": b"\x02" * 32})
+    ring = _ring(directory=directory, kms=kms, budget=DataKeyBudget(encrypt_max_bytes=10))
+
+    ring.encrypt_sync(b"x" * 10, tenant=tenant_a)  # a's key is full
+    by_b = ring.encrypt_sync(b"y", tenant=tenant_b)
+    directory.keys[tenant_a] = KeyRef(key_id="y")
+    by_a = ring.encrypt_sync(b"z" * 5, tenant=tenant_a)  # a's lookup is fresh, its key retired
+
+    assert ring.stats().data_keys_generated == 3
+    assert unpack_envelope(by_a).wrapped_dek != unpack_envelope(by_b).wrapped_dek
