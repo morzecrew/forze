@@ -250,6 +250,27 @@ class TlsPeer:
 
                 data += chunk
 
+            # Read the body too: closing with unread bytes resets the connection, and a client
+            # can then lose the response.
+            head, _, body = data.partition(b"\r\n\r\n")
+            length = next(
+                (
+                    int(line.split(b":", 1)[1])
+                    for line in head.split(b"\r\n")
+                    if line.lower().startswith(b"content-length:")
+                ),
+                0,
+            )
+
+            while len(body) < length:
+                chunk = stream.recv(65536)
+
+                if not chunk:
+                    break
+
+                body += chunk
+                data += chunk
+
             self.received.extend(data)
             response = (
                 b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
