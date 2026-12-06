@@ -43,6 +43,9 @@ from forze.application.contracts.crypto import (
 )
 from forze.application.contracts.deps import Deps, DepsModule
 from forze.application.execution import WiringFinding
+from forze.application.execution.deps.registry import (
+    _declares,  # pyright: ignore[reportPrivateUsage]
+)
 from forze.application.integrations.authn import (
     LOCKOUT_COUNTER_ROUTE,
     ConfigurableSourceLimit,
@@ -623,8 +626,8 @@ class AuthnDepsModule(DepsModule):
             for route, factory in sorted(
                 (factories or {}).items(), key=lambda item: str.__str__(item[0])
             ):
-                # Registered as a provider, a factory that reports is polled at the freeze.
-                if not isinstance(factory, type) and isinstance(factory, CryptoEvidenceSource):
+                # The freeze's own test: a factory it polls reports for itself.
+                if _declares(factory, CryptoEvidenceSource, "crypto_evidence"):
                     continue
 
                 records.append(

@@ -143,6 +143,44 @@ class _ReportingVerifier:
         raise AssertionError("not called")
 
 
+_MINE = (
+    CryptoEvidence(
+        component="authn.api_key.mine",
+        purpose=BEARER,
+        implementation="Mine",
+        limitations=frozenset({"unobservable"}),
+    ),
+)
+
+
+class _StaticReporter(_AppVerifier):
+    @staticmethod
+    def crypto_evidence() -> tuple[CryptoEvidence, ...]:
+        return _MINE
+
+
+class _ClassReporter(_AppVerifier):
+    @classmethod
+    def crypto_evidence(cls) -> tuple[CryptoEvidence, ...]:
+        return _MINE
+
+
+class _FieldReporter(_AppVerifier):
+    def __init__(self) -> None:
+        self.crypto_evidence = lambda: _MINE
+
+
+class _Proxy(_AppVerifier):
+    """Forwards every attribute to the factory it wraps, its ``crypto_evidence`` included,
+    which stays bound to that factory."""
+
+    def __init__(self, inner: Any) -> None:
+        self._inner = inner
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
+
+
 class _Settings(BaseModel):
     env: str | None = None
 
@@ -405,6 +443,41 @@ def test_an_overriding_verifier_reads_unknown_never_pass() -> None:
     assert findings["authn.api_key:partner"][0] == "unknown"
     assert findings["authn.password:main"][0] == "unknown"
     assert findings["authn.api_key"] == findings["authn.password"] == ("pass", "satisfied")
+
+
+@pytest.mark.parametrize(
+    "factory",
+    [
+        _StaticReporter(),
+        _ClassReporter(),
+        _FieldReporter(),
+        _Proxy(
+            ConfigurableLocalApiKeyVerifier(
+                config=LocalIdentityConfig.from_mapping(
+                    {"api_keys": {"k" * 32: {"principal_id": str(UUID(int=7))}}}
+                )
+            )
+        ),
+    ],
+    ids=["staticmethod", "classmethod", "field", "proxy"],
+)
+def test_an_override_the_freeze_does_not_poll_gets_a_presence_record(factory: Any) -> None:
+    module = AuthnDepsModule(
+        kernel=_kernel(),
+        authn={"main": frozenset({"api_key"}), "partner": frozenset({"api_key"})},
+        api_key_verifiers={"partner": factory},
+        eligibility=_gate,
+    )
+    frozen = DepsRegistry.from_modules(module).freeze()
+
+    assert frozen.crypto_assessment is not None
+
+    records = frozen.crypto_assessment.evidence
+
+    # Its crypto_evidence is not a method bound to it, so the freeze never asks it.
+    assert "authn.api_key.mine" not in {r.component for r in records}
+    assert "authn.api_key.local" not in {r.component for r in records}
+    assert _findings(records, _FLOOR)["authn.api_key:partner"] == ("unknown", "no_suite")
 
 
 def test_the_local_preset_s_keys_read_unknown() -> None:
