@@ -46,11 +46,13 @@ from forze.application.contracts.secrets import (
     RotationTargetPort,
     SecretsPort,
 )
+from forze.application.contracts.transport import DEFAULT_TRANSPORT_GUARD
 from forze.base.exceptions import exc
 from forze.base.primitives import JsonDict
 from forze.base.validators import require_bool_flags
 
-from ..kernel.client import MongoClientPort
+from ..kernel import transport
+from ..kernel.client import MongoClient, MongoClientPort, RoutedMongoClient
 from ..kernel.uri import mongo_uri_password, mongo_uri_username, with_mongo_credentials
 
 # ----------------------- #
@@ -229,11 +231,19 @@ class MongoRotationTarget(RotationTargetPort):
         """
 
         uri = await self.secrets.resolve_str(pending.ref)
+        # Judged with the guard the client's own connection was admitted with.
+        guard = (
+            self.client.transport_guard
+            if isinstance(self.client, (MongoClient, RoutedMongoClient))
+            else None
+        ) or DEFAULT_TRANSPORT_GUARD
+        guard.admit(transport.leg(uri, target="forze_mongo:rotation_verify"))
         millis = max(1, int(self.verify_timeout.total_seconds() * 1000))
         connection: AsyncMongoClient[JsonDict] = AsyncMongoClient(
             uri,
             serverSelectionTimeoutMS=millis,
             connectTimeoutMS=millis,
+            **transport.client_options(uri, guard.policy),
         )
 
         try:

@@ -1,0 +1,225 @@
+"""pymongo legs: the facts read from a connection string, and where they are admitted."""
+
+from __future__ import annotations
+
+import socket
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
+from forze.application.contracts.secrets import PendingCredential, SecretRef, SecretVersion
+from forze.application.contracts.transport import (
+    CHAIN_OFF,
+    FLOOR_BELOW,
+    HOSTNAME_OFF,
+    LOCAL_UNDECLARED,
+    PLAINTEXT,
+    UNDETERMINED,
+    TlsFloor,
+    TransportGuard,
+    TransportPolicy,
+)
+from forze.base.exceptions import CoreException
+from forze_mongo.adapters.rotation_target import MongoRotationTarget
+from forze_mongo.execution.lifecycle.pool import mongo_lifecycle_step
+from forze_mongo.kernel import transport
+from forze_mongo.kernel.client import MongoClient, RoutedMongoClient
+from forze_mongo.kernel.client import client as client_module
+
+# ----------------------- #
+
+_ENFORCING = TransportGuard(policy=TransportPolicy(enforce=True), production=True)
+_PLAINTEXT = "mongodb://app:pw-a41f@mongo-9921.example:27017/app"
+
+
+def _facts(uri: str) -> tuple[Any, ...]:
+    derived = transport.leg(uri, target="forze_mongo:t")
+
+    return (
+        derived.channel,
+        derived.encrypted,
+        derived.verifies_chain,
+        derived.verifies_hostname,
+        derived.min_tls,
+    )
+
+
+class TestTheLeg:
+    @pytest.fixture(autouse=True)
+    def _no_dns(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        def refuse(*args: object, **kwargs: object) -> None:
+            raise AssertionError("a leg derivation resolved a name")
+
+        monkeypatch.setattr(socket, "getaddrinfo", refuse)
+
+    @pytest.mark.parametrize(
+        ("uri", "facts", "rules"),
+        [
+            ("mongodb://db.example/app", ("tcp", False, None, None, None), (PLAINTEXT,)),
+            ("mongodb://db.example/app?ssl=false", ("tcp", False, None, None, None), (PLAINTEXT,)),
+            ("mongodb://db.example/app?tls=true", ("tcp", True, True, True, TlsFloor.TLS1_2), ()),
+            ("mongodb://db.example/app?ssl=true", ("tcp", True, True, True, TlsFloor.TLS1_2), ()),
+            ("mongodb+srv://cluster.example/app", ("tcp", True, True, True, TlsFloor.TLS1_2), ()),
+            ("mongodb+srv://cluster.example/app?tls=false", ("tcp", False, None, None, None), (PLAINTEXT,)),
+            (
+                "mongodb://db.example/?tls=true&tlsInsecure=true",
+                ("tcp", True, False, False, TlsFloor.TLS1_2),
+                (CHAIN_OFF, HOSTNAME_OFF),
+            ),
+            (
+                "mongodb://db.example/?tls=true&tlsAllowInvalidCertificates=true",
+                ("tcp", True, False, False, TlsFloor.TLS1_2),
+                (CHAIN_OFF, HOSTNAME_OFF),
+            ),
+            (
+                "mongodb://db.example/?tls=true&tlsAllowInvalidHostnames=true",
+                ("tcp", True, True, False, TlsFloor.TLS1_2),
+                (HOSTNAME_OFF,),
+            ),
+            ("mongodb://a.example,b.example:27018/?replicaSet=rs&tls=true", ("tcp", True, True, True, TlsFloor.TLS1_2), ()),
+            ("mongodb://localhost:27017/app", ("loopback", False, None, None, None), ()),
+            ("mongodb://%2Ftmp%2Fmongodb-27017.sock/app", ("unix", False, None, None, None), ()),
+            ("mongodb://%2Ftmp%2Fmongodb-27017.sock/app?tls=true", ("unix", None, True, True, TlsFloor.TLS1_2), ()),
+            ("mongodb://localhost,db.example/app", ("tcp", False, None, None, None), (PLAINTEXT,)),
+            ("mongodb://db.example/app?tls=TRUE", ("tcp", True, True, True, TlsFloor.TLS1_2), ()),
+            ("mongodb://db.example/app?tls=yes", ("tcp", None, None, None, None), (UNDETERMINED,)),
+            (
+                "mongodb://db.example/app?tls=true&tlsAllowInvalidHostnames=maybe",
+                ("tcp", True, True, None, TlsFloor.TLS1_2),
+                (UNDETERMINED,),
+            ),
+        ],
+    )
+    def test_facts_and_findings(self, uri: str, facts: tuple[Any, ...], rules: tuple[str, ...]) -> None:
+        assert _facts(uri) == facts
+        assert TransportGuard().findings(transport.leg(uri, target="forze_mongo:t")) == rules
+
+    def test_a_local_plaintext_leg_needs_a_declaration_in_production(self) -> None:
+        derived = transport.leg("mongodb://127.0.0.1/app", target="forze_mongo:t")
+
+        assert TransportGuard(production=True).findings(derived) == (LOCAL_UNDECLARED,)
+
+    def test_a_tls13_floor_is_below_what_pymongo_can_be_told(self) -> None:
+        guard = TransportGuard(policy=TransportPolicy(min_tls=TlsFloor.TLS1_3))
+
+        assert guard.findings(transport.leg("mongodb+srv://c.example/", target="t:x")) == (
+            FLOOR_BELOW,
+        )
+
+    def test_the_leg_carries_hosts_and_never_the_password(self) -> None:
+        derived = transport.leg(_PLAINTEXT, target="forze_mongo:t")
+
+        assert derived.host == "mongo-9921.example"
+        assert "pw-a41f" not in repr(derived)
+
+    @pytest.mark.parametrize(
+        "uri",
+        [
+            "postgres://u:pw-c9@db.example/x",
+            "mongodb://u:pw-c9@db.example/?tlsInsecure=true&tlsAllowInvalidCertificates=true",
+            "mongodb://u:pw-c9@db.example:notaport/",
+        ],
+    )
+    def test_a_string_that_does_not_parse_is_refused_without_its_text(self, uri: str) -> None:
+        with pytest.raises(CoreException) as caught:
+            transport.leg(uri, target="forze_mongo:t")
+
+        assert "pw-c9" not in caught.value.summary
+        assert caught.value.__suppress_context__
+
+
+class TestTheFill:
+    def test_a_ca_file_fills_tls_ca_file_on_a_tls_leg(self) -> None:
+        policy = TransportPolicy(ca_file="/etc/ca.pem")
+
+        assert transport.client_options("mongodb+srv://c.example/", policy) == {
+            "tlsCAFile": "/etc/ca.pem"
+        }
+
+    @pytest.mark.parametrize(
+        "uri",
+        ["mongodb://db.example/", "mongodb://db.example/?tls=true&tlsCAFile=/own.pem"],
+        ids=["plaintext", "own-ca"],
+    )
+    def test_nothing_is_filled_where_tls_is_off_or_a_ca_is_set(self, uri: str) -> None:
+        assert transport.client_options(uri, TransportPolicy(ca_file="/etc/ca.pem")) == {}
+
+    def test_without_a_ca_file_nothing_is_filled(self) -> None:
+        policy = TransportPolicy(min_tls=TlsFloor.TLS1_3)
+
+        assert transport.client_options("mongodb+srv://c.example/", policy) == {}
+
+
+class TestWhereItIsAdmitted:
+    async def test_a_refused_client_is_never_built(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        built = MagicMock()
+        monkeypatch.setattr(client_module, "AsyncMongoClient", built)
+
+        with pytest.raises(CoreException) as caught:
+            await MongoClient().initialize(_PLAINTEXT, db_name="app", transport_guard=_ENFORCING)
+
+        assert caught.value.details == {"target": "forze_mongo:MongoClient", "rules": [PLAINTEXT]}
+        built.assert_not_called()
+
+    async def test_the_client_is_built_with_the_filled_ca(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        built = MagicMock()
+        monkeypatch.setattr(client_module, "AsyncMongoClient", built)
+        guard = TransportGuard(policy=TransportPolicy(ca_file="/etc/ca.pem"))
+        client = MongoClient()
+
+        await client.initialize("mongodb://db.example/?tls=true", db_name="app", transport_guard=guard)
+
+        assert built.call_args.kwargs["tlsCAFile"] == "/etc/ca.pem"
+        assert client.transport_guard is guard
+
+    async def test_the_step_judges_under_its_own_name(self) -> None:
+        step = mongo_lifecycle_step("catalog", uri=_PLAINTEXT, db_name="app")
+        client = MongoClient()
+        ctx = MagicMock()
+        ctx.deps.exists.return_value = True
+        ctx.deps.provide.side_effect = lambda key: _ENFORCING if key.name == "transport.guard" else client
+
+        with pytest.raises(CoreException) as caught:
+            await step.startup(ctx)
+
+        assert caught.value.details["target"] == "forze_mongo:catalog"
+
+    def test_a_tenant_uri_is_its_own_leg(self) -> None:
+        routed = RoutedMongoClient(
+            secrets=MagicMock(),
+            secret_ref_for_tenant={},
+            tenant_provider=lambda: None,
+            database_name_for_tenant=lambda tenant: "app",
+        )
+
+        derived = routed.transport_leg(_PLAINTEXT)
+
+        assert derived.target == "forze_mongo:RoutedMongoClient"
+        assert TransportGuard().findings(derived) == (PLAINTEXT,)
+
+    async def test_the_rotation_verify_client_is_judged_with_the_client_s_guard(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from forze_mongo.adapters import rotation_target as rotation_module
+
+        built = MagicMock()
+        monkeypatch.setattr(rotation_module, "AsyncMongoClient", built)
+        secrets = MagicMock()
+        secrets.resolve_str = AsyncMock(return_value=_PLAINTEXT)
+        client = RoutedMongoClient(
+            secrets=secrets,
+            secret_ref_for_tenant={},
+            tenant_provider=lambda: None,
+            database_name_for_tenant=lambda tenant: "app",
+        )
+        await client.startup(transport_guard=_ENFORCING)
+        target = MongoRotationTarget(secrets=secrets, client=client, user_pair=("app_a", "app_b"))
+
+        with pytest.raises(CoreException) as caught:
+            await target.verify(
+                None, PendingCredential(ref=SecretRef(path="db/pending"), version=SecretVersion(token="v2"))
+            )
+
+        assert caught.value.details["target"] == "forze_mongo:rotation_verify"
+        built.assert_not_called()
