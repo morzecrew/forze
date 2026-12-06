@@ -42,6 +42,7 @@ from forze.base.exceptions import CoreException
 # ----------------------- #
 
 _DETERMINISTIC_SUITE: Final = SuiteId("fzsiv1/aes-256-siv")
+_FORMATS: Final = ("fzev1", "fzec1")
 
 # ....................... #
 
@@ -121,11 +122,12 @@ class CryptoDepsModule:
         """Evidence for the components that cannot report it themselves.
 
         One record per keyring format (``crypto.keyring/fzev1`` and ``crypto.keyring/fzec1``),
-        naming the suite of :attr:`aead`, or none for an AEAD outside the catalogue, with the
-        key backend's data-key size when it reports one, and one per size when it reports
-        several. A record for the deterministic cipher
-        when :attr:`deterministic_root` is set. For a key backend that reports nothing, a
-        presence record that reads ``unknown`` under every requirement it matches. Read from
+        naming the suite of :attr:`aead` and carrying the key backend's data-key size when it
+        reports one, one record per size when it reports several. An AEAD outside the catalogue
+        names no suite and carries the ``unobservable`` limitation, so it reads ``unknown``
+        under any storage requirement. A record for the deterministic cipher when
+        :attr:`deterministic_root` is set. For a key backend that reports nothing, a presence
+        record that reads ``unknown`` under every requirement it matches. Read from
         configuration only.
         """
 
@@ -143,15 +145,19 @@ class CryptoDepsModule:
                 if record.purpose is CryptoPurpose.KEY_WRAP and "key" in record.parameters
             )
         )
+        suites = {encoding: self._aead_suite(chunked=encoding == "fzec1") for encoding in _FORMATS}
+        # An AEAD outside the catalogue names no construction, so it cannot back a pass under
+        # any storage requirement, even one that names no suite.
         records = [
             CryptoEvidence(
                 component=f"crypto.keyring/{encoding}",
                 purpose=CryptoPurpose.AEAD_STORAGE,
                 implementation=type(self.aead).__qualname__,
-                configured_suite=self._aead_suite(chunked=encoding == "fzec1"),
+                configured_suite=suites[encoding],
                 parameters={} if size is None else {"key": size},
+                limitations=frozenset() if suites[encoding] else frozenset({"unobservable"}),
             )
-            for encoding in ("fzev1", "fzec1")
+            for encoding in _FORMATS
             for size in dek_sizes or (None,)
         ]
 
