@@ -17282,7 +17282,7 @@ is, so they refuse nothing they took; its zero-TTL mapping is replaced by D-973)
 checks, twenty-six of the review fixes' and three of D-976's, at least one per new check, were each committed first, applied
 with an asserted replacement, run, and restored with `git checkout --`; each failed at least one
 test. A first run of twenty-seven left eight unseen: one break changed nothing and was rewritten,
-tests for six landed in `3b440d13f`, and one clause no input reaches was dropped in `2872a52aa`
+tests for six landed in `e624fd467`, and one clause no input reaches was dropped in `58330e64b`
 with its break. Every new test function failed before its change or under a break.
 
 ## D-960 — The aliases refuse nothing they accepted before
@@ -17363,7 +17363,7 @@ with its break. Every new test function failed before its change or under a brea
   Under a decrypt TTL shorter than the encrypt TTL, every seal after that point left a copy that
   had already expired, so a write path that decodes the rows it just wrote with no pre-pass (the
   path D-715 names) raised `cipher_not_warm` while the key still sealed. Fixed in commit
-  `6a162421e` by D-964's rule.
+  `4314db3b2` by D-964's rule.
 - **Evidence:** `test_keyring_budget.py::test_a_short_decrypt_ttl_drops_opened_keys_while_the_active_key_seals_on`
   (a seal at 11 under a decrypt TTL of 10 reads back) and
   `::test_each_scope_reads_its_write_back_for_the_decrypt_ttl_from_its_seal`, both paths, all
@@ -17397,7 +17397,7 @@ with its break. Every new test function failed before its change or under a brea
   `LocalKeyManagement` with a static directory) `encrypt_sync` fills a miss inline. That fill
   resolved the key again and always generated a data key. With one TTL the scope's lookup and
   the key expired together, so this never showed; once the lookup expires with the decrypt TTL
-  alone, a sync seal past it dropped a usable active key. Fixed in commit `550b68169`: the fill
+  alone, a sync seal past it dropped a usable active key. Fixed in commit `62095ebfc`: the fill
   takes a cached key the seal fits under, counted as a hit, and retires one it does not fit,
   counted in `budget_rotations`. The fill had never counted that retirement, with one TTL too.
 - **Evidence:** the `[sync]` cases of `test_keyring_budget.py::test_a_short_decrypt_ttl_drops_opened_keys_while_the_active_key_seals_on`
@@ -17519,7 +17519,7 @@ with its break. Every new test function failed before its change or under a brea
   concurrent warms ask the key backend once, and a purge or revoke during that call attaches
   nothing. Purge, revoke, fork and eviction drop it with its key. With no byte bound, or where a
   sync seal fills inline (a sync KMS and a sync directory), no spare is made and nothing changes.
-  Fixed in `0af524cf1`. Raised by a review of the branch.
+  Fixed in `f80037fcf`. Raised by a review of the branch.
 - **Rejected:** a re-warm on `cipher_not_warm` at each caller, as the search snapshot does. The
   sync seals run inside about ten callers across the core and four backends, an update's late
   seal among them, and the retry would also turn into successes the writes that fail today when
@@ -17554,7 +17554,7 @@ with its break. Every new test function failed before its change or under a brea
   A cached copy that already lives longer is kept: an unwrap's copy is the decrypt TTL from the
   unwrap, which asked the key backend, so the cap from the fill does not bind it. The review asked
   for the copy to be written always; keeping the longer one differs only there, where writing it
-  would shorten a copy the key backend vouched for and cost an unwrap. Fixed in `1a2106e69`.
+  would shorten a copy the key backend vouched for and cost an unwrap. Fixed in `dfebc0415`.
   Raised by a review of the branch.
 - **Evidence:** `test_keyring_budget.py::test_a_later_seal_in_the_same_scope_reads_back_for_the_decrypt_ttl_from_it`
   (both paths, red before the change), `::test_a_seal_keeps_the_longer_lived_copy_an_unwrap_left`,
@@ -17576,8 +17576,8 @@ with its break. Every new test function failed before its change or under a brea
   `object.__setattr__` in `src`). A positive TTL under one microsecond still becomes one
   microsecond, the shortest a `timedelta` holds, so `1e-7` keeps a key until the clock moves a
   microsecond where it used to keep it a tenth of one. `dek_ttl_seconds` reads `0.0` for any alias
-  at or under zero. Fixed in `4bd704be3`; the refusal of a negative TTL under the flag, which
-  nothing reaches, dropped in `2872a52aa`. Raised by a review of the branch.
+  at or under zero. Fixed in `5f56f244d`; the refusal of a negative TTL under the flag, which
+  nothing reaches, dropped in `58330e64b`. Raised by a review of the branch.
 - **Evidence:** `test_keyring_budget.py::test_a_ttl_alias_at_or_under_zero_expires_a_key_at_once`
   (0, -1, -1e30 and -inf, under virtual time with no clock move, red before the change),
   `::test_only_the_alias_builds_a_zero_ttl`,
@@ -17600,7 +17600,7 @@ with its break. Every new test function failed before its change or under a brea
   named; there is no scoping regression. The fill now reuses a cached key only when the scope's
   lookup was remembered and its TTL dropped it, the case a decrypt TTL shorter than the encrypt
   TTL creates and D-965 was about. A first seal, an evicted lookup and a repointed key generate a
-  key as on `main`. Fixed in `059df8b44`. Raised by a review of the branch.
+  key as on `main`. Fixed in `26563c2e8`. Raised by a review of the branch.
 - **Evidence:** `test_keyring_budget.py::test_a_sync_seal_whose_lookup_was_evicted_generates_a_key_as_it_always_did`
   (five keys, red before the change), `::test_a_sync_seal_whose_key_was_repointed_generates_one_for_the_new_key`,
   and D-965's `[sync]` cases, unchanged. Two two-scope tests now warm the second scope first, since
@@ -17620,7 +17620,7 @@ with its break. Every new test function failed before its change or under a brea
   `CryptoDepsModule.max_dek_messages` is `int = 2**20` again. An explicit `2**20` cannot be told
   from unset, so only another value beside `budget` is refused, and the default is not forwarded
   to the keyring: `CryptoDepsModule(budget=b, max_dek_messages=2**20)` builds. Fixed in
-  `2b2071a9f`. Raised by a review of the branch.
+  `8018cd5ff`. Raised by a review of the branch.
 - **Evidence:** `test_keyring_budget.py::test_the_aliases_set_after_construction_rebuild_the_budget`,
   `::test_an_alias_set_on_a_keyring_given_a_budget_is_refused` and
   `test_crypto_module.py::test_the_use_alias_reads_its_default_and_only_another_value_conflicts_with_a_budget`,
