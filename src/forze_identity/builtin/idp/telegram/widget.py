@@ -176,9 +176,13 @@ class TelegramWidgetVerifier(TokenVerifierPort):
     def _hash_matches(self, fields: Mapping[str, str], presented_hash: str) -> bool:
         data_check_string = "\n".join(f"{key}={fields[key]}" for key in sorted(fields))
         secret_key = hashlib.sha256(self._bot_token_value().encode()).digest()
-        computed = hmac.new(secret_key, data_check_string.encode(), hashlib.sha256).hexdigest()
+        # Bytes on both sides: a lone surrogate or a non-ASCII hash is a mismatch, not an error.
+        signed = data_check_string.encode("utf-8", "surrogatepass")
+        computed = hmac.new(secret_key, signed, hashlib.sha256).hexdigest()
 
-        return hmac.compare_digest(computed, presented_hash)
+        return hmac.compare_digest(
+            computed.encode(), presented_hash.encode("utf-8", "surrogatepass")
+        )
 
     # ....................... #
 

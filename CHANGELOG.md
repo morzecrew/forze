@@ -21,7 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- ...
+- **An API key or Telegram widget payload with a lone surrogate is refused as invalid,** with `authentication`, by `ApiKeyService`, `LocalApiKeyVerifier` and `TelegramWidgetVerifier`. A non-ASCII widget `hash` is refused the same way.
 
 ### Security
 

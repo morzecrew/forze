@@ -41,8 +41,10 @@ async def test_verify_api_key_miss() -> None:
 
 
 @pytest.mark.asyncio
-async def test_verify_api_key_non_ascii_is_clean_authentication_error() -> None:
-    """Non-ASCII input must yield a clean 401, not a TypeError from compare_digest."""
+@pytest.mark.parametrize("key", ["pässwörd-ключ", "\ud800", "secret\udfff"])
+async def test_verify_api_key_non_ascii_is_clean_authentication_error(key: str) -> None:
+    """Non-ASCII input, a lone surrogate included, must yield a clean 401, not an encoding
+    error or a TypeError from compare_digest."""
 
     config = LocalIdentityConfig.from_mapping(
         {"api_keys": {"secret": {"principal_id": str(_PID)}}},
@@ -50,4 +52,4 @@ async def test_verify_api_key_non_ascii_is_clean_authentication_error() -> None:
     verifier = LocalApiKeyVerifier(config=config)
 
     with pytest.raises(CoreException, match="Invalid API key"):
-        await verifier.verify_api_key(ApiKeyCredentials(key="pässwörd-ключ"))
+        await verifier.verify_api_key(ApiKeyCredentials(key=key))
