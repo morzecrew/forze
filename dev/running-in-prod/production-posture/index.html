@@ -2159,6 +2159,45 @@
   
 </li>
       
+        <li class="md-nav__item">
+  <a href="#crypto-assurance" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Crypto assurance
+      </span>
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Crypto assurance">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#refusals-that-need-no-policy" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Refusals that need no policy
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#evidence-observed-while-running" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Evidence observed while running
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
     </ul>
   
 </nav>
@@ -6846,6 +6885,45 @@
   
 </li>
       
+        <li class="md-nav__item">
+  <a href="#crypto-assurance" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Crypto assurance
+      </span>
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Crypto assurance">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#refusals-that-need-no-policy" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Refusals that need no policy
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#evidence-observed-while-running" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Evidence observed while running
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
     </ul>
   
 </nav>
@@ -7100,17 +7178,8 @@ an emulator on another host without TLS or credentials, so it warns at startup, 
 production posture the boot is refused, named <code>gcp_kms_client</code>, <code>gcs_client</code>, <code>bigquery_client</code>
 or <code>firestore_client</code>. The tenant-routed GCS, BigQuery and Firestore clients report the same
 names.</p>
-<p><code>MockKeyManagement</code>, the test key backend from <code>forze_mock</code>, protects nothing, so under a
-production posture it refuses the boot, named <code>key_management:mock</code>. It is found however it is
-wired: through <code>MockDepsModule</code>, through <code>CryptoDepsModule(kms=...)</code>, or as built <code>Deps</code>. A real
-key backend registered beside <code>MockDepsModule</code> replaces the mock one, and the finding goes with
-it. A demo deployment that holds no real data can write that down with
-<code>Exempt(target="key_management:mock", reason=...)</code>.</p>
-<p><code>MockDepsModule</code> also registers <code>MockDeterministicFieldCipher</code>, which serves equality-searchable
-encrypted fields under a root published in the source. Under a production posture it refuses
-the boot too, named <code>deterministic_cipher:mock</code>, wherever it is wired. A real key backend does
-not replace it: set <code>CryptoDepsModule(deterministic_root=...)</code> beside the mock module, and the
-finding goes with it. A demo deployment exempts both targets.</p>
+<p>The crypto test doubles from <code>forze_mock</code>, and entropy that is not the system's, refuse the
+boot too; <a href="#crypto-assurance">Crypto assurance</a> lists them.</p>
 <p>A Postgres document route that no startup step validates against its table is a finding too,
 named <code>postgres_document:&lt;route&gt;</code>. With a spec registry, forze validates its own tables by
 default; your routes need <code>PostgresLifecycleModule(documents=..., specs=...)</code>, as
@@ -7127,6 +7196,112 @@ context resolved from the runtime's <code>scope_deps</code>. A context built wit
     <span class="n">posture</span><span class="o">=</span><span class="n">posture</span><span class="p">,</span>
 <span class="p">)</span>
 </code></pre></div>
+<h2 id="crypto-assurance">Crypto assurance<a class="headerlink" href="#crypto-assurance" title="Permanent link">&para;</a></h2>
+<p>A crypto policy says what the deployment requires of its cryptography, purpose by purpose:
+256-bit keys for stored values, key-encryption keys that never leave a remote service. Each
+component reports <strong>evidence</strong> about itself: the suite it is configured with, where its keys
+live, how it knows. When the deps registry freezes, at boot, every requirement is judged against
+every component that matches it, and each pair yields one <strong>finding</strong>: <code>pass</code>, <code>fail</code>, <code>unknown</code>
+or <code>not_applicable</code>. The policy is met only when every finding passes or does not apply. There is
+no score, and <code>unknown</code> never counts as a pass.</p>
+<div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">forze.application.contracts.crypto</span><span class="w"> </span><span class="kn">import</span> <span class="n">COMPATIBLE</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">forze.application.execution</span><span class="w"> </span><span class="kn">import</span> <span class="n">CryptoDepsModule</span>
+
+<span class="n">crypto</span> <span class="o">=</span> <span class="n">CryptoDepsModule</span><span class="p">(</span><span class="n">kms</span><span class="o">=</span><span class="n">kms</span><span class="p">,</span> <span class="n">directory</span><span class="o">=</span><span class="n">directory</span><span class="p">,</span> <span class="n">required_crypto</span><span class="o">=</span><span class="n">COMPATIBLE</span><span class="p">)</span>
+</code></pre></div>
+<p><code>required_crypto</code> defaults to <code>None</code>, which registers, judges and logs nothing; the
+<a href="#refusals-that-need-no-policy">refusals that need no policy</a> apply either way. It is
+independent of <code>required_reach</code> and of each route's <code>required_encryption</code>; the
+<a href="../../identity-tenancy-enc/encryption/#coverage-reach-and-assurance">three axes</a> never stand in
+for one another.</p>
+<p><strong>Report or enforce.</strong> A policy in <code>report</code> mode logs each finding that does not pass, once, when
+the registry freezes, and refuses nothing. In <code>enforce</code> mode each <code>fail</code> and <code>unknown</code> finding is
+also a posture finding, named <code>crypto:&lt;requirement&gt;:&lt;component&gt;</code>, or <code>crypto:&lt;requirement&gt;</code> when
+no component reports that purpose at all:</p>
+<div class="highlight"><pre><span></span><code>crypto:key_wrap:crypto.kms: fail: custody_below_minimum under crypto policy app/1
+</code></pre></div>
+<p><code>COMPATIBLE</code> is a report-mode preset that asks only what forze's own constructions already give.
+What it logs is what cannot be seen or what disagrees: a key backend that reports nothing, a
+purpose no component fully reports yet, a data-key size other than its suite's, a test double.
+A preset is a bundle of requirements, not a ranking. To move to enforcement, read what
+<code>COMPATIBLE</code> logs, write the requirements you need into a <code>CryptoPolicy</code> of your own in
+<code>report</code> mode, fix or exempt what it finds, then set <code>mode="enforce"</code>:</p>
+<div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">forze.application.contracts.crypto</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
+    <span class="n">CryptoPolicy</span><span class="p">,</span>
+    <span class="n">CryptoPurpose</span><span class="p">,</span>
+    <span class="n">CryptoRequirement</span><span class="p">,</span>
+    <span class="n">KeyCustody</span><span class="p">,</span>
+<span class="p">)</span>
+
+<span class="n">policy</span> <span class="o">=</span> <span class="n">CryptoPolicy</span><span class="p">(</span>
+    <span class="n">name</span><span class="o">=</span><span class="s2">"app/1"</span><span class="p">,</span>
+    <span class="n">mode</span><span class="o">=</span><span class="s2">"report"</span><span class="p">,</span>  <span class="c1"># "enforce" once the log is clean</span>
+    <span class="n">requirements</span><span class="o">=</span><span class="p">(</span>
+        <span class="n">CryptoRequirement</span><span class="p">(</span>
+            <span class="nb">id</span><span class="o">=</span><span class="s2">"key_wrap"</span><span class="p">,</span>
+            <span class="n">purpose</span><span class="o">=</span><span class="n">CryptoPurpose</span><span class="o">.</span><span class="n">KEY_WRAP</span><span class="p">,</span>
+            <span class="n">minimum_custody</span><span class="o">=</span><span class="n">KeyCustody</span><span class="o">.</span><span class="n">REMOTE</span><span class="p">,</span>
+        <span class="p">),</span>
+    <span class="p">),</span>
+<span class="p">)</span>
+</code></pre></div>
+<p>A green assessment means the declared requirements are met by the reported evidence, and no
+more. A component that cannot describe itself, such as a key backend of your own, reads
+<code>unknown</code> under every requirement it matches; exempting its target, with the reason, is how a
+deployment accepts that. The frozen registry keeps the whole assessment, every record and every
+finding, as <code>crypto_assessment</code>; without a policy it holds the records and no findings.</p>
+<p>Key backends and the deterministic cipher report however they are wired. The keyring's two
+records come from <code>CryptoDepsModule</code> itself, so give the runtime the module, not the <code>Deps</code> it
+builds: wired as built <code>Deps</code>, the keyring reports nothing yet, a requirement on stored values
+reads <code>unknown</code>, and <code>enforce</code> mode refuses the boot.</p>
+<h3 id="refusals-that-need-no-policy">Refusals that need no policy<a class="headerlink" href="#refusals-that-need-no-policy" title="Permanent link">&para;</a></h3>
+<p>These are raised whenever the registry freezes, with or without <code>required_crypto</code>, and refused
+under a production posture like any other finding:</p>
+<table>
+<thead>
+<tr>
+<th>Target</th>
+<th>Raised when</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>crypto:synthetic:&lt;component&gt;</code></td>
+<td>A test double reports the component: <code>MockKeyManagement</code> as <code>crypto:synthetic:crypto.kms</code>, <code>MockDeterministicFieldCipher</code> as <code>crypto:synthetic:crypto.deterministic</code>. Found however they are wired: through <code>MockDepsModule</code>, <code>CryptoDepsModule(kms=...)</code> or built <code>Deps</code>.</td>
+</tr>
+<tr>
+<td><code>crypto:entropy.secret</code></td>
+<td>The source of durable secrets at freeze is not the system CSPRNG, as inside <code>bind_secret_entropy(...)</code>.</td>
+</tr>
+<tr>
+<td><code>crypto:entropy.replayable</code></td>
+<td>The replayable entropy source at freeze is a <code>SeededEntropySource</code>.</td>
+</tr>
+<tr>
+<td><code>crypto:review_required:&lt;suite&gt;</code></td>
+<td>The policy or any evidence names a suite this release does not yet consider reviewed for production. No <code>Exempt</code> lifts it.</td>
+</tr>
+</tbody>
+</table>
+<p>A real key backend registered beside <code>MockDepsModule</code> replaces the mock one, and the finding
+goes with it; the mock deterministic cipher goes when <code>CryptoDepsModule(deterministic_root=...)</code>
+is set beside the mock module. A demo deployment that holds no real data exempts both targets. A
+secret entropy source of your own, such as a hardware generator, boots in production only
+through an <code>Exempt</code>. The entropy checks read the context at freeze, so they catch a binding
+left in place at boot, not one made later.</p>
+<p>An <code>Exempt</code> naming a <code>crypto:review_required:</code> target has no effect, and the posture logs a
+warning saying so. No suite in this release awaits review.</p>
+<h3 id="evidence-observed-while-running">Evidence observed while running<a class="headerlink" href="#evidence-observed-while-running" title="Permanent link">&para;</a></h3>
+<p>Some evidence exists only once traffic flows, such as the group a TLS connection negotiated.
+With a policy, <code>CryptoDepsModule</code> registers an in-memory ledger for it under
+<code>CryptoEvidenceDepKey</code>. A component records what it observed, and the record stops counting
+<code>evidence_ttl</code> after it was observed (15 minutes by default) unless the component observes
+again. Where an operation needs the property, <code>ensure_evidence(policy, ledger, component=...,
+purpose=..., scope=...)</code> judges the current record. In <code>enforce</code> mode it raises <code>unavailable</code>
+(<code>core.crypto.evidence_unknown</code>) for a record that is absent, expired or unknown, and
+<code>validation</code> (<code>core.crypto.policy_denied</code>) for one that fails; only that operation is refused,
+and readiness is untouched. Each component that does not pass is logged once. No forze component
+records into the ledger yet.</p>
 <div class="admonition warning">
 <p class="admonition-title">Adopting a posture can refuse a deployment that boots today</p>
 <p>That is the point, and it is still a break. Run <code>check_wiring</code> with the posture in CI first,

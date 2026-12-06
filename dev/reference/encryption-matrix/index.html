@@ -7342,6 +7342,8 @@ observed at runtime.</p>
 <th>Construction</th>
 <th>Purpose</th>
 <th>Primitive and strength</th>
+<th>Suite</th>
+<th>Leakage</th>
 </tr>
 </thead>
 <tbody>
@@ -7349,34 +7351,58 @@ observed at runtime.</p>
 <td>Envelope AEAD</td>
 <td><code>aead_storage</code></td>
 <td>AES-256-GCM by default, or ChaCha20-Poly1305 (<code>CryptoDepsModule(aead=...)</code>). A 32-byte data key from the <abbr title="Key Management Service">KMS</abbr> backend, a fresh 96-bit random nonce per seal, a 128-bit tag. AES-GCM seals only under a 32-byte key, and still opens values written under a 16- or 24-byte key.</td>
+<td><code>fzev1/aes-256-gcm</code> or <code>fzev1/chacha20-poly1305</code></td>
+<td>length</td>
 </tr>
 <tr>
 <td>Chunked envelope AEAD</td>
 <td><code>aead_storage</code></td>
 <td>The envelope AEAD per chunk, each chunk bound to its index and to whether it is the last, so reordering and truncation fail to open.</td>
+<td><code>fzec1/aes-256-gcm</code> or <code>fzec1/chacha20-poly1305</code></td>
+<td>length</td>
 </tr>
 <tr>
 <td>Field SIV</td>
 <td><code>deterministic</code></td>
 <td>AES-256-SIV under a 64-byte key per tenant and field, derived by HKDF-SHA256 from a <code>deterministic_root</code> of at least 32 bytes.</td>
+<td><code>fzsiv1/aes-256-siv</code></td>
+<td>equality, length</td>
 </tr>
 <tr>
 <td>SQLite refs</td>
 <td><code>deterministic</code>, <code>mac</code></td>
 <td>A row's id is sealed by AES-SIV and a counter's key is an HMAC-SHA256, both under a 32-byte key the file keeps sealed by the keyring. With a 32-byte key, AES-SIV is AES-128-SIV.</td>
+<td>none</td>
+<td>equality</td>
 </tr>
 <tr>
 <td>Cursor cipher</td>
 <td><code>aead_storage</code>, <code>kdf</code></td>
 <td>The envelope AEAD (AES-256-GCM by default) under a 32-byte key derived as SHA-256 of the static <code>secret</code> (at least 32 bytes) and a fixed label. No <abbr title="Key Management Service">KMS</abbr> is involved.</td>
+<td>none</td>
+<td>length</td>
 </tr>
 <tr>
 <td>Key wrap</td>
 <td><code>key_wrap</code></td>
 <td>The data key is wrapped by the backend's KEK. AWS <abbr title="Key Management Service">KMS</abbr>, Google Cloud <abbr title="Key Management Service">KMS</abbr>, Yandex Cloud <abbr title="Key Management Service">KMS</abbr> and Vault Transit hold the KEK themselves. <code>LocalKeyManagement</code> wraps with AES-256-GCM under an HKDF-SHA256 subkey of a 32-byte master key, with a fresh 32-byte salt per wrap.</td>
+<td><code>kms/local-v2</code> for <code>LocalKeyManagement</code>; none for a remote backend, whose KEK algorithm is the provider's</td>
+<td>none</td>
 </tr>
 </tbody>
 </table>
+<p><strong>Suite</strong> is the catalogued id a construction reports as
+<a href="../../running-in-prod/production-posture/#crypto-assurance">crypto evidence</a>; <code>none</code> means the
+construction has no catalogued suite. <strong>Leakage</strong> is what the
+output reveals by construction. Searchable fields reveal which values are equal. A scope that must
+not reveal that forbids searchable encryption with a requirement on the <code>deterministic</code> purpose
+that permits no suite:</p>
+<div class="highlight"><pre><span></span><code><span class="n">CryptoRequirement</span><span class="p">(</span>
+    <span class="nb">id</span><span class="o">=</span><span class="s2">"no-equality-leak"</span><span class="p">,</span>
+    <span class="n">purpose</span><span class="o">=</span><span class="n">CryptoPurpose</span><span class="o">.</span><span class="n">DETERMINISTIC</span><span class="p">,</span>
+    <span class="n">permitted_suites</span><span class="o">=</span><span class="nb">frozenset</span><span class="p">(),</span>
+<span class="p">)</span>
+</code></pre></div>
 <ul>
 <li><strong>Server-side encryption</strong> is the storage backend's own, set per route — <code>S3StorageConfig.sse</code>
   (<abbr title="Server-Side Encryption">SSE</abbr>-S3 or <abbr title="Server-Side Encryption">SSE</abbr>-<abbr title="Key Management Service">KMS</abbr>) or <code>GCSStorageConfig.kms_key_name</code> (<abbr title="Customer-Managed Encryption Keys">CMEK</abbr>). Forze passes the setting to

@@ -12015,6 +12015,15 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 <p><strong>Crypto suite and assurance types.</strong> A fixed catalogue gives each forze construction and TLS group a suite id and a wire code; <code>KeyIdentity</code> names one resolved key version; <code>CryptoPolicy</code>, the report-mode <code>COMPATIBLE</code> preset and <code>assess()</code> judge evidence against requirements. Nothing is wired into a runtime yet.</p>
 </li>
 <li>
+<p><strong><code>CryptoDepsModule(required_crypto=...)</code> judges crypto evidence at boot.</strong> Key backends and <code>CryptoDepsModule</code> report suite, custody and data-key size, kept as <code>crypto_assessment</code>. In <code>enforce</code> mode each finding that does not pass is a posture finding; <code>COMPATIBLE</code> only logs.</p>
+</li>
+<li>
+<p><strong>A ledger for crypto evidence observed at runtime.</strong> With a policy, <code>CryptoDepsModule</code> registers <code>InMemoryCryptoEvidenceLedger</code> under <code>CryptoEvidenceDepKey</code>, expiring records after <code>evidence_ttl</code>; in enforce mode <code>ensure_evidence()</code> refuses an operation whose record is absent, expired, unknown or failing.</p>
+</li>
+<li>
+<p><strong><code>WiringFinding(exemptable=False)</code> marks a finding no <code>Exempt</code> lifts.</strong> A production posture refuses it even when an exemption names it, and logs that the exemption had no effect. Existing findings stay exemptable.</p>
+</li>
+<li>
 <p><strong>ML-DSA keys and a native self-test.</strong> <code>MlDsaSigningKey</code> and <code>MlDsaVerifyingKey</code> sign and verify ML-DSA-44, 65 and 87, with a context or over an external mu, and export only the seed. <code>native_self_test()</code> reports which post-quantum primitives <code>cryptography</code> runs; <code>ensure_native()</code> refuses the rest.</p>
 </li>
 <li>
@@ -12029,6 +12038,9 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 </ul>
 <h3 id="changed">Changed<a class="headerlink" href="#changed" title="Permanent link">&para;</a></h3>
 <ul>
+<li>
+<p><strong>A production posture refuses crypto test doubles as <code>crypto:synthetic:&lt;component&gt;</code>, and custom or seeded entropy at boot.</strong> <strong>Breaking:</strong> exempt <code>crypto:synthetic:crypto.kms</code> and <code>crypto:synthetic:crypto.deterministic</code> in place of <code>key_management:mock</code> and <code>deterministic_cipher:mock</code>.</p>
+</li>
 <li>
 <p><strong>The core needs <code>cryptography</code> 50 or later,</strong> up from 44.0.1: the first release line whose wheels run ML-KEM and ML-DSA and compute an external mu incrementally. <strong>Breaking</strong> for an app that pins <code>cryptography</code> below 50: raise the pin to 50 or later.</p>
 </li>

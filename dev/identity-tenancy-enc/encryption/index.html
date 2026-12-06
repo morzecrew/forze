@@ -2090,6 +2090,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Declaring a minimum">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#coverage-reach-and-assurance" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Coverage, reach and assurance
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -7077,6 +7094,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Declaring a minimum">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#coverage-reach-and-assurance" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Coverage, reach and assurance
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -7325,9 +7359,10 @@ run the full field-encryption path — declared fields are sealed in <code>MockS
 and every read decrypts, with the real <code>Keyring</code> enforcing the same key-ownership
 policy as production. That makes the mock's <em>policy</em> conformant; it does not make
 a mock-backed deployment secure. A <a href="../../running-in-prod/production-posture/">production posture</a>
-refuses a boot that wires it, named <code>key_management:mock</code>, and refuses the mock
+refuses a boot that wires it, named <code>crypto:synthetic:crypto.kms</code>, and refuses the mock
 module's <code>MockDeterministicFieldCipher</code> for searchable fields, named
-<code>deterministic_cipher:mock</code>, unless <code>CryptoDepsModule(deterministic_root=...)</code> replaces it.</p>
+<code>crypto:synthetic:crypto.deterministic</code>, unless <code>CryptoDepsModule(deterministic_root=...)</code>
+replaces it.</p>
 </div>
 <h2 id="where-data-gets-encrypted">Where data gets encrypted<a class="headerlink" href="#where-data-gets-encrypted" title="Permanent link">&para;</a></h2>
 <p>Each surface opts in independently, declaring its own coverage. You encrypt only
@@ -7567,6 +7602,42 @@ never per request:</p>
 <p>A spec that forgot to mark a field, or a storage route left in the clear, fails
 to wire instead of quietly persisting plaintext. Leave it unset (the default)
 and nothing is enforced — coverage stays opt-in per spec.</p>
+<h3 id="coverage-reach-and-assurance">Coverage, reach and assurance<a class="headerlink" href="#coverage-reach-and-assurance" title="Permanent link">&para;</a></h3>
+<p>Three declarations constrain encryption, and none stands in for another:</p>
+<table>
+<thead>
+<tr>
+<th>Axis</th>
+<th>Asks</th>
+<th>Declared by</th>
+<th>Checked</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Coverage</td>
+<td>how much of a stored value is sealed: <code>none</code>, <code>field</code> or <code>envelope</code></td>
+<td><code>required_encryption</code> on each integration's deps module</td>
+<td>per route, at wiring</td>
+</tr>
+<tr>
+<td>Reach</td>
+<td>who can unwrap a message payload: <code>none</code>, <code>at_rest</code> or <code>end_to_end</code></td>
+<td><code>required_reach</code> on <code>CryptoDepsModule</code></td>
+<td>per outbox and transport route, at resolve</td>
+</tr>
+<tr>
+<td>Assurance</td>
+<td>which constructions, key custody and evidence each crypto purpose meets</td>
+<td><code>required_crypto</code> on <code>CryptoDepsModule</code></td>
+<td>once, when the deps registry freezes</td>
+</tr>
+</tbody>
+</table>
+<p>Coverage and reach are ordered floors. Assurance is not: a requirement on 256-bit keys and one
+on key custody are not comparable, so a policy is a set of independent requirements met only
+when every one is. Its findings, report and enforce modes, and the refusals it adds are in
+<a href="../../running-in-prod/production-posture/#crypto-assurance">Production posture → Crypto assurance</a>.</p>
 <h2 id="per-tenant-keys-byok">Per-tenant keys (<abbr title="Bring Your Own Key">BYOK</abbr>)<a class="headerlink" href="#per-tenant-keys-byok" title="Permanent link">&para;</a></h2>
 <p>Stronger isolation gives each tenant its own KEK, so one tenant's data is
 unreadable with another's key — and a tenant can supply or revoke their own.

@@ -7212,7 +7212,8 @@ with more than one rendered response.</p>
 <h2 id="crypto-codes">Crypto codes<a class="headerlink" href="#crypto-codes" title="Permanent link">&para;</a></h2>
 <p><code>core.crypto.*</code> names cryptographic operations and crypto policy. A refusal saying that a
 network leg may not carry data is not in this family, even when a crypto requirement caused
-it. The codes from suite lookups, crypto policies and the post-quantum primitives:</p>
+it. The codes from suite lookups, crypto policies, evidence checks and the post-quantum
+primitives:</p>
 <table>
 <thead>
 <tr>
@@ -7230,7 +7231,7 @@ it. The codes from suite lookups, crypto policies and the post-quantum primitive
 <tr>
 <td><code>core.crypto.policy_denied</code></td>
 <td><code>validation</code></td>
-<td><code>CryptoPolicy.require</code>, when the policy does not let the operation use the suite</td>
+<td><code>CryptoPolicy.require</code>, when the policy does not let the operation use the suite; <code>ensure_evidence()</code> in enforce mode, when the component's current evidence fails a requirement</td>
 </tr>
 <tr>
 <td><code>core.crypto.key_purpose_mismatch</code></td>
@@ -7238,9 +7239,14 @@ it. The codes from suite lookups, crypto policies and the post-quantum primitive
 <td><code>CryptoPolicy.require(..., key=...)</code>, when the key's purpose, or its algorithm where known, does not match the suite</td>
 </tr>
 <tr>
+<td><code>core.crypto.evidence_unknown</code></td>
+<td><code>unavailable</code></td>
+<td><code>ensure_evidence()</code> in enforce mode, when the component's current evidence is absent, expired or <code>unknown</code> under a requirement</td>
+</tr>
+<tr>
 <td><code>core.crypto.policy_declaration</code></td>
 <td><code>configuration</code></td>
-<td>building a <code>CryptoRequirement</code>, <code>CryptoPolicy</code> or <code>CryptoEvidence</code> that is malformed (an uncatalogued suite, repeated requirement ids, a legacy allowance without a date and an owner, a suite both permitted and legacy, a naive <code>legacy_allowed_until</code>, <code>observed_at</code> or <code>expires_at</code>, an unknown mode or limitation), or calling <code>assess()</code> with a naive <code>now</code></td>
+<td>building a <code>CryptoRequirement</code>, <code>CryptoPolicy</code> or <code>CryptoEvidence</code> that is malformed (an uncatalogued suite, repeated requirement ids, a legacy allowance without a date and an owner, a suite both permitted and legacy, a naive <code>legacy_allowed_until</code>, <code>observed_at</code> or <code>expires_at</code>, an unknown mode or limitation), calling <code>assess()</code> with a naive <code>now</code>, or freezing deps that register something other than a <code>CryptoPolicy</code> under <code>CryptoPolicyDepKey</code></td>
 </tr>
 <tr>
 <td><code>core.crypto.native_unsupported</code></td>

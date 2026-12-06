@@ -7437,6 +7437,49 @@ keeps working while the <abbr title="Key Management Service">KMS</abbr> is locke
 </tr>
 </tbody>
 </table>
+<p>What each backend reports as <a href="../../running-in-prod/production-posture/#crypto-assurance">crypto evidence</a>,
+read from its configuration alone, with no call to the provider. Every record is at level
+<code>configured</code>, and none claims <code>hardware</code> custody.</p>
+<table>
+<thead>
+<tr>
+<th>Backend</th>
+<th>Custody</th>
+<th>Suite</th>
+<th>Data-key size</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>AWS, Google Cloud, Yandex Cloud <abbr title="Key Management Service">KMS</abbr></td>
+<td><code>remote</code></td>
+<td>none: the KEK's algorithm is the provider's</td>
+<td><code>dek_bytes</code></td>
+</tr>
+<tr>
+<td>Vault Transit</td>
+<td><code>remote</code></td>
+<td>none</td>
+<td>not reported; Transit fixes it</td>
+</tr>
+<tr>
+<td><code>LocalKeyManagement</code>, <code>LockableKeyManagement</code></td>
+<td><code>software</code></td>
+<td><code>kms/local-v2</code></td>
+<td>32 bytes</td>
+</tr>
+<tr>
+<td><code>MockKeyManagement</code></td>
+<td><code>none</code>, reported as a test double</td>
+<td>none</td>
+<td>not reported</td>
+</tr>
+</tbody>
+</table>
+<p>A backend of your own reports nothing, so <code>CryptoDepsModule</code> reports it as present and
+unobservable, which reads <code>unknown</code> under every requirement it matches. The keyring's records
+carry the data-key size the backend reports, so a size other than the AEAD's 32 bytes fails a
+requirement on stored values.</p>
 <p>What a <code>KeyRef.key_id</code> names, per provider:</p>
 <table>
 <thead>
