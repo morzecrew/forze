@@ -755,16 +755,6 @@ owner = "forze_gcs"
 note = "Routed-client pool dedup key."
 
 [[site]]
-path = "src/forze_identity/authn/adapters/recovery_codes.py"
-function = "RecoveryCodesAdapter._match"
-primitives = ["hmac.compare_digest"]
-purpose = "mac"
-algorithm = "constant-time compare of HMAC-SHA256 digests, run for every entry"
-strength = "pepper of at least 32 bytes"
-protocol_fixed = false
-owner = "forze_identity"
-
-[[site]]
 path = "src/forze_identity/authn/adapters/webauthn.py"
 function = "WebAuthnAdapter._attest"
 primitives = ["fido2.cbor.decode", "fido2.cbor.encode", "fido2.webauthn.AttestationObject"]
@@ -887,14 +877,14 @@ owner = "forze_identity"
 
 [[site]]
 path = "src/forze_identity/authn/services/_hmac_token.py"
-function = "HmacTokenService.calculate_token_digest"
+function = "HmacTokenService._mac"
 primitives = ["hashlib.sha256", "hmac.new"]
 purpose = "mac"
-algorithm = "HMAC-SHA256 over the decoded token bytes"
+algorithm = "HMAC-SHA256 over the decoded token bytes, under each pepper of the ring"
 strength = "pepper of at least 32 bytes"
 protocol_fixed = false
-owner = "forze_identity"
-note = "Refresh, challenge, reset and invite tokens are stored as this digest."
+owner = "RFC 0110"
+note = "Challenge, reset and invite tokens are stored as this digest: bare hex under the unnamed pepper, '<id>:<hex>' under a named one."
 
 [[site]]
 path = "src/forze_identity/authn/services/_hmac_token.py"
@@ -910,13 +900,14 @@ note = "MIN_TOKEN_BYTES = 16; every shipped default is 32."
 
 [[site]]
 path = "src/forze_identity/authn/services/_hmac_token.py"
-function = "HmacTokenService.verify_token"
+function = "PepperRing.verify"
 primitives = ["hmac.compare_digest"]
 purpose = "mac"
-algorithm = "constant-time compare of HMAC-SHA256 digests"
+algorithm = "constant-time compare of a stored HMAC-SHA256 digest with the one made under the pepper its tag names"
 strength = "pepper of at least 32 bytes"
 protocol_fixed = false
-owner = "forze_identity"
+owner = "RFC 0110"
+note = "The one comparison behind verify_token, verify_key and the recovery-code scan; an unknown tag, or a bare digest with no unnamed pepper, compares as no match."
 
 [[site]]
 path = "src/forze_identity/authn/services/access_token.py"
@@ -975,13 +966,13 @@ owner = "forze_identity"
 
 [[site]]
 path = "src/forze_identity/authn/services/api_key.py"
-function = "ApiKeyService.calculate_key_digest"
+function = "ApiKeyService._mac"
 primitives = ["hashlib.sha256", "hmac.new"]
 purpose = "mac"
-algorithm = "HMAC-SHA256 over the key's UTF-8 text"
+algorithm = "HMAC-SHA256 over the key's UTF-8 text, under each pepper of the ring"
 strength = "pepper of at least 32 bytes"
 protocol_fixed = false
-owner = "forze_identity"
+owner = "RFC 0110"
 
 [[site]]
 path = "src/forze_identity/authn/services/api_key.py"
@@ -994,16 +985,6 @@ protocol_fixed = false
 findings = ["short-floor"]
 owner = "RFC 0110"
 note = "The same MIN_TOKEN_BYTES floor as the HMAC tokens."
-
-[[site]]
-path = "src/forze_identity/authn/services/api_key.py"
-function = "ApiKeyService.verify_key"
-primitives = ["hmac.compare_digest"]
-purpose = "mac"
-algorithm = "constant-time compare of HMAC-SHA256 digests"
-strength = "pepper of at least 32 bytes"
-protocol_fixed = false
-owner = "forze_identity"
 
 [[site]]
 path = "src/forze_identity/authn/services/password.py"
@@ -1037,13 +1018,13 @@ owner = "forze_identity"
 
 [[site]]
 path = "src/forze_identity/authn/services/recovery_codes.py"
-function = "RecoveryCodeService.digest"
+function = "RecoveryCodeService._mac"
 primitives = ["hashlib.sha256", "hmac.new"]
 purpose = "mac"
-algorithm = "HMAC-SHA256 over the normalized code"
+algorithm = "HMAC-SHA256 over the normalized code, under each pepper of the ring"
 strength = "pepper of at least 32 bytes"
 protocol_fixed = false
-owner = "forze_identity"
+owner = "RFC 0110"
 
 [[site]]
 path = "src/forze_identity/authn/services/recovery_codes.py"
@@ -1057,18 +1038,19 @@ owner = "forze_identity"
 
 [[site]]
 path = "src/forze_identity/authn/services/refresh_token.py"
-function = "RefreshTokenService.calculate_bound_token_digest"
+function = "RefreshTokenService._bound_mac"
 primitives = ["hashlib.sha256", "hmac.new"]
 purpose = "mac"
-algorithm = "K = HMAC-SHA256(pepper, label); HMAC-SHA256(K, framed audience || token digest)"
+algorithm = "K = HMAC-SHA256(pepper, label); HMAC-SHA256(K, framed audience || raw token digest)"
 strength = "pepper of at least 32 bytes"
 protocol_fixed = false
 findings = ["hash-as-kdf"]
 owner = "RFC 0110"
+note = "Sessions are stored as this digest; K is derived from the secret of each pepper of the ring, and only the stored value carries the pepper's tag."
 
 [[site]]
 path = "src/forze_identity/authn/services/refresh_token.py"
-function = "RefreshTokenService.calculate_token_digest"
+function = "RefreshTokenService._mac"
 primitives = ["hashlib.sha256", "hmac.new"]
 purpose = "mac"
 algorithm = "K = HMAC-SHA256(pepper, label); HMAC-SHA256(K, random '.' context segment)"
@@ -1192,8 +1174,8 @@ path = "src/forze_identity/authn/services/webauthn.py"
 function = "_keyed"
 primitives = ["hashlib.sha256", "hmac.new"]
 purpose = "mac"
-algorithm = "HMAC-SHA256 under the pepper over label, login and extras"
-strength = "pepper of at least 32 bytes"
+algorithm = "HMAC-SHA256 under the handle key over label, login and extras"
+strength = "key of at least 32 bytes: webauthn_handle_key, or the challenge pepper's active secret"
 protocol_fixed = false
 owner = "forze_identity"
 note = "A keyed PRF for user handles and decoy credential ids."
@@ -1204,7 +1186,7 @@ function = "hinted_credential_ids"
 primitives = ["cryptography.hazmat.primitives.hashes.SHA256", "cryptography.hazmat.primitives.kdf.hkdf.HKDF"]
 purpose = "kdf"
 algorithm = "HKDF-SHA256, no salt, info 'forze:webauthn', length picked per decoy"
-strength = "keyed by a 32-byte HMAC-SHA256 output under the pepper"
+strength = "keyed by a 32-byte HMAC-SHA256 output under the handle key"
 protocol_fixed = false
 owner = "forze_identity"
 note = "Decoy credential ids for logins with no passkey."

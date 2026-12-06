@@ -1,4 +1,3 @@
-import hmac
 from collections.abc import Sequence
 from typing import final
 from uuid import UUID
@@ -38,8 +37,8 @@ class RecoveryCodesAdapter(RecoveryCodesPort):
     """Recovery codes as one document per principal holding the codes' keyed digests.
 
     Generating replaces the set, so the old codes stop working at once. Spending a code
-    compares its digest with every entry in constant time, with no early exit, and marks the
-    match used with a revision-checked write.
+    compares it with every entry in constant time, with no early exit, each under the pepper the
+    entry's digest names, and marks the match used with a revision-checked write.
     """
 
     codes_svc: RecoveryCodeService
@@ -112,13 +111,11 @@ class RecoveryCodesAdapter(RecoveryCodesPort):
     # ....................... #
 
     async def consume(self, principal_id: UUID, code: str) -> None:
-        digest = self.codes_svc.digest(code)
-
         # Read again once on a stale write: a concurrent use of another code is not a
         # failure of this one. A second stale write propagates as the conflict it is.
         for attempt in range(2):
             codes = await self._set(principal_id)
-            index = self._match(codes, digest)
+            index = self._match(codes, code)
 
             if codes is None or index is None:
                 raise exc.authentication("Invalid recovery code", code="invalid_credentials")
@@ -147,18 +144,17 @@ class RecoveryCodesAdapter(RecoveryCodesPort):
                 details={"remaining": str(sum(e.used_at is None for e in entries))},
             )
 
-    @staticmethod
-    def _match(codes: ReadRecoveryCodeSet | None, digest: str | None) -> int | None:
-        """The index of the unused entry *digest* matches, every entry compared."""
+    def _match(self, codes: ReadRecoveryCodeSet | None, code: str) -> int | None:
+        """The index of the unused entry *code* matches, every entry compared."""
 
-        if codes is None or digest is None:
+        if codes is None:
             return None
 
         index: int | None = None
 
         for i, entry in enumerate(codes.codes):
-            # compare_digest runs for every entry; only then is the entry's state read.
-            if hmac.compare_digest(entry.digest, digest) and entry.used_at is None:
+            # The comparison runs for every entry; only then is the entry's state read.
+            if self.codes_svc.verify(code, entry.digest) and entry.used_at is None:
                 index = i
 
         return index

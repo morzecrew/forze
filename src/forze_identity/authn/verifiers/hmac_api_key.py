@@ -60,15 +60,15 @@ class HmacApiKeyVerifier(ApiKeyVerifierPort):
         self,
         credentials: ApiKeyCredentials,
     ) -> VerifiedAssertion:
-        digest = self.api_key_svc.calculate_key_digest(credentials.key)
+        digests = self.api_key_svc.candidate_digests(credentials.key)
 
         account: ReadApiKeyAccount | CachedApiKey | None
 
         if self.revocation is None:
-            account = await find_api_key_account_by_key_hash(self.ak_qry, digest)
+            account = await find_api_key_account_by_key_hash(self.ak_qry, digests)
 
         else:
-            account = await self.revocation.find(digest)
+            account = await self.revocation.find(*digests)
 
         if account is None or not account.is_active:
             raise exc.authentication("API key account not found")
@@ -94,7 +94,7 @@ class HmacApiKeyVerifier(ApiKeyVerifierPort):
         # The request now authenticates with this key, not with any token verified before; an
         # issue that follows re-reads the key's row when its state may have answered.
         remember_admitted_api_key(
-            AdmittedApiKey(principal_id=account.principal_id, digest=digest)
+            AdmittedApiKey(principal_id=account.principal_id, digest=account.key_hash)
             if self.revocation is not None
             else None,
             fresh=(

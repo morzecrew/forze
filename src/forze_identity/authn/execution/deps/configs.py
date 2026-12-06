@@ -20,6 +20,7 @@ from ...services import (
     InviteTokenService,
     PasswordConfig,
     PasswordService,
+    PepperRing,
     RecoveryCodeService,
     RefreshTokenConfig,
     RefreshTokenService,
@@ -28,9 +29,17 @@ from ...services import (
     RevocationStates,
     SignerPort,
 )
+from ...services._hmac_token import as_pepper_ring
 from ...services.constants import MIN_SECRET_BYTES
 
 # ----------------------- #
+
+
+def _ring(value: bytes | PepperRing | None) -> PepperRing | None:
+    return None if value is None else as_pepper_ring(value)
+
+
+# ....................... #
 
 
 @final
@@ -41,6 +50,10 @@ class AuthnKernelConfig:
     Optional sections omitting secrets disable building that service; route validation
     ensures the methods enabled in :class:`~forze.application.contracts.authn.AuthnSpec`
     only reference services that were built.
+
+    Each ``*_pepper`` takes a bare ``bytes`` or a :class:`PepperRing`, and holds a ring: a bare
+    ``bytes`` becomes a ring of one unnamed pepper, whose digests are the bare hex earlier
+    releases stored. A pepper's secret is at least :data:`MIN_SECRET_BYTES`.
     """
 
     access_token_secret: bytes | None = attrs.field(
@@ -71,12 +84,8 @@ class AuthnKernelConfig:
     access_token: AccessTokenConfig = attrs.field(factory=AccessTokenConfig)
     """Access token service configuration."""
 
-    refresh_token_pepper: bytes | None = attrs.field(
-        default=None,
-        repr=False,
-        validator=attrs.validators.optional(attrs.validators.min_len(MIN_SECRET_BYTES)),
-    )
-    """Minimum :data:`MIN_SECRET_BYTES` when set; required for token lifecycle."""
+    refresh_token_pepper: PepperRing | None = attrs.field(default=None, repr=False, converter=_ring)
+    """Required for token lifecycle."""
 
     refresh_token: RefreshTokenConfig = attrs.field(factory=RefreshTokenConfig)
     """Refresh token service configuration."""
@@ -84,22 +93,14 @@ class AuthnKernelConfig:
     password: PasswordConfig | None = attrs.field(default=None)
     """When set, builds a single shared :class:`~forze_authn.services.password.PasswordService`."""
 
-    invite_token_pepper: bytes | None = attrs.field(
-        default=None,
-        repr=False,
-        validator=attrs.validators.optional(attrs.validators.min_len(MIN_SECRET_BYTES)),
-    )
-    """Minimum :data:`MIN_SECRET_BYTES` when set; required to issue/accept password provisioning invites."""
+    invite_token_pepper: PepperRing | None = attrs.field(default=None, repr=False, converter=_ring)
+    """Required to issue/accept password provisioning invites."""
 
     invite_token: InviteTokenConfig = attrs.field(factory=InviteTokenConfig)
     """Password invite token service configuration."""
 
-    reset_token_pepper: bytes | None = attrs.field(
-        default=None,
-        repr=False,
-        validator=attrs.validators.optional(attrs.validators.min_len(MIN_SECRET_BYTES)),
-    )
-    """Minimum :data:`MIN_SECRET_BYTES` when set; required for self-service password reset routes.
+    reset_token_pepper: PepperRing | None = attrs.field(default=None, repr=False, converter=_ring)
+    """Required for self-service password reset routes.
 
     Deliberately a separate pepper from ``invite_token_pepper`` so the two
     single-use token populations stay cryptographically disjoint (a leaked reset
@@ -108,32 +109,29 @@ class AuthnKernelConfig:
     reset_token: ResetTokenConfig = attrs.field(factory=ResetTokenConfig)
     """Password reset token service configuration."""
 
-    api_key_pepper: bytes | None = attrs.field(
-        default=None,
-        repr=False,
-        validator=attrs.validators.optional(attrs.validators.min_len(MIN_SECRET_BYTES)),
-    )
-    """Minimum :data:`MIN_SECRET_BYTES` when set; required for API key authentication and API key lifecycle."""
+    api_key_pepper: PepperRing | None = attrs.field(default=None, repr=False, converter=_ring)
+    """Required for API key authentication and API key lifecycle."""
 
     api_key: ApiKeyConfig = attrs.field(factory=ApiKeyConfig)
     """API key service configuration."""
 
-    challenge_token_pepper: bytes | None = attrs.field(
-        default=None,
-        repr=False,
-        validator=attrs.validators.optional(attrs.validators.min_len(MIN_SECRET_BYTES)),
+    challenge_token_pepper: PepperRing | None = attrs.field(
+        default=None, repr=False, converter=_ring
     )
-    """Minimum :data:`MIN_SECRET_BYTES` when set; required for TOTP and passkey routes. Keys the
-    digests of single-use challenge tokens, such as pending TOTP enrolments and passkey
-    ceremonies, and a hinted passkey login's decoy ids."""
+    """Required for TOTP and passkey routes. Keys the digests of single-use challenge tokens,
+    such as pending TOTP enrolments and passkey ceremonies. Its active secret also keys new
+    passkey user handles and a hinted passkey login's decoy ids, unless
+    :attr:`webauthn_handle_key` is set."""
 
-    recovery_code_pepper: bytes | None = attrs.field(
-        default=None,
-        repr=False,
-        validator=attrs.validators.optional(attrs.validators.min_len(MIN_SECRET_BYTES)),
-    )
-    """Minimum :data:`MIN_SECRET_BYTES` when set; required for recovery code routes. Keys the
-    stored digests of recovery codes."""
+    recovery_code_pepper: PepperRing | None = attrs.field(default=None, repr=False, converter=_ring)
+    """Required for recovery code routes. Keys the stored digests of recovery codes."""
+
+    webauthn_handle_key: bytes | None = attrs.field(default=None, repr=False)
+    """Keys new passkey user handles and a hinted passkey login's decoy ids, at least
+    :data:`MIN_SECRET_BYTES`. ``None`` keys them with the challenge pepper's active secret, so
+    they move when that changes. Before rotating the challenge pepper with login hints on, set
+    this to its current secret and keep it: the decoys then stay where they are. A passkey
+    already registered keeps its stored handle either way."""
 
     revocation_states: RevocationStates | None = attrs.field(default=None)
     """When set, verify access tokens from cached revocation states, and write them through
@@ -142,24 +140,37 @@ class AuthnKernelConfig:
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
-        # Refuses a state MAC key that reuses a secret the kernel can see: the plain ones and
-        # those of its HS256 signers. A signer holding its key elsewhere (asymmetric, a KMS)
-        # cannot be compared; the MAC keys are derived under a label of their own, which is
-        # what makes a reused secret harmless.
+        handle_key = self.webauthn_handle_key
+
+        if handle_key is not None and (
+            not isinstance(handle_key, bytes) or len(handle_key) < MIN_SECRET_BYTES
+        ):
+            raise exc.configuration(
+                f"AuthnKernelConfig.webauthn_handle_key must be at least {MIN_SECRET_BYTES} bytes"
+            )
+
+        # Refuses a state MAC key that reuses a secret the kernel can see: the plain ones, every
+        # pepper of every ring, and those of its HS256 signers. A signer holding its key
+        # elsewhere (asymmetric, a KMS) cannot be compared; the MAC keys are derived under a
+        # label of their own, which is what makes a reused secret harmless.
         key_mac = self.revocation_states.key_mac if self.revocation_states is not None else None
 
         if key_mac is None:
             return
 
-        signers = (self.access_token_signer, *self.access_token_verifiers)
-        secrets = (
-            self.access_token_secret,
+        rings = (
             self.refresh_token_pepper,
             self.invite_token_pepper,
             self.reset_token_pepper,
             self.api_key_pepper,
             self.challenge_token_pepper,
             self.recovery_code_pepper,
+        )
+        signers = (self.access_token_signer, *self.access_token_verifiers)
+        secrets = (
+            self.access_token_secret,
+            handle_key,
+            *(pepper.secret for ring in rings if ring is not None for pepper in ring.peppers),
             *(signer.secret for signer in signers if isinstance(signer, Hs256Signer)),
         )
 
@@ -192,6 +203,9 @@ class AuthnSharedServices:
     revocation_states: RevocationStates | None = None
     challenge_svc: ChallengeTokenService | None = None
     recovery_code_svc: RecoveryCodeService | None = None
+    webauthn_handle_key: bytes | None = attrs.field(default=None, repr=False)
+    """:attr:`AuthnKernelConfig.webauthn_handle_key`; ``None`` keys handles and decoys with the
+    challenge pepper's active secret."""
 
 
 # ....................... #
@@ -263,6 +277,7 @@ def build_authn_shared_services(kernel: AuthnKernelConfig) -> AuthnSharedService
         revocation_states=kernel.revocation_states,
         challenge_svc=challenge_svc,
         recovery_code_svc=recovery_code_svc,
+        webauthn_handle_key=kernel.webauthn_handle_key,
     )
 
 

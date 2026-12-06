@@ -16,7 +16,9 @@ alike (no account enumeration) and never returns the token;
 sets the new password, and revokes all of the principal's sessions — the same "log out
 everywhere" cascade as change-password. Any bad token — wrong, expired, used, superseded
 — is a uniform `401`. Only the token's HMAC digest is persisted (a `sensitive` store like
-the other credentials); a new request supersedes the previous outstanding one.
+the other credentials), as 64 hex characters, or up to 81 as `<id>:<hex>` under a named
+[pepper](../integrations/authn.md#peppers); a new request supersedes the previous outstanding
+one.
 
 ## Wire it
 
@@ -28,7 +30,7 @@ AuthnDepsModule(
         access_token_secret=secret,
         refresh_token_pepper=refresh_pepper,
         password=PasswordConfig(),
-        reset_token_pepper=reset_pepper,  # bytes, ≥ 32 — separate from invite_token_pepper
+        reset_token_pepper=reset_pepper,  # ≥ 32 bytes, or a PepperRing — separate from invite_token_pepper
     ),
     authn={"api": frozenset({"password", "token"})},
     token_lifecycle={"api"},

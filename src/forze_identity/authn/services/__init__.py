@@ -1,3 +1,4 @@
+from ._hmac_token import Pepper, PepperRing
 from .access_token import (
     AccessTokenClaims,
     AccessTokenConfig,
@@ -44,6 +45,8 @@ from .webauthn import WebAuthnConfig, WebAuthnRelyingParty
 
 __all__ = [
     "MIN_SECRET_BYTES",
+    "Pepper",
+    "PepperRing",
     "ApiKeyService",
     "ApiKeyConfig",
     "ChallengeTokenConfig",

@@ -45,6 +45,7 @@ from ..domain.models.webauthn import (
     ReadWebAuthnCredential,
     UpdateWebAuthnCredentialCmd,
 )
+from ..services.constants import MIN_SECRET_BYTES
 from ..services.revocation_states import remember_admitted_session
 from ..services.webauthn import (
     MAX_CREDENTIAL_ID_BYTES,
@@ -251,11 +252,29 @@ class WebAuthnAdapter(WebAuthnVerifierPort, WebAuthnCeremonyPort):
     transaction, and where a locking read excludes nothing (Mongo, the mock), the count and the
     insert are separate writes and both races remain. ``None`` skips the read."""
 
+    handle_key: bytes | None = attrs.field(default=None, repr=False)
+    """Keys new user handles and a hinted login's decoy ids; ``None`` keys them with the
+    challenge pepper's active secret."""
+
     # ....................... #
+
+    @property
+    def _handle_key(self) -> bytes:
+        if self.handle_key is not None:
+            return self.handle_key
+
+        return self.challenges.token_svc.pepper.active.secret
 
     def __attrs_post_init__(self) -> None:
         forbid_cache_and_history(self.qry.spec, self.cmd.spec, label="Passkey")
         check_algorithms(self.config.algorithms)
+
+        if self.handle_key is not None and (
+            type(self.handle_key) is not bytes or len(self.handle_key) < MIN_SECRET_BYTES
+        ):
+            raise exc.configuration(
+                f"WebAuthnAdapter.handle_key must be bytes of at least {MIN_SECRET_BYTES}"
+            )
 
         if self.config.login_hints and self.pa_qry is None:
             raise exc.configuration(
@@ -292,11 +311,9 @@ class WebAuthnAdapter(WebAuthnVerifierPort, WebAuthnCeremonyPort):
 
         # The first passkey's handle at the relying party, revoked or not, so a new passkey
         # replaces one left on the authenticator instead of naming a second account, whatever
-        # the pepper has become; for a principal without one, a handle keyed from both ids.
+        # the handle key has become; for a principal without one, a handle keyed from both ids.
         handle = (
-            rows[0].user_handle
-            if rows
-            else user_handle(self.challenges.token_svc.pepper, rp.rp_id, principal_id)
+            rows[0].user_handle if rows else user_handle(self._handle_key, rp.rp_id, principal_id)
         )
         challenge = b64url(secure_random_bytes(_RANDOM_BYTES))
         account = (
@@ -400,7 +417,7 @@ class WebAuthnAdapter(WebAuthnVerifierPort, WebAuthnCeremonyPort):
         # An unknown login reads too, so its answer costs the same work.
         rows = await principal_credentials(self.qry, principal_id or uuid4(), active=True)
         allowed = hinted_credential_ids(
-            self.challenges.token_svc.pepper,
+            self._handle_key,
             login,
             [row.credential_id for row in self._at(rp.rp_id, rows)],
             count=self.config.max_credentials,
@@ -698,8 +715,9 @@ class WebAuthnAdapter(WebAuthnVerifierPort, WebAuthnCeremonyPort):
         before_store: Callable[[], Awaitable[None]] | None = None,
     ) -> ReadWebAuthnCredential:
         """The principal's eligibility, under its row's lock (:attr:`eligibility`), its passkey
-        count at the relying party, the id's uniqueness across every principal, *before_store*,
-        and the insert, whose unique index decides a race the read could not see."""
+        count and user handle at the relying party, the id's uniqueness across every principal,
+        *before_store*, and the insert, whose unique index decides a race the read could not
+        see."""
 
         if self.eligibility is not None:
             await self.eligibility.require_authentication_allowed(
@@ -707,11 +725,20 @@ class WebAuthnAdapter(WebAuthnVerifierPort, WebAuthnCeremonyPort):
                 for_update=True,
             )
 
-        active = await principal_credentials(self.qry, create.principal_id, active=True)
-        held = self._at(create.rp_id or self.config.rp_id, active)
+        rows = self._at(
+            create.rp_id or self.config.rp_id,
+            await principal_credentials(self.qry, create.principal_id),
+        )
 
-        if len(held) >= self.config.max_credentials:
+        if sum(row.is_active for row in rows) >= self.config.max_credentials:
             raise _Refused("max_credentials")
+
+        # A handle the principal already has at the relying party, revoked passkeys included: a
+        # ceremony begun before another passkey was stored under a different key would name a
+        # second account on the authenticator. Any stored handle passes, not only the first, so
+        # rows a lock-free race left with two handles still take the one a new ceremony reuses.
+        if rows and all(row.user_handle != create.user_handle for row in rows):
+            raise _Refused("user_handle")
 
         if await find_credential(self.qry, create.credential_id) is not None:
             raise _Refused("duplicate")
