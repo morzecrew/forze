@@ -53,3 +53,17 @@ async def test_verify_api_key_non_ascii_is_clean_authentication_error(key: str) 
 
     with pytest.raises(CoreException, match="Invalid API key"):
         await verifier.verify_api_key(ApiKeyCredentials(key=key))
+
+
+@pytest.mark.asyncio
+async def test_a_configured_key_with_a_lone_surrogate_still_verifies_cleanly() -> None:
+    config = LocalIdentityConfig.from_mapping(
+        {"api_keys": {"sec\ud800ret": {"principal_id": str(_PID)}}},
+    )
+    verifier = LocalApiKeyVerifier(config=config)
+
+    with pytest.raises(CoreException, match="Invalid API key"):
+        await verifier.verify_api_key(ApiKeyCredentials(key="secret"))
+
+    assertion = await verifier.verify_api_key(ApiKeyCredentials(key="sec\ud800ret"))
+    assert assertion.subject == str(_PID)
