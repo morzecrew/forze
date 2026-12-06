@@ -115,6 +115,13 @@ class TestJwksCacheBound:
 
         assert caught.value.kind is ExceptionKind.CONFIGURATION
 
+    @pytest.mark.parametrize("ttl", [timedelta(0), timedelta(milliseconds=999)])
+    def test_a_cache_ttl_under_one_second_is_refused(self, ttl: timedelta) -> None:
+        with pytest.raises(CoreException) as caught:
+            JwksKeyProvider(jwks_uri="https://issuer.example/jwks", cache_ttl=ttl)
+
+        assert caught.value.kind is ExceptionKind.CONFIGURATION
+
     @pytest.mark.parametrize("ttl", [timedelta(seconds=1), timedelta(minutes=5)])
     def test_a_cache_ttl_within_the_bound_builds(self, ttl: timedelta) -> None:
         provider = JwksKeyProvider(jwks_uri="https://issuer.example/jwks", cache_ttl=ttl)

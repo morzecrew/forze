@@ -163,15 +163,27 @@ class TestTheParseRefuses:
             pytest.param(lambda h, p, s: f"{h}.{p}.{s[:5]}!{s[5:]}", id="junk-in-signature"),
             pytest.param(lambda h, p, s: f"{h}.{p}.{s[:5]} {s[5:]}", id="space-in-signature"),
             pytest.param(lambda h, p, s: f"{h}.{p}.{s[:5]}+{s[6:]}", id="standard-alphabet"),
-            pytest.param(lambda h, p, s: f"{h}.{p}.{s}A", id="length-one-mod-four"),
+            # 32 signature bytes spell 43 characters; two more make 45, which no bytes spell.
+            pytest.param(lambda h, p, s: f"{h}.{p}.{s}AA", id="length-one-mod-four"),
         ],
     )
     async def test_a_segment_that_is_not_canonical_base64url(
-        self, shape: Callable[[str, str, str], str]
+        self, shape: Callable[[str, str, str], str], monkeypatch: pytest.MonkeyPatch
     ) -> None:
         header, payload, signature = _hs256({"alg": "HS256", "typ": "JWT"}, _claims()).split(".")
+        looked_up: list[object] = []
+        real = Hs256Signer.verification_key
+
+        async def spy(signer: Hs256Signer) -> Any:
+            looked_up.append(signer)
+
+            return await real(signer)
+
+        monkeypatch.setattr(Hs256Signer, "verification_key", spy)
 
         await _refused(_hs256_service(), shape(header, payload, signature))
+        # Refused by the parse, before any key is looked up: not by the signature check.
+        assert looked_up == []
 
     async def test_non_zero_trailing_bits_in_a_segment(self) -> None:
         # 32 signature bytes leave two bits of the last character unused: setting one spells
@@ -224,6 +236,8 @@ class TestTheParseRefuses:
             pytest.param({"alg": None, "typ": "JWT"}, id="null-alg"),
             pytest.param({"alg": "HS256", "kid": 1}, id="integer-kid"),
             pytest.param({"alg": "HS256", "kid": None}, id="null-kid"),
+            pytest.param({"alg": "HS256", "kid": ["k1"]}, id="list-kid"),
+            pytest.param({"alg": "HS256", "kid": {"k": 1}}, id="object-kid"),
             pytest.param({"alg": "HS256", "typ": "JOSE"}, id="typ-jose"),
             pytest.param({"alg": "HS256", "typ": "at+jwt"}, id="typ-at-jwt"),
             pytest.param({"alg": "HS256", "typ": 1}, id="integer-typ"),
