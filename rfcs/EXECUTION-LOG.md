@@ -16824,9 +16824,9 @@ failed a test.
 
 ---
 
-# Unit 77 · RFC 0110 P3 — the token-entropy floor and its evidence (#TBD)
+# Unit 77 · RFC 0110 P3 — the token-entropy floor and its evidence (#1117)
 
-Branch `feat/token-entropy-evidence`, PR #TBD. §12's P3, as far as it can ship before RFC 0100's
+Branch `feat/token-entropy-evidence`, PR #1117. §12's P3, as far as it can ship before RFC 0100's
 P2: §5.8's evidence from `AuthnDepsModule`, carried in the `Deps` it builds (D-941): token
 lengths, pepper rings, the HMAC access-token issuer and verifiers, password costs. Presence records
 for the verifiers and signers the module cannot see, the local preset's own record, and §5.1's
