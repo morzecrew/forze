@@ -17264,13 +17264,21 @@ the httpx legs (`forze_http`, `forze_inference/http`, `forze_identity`), `PyJWKC
 redis-py, aiobotocore (AWS KMS), gRPC (GCP and Yandex Cloud KMS) and hvac (Vault). §6's TLS peer
 harness in `tests/support/tls_peer.py`, the Postgres, MongoDB and Redis integration legs, §7's
 posture section and the new `transport-security.md` page. Rows 1 and 2 (`LOCKED`) are honored;
-no `LOCKED` row was departed from. Of the `OPEN` rows, row 24 is settled here (D-925); rows 8, 18
+four builds departed from them and were fixed on the branch to match (D-904, D-947 to D-949),
+and no row was changed. Of the `OPEN` rows, row 24 is settled here (D-925); rows 8, 18
 and 19 are left open, each with an entry saying why (D-926 to D-928).
 
-**Drift count: 1.** Twenty-nine entries, D-900 to D-928: twenty-two `spec-gap`, six `discovery`,
-one `drift`. The drift is the undetermined rule skipping every loopback and Unix leg, so a local
-leg that is TLS with an unknown chain, hostname check or floor met the floor, against rows 1 and
-12; it was found in a pass over the guard while writing this log and fixed on the branch (D-904).
+**Drift count: 5.** Thirty-three entries, D-900 to D-928 and D-947 to D-950 (D-930 to D-946 are
+Unit 77's): twenty-two `spec-gap`, six `discovery`, five `drift`. The first drift is the undetermined rule skipping every loopback and Unix leg, so a
+local leg that is TLS with an unknown chain, hostname check or floor met the floor, against rows 1
+and 12; it was found in a pass over the guard while writing this log and fixed on the branch
+(D-904). The other four were raised by a review of the branch and fixed on it. The MongoDB reader
+split a connection string on the first `/` where pymongo splits on the first `?`, so an SRV
+string's `tls=false` or `tlsInsecure=true` went unread and was admitted (D-947), and a host with
+a port and a query failed to parse in report mode (D-948). The libpq reader folded a host list
+into one channel, so a loopback first address hid a remote host and a socket beside a remote host
+read as encrypted (D-949). A policy-built httpx context dropped the `SSL_CERT_FILE` or
+`SSL_CERT_DIR` httpx trusts (D-950).
 The discoveries are libraries that do not behave as §5.4 assumed: httpx keeps the environment's
 proxies when the context goes on the client (D-909), pymongo opens a CA file when it validates
 options (D-919), redis-py adds a CA file to the system's roots (D-921), and aiobotocore refuses
@@ -17285,6 +17293,13 @@ survived. Three were branches of `HttpDepsModule` and `HttpClient` with no test 
 break then failed one. The fourth, the Redis adapter's own scheme check, was redundant with
 redis-py's `parse_url`, which raises for any other scheme, so the check was removed. The fix in
 D-904 added one more break, which failed its test.
+
+The review fixes added twenty breaks. Eleven failed a test at once. Nine survived: a loopback host
+whose `hostaddr` a service file may set, and eight sites where a policy context could start from
+the system store instead of httpx's default. Tests were added (`32d4320bc`, `6ae5da0a2`) and each
+of the nine then failed one. The 54 earlier breaks of the HTTP, identity, Postgres and MongoDB
+adapters ran again after the fixes: 51 failed a test, and three no longer apply, since the code
+they broke was replaced by the per-host reading, whose own breaks are among the twenty.
 
 ## D-900 — The runtime binds the guard only from its posture
 
@@ -17654,6 +17669,78 @@ D-904 added one more break, which failed its test.
 - **Class:** `spec-gap` (an `OPEN` row left open).
 - **Proposed row:** none.
 
+## D-947 — The MongoDB reader split a string where pymongo does not
+
+- **Touches:** row 1 (`LOCKED`); row 2 (`LOCKED`): a leg is judged from its effective settings;
+  §5.4's pymongo row.
+- **Built:** the first build split on the first `/` and read the options after it. pymongo splits
+  on the first `?`, and takes a query straight after the host. So
+  `mongodb+srv://…@cluster.example?tls=false` or `?tlsInsecure=true` was read with no options, as
+  verified TLS, and admitted under enforce in production while pymongo's pool had no TLS or
+  skipped verification. Raised by a review of the branch. Fixed in `1d57ef8f4`: the leg now
+  comes from pymongo's own splitter, `uri_parser_shared._validate_uri(validate=False)`, which
+  neither resolves an SRV name nor opens a CA file.
+- **Evidence:** `src/forze_mongo/kernel/transport.py:43`;
+  `test_mongo_transport_floor.py::TestTheLeg::test_the_options_are_read_wherever_the_query_starts`
+  (`host?q`, `host:port?q`, `host/?q`, `host/db?q`, and SRV with and without the slash; the four
+  without a slash failed before the fix); restoring the slash-first split failed it.
+- **Class:** `drift`: rows 1 and 2 covered it and it was built otherwise.
+- **Proposed row:** none; the code now matches the rows.
+
+## D-948 — A string pymongo accepts no longer fails initialize
+
+- **Touches:** row 2 (`LOCKED`); row 7 (`ASSUMED`): report mode refuses nothing (D-908).
+- **Built:** the same split read `db.example:27017?tls=true` with the query in the port, so
+  `MongoClient.initialize` raised `mongo_uri_invalid` in report mode with no posture, though
+  pymongo accepts the string. Raised by a review of the branch. Fixed by the same change as
+  D-947; a string still fails only where pymongo's own parser refuses it.
+- **Evidence:** `test_mongo_transport_floor.py::TestTheLeg::test_a_string_pymongo_accepts_is_never_refused_by_the_reader`
+  (each string is first built by `AsyncMongoClient(connect=False)`; three of five failed before
+  the fix).
+- **Class:** `drift`: the leg was not read from the settings pymongo uses, and report mode
+  refused.
+- **Proposed row:** none.
+
+## D-949 — Each Postgres host is judged with its own address
+
+- **Touches:** row 1 (`LOCKED`); row 2 (`LOCKED`); §5.4's libpq row (`host` as a socket
+  directory).
+- **Built:** the first build read `hostaddr` in place of the whole host list and dropped empty
+  values. With `host=sidecar,db.remote hostaddr=127.0.0.1,` libpq goes on to the second host by
+  name, but the leg read loopback; an explicit `hostaddr=''` stops libpq reading `PGHOSTADDR`, but
+  the leg read it; `host=/tmp,db.remote sslmode=verify-full` read as encrypted TCP and hid the
+  plaintext socket hop. Raised by a review of the branch. Fixed in `84c822292`: each host is
+  judged with its own `hostaddr` entry and the worst channel kept, an empty value counts as set,
+  and a list mixing a socket with a network host is plaintext on TCP, which no one `LocalLeg`
+  covers. A host whose address a service file may set stays undetermined.
+- **Evidence:** `src/forze_postgres/kernel/transport.py:85`;
+  `test_postgres_transport_floor.py::TestTheLeg::test_each_host_is_judged_with_its_own_address`
+  (six of seven cases failed before the fix; the eighth, `service-address`, was added when a break
+  survived); each of the seven breaks of the per-host reading now fails a test, the
+  `service-address` one only since that case.
+- **Class:** `drift`.
+- **Proposed row:** none.
+
+## D-950 — A policy-built httpx context keeps the roots httpx trusts
+
+- **Touches:** row 14 (`ASSUMED`): a fill changes only what the policy asks for; D-912.
+- **Built:** a TLS 1.3 floor with no CA file built its context on certifi's bundle alone. httpx
+  reads `SSL_CERT_FILE` and `SSL_CERT_DIR` first, so a deployment trusting its own CA that way
+  lost it once the policy asked for a floor, in report mode too. Raised by a review of the branch.
+  Fixed in `243a8c0cf`: `TransportPolicy.client_context(driver_default=...)` starts from the
+  driver's own default context when `ca_file` is unset and only tightens it. The HTTP, inference
+  and identity httpx legs pass `httpx.create_ssl_context`, httpx's public builder; JWKS keeps the
+  system store. This supersedes D-912: `certifi` is no longer imported and its deptry entry is
+  gone.
+- **Evidence:** `src/forze/application/contracts/transport/policy.py:241`;
+  `test_http_transport_floor.py::TestRealPeers::test_a_floor_alone_keeps_the_anchors_httpx_reads_from_the_environment`
+  and its twins in `test_inference_transport_floor.py` and `test_identity_transport_floor.py`
+  (all three failed before the fix); `::test_a_policy_context_starts_from_httpx_s_own_default` in
+  each, and `TestTheContextBase` for the five identity callers, added when breaks that built from
+  the system store survived, since OpenSSL reads `SSL_CERT_FILE` too.
+- **Class:** `drift`: row 14 covered it and it was built otherwise.
+- **Proposed row:** none.
+
 ## Close-out: `LOCKED` rows
 
 - **Row 1, honored.** In production under enforce, a leg is refused unless it is TLS with chain
@@ -17661,8 +17748,14 @@ D-904 added one more break, which failed its test.
   unknown fact is a finding on every leg that may be TLS (D-904):
   `test_transport_guard.py::TestTheDecision::test_only_enforce_in_production_without_an_exemption_refuses`,
   `::TestFindings::test_a_local_tls_leg_with_an_unknown_fact_is_undetermined`,
-  `::TestFindings::test_a_local_plaintext_leg_needs_a_declaration_in_production`.
+  `::TestFindings::test_a_local_plaintext_leg_needs_a_declaration_in_production`. An SRV string
+  asking for no TLS or no verification, and a host list that reaches a remote host or a socket,
+  are no longer admitted (D-947, D-949):
+  `test_mongo_transport_floor.py::TestTheLeg::test_the_options_are_read_wherever_the_query_starts`,
+  `test_postgres_transport_floor.py::TestTheLeg::test_each_host_is_judged_with_its_own_address`.
 - **Row 2, honored.** Every leg is derived by its package's adapter from the effective settings
   (string, environment, client options), never from a scheme rule in the posture;
   `RequireHttps` is untouched: the `leg` functions in each `kernel/transport.py` and their
-  `test_*_transport_floor.py` suites, and no diff to `RequireHttps` in `posture.py`.
+  `test_*_transport_floor.py` suites, and no diff to `RequireHttps` in `posture.py`. The MongoDB
+  reader splits a string with pymongo's own parser, and the libpq reader pairs each host with its
+  own `hostaddr` and keeps an empty value as set, as libpq does (D-947 to D-949).
