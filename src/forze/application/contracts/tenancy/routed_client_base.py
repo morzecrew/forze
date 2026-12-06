@@ -140,7 +140,22 @@ class RoutedTenantClientBase(Generic[C]):
         transport_guard: TransportGuard | None = None,
         transport_target: str | None = None,
     ) -> None:
-        """Mark the pool started, binding the guard and target its lifecycle step passes.
+        """Mark the pool started, binding the guard and target its lifecycle step passes, as
+        :meth:`adopt_transport` does.
+        """
+
+        await self.adopt_transport(
+            transport_guard=transport_guard, transport_target=transport_target
+        )
+        await self._pool.startup()
+
+    async def adopt_transport(
+        self,
+        *,
+        transport_guard: TransportGuard | None = None,
+        transport_target: str | None = None,
+    ) -> None:
+        """Bind the guard and target tenant clients are admitted with, without starting the pool.
 
         :param transport_guard: The runtime's guard, which replaces any held. A tenant client
             built under another guard is dropped, so its next access builds it under this one;
@@ -165,8 +180,6 @@ class RoutedTenantClientBase(Generic[C]):
             # Each was admitted by the guard, and under the target, it was built with.
             await self._pool.evict_all()
             self._stale = False
-
-        await self._pool.startup()
 
     # ....................... #
 

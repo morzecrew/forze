@@ -5,12 +5,13 @@ from __future__ import annotations
 import socket
 from typing import Any
 from unittest.mock import MagicMock
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import httpx
 import pytest
 from pydantic import BaseModel
 
+from forze.application.contracts.secrets import SecretRef
 from forze.application.contracts.transport import (
     PLAINTEXT,
     TRANSPORT_REFUSED,
@@ -486,6 +487,45 @@ class TestStaticServices:
         finally:
             await client.close()
 
+        assert caught.value.details["rules"] == [PLAINTEXT]
+
+    async def test_a_routed_client_started_before_the_runtime_takes_the_runtime_s_guard(
+        self,
+    ) -> None:
+        tenant = UUID("00000000-0000-0000-0000-0000000000a1")
+
+        class _Secrets:
+            async def resolve_str(self, ref: SecretRef) -> str:
+                return '{"base_url": "https://tenant.example"}'
+
+            async def exists(self, ref: SecretRef) -> bool:
+                return True
+
+        routed = RoutedHttpClient(
+            secrets=_Secrets(),
+            secret_ref_for_tenant={tenant: SecretRef(path="tenants/a")},
+            tenant_provider=lambda: tenant,
+        )
+        await routed.startup()
+        module = HttpDepsModule(
+            client=routed, services={"ledger": HttpServiceConfig(base_url="http://ledger.invalid")}
+        )
+        runtime = build_runtime(
+            module,
+            posture=ProductionPosture(
+                settings=_Settings(), transport=TransportPolicy(enforce=True)
+            ),
+        )
+
+        try:
+            async with runtime.scope():
+                with pytest.raises(CoreException) as caught:
+                    await routed.request("GET", "http://ledger.invalid/x")
+
+        finally:
+            await routed.close()
+
+        assert caught.value.code == TRANSPORT_REFUSED
         assert caught.value.details["rules"] == [PLAINTEXT]
 
     async def test_a_service_declared_again_is_judged_once_when_the_client_opens(self) -> None:

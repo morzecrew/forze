@@ -38,6 +38,11 @@ class _ServiceTransportHook(LifecycleHook):
     async def __call__(self, ctx: ExecutionContext) -> None:
         guard = transport_guard_of(ctx.deps)
 
+        if isinstance(self.client, RoutedHttpClient):
+            # Its tenants judge each service's URL as a destination of their own: under the
+            # runtime's guard, even where the client started before the runtime did.
+            await self.client.adopt_transport(transport_guard=guard)
+
         for name, base_url in self.services:
             target = f"http_service:{name}"
 
@@ -49,8 +54,6 @@ class _ServiceTransportHook(LifecycleHook):
             elif not isinstance(self.client, RoutedHttpClient):
                 # A client forze did not build: whatever carries the leg is unknown to it.
                 guard.admit(leg(base_url, target=target, guard=guard, injected=True))
-
-            # A routed client's tenants judge such a URL as a destination of their own.
 
 
 @final

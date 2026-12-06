@@ -26,8 +26,8 @@ another package is not judged yet, so `enforce` covers the packages above only.
 
 A client that is already open, such as one a test or an earlier step opened, is judged again by
 the guard each later `initialize` brings: the call raises where that guard refuses the open leg.
-An `HttpClient` opened before the runtime, with no HTTP lifecycle step to open it, takes the
-runtime's guard when its static services are judged.
+An `HttpClient` opened, or a `RoutedHttpClient` started, before the runtime, with no HTTP lifecycle
+step to do it, takes the runtime's guard when its static services are judged.
 A tenant-routed client handed a new guard, or a target in place of its class's, drops the tenant
 clients it built under the one before, so each is built again, and judged, under the new one.
 
