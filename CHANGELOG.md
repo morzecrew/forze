@@ -35,6 +35,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **`AuthnKernelConfig.webauthn_handle_key` keeps new passkey user handles and hinted-login decoys fixed while the challenge pepper rotates.** With login hints on, a challenge ring with a previous pepper and no handle key is refused at wiring.
 
+- **`AuthnDepsModule` reports crypto evidence for its secrets, built `Deps` included:** token lengths, pepper rings, shared secrets, HMAC access-token signers, Argon2id costs. A token under 32 random bytes never passes a `key_256` requirement; keys it cannot see read `unknown`. Nothing is judged unless a policy asks.
+
 ### Changed
 
 - **A production posture refuses crypto test doubles as `crypto:synthetic:<component>`, and custom or seeded entropy at boot.** **Breaking:** exempt `crypto:synthetic:crypto.kms` and `crypto:synthetic:crypto.deterministic` in place of `key_management:mock` and `deterministic_cipher:mock`.

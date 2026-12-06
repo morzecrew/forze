@@ -1,11 +1,13 @@
 """Kernel and shared-service configuration for authn dependency factories."""
 
-from collections.abc import Collection
-from typing import final
+from collections import defaultdict
+from collections.abc import Collection, Iterable
+from typing import Final, final
 
 import attrs
 
 from forze.application.contracts.authn import AuthnMethod
+from forze.application.contracts.crypto import CryptoEvidence, CryptoProperty, CryptoPurpose
 from forze.base.exceptions import exc
 from forze.base.primitives import StrKey, StrKeyMapping
 
@@ -29,10 +31,20 @@ from ...services import (
     RevocationStates,
     SignerPort,
 )
-from ...services._hmac_token import as_pepper_ring
+from ...services._hmac_token import HmacTokenService, as_pepper_ring
 from ...services.constants import MIN_SECRET_BYTES
 
 # ----------------------- #
+
+_KEY_256_BYTES: Final = 32
+"""Random bytes a bearer secret needs for ``key_256``: 256 bits."""
+
+_KEY_256: Final = frozenset({CryptoProperty.KEY_256})
+
+_ACCESS_TOKEN: Final = frozenset({"authn.access_token.issue", "authn.access_token.verify"})
+"""The access token's HS256 keys: one purpose, so sharing a secret among them is not reuse."""
+
+# ....................... #
 
 
 def _ring(value: bytes | PepperRing | None) -> PepperRing | None:
@@ -279,6 +291,155 @@ def build_authn_shared_services(kernel: AuthnKernelConfig) -> AuthnSharedService
         recovery_code_svc=recovery_code_svc,
         webauthn_handle_key=kernel.webauthn_handle_key,
     )
+
+
+# ....................... #
+
+
+def authn_crypto_evidence(shared: AuthnSharedServices) -> tuple[CryptoEvidence, ...]:
+    """Crypto evidence for the secrets *shared* holds, read from configuration alone.
+
+    Each record is ``configured`` evidence, so it speaks for what is minted from now on:
+
+    - ``bearer_secret``, one per minted token kind (``authn.refresh_token``,
+      ``authn.invite_token``, ``authn.reset_token``, ``authn.challenge_token``,
+      ``authn.api_key``), with the configured ``length`` and ``key_256`` when that is at least
+      32 bytes. Recovery codes, typed by people, are not bearer secrets here;
+    - ``mac``, one per pepper ring (the same names and ``authn.recovery_codes``): whether the
+      active pepper is named, how many previous ones the ring keeps, and the other components
+      holding one of its secrets, never an id or a value;
+    - ``mac`` for an HMAC access-token issuer (``authn.access_token.issue``) and one per HMAC
+      verifier kept beside it (``authn.access_token.verify``): whether it has a ``kid``, and for
+      an :class:`Hs256Signer` the components sharing its secret, the access token's other
+      signers aside. Any other HMAC signer hides its key, so its record is ``unobservable``. An
+      asymmetric signer reports nothing here;
+    - ``password_hash`` (``authn.password``): ``argon2id`` and its three costs.
+
+    :param shared: The services built from the kernel.
+    :returns: The records, in the order above.
+    """
+
+    bearers: tuple[tuple[str, HmacTokenService | ApiKeyService | None], ...] = (
+        ("authn.refresh_token", shared.refresh_svc),
+        ("authn.invite_token", shared.invite_svc),
+        ("authn.reset_token", shared.reset_svc),
+        ("authn.challenge_token", shared.challenge_svc),
+        ("authn.api_key", shared.api_key_svc),
+    )
+    peppered: list[tuple[str, HmacTokenService | ApiKeyService | RecoveryCodeService]] = [
+        (name, svc) for name, svc in bearers if svc is not None
+    ]
+
+    if shared.recovery_code_svc is not None:
+        peppered.append(("authn.recovery_codes", shared.recovery_code_svc))
+
+    access = shared.access_svc
+    access_signers: tuple[tuple[str, tuple[SignerPort, ...]], ...] = (
+        (
+            ("authn.access_token.issue", (access.signer,)),
+            ("authn.access_token.verify", access.additional_verifiers),
+        )
+        if access is not None
+        else ()
+    )
+    holders: defaultdict[bytes, set[str]] = defaultdict(set)
+
+    for name, svc in peppered:
+        for pepper in svc.pepper.peppers:
+            holders[pepper.secret].add(name)
+
+    for name, signers in access_signers:
+        for signer in signers:
+            if isinstance(signer, Hs256Signer):
+                holders[signer.secret].add(name)
+
+    def shared_with(own: Collection[str], secrets: Iterable[bytes]) -> str:
+        others = {name for secret in secrets for name in holders[secret]} - set(own)
+
+        return ",".join(sorted(others)) or "none"
+
+    records = [
+        CryptoEvidence(
+            component=name,
+            purpose=CryptoPurpose.BEARER_SECRET,
+            implementation=type(svc).__qualname__,
+            parameters={"length": svc.config.length},
+            observed_properties=_KEY_256 if svc.config.length >= _KEY_256_BYTES else frozenset(),
+        )
+        for name, svc in bearers
+        if svc is not None
+    ]
+    records.extend(
+        CryptoEvidence(
+            component=name,
+            purpose=CryptoPurpose.MAC,
+            implementation=type(svc).__qualname__,
+            parameters={
+                "algorithm": "hmac-sha256",
+                "active_pepper": "unnamed" if svc.pepper.active.id is None else "named",
+                "previous_peppers": len(svc.pepper.previous),
+                "shared_with": shared_with({name}, (p.secret for p in svc.pepper.peppers)),
+            },
+            # Every pepper is at least MIN_SECRET_BYTES, 32, by construction.
+            observed_properties=_KEY_256,
+        )
+        for name, svc in peppered
+    )
+
+    def signer_record(component: str, signer: SignerPort) -> CryptoEvidence | None:
+        parameters: dict[str, str] = {
+            "algorithm": f"jws/{signer.algorithm.lower()}",
+            "kid": "unset" if signer.kid is None else "set",
+        }
+
+        if isinstance(signer, Hs256Signer):
+            return CryptoEvidence(
+                component=component,
+                purpose=CryptoPurpose.MAC,
+                implementation=type(signer).__qualname__,
+                parameters={
+                    **parameters,
+                    "shared_with": shared_with(_ACCESS_TOKEN, (signer.secret,)),
+                },
+                observed_properties=_KEY_256,
+            )
+
+        if signer.algorithm.startswith("HS"):
+            return CryptoEvidence(
+                component=component,
+                purpose=CryptoPurpose.MAC,
+                implementation=type(signer).__qualname__,
+                parameters=parameters,
+                limitations=frozenset({"unobservable"}),
+            )
+
+        return None
+
+    records.extend(
+        record
+        for name, signers in access_signers
+        for signer in signers
+        if (record := signer_record(name, signer)) is not None
+    )
+
+    if shared.password_svc is not None:
+        costs = shared.password_svc.config
+        records.append(
+            CryptoEvidence(
+                component="authn.password",
+                purpose=CryptoPurpose.PASSWORD_HASH,
+                implementation=type(shared.password_svc).__qualname__,
+                parameters={
+                    "algorithm": "argon2id",
+                    "time_cost": costs.time_cost,
+                    "memory_cost": costs.memory_cost,
+                    "parallelism": costs.parallelism,
+                },
+                observed_properties=frozenset({CryptoProperty.MEMORY_HARD}),
+            )
+        )
+
+    return tuple(records)
 
 
 # ....................... #

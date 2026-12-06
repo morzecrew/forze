@@ -1497,6 +1497,56 @@ rehashed. With `AuthnDepsModule(password_rehash_on_login=True)`, a successful lo
 hash was made with other costs hashes the password again with the current ones and stores that.
 A hash nobody logs in with keeps its old costs.
 
+## Crypto evidence
+
+The module reports [crypto evidence](../running-in-prod/production-posture.md#crypto-assurance)
+about the secrets its kernel holds, so a crypto policy can judge them at boot. Nothing is judged
+without a policy that asks for these purposes, and no default changes. The records travel in the
+`Deps` the module builds, so a requirement reads the same whether the runtime gets the module or
+its built `Deps`, as `local_identity_deps` returns.
+
+| Component | Purpose | Reports |
+|---|---|---|
+| `authn.refresh_token`, `authn.invite_token`, `authn.reset_token`, `authn.challenge_token`, `authn.api_key` | `bearer_secret` | the configured `length`, with `key_256` from 32 bytes |
+| the same, and `authn.recovery_codes` | `mac` | `hmac-sha256`; whether the active pepper is named; how many previous peppers the ring keeps; `shared_with`, the other components holding one of its secrets, or `none` |
+| `authn.access_token.issue`, and `authn.access_token.verify` per signer in `access_token_verifiers` | `mac` | for an HMAC signer, its algorithm and whether it has a `kid`; for an `Hs256Signer`, `shared_with` too |
+| `authn.password` | `password_hash` | `argon2id`, its three costs, and `memory_hard` |
+
+**A token under 32 random bytes never passes** a requirement that asks for `key_256`:
+
+```python
+from forze.application.contracts.crypto import CryptoProperty, CryptoPurpose, CryptoRequirement
+
+bearer = CryptoRequirement(
+    id="bearer_secret",
+    purpose=CryptoPurpose.BEARER_SECRET,
+    required_properties=frozenset({CryptoProperty.KEY_256}),
+)
+```
+
+Under it, a 16-byte `RefreshTokenConfig(length=16)` reads `unknown`, and an `enforce` policy
+refuses the boot as `crypto:bearer_secret:authn.refresh_token`. The record speaks for tokens
+minted with the current configuration. A token minted before a length change keeps its length
+until it expires or is revoked.
+
+**What the module cannot see reads `unknown`.** A route whose `api_key_verifiers`,
+`password_verifiers` or `token_verifiers` entry reports nothing of its own gets a record of its
+own: `authn.api_key:<route>`, `authn.password:<route>` or `authn.access_token.verify:<route>`
+(`mac`). An HMAC signer other than `Hs256Signer`, issuing or verifying, hides its key, and the [local preset](../recipes/local-identity.md)'s API keys are
+written by an operator, reported as `authn.api_key.local`. Each of these records carries
+`unobservable`, so it reads `unknown` under every requirement it matches.
+
+**Shared secrets** are compared across purposes: every pepper of every ring, and each HS256
+secret of the access token, issuing or in `access_token_verifiers`. A ring's own peppers are not
+compared with each other, nor are the access token's own signers, and neither is
+`webauthn_handle_key`, which a challenge-pepper rotation sets to the challenge secret. Recording
+a shared secret refuses nothing by default.
+
+**Not reported:** pepper ids and secret values, and an asymmetric signer's signatures. Recovery
+codes are not bearer secrets here: each holds 50 bits and is typed by a person. They are
+single-use, the lockout and the per-source limits bound online guesses, and guessing offline
+needs the pepper and the stored digests together.
+
 ## Notes
 
 - **Document-backed:** wire the account / session / identity-mapping specs to a

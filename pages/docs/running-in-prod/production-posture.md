@@ -243,6 +243,12 @@ its one, `crypto.archive/fzec1`; each passes on its key backend's, so a backend 
 one of them is judged too. Only what the registry keeps reports: a keyring another registration
 replaced is not judged, and nor is a sealer passed straight to an export or import.
 
+`AuthnDepsModule` reports its token lengths, peppers, HMAC access-token signers and password
+costs, under `bearer_secret`, `mac` and `password_hash`, however it is wired
+([authn](../integrations/authn.md#crypto-evidence)).
+Other components use those purposes and report nothing yet, so a requirement on one still reads
+`unknown` wherever no record matches it.
+
 ### Refusals that need no policy
 
 These are raised whenever the registry freezes, with or without `required_crypto`, and refused
