@@ -20,7 +20,7 @@ from aiobotocore.httpsession import AIOHTTPSession
 from aiohttp import connector as aiohttp_connector
 from aiohttp import web
 from botocore.awsrequest import AWSRequest
-from botocore.exceptions import SSLError
+from botocore.exceptions import HTTPClientError, InvalidProxiesConfigError, SSLError
 from botocore.utils import get_environ_proxies
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
@@ -65,6 +65,13 @@ class _Issued:
     def __init__(self, cert: Path, key: Path) -> None:
         self.cert = str(cert)
         self.key = str(key)
+
+    def one_pem(self, path: Path) -> str:
+        """Write the certificate and its key into one PEM file at *path*."""
+
+        path.write_bytes(Path(self.cert).read_bytes() + Path(self.key).read_bytes())
+
+        return str(path)
 
 
 class _Ca:
@@ -460,6 +467,50 @@ async def test_an_https_proxy_is_shown_proxy_client_cert_not_client_cert(
     assert presented["subject"] == ((("commonName", "proxy-client"),),)
     [endpoint_presented] = endpoint_seen
     assert endpoint_presented["subject"] == ((("commonName", "endpoint-client"),),)
+
+
+async def test_an_https_proxy_takes_proxy_client_cert_as_one_pem_file(
+    module: ModuleType, ca: _Ca, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    proxy_ca = _Ca(tmp_path, "proxy-ca")
+    client_ca = _Ca(tmp_path, "client-ca")
+    proxy_client = client_ca.issue("proxy-client")
+    pem = proxy_client.one_pem(tmp_path / "proxy-client.pem")
+    proxy = _ConnectProxy(_server_context(proxy_ca.issue("localhost"), client_ca=client_ca))
+
+    async with _endpoint(ca.issue("localhost")) as url, proxy.serving() as proxy_url:
+        monkeypatch.setenv("HTTPS_PROXY", proxy_url)
+
+        status = await _get(
+            module.VerifyingAIOHTTPSession,
+            url,
+            verify=ca.file,
+            proxies_config={"proxy_ca_bundle": proxy_ca.file, "proxy_client_cert": pem},
+        )
+
+    assert status == 200
+    [presented] = proxy.client_certs
+    assert presented["subject"] == ((("commonName", "proxy-client"),),)
+
+
+async def test_an_unreadable_proxy_ca_bundle_is_a_proxy_config_error(
+    module: ModuleType, ca: _Ca, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    proxy = _ConnectProxy()
+
+    async with _endpoint(ca.issue("localhost")) as url, proxy.serving() as proxy_url:
+        monkeypatch.setenv("HTTPS_PROXY", proxy_url)
+
+        with pytest.raises(HTTPClientError) as caught:
+            await _get(
+                module.VerifyingAIOHTTPSession,
+                url,
+                verify=ca.file,
+                proxies_config={"proxy_ca_bundle": str(tmp_path / "missing.pem")},
+            )
+
+    assert isinstance(caught.value.kwargs["error"], InvalidProxiesConfigError)
+    assert proxy.tunnels == 0
 
 
 @pytest.mark.parametrize("through_proxy", [False, True], ids=["direct", "proxy"])
