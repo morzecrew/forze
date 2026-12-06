@@ -44,29 +44,37 @@ MIN_RENEW_DELAY_SECONDS = 1.0
 # ....................... #
 
 
-class _HttpsKeepingSession(requests.Session):
+class _RedirectGuardingSession(requests.Session):
     """A session that follows a redirect from an ``https`` address only to another
-    ``https`` address."""
+    ``https`` address, and to a plain ``http`` address only on a loopback host."""
 
     def rebuild_auth(self, prepared_request: PreparedRequest, response: Response) -> None:
-        """Refuse a redirect from ``https`` to any other scheme, then defer to ``requests``.
+        """Refuse a redirect the Vault address rules refuse, then defer to ``requests``.
 
-        ``requests`` calls this for every redirect it follows, before sending it.
+        A redirect from ``https`` must stay on ``https``. One from ``http`` may go to
+        ``https`` on any host, or to ``http`` on a loopback host. ``requests`` calls this
+        for every redirect it follows, before sending it.
 
         :param prepared_request: The request about to be sent to the redirect target.
         :param response: The redirect response.
-        :raises CoreException: ``infrastructure``, for a redirect that leaves ``https``.
+        :raises CoreException: ``infrastructure``, for a redirect from ``https`` to any
+            other scheme, or to a non-``https`` address off this host.
         """
 
-        leaves_https = (
-            urlsplit(response.url).scheme == "https"
-            and urlsplit(prepared_request.url or "").scheme != "https"
-        )
+        target = urlsplit(prepared_request.url or "")
 
-        if leaves_https:
-            raise exc.infrastructure(
-                "Vault redirected an https request to a non-https address; not following it",
-            )
+        if target.scheme != "https":
+            if urlsplit(response.url).scheme == "https":
+                raise exc.infrastructure(
+                    "Vault redirected an https request to a non-https address; not following it",
+                )
+
+            # The rule `VaultConfig` holds for the configured address.
+            if not is_loopback(target.hostname):
+                raise exc.infrastructure(
+                    "Vault redirected a request to a non-https address off this host; "
+                    "not following it",
+                )
 
         super().rebuild_auth(prepared_request, response)
 
@@ -79,11 +87,12 @@ def build_session(url: str, *, retry: Retry) -> requests.Session:
 
     :param url: The configured Vault address, read only to decide whether it is loopback.
     :param retry: Retry policy mounted on both schemes.
-    :returns: A session that retries, follows a redirect from ``https`` only to ``https``,
-        and ignores the proxy environment on loopback.
+    :returns: A session that retries, follows a redirect from ``https`` only to ``https``
+        and to plain ``http`` only on loopback, and ignores the proxy environment on
+        loopback.
     """
 
-    session = _HttpsKeepingSession()
+    session = _RedirectGuardingSession()
     session.mount("http://", HTTPAdapter(max_retries=retry))
     session.mount("https://", HTTPAdapter(max_retries=retry))
 

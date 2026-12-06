@@ -85,6 +85,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **The Vault client follows a redirect from an `https` address only to another `https` address,** and refuses any other with `infrastructure`. **Breaking** for a Vault that redirects to `http`: serve the redirect target over `https`.
 
+- **The Vault client follows a redirect to a plain `http` address only on a loopback host,** and refuses any other with `infrastructure`. **Breaking** for a loopback Vault that redirects to `http` on another host: serve the redirect target over `https`, or on this host.
+
 ## [0.28.0] - 2026-12-05
 
 ### Deprecated

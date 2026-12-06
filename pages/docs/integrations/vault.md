@@ -29,9 +29,11 @@ namespace as a pydantic model. The address must be `https://` unless it is a loo
 anything but this machine puts both on the wire. `VaultConfig` holds the same rule, so a
 client built without the settings model is held to it too. On a loopback address the
 client stops honouring `HTTP_PROXY`, since `requests` would otherwise route even a
-localhost request (and its token) through the proxy. The client follows a redirect from
-an `https://` address only to another `https://` address, and refuses any other with
-`infrastructure`. See [connection settings](index.md#connection-settings).
+localhost request (and its token) through the proxy. Redirects are held to the same rule:
+the client follows a redirect from an `https://` address only to another `https://`
+address, and one from an `http://` address to `https://` or to a loopback `http://`
+address. It refuses any other with `infrastructure`. See
+[connection settings](index.md#connection-settings).
 
 `verify=False` towards a remote host is for development: the config logs a warning when it
 is built, and a [production posture](../running-in-prod/production-posture.md) refuses the
