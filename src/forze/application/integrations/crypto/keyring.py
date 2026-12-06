@@ -1378,7 +1378,9 @@ class Keyring:
 
         size = len(plaintext)
         self._refuse_over_budget(size)
-        key_ref = self._known_key_ref(_scope(tenant))
+        scope = _scope(tenant)
+        remembered = scope in self._tenant_key
+        key_ref = self._known_key_ref(scope)
         active: _ActiveDataKey | None = None
         filled = False
 
@@ -1390,7 +1392,8 @@ class Keyring:
                 active = self._retire(enc_key, active, size)
 
         if active is None:
-            active = self._fill_active_sync(tenant, size)
+            # A remembered lookup that reads as unknown is one its TTL just dropped.
+            active = self._fill_active_sync(tenant, size, lapsed=remembered and key_ref is None)
             filled = True
 
         if active is None:
@@ -1399,7 +1402,7 @@ class Keyring:
 
         if not filled:
             self._n_enc_hits += 1
-            self._seed(_scope(tenant), active)
+            self._seed(scope, active)
 
         active.uses += 1
         active.sealed += size
@@ -1516,6 +1519,8 @@ class Keyring:
         self,
         tenant: TenantIdentity | None,
         size: int,
+        *,
+        lapsed: bool,
     ) -> _ActiveDataKey | None:
         """Resolve *tenant*'s key inline and the active data key a *size*-byte seal takes, or
         ``None`` when not possible.
@@ -1526,8 +1531,9 @@ class Keyring:
         runs on one thread with no suspension point, so there is nothing to race.
 
         A scope's lookup expires with the decrypt TTL, which can be shorter than the active
-        key's own: a cached key the seal fits under is used and counted as a hit, and one it
-        does not fit is retired, before any key is generated.
+        key's own. When the lookup *lapsed* that way, a cached key the seal fits under is used
+        and counted as a hit, and one it does not fit is retired, before any key is generated.
+        Otherwise the fill generates a key, as it always has.
         """
 
         kms = self.kms
@@ -1542,7 +1548,7 @@ class Keyring:
         key_ref = directory.resolve_sync(tenant)
         self._remember_key_ref(scope, key_ref)
         enc_key = self._enc_key(key_ref)
-        cached = _lru_get(self._enc_cache, enc_key)
+        cached = _lru_get(self._enc_cache, enc_key) if lapsed else None
 
         if cached is not None and not self._fits(cached, size):
             cached = self._retire(enc_key, cached, size)

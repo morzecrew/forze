@@ -127,6 +127,7 @@ def test_each_scope_reads_its_write_back_for_the_decrypt_ttl_from_its_seal(path:
         tenant_a, tenant_b = TenantIdentity(tenant_id=uuid4()), TenantIdentity(tenant_id=uuid4())
 
         first = await _seal(ring, path, b"a", tenant_a)  # filled at 0
+        await ring.warm(tenant_b)  # a sync seal shares a key only under a known lookup
         await asyncio.sleep(6)
         late = await _seal(ring, path, b"b", tenant_b)  # a hit at 6
         assert ring.stats().data_keys_generated == 1
@@ -184,6 +185,7 @@ def test_no_read_back_copy_outlives_the_longer_ttl_from_the_fill(path: str) -> N
         tenant_a, tenant_b = TenantIdentity(tenant_id=uuid4()), TenantIdentity(tenant_id=uuid4())
 
         await _seal(ring, path, b"a", tenant_a)  # filled at 0: no copy lives past 10
+        await ring.warm(tenant_b)  # b's lookup lapses at 5, and its sync seal takes the key
         await asyncio.sleep(8)
         late = await _seal(ring, path, b"b", tenant_b)  # 8 + 5 would be 13
         assert ring.stats().data_keys_generated == 1
@@ -492,3 +494,13 @@ def test_a_sync_seal_whose_lookup_expired_with_its_key_counts_the_key_it_retires
         assert (stats.data_keys_generated, stats.budget_rotations) == (2, 1)
 
     run_simulation(scenario)
+
+
+def test_a_sync_seal_whose_lookup_was_evicted_generates_a_key_as_it_always_did() -> None:
+    ring = _ring(enc_cache_max=1)  # each tenant's lookup evicts the other's
+    tenant_a, tenant_b = TenantIdentity(tenant_id=uuid4()), TenantIdentity(tenant_id=uuid4())
+    sealed = [ring.encrypt_sync(b"v", tenant=t) for t in (tenant_a, tenant_b) * 2 + (tenant_a,)]
+
+    stats = ring.stats()
+    assert (stats.data_keys_generated, stats.budget_rotations, stats.encrypt_cache_hits) == (5, 0, 0)
+    assert len({unpack_envelope(blob).wrapped_dek for blob in sealed}) == 5
