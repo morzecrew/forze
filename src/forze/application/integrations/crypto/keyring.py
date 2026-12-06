@@ -7,8 +7,9 @@ and decrypt byte values. It:
   (single-key or per-tenant / BYOK),
 - performs envelope encryption with a :class:`~forze.base.crypto.Aead`, and
 - caches data keys so a key-encryption-key round-trip is amortized: an active
-  data key is reused for many values on the encrypt path (bounded by
-  ``max_dek_messages``), and unwrapped data keys are cached on the decrypt path.
+  data key is reused for many values on the encrypt path, and unwrapped data keys are
+  cached on the decrypt path, each within the keyring's
+  :class:`~forze.application.contracts.crypto.DataKeyBudget`.
 
 Caching is also what lets a *synchronous* codec encrypt/decrypt: an async
 pre-pass (:meth:`Keyring.warm` before a sync encode, :meth:`Keyring.ensure_unwrapped`
@@ -33,6 +34,7 @@ import weakref
 import zlib
 from collections import OrderedDict
 from collections.abc import AsyncIterator, Iterable
+from datetime import timedelta
 from typing import TYPE_CHECKING, Any, Final, final
 
 import attrs
@@ -40,6 +42,7 @@ import attrs
 from forze.application.contracts.crypto import (
     CryptoEvidence,
     CryptoKeyringStats,
+    DataKeyBudget,
     KeyDirectoryPort,
     KeyDirectoryWithPrevious,
     KeyManagementPort,
@@ -143,6 +146,35 @@ def _purged() -> Exception:
 
 def _fresh_locks() -> tuple[asyncio.Lock, ...]:
     return tuple(asyncio.Lock() for _ in range(_LOCK_STRIPES))
+
+
+_ALIAS_TTL_CEILING: Final = timedelta.max.total_seconds()
+"""Seconds past which ``dek_ttl_seconds`` never expired a key: no deadline was reached."""
+
+
+def _alias_budget(max_dek_messages: int | None, dek_ttl_seconds: float | None) -> DataKeyBudget:
+    """The budget ``max_dek_messages`` and ``dek_ttl_seconds`` describe, for any value they took.
+
+    The aliases refuse nothing they accepted before the budget existed. A use bound under one
+    already sealed each value under a fresh key, as one does. A TTL at or under zero already
+    expired a key at once, and the shortest TTL a budget holds is one microsecond. A TTL that
+    is not a number, or too long for a ``timedelta``, never expired a key.
+    """
+
+    ttl: timedelta | None = None
+
+    if dek_ttl_seconds is not None and dek_ttl_seconds < _ALIAS_TTL_CEILING:
+        ttl = max(timedelta(seconds=max(dek_ttl_seconds, 0.0)), timedelta.resolution)
+
+    return DataKeyBudget(
+        encrypt_max_uses=(
+            DataKeyBudget().encrypt_max_uses
+            if max_dek_messages is None
+            else max(max_dek_messages, 1)
+        ),
+        encrypt_ttl=ttl,
+        decrypt_ttl=ttl,
+    )
 
 
 # ....................... #
@@ -328,6 +360,11 @@ class _ActiveDataKey:
     """Monotonic deadline after which this cached key is stale and must be regenerated
     (``None`` = no TTL). Bounds how long a rotated/revoked KEK's data key stays live."""
 
+    seed_expires_at: float | None = None
+    """Monotonic deadline of the decrypt-cache copies its seals leave for reading their own
+    writes back: the decrypt TTL counted from when the key was filled, so a scope that seals
+    late in the key's life gets no longer an entry than one that sealed first."""
+
 
 # ....................... #
 
@@ -429,9 +466,13 @@ class Keyring:
     directory: KeyDirectoryPort
     """Resolves a tenant to its key-encryption-key reference."""
 
-    max_dek_messages: int = 1 << 20
-    """Reuse an active data key for at most this many encryptions before
-    regenerating (bounds GCM nonce-collision risk and limits blast radius)."""
+    _budget_given: DataKeyBudget | None = attrs.field(default=None, alias="budget")
+    """How far one data key may be used, sealing and opening apart (see :attr:`budget`).
+    ``None`` takes the defaults, or what the aliases ``max_dek_messages`` and
+    ``dek_ttl_seconds`` describe; giving a budget and an alias together refuses."""
+
+    _max_dek_messages: int | None = attrs.field(default=None, alias="max_dek_messages")
+    """Alias: sets :attr:`DataKeyBudget.encrypt_max_uses`."""
 
     decrypt_cache_max: int = 1024
     """Maximum unwrapped data keys to keep on the decrypt path (LRU)."""
@@ -440,12 +481,9 @@ class Keyring:
     """Maximum active data keys / tenant→key entries to keep (LRU). Bounds memory
     in deployments with many distinct tenants/keys; eviction just re-fetches."""
 
-    dek_ttl_seconds: float | None = None
-    """Optional lifetime for a cached (plaintext) data key, on both the encrypt and
-    decrypt paths. ``None`` (default) keeps a data key until LRU eviction or process
-    restart — so a KEK rotation or revocation only takes effect after a restart. Set a
-    TTL to bound that window: once elapsed, the entry is treated as a miss and the key
-    is regenerated / re-unwrapped through the KMS (which re-checks the KEK)."""
+    _dek_ttl_seconds: float | None = attrs.field(default=None, alias="dek_ttl_seconds")
+    """Alias: sets both :attr:`DataKeyBudget.encrypt_ttl` and
+    :attr:`DataKeyBudget.decrypt_ttl`, in seconds."""
 
     max_chunk_size: int = DEFAULT_MAX_CHUNK_SIZE
     """The largest chunk size a chunked stream may declare to be read (64 MiB by default):
@@ -454,6 +492,9 @@ class Keyring:
     chunk."""
 
     # ....................... #
+
+    _budget: DataKeyBudget = attrs.field(init=False)
+    """The budget in force: the one given, or the one its aliases describe."""
 
     _enc_cache: OrderedDict[_EncKey, _ActiveDataKey] = attrs.field(
         factory=OrderedDict,
@@ -519,6 +560,19 @@ class Keyring:
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
+        if self._budget_given is None:
+            self._budget = _alias_budget(self._max_dek_messages, self._dek_ttl_seconds)
+
+        elif self._max_dek_messages is not None or self._dek_ttl_seconds is not None:
+            raise exc.configuration(
+                "Keyring takes a budget or its aliases (max_dek_messages, dek_ttl_seconds), "
+                "not both: set the values on the DataKeyBudget",
+                code="core.crypto.budget_and_alias",
+            )
+
+        else:
+            self._budget = self._budget_given
+
         if not 1 <= self.max_chunk_size <= MAX_CHUNK_SIZE:
             raise exc.configuration(
                 f"Keyring max_chunk_size must be in [1, {MAX_CHUNK_SIZE}], "
@@ -532,6 +586,41 @@ class Keyring:
             self.kms.on_lock(self.purge)
 
         _LIVE.add(self)
+
+    # ....................... #
+
+    @property
+    def budget(self) -> DataKeyBudget:
+        """How far one data key may be used, sealing and opening apart.
+
+        Encrypt reuse is bounded by uses and by :attr:`DataKeyBudget.encrypt_ttl`; an
+        unwrapped key and a scope's resolved key reference live for
+        :attr:`DataKeyBudget.decrypt_ttl`. Warming spends nothing, and opens are not counted.
+        """
+
+        return self._budget
+
+    # ....................... #
+
+    @property
+    def max_dek_messages(self) -> int:
+        """Seals per active data key: :attr:`DataKeyBudget.encrypt_max_uses`."""
+
+        return self._budget.encrypt_max_uses
+
+    # ....................... #
+
+    @property
+    def dek_ttl_seconds(self) -> float | None:
+        """The longest a cached data key stays live, in seconds: the longer of the budget's two
+        TTLs, or ``None`` when either path has none."""
+
+        encrypt_ttl, decrypt_ttl = self._budget.encrypt_ttl, self._budget.decrypt_ttl
+
+        if encrypt_ttl is None or decrypt_ttl is None:
+            return None
+
+        return max(encrypt_ttl, decrypt_ttl).total_seconds()
 
     # ....................... #
 
@@ -646,13 +735,13 @@ class Keyring:
 
     # ....................... #
 
-    def _expiry(self) -> float | None:
-        """A fresh monotonic deadline for a newly cached key, or ``None`` when no TTL."""
+    def _deadline(self, ttl: timedelta | None) -> float | None:
+        """A monotonic deadline *ttl* from now, or ``None`` when no TTL."""
 
-        if self.dek_ttl_seconds is None:
+        if ttl is None:
             return None
 
-        return current_time_source().monotonic() + self.dek_ttl_seconds
+        return current_time_source().monotonic() + ttl.total_seconds()
 
     # ....................... #
 
@@ -687,7 +776,7 @@ class Keyring:
         _lru_put(
             self._dec_cache,
             key,
-            _CachedDek(cipher, self._expiry()),
+            _CachedDek(cipher, self._deadline(self._budget.decrypt_ttl)),
             cap=self.decrypt_cache_max,
         )
 
@@ -701,7 +790,9 @@ class Keyring:
     def _usable(self, active: _ActiveDataKey) -> bool:
         """Whether a cached active key may seal once more (within its use bound and TTL)."""
 
-        return active.uses < self.max_dek_messages and not self._is_expired(active.expires_at)
+        return active.uses < self._budget.encrypt_max_uses and not self._is_expired(
+            active.expires_at
+        )
 
     # ....................... #
 
@@ -749,7 +840,9 @@ class Keyring:
         if newest > started:
             return
 
-        self._tenant_key[scope] = _ResolvedKey(key_ref, self._expiry(), started)
+        self._tenant_key[scope] = _ResolvedKey(
+            key_ref, self._deadline(self._budget.decrypt_ttl), started
+        )
         self._tenant_key.move_to_end(scope)
 
         while len(self._tenant_key) > self.enc_cache_max:
@@ -1085,7 +1178,7 @@ class Keyring:
         """Pre-resolve *tenant*'s active data key so a later (a)sync encrypt pays no KMS call.
 
         Prefetch only — it does **not** spend an encryption from the key's
-        ``max_dek_messages`` budget, so warming a key one use short of the limit
+        :attr:`budget`, so warming a key one use short of the limit
         still leaves room for the encrypt the warm was preparing for. It returns once a
         sync encrypt for *tenant* would hit, and runs once more if a purge, a revoke or a
         TTL took what it filled meanwhile.
@@ -1336,7 +1429,8 @@ class Keyring:
             key_id=data_key.key_id,
             key_version=data_key.key_version,
             uses=0,
-            expires_at=self._expiry(),
+            expires_at=self._deadline(self._budget.encrypt_ttl),
+            seed_expires_at=self._deadline(self._budget.decrypt_ttl),
         )
         _lru_put(self._enc_cache, self._enc_key(key_ref), active, cap=self.enc_cache_max)
         self._seed(scope, active)
@@ -1350,13 +1444,14 @@ class Keyring:
 
         Run on every seal, fresh key or cached, so each scope sealing under a shared key reads
         its own writes back. The scope resolved the key itself, which authorizes it. The entry
-        expires with *active*, never later, however late in its life the scope sealed.
+        lives for the decrypt TTL counted from *active*'s fill, never later, however late in
+        its life the scope sealed; a key its encrypt bounds retired still reads back.
         """
 
         key = (scope, active.key_id, active.key_version, self.aead.algorithm, active.wrapped)
 
         if self._cached_dek(key) is None:
-            entry = _CachedDek(active.cipher, active.expires_at)
+            entry = _CachedDek(active.cipher, active.seed_expires_at)
             _lru_put(self._dec_cache, key, entry, cap=self.decrypt_cache_max)
 
     # ....................... #
@@ -1534,7 +1629,8 @@ class Keyring:
                 key_id=data_key.key_id,
                 key_version=data_key.key_version,
                 uses=1 if consume else 0,
-                expires_at=self._expiry(),
+                expires_at=self._deadline(self._budget.encrypt_ttl),
+                seed_expires_at=self._deadline(self._budget.decrypt_ttl),
             )
 
             if generation != self._generation:

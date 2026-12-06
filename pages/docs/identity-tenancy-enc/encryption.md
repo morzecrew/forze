@@ -26,8 +26,13 @@ Each value is sealed into a self-describing `EncryptedEnvelope` — the wrapped
 DEK, the AEAD ciphertext, and the algorithm metadata travel together, so a
 reader needs only the key backend to open it, never an out-of-band scheme. The
 `Keyring` generates a DEK, has the backend wrap it, and **caches and reuses** it
-across a scope up to `max_dek_messages` before rotating — one KMS round-trip
-amortized over many values.
+within its `DataKeyBudget`, by default up to 2^20 seals per DEK with no TTL — one KMS
+round-trip amortized over many values. The budget bounds sealing and opening apart:
+`encrypt_max_uses` and `encrypt_ttl` retire an active DEK, and the next seal takes a
+fresh one; `decrypt_ttl` bounds how long an unwrapped DEK, and each scope's resolved
+key, stays cached. Pass it as `CryptoDepsModule(budget=DataKeyBudget(...))`.
+`max_dek_messages` and `dek_ttl_seconds` remain as shorthands, and either one beside
+`budget` is refused.
 
 A cached key answers only to what it was resolved under. Sealing reuses a key for
 the same key id and version, so a directory that repoints the version takes effect
@@ -37,8 +42,8 @@ read has seen the new key, a synchronous seal before that `warm` raises
 `cipher_not_warm` rather than seal under the old one. Opening reuses an unwrapped
 key only for calls in the same scope: a tenant, or, with no tenant, the deployment,
 which opens only the key the directory resolves for no tenant and its previous key.
-The keyring remembers each scope's current key for at most as long as a cached data
-key, so a key the directory stops naming may still open until that TTL runs out, or
+The keyring remembers each scope's current key for at most the budget's `decrypt_ttl`,
+so a key the directory stops naming may still open until that TTL runs out, or
 until `purge()` or `revoke()`; a newer directory answer or the cache's size bound can
 end it sooner. `keyring.purge()` drops every cached key and lets work in
 flight finish with its key; `keyring.revoke()` drops them too
@@ -487,6 +492,6 @@ validation of it.
 The keyring exports the same pull-based metrics as the rest of the engine. Pass
 your keyrings to `instrument_crypto` by label —
 `instrument_crypto({"default": keyring}, meter=meter)` — to see DEK generation,
-unwrap calls, cache hits, and cold misses, the signal for whether
-`max_dek_messages` is sized right for your traffic. See
+unwrap calls, cache hits, and cold misses, the signal for whether the keyring's
+`DataKeyBudget` is sized right for your traffic. See
 [Observability](../running-in-prod/observability.md) for the meter setup.

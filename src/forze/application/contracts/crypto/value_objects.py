@@ -1,10 +1,12 @@
-"""Crypto contract value objects: key references, key identities and data keys."""
+"""Crypto contract value objects: key references, key identities, data keys and their budget."""
 
+from datetime import timedelta
 from typing import final
 
 import attrs
 
 from forze.base.crypto import CryptoPurpose
+from forze.base.exceptions import exc
 
 # ----------------------- #
 
@@ -100,6 +102,49 @@ class DataKey:
 
 @final
 @attrs.define(slots=True, frozen=True, kw_only=True)
+class DataKeyBudget:
+    """How far a keyring may use one data key, sealing and opening bounded apart.
+
+    The defaults are a keyring's own: ``2**20`` seals per active data key and no TTL on
+    either path. Each bound retires a key, never refuses a seal: the seal takes a fresh data
+    key from the key backend instead. A short :attr:`decrypt_ttl` beside a long
+    :attr:`encrypt_ttl` keeps unwrapped keys briefly while one active key seals many values.
+    """
+
+    encrypt_max_uses: int = 1 << 20
+    """Seals per active data key. A key is retired before the seal that would pass it."""
+
+    encrypt_ttl: timedelta | None = None
+    """Lifetime of a cached active data key. ``None`` keeps it until its uses run out, it is
+    evicted, or the keyring is purged or revoked."""
+
+    decrypt_ttl: timedelta | None = None
+    """Lifetime of an unwrapped data key, the copy a seal keeps for reading its own write back
+    included, and of a scope's resolved key reference. ``None`` keeps them until eviction or a
+    purge or revocation."""
+
+    # ....................... #
+
+    def __attrs_post_init__(self) -> None:
+        if self.encrypt_max_uses < 1:
+            raise exc.configuration(
+                f"DataKeyBudget encrypt_max_uses must be at least 1, got {self.encrypt_max_uses}",
+                code="core.crypto.bad_data_key_budget",
+            )
+
+        for name, ttl in (("encrypt_ttl", self.encrypt_ttl), ("decrypt_ttl", self.decrypt_ttl)):
+            if ttl is not None and ttl <= timedelta(0):
+                raise exc.configuration(
+                    f"DataKeyBudget {name} must be above zero, got {ttl}",
+                    code="core.crypto.bad_data_key_budget",
+                )
+
+
+# ....................... #
+
+
+@final
+@attrs.define(slots=True, frozen=True, kw_only=True)
 class CryptoKeyringStats:
     """Cumulative, monotonic counters describing a keyring's KMS + cache activity.
 
@@ -126,7 +171,8 @@ class CryptoKeyringStats:
     ``cipher_not_warm`` — a missing async pre-pass. Healthy deployments sit at ~0."""
 
     budget_rotations: int = 0
-    """Active data keys retired by a bound (their use count or TTL) and replaced."""
+    """Active data keys retired by a bound of their :class:`DataKeyBudget` (their use count or
+    TTL) and replaced."""
 
     fenced_fills: int = 0
     """Fills kept out of the cache because a purge or revocation ran while their KMS call

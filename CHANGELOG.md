@@ -31,6 +31,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **`Keyring.decrypt_unscoped` opens an envelope for a decoder with no scope to name,** such as the Temporal payload codec, which now uses it. Four keyring counters join the metrics: `forze.crypto.budget_rotations`, `fenced_fills`, `unscoped_decrypts` and `revocations`.
 
+- **`DataKeyBudget` bounds a keyring's sealing and opening apart.** Pass it as `CryptoDepsModule(budget=...)`: `encrypt_max_uses` and `encrypt_ttl` retire an active data key; `decrypt_ttl` bounds opened keys. Defaults are unchanged; `max_dek_messages` and `dek_ttl_seconds` stay as aliases, refused beside `budget`.
+
 - **Every authn pepper can rotate as a `PepperRing`:** one active `Pepper` and up to two previous ones. A named pepper stores digests as `<id>:<hex>`; a bare `bytes` pepper keeps the bare hex. Lookups try every configured pepper, so stored rows keep working.
 
 - **`AuthnKernelConfig.webauthn_handle_key` keeps new passkey user handles and hinted-login decoys fixed while the challenge pepper rotates.** With login hints on, a challenge ring with a previous pepper and no handle key is refused at wiring.

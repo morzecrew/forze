@@ -1,0 +1,236 @@
+"""Keyring data-key budgets: encrypt and decrypt bounded apart, and the aliases that set them.
+
+Timed scenarios run on the simulation loop, so a TTL is virtual time. The key backend is the
+local one, which answers without awaiting, so a key's fill time is the moment of the call.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import UTC, datetime, timedelta
+from typing import Any
+from uuid import uuid4
+
+import attrs
+import pytest
+
+from forze.application.contracts.crypto import (
+    AesGcmAead,
+    DataKeyBudget,
+    KeyRef,
+    StaticKeyDirectory,
+)
+from forze.application.contracts.tenancy import TenantIdentity
+from forze.application.integrations.crypto import Keyring
+from forze.base.crypto import unpack_envelope
+from forze.base.exceptions import CoreException, ExceptionKind
+from forze.base.primitives import bind_time_source
+from forze_dst.runtime import run_simulation
+from forze_kms.local import LocalKeyManagement
+
+# ----------------------- #
+
+_MASTER = {"cmk": b"\x07" * 32}
+
+
+def _ring(directory: Any = None, **kw: Any) -> Keyring:
+    return Keyring(
+        kms=LocalKeyManagement(dict(_MASTER)),
+        aead=AesGcmAead(),
+        directory=directory if directory is not None else StaticKeyDirectory(KeyRef(key_id="cmk")),
+        **kw,
+    )
+
+
+def _budget(**kw: Any) -> DataKeyBudget:
+    return DataKeyBudget(
+        **{k: timedelta(seconds=v) if k.endswith("_ttl") and v is not None else v for k, v in kw.items()}
+    )
+
+
+def _cold(call: Any) -> bool:
+    try:
+        call()
+
+    except CoreException as error:
+        assert error.code == "core.crypto.cipher_not_warm"
+        return True
+
+    return False
+
+
+@attrs.define(slots=True)
+class _Directory:
+    """A directory counting its reads."""
+
+    reads: int = 0
+
+    async def resolve(self, tenant: TenantIdentity | None) -> KeyRef:
+        _ = tenant
+        self.reads += 1
+        return KeyRef(key_id="cmk")
+
+
+# ....................... #
+# encrypt and decrypt TTLs apart
+
+
+def test_a_short_decrypt_ttl_drops_opened_keys_while_the_active_key_seals_on() -> None:
+    async def scenario() -> None:
+        ring = _ring(budget=_budget(decrypt_ttl=10))
+        blob = await ring.encrypt(b"value", tenant=None)
+
+        await asyncio.sleep(11)
+        await ring.encrypt(b"again", tenant=None)
+        assert ring.stats().data_keys_generated == 1  # no encrypt TTL: the key seals on
+        assert _cold(lambda: ring.decrypt_sync(blob))  # its read-back copy expired at 10
+
+        assert await ring.decrypt(blob) == b"value"
+        assert ring.stats().data_keys_unwrapped == 1
+
+    run_simulation(scenario)
+
+
+def test_a_short_encrypt_ttl_retires_the_active_key_while_its_writes_still_read_back() -> None:
+    async def scenario() -> None:
+        ring = _ring(budget=_budget(encrypt_ttl=10, decrypt_ttl=100))
+        blob = await ring.encrypt(b"value", tenant=None)
+
+        await asyncio.sleep(11)
+        await ring.encrypt(b"again", tenant=None)
+        stats = ring.stats()
+        assert (stats.data_keys_generated, stats.budget_rotations) == (2, 1)
+        assert ring.decrypt_sync(blob) == b"value"  # the retired key reads back until 100
+
+        await asyncio.sleep(90)  # 101
+        assert _cold(lambda: ring.decrypt_sync(blob))
+
+    run_simulation(scenario)
+
+
+def test_a_late_sealing_scope_reads_back_no_longer_than_the_decrypt_ttl_from_the_fill() -> None:
+    async def scenario() -> None:
+        ring = _ring(budget=_budget(encrypt_ttl=100, decrypt_ttl=10))
+        tenant_a, tenant_b = TenantIdentity(tenant_id=uuid4()), TenantIdentity(tenant_id=uuid4())
+
+        await ring.encrypt(b"a", tenant=tenant_a)  # filled at 0
+        await asyncio.sleep(6)
+        blob = await ring.encrypt(b"b", tenant=tenant_b)  # a hit at 6
+        assert ring.stats().data_keys_generated == 1
+        assert ring.decrypt_sync(blob, tenant=tenant_b) == b"b"
+
+        await asyncio.sleep(5)  # 11: past 0 + 10, not past 6 + 10, and the key still seals
+        assert _cold(lambda: ring.decrypt_sync(blob, tenant=tenant_b))
+        await ring.encrypt(b"c", tenant=tenant_a)
+        assert ring.stats().data_keys_generated == 1
+
+    run_simulation(scenario)
+
+
+@pytest.mark.parametrize(
+    ("budget", "reads"),
+    [({"encrypt_ttl": 10}, 1), ({"decrypt_ttl": 10}, 2)],
+    ids=["encrypt-ttl", "decrypt-ttl"],
+)
+def test_a_scope_s_resolved_key_expires_with_the_decrypt_ttl_alone(
+    budget: dict[str, Any], reads: int
+) -> None:
+    async def scenario() -> int:
+        directory = _Directory()
+        ring = _ring(directory=directory, budget=_budget(**budget))
+        blob = await _ring().encrypt(b"value", tenant=None)
+
+        await ring.decrypt(blob)
+        await asyncio.sleep(11)
+        await ring.decrypt(blob)
+
+        return directory.reads
+
+    assert run_simulation(scenario) == reads
+
+
+# ....................... #
+# the budget and its aliases
+
+
+def test_a_keyring_with_no_budget_keeps_today_s_bounds() -> None:
+    ring = _ring()
+
+    assert ring.budget == DataKeyBudget()
+    assert (ring.max_dek_messages, ring.dek_ttl_seconds) == (1 << 20, None)
+
+
+def test_the_aliases_read_back_from_the_budget() -> None:
+    given = _budget(encrypt_max_uses=7, encrypt_ttl=10, decrypt_ttl=30)
+    ring = _ring(budget=given)
+
+    assert ring.budget is given
+    assert ring.max_dek_messages == 7
+    assert ring.dek_ttl_seconds == 30.0  # the longer of the two: how long a key stays live
+    assert _ring(budget=_budget(encrypt_ttl=10)).dek_ttl_seconds is None  # no bound on opens
+    assert _ring(dek_ttl_seconds=12.5).budget == _budget(encrypt_ttl=12.5, decrypt_ttl=12.5)
+    assert _ring(max_dek_messages=3).budget == _budget(encrypt_max_uses=3)
+
+
+@pytest.mark.parametrize("alias", [{"max_dek_messages": 5}, {"dek_ttl_seconds": 5.0}], ids=["uses", "ttl"])
+def test_a_budget_and_an_alias_together_are_refused(alias: dict[str, Any]) -> None:
+    with pytest.raises(CoreException) as refused:
+        _ring(budget=DataKeyBudget(), **alias)
+
+    assert refused.value.kind is ExceptionKind.CONFIGURATION
+    assert refused.value.code == "core.crypto.budget_and_alias"
+
+
+@pytest.mark.parametrize("uses", [0, -3])
+async def test_a_use_alias_under_one_seals_each_value_under_a_fresh_key(uses: int) -> None:
+    ring = _ring(max_dek_messages=uses)
+
+    await ring.warm(None)  # a key with a use left, where a bound under one left none
+    sealed = [ring.encrypt_sync(b"a", tenant=None), await ring.encrypt(b"b", tenant=None)]
+
+    assert ring.max_dek_messages == 1
+    assert len({unpack_envelope(blob).wrapped_dek for blob in sealed}) == 2
+
+
+@pytest.mark.parametrize("seconds", [0.0, -1.0, -1e30])
+def test_a_ttl_alias_at_or_under_zero_expires_a_key_once_the_clock_moves(seconds: float) -> None:
+    async def scenario() -> None:
+        ring = _ring(dek_ttl_seconds=seconds)
+        await ring.encrypt(b"a", tenant=None)
+
+        await asyncio.sleep(0.001)
+        await ring.encrypt(b"b", tenant=None)
+        assert ring.stats().data_keys_generated == 2
+
+    run_simulation(scenario)
+
+
+@attrs.define(slots=True)
+class _Clock:
+    """A monotonic reading the test sets by hand."""
+
+    t: float = 0.0
+
+    def now(self) -> datetime:
+        return datetime(2030, 1, 1, tzinfo=UTC)
+
+    def uuid(self):  # type: ignore[no-untyped-def]
+        return uuid4()
+
+    def monotonic(self) -> float:
+        return self.t
+
+
+@pytest.mark.parametrize("seconds", [float("nan"), float("inf"), 1e20])
+async def test_a_ttl_alias_past_any_deadline_never_expires_a_key(seconds: float) -> None:
+    clock = _Clock()
+
+    with bind_time_source(clock):
+        ring = _ring(dek_ttl_seconds=seconds)
+        await ring.encrypt(b"a", tenant=None)
+
+        clock.t = 1e18
+        await ring.encrypt(b"b", tenant=None)
+
+    assert ring.stats().data_keys_generated == 1
+    assert ring.budget == DataKeyBudget()

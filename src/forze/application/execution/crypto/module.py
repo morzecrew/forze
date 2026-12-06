@@ -18,6 +18,7 @@ from forze.application.contracts.crypto import (
     CryptoEvidenceDepKey,
     CryptoPolicy,
     CryptoPolicyDepKey,
+    DataKeyBudget,
     DeterministicCipherDepKey,
     KeyDirectoryDepKey,
     KeyDirectoryPort,
@@ -51,14 +52,17 @@ class CryptoDepsModule:
     aead: Aead = attrs.field(factory=AesGcmAead)
     """Local authenticated cipher; defaults to AES-256-GCM."""
 
-    max_dek_messages: int = 1 << 20
-    """Data-key reuse bound passed to the keyring."""
+    budget: DataKeyBudget | None = None
+    """How far the keyring may use one data key, sealing and opening apart (see
+    :class:`DataKeyBudget`). ``None`` keeps the keyring's defaults: ``2**20`` seals per
+    active data key and no TTL, so a KEK rotation or revocation reaches cached keys only
+    at their use bound, eviction or a restart. Refused together with either alias below."""
+
+    max_dek_messages: int | None = None
+    """Alias forwarded to the keyring: sets :attr:`DataKeyBudget.encrypt_max_uses`."""
 
     dek_ttl_seconds: float | None = None
-    """Optional lifetime (seconds) for a cached plaintext data key on both the encrypt
-    and decrypt paths, forwarded to the keyring. ``None`` (default) keeps a data key
-    until LRU eviction or restart — so a KEK rotation/revocation only takes effect after
-    a restart. Set a TTL to bound that window (see :class:`Keyring.dek_ttl_seconds`)."""
+    """Alias forwarded to the keyring: sets both TTLs of the budget, in seconds."""
 
     decrypt_cache_max: int = 1024
     """Maximum unwrapped data keys the keyring keeps on the decrypt path (LRU)."""
@@ -113,6 +117,7 @@ class CryptoDepsModule:
             kms=self.kms,
             aead=self.aead,
             directory=self.directory,
+            budget=self.budget,
             max_dek_messages=self.max_dek_messages,
             decrypt_cache_max=self.decrypt_cache_max,
             enc_cache_max=self.enc_cache_max,
