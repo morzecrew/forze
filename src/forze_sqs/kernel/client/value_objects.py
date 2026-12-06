@@ -9,7 +9,7 @@ from pydantic import SecretStr
 from forze.base.exceptions import exc
 from forze.base.serialization.pydantic import pydantic_secret_converter
 
-from .http_session import http_session_cls
+from .http_session import PinnedSessionAioConfig, http_session_cls
 
 # ----------------------- #
 
@@ -83,7 +83,7 @@ class SQSConfig:
             if isinstance(val, timedelta):
                 params[key] = val.total_seconds()
 
-        return AioConfig(http_session_cls=http_session_cls(), **params)
+        return PinnedSessionAioConfig(http_session_cls=http_session_cls(), **params)
 
 
 # ....................... #

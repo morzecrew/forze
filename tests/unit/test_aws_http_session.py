@@ -8,8 +8,8 @@ or over TLS.
 
 import asyncio
 import ssl
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager, suppress
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import AbstractAsyncContextManager, asynccontextmanager, suppress
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import ModuleType
@@ -25,13 +25,15 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
+from pydantic import SecretStr
 
 from forze_inference.sagemaker.kernel import http_session as sagemaker_http_session
-from forze_kms.aws.kernel.client import AwsKmsConfig
+from forze_inference.sagemaker.kernel.client import SageMakerRuntimeClient
+from forze_kms.aws.kernel.client import AwsKmsClient, AwsKmsConfig
 from forze_kms.aws.kernel.client import http_session as kms_http_session
-from forze_s3.kernel.client import S3Config
+from forze_s3.kernel.client import S3Client, S3Config
 from forze_s3.kernel.client import http_session as s3_http_session
-from forze_sqs.kernel.client import SQSConfig
+from forze_sqs.kernel.client import SQSClient, SQSConfig
 from forze_sqs.kernel.client import http_session as sqs_http_session
 
 # ----------------------- #
@@ -223,6 +225,96 @@ async def _get(
     return int(response.status_code)
 
 
+# ....................... #
+# Real clients, built by forze and aiobotocore end to end
+
+_Opened = tuple[Any, Callable[[], Awaitable[Any]]]
+_Opener = Callable[[str, str | None], AbstractAsyncContextManager[_Opened]]
+
+
+@asynccontextmanager
+async def _s3_client(endpoint: str, region: str | None) -> AsyncIterator[_Opened]:
+    client = S3Client()
+    await client.initialize(endpoint, "AK", "SK", config=S3Config(region_name=region))
+
+    try:
+        async with client.client() as raw:
+            yield raw, raw.list_buckets
+
+    finally:
+        await client.close()
+
+
+@asynccontextmanager
+async def _sqs_client(endpoint: str, region: str | None) -> AsyncIterator[_Opened]:
+    client = SQSClient()
+    await client.initialize(endpoint, "AK", "SK", region_name=region)
+
+    try:
+        async with client.client() as raw:
+            yield raw, raw.list_queues
+
+    finally:
+        await client.close()
+
+
+@asynccontextmanager
+async def _kms_client(endpoint: str, region: str | None) -> AsyncIterator[_Opened]:
+    client = AwsKmsClient()
+    await client.initialize(
+        endpoint=endpoint, region_name=region, access_key_id="AK", secret_access_key="SK"
+    )
+
+    try:
+        async with client.client() as raw:
+            yield raw, raw.list_keys
+
+    finally:
+        await client.close()
+
+
+@asynccontextmanager
+async def _sagemaker_client(endpoint: str, region: str | None) -> AsyncIterator[_Opened]:
+    client = SageMakerRuntimeClient()
+    await client.initialize(
+        region_name=region,
+        endpoint_url=endpoint,
+        access_key_id="AK",
+        secret_access_key=SecretStr("SK"),
+    )
+    raw = client._require_client()
+
+    try:
+        yield raw, lambda: raw.invoke_endpoint(EndpointName="model", Body=b"{}")
+
+    finally:
+        await client.close()
+
+
+_CLIENTS: list[tuple[_Opener, ModuleType]] = [
+    (_s3_client, s3_http_session),
+    (_sqs_client, sqs_http_session),
+    (_kms_client, kms_http_session),
+    (_sagemaker_client, sagemaker_http_session),
+]
+
+
+@pytest.fixture
+def aws_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    for name in (
+        "AWS_REGION",
+        "AWS_DEFAULT_REGION",
+        "AWS_PROFILE",
+        "AWS_CA_BUNDLE",
+        "AWS_USE_FIPS_ENDPOINT",
+        "REQUESTS_CA_BUNDLE",
+    ):
+        monkeypatch.delenv(name, raising=False)
+
+    monkeypatch.setenv("AWS_CONFIG_FILE", str(tmp_path / "aws-config"))
+    monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", str(tmp_path / "aws-credentials"))
+
+
 # ----------------------- #
 
 
@@ -379,6 +471,43 @@ def test_client_configs_connect_through_the_verifying_session(
     session_cls = config.to_aio_config().http_session_cls  # type: ignore[attr-defined]
 
     assert session_cls is session_module.VerifyingAIOHTTPSession
+
+
+@pytest.mark.usefixtures("aws_env")
+@pytest.mark.parametrize(("open_client", "session_module"), _CLIENTS, ids=_IDS)
+@pytest.mark.parametrize(
+    "region",
+    ["us-east-1", "us-east-1-fips", "fips-us-east-1", "env:us-east-1-fips"],
+)
+async def test_a_real_client_connects_through_the_verifying_session(
+    monkeypatch: pytest.MonkeyPatch,
+    open_client: _Opener,
+    session_module: ModuleType,
+    region: str,
+) -> None:
+    configured: str | None = region
+
+    if region.startswith("env:"):
+        monkeypatch.setenv("AWS_DEFAULT_REGION", region.removeprefix("env:"))
+        configured = None
+
+    async with open_client("https://localhost:1", configured) as (raw, _call):
+        assert type(raw._endpoint.http_session) is session_module.VerifyingAIOHTTPSession
+
+
+@pytest.mark.usefixtures("aws_env")
+@pytest.mark.parametrize(("open_client", "session_module"), _CLIENTS, ids=_IDS)
+async def test_a_real_client_in_a_fips_region_refuses_a_misnamed_certificate(
+    monkeypatch: pytest.MonkeyPatch, ca: _Ca, open_client: _Opener, session_module: ModuleType
+) -> None:
+    monkeypatch.setenv("AWS_CA_BUNDLE", ca.file)
+
+    async with (
+        _endpoint(ca.issue("other.example")) as url,
+        open_client(url, "us-east-1-fips") as (_raw, call),
+    ):
+        with pytest.raises(SSLError):
+            await call()
 
 
 def test_every_package_carries_the_same_session_module() -> None:

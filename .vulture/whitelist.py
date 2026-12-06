@@ -827,7 +827,7 @@ _.pool_cleared  # unused method (src/forze_mongo/kernel/client/client.py:182) �
 _.connection_check_out_failed  # unused method (src/forze_mongo/kernel/client/client.py:190) — a pymongo ConnectionPoolListener callback
 _.connection_check_out_started  # unused method (src/forze_mongo/kernel/client/client.py:185) — a pymongo ConnectionPoolListener callback
 _.pool_closed  # unused method (src/forze_mongo/kernel/client/client.py:169) — a pymongo ConnectionPoolListener callback
-_._ssl  # unused attribute (src/forze_s3/kernel/client/http_session.py:43) — aiohttp reads it to open an HTTPS proxy's TLS
-_._ssl  # unused attribute (src/forze_sqs/kernel/client/http_session.py:43) — aiohttp reads it to open an HTTPS proxy's TLS
-_._ssl  # unused attribute (src/forze_kms/aws/kernel/client/http_session.py:43) — aiohttp reads it to open an HTTPS proxy's TLS
-_._ssl  # unused attribute (src/forze_inference/sagemaker/kernel/http_session.py:43) — aiohttp reads it to open an HTTPS proxy's TLS
+_._ssl  # unused attribute (src/forze_s3/kernel/client/http_session.py:45) — aiohttp reads it to open an HTTPS proxy's TLS
+_._ssl  # unused attribute (src/forze_sqs/kernel/client/http_session.py:45) — aiohttp reads it to open an HTTPS proxy's TLS
+_._ssl  # unused attribute (src/forze_kms/aws/kernel/client/http_session.py:45) — aiohttp reads it to open an HTTPS proxy's TLS
+_._ssl  # unused attribute (src/forze_inference/sagemaker/kernel/http_session.py:45) — aiohttp reads it to open an HTTPS proxy's TLS

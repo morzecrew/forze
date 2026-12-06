@@ -5,11 +5,13 @@ since no integration package imports another.
 """
 
 import ssl
-from typing import Any
+from typing import Any, Self
 
 import aiobotocore
+from aiobotocore.config import AioConfig
 from aiobotocore.httpsession import AIOHTTPSession
 from aiohttp import ClientRequest, TCPConnector
+from botocore.config import Config
 from botocore.httpsession import (
     InvalidProxiesConfigError,
     ProxyConfiguration,
@@ -118,6 +120,44 @@ class VerifyingAIOHTTPSession(AIOHTTPSession):
             raise InvalidProxiesConfigError(error=e) from e
 
         return context
+
+
+# ....................... #
+
+
+class PinnedSessionAioConfig(AioConfig):
+    """An ``AioConfig`` whose :meth:`merge` keeps its ``http_session_cls`` and ``connector_args``."""
+
+    def __init__(
+        self,
+        *,
+        http_session_cls: type[AIOHTTPSession],
+        connector_args: dict[str, Any] | None = None,
+        **options: Any,
+    ) -> None:
+        super().__init__(
+            connector_args=connector_args, http_session_cls=http_session_cls, **options
+        )
+        self.__session_cls = http_session_cls
+        self.__connector_args = connector_args
+
+    def merge(self, other_config: Config) -> Self:
+        """Return this config with *other_config*'s options over it, as the same class.
+
+        :param other_config: The config whose options take precedence.
+        :returns: A new config with this config's session class and connector arguments.
+        """
+
+        options = {
+            **self._user_provided_options,  # type: ignore[attr-defined]
+            **other_config._user_provided_options,  # type: ignore[attr-defined]
+        }
+
+        return type(self)(
+            http_session_cls=self.__session_cls,
+            connector_args=self.__connector_args,
+            **options,
+        )
 
 
 # ....................... #
