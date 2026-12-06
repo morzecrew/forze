@@ -41,7 +41,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **HTTP, identity provider and served-model legs meet the transport floor.** Each httpx and JWKS leg is admitted before it connects, as is a request or redirect leaving its base URL. A policy `ca_file` or TLS 1.3 floor builds the verifying context, keeping httpx's roots unless it names a CA; proxies still apply.
 
-- **Postgres legs meet the transport floor.** Pools, tenant pools, rotation checks, durable wake listeners and `forze schema` are judged from the effective `sslmode` (`prefer` when unset), hosts and TLS floor. A policy `ca_file` or TLS 1.3 floor fills `sslrootcert` and `ssl_min_protocol_version` where unset.
+- **Postgres legs meet the transport floor.** Pools, tenant pools, rotation checks, wake listeners and `forze schema` are judged from the effective `sslmode`, hosts and TLS floor, undetermined where GSSAPI may replace TLS. A policy `ca_file` or TLS 1.3 floor fills `sslrootcert` and `ssl_min_protocol_version` where unset.
 
 - **MongoDB legs meet the transport floor.** The client, tenant clients and rotation checks are judged from `tls` (on by default for `mongodb+srv`) and the `tlsInsecure` and `tlsAllowInvalid*` options, without resolving SRV names. A policy `ca_file` fills `tlsCAFile` on a TLS leg that sets none.
 
