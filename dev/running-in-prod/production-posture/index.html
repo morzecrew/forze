@@ -7250,10 +7250,12 @@ more. A component that cannot describe itself, such as a key backend of your own
 <code>unknown</code> under every requirement it matches; exempting its target, with the reason, is how a
 deployment accepts that. The frozen registry keeps the whole assessment, every record and every
 finding, as <code>crypto_assessment</code>; without a policy it holds the records and no findings.</p>
-<p>Key backends and the deterministic cipher report however they are wired. The keyring's two
-records come from <code>CryptoDepsModule</code> itself, so give the runtime the module, not the <code>Deps</code> it
-builds: wired as built <code>Deps</code>, the keyring reports nothing yet, a requirement on stored values
-reads <code>unknown</code>, and <code>enforce</code> mode refuses the boot.</p>
+<p>Key backends, keyrings and the deterministic cipher report however they are wired, as
+<code>CryptoDepsModule</code> or as the <code>Deps</code> it builds. A keyring reports its two records, an
+<code>EnvelopeCipher</code> its one, <code>crypto.envelope/fzev1</code>, and an <code>ArchiveSealer</code> registered in <code>Deps</code>
+its one, <code>crypto.archive/fzec1</code>; each passes on its key backend's, so a backend held only inside
+one of them is judged too. Only what the registry keeps reports: a keyring another registration
+replaced is not judged, and nor is a sealer passed straight to an export or import.</p>
 <h3 id="refusals-that-need-no-policy">Refusals that need no policy<a class="headerlink" href="#refusals-that-need-no-policy" title="Permanent link">&para;</a></h3>
 <p>These are raised whenever the registry freezes, with or without <code>required_crypto</code>, and refused
 under a production posture like any other finding:</p>

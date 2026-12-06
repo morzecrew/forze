@@ -12015,7 +12015,7 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 <p><strong>Crypto suite and assurance types.</strong> A fixed catalogue gives each forze construction and TLS group a suite id and a wire code; <code>KeyIdentity</code> names one resolved key version; <code>CryptoPolicy</code>, the report-mode <code>COMPATIBLE</code> preset and <code>assess()</code> judge evidence against requirements. Nothing is wired into a runtime yet.</p>
 </li>
 <li>
-<p><strong><code>CryptoDepsModule(required_crypto=...)</code> judges crypto evidence at boot.</strong> Key backends and <code>CryptoDepsModule</code> report suite, custody and data-key size, kept as <code>crypto_assessment</code>. In <code>enforce</code> mode each finding that does not pass is a posture finding; <code>COMPATIBLE</code> only logs.</p>
+<p><strong><code>CryptoDepsModule(required_crypto=...)</code> judges crypto evidence at boot.</strong> Key backends, keyrings, <code>EnvelopeCipher</code> and a registered <code>ArchiveSealer</code> report evidence, kept as <code>crypto_assessment</code>; <code>key_backend_evidence()</code> passes on a held backend's. In <code>enforce</code> mode a failing or unknown finding is a posture finding.</p>
 </li>
 <li>
 <p><strong>A ledger for crypto evidence observed at runtime.</strong> With a policy, <code>CryptoDepsModule</code> registers <code>InMemoryCryptoEvidenceLedger</code> under <code>CryptoEvidenceDepKey</code>, expiring records after <code>evidence_ttl</code>; in enforce mode <code>ensure_evidence()</code> refuses an operation whose record is absent, expired, unknown or failing.</p>
