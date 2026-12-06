@@ -22,13 +22,16 @@ Exit codes follow ``forze schema``:
 from __future__ import annotations
 
 import json
+import logging
 import re
 from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
 import typer
 
+from forze._logging import ForzeLogger
 from forze._version import __version__
 from forze_cli.schema import (
     EXIT_CONFIG,
@@ -88,21 +91,44 @@ crypto_app = typer.Typer(
 # ....................... #
 
 
+@contextmanager
+def _registry_logs_dropped() -> Iterator[None]:
+    """Drop the deps registry's log records while the composition loads and freezes.
+
+    A crypto finding's log line names its component before the ciphertext refusal has seen it,
+    and every finding is in the printed inventory anyway. The filter is removed on exit, so
+    nothing outlives the call."""
+
+    registry_logger = logging.getLogger(ForzeLogger.APPLICATION)
+
+    def dropped(record: logging.LogRecord) -> bool:
+        return False
+
+    registry_logger.addFilter(dropped)
+
+    try:
+        yield
+
+    finally:
+        registry_logger.removeFilter(dropped)
+
+
 def _frozen(ref: str) -> tuple[FrozenDepsRegistry, CryptoAssessment]:
     from forze.application.execution import DepsRegistry, FrozenDepsRegistry
     from forze.base.exceptions import CoreException, ExceptionKind
 
-    obj = _load(ref, "--deps", lambda o: isinstance(o, DepsRegistry | FrozenDepsRegistry))
+    with _registry_logs_dropped():
+        obj = _load(ref, "--deps", lambda o: isinstance(o, DepsRegistry | FrozenDepsRegistry))
 
-    if isinstance(obj, DepsRegistry):
-        try:
-            obj = obj.freeze()
+        if isinstance(obj, DepsRegistry):
+            try:
+                obj = obj.freeze()
 
-        except CoreException as error:
-            if error.kind is not ExceptionKind.CONFIGURATION:
-                raise
+            except CoreException as error:
+                if error.kind is not ExceptionKind.CONFIGURATION:
+                    raise
 
-            _fail(f"Cannot freeze --deps {ref!r}: {error.summary}", EXIT_CONFIG)
+                _fail(f"Cannot freeze --deps {ref!r}: {error.summary}", EXIT_CONFIG)
 
     if not isinstance(obj, FrozenDepsRegistry):
         _fail(

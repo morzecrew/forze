@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -463,23 +464,41 @@ def test_no_planted_secret_reaches_the_output() -> None:
     } == {}
 
 
+@pytest.mark.parametrize("frozen_by", ["command", "factory"])
 @pytest.mark.parametrize(
     "component",
     [support.SEALED, "app:FZEv1-raw", "app.__fz_enc__", f"orders/{ENVELOPE_B64_PREFIX}dgE"],
     ids=["base64", "raw", "payload-key", "embedded"],
 )
 def test_a_value_shaped_like_ciphertext_is_refused_unechoed(
-    monkeypatch: pytest.MonkeyPatch, component: str
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    component: str,
+    frozen_by: str,
 ) -> None:
     record = CryptoEvidence(
         component=component, purpose=CryptoPurpose.SIGNATURE, implementation="app"
     )
-    monkeypatch.setattr(support, "target", _reporting(record))
-    result = _run("target", "--json")
+    # A policy the record does not meet, so the freeze has a finding naming the component.
+    verified = CryptoRequirement(
+        id="sig", purpose=CryptoPurpose.SIGNATURE, evidence_levels=frozenset({"verified"})
+    )
+    registry = _reporting(record, policy=CryptoPolicy(name="app/1", requirements=(verified,)))
+    target = registry if frozen_by == "command" else registry.freeze
+    monkeypatch.setattr(support, "target", target)
+
+    registry_logger = logging.getLogger("forze.application")
+    filters = list(registry_logger.filters)
+
+    with caplog.at_level("DEBUG"):
+        result = _run("target", "--json")
 
     assert result.exit_code == 78
     assert "inventory.records[0].surface looks like ciphertext" in result.output
     assert component not in result.output
+    assert component not in caplog.text
+    # The registry's logs are dropped for the call only.
+    assert registry_logger.filters == filters
 
 
 def test_migration_evidence_prints_counts_and_expiry_only(monkeypatch: pytest.MonkeyPatch) -> None:
