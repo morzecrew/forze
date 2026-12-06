@@ -238,6 +238,17 @@ class SimpleLruRegistry(Generic[K, V, R]):
 
     # ....................... #
 
+    def cached_keys(self) -> list[K]:
+        """Every key mapped to a cached value (best-effort, no lock)."""
+
+        if self.dedup_key is not None:
+            return list(self._dedup.logical_to_resource)
+
+        # Without dedup a slot is its key.
+        return list(self._entries)  # type: ignore[arg-type]
+
+    # ....................... #
+
     def peek(self, key: K) -> V | None:
         """Return a cached value without LRU touch (best-effort, no lock)."""
 
@@ -555,6 +566,17 @@ class GuardedLruRegistry(Generic[K, V, R]):
 
         finally:
             _creating_slot.reset(token)
+
+    # ....................... #
+
+    def cached_keys(self) -> list[K]:
+        """Every key mapped to an active value (best-effort, no lock)."""
+
+        if self.dedup_key is not None:
+            return list(self._dedup.logical_to_resource)
+
+        # Without dedup a slot is its key.
+        return list(self._slots)  # type: ignore[arg-type]
 
     # ....................... #
 

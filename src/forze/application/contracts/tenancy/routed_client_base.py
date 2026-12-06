@@ -138,12 +138,16 @@ class RoutedTenantClientBase(Generic[C]):
     ) -> None:
         """Mark the pool started, binding the guard and target its lifecycle step passes.
 
-        :param transport_guard: The runtime's guard, which replaces any held.
+        :param transport_guard: The runtime's guard, which replaces any held. A tenant client
+            built under another guard is dropped, so its next access builds it under this one.
         :param transport_target: Used only when the client was built without a target.
         """
 
-        if transport_guard is not None:
+        if transport_guard is not None and transport_guard is not self.transport_guard:
             self.transport_guard = transport_guard
+
+            # Each was admitted by the guard it was built under.
+            await self._pool.evict_all()
 
         if self.transport_target is None and transport_target is not None:
             self.transport_target = transport_target

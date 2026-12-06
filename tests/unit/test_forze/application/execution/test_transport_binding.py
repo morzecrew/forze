@@ -232,3 +232,30 @@ class TestRoutedClients:
         async with runtime.scope():
             assert routed.transport_guard is runtime.scope_deps.store.plain_deps[TransportGuardDepKey]
             assert routed.leg_target == f"{_Routed.__module__.split('.')[0]}:tenant_api"
+
+    async def test_a_later_guard_drops_the_clients_built_before_it(self, spy: MagicMock) -> None:
+        tenant = [uuid4()]
+        routed = _routed(_Judged, tenant, transport_target=f"t:{uuid4().hex[:6]}")
+        routed.endpoints[tenant[0]] = "http://tenant.example"
+        await routed.startup()
+        await routed._get_client()
+
+        await routed.startup(transport_guard=_ENFORCING)
+
+        # The client built under the report-only default is not served under the new guard.
+        with pytest.raises(CoreException) as caught:
+            await routed._get_client()
+
+        assert caught.value.details["rules"] == [PLAINTEXT]
+
+    async def test_the_same_guard_again_keeps_them(self) -> None:
+        tenant = [uuid4()]
+        routed = _routed(_Judged, tenant, transport_target=f"t:{uuid4().hex[:6]}")
+        routed.endpoints[tenant[0]] = "https://tenant.example"
+        await routed.startup(transport_guard=_ENFORCING)
+        await routed._get_client()
+
+        await routed.startup(transport_guard=_ENFORCING)
+        await routed._get_client()
+
+        assert routed.built == tenant
