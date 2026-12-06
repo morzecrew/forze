@@ -85,6 +85,8 @@ def leg(uri: str, *, target: str) -> TransportLeg:
     """The leg pymongo opens for *uri*: ``tls`` (on by default for ``mongodb+srv``, and implied by
     the TLS options pymongo reads that way), and what
     ``tlsInsecure``, ``tlsAllowInvalidCertificates`` and ``tlsAllowInvalidHostnames`` turn off.
+    The channel is the seed's only with ``directConnection=true`` or ``loadBalanced=true``;
+    otherwise pymongo also connects to the members the seed names, so it is ``tcp``.
 
     The async client verifies on Python's ``ssl``, whose floor is TLS 1.2; pymongo has no
     option that raises it.
@@ -97,15 +99,17 @@ def leg(uri: str, *, target: str) -> TransportLeg:
     srv, nodes, options = _parse(uri)
     tls = _tls(options, srv)
     channels = {channel_of(node) for node in nodes}
-    # A resolved SRV name is a list of remote hosts.
-    channel: Channel = "tcp" if srv or len(channels) != 1 else channels.pop()
+    # Unless the connection is direct or load balanced, pymongo goes on to the members a seed
+    # names, wherever they are; a resolved SRV name is a list of remote hosts.
+    seed_only = _flag(options, "directconnection", False) or _flag(options, "loadbalanced", False)
+    channel: Channel = "tcp" if srv or not seed_only or len(channels) != 1 else min(channels)
     encrypted: bool | None = tls
     chain: bool | None = None
     hostname: bool | None = None
 
     if tls:
         # Whether pymongo wraps a Unix socket in TLS is not something its options show.
-        encrypted = None if channel == "unix" else True
+        encrypted = None if "unix" in channels else True
         no_chain = _flag(options, "tlsallowinvalidcertificates", False)
         no_hostname = _flag(options, "tlsallowinvalidhostnames", False)
         chain = None if no_chain is None else not no_chain

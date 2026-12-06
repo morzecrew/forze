@@ -105,9 +105,14 @@ class TestTheLeg:
                 (HOSTNAME_OFF,),
             ),
             ("mongodb://a.example,b.example:27018/?replicaSet=rs&tls=true", ("tcp", True, True, True, TlsFloor.TLS1_2), ()),
-            ("mongodb://localhost:27017/app", ("loopback", False, None, None, None), ()),
-            ("mongodb://%2Ftmp%2Fmongodb-27017.sock/app", ("unix", False, None, None, None), ()),
-            ("mongodb://%2Ftmp%2Fmongodb-27017.sock/app?tls=true", ("unix", None, True, True, TlsFloor.TLS1_2), ()),
+            ("mongodb://localhost:27017/app?directConnection=true", ("loopback", False, None, None, None), ()),
+            ("mongodb://localhost:27017/app?loadBalanced=true", ("loopback", False, None, None, None), ()),
+            ("mongodb://%2Ftmp%2Fmongodb-27017.sock/app?directConnection=true", ("unix", False, None, None, None), ()),
+            (
+                "mongodb://%2Ftmp%2Fmongodb-27017.sock/app?tls=true&directConnection=true",
+                ("unix", None, True, True, TlsFloor.TLS1_2),
+                (),
+            ),
             ("mongodb://localhost,db.example/app", ("tcp", False, None, None, None), (PLAINTEXT,)),
             ("mongodb://db.example/app?tls=TRUE", ("tcp", None, None, None, None), (UNDETERMINED,)),
             ("mongodb://db.example/?tlsCAFile=/ca.pem", ("tcp", True, True, True, TlsFloor.TLS1_2), ()),
@@ -204,8 +209,32 @@ class TestTheLeg:
         if not TransportGuard().findings(derived):
             assert driver == (True, True, True)
 
+    @pytest.mark.parametrize(
+        ("uri", "facts", "rules"),
+        [
+            ("mongodb://localhost:27017/app", ("tcp", False, None, None, None), (PLAINTEXT,)),
+            ("mongodb://localhost:27017/app?directConnection=false", ("tcp", False, None, None, None), (PLAINTEXT,)),
+            ("mongodb://localhost:27017/app?directConnection=TRUE", ("tcp", False, None, None, None), (PLAINTEXT,)),
+            ("mongodb://localhost:27017/app?loadBalanced=True", ("tcp", False, None, None, None), (PLAINTEXT,)),
+            ("mongodb://localhost:27017/app?replicaSet=rs0", ("tcp", False, None, None, None), (PLAINTEXT,)),
+            ("mongodb://%2Ftmp%2Fmongodb-27017.sock/app", ("tcp", False, None, None, None), (PLAINTEXT,)),
+            (
+                "mongodb://%2Ftmp%2Fmongodb-27017.sock/app?tls=true",
+                ("tcp", None, True, True, TlsFloor.TLS1_2),
+                (UNDETERMINED,),
+            ),
+            ("mongodb://localhost:27017/app?tls=true", ("tcp", True, True, True, TlsFloor.TLS1_2), ()),
+        ],
+    )
+    def test_a_seed_that_is_not_direct_reaches_the_members_it_names(
+        self, uri: str, facts: tuple[Any, ...], rules: tuple[str, ...]
+    ) -> None:
+        # pymongo connects to the hosts a seed's replica set advertises, which may be remote.
+        assert _facts(uri) == facts
+        assert TransportGuard().findings(transport.leg(uri, target="forze_mongo:t")) == rules
+
     def test_a_local_plaintext_leg_needs_a_declaration_in_production(self) -> None:
-        derived = transport.leg("mongodb://127.0.0.1/app", target="forze_mongo:t")
+        derived = transport.leg("mongodb://127.0.0.1/app?directConnection=true", target="forze_mongo:t")
 
         assert TransportGuard(production=True).findings(derived) == (LOCAL_UNDECLARED,)
 

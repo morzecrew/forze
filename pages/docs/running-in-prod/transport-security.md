@@ -62,6 +62,10 @@ the guard each later `initialize` brings: the call raises where that guard refus
 - **TLS floor:** TLS 1.2, and pymongo has no option to raise it, so a TLS 1.3 policy floor is a
   `TLS floor below policy` finding.
 - **Policy fills:** `ca_file` sets `tlsCAFile` on a TLS leg that sets none.
+- A loopback or Unix socket seed is a local leg only with `directConnection=true` or
+  `loadBalanced=true`. Without either, pymongo goes on to the members the seed's replica set
+  names, wherever they are, so the leg is read as a network leg and a `LocalLeg` does not cover
+  it. Whether TLS wraps a Unix socket is undetermined.
 
 ## Redis
 
