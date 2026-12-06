@@ -105,14 +105,20 @@ class DataKey:
 class DataKeyBudget:
     """How far a keyring may use one data key, sealing and opening bounded apart.
 
-    The defaults are a keyring's own: ``2**20`` seals per active data key and no TTL on
-    either path. Each bound retires a key, never refuses a seal: the seal takes a fresh data
+    The defaults are a keyring's own: ``2**20`` seals per active data key, no byte bound and
+    no TTL on either path. Each bound retires a key, never refuses a seal: the seal takes a fresh data
     key from the key backend instead. A short :attr:`decrypt_ttl` beside a long
     :attr:`encrypt_ttl` keeps unwrapped keys briefly while one active key seals many values.
     """
 
     encrypt_max_uses: int = 1 << 20
     """Seals per active data key. A key is retired before the seal that would pass it."""
+
+    encrypt_max_bytes: int | None = None
+    """Plaintext bytes sealed per active data key, ``None`` for no bound. A key is retired
+    before the seal that would pass it, and a single value longer than the bound is refused
+    with ``core.crypto.value_over_budget``. Streams take a fresh key each and are not
+    counted here."""
 
     encrypt_ttl: timedelta | None = None
     """Lifetime of a cached active data key. ``None`` keeps it until its uses run out, it is
@@ -129,6 +135,12 @@ class DataKeyBudget:
         if self.encrypt_max_uses < 1:
             raise exc.configuration(
                 f"DataKeyBudget encrypt_max_uses must be at least 1, got {self.encrypt_max_uses}",
+                code="core.crypto.bad_data_key_budget",
+            )
+
+        if self.encrypt_max_bytes is not None and self.encrypt_max_bytes < 1:
+            raise exc.configuration(
+                f"DataKeyBudget encrypt_max_bytes must be at least 1, got {self.encrypt_max_bytes}",
                 code="core.crypto.bad_data_key_budget",
             )
 
@@ -171,8 +183,8 @@ class CryptoKeyringStats:
     ``cipher_not_warm`` — a missing async pre-pass. Healthy deployments sit at ~0."""
 
     budget_rotations: int = 0
-    """Active data keys retired by a bound of their :class:`DataKeyBudget` (their use count or
-    TTL) and replaced."""
+    """Active data keys retired by a bound of their :class:`DataKeyBudget` (their uses, bytes
+    or TTL) and replaced."""
 
     fenced_fills: int = 0
     """Fills kept out of the cache because a purge or revocation ran while their KMS call

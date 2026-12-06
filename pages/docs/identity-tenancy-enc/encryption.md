@@ -28,9 +28,10 @@ reader needs only the key backend to open it, never an out-of-band scheme. The
 `Keyring` generates a DEK, has the backend wrap it, and **caches and reuses** it
 within its `DataKeyBudget`, by default up to 2^20 seals per DEK with no TTL — one KMS
 round-trip amortized over many values. The budget bounds sealing and opening apart:
-`encrypt_max_uses` and `encrypt_ttl` retire an active DEK, and the next seal takes a
-fresh one; `decrypt_ttl` bounds how long an unwrapped DEK, and each scope's resolved
-key, stays cached. Pass it as `CryptoDepsModule(budget=DataKeyBudget(...))`.
+`encrypt_max_uses`, `encrypt_max_bytes` and `encrypt_ttl` retire an active DEK, and the
+next seal takes a fresh one; a single value longer than `encrypt_max_bytes` is refused
+with `core.crypto.value_over_budget`. `decrypt_ttl` bounds how long an unwrapped DEK,
+and each scope's resolved key, stays cached. Pass it as `CryptoDepsModule(budget=DataKeyBudget(...))`.
 `max_dek_messages` and `dek_ttl_seconds` remain as shorthands, and either one beside
 `budget` is refused.
 

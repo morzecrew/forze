@@ -234,3 +234,53 @@ async def test_a_ttl_alias_past_any_deadline_never_expires_a_key(seconds: float)
 
     assert ring.stats().data_keys_generated == 1
     assert ring.budget == DataKeyBudget()
+
+
+# ....................... #
+# the byte bound
+
+
+async def _seal(ring: Keyring, path: str, plaintext: bytes) -> bytes:
+    if path == "sync":
+        return ring.encrypt_sync(plaintext, tenant=None)
+
+    return await ring.encrypt(plaintext, tenant=None)
+
+
+@pytest.mark.parametrize("path", ["async", "sync"])
+async def test_a_seal_that_would_pass_the_byte_bound_takes_a_fresh_key(path: str) -> None:
+    ring = _ring(budget=DataKeyBudget(encrypt_max_bytes=10))
+    sizes = [4, 6, 1, 9, 4]
+    sealed = [await _seal(ring, path, b"x" * size) for size in sizes]
+
+    per_key: dict[bytes, int] = {}
+
+    for size, blob in zip(sizes, sealed, strict=True):
+        wrapped = unpack_envelope(blob).wrapped_dek
+        per_key[wrapped] = per_key.get(wrapped, 0) + size
+
+    assert list(per_key.values()) == [10, 10, 4]  # exactly at the bound fits; past it does not
+    stats = ring.stats()
+    assert (stats.data_keys_generated, stats.budget_rotations) == (3, 2)
+
+
+@pytest.mark.parametrize("path", ["async", "sync"])
+async def test_a_value_longer_than_the_byte_bound_is_refused_before_any_kms_call(path: str) -> None:
+    ring = _ring(budget=DataKeyBudget(encrypt_max_bytes=10))
+
+    with pytest.raises(CoreException) as refused:
+        await _seal(ring, path, b"x" * 11)
+
+    assert refused.value.kind is ExceptionKind.VALIDATION
+    assert refused.value.code == "core.crypto.value_over_budget"
+    assert ring.stats().data_keys_generated == 0
+
+
+async def test_a_value_longer_than_the_byte_bound_reads_no_key() -> None:
+    directory = _Directory()
+    ring = _ring(directory=directory, budget=DataKeyBudget(encrypt_max_bytes=10))
+
+    with pytest.raises(CoreException):
+        await ring.encrypt(b"x" * 11, tenant=None)
+
+    assert directory.reads == 0
