@@ -277,8 +277,12 @@ jobs:
   # the supported range: everything installs (on 3.15 a few dependencies still build from
   # source), mypy type-checks against that version's standard library, and the unit suite
   # passes. No containers and no coverage, so it stays one runner per version.
+  #
+  # One more leg tests the declared cryptography floor: the lock with every extra, with only
+  # cryptography replaced by the lowest release `pyproject.toml` admits. Every other leg runs
+  # the locked version, so without this one the floor is a claim no job checks.
   python-compat:
-    name: Python compatibility (${{ matrix.python }})
+    name: Python compatibility (${{ matrix.python }}${{ matrix.cryptography != 'locked' && format(', cryptography {0}', matrix.cryptography) || '' }})
     needs: [changes, quality]
     if: |
       (needs.changes.outputs.force_full == 'true' || needs.changes.outputs.code == 'true') &&
@@ -291,6 +295,10 @@ jobs:
       fail-fast: false
       matrix:
         python: ["3.13", "3.14", "3.15"]
+        cryptography: ["locked"]
+        include:
+          - python: "3.13"
+            cryptography: "50.0.0"
 
     steps:
       - name: Harden the runner (Audit all outbound calls)
@@ -315,11 +323,20 @@ jobs:
       - name: Install dependencies
         run: uv sync --all-groups --all-extras
 
+      # The steps below run with `--no-sync`: a plain `uv run` would sync the lock back.
+      - name: Install the cryptography floor
+        if: matrix.cryptography != 'locked'
+        env:
+          CRYPTOGRAPHY: ${{ matrix.cryptography }}
+        run: |
+          uv pip install "cryptography==${CRYPTOGRAPHY}"
+          uv pip show cryptography | grep -qx "Version: ${CRYPTOGRAPHY}"
+
       - name: Type-check
-        run: uv run mypy src
+        run: uv run --no-sync mypy src
 
       - name: Run unit tests
-        run: uv run pytest -m "not perf and not fuzz and not lake_slow" tests/unit
+        run: uv run --no-sync pytest -m "not perf and not fuzz and not lake_slow" tests/unit
 
   # Combine per-shard coverage into one report, enforce the threshold, upload.
   coverage:

@@ -13,6 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **The core needs `cryptography` 50 or later,** up from 44.0.1: the first release line whose wheels run ML-KEM and ML-DSA and sign over an external mu. **Breaking** for an app that pins `cryptography` below 50: raise the pin to 50 or later.
+
 - **A token without a `kid` verifies under the one signer without a `kid`,** issuing or in `access_token_verifiers`, else under the issuing signer. **Breaking:** two signers sharing a `kid`, or two without one, now raise `configuration` when the access-token service is built; give each key its own `kid`.
 
 - **`PasswordConfig` checks its costs at construction,** raising `configuration` for a non-integer, a `time_cost`, `parallelism` or `hashing_concurrency` under 1, a `memory_cost` under 8 KiB per lane, or a `hash_length` or `salt_length` under 16. **Breaking** for lengths under 16: raise them; stored hashes still verify.
