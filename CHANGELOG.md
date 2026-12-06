@@ -13,6 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **`AuthnCookieCarrier` refuses a cookie a browser would drop.** A name and value over 4,096 bytes raise `configuration` (`authn_cookie_too_large`), and an access token whose header names an ML-DSA algorithm raises `authn_cookie_suite_refused`, before either cookie is set.
 
+- **Each passkey reports its algorithm.** `WebAuthnCredentialInfo` and `AuthnWebAuthnCredentialDTO` gain `alg`, the COSE id it was registered with. A registration refuses a COSE key over 4,096 bytes, and `SoftwareAuthenticator(algorithm=-49)` makes ML-DSA-65 passkeys for tests; -48 and -50 make the other sizes.
+
 - **`Hs256Signer(kid=...)` lets an HS256 secret rotate with an overlap.** The `kid` goes in the token header and selects the secret on verify. Issue under a new `kid` and keep the old signer, without one, in `access_token_verifiers` until its tokens expire.
 
 ### Changed

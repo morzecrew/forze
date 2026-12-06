@@ -20,6 +20,7 @@ import structlog
 pytest.importorskip("fido2")
 
 from fido2 import cbor
+from fido2.cose import CoseKey
 
 from forze.application.contracts.authn import (
     AuthnEvent,
@@ -54,6 +55,7 @@ from forze_identity.authn.domain.models.webauthn import (
     UpdateWebAuthnCredentialCmd,
 )
 from forze_identity.authn.services import (
+    MAX_PUBLIC_KEY_BYTES,
     AdmittedSession,
     ChallengeTokenService,
     FreshEpoch,
@@ -666,6 +668,7 @@ class TestRegistration:
             True,
         )
         assert info.transports == ("internal",)
+        assert info.alg == -7
         row = await ctx.doc.query(webauthn_credential_spec).find(
             filters={"$values": {"credential_id": info.credential_id}}
         )
@@ -913,6 +916,102 @@ class TestRegistration:
         assert await outcome(
             adapter.begin_registration(AuthnIdentity(principal_id=uuid4()), label="x" * 257)
         ) == ("webauthn_label_invalid")
+
+
+# ....................... #
+
+
+_ML_DSA_BACKEND = -49 in CoseKey.supported_algorithms()
+_NO_ML_DSA = "this cryptography backend has no ML-DSA, so fido2 lists no ML-DSA algorithm"
+
+
+def _padded_to(total: int) -> dict[int, Any]:
+    """A COSE member that brings a P-256 key's CBOR encoding to *total* bytes."""
+
+    p256 = {1: 2, 3: -7, -1: 1, -2: bytes(32), -3: bytes(32)}
+    overhead = len(cbor_encode({**p256, -100: bytes(300)})) - 300
+
+    return {-100: bytes(total - overhead)}
+
+
+class TestPasskeyAlgorithms:
+    def test_the_default_algorithms_are_unchanged(self) -> None:
+        assert WebAuthnConfig(
+            rp_id="example.com", rp_name="Example", origins={ORIGIN}
+        ).algorithms == (-7, -8, -257)
+        assert MAX_PUBLIC_KEY_BYTES == 4096
+
+    async def test_a_cose_key_over_max_public_key_bytes_is_refused(self) -> None:
+        device = authenticator(cose_key=_padded_to(MAX_PUBLIC_KEY_BYTES + 1))
+
+        assert (
+            await _refused_at(
+                register(webauthn_adapter(_context()), device, uuid4()),
+                code="webauthn_registration_failed",
+            )
+            == "public_key"
+        )
+
+    async def test_a_cose_key_of_max_public_key_bytes_is_stored(self) -> None:
+        ctx = _context()
+        adapter = webauthn_adapter(ctx)
+        device, principal = authenticator(cose_key=_padded_to(MAX_PUBLIC_KEY_BYTES)), uuid4()
+
+        info = await register(adapter, device, principal)
+
+        row = await ctx.doc.query(webauthn_credential_spec).find(
+            filters={"$values": {"credential_id": info.credential_id}}
+        )
+        assert row is not None
+        assert len(base64.urlsafe_b64decode(row.public_key + "===")) == MAX_PUBLIC_KEY_BYTES
+        assert (await login(adapter, device)).subject == str(principal)
+
+    @pytest.mark.skipif(not _ML_DSA_BACKEND, reason=_NO_ML_DSA)
+    @pytest.mark.parametrize("alg", [-48, -49, -50], ids=["ML-DSA-44", "ML-DSA-65", "ML-DSA-87"])
+    async def test_an_ml_dsa_passkey_registers_and_logs_in_once_listed(self, alg: int) -> None:
+        ctx = _context()
+        adapter = webauthn_adapter(ctx, config=attrs.evolve(CONFIG, algorithms=(-7, alg)))
+        device, principal = authenticator(algorithm=alg), uuid4()
+
+        info = await register(adapter, device, principal)
+
+        assert info.alg == alg
+        assert (await login(adapter, device)).subject == str(principal)
+        listed = await lifecycle_adapter(ctx).list_principal(principal)
+        assert [entry.alg for entry in listed] == [alg]
+
+        device.corrupt_signature = True
+        assert await _refused_at(login(adapter, device)) == "signature"
+
+    @pytest.mark.skipif(not _ML_DSA_BACKEND, reason=_NO_ML_DSA)
+    async def test_an_ml_dsa_passkey_is_refused_while_its_algorithm_is_not_listed(self) -> None:
+        assert (
+            await _refused_at(
+                register(webauthn_adapter(_context()), authenticator(algorithm=-49), uuid4()),
+                code="webauthn_registration_failed",
+            )
+            == "algorithm"
+        )
+
+    @pytest.mark.skipif(not _ML_DSA_BACKEND, reason=_NO_ML_DSA)
+    async def test_an_ml_dsa_key_stored_as_another_suite_is_refused(self) -> None:
+        ctx = _context()
+        adapter = webauthn_adapter(ctx, config=attrs.evolve(CONFIG, algorithms=(-48, -49)))
+        device, principal = authenticator(algorithm=-49), uuid4()
+        info = await register(adapter, device, principal)
+        row = await ctx.doc.query(webauthn_credential_spec).find(
+            filters={"$values": {"credential_id": info.credential_id}}
+        )
+        assert row is not None
+        await ctx.doc.command(webauthn_credential_spec).kill(row.id)
+        await ctx.doc.command(webauthn_credential_spec).create(
+            CreateWebAuthnCredentialCmd(
+                **row.model_dump(include=set(CreateWebAuthnCredentialCmd.model_fields))
+                | {"alg": -48}
+            )
+        )
+
+        assert await _refused_at(login(adapter, device)) == "signature"
 
 
 # ....................... #

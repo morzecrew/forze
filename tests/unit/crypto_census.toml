@@ -1149,10 +1149,10 @@ note = "A software authenticator for tests, shipped in src."
 [[site]]
 path = "src/forze_identity/authn/testing.py"
 function = "SoftwareAuthenticator.create"
-primitives = ["cryptography.hazmat.primitives.asymmetric.ec.SECP256R1", "cryptography.hazmat.primitives.asymmetric.ec.generate_private_key", "secure_random_bytes"]
-purpose = "signature"
-algorithm = "P-256 key generation; random credential id"
-strength = "ECDSA P-256; 16-byte credential id by default"
+primitives = ["secure_random_bytes"]
+purpose = "identifier"
+algorithm = "random credential id; the key comes from _new_key"
+strength = "n/a"
 protocol_fixed = true
 protocol = "W3C WebAuthn"
 owner = "forze_identity"
@@ -1161,13 +1161,49 @@ note = "A software authenticator for tests, shipped in src."
 [[site]]
 path = "src/forze_identity/authn/testing.py"
 function = "SoftwareAuthenticator.get"
-primitives = ["cryptography.hazmat.primitives.asymmetric.ec.ECDSA", "cryptography.hazmat.primitives.hashes.SHA256", "hashlib.sha256"]
+primitives = ["hashlib.sha256"]
 purpose = "signature"
-algorithm = "ECDSA P-256 with SHA-256 over authenticatorData || SHA-256(clientDataJSON)"
-strength = "ECDSA P-256"
+algorithm = "SHA-256(clientDataJSON) appended to authenticatorData as the signed message; _sign signs it"
+strength = "SHA-256"
 protocol_fixed = true
 protocol = "W3C WebAuthn"
 owner = "forze_identity"
+note = "A software authenticator for tests, shipped in src."
+
+[[site]]
+path = "src/forze_identity/authn/testing.py"
+function = "_cose_key"
+primitives = ["cryptography.hazmat.primitives.asymmetric.ec.EllipticCurvePrivateKey"]
+purpose = "signature"
+algorithm = "COSE public key: EC2 on P-256, or AKP with the raw ML-DSA public key"
+strength = "ECDSA P-256, or ML-DSA-44/65/87"
+protocol_fixed = true
+protocol = "W3C WebAuthn; COSE"
+owner = "RFC 0109"
+note = "A software authenticator for tests, shipped in src."
+
+[[site]]
+path = "src/forze_identity/authn/testing.py"
+function = "_new_key"
+primitives = ["cryptography.hazmat.primitives.asymmetric.ec.SECP256R1", "cryptography.hazmat.primitives.asymmetric.ec.generate_private_key", "cryptography.hazmat.primitives.asymmetric.mldsa"]
+purpose = "signature"
+algorithm = "an ML-DSA-44, -65 or -87 key for COSE -48, -49 or -50; a P-256 key otherwise"
+strength = "ECDSA P-256, or ML-DSA-44/65/87"
+protocol_fixed = true
+protocol = "W3C WebAuthn"
+owner = "RFC 0109"
+note = "A software authenticator for tests, shipped in src. mldsa is imported only for an ML-DSA id."
+
+[[site]]
+path = "src/forze_identity/authn/testing.py"
+function = "_sign"
+primitives = ["cryptography.hazmat.primitives.asymmetric.ec.ECDSA", "cryptography.hazmat.primitives.asymmetric.ec.EllipticCurvePrivateKey", "cryptography.hazmat.primitives.hashes.SHA256"]
+purpose = "signature"
+algorithm = "ECDSA P-256 with SHA-256, or pure ML-DSA with the empty context, over authenticatorData || SHA-256(clientDataJSON)"
+strength = "ECDSA P-256, or ML-DSA-44/65/87"
+protocol_fixed = true
+protocol = "W3C WebAuthn"
+owner = "RFC 0109"
 note = "A software authenticator for tests, shipped in src."
 
 [[site]]
