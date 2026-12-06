@@ -105,9 +105,34 @@ def _jwk(key: ec.EllipticCurvePrivateKey, kid: str) -> dict[str, str]:
     return {**json.loads(ECAlgorithm.to_jwk(key.public_key())), "kid": kid, "use": "sig"}
 
 
+class TestJwksCacheBound:
+    @pytest.mark.parametrize(
+        "ttl", [timedelta(minutes=5, seconds=1), timedelta(hours=1), timedelta(days=30)]
+    )
+    def test_a_cache_ttl_over_five_minutes_is_refused(self, ttl: timedelta) -> None:
+        with pytest.raises(CoreException) as caught:
+            JwksKeyProvider(jwks_uri="https://issuer.example/jwks", cache_ttl=ttl)
+
+        assert caught.value.kind is ExceptionKind.CONFIGURATION
+
+    @pytest.mark.parametrize("ttl", [timedelta(0), timedelta(milliseconds=999)])
+    def test_a_cache_ttl_under_one_second_is_refused(self, ttl: timedelta) -> None:
+        with pytest.raises(CoreException) as caught:
+            JwksKeyProvider(jwks_uri="https://issuer.example/jwks", cache_ttl=ttl)
+
+        assert caught.value.kind is ExceptionKind.CONFIGURATION
+
+    @pytest.mark.parametrize("ttl", [timedelta(seconds=1), timedelta(minutes=5)])
+    def test_a_cache_ttl_within_the_bound_builds(self, ttl: timedelta) -> None:
+        provider = JwksKeyProvider(jwks_uri="https://issuer.example/jwks", cache_ttl=ttl)
+
+        assert provider.cache_ttl == ttl
+
+
 class TestJwksKeyRemoval:
+    @pytest.mark.parametrize("ttl", [60, 300])
     def test_key_removed_from_the_jwks_is_refused_after_cache_ttl(
-        self, monkeypatch: pytest.MonkeyPatch
+        self, monkeypatch: pytest.MonkeyPatch, ttl: int
     ) -> None:
         now = [1_000.0]
         monkeypatch.setattr(time, "monotonic", lambda: now[0])
@@ -118,14 +143,16 @@ class TestJwksKeyRemoval:
 
         token = jwt.encode({"sub": "s"}, old, algorithm="ES256", headers={"kid": "old"})
         provider = JwksKeyProvider(
-            jwks_uri="https://issuer.example/jwks", cache_ttl=timedelta(seconds=60)
+            jwks_uri="https://issuer.example/jwks", cache_ttl=timedelta(seconds=ttl)
         )
 
         key = provider.get_signing_key(token)
         assert key.public_numbers() == old.public_key().public_numbers()
 
         published["keys"] = [_jwk(new, "new")]
-        now[0] += 61
+        now[0] += ttl - 1
+        assert provider.get_signing_key(token) is not None  # still within the bound
+        now[0] += 2
 
         with pytest.raises(CoreException) as ei:
             provider.get_signing_key(token)

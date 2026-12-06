@@ -203,6 +203,8 @@ async def run_passkey_scenario(ctx: ExecutionContext) -> None:
     listed = {info.credential_id: info for info in await lifecycle.list_principal(principal)}
     assert set(listed) == {first.credential_id, second.credential_id}
     assert listed[first.credential_id].label == "phone"
+    # The algorithm each passkey was registered with is reported from the stored row.
+    assert {info.alg for info in listed.values()} == {-7}
     assert listed[first.credential_id].last_used_at is not None
 
     stored = await ctx.doc.query(webauthn_credential_spec).find(

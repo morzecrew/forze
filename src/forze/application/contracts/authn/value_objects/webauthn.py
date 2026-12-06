@@ -81,3 +81,8 @@ class WebAuthnCredentialInfo:
     rp_id: str | None = None
     """The relying party the passkey works at, the primary's for one registered before relying
     parties were recorded; ``None`` only where the primary is not known to the adapter."""
+
+    alg: int | None = None
+    """The COSE algorithm of the passkey's key, as registered: -7 ES256, -8 EdDSA, -257 RS256,
+    -48, -49 and -50 ML-DSA-44, -65 and -87. ``None`` where an implementation does not report
+    it."""

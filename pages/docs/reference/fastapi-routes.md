@@ -601,6 +601,16 @@ client refreshes again once the winner's response has set the new cookie: a retr
 before then gets `refresh_superseded` again, so wait for the other refresh or retry after
 a short delay.
 
+A browser drops a cookie whose name and value pass 4,096 bytes without telling the server, and
+every request after it is anonymous. The carrier refuses such a cookie instead, before it sets
+either one, with `configuration` and code `authn_cookie_too_large`. It also refuses an access
+token whose header names an ML-DSA algorithm, at any size, with `authn_cookie_suite_refused`:
+an ML-DSA-65 token measures about 4,870 bytes, and ML-DSA-44 fits with too little room for
+its claims to grow. A three-part value whose header cannot be read is refused the same way;
+any other value, such as an opaque id, is judged by its size alone. Send ML-DSA tokens to
+machine clients in the `Authorization` header. Both errors name the cookie, never its value,
+and surface as a 500 on the first login rather than as anonymous requests after it.
+
 Point the inbound `CookieTokenAuthn`'s `cookie_name` at the same
 `access_cookie`, and list the login, refresh and logout paths (and `/mfa/challenge` and
 `/mfa/verify` with a multi-factor policy) in the security

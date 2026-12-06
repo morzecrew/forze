@@ -39,7 +39,7 @@ from .signing import (
     jwks_document,
 )
 from .totp import TotpConfig
-from .webauthn import WebAuthnConfig, WebAuthnRelyingParty
+from .webauthn import MAX_PUBLIC_KEY_BYTES, WebAuthnConfig, WebAuthnRelyingParty
 
 # ----------------------- #
 
@@ -54,6 +54,7 @@ __all__ = [
     "RECOVERY_CODE_COUNT",
     "RecoveryCodeService",
     "TotpConfig",
+    "MAX_PUBLIC_KEY_BYTES",
     "WebAuthnConfig",
     "WebAuthnRelyingParty",
     "AccessTokenClaims",

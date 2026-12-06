@@ -49,6 +49,7 @@ from ..services.constants import MIN_SECRET_BYTES
 from ..services.revocation_states import remember_admitted_session
 from ..services.webauthn import (
     MAX_CREDENTIAL_ID_BYTES,
+    MAX_PUBLIC_KEY_BYTES,
     WebAuthnConfig,
     WebAuthnRelyingParty,
     b64url,
@@ -685,6 +686,11 @@ class WebAuthnAdapter(WebAuthnVerifierPort, WebAuthnCeremonyPort):
         if type(alg) is not int or alg not in self.config.algorithms:
             raise _Refused("algorithm")
 
+        public_key = cbor.encode(data.public_key)
+
+        if len(public_key) > MAX_PUBLIC_KEY_BYTES:
+            raise _Refused("public_key")
+
         _check_public_key(data.public_key)
 
         transports = response.fields.get("transports")
@@ -692,7 +698,7 @@ class WebAuthnAdapter(WebAuthnVerifierPort, WebAuthnCeremonyPort):
         return CreateWebAuthnCredentialCmd(
             principal_id=principal_id,
             credential_id=response.raw_id,
-            public_key=b64url(cbor.encode(data.public_key)),
+            public_key=b64url(public_key),
             alg=alg,
             transports=sorted(
                 {t for t in transports if isinstance(t, str) and t in _TRANSPORTS}

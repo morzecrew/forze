@@ -87,6 +87,7 @@ def credential_info(
         transports=tuple(row.transports),
         is_active=row.is_active,
         rp_id=row.rp_id or primary_rp_id,
+        alg=row.alg,
     )
 
 

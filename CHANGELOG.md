@@ -17,6 +17,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **`WiringFinding(exemptable=False)` marks a finding no `Exempt` lifts.** A production posture refuses it even when an exemption names it, and logs that the exemption had no effect. Existing findings stay exemptable.
 
+- **`OidcIdpPreset(allowed_endpoint_hosts=...)` pins where an IdP's endpoints may sit.** When set, the JWKS URI and every endpoint in the discovery document must be on a listed host, or the preset raises `configuration`. The default allows any host.
+
+- **`AuthnCookieCarrier` refuses a cookie a browser would drop.** A name and value over 4,096 bytes raise `configuration` (`authn_cookie_too_large`), and an access token whose header names an ML-DSA algorithm, or cannot be read, raises `authn_cookie_suite_refused`, before either cookie is set.
+
+- **Each passkey reports its algorithm.** `WebAuthnCredentialInfo` and `AuthnWebAuthnCredentialDTO` gain `alg`, the COSE id it was registered with. A registration refuses a COSE key over 4,096 bytes, and `SoftwareAuthenticator(algorithm=-49)` makes ML-DSA-65 passkeys for tests; -48 and -50 make the other sizes.
+
 - **ML-DSA keys and a native self-test.** `MlDsaSigningKey` and `MlDsaVerifyingKey` sign and verify ML-DSA-44, 65 and 87, with a context or over an external mu, and export only the seed. `native_self_test()` reports which post-quantum primitives `cryptography` runs; `ensure_native()` refuses the rest.
 
 - **`Hs256Signer(kid=...)` lets an HS256 secret rotate with an overlap.** The `kid` goes in the token header and selects the secret on verify. Issue under a new `kid` and keep the old signer, without one, in `access_token_verifiers` until its tokens expire.
@@ -32,6 +38,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - **A production posture refuses crypto test doubles as `crypto:synthetic:<component>`, and custom or seeded entropy at boot.** **Breaking:** exempt `crypto:synthetic:crypto.kms` and `crypto:synthetic:crypto.deterministic` in place of `key_management:mock` and `deterministic_cipher:mock`.
+
+- **Every access token is parsed strictly before its signature is checked.** A token that is not ASCII is refused, as is one over `AccessTokenConfig.max_token_bytes` (8,192), with a padded segment, a repeated JSON member or a header member besides `alg`, `typ` and `kid`. **Breaking** for such tokens minted outside forze.
+
+- **An access token with an unknown `kid` gets the message every invalid token gets,** "Invalid access token" rather than "Unknown signing key", and counts as a failed verify in `SigningStats`. The code stays `invalid_access_token`.
+
+- **`JwksKeyProvider.cache_ttl` is capped at 5 minutes.** A longer TTL raises `configuration`, so a key an IdP removes stops verifying within 5 minutes. **Breaking** for a provider built with a longer TTL: lower it.
 
 - **The core needs `cryptography` 50 or later,** up from 44.0.1: the first release line whose wheels run ML-KEM and ML-DSA and compute an external mu incrementally. **Breaking** for an app that pins `cryptography` below 50: raise the pin to 50 or later.
 

@@ -922,14 +922,24 @@ owner = "forze_identity"
 [[site]]
 path = "src/forze_identity/authn/services/access_token.py"
 function = "AccessTokenService._decode"
-primitives = ["hashlib.sha256", "jwt.decode", "jwt.get_unverified_header"]
+primitives = ["hashlib.sha256", "jwt.InvalidAlgorithmError", "jwt.decode"]
 purpose = "commitment"
-algorithm = "SHA-256(token) keys the verify cache; on a miss, jwt.decode with the verifier's one algorithm"
+algorithm = "SHA-256(token) keys the verify cache; on a miss, the strict parse, the header alg checked equal to the verifier's, then jwt.decode with the verifier's one algorithm"
 strength = "SHA-256, 256-bit digest"
 protocol_fixed = false
 findings = ["verification-substitute"]
 owner = "RFC 0109"
-note = "A cache hit stands in for verifying the signature, so collision resistance is load-bearing. The unverified header is read only to pick the verifier by kid."
+note = "A cache hit stands in for verifying the signature, so collision resistance is load-bearing. The size and ASCII check runs before the hash. The parsed header is read only to pick the verifier by kid and to match its alg."
+
+[[site]]
+path = "src/forze_identity/authn/services/access_token.py"
+function = "AccessTokenService._verifier_for"
+primitives = ["jwt.InvalidTokenError"]
+purpose = "signature"
+algorithm = "selects the verifier by the header kid; an unknown kid raises the invalid-token error"
+strength = "the configured verifier's key"
+protocol_fixed = false
+owner = "RFC 0109"
 
 [[site]]
 path = "src/forze_identity/authn/services/access_token.py"
@@ -955,6 +965,16 @@ owner = "forze_identity"
 
 [[site]]
 path = "src/forze_identity/authn/services/access_token.py"
+function = "_check_size"
+primitives = ["jwt.DecodeError"]
+purpose = "signature"
+algorithm = "max_token_bytes cap and ASCII-only check, before the token is hashed or encoded"
+strength = "a size check; no key involved"
+protocol_fixed = false
+owner = "RFC 0109"
+
+[[site]]
+path = "src/forze_identity/authn/services/access_token.py"
 function = "_check_times"
 primitives = ["jwt.ExpiredSignatureError", "jwt.ImmatureSignatureError", "jwt.InvalidTokenError"]
 purpose = "signature"
@@ -963,6 +983,28 @@ strength = "a claim check; no key involved"
 protocol_fixed = true
 protocol = "RFC 7519"
 owner = "forze_identity"
+
+[[site]]
+path = "src/forze_identity/authn/services/access_token.py"
+function = "_json_object"
+primitives = ["jwt.DecodeError"]
+purpose = "signature"
+algorithm = "a token segment read as a UTF-8 JSON object with no repeated member and no NaN or Infinity, before the signature is checked"
+strength = "a parse; no key involved"
+protocol_fixed = true
+protocol = "RFC 7515"
+owner = "RFC 0109"
+
+[[site]]
+path = "src/forze_identity/authn/services/access_token.py"
+function = "_parse"
+primitives = ["jwt.DecodeError"]
+purpose = "signature"
+algorithm = "three non-empty canonical base64url segments; a header of alg, typ and kid only, typ JWT, alg and kid strings"
+strength = "a parse; no key involved"
+protocol_fixed = true
+protocol = "RFC 7515"
+owner = "RFC 0109"
 
 [[site]]
 path = "src/forze_identity/authn/services/api_key.py"
@@ -1206,10 +1248,10 @@ note = "A software authenticator for tests, shipped in src."
 [[site]]
 path = "src/forze_identity/authn/testing.py"
 function = "SoftwareAuthenticator.create"
-primitives = ["cryptography.hazmat.primitives.asymmetric.ec.SECP256R1", "cryptography.hazmat.primitives.asymmetric.ec.generate_private_key", "secure_random_bytes"]
-purpose = "signature"
-algorithm = "P-256 key generation; random credential id"
-strength = "ECDSA P-256; 16-byte credential id by default"
+primitives = ["secure_random_bytes"]
+purpose = "identifier"
+algorithm = "random credential id; the key comes from _new_key"
+strength = "n/a"
 protocol_fixed = true
 protocol = "W3C WebAuthn"
 owner = "forze_identity"
@@ -1218,13 +1260,49 @@ note = "A software authenticator for tests, shipped in src."
 [[site]]
 path = "src/forze_identity/authn/testing.py"
 function = "SoftwareAuthenticator.get"
-primitives = ["cryptography.hazmat.primitives.asymmetric.ec.ECDSA", "cryptography.hazmat.primitives.hashes.SHA256", "hashlib.sha256"]
+primitives = ["hashlib.sha256"]
 purpose = "signature"
-algorithm = "ECDSA P-256 with SHA-256 over authenticatorData || SHA-256(clientDataJSON)"
-strength = "ECDSA P-256"
+algorithm = "SHA-256(clientDataJSON) appended to authenticatorData as the signed message; _sign signs it"
+strength = "SHA-256"
 protocol_fixed = true
 protocol = "W3C WebAuthn"
 owner = "forze_identity"
+note = "A software authenticator for tests, shipped in src."
+
+[[site]]
+path = "src/forze_identity/authn/testing.py"
+function = "_cose_key"
+primitives = ["cryptography.hazmat.primitives.asymmetric.ec.EllipticCurvePrivateKey"]
+purpose = "signature"
+algorithm = "COSE public key: EC2 on P-256, or AKP with the raw ML-DSA public key"
+strength = "ECDSA P-256, or ML-DSA-44/65/87"
+protocol_fixed = true
+protocol = "W3C WebAuthn; COSE"
+owner = "RFC 0109"
+note = "A software authenticator for tests, shipped in src."
+
+[[site]]
+path = "src/forze_identity/authn/testing.py"
+function = "_new_key"
+primitives = ["cryptography.hazmat.primitives.asymmetric.ec.SECP256R1", "cryptography.hazmat.primitives.asymmetric.ec.generate_private_key", "cryptography.hazmat.primitives.asymmetric.mldsa"]
+purpose = "signature"
+algorithm = "an ML-DSA-44, -65 or -87 key for COSE -48, -49 or -50; a P-256 key otherwise"
+strength = "ECDSA P-256, or ML-DSA-44/65/87"
+protocol_fixed = true
+protocol = "W3C WebAuthn"
+owner = "RFC 0109"
+note = "A software authenticator for tests, shipped in src. mldsa is imported only for an ML-DSA id."
+
+[[site]]
+path = "src/forze_identity/authn/testing.py"
+function = "_sign"
+primitives = ["cryptography.hazmat.primitives.asymmetric.ec.ECDSA", "cryptography.hazmat.primitives.asymmetric.ec.EllipticCurvePrivateKey", "cryptography.hazmat.primitives.hashes.SHA256"]
+purpose = "signature"
+algorithm = "ECDSA P-256 with SHA-256, or pure ML-DSA with the empty context, over authenticatorData || SHA-256(clientDataJSON)"
+strength = "ECDSA P-256, or ML-DSA-44/65/87"
+protocol_fixed = true
+protocol = "W3C WebAuthn"
+owner = "RFC 0109"
 note = "A software authenticator for tests, shipped in src."
 
 [[site]]

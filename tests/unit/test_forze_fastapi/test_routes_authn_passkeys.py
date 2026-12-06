@@ -197,9 +197,10 @@ def test_a_bearer_registers_manages_and_logs_in_with_a_passkey() -> None:
     login = _login(client, device)
 
     assert renamed.status_code == 204
-    assert [(c["credential_id"], c["label"]) for c in listed["credentials"]] == [
-        (credential_id, "Phone")
+    assert [(c["credential_id"], c["label"], c["alg"]) for c in listed["credentials"]] == [
+        (credential_id, "Phone", -7)
     ]
+    assert registered.json()["alg"] == -7
     assert login.status_code == 200 and login.json()["access_token"]
 
     revoked = client.delete(f"/auth/webauthn/credentials/{credential_id}", headers=headers)

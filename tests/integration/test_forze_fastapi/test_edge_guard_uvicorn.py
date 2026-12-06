@@ -14,14 +14,12 @@ import socket
 import threading
 import time
 import tracemalloc
-from collections.abc import Iterator
-from contextlib import contextmanager
 
 import pytest
-import uvicorn
 from fastapi import FastAPI, Request
 
 from forze_fastapi.middlewares import EdgeGuardMiddleware, LoggingMiddleware
+from tests.support.uvicorn_serving import serving
 
 # ----------------------- #
 
@@ -56,30 +54,6 @@ def _app() -> FastAPI:
     )
 
     return app
-
-
-@contextmanager
-def _serving(http: str) -> Iterator[int]:
-    sock = socket.socket()
-    sock.bind(("127.0.0.1", 0))
-    server = uvicorn.Server(uvicorn.Config(_app(), http=http, lifespan="off", log_level="warning"))
-    thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
-    thread.start()
-
-    for _ in range(500):  # bounded wait for startup
-        if server.started:
-            break
-
-        time.sleep(0.01)
-
-    assert server.started
-
-    try:
-        yield sock.getsockname()[1]
-
-    finally:
-        server.should_exit = True
-        thread.join(timeout=10.0)
 
 
 def _upload(port: int, *, chunked: bool) -> tuple[bytes, int]:
@@ -133,7 +107,7 @@ def _upload(port: int, *, chunked: bool) -> tuple[bytes, int]:
 def test_an_upload_past_the_cap_closes_the_connection_in_bounded_time_and_memory(
     http: str, chunked: bool
 ) -> None:
-    with _serving(http) as port:
+    with serving(_app(), http=http) as port:
         tracemalloc.start()
         began = time.monotonic()
 
