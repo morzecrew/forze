@@ -15899,9 +15899,12 @@ evidence and strict presets, and P4 are not built. The `OPEN` rows are decided b
 with the phase that owns them: row 9 keeps the passkey defaults (D-866), and rows 13 and 14 are
 outside P1. No `LOCKED` row was departed from.
 
-**Drift count: 0.** Sixteen entries, D-860 to D-875: thirteen `spec-gap` and three `discovery`.
+**Drift count: 1.** Twenty entries, D-860 to D-879: sixteen `spec-gap`, three `discovery` and one
+`drift`; D-876 to D-879 came from a review of the PR. The drift is D-876: the token is hashed
+before the strict parse, as §5.1 orders, where row 5's wording puts the parse first.
 The ones that change what P1 promises are D-862 (the payload parse also refuses `NaN`,
-`Infinity`, a BOM and invalid UTF-8, which PyJWT reads), D-864 (the cookie carrier also refuses
+`Infinity` and a BOM, which PyJWT reads; invalid UTF-8 it already refused, D-877), D-878 (a
+number that overflows to infinity), D-864 (the cookie carrier also refuses
 an access token whose header cannot be read) and D-868 (`cache_ttl` over 5 minutes now fails at
 construction, a break §9 does not name, so that commit is `💥 …!`). D-870 and D-871 leave two
 §5.7 requirements with the phases and RFCs that own them.
@@ -16168,6 +16171,61 @@ It is fixed, red first, in `5e921e7a5`.
   and `test_a_token_of_a_retired_key_is_refused_once_its_verifier_is_dropped`, both red on the
   base on the summary.
 - **Class:** `spec-gap`. §5.1 calls step 4 unchanged, and §6 asks for one message.
+- **Proposed row:** none.
+
+## D-876 — The token is hashed before the strict parse, as §5.1 orders, not as row 5 says
+
+- **Touches:** row 5 and §4's goal ("strictly parsed before any hash, lookup or signature
+  check"), against §5.1 ("a pre-parse that runs on a cache miss ... The size check runs on every
+  call, hits included, before the SHA-256").
+- **Built:** §5.1's order. `_decode` runs the size and ASCII check on every call, then the SHA-256
+  that keys the verify cache, then on a miss or a stale entry the strict parse, before any key
+  lookup or signature check. A hit was parsed when it was cached, so it is not parsed again. Row 5
+  read literally would parse before the SHA-256 on every call; the RFC's two statements cannot
+  both hold, and the bound that matters, no hash over an oversized or non-ASCII token, is the
+  check that runs first.
+- **Evidence:** `access_token.py` `_decode` (`_check_size`, then the digest, then `_parse` on a
+  miss); `test_access_token_strict_parse.py::test_a_refused_size_or_character_is_never_hashed`.
+  Raised by a review of the PR.
+- **Class:** `drift` from row 5's wording, toward §5.1.
+- **Proposed row:** 5 amendment `ASSUMED`: the size and ASCII check runs before any hash; the
+  strict parse runs on a cache miss, before any key lookup or signature check.
+
+## D-877 — Correction to the close-out: PyJWT already refused invalid UTF-8
+
+- **Touches:** the close-out's "D-862 (the payload parse also refuses `NaN`, `Infinity`, a BOM
+  and invalid UTF-8, which PyJWT reads)". D-862 itself is not edited.
+- **Built:** no code change. D-863's run against the base file shows PyJWT already refused a
+  header or payload that is not UTF-8, so that refusal is a pin, not new behaviour. The new ones
+  in D-862 are `NaN`, `Infinity` and a BOM. The close-out now says so.
+- **Evidence:** D-863's list of cases that pass on the base. Raised by a review of the PR.
+- **Class:** `spec-gap`.
+- **Proposed row:** none; D-862's amendment stays accurate about what the parse refuses.
+
+## D-878 — The parse refuses a number that overflows to infinity
+
+- **Touches:** D-862; row 5.
+- **Built:** `json` turns a valid literal such as `1e999` into `inf`, and `parse_constant` never
+  sees it. The parse now reads floats through a callback that refuses a non-finite result, in the
+  header and the payload, nested or not. Finite numbers are unchanged. So a token another holder
+  of a shared secret minted with such a claim is refused, like one with `NaN`.
+- **Evidence:** `test_access_token_strict_parse.py::TestTheParseRefuses::test_a_number_that_overflows_to_infinity`
+  (three cases), red before the change, and `test_a_finite_fraction_still_passes`. Raised by a
+  review of the PR.
+- **Class:** `spec-gap`.
+- **Proposed row:** 5 amendment `ASSUMED`, extending D-862's: the strict JSON read also refuses a
+  number that overflows to infinity.
+
+## D-879 — The endpoint host check reads the port too
+
+- **Touches:** §5.7's endpoint host allowlist ("an unparseable endpoint raises `configuration`").
+- **Built:** `urlsplit` parses a port only when it is read, so an endpoint in directly built
+  `OidcProviderMetadata` with a malformed port (`bad`, or out of range) passed the host check. The
+  check now reads `port` beside `hostname`, so such an endpoint raises `configuration`, named by its
+  field. A configured `jwks_uri` with one was already refused by the HTTPS check.
+- **Evidence:** `test_oidc_discovery.py::test_an_endpoint_with_a_malformed_port_is_refused_as_configuration`
+  (`bad`, `99999`), red before the change. Raised by a review of the PR.
+- **Class:** `spec-gap`.
 - **Proposed row:** none.
 
 ## Close-out: `LOCKED` rows
