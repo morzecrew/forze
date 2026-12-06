@@ -179,6 +179,44 @@ class TestTheLeg:
 
         transport.leg(uri, target="forze_mongo:t")
 
+    @pytest.mark.parametrize(
+        "query",
+        [
+            "a.example/admin?tls=true&directConnection=false",
+            "a.example/admin?tls=true&directConnection=true",
+            "a.example,b.example/admin?tls=true&directConnection=false",
+            "a.example,b.example/admin?tls=true&directConnection=true",
+            "a.example,b.example/admin?tls=true&directConnection=TRUE",
+            "a.example,b.example/admin?tls=true&loadBalanced=false",
+            "a.example,b.example/admin?tls=true&loadBalanced=true",
+            "a.example/admin?tls=true&loadBalanced=true&directConnection=false",
+            "a.example/admin?tls=true&loadBalanced=true&directConnection=true",
+            "a.example/admin?tls=true&loadBalanced=true&replicaSet=rs",
+            "a.example/admin?tls=true&loadBalanced=false&replicaSet=rs",
+            "a.example,b.example/admin?tls=true&srvMaxHosts=0",
+            "a.example/admin?tls=true&srvServiceName=mongo",
+        ],
+    )
+    @pytest.mark.parametrize("scheme", ["mongodb", "mongodb+srv"])
+    def test_a_topology_is_refused_exactly_where_pymongo_refuses_it(
+        self, scheme: str, query: str
+    ) -> None:
+        uri = f"{scheme}://u:pw@{query}"
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+
+            try:
+                AsyncMongoClient(uri, connect=False)
+
+            except ConfigurationError:
+                with pytest.raises(CoreException):
+                    transport.leg(uri, target="forze_mongo:t")
+
+                return
+
+        transport.leg(uri, target="forze_mongo:t")
+
     @pytest.mark.parametrize("value", ["true", "false", "TRUE", "True", "FALSE", "False", "1", "0", "yes", ""])
     @pytest.mark.parametrize(
         "query",
@@ -456,6 +494,23 @@ class TestWhereItIsAdmitted:
 
         assert caught.value.details == {"target": "forze_mongo:rotation_verify", "rules": [PLAINTEXT]}
         client.db.assert_not_awaited()
+
+
+    async def test_apply_reaches_a_replica_set_that_is_not_direct(self) -> None:
+        secrets = MagicMock()
+        secrets.resolve_str = AsyncMock(
+            return_value="mongodb://alice:pw@db1.example,db2.example/admin?tls=true&directConnection=false"
+        )
+        client = MagicMock(spec=["db", "transport_guard"])
+        database = MagicMock()
+        database.command = AsyncMock()
+        client.db = AsyncMock(return_value=database)
+        client.transport_guard = TransportGuard()
+        target = MongoRotationTarget(secrets=secrets, client=client, user_pair=("app_a", "app_b"))
+
+        await target.apply(None, _PENDING)
+
+        assert database.command.await_args.args[0]["updateUser"] == "alice"
 
 
 # ....................... #

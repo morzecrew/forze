@@ -6,8 +6,9 @@ every member of a replica set, and the TXT record of an SRV name may carry no TL
 
 from typing import Any, Final
 
+from pymongo.common import validate_boolean_or_string, validate_non_negative_integer
 from pymongo.errors import ConfigurationError
-from pymongo.uri_parser_shared import _validate_uri
+from pymongo.uri_parser_shared import _check_options, _validate_uri, split_options
 
 from forze.application.contracts.transport import (
     Channel,
@@ -33,14 +34,64 @@ _TLS_FLAGS: Final = (
 )
 
 
+_TOPOLOGY: Final = {
+    "directconnection": validate_boolean_or_string,
+    "loadbalanced": validate_boolean_or_string,
+    "srvmaxhosts": validate_non_negative_integer,
+}
+"""The options pymongo's topology checks read, each with the validator its client applies."""
+
+
+def _topology(options: Any) -> dict[str, Any]:
+    """The values pymongo's topology checks see from its client: validated, so ``false`` is
+    false, and dropped where invalid, as the client drops them with a warning. Unvalidated, any
+    value, ``false`` included, is set to them."""
+
+    checked: dict[str, Any] = {"replicaset": options.get("replicaset")}
+
+    for name, validate in _TOPOLOGY.items():
+        if (value := options.get(name)) is not None:
+            try:
+                checked[name] = validate(name, value)
+
+            except (TypeError, ValueError):
+                continue
+
+    return checked
+
+
+def _check_topology(srv: bool, nodes: list[Any], options: Any) -> None:
+    """pymongo's own checks of the hosts against the topology options, on validated values."""
+
+    checked = _topology(options)
+
+    if srv and checked.get("directconnection"):
+        raise ConfigurationError("directConnection=true with an SRV string")
+
+    if not srv and (
+        options.get("srvservicename") is not None
+        or options.get("srvallowedhostssuffix") is not None
+        or checked.get("srvmaxhosts")
+    ):
+        raise ConfigurationError("An SRV option without an SRV string")
+
+    _check_options(nodes, checked)
+
+
 def _parse(uri: str) -> tuple[bool, list[str], Any]:
     """``(srv, hosts, options)``, split by pymongo's own parser so the leg reads the string as the
-    driver does; refused without the string's text, which holds the password."""
+    driver does; refused without the string's text, which holds the password, where the driver
+    refuses it."""
 
     try:
         # Unvalidated: validation opens a named CA file, and a leg is read without I/O. An SRV
-        # name is not resolved here either.
-        parsed = _validate_uri(uri, validate=False)
+        # name is not resolved here either. pymongo splits the options off at the first "?";
+        # parsed apart, they reach its topology checks validated, as its client hands them.
+        head, _, query = uri.partition("?")
+        parsed = _validate_uri(head, validate=False)
+        options = split_options(query, validate=False) if query else parsed["options"]
+        srv = parsed["fqdn"] is not None
+        _check_topology(srv, parsed["nodelist"], options)
 
     except (ConfigurationError, ValueError):
         raise exc.configuration(
@@ -50,7 +101,7 @@ def _parse(uri: str) -> tuple[bool, list[str], Any]:
 
     nodes = [str(host) for host, _ in parsed["nodelist"]]
 
-    return parsed["fqdn"] is not None, nodes, parsed["options"]
+    return srv, nodes, options
 
 
 def _flag(options: Any, name: str, default: bool | None) -> bool | None:
