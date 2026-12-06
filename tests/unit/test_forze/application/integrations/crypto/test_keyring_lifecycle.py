@@ -277,6 +277,55 @@ def test_a_fill_that_straddles_a_revoke_resolves_once_more_to_the_current_key() 
     run_simulation(scenario)
 
 
+def test_a_seal_whose_key_lookup_straddles_a_revoke_looks_the_key_up_once_more() -> None:
+    async def scenario() -> None:
+        directory = _Directory(key_ref=KeyRef(key_id="retired"), delay=_DELAY)
+        ring = _ring(directory=directory)
+
+        sealing = asyncio.create_task(ring.encrypt(b"value", tenant=None))
+        await asyncio.sleep(_DELAY / 2)  # the directory has read "retired" and not yet answered
+        directory.key_ref = KeyRef(key_id="cmk")
+        ring.revoke()
+
+        assert unpack_envelope(await sealing).key_id == "cmk"
+        assert directory.reads == 2
+        stats = ring.stats()
+        assert (stats.fenced_fills, stats.data_keys_generated) == (1, 1)
+
+    run_simulation(scenario)
+
+
+@pytest.mark.parametrize("path", ["decrypt", "ensure_unwrapped"])
+def test_an_open_whose_key_check_straddles_a_revoke_checks_the_key_once_more(path: str) -> None:
+    async def scenario() -> None:
+        directory = _Directory(delay=_DELAY)
+        ring = _ring(directory=directory)
+        blob = await _sealed()
+
+        if path == "decrypt":
+            call = ring.decrypt(blob)
+        else:
+            call = ring.ensure_unwrapped([unpack_envelope(blob)])
+
+        opening = asyncio.create_task(call)
+        await asyncio.sleep(_DELAY / 2)  # the directory has read cmk and not yet answered
+        directory.key_ref = KeyRef(key_id="other")
+        ring.revoke()
+
+        with pytest.raises(CoreException) as refused:
+            await opening
+
+        assert refused.value.code == "core.crypto.key_id_unauthorized"
+        assert ring.stats().data_keys_unwrapped == 0
+
+        with pytest.raises(CoreException) as cold:
+            ring.decrypt_sync(blob)
+
+        assert cold.value.code == "core.crypto.cipher_not_warm"
+
+    run_simulation(scenario)
+
+
 def _call(ring: Keyring, path: str, blob: bytes) -> Any:
     if path == "decrypt":
         return ring.decrypt(blob)

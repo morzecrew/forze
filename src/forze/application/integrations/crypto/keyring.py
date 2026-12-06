@@ -714,8 +714,12 @@ class Keyring:
         """*tenant*'s key and its active data key, resolved once more across a revoke."""
 
         for _ in range(2):
+            # Read before the key lookup: a revoke while the directory answers drops it too.
+            fence = self._fence
             key_ref = await self._resolve_key_ref(tenant)
-            active = await self._active_data_key(key_ref, _scope(tenant), consume=consume)
+            active = await self._active_data_key(
+                key_ref, _scope(tenant), fence=fence, consume=consume
+            )
 
             if active is not None:
                 return active
@@ -787,10 +791,10 @@ class Keyring:
         envelope = unpack_envelope(blob)
         ensure_algorithm(envelope, self.aead.algorithm)
         key = _dec_key(_UNSCOPED, envelope)
-        cipher = await self._fill_dek(key, envelope)
+        cipher = await self._fill_dek(key, envelope, fence=self._fence)
 
         if cipher is None:  # a revoke fenced the fill: unwrap once more
-            cipher = await self._fill_dek(key, envelope)
+            cipher = await self._fill_dek(key, envelope, fence=self._fence)
 
         if cipher is None:
             raise _revoked()
@@ -1035,10 +1039,11 @@ class Keyring:
             generation = self._generation
 
             for envelope in batch:
+                fence = self._fence
                 await self._authorize_key_id(envelope, tenant)
 
                 if self._cached_dek(_dec_key(scope, envelope)) is None:
-                    await self._unwrap(envelope, tenant=tenant, authorized=True)
+                    await self._unwrap(envelope, tenant=tenant, authorized_under=fence)
 
             if generation == self._generation:
                 return
@@ -1335,6 +1340,7 @@ class Keyring:
         key_ref: KeyRef,
         scope: str | None,
         *,
+        fence: int,
         consume: bool = True,
     ) -> _ActiveDataKey | None:
         """Resolve (and cache) the active data key for *key_ref*, or ``None`` if fenced.
@@ -1347,12 +1353,17 @@ class Keyring:
 
         A fresh key seeds the decrypt cache under *scope*, the sealing call's. A
         :meth:`purge` while the KMS call is out leaves the key serving this call only, and
-        a :meth:`revoke` drops it (``None``) for the caller to resolve once more.
+        a :meth:`revoke` since *fence*, which the caller read before it resolved *key_ref*,
+        drops it (``None``) for the caller to resolve *key_ref* once more.
         """
 
         enc_key = self._enc_key(key_ref)
 
         async with self._lock_for(key_ref.key_id):
+            if fence != self._fence:
+                self._n_fenced += 1
+                return None
+
             cached = _lru_get(self._enc_cache, enc_key)
 
             if cached is not None:
@@ -1366,7 +1377,7 @@ class Keyring:
                 self._n_budget_rotations += 1
                 del self._enc_cache[enc_key]
 
-            generation, fence = self._generation, self._fence
+            generation = self._generation
             data_key = await self.kms.generate_data_key(key_ref)
 
             # count only an actual KMS round-trip, not a failed one
@@ -1405,25 +1416,29 @@ class Keyring:
         envelope: EncryptedEnvelope,
         *,
         tenant: TenantIdentity | None,
-        authorized: bool = False,
+        authorized_under: int | None = None,
     ) -> KeyedAead:
         # Authorize the key id against the call's scope *before* any cache lookup, so a
         # warm cached data key can never answer an envelope the scope is not entitled to.
-        # The check is cheap and cached (``_tenant_key`` LRU). ``authorized=True`` is for
+        # The check is cheap and cached (``_tenant_key`` LRU). ``authorized_under`` is for
         # the one internal caller that already ran the check for this exact (envelope,
-        # tenant) pair before its own cache lookup (``ensure_unwrapped``); every other path
-        # keeps the default so a direct decrypt can never reach an unwrap unauthorized.
-        if not authorized:
+        # tenant) pair before its own cache lookup (``ensure_unwrapped``): the fence it
+        # read before that check. Every other path keeps the default so a direct decrypt
+        # can never reach an unwrap unauthorized.
+        fence = self._fence if authorized_under is None else authorized_under
+
+        if authorized_under is None:
             await self._authorize_key_id(envelope, tenant)
 
         key = _dec_key(_scope(tenant), envelope)
-        cipher = await self._fill_dek(key, envelope)
+        cipher = await self._fill_dek(key, envelope, fence=fence)
 
         if cipher is None:
-            # A revoke landed while the KMS call was out: authorize and unwrap once more,
-            # against the directory and the KMS as they now are.
+            # A revoke landed while the key check or the KMS call was out: authorize and
+            # unwrap once more, against the directory and the KMS as they now are.
+            fence = self._fence
             await self._authorize_key_id(envelope, tenant)
-            cipher = await self._fill_dek(key, envelope)
+            cipher = await self._fill_dek(key, envelope, fence=fence)
 
         if cipher is None:
             raise _revoked()
@@ -1432,11 +1447,23 @@ class Keyring:
 
     # ....................... #
 
-    async def _fill_dek(self, key: _DecKey, envelope: EncryptedEnvelope) -> KeyedAead | None:
+    async def _fill_dek(
+        self,
+        key: _DecKey,
+        envelope: EncryptedEnvelope,
+        *,
+        fence: int,
+    ) -> KeyedAead | None:
         """The data key cached under *key*, unwrapped on a miss; ``None`` if a revoke fenced it.
 
-        A :meth:`purge` while the KMS call is out leaves the key serving this call only.
+        *fence* is read before the caller checked the envelope's key id, so a revoke since
+        then drops the fill as one during the KMS call does. A :meth:`purge` while the KMS
+        call is out leaves the key serving this call only.
         """
+
+        if fence != self._fence:
+            self._n_fenced += 1
+            return None
 
         cached = self._cached_dek(key)
 
@@ -1453,7 +1480,7 @@ class Keyring:
 
                 return cached
 
-            generation, fence = self._generation, self._fence
+            generation = self._generation
             dek = await self.kms.unwrap_data_key(
                 wrapped=envelope.wrapped_dek,
                 key_ref=KeyRef(key_id=envelope.key_id, version=envelope.key_version),

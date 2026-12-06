@@ -14156,7 +14156,7 @@ behaviour change. P2's `DataKeyBudget` and P3 are not built, and every default i
 16 was the one `OPEN` row in P1's reach and is settled in D-701; row 8 is P2's. The one `LOCKED`
 row, row 1, was honored.
 
-**Drift count: 0.** Thirteen entries, D-700 to D-712: ten `spec-gap`, three `discovery`; D-711 and D-712 came from reviews of the PR. The
+**Drift count: 0.** Fourteen entries, D-700 to D-713: eleven `spec-gap`, three `discovery`; D-711 to D-713 came from reviews of the PR. The
 discoveries are row 16's answer, which the codec's call order decides (D-701), a series store
 that would have set rows aside on S2's new refusal (D-707), and a `Keyring` that attrs left
 unhashable, which the fork hook's `WeakSet` needs (D-708). The gap with the widest reach is S2's
@@ -14365,14 +14365,33 @@ no tenant, and a portability test matching the old refusal message.
 - **Built:** `takes_decrypt_scope` reads the open's signature only, so a cipher could take
   `tenant=` on `decrypt_envelope_sync` and not on `freeze_decryptor`. `freeze_for_decrypt` now
   reads the snapshot's signature too and, when it lacks `tenant`, returns `None`, so the batch
-  decodes inline through the scoped open. A snapshot without the scope could hold keys for some
-  other scope than the one the open names.
+  decodes inline through the scoped open.
 - **Evidence:** `test_decrypt_snapshot.py::test_a_cipher_whose_snapshot_takes_no_scope_is_decoded_inline`,
   red before the change with `TypeError: ... got an unexpected keyword argument 'tenant'` from
   `freeze_decryptor`. Raised by a review of the PR.
 - **Class:** `spec-gap`.
 - **Proposed row:** amend row 5: the codec snapshots a scoped cipher only if its snapshot takes the
   scope too, and otherwise decodes inline.
+
+## D-713 — A revoke during the key lookup drops the fill too
+
+- **Touches:** row 9 (`ASSUMED`): a fill that straddles `revoke()` "is dropped and re-resolved
+  once"; §5.4: the resolution "meets the KMS as it now is: ... the new key after a repoint".
+- **Built:** a seal reads the fence before it resolves the key, and an open before it checks the
+  envelope's key id, on `encrypt`, `warm`, `decrypt` and `ensure_unwrapped`; the fill compares
+  that value. A fill whose fence has moved by the time it holds its stripe is dropped before any
+  KMS call (counted in `fenced_fills`), and the key is resolved or checked once more against the
+  directory as it now is. `decrypt_unscoped` checks no key id and reads the fence at its fill.
+- **Evidence:** `test_keyring_lifecycle.py::test_a_seal_whose_key_lookup_straddles_a_revoke_looks_the_key_up_once_more`
+  (a revoke and a repoint while the directory answers: the seal uses the new key and makes one
+  KMS call) and `::test_an_open_whose_key_check_straddles_a_revoke_checks_the_key_once_more`
+  (`decrypt` and `ensure_unwrapped`: the key is checked against the repointed directory, nothing
+  is unwrapped, and a sync open after it finds nothing cached). Both seal and `decrypt` cases were
+  red before the change. Raised by a review of the PR.
+- **Class:** `spec-gap`: row 9 names the KMS straddle. A straddled directory lookup is the same
+  fill.
+- **Proposed row:** amend row 9: the fence is read before the key lookup, so a revoke anywhere in
+  a fill drops it.
 
 ## Close-out: `LOCKED` rows
 
