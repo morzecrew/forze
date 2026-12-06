@@ -41,7 +41,6 @@ from forze.base.exceptions import CoreException
 
 # ----------------------- #
 
-_DETERMINISTIC_SUITE: Final = SuiteId("fzsiv1/aes-256-siv")
 _FORMATS: Final = ("fzev1", "fzec1")
 
 # ....................... #
@@ -125,10 +124,9 @@ class CryptoDepsModule:
         naming the suite of :attr:`aead` and carrying the key backend's data-key size when it
         reports one, one record per size when it reports several. An AEAD outside the catalogue
         names no suite and carries the ``unobservable`` limitation, so it reads ``unknown``
-        under any storage requirement. A record for the deterministic cipher when
-        :attr:`deterministic_root` is set. For a key backend that reports nothing, a presence
+        under any storage requirement. For a key backend that reports nothing, a presence
         record that reads ``unknown`` under every requirement it matches. Read from
-        configuration only.
+        configuration only. The deterministic cipher reports itself.
         """
 
         backend = (
@@ -168,16 +166,6 @@ class CryptoDepsModule:
                     purpose=CryptoPurpose.KEY_WRAP,
                     implementation=type(self.kms).__qualname__,
                     limitations=frozenset({"unobservable"}),
-                )
-            )
-
-        if self.deterministic_root is not None:
-            records.append(
-                CryptoEvidence(
-                    component=DeterministicCipherDepKey.name,
-                    purpose=CryptoPurpose.DETERMINISTIC,
-                    implementation=DeterministicFieldCipher.__qualname__,
-                    configured_suite=_DETERMINISTIC_SUITE,
                 )
             )
 

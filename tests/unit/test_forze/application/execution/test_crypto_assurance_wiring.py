@@ -174,15 +174,27 @@ class TestTheFreezeCollectsEvidence:
         # The keyring's data-key size is the one its key backend reports.
         assert dict(by_component["crypto.keyring/fzev1"].parameters) == {"key": 32}
 
-    def test_a_deterministic_root_is_reported_by_the_module(self) -> None:
-        assessment = DepsRegistry.from_modules(_module(deterministic_root=ROOT)).freeze()
-        records = {
-            r.component: r
-            for r in assessment.crypto_assessment.evidence  # type: ignore[union-attr]
-        }
+    @pytest.mark.parametrize("built", [False, True], ids=["module", "built-deps"])
+    def test_the_deterministic_cipher_reports_itself(self, built: bool) -> None:
+        module = _module(deterministic_root=ROOT)
+        registry = DepsRegistry.from_deps(module()) if built else DepsRegistry.from_modules(module)
+        assessment = registry.freeze().crypto_assessment
 
-        assert records["crypto.deterministic"].configured_suite == "fzsiv1/aes-256-siv"
-        assert not records["crypto.deterministic"].synthetic
+        assert assessment is not None
+        (record,) = [r for r in assessment.evidence if r.component == "crypto.deterministic"]
+        assert record.configured_suite == "fzsiv1/aes-256-siv"
+        assert not record.synthetic
+
+    def test_keyring_evidence_comes_from_the_module_until_the_keyring_reports(self) -> None:
+        # Built Deps carry the keyring but not the module that describes it: a storage
+        # requirement then reads unknown and, in enforce mode, refuses the boot.
+        storage = CryptoRequirement(id="storage", purpose=CryptoPurpose.AEAD_STORAGE)
+        module = _module(required_crypto=_enforcing(storage))
+
+        assert DepsRegistry.from_modules(module).freeze().posture_findings == ()
+        assert [f.render() for f in DepsRegistry.from_deps(module()).freeze().posture_findings] == [
+            "crypto:storage: unknown: no_reporter under crypto policy app/1"
+        ]
 
     def test_a_backend_that_reports_nothing_gets_a_presence_record(self) -> None:
         assessment = (
