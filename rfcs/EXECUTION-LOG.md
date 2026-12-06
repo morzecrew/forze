@@ -14555,9 +14555,9 @@ deployment configured before the field existed does, and fails.
 
 ---
 
-# Unit 74 · RFC 0109 P1 — strict token parse, cookie guards, passkey bounds, OIDC bounds (#TBD)
+# Unit 74 · RFC 0109 P1 — strict token parse, cookie guards, passkey bounds, OIDC bounds (#1115)
 
-Branch `feat/strict-token-parse`, PR #TBD. §12's P1: §5.1 (one strict parse and
+Branch `feat/strict-token-parse`, PR #1115. §12's P1: §5.1 (one strict parse and
 `max_token_bytes`), §5.4's two cookie guards, §5.7's endpoint host allowlist and key-set refresh
 bound, §5.8 (the passkey key bound, `alg` on the core value object and the DTO, ML-DSA passkey
 tests), their tests and docs. P2's `MlDsaSigner`, runbook, interop, JWKS and perf baseline, P3's
