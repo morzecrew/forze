@@ -359,6 +359,24 @@ A tail that keeps growing means devices fall behind on acks. It is a trend, not 
 backlog's size: counting mailbox rows takes a store query, and no scrape callback runs one.
 Only a replay that finishes records; one the client leaves or the store fails does not.
 
+## Crypto metric labels
+
+A crypto metric carries only the label keys in `CRYPTO_METRIC_LABELS`, each emitted as
+`forze.crypto.<key>`:
+
+| Key | What it carries |
+|-----|-----------------|
+| `purpose` | the crypto purpose, such as `aead_storage` or `key_wrap` |
+| `suite` | the suite id, such as `fzev1/aes-256-gcm` |
+| `provider_namespace` | the key backend, such as `aws-kms`; never a key id, ARN or alias |
+| `operation` | `issue`, `read`, `verify` or `recovery` |
+| `outcome` | what the operation ended in |
+| `plane` | the kind of source a value was sealed in, such as `fields`, `storage` or `outbox` |
+
+A tenant id, a key id or a route name never becomes a label, so the series count stays bounded
+and a dashboard holds no identifier. The [keyring counters](../reference/metrics.md#crypto-and-kms)
+keep their `forze.keyring` and `forze.crypto.path` labels, which predate the set.
+
 ## Configure logging in one call
 
 `bootstrap_logging` wires the whole logging surface: the framework's own loggers
