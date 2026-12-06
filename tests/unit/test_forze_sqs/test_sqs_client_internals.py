@@ -9,6 +9,7 @@ from pydantic import SecretStr
 
 from forze.base.exceptions import CoreException
 from forze_sqs.kernel.client import SQSClient, SQSConfig
+from forze_sqs.kernel.client.http_session import VerifyingAIOHTTPSession
 
 # ----------------------- #
 
@@ -247,7 +248,7 @@ async def test_resolve_over_length_name_served_from_cache_without_re_sanitizing(
     assert await resolve(long_name) == "https://x/y/long"
 
 @pytest.mark.asyncio
-async def test_initialize_without_config_leaves_opts_config_none() -> None:
+async def test_initialize_without_config_uses_the_default_config() -> None:
     client = SQSClient()
     await client.initialize(
         endpoint="http://localhost:4566",
@@ -257,7 +258,7 @@ async def test_initialize_without_config_leaves_opts_config_none() -> None:
     )
     opts = client._SQSClient__opts  # type: ignore[attr-defined]
     assert opts is not None
-    assert opts.config is None
+    assert opts.config.http_session_cls is VerifyingAIOHTTPSession
     assert client._SQSClient__enqueue_batch_concurrency == 10  # type: ignore[attr-defined]
     await client.close()
 

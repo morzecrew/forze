@@ -832,3 +832,7 @@ attested_by  # unused variable (src/forze/application/contracts/transport/policy
 policy_context  # unused variable (src/forze/application/contracts/transport/policy.py:254) — a TransportLeg fact recorded for transport evidence, not judged by the guard
 _.asks_for_context  # unused property (src/forze/application/contracts/transport/policy.py:176) — public API, read by each driver's transport adapter
 _.client_context  # unused method (src/forze/application/contracts/transport/policy.py:191) — public API, called by each driver's transport adapter
+_._ssl  # unused attribute (src/forze_s3/kernel/client/http_session.py:53) — aiohttp reads it to open an HTTPS proxy's TLS
+_._ssl  # unused attribute (src/forze_sqs/kernel/client/http_session.py:53) — aiohttp reads it to open an HTTPS proxy's TLS
+_._ssl  # unused attribute (src/forze_kms/aws/kernel/client/http_session.py:53) — aiohttp reads it to open an HTTPS proxy's TLS
+_._ssl  # unused attribute (src/forze_inference/sagemaker/kernel/http_session.py:53) — aiohttp reads it to open an HTTPS proxy's TLS
