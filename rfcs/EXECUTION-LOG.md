@@ -14389,7 +14389,9 @@ no tenant, and a portability test matching the old refusal message.
   is unwrapped, and a sync open after it finds nothing cached). Both seal and `decrypt` cases were
   red before the change. `::test_a_second_revoke_during_the_second_key_check_is_key_revoked` pins
   the second attempt's read; moving any of the four reads after its lookup, or dropping either
-  pre-KMS check, failed one of these. Raised by a review of the PR.
+  pre-KMS check, failed one of these. `::test_a_seal_waiting_for_its_stripe_through_a_revoke_looks_its_key_up_once_more`
+  pins a seal resolved before the revoke that waits for its stripe (it seals under the old
+  version against the keyring as first built). Raised by a review of the PR.
 - **Class:** `spec-gap`: row 9 names the KMS straddle. A straddled directory lookup is the same
   fill.
 - **Proposed row:** amend row 9: the fence is read before the key lookup, so a revoke anywhere in

@@ -319,6 +319,24 @@ def test_a_seal_whose_key_lookup_straddles_a_revoke_looks_the_key_up_once_more()
     run_simulation(scenario)
 
 
+def test_a_seal_waiting_for_its_stripe_through_a_revoke_looks_its_key_up_once_more() -> None:
+    async def scenario() -> None:
+        directory = _Directory(key_ref=KeyRef(key_id="cmk", version="v1"))
+        ring = _ring(directory=directory)
+
+        holding = asyncio.create_task(ring.encrypt(b"a", tenant=None))
+        waiting = asyncio.create_task(ring.encrypt(b"b", tenant=None))
+        await asyncio.sleep(_DELAY / 2)  # the first is at the KMS, the second waits for the stripe
+        directory.key_ref = KeyRef(key_id="cmk", version="v2")
+        ring.revoke()
+
+        sealed = await asyncio.gather(holding, waiting)
+        assert [unpack_envelope(blob).key_version for blob in sealed] == ["v2", "v2"]
+        assert ring.stats().data_keys_generated == 2  # the dropped v1 key, then one v2 key
+
+    run_simulation(scenario)
+
+
 @pytest.mark.parametrize("path", ["decrypt", "ensure_unwrapped"])
 def test_an_open_whose_key_check_straddles_a_revoke_checks_the_key_once_more(path: str) -> None:
     async def scenario() -> None:
