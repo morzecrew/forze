@@ -19,7 +19,14 @@ from typing import final
 
 import attrs
 
-from forze.application.contracts.crypto import DataKey, KeyRef
+from forze.application.contracts.crypto import (
+    CryptoEvidence,
+    CryptoPurpose,
+    DataKey,
+    KeyCustody,
+    KeyManagementDepKey,
+    KeyRef,
+)
 from forze.base.exceptions import exc
 
 from ..kernel.client import VaultClientPort
@@ -45,6 +52,21 @@ class VaultTransitKeyManagement:
 
     client: VaultClientPort
     """Vault client (carries the Transit mount in its config)."""
+
+    # ....................... #
+
+    def crypto_evidence(self) -> tuple[CryptoEvidence, ...]:
+        """Remote custody. No suite, since the key-encryption algorithm is the provider's and
+        nothing here asks the provider for it, and no data-key size, which Transit fixes."""
+
+        return (
+            CryptoEvidence(
+                component=KeyManagementDepKey.name,
+                purpose=CryptoPurpose.KEY_WRAP,
+                implementation="vault-transit",
+                custody=KeyCustody.REMOTE,
+            ),
+        )
 
     # ....................... #
 

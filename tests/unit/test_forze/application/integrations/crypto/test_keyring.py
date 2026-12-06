@@ -18,7 +18,7 @@ from forze.application.contracts.crypto import (
 )
 from forze.application.contracts.tenancy import TenantIdentity
 from forze.application.integrations.crypto import Keyring
-from forze.application.integrations.crypto.keyring import _LOCK_STRIPES
+from forze.application.integrations.crypto.keyring import _LOCK_STRIPES, _dec_key
 from forze.base.crypto import EncryptedEnvelope, pack_envelope, unpack_envelope
 from forze.base.exceptions import CoreException, ExceptionKind
 from forze.base.primitives import bind_time_source
@@ -446,9 +446,9 @@ async def test_decrypt_cache_is_lru_not_clear_all() -> None:
 
     # 3 distinct data keys seeded into a cap-2 cache → only the oldest is evicted.
     with pytest.raises(CoreException):
-        ring.decrypt_sync(blobs[0])  # evicted
-    assert ring.decrypt_sync(blobs[1]) == b"v"  # retained
-    assert ring.decrypt_sync(blobs[2]) == b"v"  # retained
+        ring.decrypt_sync(blobs[0], tenant=tenants[0])  # evicted
+    assert ring.decrypt_sync(blobs[1], tenant=tenants[1]) == b"v"  # retained
+    assert ring.decrypt_sync(blobs[2], tenant=tenants[2]) == b"v"  # retained
 
 
 def test_fill_lock_is_stable_per_key_and_bounded() -> None:
@@ -635,8 +635,8 @@ async def test_authorization_runs_on_a_warm_cache_hit() -> None:
     assert excinfo.value.code == "core.crypto.key_id_unauthorized"
 
 
-async def test_decrypt_without_tenant_skips_authorization() -> None:
-    """The single-key path (tenant=None) is unchanged — no key-id authorization."""
+async def test_decrypt_without_tenant_opens_the_deployment_key() -> None:
+    """Under a single key, ``tenant=None`` is the deployment's scope and opens its values."""
 
     ring = _keyring()
     blob = await ring.encrypt(b"secret", tenant=None)
@@ -700,7 +700,7 @@ async def test_ensure_unwrapped_warm_hit_with_own_tenant_skips_kms() -> None:
     await ring.ensure_unwrapped([envelope], tenant=tenant_a)
 
     assert kms.unwrapped == unwrapped_before  # warm hit: no unwrap needed
-    assert ring.decrypt_sync(blob) == b"a-secret"
+    assert ring.decrypt_sync(blob, tenant=tenant_a) == b"a-secret"
 
 
 # ....................... #
@@ -774,7 +774,7 @@ def test_ensure_unwrapped_sync_refuses_a_foreign_key_id() -> None:
 
     # The rightful tenant passes the same guard.
     ring.ensure_unwrapped_sync([envelope], tenant=tenant_a)
-    assert ring.decrypt_sync(blob) == b"a-secret"
+    assert ring.decrypt_sync(blob, tenant=tenant_a) == b"a-secret"
 
 
 def test_ensure_unwrapped_sync_honors_a_migration_overlap() -> None:
@@ -799,7 +799,7 @@ def test_ensure_unwrapped_sync_honors_a_migration_overlap() -> None:
     )
 
     migrating.ensure_unwrapped_sync([envelope], tenant=tenant)
-    assert migrating.decrypt_sync(blob) == b"legacy"
+    assert migrating.decrypt_sync(blob, tenant=tenant) == b"legacy"
 
     # Once the overlap is dropped, the old key id is foreign again.
     closed = Keyring(
@@ -835,10 +835,10 @@ def test_ensure_unwrapped_sync_is_a_noop_for_an_async_kms() -> None:
     assert excinfo.value.code == "core.crypto.cipher_not_warm"
 
 
-def test_sync_guard_fails_closed_under_an_async_only_directory() -> None:
-    """Sync KMS but async-only directory: the tenant's own key cannot be resolved
+async def test_sync_guard_fails_closed_under_an_async_only_directory() -> None:
+    """Sync KMS but async-only directory: the scope's own key cannot be resolved
     without awaiting, so the guard demands the async pre-pass (``cipher_not_warm``)
-    rather than skipping authorization or wrongly refusing."""
+    rather than skipping authorization or wrongly refusing — the deployment scope too."""
 
     ring = Keyring(
         kms=MockKeyManagement(),
@@ -856,7 +856,14 @@ def test_sync_guard_fails_closed_under_an_async_only_directory() -> None:
 
     assert excinfo.value.code == "core.crypto.cipher_not_warm"
 
-    # Without a tenant there is nothing to authorize — the fill itself proceeds.
+    # No tenant is the deployment's scope, authorized like any other.
+    with pytest.raises(CoreException) as excinfo:
+        ring.ensure_unwrapped_sync([envelope])
+
+    assert excinfo.value.code == "core.crypto.cipher_not_warm"
+
+    # The async pre-pass resolves the deployment's key; the sync path then hits.
+    await ring.ensure_unwrapped([envelope])
     ring.ensure_unwrapped_sync([envelope])
     assert ring.decrypt_sync(blob) == b"secret"
 
@@ -909,7 +916,8 @@ async def test_one_data_key_binds_one_cipher_shared_by_encrypt_and_decrypt() -> 
     assert len(aead.binds) == 1  # every seal and open above reused it
 
     active = next(iter(ring._enc_cache.values()))  # type: ignore[attr-defined]
-    assert ring._dec_cache[active.wrapped].cipher is active.cipher  # type: ignore[attr-defined]
+    seeded = ring._dec_cache[_dec_key(None, unpack_envelope(blobs[0]))]  # type: ignore[attr-defined]
+    assert seeded.cipher is active.cipher
 
 
 async def test_each_distinct_data_key_gets_its_own_cipher() -> None:
@@ -958,14 +966,14 @@ async def test_expired_data_key_is_rebound_after_reunwrap() -> None:
     with bind_time_source(clock):
         ring = _counting_ring(aead, dek_ttl_seconds=10.0)
         blob = await ring.encrypt(b"secret", tenant=None)
-        wrapped = unpack_envelope(blob).wrapped_dek
-        before = ring._dec_cache[wrapped].cipher  # type: ignore[attr-defined]
+        key = _dec_key(None, unpack_envelope(blob))
+        before = ring._dec_cache[key].cipher  # type: ignore[attr-defined]
 
         clock.t = 11.0
         assert await ring.decrypt(blob) == b"secret"
 
         assert len(aead.binds) == 2
-        assert ring._dec_cache[wrapped].cipher is not before  # type: ignore[attr-defined]
+        assert ring._dec_cache[key].cipher is not before  # type: ignore[attr-defined]
 
 
 async def test_an_aead_without_bind_still_round_trips() -> None:

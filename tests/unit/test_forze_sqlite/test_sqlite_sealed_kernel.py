@@ -308,9 +308,9 @@ async def test_a_lock_while_the_probe_runs_makes_the_next_call_probe_again(tmp_p
         async def encrypt(self, plaintext: bytes, **kw: Any) -> bytes:
             return await cipher.encrypt(plaintext, **kw)
 
-        async def decrypt(self, blob: bytes, *, aad: bytes = b"") -> bytes:
+        async def decrypt(self, blob: bytes, *, aad: bytes = b"", tenant: Any = None) -> bytes:
             calls.append(1)
-            opened = await cipher.decrypt(blob, aad=aad)
+            opened = await cipher.decrypt(blob, aad=aad, tenant=tenant)
 
             if len(calls) == 1:
                 kms.lock()

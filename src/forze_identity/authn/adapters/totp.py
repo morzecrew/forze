@@ -26,6 +26,7 @@ from forze.application.integrations.authn import (
     SourceLimiter,
     source_attempt,
 )
+from forze.application.integrations.series import unopenable
 from forze.base.exceptions import CoreException, ExceptionKind, exc
 from forze.base.primitives import utcnow
 from forze_identity._secure_spec import forbid_cache_and_history
@@ -178,18 +179,29 @@ class TotpAdapter(TotpLifecyclePort, TotpVerifierPort):
                 code="totp_secret_unreadable",
             )
 
+        unreadable = exc.internal(
+            "A stored TOTP secret cannot be opened", code="totp_secret_unreadable"
+        )
+
         try:
             raw = base64.b64decode(stored.removeprefix(expected), validate=True)
 
-            if self.cipher is None:
-                return raw
+        except ValueError as error:
+            raise unreadable from error
 
-            return await self.cipher.decrypt(raw, aad=self._aad(principal_id))
+        if self.cipher is None:
+            return raw
 
-        except (ValueError, CoreException) as error:
-            raise exc.internal(
-                "A stored TOTP secret cannot be opened", code="totp_secret_unreadable"
-            ) from error
+        try:
+            return await self.cipher.decrypt(raw, aad=self._aad(principal_id), tenant=None)
+
+        except CoreException as error:
+            # A locked, revoked or unreachable key keeps its own error; only a secret that
+            # does not open is unreadable.
+            if unopenable(error):
+                raise unreadable from error
+
+            raise
 
     # ....................... #
 

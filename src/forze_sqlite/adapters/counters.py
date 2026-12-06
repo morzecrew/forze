@@ -114,7 +114,7 @@ class SqliteCounter(CounterPort, CounterAdminPort):
         try:
             payload = decode_payload(
                 await self.cipher.decrypt(
-                    blob, aad=self.file.aad("counter", self.spec_name, ref.hex())
+                    blob, aad=self.file.aad("counter", self.spec_name, ref.hex()), tenant=None
                 )
             )
             suffix, value = payload["suffix"], payload["value"]

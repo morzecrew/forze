@@ -24,10 +24,12 @@ from forze.application.execution import (
     ProductionPosture,
     RequireHttps,
     RequireSet,
+    WiringFinding,
     build_runtime,
     check_facade_factory_wiring,
     check_wiring,
 )
+from forze.application.execution import posture as posture_module
 from forze.application.execution.operations.facade import OperationFacade, OperationFacadeFactory
 from forze.application.execution.operations.registry import OperationRegistry
 from forze.base.exceptions import CoreException, ExceptionKind
@@ -473,3 +475,45 @@ class TestEscalatingAModuleWarning:
         mesh = Exempt(target="http_service:billing", reason="the mesh terminates TLS in a sidecar")
 
         build_runtime(self._module(), posture=_posture(_good(), exempt=(mesh,)))
+
+
+class TestAFindingThatCannotBeExempted:
+    @staticmethod
+    def _finding(*, exemptable: bool) -> WiringFinding:
+        return WiringFinding(
+            source="crypto", target="crypto:review", rule="awaits review", exemptable=exemptable
+        )
+
+    def test_an_exemption_naming_it_has_no_effect_and_says_so(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        spy = MagicMock()
+        monkeypatch.setattr(posture_module, "logger", spy)
+        posture = _posture(_good(), exempt=(Exempt(target="crypto:review", reason="tried"),))
+
+        assert posture.findings([self._finding(exemptable=False)]) == (
+            self._finding(exemptable=False),
+        )
+        spy.warning.assert_called_once()
+        assert spy.warning.call_args.args[1] == "crypto:review"
+
+    def test_existing_findings_stay_exemptable(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        spy = MagicMock()
+        monkeypatch.setattr(posture_module, "logger", spy)
+        posture = _posture(_good(), exempt=(Exempt(target="crypto:review", reason="reviewed"),))
+
+        assert WiringFinding(source="x", target="t", rule="r").exemptable is True
+        assert posture.findings([self._finding(exemptable=True)]) == ()
+        spy.warning.assert_not_called()
+
+    def test_outside_production_it_is_silent(self) -> None:
+        posture = _posture(_good(env="dev"))
+
+        assert posture.findings([self._finding(exemptable=False)]) == ()
+
+    @pytest.mark.parametrize("value", [0, "false", None])
+    def test_the_flag_takes_only_a_bool(self, value: Any) -> None:
+        with pytest.raises(CoreException) as caught:
+            WiringFinding(source="x", target="t", rule="r", exemptable=value)
+
+        assert caught.value.kind is ExceptionKind.CONFIGURATION

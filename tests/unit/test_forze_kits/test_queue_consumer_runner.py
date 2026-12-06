@@ -248,8 +248,8 @@ class _FailingCipher:
     error: CoreException
     calls: int = 0
 
-    async def decrypt(self, blob: bytes, *, aad: bytes = b"") -> bytes:
-        del blob, aad
+    async def decrypt(self, blob: bytes, *, aad: bytes = b"", tenant: Any = None) -> bytes:
+        del blob, aad, tenant
         self.calls += 1
         raise self.error
 

@@ -70,6 +70,8 @@ def test_only_a_lost_key_or_a_bad_row_counts_as_unopenable() -> None:
     assert not unopenable(exc.not_found("backend could not resolve the key"))
     assert not unopenable(exc.unavailable("locked", code="core.crypto.locked"))
     assert not unopenable(exc.infrastructure("down"))
+    # A key the directory does not name is a declaration to fix, not a damaged row.
+    assert not unopenable(exc.validation("undeclared", code="core.crypto.key_id_unauthorized"))
 
 
 @pytest.mark.parametrize("payload", [b"not json", b"[1, 2]"])

@@ -228,7 +228,10 @@ async def decrypt_payload(
             code=PAYLOAD_BASE64_INVALID_CODE,
         ) from error
 
-    raw = await cipher.decrypt(blob, aad=payload_aad(domain, tenant_id, record_id))
+    # The tenant the AAD binds is also the scope the envelope's key id is authorized under.
+    raw = await cipher.decrypt(
+        blob, aad=payload_aad(domain, tenant_id, record_id), tenant=_tenant(tenant_id)
+    )
 
     return orjson.loads(raw)
 

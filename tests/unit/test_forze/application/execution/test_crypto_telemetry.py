@@ -9,10 +9,14 @@ from opentelemetry.sdk.metrics.export import InMemoryMetricReader
 
 from forze.application.contracts.crypto import AesGcmAead, KeyRef, StaticKeyDirectory
 from forze.application.execution.observability import (
+    CRYPTO_BUDGET_ROTATIONS_COUNTER,
     CRYPTO_CACHE_HITS_COUNTER,
     CRYPTO_COLD_MISS_COUNTER,
     CRYPTO_DATA_KEYS_GENERATED_COUNTER,
     CRYPTO_DATA_KEYS_UNWRAPPED_COUNTER,
+    CRYPTO_FENCED_FILLS_COUNTER,
+    CRYPTO_REVOCATIONS_COUNTER,
+    CRYPTO_UNSCOPED_DECRYPTS_COUNTER,
     instrument_crypto,
 )
 from forze.application.integrations.crypto import Keyring
@@ -107,3 +111,39 @@ async def test_instrument_crypto_reports_cold_misses() -> None:
         for a, dp in _points(reader, CRYPTO_COLD_MISS_COUNTER)
     }
     assert cold_points["cold"] == 1
+
+
+async def test_instrument_crypto_reports_rotations_unscoped_decrypts_and_revocations() -> None:
+    ring = Keyring(
+        kms=MockKeyManagement(),
+        aead=AesGcmAead(),
+        directory=StaticKeyDirectory(KeyRef(key_id="cmk")),
+        max_dek_messages=1,
+    )
+    blob = await ring.encrypt(b"a", tenant=None)
+    await ring.encrypt(b"b", tenant=None)  # the first key is spent: one rotation
+    await ring.decrypt_unscoped(blob)
+    ring.revoke()
+
+    stats = ring.stats()
+    assert (stats.budget_rotations, stats.unscoped_decrypts, stats.revocations) == (1, 1, 1)
+    assert stats.fenced_fills == 0
+
+    meter, reader = _meter()
+    instrument_crypto({"ring": ring}, meter=meter)
+
+    observed = {
+        name: [(a, dp.value) for a, dp in _points(reader, name)]
+        for name in (
+            CRYPTO_BUDGET_ROTATIONS_COUNTER,
+            CRYPTO_FENCED_FILLS_COUNTER,
+            CRYPTO_UNSCOPED_DECRYPTS_COUNTER,
+            CRYPTO_REVOCATIONS_COUNTER,
+        )
+    }
+    assert observed == {
+        CRYPTO_BUDGET_ROTATIONS_COUNTER: [({"forze.keyring": "ring"}, 1)],
+        CRYPTO_FENCED_FILLS_COUNTER: [({"forze.keyring": "ring"}, 0)],
+        CRYPTO_UNSCOPED_DECRYPTS_COUNTER: [({"forze.keyring": "ring"}, 1)],
+        CRYPTO_REVOCATIONS_COUNTER: [({"forze.keyring": "ring"}, 1)],
+    }

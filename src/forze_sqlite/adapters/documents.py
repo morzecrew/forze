@@ -204,7 +204,7 @@ class _SqliteGateway[M: BaseModel](ModelCodecGatewayMixin[M], FilterParserMixin[
                 raise self._unreadable("its ref was not made under this file's key") from None
 
             try:
-                payload = await self.cipher.decrypt(blob, aad=self._aad(record_id))
+                payload = await self.cipher.decrypt(blob, aad=self._aad(record_id), tenant=None)
 
             except CoreException as error:
                 if unopenable(error):

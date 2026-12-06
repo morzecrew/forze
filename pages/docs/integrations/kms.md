@@ -348,8 +348,14 @@ and purges every keyring built over the adapter of its cached data keys
 (`Keyring.purge`, wired through `LockableKeyManagementPort`), so the next read
 or write that needs a key fails at once instead of using a cached one. An
 operation already in flight — a stream being sealed or opened — finishes with the
-key it holds. A document cache with an in-process L1 holds decoded documents,
-not keys, and serves them until they expire.
+key it holds. A `warm` or `ensure_unwrapped` whose keys the purge takes runs once
+more, and raises `core.crypto.cache_purged` (kind `unavailable`) if that run leaves
+them uncached too. To have a lock stop that work too, register the emergency path
+yourself with `kms.on_lock(keyring.revoke)`: a stream, ranged read or decrypt
+snapshot in flight then raises `core.crypto.key_revoked` (kind `unavailable`) at
+its next chunk or open. Either way the keyring acts on this process only, and drops its
+keys rather than erasing them from memory. A document cache with an in-process L1
+holds decoded documents, not keys, and serves them until they expire.
 
 **Rotating and re-sealing** never touch the envelopes. `change_passphrase(old,
 new)` re-wraps only the master keys. `add_key(passphrase, "k2")` and
@@ -389,6 +395,22 @@ keeps working while the KMS is locked.
 | Per-tenant KEK provisioning | `AwsKmsTenantProvisioner` · `GcpKmsTenantProvisioner` · `YcKmsTenantProvisioner` | via `TenantProvisionerPort` |
 | Key directory (Yandex Cloud only) | `YcKmsKeyDirectory` | passed to `CryptoDepsModule(directory=…)` |
 | Raw client | `AwsKmsClient` · `GcpKmsClient` · `YcKmsClient` | `AwsKmsClientDepKey` · `GcpKmsClientDepKey` · `YcKmsClientDepKey` |
+
+What each backend reports as [crypto evidence](../running-in-prod/production-posture.md#crypto-assurance),
+read from its configuration alone, with no call to the provider. Every record is at level
+`configured`, and none claims `hardware` custody.
+
+| Backend | Custody | Suite | Data-key size |
+|---------|---------|-------|---------------|
+| AWS, Google Cloud, Yandex Cloud KMS | `remote` | none: the KEK's algorithm is the provider's | `dek_bytes` |
+| Vault Transit | `remote` | none | not reported; Transit fixes it |
+| `LocalKeyManagement`, `LockableKeyManagement` | `software` | `kms/local-v2` | 32 bytes |
+| `MockKeyManagement` | `none`, reported as a test double | none | not reported |
+
+A backend of your own reports nothing, so `CryptoDepsModule` reports it as present and
+unobservable, which reads `unknown` under every requirement it matches. The keyring's records
+carry the data-key size the backend reports, so a size other than the AEAD's 32 bytes fails a
+requirement on stored values.
 
 What a `KeyRef.key_id` names, per provider:
 
