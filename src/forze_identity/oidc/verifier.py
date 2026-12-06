@@ -99,6 +99,10 @@ class OidcTokenVerifier(TokenVerifierPort):
         self,
         credentials: AccessTokenCredentials,
     ) -> VerifiedAssertion:
+        # A compact JWS is ASCII; anything else is refused before PyJWT encodes it.
+        if not credentials.token.isascii():
+            raise exc.authentication("Invalid OIDC token", code="invalid_oidc_token")
+
         try:
             key = await asyncio.to_thread(
                 self.key_provider.get_signing_key,
