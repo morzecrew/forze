@@ -116,8 +116,8 @@ class RoutedTenantClientBase(Generic[C]):
     _pool: TenantClientRegistry[C, str] = attrs.field(init=False)
 
     _stale: bool = attrs.field(default=False, init=False)
-    """Whether tenant clients admitted under a replaced guard may still be cached, until an
-    eviction of them all completes."""
+    """Whether tenant clients admitted under a replaced guard or target may still be cached,
+    until an eviction of them all completes."""
 
     # ....................... #
 
@@ -145,20 +145,26 @@ class RoutedTenantClientBase(Generic[C]):
         :param transport_guard: The runtime's guard, which replaces any held. A tenant client
             built under another guard is dropped, so its next access builds it under this one;
             where dropping them fails, the call raises and a retry drops the rest.
-        :param transport_target: Used only when the client was built without a target.
+        :param transport_target: Used only when the client was built without a target. A
+            tenant client built under the class's target is then dropped too.
         """
+
+        before = self.leg_target
 
         if transport_guard is not None and transport_guard is not self.transport_guard:
             self.transport_guard = transport_guard
             self._stale = True
 
-        if self._stale:
-            # Each was admitted by the guard it was built under.
-            await self._pool.evict_all()
-            self._stale = False
-
         if self.transport_target is None and transport_target is not None:
             self.transport_target = transport_target
+
+        if self.leg_target != before:
+            self._stale = True
+
+        if self._stale:
+            # Each was admitted by the guard, and under the target, it was built with.
+            await self._pool.evict_all()
+            self._stale = False
 
         await self._pool.startup()
 

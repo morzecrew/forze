@@ -281,6 +281,21 @@ class TestRoutedClients:
 
             assert caught.value.details["rules"] == [PLAINTEXT]
 
+    async def test_a_target_the_step_gives_drops_the_clients_built_under_the_class_s(self) -> None:
+        tenant = [uuid4()]
+        routed = _routed(_Judged, tenant)
+        routed.endpoints[tenant[0]] = "http://tenant.example"
+        guard = attrs.evolve(_ENFORCING, exempt=frozenset({routed.leg_target}))
+        await routed.startup(transport_guard=guard)
+        await routed._get_client()
+
+        await routed.startup(transport_guard=guard, transport_target="t:named")
+
+        with pytest.raises(CoreException) as caught:
+            await routed._get_client()
+
+        assert caught.value.details == {"target": "t:named", "rules": [PLAINTEXT]}
+
     async def test_the_same_guard_again_keeps_them(self) -> None:
         tenant = [uuid4()]
         routed = _routed(_Judged, tenant, transport_target=f"t:{uuid4().hex[:6]}")
