@@ -232,6 +232,20 @@ def test_records_are_ordered_and_stable() -> None:
     )
 
 
+def test_records_tied_on_surface_and_purpose_print_in_one_order(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # One component and purpose reported by two implementations, registered in either order.
+    a, b = (
+        CryptoEvidence(component="app.x", purpose=CryptoPurpose.MAC, implementation=name)
+        for name in ("impl-a", "impl-b")
+    )
+    printed = [_of(monkeypatch, _reporting(*order)) for order in ((a, b), (b, a))]
+
+    assert printed[0] == printed[1]
+    assert [r["provider_namespace"] for r in printed[0]["records"]] == ["impl-a", "impl-b"]
+
+
 # ....................... #
 
 

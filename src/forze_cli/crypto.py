@@ -319,8 +319,15 @@ def _inventory(
         "format": FORMAT,
         "forze_version": __version__,
         "policy": None if policy is None else {"name": policy.name, "mode": policy.mode},
+        # The whole record breaks a tie, so registration order never changes the output.
         "records": sorted(
-            unique.values(), key=lambda r: (r["surface"], r["purpose"], r["fields"] or [])
+            unique.values(),
+            key=lambda r: (
+                r["surface"],
+                r["purpose"],
+                r["fields"] or [],
+                json.dumps(r, sort_keys=True),
+            ),
         ),
         "findings": [
             {"requirement": f.requirement, "status": f.status, "reason": f.reason}
