@@ -77,8 +77,11 @@ class _SilentBackend:
         raise AssertionError("not called")
 
 
-class _TwoDataKeySizes(_SilentBackend):
-    """A key backend of the application's own that reports two data-key sizes."""
+class _DataKeySizes(_SilentBackend):
+    """A key backend of the application's own that reports several data-key sizes."""
+
+    def __init__(self, *sizes: int | str) -> None:
+        self.sizes = sizes
 
     def crypto_evidence(self) -> tuple[CryptoEvidence, ...]:
         return tuple(
@@ -89,7 +92,7 @@ class _TwoDataKeySizes(_SilentBackend):
                 custody=KeyCustody.REMOTE,
                 parameters={"key": size},
             )
-            for size in (32, 16)
+            for size in self.sizes
         )
 
 
@@ -243,7 +246,7 @@ class TestTheFreezeCollectsEvidence:
 
     def test_every_data_key_size_the_backend_reports_is_judged(self) -> None:
         assessment = (
-            DepsRegistry.from_modules(_module(_TwoDataKeySizes(), required_crypto=COMPATIBLE))
+            DepsRegistry.from_modules(_module(_DataKeySizes(32, 16), required_crypto=COMPATIBLE))
             .freeze()
             .crypto_assessment
         )
@@ -270,6 +273,27 @@ class TestTheFreezeCollectsEvidence:
             ("crypto.keyring/fzev1", "pass", "satisfied"),
         }
         assert not assessment.satisfied
+
+    def test_a_size_reported_as_text_is_judged_beside_the_same_number(self) -> None:
+        assessment = (
+            DepsRegistry.from_modules(
+                _module(_DataKeySizes(32, "32", 32), required_crypto=COMPATIBLE)
+            )
+            .freeze()
+            .crypto_assessment
+        )
+
+        assert assessment is not None
+        assert [
+            r.parameters["key"]
+            for r in assessment.evidence
+            if r.component == "crypto.keyring/fzev1"
+        ] == [32, "32"]
+        assert {
+            (f.status, f.reason)
+            for f in assessment.findings
+            if f.requirement == "aead_storage" and f.component == "crypto.keyring/fzev1"
+        } == {("pass", "satisfied"), ("fail", "parameter_mismatch")}
 
     def test_a_registered_policy_that_is_not_a_crypto_policy_is_refused(self) -> None:
         deps = Deps.plain({CryptoPolicyDepKey: "compatible/1"})

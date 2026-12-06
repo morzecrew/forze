@@ -135,12 +135,13 @@ class CryptoDepsModule:
             else None
         )
         # Every size the backend reports gets its own record, so a smaller one is judged too.
-        dek_sizes = sorted(
-            {
+        # De-duplicated in report order, never sorted: a size may be text beside a number.
+        dek_sizes = list(
+            dict.fromkeys(
                 record.parameters["key"]
                 for record in backend or ()
                 if record.purpose is CryptoPurpose.KEY_WRAP and "key" in record.parameters
-            }
+            )
         )
         records = [
             CryptoEvidence(
