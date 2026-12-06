@@ -3,6 +3,7 @@ password costs, judged only by a policy that asks for them."""
 
 from __future__ import annotations
 
+import base64
 import hashlib
 from datetime import UTC, datetime
 from typing import Any
@@ -31,6 +32,7 @@ from forze.application.execution import (
     build_runtime,
 )
 from forze_identity.authn import AuthnDepsModule, AuthnKernelConfig, Pepper, PepperRing
+from forze_identity.authn.execution.deps.configs import build_authn_shared_services
 from forze_identity.authn.services import (
     ApiKeyConfig,
     Hs256Signer,
@@ -294,6 +296,52 @@ def test_a_length_under_32_bytes_never_passes_a_256_bit_requirement(
         "authn.api_key": expected,
         # Takes no kernel setting: minted at 32 bytes.
         "authn.challenge_token": ("pass", "satisfied"),
+    }
+
+
+def test_the_reported_length_is_the_random_bytes_each_token_carries() -> None:
+    # A length per kind, so a record reporting another kind's length fails too.
+    kernel = _kernel(
+        refresh_token=RefreshTokenConfig(length=48),
+        invite_token=InviteTokenConfig(length=40),
+        reset_token=ResetTokenConfig(length=36),
+        api_key=ApiKeyConfig(length=44, prefix="sk"),
+    )
+    shared = build_authn_shared_services(kernel)
+
+    assert shared.refresh_svc is not None
+    assert shared.invite_svc is not None
+    assert shared.reset_svc is not None
+    assert shared.challenge_svc is not None
+    assert shared.api_key_svc is not None
+
+    prefixed = shared.api_key_svc.generate_key()
+
+    assert isinstance(prefixed, tuple)
+
+    minted = {
+        "authn.refresh_token": shared.refresh_svc.generate_token(),
+        "authn.invite_token": shared.invite_svc.generate_token(),
+        "authn.reset_token": shared.reset_svc.generate_token(),
+        "authn.challenge_token": shared.challenge_svc.generate_token(),
+        "authn.api_key": prefixed[1],
+    }
+    reported = {
+        r.component: r.parameters["length"]
+        for r in _evidence(_module(kernel))
+        if r.purpose is BEARER
+    }
+
+    assert reported == {
+        name: len(base64.urlsafe_b64decode(token + "=" * (-len(token) % 4)))
+        for name, token in minted.items()
+    }
+    assert reported == {
+        "authn.refresh_token": 48,
+        "authn.invite_token": 40,
+        "authn.reset_token": 36,
+        "authn.challenge_token": 32,
+        "authn.api_key": 44,
     }
 
 
