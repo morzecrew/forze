@@ -2,6 +2,7 @@
 
 from .codec import DEFAULT_FIELD_LABEL, EncryptingModelCodec, encrypting_document_codecs
 from .deterministic import DeterministicFieldCipher
+from .evidence import InMemoryCryptoEvidenceLedger
 from .keyring import Keyring
 from .maintenance import ReencryptReport, reencrypt_documents, reencrypt_objects
 from .payload import (
@@ -27,6 +28,7 @@ __all__ = [
     "DEFAULT_FIELD_LABEL",
     "encrypting_document_codecs",
     "DeterministicFieldCipher",
+    "InMemoryCryptoEvidenceLedger",
     "ReencryptReport",
     "reencrypt_documents",
     "reencrypt_objects",

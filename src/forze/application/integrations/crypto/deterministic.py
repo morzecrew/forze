@@ -25,6 +25,12 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers.aead import AESSIV
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
+from forze.application.contracts.crypto import (
+    CryptoEvidence,
+    CryptoPurpose,
+    DeterministicCipherDepKey,
+    SuiteId,
+)
 from forze.application.contracts.tenancy import TenantIdentity
 from forze.base.exceptions import exc
 
@@ -122,6 +128,21 @@ class DeterministicFieldCipher:
             raise exc.configuration(
                 f"Deterministic cipher previous root must be at least {_MIN_ROOT_BYTES} bytes",
             )
+
+    # ....................... #
+
+    def crypto_evidence(self) -> tuple[CryptoEvidence, ...]:
+        """Its construction, ``fzsiv1/aes-256-siv``, read from configuration alone, so it is
+        reported however the cipher is registered."""
+
+        return (
+            CryptoEvidence(
+                component=DeterministicCipherDepKey.name,
+                purpose=CryptoPurpose.DETERMINISTIC,
+                implementation=type(self).__qualname__,
+                configured_suite=SuiteId("fzsiv1/aes-256-siv"),
+            ),
+        )
 
     # ....................... #
 

@@ -21,7 +21,14 @@ from typing import final
 
 import attrs
 
-from forze.application.contracts.crypto import DataKey, KeyRef
+from forze.application.contracts.crypto import (
+    CryptoEvidence,
+    CryptoPurpose,
+    DataKey,
+    KeyCustody,
+    KeyManagementDepKey,
+    KeyRef,
+)
 from forze.base.exceptions import exc
 
 from ..kernel.client import AwsKmsClientPort
@@ -57,6 +64,22 @@ class AwsKmsKeyManagement:
                 f"AWS KMS data-key length must be one of {sorted(_KEY_SPECS)} bytes",
                 code="core.crypto.dek_length_unsupported",
             )
+
+    # ....................... #
+
+    def crypto_evidence(self) -> tuple[CryptoEvidence, ...]:
+        """Remote custody and the data-key size. No suite: the key-encryption algorithm is
+        the provider's, and nothing here asks the provider for it."""
+
+        return (
+            CryptoEvidence(
+                component=KeyManagementDepKey.name,
+                purpose=CryptoPurpose.KEY_WRAP,
+                implementation="aws-kms",
+                custody=KeyCustody.REMOTE,
+                parameters={"key": self.dek_bytes},
+            ),
+        )
 
     # ....................... #
 

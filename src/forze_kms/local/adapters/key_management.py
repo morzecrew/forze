@@ -84,7 +84,16 @@ import attrs
 from cryptography.hazmat.primitives.hashes import SHA256
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
-from forze.application.contracts.crypto import AesGcmAead, DataKey, KeyRef
+from forze.application.contracts.crypto import (
+    AesGcmAead,
+    CryptoEvidence,
+    CryptoPurpose,
+    DataKey,
+    KeyCustody,
+    KeyManagementDepKey,
+    KeyRef,
+    SuiteId,
+)
 from forze.base.exceptions import CoreException, exc
 from forze.base.logging import get_logger
 from forze.base.primitives import secure_random_bytes
@@ -125,6 +134,20 @@ _WRAPPED_SIZE_V2 = 1 + _WRAP_SALT_SIZE + _NONCE_SIZE + _DEK_SIZE + _TAG_SIZE
 
 def _copy_keys(keys: Mapping[str, bytes | bytearray]) -> Mapping[str, bytes | bytearray]:
     return MappingProxyType(dict(keys))
+
+
+def _crypto_evidence() -> tuple[CryptoEvidence, ...]:
+    # Read from what this module always does, so a locked adapter reports the same.
+    return (
+        CryptoEvidence(
+            component=KeyManagementDepKey.name,
+            purpose=CryptoPurpose.KEY_WRAP,
+            implementation="forze_kms.local",
+            configured_suite=SuiteId("kms/local-v2"),
+            custody=KeyCustody.SOFTWARE,
+            parameters={"key": _DEK_SIZE},
+        ),
+    )
 
 
 # ....................... #
@@ -203,6 +226,14 @@ class LocalKeyManagement:
             digest.update(hashlib.sha256(_KEY_DIGEST_DOMAIN + self.keys[key_id]).digest())
 
         return digest.hexdigest()
+
+    # ....................... #
+
+    def crypto_evidence(self) -> tuple[CryptoEvidence, ...]:
+        """The wrap format and custody: ``kms/local-v2``, keys held in this process, 32-byte
+        data keys."""
+
+        return _crypto_evidence()
 
     # ....................... #
 
@@ -356,6 +387,13 @@ class LockableKeyManagement:
         """Whether no keys are installed, so every call refuses."""
 
         return self._local is None
+
+    # ....................... #
+
+    def crypto_evidence(self) -> tuple[CryptoEvidence, ...]:
+        """As :meth:`LocalKeyManagement.crypto_evidence`, locked or not."""
+
+        return _crypto_evidence()
 
     # ....................... #
 

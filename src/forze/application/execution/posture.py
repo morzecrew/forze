@@ -26,7 +26,9 @@ from urllib.parse import SplitResult, urlsplit
 import attrs
 from pydantic import BaseModel, SecretBytes, SecretStr
 
+from forze.application._logger import logger
 from forze.base.exceptions import exc
+from forze.base.validators import require_bool_flags
 
 if TYPE_CHECKING:
     from forze.application.contracts.execution import LifecycleStep
@@ -62,10 +64,31 @@ class WiringFinding:
     rule: str
     """What is wrong with it, in words that carry no value."""
 
+    exemptable: bool = True
+    """Whether an :class:`Exempt` naming :attr:`target` lets it through. A finding that is not
+    stays refused in production even when one names it."""
+
+    def __attrs_post_init__(self) -> None:
+        require_bool_flags(self, "exemptable")
+
     def render(self) -> str:
         """``target: rule`` — the line a refusal lists."""
 
         return f"{self.target}: {self.rule}"
+
+
+def synthetic_finding(component: str) -> WiringFinding:
+    """The finding for a crypto *component* a test double reports, which production refuses.
+
+    :param component: The component the test double's evidence names, such as ``crypto.kms``.
+    :returns: Target ``crypto:synthetic:<component>``, exemptable.
+    """
+
+    return WiringFinding(
+        source="crypto",
+        target=f"crypto:synthetic:{component}",
+        rule="a test double reports this component",
+    )
 
 
 @runtime_checkable
@@ -319,7 +342,8 @@ class ProductionPosture:
 
         A path that does not resolve is reported in every environment — it is a defect in the
         declaration, which a laptop should find. The value rules and the reported findings
-        apply only in production, and an exempted target is never refused.
+        apply only in production, and an exempted target is never refused unless its finding is
+        not :attr:`~WiringFinding.exemptable`.
         """
 
         # A declaration error cannot be exempted: an exemption names a target the posture
@@ -339,8 +363,15 @@ class ProductionPosture:
             exempted = {entry.target for entry in self.exempt}
             candidates = [finding for rule in self.rules for finding in self._check(rule)]
             refused = [
-                finding for finding in (*candidates, *reported) if finding.target not in exempted
+                finding
+                for finding in (*candidates, *reported)
+                if finding.target not in exempted or not finding.exemptable
             ]
+
+            for target in sorted({f.target for f in refused if f.target in exempted}):
+                logger.warning(
+                    "Exempt(target=%r) has no effect: the finding cannot be exempted", target
+                )
 
         return tuple({(f.target, f.rule): f for f in (*declared, *refused)}.values())
 

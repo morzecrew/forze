@@ -11,6 +11,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Crypto suite and assurance types.** A fixed catalogue gives each forze construction and TLS group a suite id and a wire code; `KeyIdentity` names one resolved key version; `CryptoPolicy`, the report-mode `COMPATIBLE` preset and `assess()` judge evidence against requirements. Nothing is wired into a runtime yet.
 
+- **`CryptoDepsModule(required_crypto=...)` judges crypto evidence at boot.** Key backends and `CryptoDepsModule` report suite, custody and data-key size, kept as `crypto_assessment`. In `enforce` mode each finding that does not pass is a posture finding; `COMPATIBLE` only logs.
+
+- **A ledger for crypto evidence observed at runtime.** With a policy, `CryptoDepsModule` registers `InMemoryCryptoEvidenceLedger` under `CryptoEvidenceDepKey`, expiring records after `evidence_ttl`; in enforce mode `ensure_evidence()` refuses an operation whose record is absent, expired, unknown or failing.
+
+- **`WiringFinding(exemptable=False)` marks a finding no `Exempt` lifts.** A production posture refuses it even when an exemption names it, and logs that the exemption had no effect. Existing findings stay exemptable.
+
 - **ML-DSA keys and a native self-test.** `MlDsaSigningKey` and `MlDsaVerifyingKey` sign and verify ML-DSA-44, 65 and 87, with a context or over an external mu, and export only the seed. `native_self_test()` reports which post-quantum primitives `cryptography` runs; `ensure_native()` refuses the rest.
 
 - **`Hs256Signer(kid=...)` lets an HS256 secret rotate with an overlap.** The `kid` goes in the token header and selects the secret on verify. Issue under a new `kid` and keep the old signer, without one, in `access_token_verifiers` until its tokens expire.
@@ -20,6 +26,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`Keyring.decrypt_unscoped` opens an envelope for a decoder with no scope to name,** such as the Temporal payload codec, which now uses it. Four keyring counters join the metrics: `forze.crypto.budget_rotations`, `fenced_fills`, `unscoped_decrypts` and `revocations`.
 
 ### Changed
+
+- **A production posture refuses crypto test doubles as `crypto:synthetic:<component>`, and custom or seeded entropy at boot.** **Breaking:** exempt `crypto:synthetic:crypto.kms` and `crypto:synthetic:crypto.deterministic` in place of `key_management:mock` and `deterministic_cipher:mock`.
 
 - **The core needs `cryptography` 50 or later,** up from 44.0.1: the first release line whose wheels run ML-KEM and ML-DSA and compute an external mu incrementally. **Breaking** for an app that pins `cryptography` below 50: raise the pin to 50 or later.
 

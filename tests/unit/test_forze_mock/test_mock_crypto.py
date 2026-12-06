@@ -71,6 +71,10 @@ async def test_envelope_cipher_round_trips_through_resolved_deps() -> None:
 # ....................... #
 
 
+_KMS = "crypto:synthetic:crypto.kms"
+_DETERMINISTIC = "crypto:synthetic:crypto.deterministic"
+
+
 class _Settings(BaseModel):
     env: str | None = None
 
@@ -94,7 +98,7 @@ def _mock_crypto_module() -> CryptoDepsModule:
 class TestMockKeyManagementUnderAPosture:
     def test_it_reports_one_finding(self) -> None:
         assert [f.render() for f in MockKeyManagement().posture_findings()] == [
-            "key_management:mock: is MockKeyManagement, a test-only key backend"
+            "crypto:synthetic:crypto.kms: a test double reports this component"
         ]
 
     @pytest.mark.parametrize("env", [None, "production"], ids=["unset", "production"])
@@ -103,20 +107,22 @@ class TestMockKeyManagementUnderAPosture:
             build_runtime(MockDepsModule(), posture=_posture(env))
 
         assert caught.value.code == "production_posture_refused"
-        assert "key_management:mock" in caught.value.summary
+        # The provider's own finding and the one the registry raises from its evidence are one.
+        assert caught.value.summary.count(_KMS) == 1
+        assert caught.value.summary.count(_DETERMINISTIC) == 1
 
     def test_production_refuses_it_in_the_crypto_module(self) -> None:
         with pytest.raises(CoreException) as caught:
             build_runtime(_mock_crypto_module(), posture=_posture("production"))
 
         assert caught.value.code == "production_posture_refused"
-        assert "key_management:mock" in caught.value.summary
+        assert _KMS in caught.value.summary
 
     def test_production_refuses_it_in_built_deps(self) -> None:
         with pytest.raises(CoreException) as caught:
             build_runtime(deps=_mock_crypto_module()(), posture=_posture("production"))
 
-        assert "key_management:mock" in caught.value.summary
+        assert _KMS in caught.value.summary
 
     @pytest.mark.parametrize("holder", ["keyring", "envelope_cipher"])
     def test_production_refuses_it_inside_a_cipher_in_built_deps(self, holder: str) -> None:
@@ -133,7 +139,7 @@ class TestMockKeyManagementUnderAPosture:
                 posture=_posture("production"),
             )
 
-        assert "key_management:mock" in caught.value.summary
+        assert _KMS in caught.value.summary
 
     def test_a_keyring_over_a_real_key_backend_reports_nothing(self) -> None:
         keyring = Keyring(
@@ -150,8 +156,8 @@ class TestMockKeyManagementUnderAPosture:
 
     def test_an_exemption_lets_it_boot(self) -> None:
         exempt = (
-            Exempt(target="key_management:mock", reason="demo deployment, no real data"),
-            Exempt(target="deterministic_cipher:mock", reason="demo deployment, no real data"),
+            Exempt(target=_KMS, reason="demo deployment, no real data"),
+            Exempt(target=_DETERMINISTIC, reason="demo deployment, no real data"),
         )
 
         build_runtime(MockDepsModule(), posture=_posture("production", *exempt))
@@ -169,17 +175,17 @@ class TestMockKeyManagementUnderAPosture:
 class TestMockDeterministicCipherUnderAPosture:
     def test_it_reports_one_finding(self) -> None:
         assert [f.render() for f in MockDeterministicFieldCipher().posture_findings()] == [
-            "deterministic_cipher:mock: is MockDeterministicFieldCipher, under a published root"
+            "crypto:synthetic:crypto.deterministic: a test double reports this component"
         ]
 
     def test_production_refuses_the_mock_module(self) -> None:
-        exempt = Exempt(target="key_management:mock", reason="demo deployment, no real data")
+        exempt = Exempt(target=_KMS, reason="demo deployment, no real data")
 
         with pytest.raises(CoreException) as caught:
             build_runtime(MockDepsModule(), posture=_posture("production", exempt))
 
         assert caught.value.code == "production_posture_refused"
-        assert "deterministic_cipher:mock" in caught.value.summary
+        assert _DETERMINISTIC in caught.value.summary
 
     def test_production_refuses_it_behind_a_real_key_backend(self) -> None:
         # A real key backend displaces the mock one, but with no deterministic root the
@@ -192,8 +198,8 @@ class TestMockDeterministicCipherUnderAPosture:
         with pytest.raises(CoreException) as caught:
             build_runtime((MockDepsModule(), real), posture=_posture("production"))
 
-        assert "deterministic_cipher:mock" in caught.value.summary
-        assert "key_management:mock" not in caught.value.summary
+        assert _DETERMINISTIC in caught.value.summary
+        assert _KMS not in caught.value.summary
 
     def test_it_round_trips_and_freezes_like_the_real_cipher(self) -> None:
         cipher = MockDeterministicFieldCipher()
@@ -205,3 +211,13 @@ class TestMockDeterministicCipherUnderAPosture:
         )
         frozen = cipher.freeze_decryptor(None, ["email"])
         assert frozen.decrypt(tenant=None, field="email", ciphertext=ciphertext) == b"a@b.c"
+
+
+def test_the_mock_cipher_reports_synthetic_evidence_for_its_suite() -> None:
+    (record,) = MockDeterministicFieldCipher().crypto_evidence()
+
+    assert (record.component, record.configured_suite) == (
+        "crypto.deterministic",
+        "fzsiv1/aes-256-siv",
+    )
+    assert record.synthetic

@@ -1,7 +1,7 @@
 ---
 title: Encryption matrix
 icon: lucide/lock
-summary: Every encryptable surface — coverage, reach, searchability, AAD binding, per-tenant keys, purpose and strength, and the fail-closed code
+summary: Every encryptable surface — coverage, reach, searchability, AAD binding, per-tenant keys, purpose, strength, suite and leakage, and the fail-closed code
 ---
 
 The narrative is in [Encryption](../identity-tenancy-enc/encryption.md); this is the
@@ -118,14 +118,29 @@ Each **Primitive and strength** cell above names one of these. **Evidence** read
 everywhere: it records what the code builds when you configure the surface, not something
 observed at runtime.
 
-| Construction | Purpose | Primitive and strength |
-|--------------|---------|------------------------|
-| Envelope AEAD | `aead_storage` | AES-256-GCM by default, or ChaCha20-Poly1305 (`CryptoDepsModule(aead=...)`). A 32-byte data key from the KMS backend, a fresh 96-bit random nonce per seal, a 128-bit tag. AES-GCM seals only under a 32-byte key, and still opens values written under a 16- or 24-byte key. |
-| Chunked envelope AEAD | `aead_storage` | The envelope AEAD per chunk, each chunk bound to its index and to whether it is the last, so reordering and truncation fail to open. |
-| Field SIV | `deterministic` | AES-256-SIV under a 64-byte key per tenant and field, derived by HKDF-SHA256 from a `deterministic_root` of at least 32 bytes. |
-| SQLite refs | `deterministic`, `mac` | A row's id is sealed by AES-SIV and a counter's key is an HMAC-SHA256, both under a 32-byte key the file keeps sealed by the keyring. With a 32-byte key, AES-SIV is AES-128-SIV. |
-| Cursor cipher | `aead_storage`, `kdf` | The envelope AEAD (AES-256-GCM by default) under a 32-byte key derived as SHA-256 of the static `secret` (at least 32 bytes) and a fixed label. No KMS is involved. |
-| Key wrap | `key_wrap` | The data key is wrapped by the backend's KEK. AWS KMS, Google Cloud KMS, Yandex Cloud KMS and Vault Transit hold the KEK themselves. `LocalKeyManagement` wraps with AES-256-GCM under an HKDF-SHA256 subkey of a 32-byte master key, with a fresh 32-byte salt per wrap. |
+| Construction | Purpose | Primitive and strength | Suite | Leakage |
+|--------------|---------|------------------------|-------|---------|
+| Envelope AEAD | `aead_storage` | AES-256-GCM by default, or ChaCha20-Poly1305 (`CryptoDepsModule(aead=...)`). A 32-byte data key from the KMS backend, a fresh 96-bit random nonce per seal, a 128-bit tag. AES-GCM seals only under a 32-byte key, and still opens values written under a 16- or 24-byte key. | `fzev1/aes-256-gcm` or `fzev1/chacha20-poly1305` | length |
+| Chunked envelope AEAD | `aead_storage` | The envelope AEAD per chunk, each chunk bound to its index and to whether it is the last, so reordering and truncation fail to open. | `fzec1/aes-256-gcm` or `fzec1/chacha20-poly1305` | length |
+| Field SIV | `deterministic` | AES-256-SIV under a 64-byte key per tenant and field, derived by HKDF-SHA256 from a `deterministic_root` of at least 32 bytes. | `fzsiv1/aes-256-siv` | equality, length |
+| SQLite refs | `deterministic`, `mac` | A row's id is sealed by AES-SIV and a counter's key is an HMAC-SHA256, both under a 32-byte key the file keeps sealed by the keyring. With a 32-byte key, AES-SIV is AES-128-SIV. | none | equality |
+| Cursor cipher | `aead_storage`, `kdf` | The envelope AEAD (AES-256-GCM by default) under a 32-byte key derived as SHA-256 of the static `secret` (at least 32 bytes) and a fixed label. No KMS is involved. | none | length |
+| Key wrap | `key_wrap` | The data key is wrapped by the backend's KEK. AWS KMS, Google Cloud KMS, Yandex Cloud KMS and Vault Transit hold the KEK themselves. `LocalKeyManagement` wraps with AES-256-GCM under an HKDF-SHA256 subkey of a 32-byte master key, with a fresh 32-byte salt per wrap. | `kms/local-v2` for `LocalKeyManagement`; none for a remote backend, whose KEK algorithm is the provider's | none |
+
+**Suite** is the catalogued id a construction reports as
+[crypto evidence](../running-in-prod/production-posture.md#crypto-assurance); `none` means the
+construction has no catalogued suite. **Leakage** is what the
+output reveals by construction. Searchable fields reveal which values are equal. A scope that must
+not reveal that forbids searchable encryption with a requirement on the `deterministic` purpose
+that permits no suite:
+
+```python
+CryptoRequirement(
+    id="no-equality-leak",
+    purpose=CryptoPurpose.DETERMINISTIC,
+    permitted_suites=frozenset(),
+)
+```
 
 - **Server-side encryption** is the storage backend's own, set per route — `S3StorageConfig.sse`
   (SSE-S3 or SSE-KMS) or `GCSStorageConfig.kms_key_name` (CMEK). Forze passes the setting to
