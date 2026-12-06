@@ -14555,9 +14555,9 @@ deployment configured before the field existed does, and fails.
 
 ---
 
-# Unit 72 · RFC 0101 P1 — ML-DSA primitives, the native self-test and the cryptography floor (#TBD)
+# Unit 72 · RFC 0101 P1 — ML-DSA primitives, the native self-test and the cryptography floor (#1111)
 
-Branch `feat/mldsa-primitives`, PR #TBD. §12's P1: the `cryptography>=50` floor (§5.1, row 4,
+Branch `feat/mldsa-primitives`, PR #1111. §12's P1: the `cryptography>=50` floor (§5.1, row 4,
 which the maintainer accepted on 2026-12-06), `forze/base/crypto/mldsa.py` (§5.2),
 `forze/base/crypto/selftest.py` (§5.4), the four codes (§5.6), the vendored ACVP vectors and the §6
 suites, the floor CI leg (§5.7) and the §7 pages. P2's SLH-DSA evaluation is not started. No ML-KEM
