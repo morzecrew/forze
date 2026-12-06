@@ -5,6 +5,7 @@ The server offers TLS 1.2 at most, so a TLS 1.3 policy floor has something to re
 
 from __future__ import annotations
 
+import secrets
 import time
 from collections.abc import Iterator
 from pathlib import Path
@@ -57,9 +58,10 @@ def server(pki: Pki) -> Iterator[str]:
     """``host=localhost port=… user=postgres password=… dbname=postgres``, TLS on."""
 
     ensure_docker_available()
+    password = secrets.token_hex(16)  # the throwaway container's own
     container = (
         DockerContainer("postgres:17-alpine")
-        .with_env("POSTGRES_PASSWORD", "tls-floor")
+        .with_env("POSTGRES_PASSWORD", password)
         .with_volume_mapping(str(Path(pki.ca_file).parent), "/certs", "ro")
         .with_exposed_ports(5432)
         .with_kwargs(entrypoint=["sh", "-c"])
@@ -68,7 +70,7 @@ def server(pki: Pki) -> Iterator[str]:
 
     with container:
         port = container.get_exposed_port(5432)
-        dsn = f"host=localhost port={port} user=postgres password=tls-floor dbname=postgres"
+        dsn = f"host=localhost port={port} user=postgres password={password} dbname=postgres"
         deadline = time.monotonic() + 60
 
         while True:
