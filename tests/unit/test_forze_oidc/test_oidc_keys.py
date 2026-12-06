@@ -4,9 +4,14 @@ from __future__ import annotations
 
 import io
 import json
+import threading
 import time
+import tomllib
 import urllib.request
 from datetime import timedelta
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import attrs
@@ -18,6 +23,8 @@ import jwt
 from cryptography.hazmat.primitives.asymmetric import ec
 from jwt import InvalidTokenError, PyJWKClient, PyJWKClientConnectionError, PyJWKClientError
 from jwt.algorithms import ECAlgorithm
+from packaging.requirements import Requirement
+from packaging.version import Version
 
 from forze.base.exceptions import CoreException, ExceptionKind
 from forze_identity.oidc.keys import JwksKeyProvider, StaticKeyProvider
@@ -297,3 +304,82 @@ class TestJwksFetchFailure:
             self._refused(provider, self._token(key))
 
         assert opened == ["https://issuer.example/jwks"]
+
+
+class TestJwksRedirect:
+    """The key set is fetched from the JWKS URI alone."""
+
+    def test_a_redirect_from_the_jwks_uri_is_not_followed(self) -> None:
+        key = ec.generate_private_key(ec.SECP256R1())
+        body = json.dumps({"keys": [_jwk(key, "k1")]}).encode()
+        seen: list[str] = []
+
+        class Elsewhere(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                seen.append(self.path)
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, format: str, *args: Any) -> None:
+                return None
+
+        elsewhere = ThreadingHTTPServer(("127.0.0.1", 0), Elsewhere)
+
+        class Redirect(Elsewhere):
+            def do_GET(self) -> None:
+                self.send_response(302)
+                self.send_header("Location", f"http://127.0.0.1:{elsewhere.server_port}/jwks")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+        redirect = ThreadingHTTPServer(("127.0.0.1", 0), Redirect)
+        servers = (elsewhere, redirect)
+
+        for server in servers:
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+
+        try:
+            provider = JwksKeyProvider(jwks_uri=f"http://127.0.0.1:{redirect.server_port}/jwks")
+            token = jwt.encode({"sub": "s"}, key, algorithm="ES256", headers={"kid": "k1"})
+
+            with pytest.raises(CoreException) as caught:
+                provider.get_signing_key(token)
+
+        finally:
+            for server in servers:
+                server.shutdown()
+                server.server_close()
+
+        assert caught.value.code == "invalid_oidc_signing_key"
+        assert isinstance(caught.value.__cause__, PyJWKClientConnectionError)
+        assert seen == []
+
+    def test_every_extra_that_brings_pyjwt_needs_the_release_the_suite_runs_on(
+        self,
+    ) -> None:
+        # 2.15 is the earliest release whose key-set client refuses a redirect and on which
+        # this suite passes whole.
+        pyproject = Path(__file__).resolve().parents[3] / "pyproject.toml"
+        project = tomllib.loads(pyproject.read_text(encoding="utf-8"))["project"]
+        groups = [project["dependencies"], *project["optional-dependencies"].values()]
+        specifiers = [
+            requirement.specifier
+            for group in groups
+            for requirement in map(Requirement, group)
+            if requirement.name == "pyjwt"
+        ]
+
+        floor = Version("2.15.0")
+
+        assert specifiers
+        # A lower bound at the floor or above, so no exclusion can leave an older release in.
+        assert all(
+            any(
+                clause.operator in (">=", ">", "==", "~=") and Version(clause.version) >= floor
+                for clause in specifier
+            )
+            for specifier in specifiers
+        )
