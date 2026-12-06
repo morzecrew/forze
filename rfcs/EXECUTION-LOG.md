@@ -17264,12 +17264,12 @@ the httpx legs (`forze_http`, `forze_inference/http`, `forze_identity`), `PyJWKC
 redis-py, aiobotocore (AWS KMS), gRPC (GCP and Yandex Cloud KMS) and hvac (Vault). §6's TLS peer
 harness in `tests/support/tls_peer.py`, the Postgres, MongoDB and Redis integration legs, §7's
 posture section and the new `transport-security.md` page. Rows 1 and 2 (`LOCKED`) are honored;
-four builds departed from them and were fixed on the branch to match (D-904, D-947 to D-949),
-and no row was changed. Of the `OPEN` rows, row 24 is settled here (D-925); rows 8, 18
-and 19 are left open, each with an entry saying why (D-926 to D-928).
+ten builds departed from them and were fixed on the branch to match (D-904, D-947 to D-949,
+D-951 to D-956), and no row was changed. Of the `OPEN` rows, row 24 is settled here (D-925);
+rows 8, 18 and 19 are left open, each with an entry saying why (D-926 to D-928).
 
-**Drift count: 5.** Thirty-three entries, D-900 to D-928 and D-947 to D-950 (D-930 to D-946 are Unit
-77's): twenty-two `spec-gap`, six `discovery`, five `drift`. The first drift is the undetermined
+**Drift count: 12.** Forty-two entries, D-900 to D-928 and D-947 to D-959 (D-930 to D-946 are Unit
+77's): twenty-four `spec-gap`, six `discovery`, twelve `drift`. The first drift is the undetermined
 rule skipping every loopback and Unix leg, so a local leg that is TLS with an unknown chain,
 hostname check or floor met the floor, against rows 1 and 12; it was found in a pass over the guard
 while writing this log and fixed on the branch (D-904). The other four were raised by a review of
@@ -17278,7 +17278,13 @@ pymongo splits on the first `?`, so an SRV string's `tls=false` or `tlsInsecure=
 and was admitted (D-947), and a host with a port and a query failed to parse in report mode (D-948).
 The libpq reader folded a host list into one channel, so a loopback first address hid a remote host
 and a socket beside a remote host read as encrypted (D-949). A policy-built httpx context dropped
-the `SSL_CERT_FILE` or `SSL_CERT_DIR` httpx trusts (D-950). The discoveries are libraries that do
+the `SSL_CERT_FILE` or `SSL_CERT_DIR` httpx trusts (D-950). Seven more came after the PR opened.
+A review of the PR found four: a client already open escaped a later step's guard (D-951), a
+served-model path given as a full URL went anywhere (D-955), a rotation check behind a wrapping
+client took the default guard (D-956), and Vault ignored the policy's CA file (D-957). A second
+review of the branch found three: pymongo takes only exactly `true` or `false` (D-952), a MongoDB
+seed that is not direct reaches the members it names (D-953), and `sslrootcert=system` makes
+libpq's unset `sslmode` `verify-full` (D-954). The discoveries are libraries that do
 not behave as §5.4 assumed: httpx keeps the environment's proxies when the context goes on the
 client (D-909), pymongo opens a CA file when it validates options (D-919), redis-py adds a CA file
 to the system's roots (D-921), and aiobotocore refuses the `ssl_context` connector argument §5.4
@@ -17301,6 +17307,11 @@ context`) and each of the nine then failed one. The 54 earlier breaks of the HTT
 Postgres and MongoDB adapters ran again after the fixes: 51 failed a test, and three no longer
 apply, since the code they broke was replaced by the per-host reading, whose own breaks are among
 the twenty.
+
+The fixes after the PR opened added 34 breaks: twelve for D-951, seven for D-952 to D-954, and
+fifteen for D-955 to D-958. 33 failed a test. The one that survived passed the configured `verify`
+to hvac in place of the filled one; hvac takes a session's `verify` over its own argument whenever
+the session's is truthy, so with a CA file filled in the argument is never read.
 
 ## D-900 — The runtime binds the guard only from its posture
 
@@ -17746,6 +17757,153 @@ the twenty.
 - **Class:** `drift`: row 14 covered it and it was built otherwise.
 - **Proposed row:** none.
 
+## D-951 — An open client is judged again under a later guard
+
+- **Touches:** row 1 (`LOCKED`); D-905's targets.
+- **Built:** each client admitted its leg only while opening, and `initialize` returned early on an
+  open client. A client a test or an earlier step had opened with the default guard was never
+  judged by the enforcing guard a later step brought, so its leg passed in production under
+  enforce. Raised by a review of the PR. Fixed in `fix: judge an open client's leg under a later
+  guard`: the nine judged clients keep the leg they opened, and an `initialize` that brings a guard
+  judges that leg under its own target and raises where the guard refuses it. `HttpClient` also
+  judges its admitted services, and every later destination, with the new guard. `PostgresClient`
+  and `MongoClient` carry the new guard for the connections opened beside them. A leg's facts
+  still follow the policy the client was built on.
+- **Evidence:** `src/forze_postgres/kernel/client/client.py:585`,
+  `src/forze_http/kernel/client/client.py:474`; `TestAnOpenClient` in the Postgres, MongoDB, KMS
+  and HTTP floor suites, and `test_a_later_guard_judges_an_open_client_s_leg` in the Redis, Vault
+  and inference ones (all twelve failed before the fix).
+- **Class:** `drift`: row 1 covered it and it was built otherwise.
+- **Proposed row:** none.
+
+## D-952 — A MongoDB boolean counts only as exactly `true` or `false`
+
+- **Touches:** row 2 (`LOCKED`); D-919.
+- **Built:** the reader lowercased a boolean option, so `tls=TRUE` read as verified TLS. pymongo
+  takes only exactly `true` or `false`, drops any other spelling with a warning, and connected in
+  plaintext, so the leg passed under enforce. Raised by a review of the branch. Fixed in
+  `fix(mongo): read a boolean option only as exactly true or false`: any other spelling is
+  unknown, and the leg is undetermined.
+- **Evidence:** `src/forze_mongo/kernel/transport.py:56`;
+  `test_mongo_transport_floor.py::TestTheLeg::test_the_reader_states_no_fact_the_driver_contradicts`,
+  which compares the reader with the pool context `AsyncMongoClient(connect=False)` builds for
+  eleven TLS options and ten spellings (twenty failed before the fix), and the `tls=TRUE` case of
+  `::test_facts_and_findings`, which had asserted the wrong reading.
+- **Class:** `drift`: the leg was not read from the settings pymongo uses.
+- **Proposed row:** none.
+
+## D-953 — A MongoDB seed that is not direct reaches the members it names
+
+- **Touches:** row 1 (`LOCKED`); row 2 (`LOCKED`); D-903.
+- **Built:** a loopback seed read as a local leg, so a `LocalLeg` admitted it. Without
+  `directConnection=true` pymongo goes on to the members the seed's replica set names: against a
+  one-member set advertising its bridge address, `mongodb://127.0.0.1:<port>/` and a Unix socket
+  seed both opened their pool to `172.17.0.5:27017` in plaintext. Raised by a review of the
+  branch, which excepted a single socket seed; the socket run showed it reaches the member too.
+  Fixed in `fix(mongo): read a seed that is not direct as a network leg`: the seed's own channel
+  counts only with `directConnection=true` or `loadBalanced=true`, read exactly; any other seed
+  list is `tcp`, and TLS over a socket seed stays undetermined. The `LocalLeg` path needs no change:
+  such a leg is no longer local, so no declaration matches it.
+- **Evidence:** `src/forze_mongo/kernel/transport.py:104`;
+  `test_mongo_transport_floor.py::TestTheLeg::test_a_seed_that_is_not_direct_reaches_the_members_it_names`
+  (all eight failed before the fix).
+- **Class:** `drift`.
+- **Proposed row:** none.
+
+## D-954 — `sslrootcert=system` makes libpq's unset `sslmode` `verify-full`
+
+- **Touches:** row 2 (`LOCKED`); D-915.
+- **Built:** with `sslmode` unset the reader took `prefer`. libpq 16 and later take `verify-full`
+  when `sslrootcert` is `system`, from the string or `PGSSLROOTCERT`, and refuse any weaker
+  `sslmode` beside it, `verify-ca` included, as the libpq docs state and `PQconnectStart` reports.
+  The leg read a verified connection as one that may fall back to plaintext. Raised by a review of
+  the branch. Fixed in `fix(postgres): read sslrootcert=system as verify-full by default`. A
+  weaker `sslmode` written beside `system` keeps its own reading, since libpq connects nothing.
+- **Evidence:** `src/forze_postgres/kernel/transport.py:145`;
+  `test_postgres_transport_floor.py::TestTheLeg::test_an_unset_sslmode_reads_as_libpq_s_default`
+  (compares with the `sslmode` libpq reports; the keyword, URI and variable forms failed before the
+  fix), `::test_before_libpq_16_system_is_a_file_name`.
+- **Class:** `drift`.
+- **Proposed row:** none.
+
+## D-955 — A served-model request to another origin is its own leg
+
+- **Touches:** row 1 (`LOCKED`); D-924; row 25's destination hook.
+- **Built:** `InferenceHttpClient.post_json` sent a path given as a full URL wherever it pointed,
+  past the leg admitted for the base URL. Raised by a review of the PR. Fixed in
+  `fix(inference): judge a request to another origin before it is sent`: a request hook judges any
+  request to another scheme, host or port under the client's target and the guard it holds.
+- **Evidence:** `src/forze_inference/http/kernel/client.py:234`;
+  `test_inference_transport_floor.py::test_a_request_to_another_origin_is_judged_before_it_is_sent`,
+  `::test_a_later_guard_judges_each_request_to_another_origin` (both failed before the fix).
+- **Class:** `drift`.
+- **Proposed row:** none.
+
+## D-956 — A rotation check reads the guard through its client, else the scope's
+
+- **Touches:** row 1 (`LOCKED`); D-916.
+- **Built:** the MongoDB and Postgres rotation targets took the client's guard only from forze's
+  own client classes, so a client that wraps one verified the pending credential under the
+  default guard, which never refuses. Raised by a review of the PR. Fixed in `fix(kits): judge a
+  rotation check with the guard behind its client`: a target reads `transport_guard` through
+  whatever client it holds, and else uses the guard the rotator binds from the scope the rotation
+  runs in.
+- **Evidence:** `src/forze_mongo/adapters/rotation_target.py:238`,
+  `src/forze_postgres/adapters/rotation_target.py:268`,
+  `src/forze_kits/integrations/secrets/rotator.py:279`;
+  `test_a_client_that_wraps_another_lends_the_rotation_check_its_guard` and
+  `test_a_client_with_no_guard_leaves_the_rotation_check_the_bound_one` in the MongoDB and Postgres
+  floor suites, `test_rotator.py::test_the_rotator_binds_the_scope_s_guard_before_a_verify` (all
+  five failed before the fix).
+- **Class:** `drift`.
+- **Proposed row:** none.
+
+## D-957 — Vault takes the policy's CA file where `verify` is left `True`
+
+- **Touches:** row 14 (`ASSUMED`); supersedes D-923's Vault part for the CA file only.
+- **Built:** the Vault client never read the policy's `ca_file`, so a private-CA Vault failed
+  verification under a policy that named its CA. Raised by a review of the PR. Fixed in
+  `fix(vault): fill the policy CA file where verify is left True`: the CA file becomes `verify` for
+  the leg, the session and hvac, where `verify` is left `True` and requests reads no
+  `REQUESTS_CA_BUNDLE` or `CURL_CA_BUNDLE` for the URL. requests reads neither for a loopback
+  Vault, whose session ignores the environment. A TLS 1.3 floor still reaches no Vault context.
+- **Evidence:** `src/forze_vault/kernel/transport.py:19`;
+  `test_vault_transport_floor.py::test_a_policy_ca_fills_only_a_verify_left_true`,
+  `::test_the_policy_ca_verifies_a_real_peer` (all eight failed before the fix).
+- **Class:** `drift`: row 14 covered it and it was built otherwise.
+- **Proposed row:** none.
+
+## D-958 — Which target each HTTP leg is judged under
+
+- **Touches:** D-905; D-910.
+- **Built:** the pages said every service, tenant service and request leaving a base URL is judged
+  under `http_service:<name>`. Only a static service and a tenant service with its own
+  `secret_ref_for_tenant` are. A tenant service on the shared `RoutedHttpClient`, and a request or
+  redirect that leaves an admitted base URL, are judged under the client's own target, which is
+  the client's leg, not the service's. Raised by a review of the PR. Fixed in `docs(http): name
+  the target each HTTP leg is judged under`; the code is unchanged.
+- **Evidence:** `pages/docs/integrations/http.md:238`,
+  `src/forze_http/execution/deps/factories.py:82`;
+  `test_http_transport_floor.py::TestDestinations::test_a_request_leaving_a_service_s_base_url_is_judged_under_the_client_s_target`,
+  `::TestRoutedTenants::test_a_tenant_service_on_the_shared_client_is_judged_under_the_client_s_target`.
+- **Class:** `spec-gap`.
+- **Proposed row:** none.
+
+## D-959 — The code exchange takes its guard from the caller
+
+- **Touches:** D-905; D-908.
+- **Built:** `exchange_authorization_code` (VK, Telegram) is a function a handler calls, not a
+  client a step opens, so no step hands it a guard; without `transport_guard` its token endpoint
+  leg is reported and never refused. Kept: reaching the scope's guard without an argument would
+  need global state. Raised by a review of the PR. Documented in `docs(identity): say how the code
+  exchange takes the scope's guard`: both docstrings, the social sign-in recipe and the transport
+  page say to pass `transport_guard_of(ctx.deps)`.
+- **Evidence:** `src/forze_identity/builtin/idp/vk/exchange.py:94`,
+  `src/forze_identity/builtin/idp/telegram/exchange.py:87`,
+  `pages/docs/running-in-prod/transport-security.md:95`.
+- **Class:** `spec-gap`.
+- **Proposed row:** none.
+
 ## Close-out: `LOCKED` rows
 
 - **Row 1, honored.** In production under enforce, a leg is refused unless it is TLS with chain
@@ -17758,9 +17916,15 @@ the twenty.
   are no longer admitted (D-947, D-949):
   `test_mongo_transport_floor.py::TestTheLeg::test_the_options_are_read_wherever_the_query_starts`,
   `test_postgres_transport_floor.py::TestTheLeg::test_each_host_is_judged_with_its_own_address`.
+  Nor are a client opened before the guard arrived, a served-model request to another origin, a
+  rotation check behind a wrapping client, or a MongoDB seed that reaches remote members (D-951,
+  D-953, D-955, D-956): `TestAnOpenClient` in each floor suite,
+  `test_inference_transport_floor.py::test_a_request_to_another_origin_is_judged_before_it_is_sent`,
+  `test_mongo_transport_floor.py::TestTheLeg::test_a_seed_that_is_not_direct_reaches_the_members_it_names`.
 - **Row 2, honored.** Every leg is derived by its package's adapter from the effective settings
   (string, environment, client options), never from a scheme rule in the posture;
   `RequireHttps` is untouched: the `leg` functions in each `kernel/transport.py` and their
   `test_*_transport_floor.py` suites, and no diff to `RequireHttps` in `posture.py`. The MongoDB
-  reader splits a string with pymongo's own parser, and the libpq reader pairs each host with its
-  own `hostaddr` and keeps an empty value as set, as libpq does (D-947 to D-949).
+  reader splits a string with pymongo's own parser and reads a boolean as pymongo does, and the
+  libpq reader pairs each host with its own `hostaddr`, keeps an empty value as set, and takes
+  libpq's `verify-full` default for `sslrootcert=system` (D-947 to D-949, D-952, D-954).
