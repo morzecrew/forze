@@ -233,6 +233,35 @@ def test_a_pre_pass_purged_again_while_it_reruns_raises_cache_purged(path: str) 
     run_simulation(scenario)
 
 
+def test_a_warm_whose_key_lookup_expires_during_the_kms_call_looks_it_up_again() -> None:
+    async def scenario() -> None:
+        ring = _ring(dek_ttl_seconds=_DELAY / 2)  # the lookup expires before the key arrives
+
+        await ring.warm(None)
+
+        assert unpack_envelope(ring.encrypt_sync(b"x", tenant=None)).key_id == "cmk"
+        assert ring.stats().data_keys_generated == 1
+
+    run_simulation(scenario)
+
+
+def test_a_rerun_whose_fill_starts_after_the_last_purge_returns_warm() -> None:
+    async def scenario() -> None:
+        ring = _ring(directory=_Directory(delay=_DELAY))
+        blob = await _sealed()
+
+        warming = asyncio.create_task(ring.ensure_unwrapped([unpack_envelope(blob)]))
+        await asyncio.sleep(_DELAY * 1.5)
+        ring.purge()  # at 1.5, inside the first unwrap
+        await asyncio.sleep(_DELAY)
+        ring.purge()  # at 2.5, inside the rerun's key check; its unwrap starts at 3
+        await warming
+
+        assert ring.decrypt_sync(blob) == b"value"
+
+    run_simulation(scenario)
+
+
 def test_a_pre_pass_that_straddles_a_lock_meets_the_locked_backend() -> None:
     async def scenario() -> None:
         kms = _unlocked()

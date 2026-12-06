@@ -25,7 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **A keyring opens with a cached data key only in the scope that cached it, and caches by key version and suite,** so a version repoint applies from the next seal. **Breaking:** `decrypt_sync`, `decrypt_envelope_sync` and `freeze_decryptor` name the `tenant` their `ensure_unwrapped` warmed, or raise `cipher_not_warm`.
 
-- **A keyring's `warm` or `ensure_unwrapped` that a purge interrupts runs once more,** so the sync call after it finds its keys. It raises `core.crypto.cache_purged` (kind `unavailable`) if a second purge or revoke lands during that run; retry the call.
+- **A keyring's `warm` or `ensure_unwrapped` returns once the sync call after it would find its keys.** It runs once more if a purge, revoke or TTL took them meanwhile, and raises `core.crypto.cache_purged` (kind `unavailable`) if that run leaves them uncached too; retry the call.
 
 ### Fixed
 

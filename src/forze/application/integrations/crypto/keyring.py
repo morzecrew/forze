@@ -132,7 +132,8 @@ def _revoked() -> Exception:
 
 def _purged() -> Exception:
     return exc.unavailable(
-        "The keyring's caches were emptied again while this pre-pass refilled them; retry it.",
+        "The keyring's cache lost this pre-pass's keys again (a purge, a revoke or a TTL) "
+        "while it ran a second time; retry it.",
         code="core.crypto.cache_purged",
     )
 
@@ -1038,18 +1039,23 @@ class Keyring:
 
         Prefetch only — it does **not** spend an encryption from the key's
         ``max_dek_messages`` budget, so warming a key one use short of the limit
-        still leaves room for the encrypt the warm was preparing for. A :meth:`purge`
-        while it runs empties what it filled, so it runs once more.
+        still leaves room for the encrypt the warm was preparing for. It returns once a
+        sync encrypt for *tenant* would hit, and runs once more if a purge, a revoke or a
+        TTL took what it filled meanwhile.
 
-        :raises CoreException: ``unavailable`` ``core.crypto.cache_purged`` when a purge
-            or revoke empties the cache again while it runs once more.
+        :raises CoreException: ``unavailable`` ``core.crypto.cache_purged`` when its second
+            run leaves no hit either.
         """
 
+        scope = _scope(tenant)
+
         for _ in range(2):
-            generation = self._generation
             await self._sealing_key(tenant, consume=False)
 
-            if generation == self._generation:
+            key_ref = self._known_key_ref(scope)
+            active = None if key_ref is None else _lru_get(self._enc_cache, self._enc_key(key_ref))
+
+            if active is not None and self._usable(active):
                 return
 
         raise _purged()
@@ -1070,19 +1076,17 @@ class Keyring:
         cache hit and unwraps nothing. Each envelope's key id is authorized against
         the call's scope (as in :meth:`decrypt`) on hits and misses alike, and the keys
         are cached under that scope: a sync decrypt finds them only when it names the
-        same one. A :meth:`purge` while it runs empties what it filled, so the batch runs
-        once more.
+        same one. It returns once every key is cached under that scope, and runs the batch
+        once more if a purge, a revoke or a TTL took any of them meanwhile.
 
-        :raises CoreException: ``unavailable`` ``core.crypto.cache_purged`` when a purge
-            or revoke empties the cache again while the batch runs once more.
+        :raises CoreException: ``unavailable`` ``core.crypto.cache_purged`` when its second
+            run leaves a key uncached too.
         """
 
         scope = _scope(tenant)
         batch = list(envelopes)
 
         for _ in range(2):
-            generation = self._generation
-
             for envelope in batch:
                 fence = self._fence
                 await self._authorize_key_id(envelope, tenant)
@@ -1090,7 +1094,7 @@ class Keyring:
                 if self._cached_dek(_dec_key(scope, envelope)) is None:
                     await self._unwrap(envelope, tenant=tenant, authorized_under=fence)
 
-            if generation == self._generation:
+            if all(self._cached_dek(_dec_key(scope, e)) is not None for e in batch):
                 return
 
         raise _purged()

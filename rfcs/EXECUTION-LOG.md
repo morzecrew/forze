@@ -14156,7 +14156,7 @@ behaviour change. P2's `DataKeyBudget` and P3 are not built, and every default i
 16 was the one `OPEN` row in P1's reach and is settled in D-701; row 8 is P2's. The one `LOCKED`
 row, row 1, was honored.
 
-**Drift count: 0.** Twenty-one entries, D-700 to D-720: sixteen `spec-gap`, five `discovery`; D-711 to D-720 came from reviews of the PR. The
+**Drift count: 0.** Twenty-two entries, D-700 to D-721: seventeen `spec-gap`, five `discovery`; D-711 to D-721 came from reviews of the PR. The
 discoveries are row 16's answer, which the codec's call order decides (D-701), a series store
 that would have set rows aside on S2's new refusal (D-707), and a `Keyring` that attrs left
 unhashable, which the fork hook's `WeakSet` needs (D-708). The gap with the widest reach is S2's
@@ -14509,6 +14509,29 @@ no tenant, and a portability test matching the old refusal message.
   sync seal afterwards uses v2), red before the change. Raised by a review of the PR.
 - **Class:** `discovery`.
 - **Proposed row:** none; §5.5 gains "a later-started lookup's answer wins".
+
+## D-721 — A pre-pass returns once the sync call after it would hit
+
+- **Touches:** row 9 (`ASSUMED`), row 10 (`ASSUMED`), D-710 and D-714.
+- **Built:** D-710 and D-714 decided whether to run again by comparing the generation. That missed
+  a key lookup whose TTL ran out during a slow KMS call, which left `warm` returning with
+  `encrypt_sync` unable to find the key. It also refused a rerun whose fill started after the last
+  purge and was cached. Each pre-pass now checks what the sync call needs:
+  - `warm` checks the scope's remembered key and a usable active key for it;
+  - `ensure_unwrapped` checks every envelope's key under the scope.
+  If anything is missing it runs once more, with a fresh key lookup that keeps its own TTL. If the
+  second run leaves something missing, it raises `core.crypto.cache_purged`, whose message now
+  names a purge, a revoke or a TTL. `kms.md` and the CHANGELOG line say the same.
+- **Evidence:** in `test_keyring_lifecycle.py`, both red before the change:
+  - `::test_a_warm_whose_key_lookup_expires_during_the_kms_call_looks_it_up_again`: a TTL of half
+    the KMS delay; `encrypt_sync` raised `cipher_not_warm`.
+  - `::test_a_rerun_whose_fill_starts_after_the_last_purge_returns_warm`: a purge inside the
+    first unwrap, then one inside the rerun's key check; it raised `cache_purged`.
+
+  The D-710 and D-714 tests still pass. Raised by a review of the PR.
+- **Class:** `spec-gap`.
+- **Proposed row:** fold into row 9 with D-714: a pre-pass runs at most twice, until the sync call
+  it prepares would hit, then raises `core.crypto.cache_purged`. Row 10 names that error.
 
 ## Close-out: `LOCKED` rows
 
