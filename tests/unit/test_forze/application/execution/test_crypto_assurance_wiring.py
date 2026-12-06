@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -255,12 +256,15 @@ class TestWithoutAPolicy:
 
 class TestWithAPolicy:
     def test_the_policy_and_a_ledger_with_its_ttl_are_registered(self) -> None:
-        ctx = context_from_modules(_module(required_crypto=COMPATIBLE))
+        policy = CryptoPolicy(
+            name="app/1", mode="report", requirements=(), evidence_ttl=timedelta(minutes=5)
+        )
+        ctx = context_from_modules(_module(required_crypto=policy))
         ledger = ctx.deps.provide(CryptoEvidenceDepKey)
 
-        assert ctx.deps.provide(CryptoPolicyDepKey) is COMPATIBLE
+        assert ctx.deps.provide(CryptoPolicyDepKey) is policy
         assert isinstance(ledger, InMemoryCryptoEvidenceLedger)
-        assert ledger.ttl == COMPATIBLE.evidence_ttl
+        assert ledger.ttl == timedelta(minutes=5)
 
 
 # ....................... #
@@ -511,6 +515,12 @@ class TestSuitesAwaitingReview:
 
 def test_a_provider_registered_as_built_deps_reports_too() -> None:
     deps = Deps.plain({DepKey[object]("app.kms"): MockKeyManagement()})
+    frozen = DepsRegistry.from_deps(deps).freeze()
+
+    # Reported twice, as evidence and as the mock's own posture finding, and listed once.
+    assert frozen.crypto_assessment is not None
+    assert [r.component for r in frozen.crypto_assessment.evidence] == ["crypto.kms"]
+    assert [f.target for f in frozen.posture_findings] == ["crypto:synthetic:crypto.kms"]
 
     with pytest.raises(CoreException) as caught:
         build_runtime(deps=deps, posture=_posture())
