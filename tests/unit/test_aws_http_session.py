@@ -16,6 +16,7 @@ from types import ModuleType
 from typing import Any
 
 import pytest
+from aiobotocore.config import AioConfig
 from aiobotocore.httpsession import AIOHTTPSession
 from aiohttp import connector as aiohttp_connector
 from aiohttp import web
@@ -337,6 +338,42 @@ def aws_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", str(tmp_path / "aws-credentials"))
 
 
+_UNSET: Any = object()
+
+
+def _record_session_options(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make ``AioConfig`` record the session options it is given, as ``aiobotocore`` 3.9+ does."""
+
+    original = AioConfig.__init__
+
+    def recording_init(
+        self: AioConfig,
+        connector_args: Any = _UNSET,
+        http_session_cls: Any = _UNSET,
+        **options: Any,
+    ) -> None:
+        given = {
+            name: value
+            for name, value in (
+                ("connector_args", connector_args),
+                ("http_session_cls", http_session_cls),
+            )
+            if value is not _UNSET
+        }
+        original(self, **given, **options)
+        self._user_provided_options.update(given)  # type: ignore[attr-defined]
+
+    monkeypatch.setattr(AioConfig, "__init__", recording_init)
+
+
+@pytest.fixture(params=["unrecorded", "recorded"])
+def session_options(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Run once as ``aiobotocore`` 2.x keeps the session options, once as 3.9+ records them."""
+
+    if request.param == "recorded":
+        _record_session_options(monkeypatch)
+
+
 # ----------------------- #
 
 
@@ -601,7 +638,7 @@ def test_client_configs_connect_through_the_verifying_session(
     assert session_cls is session_module.VerifyingAIOHTTPSession
 
 
-@pytest.mark.usefixtures("aws_env")
+@pytest.mark.usefixtures("aws_env", "session_options")
 @pytest.mark.parametrize(("open_client", "session_module"), _CLIENTS, ids=_IDS)
 @pytest.mark.parametrize(
     "region",
@@ -623,7 +660,7 @@ async def test_a_real_client_connects_through_the_verifying_session(
         assert type(raw._endpoint.http_session) is session_module.VerifyingAIOHTTPSession
 
 
-@pytest.mark.usefixtures("aws_env")
+@pytest.mark.usefixtures("aws_env", "session_options")
 @pytest.mark.parametrize(("open_client", "session_module"), _CLIENTS, ids=_IDS)
 async def test_a_real_client_in_a_fips_region_refuses_a_misnamed_certificate(
     monkeypatch: pytest.MonkeyPatch, ca: _Ca, open_client: _Opener, session_module: ModuleType
@@ -636,6 +673,27 @@ async def test_a_real_client_in_a_fips_region_refuses_a_misnamed_certificate(
     ):
         with pytest.raises(SSLError):
             await call()
+
+
+@pytest.mark.usefixtures("session_options")
+def test_a_merge_keeps_the_pinned_session_options(module: ModuleType) -> None:
+    pinned = module.PinnedSessionAioConfig(
+        http_session_cls=module.VerifyingAIOHTTPSession,
+        connector_args={"keepalive_timeout": 3},
+        read_timeout=5,
+    )
+    other = AioConfig(
+        connector_args={"keepalive_timeout": 9},
+        http_session_cls=AIOHTTPSession,
+        connect_timeout=7,
+    )
+
+    merged = pinned.merge(other)
+
+    assert type(merged) is module.PinnedSessionAioConfig
+    assert merged.http_session_cls is module.VerifyingAIOHTTPSession
+    assert merged.connector_args == {"keepalive_timeout": 3}
+    assert (merged.read_timeout, merged.connect_timeout) == (5, 7)
 
 
 def test_every_package_carries_the_same_session_module() -> None:

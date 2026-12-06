@@ -169,20 +169,20 @@ class PinnedSessionAioConfig(AioConfig):
     def merge(self, other_config: Config) -> Self:
         """Return this config with *other_config*'s options over it, as the same class.
 
-        :param other_config: The config whose options take precedence.
-        :returns: A new config with this config's session class and connector arguments.
+        :param other_config: The config whose options take precedence, except the session
+            class and connector arguments.
+        :returns: A new config with this config's session class and connector arguments,
+            whatever either config records for them.
         """
 
         options = {
             **self._user_provided_options,  # type: ignore[attr-defined]
             **other_config._user_provided_options,  # type: ignore[attr-defined]
+            "http_session_cls": self.__session_cls,
+            "connector_args": self.__connector_args,
         }
 
-        return type(self)(
-            http_session_cls=self.__session_cls,
-            connector_args=self.__connector_args,
-            **options,
-        )
+        return type(self)(**options)
 
 
 # ....................... #
