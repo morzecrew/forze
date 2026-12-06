@@ -78,9 +78,49 @@ async def test_password_timing_dummy_hash_is_cached_and_verifiable() -> None:
     assert first == second
     assert not await pwd.verify_password(first, "not-the-sentinel")
 
-def test_password_config_rejects_non_positive_concurrency() -> None:
-    with pytest.raises(ValueError):
-        PasswordConfig(hashing_concurrency=0)
+@pytest.mark.parametrize(
+    ("field", "kw"),
+    [
+        ("time_cost", {"time_cost": 0}),
+        ("time_cost", {"time_cost": -1}),
+        ("time_cost", {"time_cost": 2.0}),
+        ("time_cost", {"time_cost": True}),
+        ("time_cost", {"time_cost": "2"}),
+        ("parallelism", {"parallelism": 0}),
+        ("parallelism", {"parallelism": True}),
+        ("memory_cost", {"memory_cost": 0}),
+        ("memory_cost", {"memory_cost": 7, "parallelism": 1}),
+        ("memory_cost", {"memory_cost": 63}),  # parallelism 8 needs 64
+        ("memory_cost", {"memory_cost": 102_400.0}),
+        ("hash_length", {"hash_length": 15}),
+        ("hash_length", {"hash_length": 4}),
+        ("salt_length", {"salt_length": 15}),
+        ("salt_length", {"salt_length": 8}),
+        ("salt_length", {"salt_length": None}),
+        ("hashing_concurrency", {"hashing_concurrency": 0}),
+        ("hashing_concurrency", {"hashing_concurrency": 1.5}),
+        ("hashing_concurrency", {"hashing_concurrency": True}),
+    ],
+)
+def test_password_config_refuses_a_cost_argon2_cannot_run_with(
+    field: str, kw: dict[str, object]
+) -> None:
+    with pytest.raises(CoreException, match=f"PasswordConfig.{field} ") as excinfo:
+        PasswordConfig(**kw)  # type: ignore[arg-type]
+
+    assert excinfo.value.kind == "configuration"
+
+def test_password_config_accepts_its_defaults_and_each_floor() -> None:
+    assert PasswordConfig() == PasswordConfig(
+        time_cost=2, memory_cost=102_400, parallelism=8, hash_length=32, salt_length=16
+    )
+
+    floor = PasswordConfig(
+        time_cost=1, memory_cost=16, parallelism=2, hash_length=16, salt_length=16
+    )
+    pwd = PasswordService(config=floor)
+
+    assert pwd.verify_password_sync(pwd.hash_password_sync("secret"), "secret")
 
 def test_refresh_digest_round_trip() -> None:
     pepper = secrets.token_bytes(32)
