@@ -2121,6 +2121,34 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#post-quantum-primitives" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Post-quantum primitives
+      </span>
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Post-quantum primitives">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#checking-the-backend" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Checking the backend
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#observability" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -7080,6 +7108,34 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#post-quantum-primitives" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Post-quantum primitives
+      </span>
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Post-quantum primitives">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#checking-the-backend" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Checking the backend
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#observability" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -7560,6 +7616,70 @@ the directory widens what reads <em>accept</em>, but the map is what can actuall
 Dropping it early fails closed with an error saying exactly that. See
 <a href="../../integrations/kms/#self-hosted-keys-no-cloud">Self-hosted keys</a> for the full
 procedure.</p>
+<h2 id="post-quantum-primitives">Post-quantum primitives<a class="headerlink" href="#post-quantum-primitives" title="Permanent link">&para;</a></h2>
+<p>Forze implements no primitive itself. ML-KEM (FIPS 203) and ML-DSA (FIPS 204) come from
+<code>cryptography</code>, built on OpenSSL, and nothing here is a claim of FIPS validation. What
+forze adds is a typed surface for ML-DSA signatures and a check of what the installed build
+actually runs.</p>
+<p><code>MlDsaSigningKey</code> and <code>MlDsaVerifyingKey</code> cover ML-DSA-44, 65 and 87:</p>
+<div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">forze.base.crypto.mldsa</span><span class="w"> </span><span class="kn">import</span> <span class="n">MlDsaSigningKey</span>
+
+<span class="n">key</span> <span class="o">=</span> <span class="n">MlDsaSigningKey</span><span class="o">.</span><span class="n">generate</span><span class="p">(</span><span class="s2">"ml-dsa-65"</span><span class="p">)</span>
+<span class="n">signature</span> <span class="o">=</span> <span class="n">key</span><span class="o">.</span><span class="n">sign</span><span class="p">(</span><span class="sa">b</span><span class="s2">"payload"</span><span class="p">,</span> <span class="n">context</span><span class="o">=</span><span class="sa">b</span><span class="s2">"orders/v1"</span><span class="p">)</span>
+<span class="n">key</span><span class="o">.</span><span class="n">verifying_key</span><span class="p">()</span><span class="o">.</span><span class="n">verify</span><span class="p">(</span><span class="n">signature</span><span class="p">,</span> <span class="sa">b</span><span class="s2">"payload"</span><span class="p">,</span> <span class="n">context</span><span class="o">=</span><span class="sa">b</span><span class="s2">"orders/v1"</span><span class="p">)</span>
+<span class="n">seed</span> <span class="o">=</span> <span class="n">key</span><span class="o">.</span><span class="n">seed</span><span class="p">()</span>  <span class="c1"># 32 bytes, the only private export: seal it before you store it</span>
+</code></pre></div>
+<ul>
+<li>Every length is checked before the backend sees it. Any verification failure, a wrong length
+  included, is <code>authentication</code>/<code>core.crypto.signature_invalid</code>.</li>
+<li>Signing a message, signing with a context and signing an external mu are separate methods:
+  <code>sign_mu</code> takes the 64 bytes from the verifying key's <code>mu_hasher()</code>, which reads the message
+  in parts. The context defaults to empty, as JOSE requires, and is at most 255 bytes.</li>
+<li><code>generate()</code> draws its seed through the secret-entropy seam. A signing key shows no key bytes
+  in its <code>repr</code> and refuses to be pickled, so it never crosses <code>run_cpu(isolated=True)</code>.</li>
+<li>Signing is hedged: two signatures of one message differ. The keys are synchronous; offload
+  them through <a href="../../recipes/offload-cpu-work/"><code>run_cpu</code></a> where a profile shows the need.</li>
+</ul>
+<p>Forze offers no raw ML-KEM API (nothing returns a shared secret), no HashML-DSA or
+deterministic signing, and no SLH-DSA in the core.</p>
+<h3 id="checking-the-backend">Checking the backend<a class="headerlink" href="#checking-the-backend" title="Permanent link">&para;</a></h3>
+<p>A version is not a capability: a <code>cryptography</code> built against an OpenSSL older than 3.5
+refuses these operations. <code>native_self_test()</code> runs real operations, once per process: key
+generation checked against a NIST ACVP known answer, a round trip, a tamper check and, for
+ML-DSA, a signature over an external mu. It reports each primitive:</p>
+<table>
+<thead>
+<tr>
+<th>Status</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>passed</code></td>
+<td>every check gave the expected answer</td>
+</tr>
+<tr>
+<td><code>unsupported</code></td>
+<td>the build lacks the primitive or refuses to run it</td>
+</tr>
+<tr>
+<td><code>failed</code></td>
+<td>the build runs the primitive and gets a check wrong</td>
+</tr>
+</tbody>
+</table>
+<div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">forze.base.crypto.selftest</span><span class="w"> </span><span class="kn">import</span> <span class="n">ensure_native</span><span class="p">,</span> <span class="n">native_self_test</span>
+
+<span class="n">report</span> <span class="o">=</span> <span class="n">native_self_test</span><span class="p">()</span>
+<span class="nb">print</span><span class="p">(</span><span class="n">report</span><span class="o">.</span><span class="n">cryptography_version</span><span class="p">,</span> <span class="n">report</span><span class="o">.</span><span class="n">openssl_version</span><span class="p">,</span> <span class="nb">dict</span><span class="p">(</span><span class="n">report</span><span class="o">.</span><span class="n">results</span><span class="p">))</span>
+<span class="n">ensure_native</span><span class="p">(</span><span class="s2">"ml-dsa-65"</span><span class="p">)</span>  <span class="c1"># raises unless ml-dsa-65 passed</span>
+</code></pre></div>
+<p>The typed keys call <code>ensure_native()</code> when they are built and raise
+<code>configuration</code>/<code>core.crypto.native_unsupported</code> on anything but <code>passed</code>, naming the primitive
+and both versions. Nothing runs at import, so a deployment that never builds a post-quantum
+key never pays for the checks. The self-test is a smoke test of the installed backend, not a
+validation of it.</p>
 <h2 id="observability">Observability<a class="headerlink" href="#observability" title="Permanent link">&para;</a></h2>
 <p>The keyring exports the same pull-based metrics as the rest of the engine. Pass
 your keyrings to <code>instrument_crypto</code> by label —

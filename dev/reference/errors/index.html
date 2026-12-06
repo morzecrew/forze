@@ -7212,7 +7212,7 @@ with more than one rendered response.</p>
 <h2 id="crypto-codes">Crypto codes<a class="headerlink" href="#crypto-codes" title="Permanent link">&para;</a></h2>
 <p><code>core.crypto.*</code> names cryptographic operations and crypto policy. A refusal saying that a
 network leg may not carry data is not in this family, even when a crypto requirement caused
-it. The codes from suite lookups and crypto policies:</p>
+it. The codes from suite lookups, crypto policies and the post-quantum primitives:</p>
 <table>
 <thead>
 <tr>
@@ -7242,11 +7242,34 @@ it. The codes from suite lookups and crypto policies:</p>
 <td><code>configuration</code></td>
 <td>building a <code>CryptoRequirement</code>, <code>CryptoPolicy</code> or <code>CryptoEvidence</code> that is malformed (an uncatalogued suite, repeated requirement ids, a legacy allowance without a date and an owner, a suite both permitted and legacy, a naive <code>legacy_allowed_until</code>, <code>observed_at</code> or <code>expires_at</code>, an unknown mode or limitation), or calling <code>assess()</code> with a naive <code>now</code></td>
 </tr>
+<tr>
+<td><code>core.crypto.native_unsupported</code></td>
+<td><code>configuration</code></td>
+<td>a key is built for a primitive the installed <code>cryptography</code> build did not pass the self-test for</td>
+</tr>
+<tr>
+<td><code>core.crypto.signature_invalid</code></td>
+<td><code>authentication</code></td>
+<td>an ML-DSA signature does not verify, a signature, context or mu of the wrong length included</td>
+</tr>
+<tr>
+<td><code>core.crypto.key_invalid</code></td>
+<td><code>validation</code></td>
+<td>a public key or seed has the wrong length, the backend refuses it, the parameter set is unknown, or a key is wrapped under another parameter set</td>
+</tr>
+<tr>
+<td><code>core.crypto.pq_argument_invalid</code></td>
+<td><code>validation</code></td>
+<td>a context over 255 bytes is passed for signing or to <code>mu_hasher()</code>, or a mu that is not 64 bytes is passed for signing</td>
+</tr>
 </tbody>
 </table>
 <p>A suite id, code or key can come from a header someone else wrote, and a <code>validation</code>
-error's details reach the caller. So the three <code>validation</code> codes carry a fixed summary and
-no details, and never repeat the suite id, code or key they refused.</p>
+error's details reach the caller. So <code>unknown_suite</code>, <code>policy_denied</code> and <code>key_purpose_mismatch</code>
+carry a fixed summary and no details, and never repeat the suite id, code or key they refused.</p>
+<p>The <a href="../../identity-tenancy-enc/encryption/#post-quantum-primitives">typed ML-DSA keys</a> and the
+native self-test raise the last four. A length refusal names the expected size; no message carries
+key or signature bytes. <code>core.crypto.key_invalid</code> is not the AEAD's <code>core.crypto.aead_key_invalid</code>.</p>
 
 
 

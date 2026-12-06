@@ -6932,6 +6932,13 @@ the core (it runs fully in-memory, no Docker), then add integrations as you grow
   which need a C and a C++ toolchain</li>
 <li><a href="https://docs.astral.sh/uv/" target="_blank">uv</a> or another PEP 517-compatible package manager</li>
 </ul>
+<p>The core installs <code>cryptography</code> 50 or later. 50 is the first release line whose published
+wheels run ML-KEM and ML-DSA, sign over an external mu and compute that mu incrementally. An
+app that pins <code>cryptography</code> below 50 fails to resolve beside Forze: raise the pin. The
+<code>webauthn</code> extra adds fido2, which caps <code>cryptography</code> below 52.</p>
+<p>A <code>cryptography</code> built against an OpenSSL older than 3.5, as some distributions ship it, can lack
+ML-KEM and ML-DSA even at 50. <a href="../../identity-tenancy-enc/encryption/#checking-the-backend"><code>native_self_test()</code></a>
+reports what yours runs.</p>
 <h2 id="install-core">Install core<a class="headerlink" href="#install-core" title="Permanent link">&para;</a></h2>
 <p>Install the framework core:</p>
 <div class="tabbed-set tabbed-alternate" data-tabs="1:2"><input checked="checked" id="__tabbed_1_1" name="__tabbed_1" type="radio" /><input id="__tabbed_1_2" name="__tabbed_1" type="radio" /><div class="tabbed-labels"><label for="__tabbed_1_1">uv</label><label for="__tabbed_1_2">pip</label></div>
