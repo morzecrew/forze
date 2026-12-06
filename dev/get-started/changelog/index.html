@@ -12045,6 +12045,15 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 <p><strong><code>Keyring.decrypt_unscoped</code> opens an envelope for a decoder with no scope to name,</strong> such as the Temporal payload codec, which now uses it. Four keyring counters join the metrics: <code>forze.crypto.budget_rotations</code>, <code>fenced_fills</code>, <code>unscoped_decrypts</code> and <code>revocations</code>.</p>
 </li>
 <li>
+<p><strong><code>DataKeyBudget</code> bounds a keyring's sealing and opening apart.</strong> Pass it as <code>CryptoDepsModule(budget=...)</code>: <code>encrypt_max_uses</code> and <code>encrypt_ttl</code> retire an active key; <code>decrypt_ttl</code> bounds opened keys. Defaults stay; so do the <code>max_dek_messages</code> and <code>dek_ttl_seconds</code> aliases, refused beside <code>budget</code> unless default.</p>
+</li>
+<li>
+<p><strong><code>DataKeyBudget(encrypt_max_bytes=...)</code> bounds the plaintext one data key seals.</strong> A seal that would pass the bound takes a fresh key, readied by the write's warm, and a single value longer than it is refused with <code>core.crypto.value_over_budget</code> before any <abbr title="Key Management Service">KMS</abbr> call. No bound by default.</p>
+</li>
+<li>
+<p><strong><code>DataKeyBudget(stream_max_chunks=...)</code> bounds the chunks one stream seals.</strong> <code>encrypt_stream</code> raises <code>core.crypto.value_over_budget</code> at the chunk past the bound, after the chunks before it went out. No bound by default.</p>
+</li>
+<li>
 <p><strong>Every authn pepper can rotate as a <code>PepperRing</code>:</strong> one active <code>Pepper</code> and up to two previous ones. A named pepper stores digests as <code>&lt;id&gt;:&lt;hex&gt;</code>; a bare <code>bytes</code> pepper keeps the bare hex. Lookups try every configured pepper, so stored rows keep working.</p>
 </li>
 <li>
