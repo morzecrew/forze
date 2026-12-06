@@ -7018,8 +7018,9 @@ namespace as a pydantic model. The address must be <code>https://</code> unless 
 anything but this machine puts both on the wire. <code>VaultConfig</code> holds the same rule, so a
 client built without the settings model is held to it too. On a loopback address the
 client stops honouring <code>HTTP_PROXY</code>, since <code>requests</code> would otherwise route even a
-localhost request (and its token) through the proxy. See
-<a href="../#connection-settings">connection settings</a>.</p>
+localhost request (and its token) through the proxy. The client follows a redirect from
+an <code>https://</code> address only to another <code>https://</code> address, and refuses any other with
+<code>infrastructure</code>. See <a href="../#connection-settings">connection settings</a>.</p>
 <p><code>verify=False</code> towards a remote host is for development: the config logs a warning when it
 is built, and a <a href="../../running-in-prod/production-posture/">production posture</a> refuses the
 boot, named <code>vault_client</code>. Point <code>verify</code> at a CA bundle for a Vault behind a private CA.</p>
