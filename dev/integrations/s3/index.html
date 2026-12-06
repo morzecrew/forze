@@ -7308,6 +7308,9 @@ ranged downloads are what the generated
 serves by default.</p>
 <h2 id="notes">Notes<a class="headerlink" href="#notes" title="Permanent link">&para;</a></h2>
 <ul>
+<li><strong>An <code>https</code> endpoint is verified.</strong> Its certificate must name the endpoint's host
+  and chain to botocore's CA bundle, or to the file <code>AWS_CA_BUNDLE</code> names, directly
+  and through an <code>HTTPS_PROXY</code> alike.</li>
 <li><strong>A bucket is required</strong> per route — <code>S3StorageConfig(bucket=...)</code>; an empty
   static bucket name is a configuration error.</li>
 <li>Forze never deletes buckets. It creates a missing one on first write, or at startup with

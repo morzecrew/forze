@@ -7112,6 +7112,9 @@ half-set credential pair — see <a href="../#connection-settings">connection se
 </table>
 <h2 id="notes">Notes<a class="headerlink" href="#notes" title="Permanent link">&para;</a></h2>
 <ul>
+<li><strong>An <code>https</code> endpoint is verified.</strong> Its certificate must name the endpoint's host
+  and chain to botocore's CA bundle, or to the file <code>AWS_CA_BUNDLE</code> names, directly
+  and through an <code>HTTPS_PROXY</code> alike.</li>
 <li><strong>At-least-once, unordered</strong> on standard queues — duplicates and reordering
   happen, so consumers must be idempotent and delete (ack) before the visibility
   timeout expires.</li>

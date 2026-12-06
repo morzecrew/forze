@@ -7664,6 +7664,9 @@ lifecycle step, so reranking can use a different server from embedding and gener
 <p>Requests send <code>{"instances": [...]}</code> and expect <code>{"predictions": [...]}</code> — the
 TF-Serving / sklearn container convention. Credentials default to the botocore
 chain; <code>endpoint_name</code> is per-tenant capable like <code>model_name</code> above.</p>
+<p>The endpoint's certificate must name its host and chain to botocore's CA bundle, or to
+the file <code>AWS_CA_BUNDLE</code> names, directly and through an <code>HTTPS_PROXY</code> alike. A
+<code>config</code> that is an <code>aiobotocore</code> <code>AioConfig</code> naming its own <code>http_session_cls</code> keeps it.</p>
 <h2 id="settings">Settings<a class="headerlink" href="#settings" title="Permanent link">&para;</a></h2>
 <p><code>InferenceHttpSettings</code> holds the model endpoint, default headers and a bearer token
 (merged into <code>Authorization</code> unless the headers already carry one); <code>SageMakerSettings</code>

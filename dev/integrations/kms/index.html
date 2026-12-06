@@ -7557,6 +7557,9 @@ backend's records, or its presence record, by returning <code>key_backend_eviden
   <code>access_key_id</code> / <code>secret_access_key</code> on <code>awskms_lifecycle_step</code>, <code>credentials</code>
   on <code>gcpkms_lifecycle_step</code>, and <code>iam_token</code> / <code>oauth_token</code> /
   <code>service_account_key</code> on <code>yckms_lifecycle_step</code>.</li>
+<li><strong>An AWS <abbr title="Key Management Service">KMS</abbr> <code>https</code> endpoint is verified.</strong> Its certificate must name the endpoint's
+  host and chain to botocore's CA bundle, or to the file <code>AWS_CA_BUNDLE</code> names,
+  directly and through an <code>HTTPS_PROXY</code> alike.</li>
 <li><strong>A Google Cloud <code>endpoint</code> keeps TLS and credentials.</strong> Only a loopback or
   <code>unix:</code> endpoint is treated as a plaintext emulator. For an emulator on another
   host, such as a compose service, construct

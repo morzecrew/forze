@@ -12148,6 +12148,9 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 <li>
 <p><strong>A Postgres connection string that does not parse fails when the client initializes,</strong> with code <code>postgres_dsn_invalid</code> and without its text, instead of at the first query.</p>
 </li>
+<li>
+<p><strong>The <code>s3</code>, <code>sqs</code>, <code>kms-aws</code> and <code>inference-sagemaker</code> extras need <code>aiohttp</code> 3.13.3 or later, and exclude <code>aiobotocore</code> 3.8.</strong> <strong>Breaking</strong> for an app that pins <code>aiohttp</code> below 3.13.3: raise the pin.</p>
+</li>
 </ul>
 <h3 id="fixed">Fixed<a class="headerlink" href="#fixed" title="Permanent link">&para;</a></h3>
 <ul>
@@ -12177,6 +12180,9 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 </li>
 <li>
 <p><strong>The <code>authn</code> and <code>oidc</code> extras need PyJWT 2.15 or later,</strong> whose key-set client does not follow a redirect away from the <abbr title="JSON Web Key Set">JWKS</abbr> URI. <strong>Breaking</strong> for an app that pins <code>pyjwt</code> below 2.15: raise the pin to 2.15 or later.</p>
+</li>
+<li>
+<p><strong>AWS clients (S3, SQS, <abbr title="Key Management Service">KMS</abbr>, SageMaker) verify the endpoint's certificate and hostname on every connection, including through an HTTPS proxy.</strong> <strong>Breaking:</strong> address an endpoint by a name its certificate carries, and name a private CA in <code>AWS_CA_BUNDLE</code>.</p>
 </li>
 </ul>
 <h2 id="0280-2026-12-05"><a href="https://github.com/morzecrew/forze/compare/v0.27.0...v0.28.0">0.28.0</a> - 2026-12-05<a class="headerlink" href="#0280-2026-12-05" title="Permanent link">&para;</a></h2>
