@@ -6,6 +6,7 @@ service file could supply is unknown, never assumed.
 """
 
 import os
+from functools import cache
 from typing import Final
 
 import psycopg
@@ -29,6 +30,7 @@ _ENV: Final = {
     "sslmode": "PGSSLMODE",
     "sslrootcert": "PGSSLROOTCERT",
     "ssl_min_protocol_version": "PGSSLMINPROTOCOLVERSION",
+    "gssencmode": "PGGSSENCMODE",
 }
 
 _VERSIONS: Final = {
@@ -82,22 +84,39 @@ def _setting(params: dict[str, str], service: bool, name: str) -> object:
     return os.environ.get(_ENV[name]) or None
 
 
-def _channel(hosts: object, addresses: object) -> tuple[str | None, Channel, bool]:
+def _is_socket(name: str) -> bool:
+    """Whether libpq reaches host *name* over a Unix socket: empty, a path, or ``@name``."""
+
+    return not name or name.startswith(("/", "@"))
+
+
+def _channel(hosts: object, addresses: object) -> tuple[str | None, Channel | None, bool]:
     """``(host, channel, mixed)`` for the hosts libpq tries in turn.
 
     Each host is judged with its own ``hostaddr`` entry: a set address is a TCP connection to
     it, else an empty host is libpq's default Unix socket directory, a path or ``@name`` is a
     Unix socket, and a name is a network host. ``mixed`` is a list holding a Unix socket and a
     network host, which no single local-leg declaration covers.
+
+    Where a service file may set either, the channel is ``tcp`` when it is TCP whatever the file
+    sets, and ``None``, undetermined, when it may be a Unix socket, over which libpq ignores
+    ``sslmode``.
     """
 
-    if hosts is _UNKNOWN or addresses is _UNKNOWN:
-        return (hosts if isinstance(hosts, str) else None), "tcp", False
-
     shown = next((value for value in (hosts, addresses) if isinstance(value, str) and value), None)
-
-    names = hosts.split(",") if isinstance(hosts, str) else [""]
     addrs = addresses.split(",") if isinstance(addresses, str) and addresses else []
+
+    if hosts is _UNKNOWN and not (addrs and all(addrs)):
+        return shown, None, False
+
+    if addresses is _UNKNOWN:
+        names = hosts.split(",") if isinstance(hosts, str) else [""]
+
+        # An address the file adds is TCP, and a network host without one is TCP too.
+        return shown, (None if any(map(_is_socket, names)) else "tcp"), False
+
+    # Every host has an address of its own here, so its name decides nothing.
+    names = hosts.split(",") if isinstance(hosts, str) else [""]
     channels: set[Channel] = set()
 
     # With addresses, libpq tries one host per address and refuses a list of another length.
@@ -109,7 +128,7 @@ def _channel(hosts: object, addresses: object) -> tuple[str | None, Channel, boo
             channels.add(channel_of(address))
 
         else:
-            channels.add("unix" if not name or name.startswith("@") else channel_of(name))
+            channels.add("unix" if _is_socket(name) else channel_of(name))
 
     if "unix" in channels and len(channels) > 1:
         return shown, "tcp", True
@@ -117,10 +136,33 @@ def _channel(hosts: object, addresses: object) -> tuple[str | None, Channel, boo
     return shown, channels.pop() if len(channels) == 1 else "tcp", False
 
 
+@cache
+def _default_gssencmode() -> str:
+    """libpq's own ``gssencmode`` default, ``prefer`` in a build with GSSAPI, read without I/O."""
+
+    for option in pq.Conninfo.get_defaults():
+        if option.keyword == b"gssencmode" and option.compiled is not None:
+            return option.compiled.decode()
+
+    return "disable"
+
+
+def _gss_possible(params: dict[str, str], service: bool) -> bool:
+    """Whether libpq may encrypt with GSSAPI, which it prefers to TLS whatever ``sslmode``
+    says: the ``gssencmode`` in effect, or one a service file may set, is not ``disable``."""
+
+    mode = _setting(params, service, "gssencmode")
+
+    return (_default_gssencmode() if mode is None else mode) != "disable"
+
+
 def leg(dsn: str, *, target: str) -> TransportLeg:
     """The leg libpq opens for *dsn*: its effective ``sslmode`` (``prefer`` when unset, or
     ``verify-full`` when ``sslrootcert`` is ``system`` on libpq 16 and later), its
     hosts (a socket directory is a Unix leg, which libpq never encrypts), and its TLS floor.
+
+    Its TLS facts are undetermined where a service file may make it a Unix socket, and where
+    GSSAPI encryption may carry it in place of TLS.
 
     :param dsn: A conninfo string or URI.
     :param target: What the leg is judged and exempted under.
@@ -136,8 +178,11 @@ def leg(dsn: str, *, target: str) -> TransportLeg:
     hostname: bool | None = None
     min_tls: TlsFloor | None = None
 
+    if channel is None or (channel != "unix" and not mixed and _gss_possible(params, service)):
+        encrypted = None
+
     # A list with a Unix socket in it may connect in plaintext, and no declaration covers it.
-    if channel != "unix" and not mixed:
+    elif channel != "unix" and not mixed:
         mode = _setting(params, service, "sslmode")
 
         if mode is None:
@@ -163,7 +208,7 @@ def leg(dsn: str, *, target: str) -> TransportLeg:
         target=target,
         kind="database",
         host=host,
-        channel=channel,
+        channel=channel or "tcp",
         encrypted=encrypted,
         verifies_chain=chain,
         verifies_hostname=hostname,

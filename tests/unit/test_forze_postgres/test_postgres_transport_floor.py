@@ -47,6 +47,8 @@ _PG_ENV = (
     "PGSSLROOTCERT",
     "PGSSLMINPROTOCOLVERSION",
     "PGSERVICE",
+    "PGSERVICEFILE",
+    "PGGSSENCMODE",
 )
 
 
@@ -54,6 +56,9 @@ _PG_ENV = (
 def _clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
     for name in _PG_ENV:
         monkeypatch.delenv(name, raising=False)
+
+    # A build whose libpq does not try GSSAPI unless asked, as psycopg's binary one.
+    monkeypatch.setattr(transport, "_default_gssencmode", lambda: "disable")
 
 
 @pytest.fixture
@@ -140,7 +145,7 @@ class TestTheLeg:
             ("host=db.example sslmode=bogus", {}, ("tcp", None, None, None, TlsFloor.TLS1_2), (UNDETERMINED,)),
             ("host=db.example service=prod", {}, ("tcp", None, None, None, None), (UNDETERMINED,)),
             ("dbname=app", {"PGSERVICE": "prod"}, ("tcp", None, None, None, None), (UNDETERMINED,)),
-            ("host=db.example sslmode=verify-full service=prod", {}, ("tcp", True, True, True, None), (UNDETERMINED,)),
+            ("host=db.example sslmode=verify-full service=prod", {}, ("tcp", None, None, None, None), (UNDETERMINED,)),
         ],
     )
     def test_facts_and_findings(
@@ -258,6 +263,91 @@ class TestTheLeg:
         derived = transport.leg("host=db.example sslrootcert=system service=prod", target="t:x")
 
         assert TransportGuard().findings(derived) == (UNDETERMINED,)
+
+    @pytest.mark.parametrize(
+        ("dsn", "rules"),
+        [
+            # The service may name a socket directory, over which libpq ignores sslmode.
+            ("service=app sslmode=verify-full ssl_min_protocol_version=TLSv1.2", (UNDETERMINED,)),
+            (
+                "service=app host=/run/postgresql sslmode=verify-full "
+                "ssl_min_protocol_version=TLSv1.2 gssencmode=disable",
+                (UNDETERMINED,),
+            ),
+            # TCP whatever the service sets: an address for every host, or a network host.
+            (
+                "service=app hostaddr=10.0.0.5 sslmode=verify-full "
+                "ssl_min_protocol_version=TLSv1.2 gssencmode=disable",
+                (),
+            ),
+            (
+                "service=app host=db.example sslmode=verify-full "
+                "ssl_min_protocol_version=TLSv1.2 gssencmode=disable",
+                (),
+            ),
+        ],
+        ids=["no-host", "socket-host", "every-address", "network-host"],
+    )
+    def test_a_channel_a_service_may_decide_stays_undetermined(
+        self, dsn: str, rules: tuple[str, ...]
+    ) -> None:
+        assert TransportGuard().findings(transport.leg(dsn, target="t:x")) == rules
+
+    def test_libpq_takes_the_socket_a_service_names(
+        self, tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        services = tmp_path / "pg_service.conf"
+        services.write_text(f"[app]\nhost={tmp_path}\n")
+        monkeypatch.setenv("PGSERVICEFILE", str(services))
+        dsn = "service=app sslmode=verify-full ssl_min_protocol_version=TLSv1.2"
+        started = pq.PGconn.connect_start(dsn.encode())
+
+        try:
+            host = next(option.val for option in started.info if option.keyword == b"host")
+
+        finally:
+            started.finish()
+
+        assert host == str(tmp_path).encode()
+        assert transport.leg(dsn, target="t:x").encrypted is None
+
+    @pytest.mark.parametrize(
+        ("default", "dsn", "env", "gss"),
+        [
+            ("prefer", "host=db.example", {}, True),
+            ("prefer", "host=db.example gssencmode=disable", {}, False),
+            ("prefer", "host=db.example", {"PGGSSENCMODE": "disable"}, False),
+            ("disable", "host=db.example", {}, False),
+            ("disable", "host=db.example gssencmode=prefer", {}, True),
+            ("disable", "host=db.example", {"PGGSSENCMODE": "require"}, True),
+            ("disable", "host=db.example service=app", {}, True),
+        ],
+    )
+    def test_a_leg_gssapi_may_carry_has_no_tls_facts(
+        self,
+        default: str,
+        dsn: str,
+        env: dict[str, str],
+        gss: bool,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setattr(transport, "_default_gssencmode", lambda: default)
+
+        for name, value in env.items():
+            monkeypatch.setenv(name, value)
+
+        verified = f"{dsn} sslmode=verify-full ssl_min_protocol_version=TLSv1.2"
+        findings = TransportGuard().findings(transport.leg(verified, target="t:x"))
+
+        assert findings == ((UNDETERMINED,) if gss else ())
+
+    def test_the_gssapi_default_is_the_one_libpq_reports(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.undo()
+        compiled = next(
+            option.compiled for option in pq.Conninfo.get_defaults() if option.keyword == b"gssencmode"
+        )
+
+        assert transport._default_gssencmode() == (compiled or b"disable").decode()
 
     def test_the_leg_carries_the_host_and_never_the_password(self) -> None:
         derived = transport.leg(_PLAINTEXT, target="forze_postgres:t")

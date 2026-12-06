@@ -38,10 +38,17 @@ runs in. Either one refusing halts the run.
 ## Postgres
 
 - **Read from:** the connection string, then the `PGHOST`, `PGHOSTADDR`, `PGSSLMODE`,
-  `PGSSLROOTCERT` and `PGSSLMINPROTOCOLVERSION` environment variables, as libpq reads them.
-  `sslmode` is `prefer` when neither sets it, or `verify-full` when `sslrootcert` is `system` on
-  libpq 16 and later, which then refuses a weaker `sslmode`. A `service` (or `PGSERVICE`) can
-  set any of them from a file forze does not read, so those settings are undetermined.
+  `PGSSLROOTCERT`, `PGSSLMINPROTOCOLVERSION` and `PGGSSENCMODE` environment variables, as libpq
+  reads them. `sslmode` is `prefer` when neither sets it, or `verify-full` when `sslrootcert` is
+  `system` on libpq 16 and later, which then refuses a weaker `sslmode`. A `service` (or
+  `PGSERVICE`) can set any of them from a file forze does not read, so those settings are
+  undetermined. A host the file may set to a Unix socket leaves the whole leg undetermined:
+  libpq ignores `sslmode` over a socket. Give every host a `hostaddr`, or name a network host,
+  to keep it TCP.
+- **GSSAPI:** libpq uses GSSAPI encryption in preference to TLS, whatever `sslmode` says, unless
+  `gssencmode` is `disable`. Where it is not, by its setting or by libpq's default (`prefer` in
+  most builds with GSSAPI, `disable` in psycopg's binary one), the TLS facts are undetermined.
+  Set `gssencmode=disable` to rely on TLS.
 - **Verification off:** `disable` is plaintext. `allow` and `prefer` may fall back to plaintext
   and verify nothing. `require` checks no hostname, and verifies the chain only when a root
   certificate happens to be present. `verify-ca` checks no hostname.
