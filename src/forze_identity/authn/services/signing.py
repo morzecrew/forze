@@ -71,6 +71,9 @@ _ASYMMETRIC_ALGORITHMS: Final = frozenset(
 )
 
 
+_MIN_RSA_KEY_BITS: Final = 2048
+"""The smallest RSA modulus an ``RS*`` signer accepts."""
+
 _EC_CURVES: Final[dict[str, type[ec.EllipticCurve]]] = {
     "ES256": ec.SECP256R1,
     "ES384": ec.SECP384R1,
@@ -149,8 +152,8 @@ class LocalAsymmetricSigner:
 
     algorithm: str = "RS256"
     """``RS256``/``RS384``/``RS512``, ``ES256``/``ES384``/``ES512``, or ``EdDSA`` (an
-    Ed25519 key, published as an ``OKP`` JWK). Any other value, or a key that does not sign
-    with it, raises ``configuration`` at construction."""
+    Ed25519 key, published as an ``OKP`` JWK). Any other value, a key that does not sign
+    with it, or an RSA key under 2048 bits raises ``configuration`` at construction."""
 
     kid: str | None = None
     """Optional key id, surfaced in the public JWK for key rotation."""
@@ -172,6 +175,11 @@ class LocalAsymmetricSigner:
 
         if curve is not None and not isinstance(self.private_key.curve, curve):
             raise refused
+
+        if self.algorithm.startswith("RS") and self.private_key.key_size < _MIN_RSA_KEY_BITS:
+            raise exc.configuration(
+                f"LocalAsymmetricSigner RSA keys need at least {_MIN_RSA_KEY_BITS} bits"
+            )
 
     async def sign(self, signing_input: bytes) -> bytes:
         return _asymmetric_algorithm(self.algorithm).sign(signing_input, self.private_key)
