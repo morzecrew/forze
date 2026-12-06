@@ -393,6 +393,48 @@ class TestWhereItIsAdmitted:
         assert caught.value.details["target"] == "forze_postgres:rotation_verify"
         connect.assert_not_called()
 
+    async def test_a_client_that_wraps_another_lends_the_rotation_check_its_guard(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        connect = AsyncMock()
+        monkeypatch.setattr("psycopg.AsyncConnection.connect", connect)
+        secrets = MagicMock()
+        secrets.resolve_str = AsyncMock(return_value=_PLAINTEXT)
+        inner = RoutedPostgresClient(secrets=secrets, secret_ref_for_tenant={}, tenant_provider=lambda: None)
+        await inner.startup(transport_guard=_ENFORCING)
+
+        class Wrapper:
+            def __getattr__(self, name: str) -> Any:
+                return getattr(inner, name)
+
+        target = PostgresRotationTarget(secrets=secrets, client=Wrapper(), role_pair=("app_a", "app_b"))  # type: ignore[arg-type]
+
+        with pytest.raises(CoreException) as caught:
+            await target.verify(
+                None, PendingCredential(ref=SecretRef(path="db/pending"), version=SecretVersion(token="v2"))
+            )
+
+        assert caught.value.details == {"target": "forze_postgres:rotation_verify", "rules": [PLAINTEXT]}
+        connect.assert_not_called()
+
+    async def test_a_client_with_no_guard_leaves_the_rotation_check_the_bound_one(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        connect = AsyncMock()
+        monkeypatch.setattr("psycopg.AsyncConnection.connect", connect)
+        secrets = MagicMock()
+        secrets.resolve_str = AsyncMock(return_value=_PLAINTEXT)
+        target = PostgresRotationTarget(secrets=secrets, client=object(), role_pair=("app_a", "app_b"))  # type: ignore[arg-type]
+        target.bind_transport_guard(_ENFORCING)
+
+        with pytest.raises(CoreException) as caught:
+            await target.verify(
+                None, PendingCredential(ref=SecretRef(path="db/pending"), version=SecretVersion(token="v2"))
+            )
+
+        assert caught.value.details == {"target": "forze_postgres:rotation_verify", "rules": [PLAINTEXT]}
+        connect.assert_not_called()
+
     async def test_the_wake_listener_is_judged_before_it_connects(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:

@@ -847,3 +847,40 @@ class TestConfig:
     def test_rejects_empty_suffix(self) -> None:
         with pytest.raises(CoreException, match="suffix"):
             SecretRotator(target=_RecordingTarget(), pending_suffix="")
+
+
+# ....................... #
+
+
+class _GuardedTarget(_RecordingTarget):
+    """A target that opens its own verify connection and takes the scope's guard for it."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.bound: list[object] = []
+
+    def bind_transport_guard(self, guard: object) -> None:
+        self.calls.append("bind")
+        self.bound.append(guard)
+
+
+async def test_the_rotator_binds_the_scope_s_guard_before_a_verify() -> None:
+    from forze.application.contracts.deps import Deps
+    from forze.application.contracts.transport import TransportGuard, TransportGuardDepKey
+
+    guard = TransportGuard()
+    target = _GuardedTarget()
+    state = MockState()
+    registry = DurableFunctionRegistry()
+    rotator = SecretRotator(target=target, publish_spec=None)
+    rotator.register(registry)
+    durable_deps, _, _ = durable_kits_deps(registry=registry)
+    ctx = context_from_deps(
+        MockDepsModule(state=state)(), durable_deps, Deps.plain({TransportGuardDepKey: guard})
+    )
+    await _seed(ctx, "dsn-old")
+
+    await rotator.rotate_now(ctx, _REF)
+
+    assert target.calls.index("bind") < target.calls.index("verify")
+    assert target.bound and all(bound is guard for bound in target.bound)

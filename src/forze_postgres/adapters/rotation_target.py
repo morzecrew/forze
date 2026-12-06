@@ -45,12 +45,13 @@ from forze.application.contracts.secrets import (
     RotationTargetPort,
     SecretsPort,
 )
-from forze.application.contracts.transport import DEFAULT_TRANSPORT_GUARD
+from forze.application.contracts.transport import DEFAULT_TRANSPORT_GUARD, TransportGuard
 from forze.base.exceptions import exc
+from forze.base.primitives import OnceCell
 from forze.base.validators import require_bool_flags
 
 from ..kernel import transport
-from ..kernel.client import PostgresClient, PostgresClientPort, RoutedPostgresClient
+from ..kernel.client import PostgresClientPort
 
 # ----------------------- #
 
@@ -99,6 +100,11 @@ class PostgresRotationTarget(RotationTargetPort):
     establishment) — ``PostgresConfig.reconnect_timeout`` here, psycopg_pool's own
     default elsewhere. Set this to at least that wait so
     :attr:`apply_latency_bound` covers the statement's whole possible lifetime."""
+
+    _bound_guard: OnceCell[TransportGuard] = attrs.field(
+        factory=OnceCell, init=False, eq=False, repr=False
+    )
+    """The guard of the scope a rotation runs in, bound by the rotator."""
 
     # ....................... #
 
@@ -252,16 +258,30 @@ class PostgresRotationTarget(RotationTargetPort):
 
     # ....................... #
 
+    def bind_transport_guard(self, guard: TransportGuard) -> None:
+        """Judge a verify connection with *guard* when the client exposes no guard of its own."""
+
+        self._bound_guard.set(guard)
+
+    # ....................... #
+
+    def _verify_guard(self) -> TransportGuard:
+        """The guard the client's own connection was admitted with, else the bound one."""
+
+        own = getattr(self.client, "transport_guard", None)
+
+        if isinstance(own, TransportGuard):
+            return own
+
+        return self._bound_guard.peek() or DEFAULT_TRANSPORT_GUARD
+
+    # ....................... #
+
     async def verify(self, tenant_id: UUID | None, pending: PendingCredential) -> None:
         """Prove the pending DSN works: open a real connection and run ``SELECT 1``."""
 
         dsn = await self.secrets.resolve_str(pending.ref)
-        # Judged with the guard the client's own pool was admitted with.
-        guard = (
-            self.client.transport_guard
-            if isinstance(self.client, (PostgresClient, RoutedPostgresClient))
-            else None
-        ) or DEFAULT_TRANSPORT_GUARD
+        guard = self._verify_guard()
         dsn = transport.apply(dsn, guard.policy)
         guard.admit(transport.leg(dsn, target="forze_postgres:rotation_verify"))
 

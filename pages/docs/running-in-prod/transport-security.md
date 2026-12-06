@@ -26,6 +26,8 @@ another package is not judged yet, so `enforce` covers the packages above only.
 
 A client that is already open, such as one a test or an earlier step opened, is judged again by
 the guard each later `initialize` brings: the call raises where that guard refuses the open leg.
+A rotation check is judged with the guard its client was admitted with, read through any client
+that wraps it, else with the guard of the scope the rotation runs in.
 
 ## Postgres
 

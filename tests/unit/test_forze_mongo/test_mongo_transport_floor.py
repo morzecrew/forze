@@ -35,6 +35,7 @@ from forze_mongo.kernel.client import client as client_module
 
 _ENFORCING = TransportGuard(policy=TransportPolicy(enforce=True), production=True)
 _PLAINTEXT = "mongodb://app:pw-a41f@mongo-9921.example:27017/app"
+_PENDING = PendingCredential(ref=SecretRef(path="db/pending"), version=SecretVersion(token="v2"))
 
 
 def _driver(uri: str) -> tuple[bool, bool | None, bool | None] | None:
@@ -367,6 +368,49 @@ class TestWhereItIsAdmitted:
             )
 
         assert caught.value.details["target"] == "forze_mongo:rotation_verify"
+        built.assert_not_called()
+
+    async def test_a_client_that_wraps_another_lends_the_rotation_check_its_guard(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from forze_mongo.adapters import rotation_target as rotation_module
+
+        built = MagicMock()
+        monkeypatch.setattr(rotation_module, "AsyncMongoClient", built)
+        monkeypatch.setattr(client_module, "AsyncMongoClient", MagicMock())
+        secrets = MagicMock()
+        secrets.resolve_str = AsyncMock(return_value=_PLAINTEXT)
+        inner = MongoClient()
+        await inner.initialize("mongodb+srv://u:pw@cluster.example/app", db_name="app", transport_guard=_ENFORCING)
+
+        class Wrapper:
+            def __getattr__(self, name: str) -> Any:
+                return getattr(inner, name)
+
+        target = MongoRotationTarget(secrets=secrets, client=Wrapper(), user_pair=("app_a", "app_b"))  # type: ignore[arg-type]
+
+        with pytest.raises(CoreException) as caught:
+            await target.verify(None, _PENDING)
+
+        assert caught.value.details == {"target": "forze_mongo:rotation_verify", "rules": [PLAINTEXT]}
+        built.assert_not_called()
+
+    async def test_a_client_with_no_guard_leaves_the_rotation_check_the_bound_one(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from forze_mongo.adapters import rotation_target as rotation_module
+
+        built = MagicMock()
+        monkeypatch.setattr(rotation_module, "AsyncMongoClient", built)
+        secrets = MagicMock()
+        secrets.resolve_str = AsyncMock(return_value=_PLAINTEXT)
+        target = MongoRotationTarget(secrets=secrets, client=object(), user_pair=("app_a", "app_b"))  # type: ignore[arg-type]
+        target.bind_transport_guard(_ENFORCING)
+
+        with pytest.raises(CoreException) as caught:
+            await target.verify(None, _PENDING)
+
+        assert caught.value.details == {"target": "forze_mongo:rotation_verify", "rules": [PLAINTEXT]}
         built.assert_not_called()
 
 
