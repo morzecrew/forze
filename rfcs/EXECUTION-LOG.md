@@ -17250,3 +17250,254 @@ the proxy case of D-940 and the module-only shape of D-941. D-946's test pins a 
   `test_crypto_evidence.py::test_the_freeze_keeps_the_records_and_refuses_nothing_by_default`.
 - **RFC 0100 row 37, honored.** Only `unobservable` is used, and no free-text limitation is
   written (D-931, D-932).
+
+---
+
+# Unit 78 · RFC 0102 P2 — data-key budgets and the keyring benchmark
+
+Branch `feat/keyring-cache-p2`, no PR yet, after #1108 (Unit 69) and #1116 (Unit 75). §12's P2:
+the `DataKeyBudget` type and its aliases (§5.3) and the benchmark (§6). `Keyring(budget=...)` and
+`CryptoDepsModule(budget=...)` take it, the decrypt TTL bounds the tenant-to-key map as row 14
+says for P2, and `Keyring.budget` is readable (row 15). The benchmark is
+`tests/perf/test_forze_keyring_perf.py`. P3 is not built. Row 8 (`OPEN`) stays open, as the row
+itself says execution does not choose its numbers (D-969). Row 1, the one `LOCKED` row, is not
+touched. Release A holds: no default changes and no boot that worked before is refused
+(D-960, D-962). Nothing a deployment stores changes.
+
+**Drift count: 2.** Eleven entries, D-960 to D-970: eight `spec-gap`, two `drift`, one
+`irreducible`. Both drifts are defects of this branch's first build, found by
+tests written while building and fixed on the branch: a seal's read-back copy expired at the
+decrypt TTL from the key's fill, so a late seal under a decrypt TTL shorter than the encrypt TTL
+could not read its own write back (D-963); and the inline fill of a synchronous backend generated
+a fresh key whenever a scope's lookup had expired, so the decrypt TTL capped encrypt reuse there
+(D-965). The departures are D-960 (the aliases are not validated as a budget is, so they refuse
+nothing they took) and D-962 (`stream_max_chunks` has no default bound). Twenty-eight deliberate
+breaks, one per new check, were each committed first, applied with an asserted replacement, run,
+and restored with `git checkout --`; each failed at least one test. Every new test function failed
+before its change or under a break.
+
+## D-960 — The aliases refuse nothing they accepted before
+
+- **Touches:** row 6 (`ASSUMED`): "`max_dek_messages` and `dek_ttl_seconds` remain as aliases";
+  §5.3: "The aliases build a budget" and "Values are validated in `__attrs_post_init__`:
+  integers positive, TTLs above zero"; Release A: no boot that worked before is refused.
+- **Built:** `DataKeyBudget` validates what it is given and refuses a use, byte or chunk bound
+  under one and a TTL at or under zero with `configuration` `core.crypto.bad_data_key_budget`.
+  The aliases are mapped, not validated, because the keyring never checked them:
+  - a `max_dek_messages` under one becomes one. Both seal each value under a fresh key. The one
+    difference: `warm` under 0 raised `core.crypto.cache_purged` on every call, since its key
+    never had a use left, and under 1 it warms;
+  - a `dek_ttl_seconds` at or under zero becomes one microsecond, the shortest a `timedelta`
+    holds. Both expire a key once the clock moves;
+  - a `dek_ttl_seconds` that is NaN, infinite or past `timedelta.max` becomes no TTL. None of them
+    ever reached a deadline: NaN compares false and the others never arrive.
+- **Evidence:** `test_keyring_budget.py::test_a_use_alias_under_one_seals_each_value_under_a_fresh_key`
+  (red before the change: `warm` raised `cache_purged`),
+  `::test_a_ttl_alias_at_or_under_zero_expires_a_key_once_the_clock_moves` and
+  `::test_a_ttl_alias_past_any_deadline_never_expires_a_key`. Breaks: passing the use alias
+  through unmapped, dropping the microsecond floor, flooring no negative before `timedelta`, and
+  dropping the ceiling each failed a test, the first three with `bad_data_key_budget` or
+  `OverflowError` where the keyring used to build.
+- **Class:** `spec-gap`: §5.3 validates the aliases as a budget without noting that the keyring
+  accepted every value of them.
+- **Action:** departed from §5.3's validation for alias input only.
+- **Proposed row:** amend row 6, `ASSUMED`: the aliases map every value they took before (a use
+  bound under one to one, a TTL at or under zero to one microsecond, a TTL past any deadline to
+  none); `DataKeyBudget` validates what it is given. Validating the aliases too is a breaking
+  release's decision.
+
+## D-961 — Setting an alias means passing one, and the keyring reads them back from its budget
+
+- **Touches:** row 6 (`ASSUMED`): "setting an alias together with `budget` refuses with
+  `configuration`".
+- **Built:** the aliases default to `None` on `Keyring` and on `CryptoDepsModule`, so "set" means
+  passed, and passing either beside `budget` raises `configuration` `core.crypto.budget_and_alias`
+  when the keyring is built (for the module, when its `Deps` are). The check runs first in
+  `__attrs_post_init__`, before the keyring registers with a lockable backend. On the keyring the
+  alias names read back from the budget in force: `max_dek_messages` is `encrypt_max_uses`, and
+  `dek_ttl_seconds` is the longer of the two TTLs, `None` when either path has none, which is
+  §5.4's bound on how long a cached key stays live. Both read as before for every keyring built
+  without a budget. On the module the alias fields read `None` when unset, where
+  `max_dek_messages` read `2**20`; nothing in `src` reads them.
+- **Evidence:** `test_keyring_budget.py::test_a_budget_and_an_alias_together_are_refused`,
+  `::test_the_aliases_read_back_from_the_budget`, `::test_a_keyring_with_no_budget_keeps_today_s_bounds`;
+  `test_crypto_module.py::test_a_budget_and_an_alias_together_are_refused_when_the_deps_are_built`,
+  `::test_the_budget_is_forwarded`, and the existing `::test_keyring_cache_and_ttl_knobs_are_forwarded`,
+  unchanged. Breaks: never refusing, `max_dek_messages` a constant, the shorter TTL for
+  `dek_ttl_seconds`, `None` only when both TTLs are, and the module dropping `budget=` each failed
+  a test.
+- **Class:** `spec-gap`: row 6 does not say how a default-valued alias is told from a set one, or
+  what the alias names read once a budget can differ per path.
+- **Proposed row:** fold into row 6.
+
+## D-962 — `stream_max_chunks` has no default bound
+
+- **Touches:** §5.3's code block (`stream_max_chunks: int = 1 << 32`); row 7 (`ASSUMED`):
+  "Defaults stay at today's values"; §10 ("2^32 is a placeholder"); Release A.
+- **Built:** `stream_max_chunks: int | None = None`. Today nothing bounds a stream's chunks, and a
+  default of `2**32` would refuse a stream of more chunks, which a chunk size of 1 reaches past
+  4 GiB, where none is refused now. Set, it is validated like the other bounds.
+- **Evidence:** `test_data_key_budget.py::test_the_defaults_are_the_keyring_s_own` pins every
+  default; `test_keyring_budget.py::test_a_stream_is_refused_at_the_chunk_past_its_bound` and
+  `::test_each_stream_seals_up_to_its_chunk_bound` the bound when set.
+- **Class:** `spec-gap`: §5.3's default and row 7 disagree.
+- **Action:** departed from §5.3's default, following row 7.
+- **Proposed row:** amend row 7, `ASSUMED`: `stream_max_chunks` defaults to no bound; `2**32`
+  stays a §10 placeholder for P3.
+
+## D-963 — A seal's read-back copy first expired from the fill, and late seals lost it
+
+- **Touches:** §5.3: "The decrypt cache keeps a retired key until `decrypt_ttl` or eviction, so a
+  read-after-write still hits"; D-715 (each seal seeds its own scope) and D-718 (a seed expires
+  with the active key).
+- **Built:** the first build carried D-718 over as "the decrypt TTL counted from the key's fill".
+  Under a decrypt TTL shorter than the encrypt TTL, every seal after that point left a copy that
+  had already expired, so a write path that decodes the rows it just wrote with no pre-pass (the
+  path D-715 names) raised `cipher_not_warm` while the key still sealed. Fixed in commit
+  `6a162421e` by D-964's rule.
+- **Evidence:** `test_keyring_budget.py::test_a_short_decrypt_ttl_drops_opened_keys_while_the_active_key_seals_on`
+  (a seal at 11 under a decrypt TTL of 10 reads back) and
+  `::test_each_scope_reads_its_write_back_for_the_decrypt_ttl_from_its_seal`, both paths, all
+  four red against the first build.
+- **Class:** `drift`: §5.3 promises the read-after-write, and the first build broke it.
+
+## D-964 — A read-back copy lives the decrypt TTL from its seal, capped at the longer TTL from the fill
+
+- **Touches:** §5.3 (as in D-963); §5.4: "The bound is the longer of the two TTLs"; D-718.
+- **Built:** a copy a seal leaves expires at the earlier of its own seal plus the decrypt TTL and
+  the key's fill plus the longer of the two TTLs (`None` when either path has none). A present
+  copy is left as it is, as D-715 has it. With one TTL on both paths the cap is the key's own
+  deadline, so D-718 is unchanged. The cap keeps §5.4's bound: no plaintext data key stays cached
+  longer than the longer TTL after the key backend was last asked. It can end a copy sooner than
+  "`decrypt_ttl`" after a late seal, which §5.3 does not measure from any point; the immediate
+  read-after-write still hits.
+- **Evidence:** `test_keyring_budget.py::test_no_read_back_copy_outlives_the_longer_ttl_from_the_fill`
+  (encrypt TTL 10, decrypt TTL 5: a seal at 8 reads back at 9 and not at 11, both paths), and
+  the existing `test_keyring_lifecycle.py::test_a_scope_seeded_from_a_cached_key_loses_the_entry_when_the_key_expires`.
+  Breaks: taking the cap for the seal's own deadline, dropping the cap, and the shorter TTL as
+  the cap each failed a test.
+- **Class:** `spec-gap`: §5.3 and §5.4 each bound a copy, from different points.
+- **Proposed row:** none; amend §5.1's seeding sentence, as D-715 and D-718 propose, to "each seal
+  seeds its own scope for the decrypt TTL, never past the longer TTL from the fill".
+
+## D-965 — The inline fill reused no cached key, so the decrypt TTL capped encrypt reuse there
+
+- **Touches:** §4 Goals: "Encrypt reuse and decrypt residency are bounded separately"; row 14
+  (`ASSUMED`): the tenant-to-key map expires with the decrypt TTL.
+- **Built:** with a fully synchronous backend (a sync KMS and a sync directory: the mock, or
+  `LocalKeyManagement` with a static directory) `encrypt_sync` fills a miss inline. That fill
+  resolved the key again and always generated a data key. With one TTL the scope's lookup and
+  the key expired together, so this never showed; once the lookup expires with the decrypt TTL
+  alone, a sync seal past it dropped a usable active key. Fixed in commit `550b68169`: the fill
+  takes a cached key the seal fits under, counted as a hit, and retires one it does not fit,
+  counted in `budget_rotations`. The fill had never counted that retirement, with one TTL too.
+- **Evidence:** the `[sync]` cases of `test_keyring_budget.py::test_a_short_decrypt_ttl_drops_opened_keys_while_the_active_key_seals_on`
+  and `::test_each_scope_reads_its_write_back_for_the_decrypt_ttl_from_its_seal`, red against the
+  first build with two data keys generated; `::test_a_sync_seal_whose_lookup_expired_with_its_key_counts_the_key_it_retires`,
+  red with no rotation counted. Breaks: never reusing and never counting each failed a test.
+- **Class:** `drift`: the Goals bound the two paths apart, and the first build tied them on this
+  path. The missed count is older than this RFC.
+
+## D-966 — `warm` cannot reserve bytes, so a sync seal crossing the byte bound meets a cold cache
+
+- **Touches:** §5.3: "`warm()` still does not consume" and the byte bound; D-721 (a pre-pass
+  returns once the sync call after it would hit).
+- **Built:** `warm` checks that the active key has one more use and its TTL, and counts no bytes,
+  since it cannot know the size of the values to come. A sync seal whose value would cross
+  `encrypt_max_bytes` retires the key; under a backend that cannot fill inline it then raises
+  `cipher_not_warm` until the next `warm`, as the use bound already did when a batch ran past it.
+  The write gateways warm once before encoding a batch, and the search snapshot warms again on
+  that error. The
+  docstrings of `warm` and `encrypt_sync` say so.
+- **Evidence:** `keyring.py` `warm` (`self._fits(active, 0)`) and `encrypt_sync`; the byte-bound
+  tests run the sync path under the local backend, which fills inline.
+- **Class:** `spec-gap`.
+- **Proposed row:** none for P2, where every bound is opt-in and the defaults are unchanged.
+  **For P3:** a preset that requires finite uses or bytes meets this on every synchronous batch
+  larger than one key's budget. At `2**16` uses, a `create_many` of 10,000 rows with seven
+  encrypted fields is 70,000 sync seals after one `warm`. P3 needs either numbers above the
+  largest sync batch or a codec that warms again mid-batch.
+
+## D-967 — The refusals' codes
+
+- **Touches:** §5.3: "refuses with `configuration`", "`encrypt_stream` refuses past
+  `stream_max_chunks`" (no code), and the proposed `core.crypto.value_over_budget`.
+- **Built:** `core.crypto.bad_data_key_budget` (`configuration`) for a bound that admits nothing,
+  and `core.crypto.budget_and_alias` (`configuration`) for a budget beside an alias. A value
+  longer than `encrypt_max_bytes` raises `validation` `core.crypto.value_over_budget` on `encrypt`
+  and `encrypt_sync` before the key is looked up, so no directory read and no KMS call. A stream
+  reaching one chunk past `stream_max_chunks` raises the same code at that chunk, after its header
+  and earlier chunks were yielded, since a stream's length is unknown up front.
+- **Evidence:** `test_data_key_budget.py::test_a_bound_that_admits_nothing_is_refused`;
+  `test_keyring_budget.py::test_a_value_longer_than_the_byte_bound_is_refused_before_any_kms_call`
+  (both paths), `::test_a_value_longer_than_the_byte_bound_reads_no_key`,
+  `::test_a_stream_is_refused_at_the_chunk_past_its_bound`. Breaks on each check failed a test.
+- **Class:** `spec-gap`.
+- **Proposed row:** none; a stream past its bound shares `value_over_budget`.
+
+## D-968 — `Keyring.budget` is readable, and the evidence records do not carry it
+
+- **Touches:** row 15 (`ASSUMED`): "The keyring exposes its budget"; §5.6: "`Keyring.budget` is
+  readable as an input to RFC 0100's evidence. This RFC adds no posture rule"; D-706, which left
+  the budget to P2; D-890 (the keyring reports its own records).
+- **Built:** `Keyring.budget` returns the budget in force, given or built from the aliases. The
+  keyring's `crypto.keyring/*` records are unchanged: putting the budget in them would give a
+  requirement something to judge, which is the posture rule this RFC leaves to RFC 0100's
+  presets. `DataKeyBudget` holds no key backend and no AEAD, so it reports nothing itself.
+- **Evidence:** `test_keyring_budget.py::test_the_aliases_read_back_from_the_budget`;
+  `test_crypto_assurance_wiring.py::TestTheFreezeCollectsEvidence::test_a_budgeted_keyring_reads_the_same_over_the_module_and_its_built_deps`
+  (the same findings and the same records over `DepsRegistry.from_modules(m)` and
+  `DepsRegistry.from_deps(m())` with a budget set).
+- **Class:** `spec-gap`: §5.6 says "readable", not where.
+- **Proposed row:** fold into row 15: the budget is a property of the keyring, outside its
+  evidence records until a preset reads it.
+
+## D-969 — Row 8 stays open; the benchmark records the cost side
+
+- **Touches:** row 8 (`OPEN`): "Settled by the §6 benchmark and an external cryptographic review
+  ... Execution does not choose them"; §10.
+- **Built:** no number is chosen and no default moves. The steady-load scenarios measured, on one
+  developer machine (i7-11700KF, Python 3.14.8, `cryptography` 50.0.2), `2**18` seals spread
+  evenly over ten virtual minutes, with a reader in another process opening every 64th value as
+  it is written and the first value again each time:
+
+  | Budget | KMS generate | KMS unwrap (reader) | Seal p50 / p95 / p99 |
+  | --- | --- | --- | --- |
+  | `2**20` uses, no TTL | 1 | 1 | 3.6 / 4.1 / 4.8 µs |
+  | `2**20` uses, 5 min TTLs | 2 | 3 | 3.8 / 4.2 / 4.9 µs |
+  | `2**16` uses, no TTL | 4 | 4 | 3.7 / 4.0 / 4.7 µs |
+  | `2**16` uses, 5 min TTLs | 4 | 5 | 3.8 / 4.2 / 4.8 µs |
+
+  The KMS requests are the local backend's, so they cost microseconds here. A network KMS adds
+  its round trip to the seal or open that misses, a few per ten minutes at these rates. The
+  hot path, with tuple cache keys: a sync seal of 64 bytes at p50 3.7 µs and an open at 2.7 µs;
+  a field batch decrypt of two fields per row at 9.2 ms for 1,000 rows and 97 ms for 10,000.
+- **Evidence:** `tests/perf/test_forze_keyring_perf.py::test_keyring_kms_requests_under_steady_load`
+  asserts the four request counts; the percentiles are in each benchmark's `extra_info`.
+- **Class:** `irreducible`: the numbers need a security target, which no design here sets.
+- **Action:** decided: ship the information, not the numbers.
+
+## D-970 — The load scenarios stay out of the perf gate, and the A/B against main ran locally
+
+- **Touches:** §6: "A new `tests/perf/test_forze_keyring_perf.py`, measured with the
+  repository's interleaved A/B gate against the merge-base".
+- **Built:** the hot path and the batch decrypt carry `perf_gate`. The steady-load scenarios do
+  not: each is one round of about a second whose result is a count, which the test asserts, not a
+  time to compare. A new file has no baseline at its merge-base, which the CI gate reports as
+  head-only, so the A/B was run here: three interleaved rounds of the hot path and the batch
+  decrypt over this branch's source and `origin/main`'s, compared by `tests/perf/gate_compare.py`
+  (median of per-round minimums): seal +2.0%, open +0.7%, 1,000 rows +0.7%, 10,000 rows +2.1%,
+  all under the 15% bar.
+- **Evidence:** `tests/perf/test_forze_keyring_perf.py`; the comparator's output above.
+- **Class:** `spec-gap`: the gate compares files the merge-base has.
+- **Proposed row:** none.
+
+## Close-out: `LOCKED` rows
+
+- **Row 1, honored.** P2 changes no scope rule: the budget bounds lifetimes and counts, and every
+  key-id check runs as #1108 left it. The scope battery passes unchanged:
+  `test_keyring_scope.py`, `test_decrypt_scope_census.py`.
+- **Release A, honored.** Every default is today's (`test_data_key_budget.py::test_the_defaults_are_the_keyring_s_own`,
+  `test_keyring_budget.py::test_a_keyring_with_no_budget_keeps_today_s_bounds`). The new
+  refusals need a new argument: a `DataKeyBudget`, or one beside an alias. The aliases refuse
+  nothing they took (D-960). No stored shape changes.
