@@ -17720,13 +17720,13 @@ the httpx legs (`forze_http`, `forze_inference/http`, `forze_identity`), `PyJWKC
 redis-py, aiobotocore (AWS KMS), gRPC (GCP and Yandex Cloud KMS) and hvac (Vault). §6's TLS peer
 harness in `tests/support/tls_peer.py`, the Postgres, MongoDB and Redis integration legs, §7's
 posture section and the new `transport-security.md` page. Rows 1 and 2 (`LOCKED`) are honored;
-seventeen builds departed from them and were fixed on the branch to match (D-904, D-947 to D-949,
-D-951 to D-956, D-978 to D-981, D-983 to D-985), and no row was changed. Of the `OPEN` rows, row 24
+twenty-three builds departed from them and were fixed on the branch to match (D-904, D-947 to
+D-949, D-951 to D-956, D-978 to D-981, D-983 to D-985, D-988 to D-993), and no row was changed. Of the `OPEN` rows, row 24
 is settled here (D-925); rows 8, 18 and 19 are left open, each with an entry saying why (D-926 to D-928).
 
-**Drift count: 19.** Fifty-one entries, D-900 to D-928, D-947 to D-959 and D-978 to D-986 (D-930 to
-D-946 are Unit 77's, D-960 to D-977 Unit 78's): twenty-five `spec-gap`, seven `discovery`, nineteen
-`drift`. The first drift is the undetermined
+**Drift count: 25.** Fifty-seven entries, D-900 to D-928, D-947 to D-959, D-978 to D-986 and D-988
+to D-993 (D-930 to D-946 are Unit 77's, D-960 to D-977 Unit 78's): twenty-five `spec-gap`, seven
+`discovery`, twenty-five `drift`. The first drift is the undetermined
 rule skipping every loopback and Unix leg, so a local leg that is TLS with an unknown chain,
 hostname check or floor met the floor, against rows 1 and 12; it was found in a pass over the guard
 while writing this log and fixed on the branch (D-904). The other four were raised by a review of
@@ -17735,7 +17735,7 @@ pymongo splits on the first `?`, so an SRV string's `tls=false` or `tlsInsecure=
 and was admitted (D-947), and a host with a port and a query failed to parse in report mode (D-948).
 The libpq reader folded a host list into one channel, so a loopback first address hid a remote host
 and a socket beside a remote host read as encrypted (D-949). A policy-built httpx context dropped
-the `SSL_CERT_FILE` or `SSL_CERT_DIR` httpx trusts (D-950). Fourteen more came after the PR opened.
+the `SSL_CERT_FILE` or `SSL_CERT_DIR` httpx trusts (D-950). Twenty more came after the PR opened.
 A review of the PR found four: a client already open escaped a later step's guard (D-951), a
 served-model path given as a full URL went anywhere (D-955), a rotation check behind a wrapping
 client took the default guard (D-956), and Vault ignored the policy's CA file (D-957). A second
@@ -17747,7 +17747,12 @@ client opened before the runtime kept the default guard (D-979), a routed client
 clients built under a replaced guard (D-980), a rotation check let the client's default guard
 outrank the scope's (D-981), a factory two scopes share kept one scope's guard (D-983), the AWS
 reader skipped the profile's endpoint (D-984), and a host a service file may set read as TCP
-(D-985). The discoveries are libraries that do
+(D-985). A third review of the PR found six: a local leg GSSAPI may carry lost the facts of the TLS
+it asks for, which D-988 records as a correction of row 1's close-out, a false MongoDB topology
+option read as set (D-989), a failed eviction left a guard change unfinished (D-990), a replaced
+target kept its tenant clients (D-991), a routed client started early kept the default guard
+(D-992), and a closed client dropped its services' guard (D-993). The discoveries are
+libraries that do
 not behave as §5.4 assumed: httpx keeps the environment's proxies when the context goes on the
 client (D-909), pymongo opens a CA file when it validates options (D-919), redis-py adds a CA file
 to the system's roots (D-921), aiobotocore refuses the `ssl_context` connector argument §5.4
@@ -17789,6 +17794,8 @@ guards compared by value, the two breaks that admit with the first guard alone s
 all 27: the tests' client guard equalled the default and was dropped, leaving the scope's first. A
 reporting client guard was added (`test: pin both guards on a pending credential the client also
 guards`), and both breaks then failed it.
+
+The third review's fixes added 16 breaks, and each failed a test.
 
 ## D-900 — The runtime binds the guard only from its posture
 
@@ -18542,6 +18549,115 @@ guards`), and both breaks then failed it.
 - **Class:** `discovery`.
 - **Proposed row:** none.
 
+## D-988 — Correction: a declared local leg GSSAPI may carry is held to the TLS it asks for
+
+- **Touches:** row 1 (`LOCKED`); corrects close-out row 1's claim that "an unknown fact is a
+  finding on every leg that may be TLS (D-904)", and D-986's "leaves the TLS facts undetermined
+  where it is not `disable`".
+- **Built:** D-986 dropped every TLS fact where GSSAPI may carry a leg. On a loopback leg that
+  meant one that may be plaintext with nothing known, which a matching `LocalLeg` admits (D-903),
+  so `host=127.0.0.1 gssencmode=prefer sslmode=require` was admitted with no finding while the
+  same string with `gssencmode=disable` was refused for its unverified hostname and its unknown
+  chain. Raised by a third review of the PR. Fixed in `fix(postgres): judge the TLS a
+  GSSAPI-capable local leg asks for`: only whether the leg is TLS is undetermined there, and the
+  chain, hostname and floor facts of the `sslmode` it asks for are kept. A remote leg stays
+  undetermined, as D-986 built it. Settled: a `LocalLeg` still admits a leg whose encryption is
+  unknown, since it admits a plaintext one, but every fact known of the TLS such a leg asks for is
+  judged. The claim as it holds: an unknown fact is a finding on a leg known to be TLS or not
+  local; a local leg that may not be TLS is judged by its declaration and by the facts known of
+  the TLS it asks for. A leg on libpq before 14 with no `ssl_min_protocol_version` has no known
+  floor, so a declared one GSSAPI may carry is admitted where `gssencmode=disable` would leave it
+  undetermined. The D-986 test `test_a_leg_gssapi_may_carry_has_no_tls_facts` is now
+  `test_a_leg_gssapi_may_carry_is_undetermined`.
+- **Evidence:** `src/forze_postgres/kernel/transport.py:210`,
+  `src/forze/application/contracts/transport/guard.py:103`;
+  `test_postgres_transport_floor.py::TestTheLeg::test_a_declared_local_leg_gssapi_may_carry_is_held_to_the_tls_it_asks_for`
+  (`prefer`, `require` and `verify-ca` failed before the fix).
+- **Class:** `drift`.
+- **Proposed row:** none.
+
+## D-989 — A false MongoDB topology option is read as pymongo's client reads it
+
+- **Touches:** row 2 (`LOCKED`); D-947; D-948.
+- **Built:** the reader parsed a string unvalidated, so pymongo's topology checks saw
+  `directConnection=false`, `loadBalanced=false` or `srvMaxHosts=0` as a set string and refused a
+  multi-host string `AsyncMongoClient` accepts: a client failed to initialize, and a rotation
+  halted before `updateUser`, in report mode too. Raised by a third review of the PR for
+  `directConnection`; `loadBalanced` and `srvMaxHosts` were found with it. Fixed in `fix(mongo):
+  read a false topology option as pymongo's client does`: the options are split off at the first
+  `?` as pymongo does, and its checks run on the values its client validates, a boolean exactly
+  `true` or `false`, an integer, and any other spelling dropped. No file is opened.
+- **Evidence:** `src/forze_mongo/kernel/transport.py:45`, `:63`, `:81`;
+  `test_mongo_transport_floor.py::TestTheLeg::test_a_topology_is_refused_exactly_where_pymongo_refuses_it`,
+  which compares the reader with `AsyncMongoClient(connect=False)` on 26 strings (nine failed
+  before the fix), `::TestWhereItIsAdmitted::test_apply_reaches_a_replica_set_that_is_not_direct`
+  (failed before the fix).
+- **Class:** `drift`.
+- **Proposed row:** none.
+
+## D-990 — A guard change an eviction cut short is finished by a retry
+
+- **Touches:** row 1 (`LOCKED`); D-980.
+- **Built:** a routed client stored a new guard before evicting the tenant clients built under the
+  old one, so where an eviction raised partway, a retried startup with the same guard saw no change
+  and served the tenants left cached. Raised by a third review of the PR. Fixed in `fix(tenancy):
+  let a retried startup finish dropping stale clients`: a change marks the cache stale, and the
+  mark clears only once every tenant client is evicted.
+- **Evidence:** `src/forze/application/contracts/tenancy/routed_client_base.py:179`;
+  `test_transport_binding.py::TestRoutedClients::test_a_retry_finishes_a_change_of_guard_an_eviction_cut_short`
+  (failed before the fix).
+- **Class:** `drift`.
+- **Proposed row:** none.
+
+## D-991 — A routed client drops tenant clients built under a replaced target
+
+- **Touches:** row 1 (`LOCKED`); D-980.
+- **Built:** a routed client built without a target judges its tenants under its class's, and its
+  step may name one later. With the same guard, that startup kept the tenant clients admitted under
+  the class's target, so one an exemption of that target admitted was served under a target no
+  exemption names. Raised by a third review of the PR. Fixed in `fix(tenancy): drop tenant clients
+  built under a target since replaced`: a change of the target its legs are judged under evicts
+  them, as a new guard does.
+- **Evidence:** `src/forze/application/contracts/tenancy/routed_client_base.py:176`;
+  `test_transport_binding.py::TestRoutedClients::test_a_target_the_step_gives_drops_the_clients_built_under_the_class_s`
+  (failed before the fix).
+- **Class:** `drift`.
+- **Proposed row:** none.
+
+## D-992 — A routed client started before the runtime takes the runtime's guard
+
+- **Touches:** row 1 (`LOCKED`); D-979.
+- **Built:** D-979 gave an `HttpClient` opened before the runtime the runtime's guard when its
+  static services are judged, and left a `RoutedHttpClient` started that way on the report-only
+  default, so its tenants only reported a static service's plaintext URL under enforce. Raised by
+  a third review of the PR. Fixed in `fix(http): bind a routed client started early to the
+  runtime's guard`: the static-service step binds it with `adopt_transport`, the binding half of
+  `startup`, which drops tenant clients built under another guard and starts nothing.
+- **Evidence:** `src/forze/application/contracts/tenancy/routed_client_base.py:152`,
+  `src/forze_http/execution/deps/module.py:44`;
+  `test_http_transport_floor.py::TestStaticServices::test_a_routed_client_started_before_the_runtime_takes_the_runtime_s_guard`
+  (failed before the fix).
+- **Class:** `drift`.
+- **Proposed row:** none.
+
+## D-993 — The latest guard an `HttpClient` is given governs, open or closed
+
+- **Touches:** row 1 (`LOCKED`); D-951; D-979.
+- **Built:** `admit_service` applied its guard on an open client, but on a closed one kept only
+  the URL, so a later `initialize` without a guard judged the service under the report-only
+  default. Raised by a third review of the PR. Fixed in `fix(http): open a closed client under
+  the guard its services got`, which settles one rule for both: the latest guard either call
+  brings governs every leg from then on, and a call that brings none changes nothing. A closed
+  client keeps the guard `admit_service` gave it and opens under it unless `initialize` brings
+  its own, and closing drops it.
+- **Evidence:** `src/forze_http/kernel/client/client.py:419`, `:551`, `:593`;
+  `test_http_transport_floor.py::TestStaticServices::test_a_closed_client_opens_under_the_guard_its_service_was_declared_with`,
+  `::test_it_admits_every_destination_with_that_guard` (both failed before the fix),
+  `::test_a_guard_the_opening_call_brings_governs_in_its_place`,
+  `::test_a_closed_client_opens_again_under_no_guard_it_held_before`.
+- **Class:** `drift`.
+- **Proposed row:** none.
+
 ## Close-out: `LOCKED` rows
 
 - **Row 1, honored.** In production under enforce, a leg is refused unless it is TLS with chain
@@ -18563,7 +18679,10 @@ guards`), and both breaks then failed it.
   under a replaced guard, a pending credential under the client's default guard, or a leg under a
   guard another scope bound (D-978 to D-981, D-983). Two legs stay outside the runtime's posture by
   design and are reported, never refused: a VK or Telegram code exchange called without
-  `transport_guard` (D-959), and `forze schema`, which runs without a runtime (D-918).
+  `transport_guard` (D-959), and `forze schema`, which runs without a runtime (D-918). D-988
+  corrects this row's claim about unknown facts for a declared local leg GSSAPI may carry, and
+  D-990 to D-993 close a guard change cut short, a replaced target, a routed client started early
+  and a closed `HttpClient`.
 - **Row 2, honored.** Every leg is derived by its package's adapter from the effective settings
   (string, environment, client options), never from a scheme rule in the posture;
   `RequireHttps` is untouched: the `leg` functions in each `kernel/transport.py` and their
