@@ -831,17 +831,17 @@ def test_a_slow_key_lookup_does_not_replace_a_later_one_that_was_evicted() -> No
 
 def test_a_slow_key_lookup_does_not_replace_a_later_one_that_expired() -> None:
     async def scenario() -> None:
-        directory = _Directory(key_ref=KeyRef(key_id="cmk", version="v1"), delay=3 * _DELAY)
-        ring = _ring(directory=directory, dek_ttl_seconds=_DELAY)
+        directory = _Directory(key_ref=KeyRef(key_id="cmk", version="v1"), delay=5 * _DELAY)
+        ring = _ring(directory=directory, dek_ttl_seconds=3 * _DELAY)
 
-        slow = asyncio.create_task(ring.encrypt(b"a", tenant=None))  # reads v1, answers at 3
+        slow = asyncio.create_task(ring.encrypt(b"a", tenant=None))  # reads v1, answers at 5
         await asyncio.sleep(_DELAY / 2)
         directory.key_ref, directory.delay = KeyRef(key_id="cmk", version="v2"), 0.0
-        await ring.encrypt(b"b", tenant=None)  # reads v2 at once, fresh until 1.5
-        await asyncio.sleep(1.5 * _DELAY)
+        await ring.encrypt(b"b", tenant=None)  # reads v2 at 0.5, fresh until 3.5
+        await asyncio.sleep(2.5 * _DELAY)
 
         with pytest.raises(CoreException):
-            ring.encrypt_sync(b"c", tenant=None)  # finds the v2 answer expired and drops it
+            ring.encrypt_sync(b"c", tenant=None)  # at 4, finds the v2 answer expired and drops it
 
         assert unpack_envelope(await slow).key_version == "v1"
 
