@@ -15,7 +15,7 @@ leg is read from, the settings it treats as verification off, and how to make it
 | `forze_cli` | `forze schema` | `forze_cli:schema` |
 | `forze_mongo` | clients, tenant clients, rotation checks | `forze_mongo:MongoClient`, `forze_mongo:rotation_verify` |
 | `forze_redis` | clients, tenant clients | `forze_redis:RedisClient` |
-| `forze_http` | services, tenant services, and each request or redirect that leaves its base URL | `http_service:<name>`, `forze_http:HttpClient` |
+| `forze_http` | services, tenant services, and each request or redirect that leaves its base URL | `http_service:<name>`, `forze_http:HttpClient`, `forze_http:RoutedHttpClient` |
 | `forze_inference` | HTTP model endpoints, tenant endpoints | `forze_inference:InferenceHttpClient` |
 | `forze_identity` | OIDC discovery, JWKS, token introspection, whoami, code exchange, VK profile lookups | `forze_identity:<component>`, such as `forze_identity:jwks` |
 | `forze_kms` | AWS, GCP and Yandex Cloud KMS clients | `forze_kms:AwsKmsClient`, `forze_kms:GcpKmsClient`, `forze_kms:YcKmsClient` |
@@ -85,6 +85,9 @@ that wraps it, else with the guard of the scope the rotation runs in.
 
 ## HTTP, identity providers and served models
 
+- **Targets:** a static service, and a tenant service with its own `secret_ref_for_tenant`, under
+  `http_service:<name>`. A tenant service on the shared `RoutedHttpClient`, and a request or
+  redirect that leaves an admitted base URL, under the client's own target.
 - **Read from:** the URL's scheme, and whether an environment proxy (`HTTPS_PROXY` and the like)
   carries it. A request or redirect that leaves an admitted base URL is judged as its own leg,
   and so is a served-model request to another scheme, host or port.

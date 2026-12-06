@@ -23,7 +23,7 @@ from forze.application.contracts.transport import (
 from forze.application.contracts.transport import guard as guard_module
 from forze.application.execution import Exempt, ProductionPosture, build_runtime
 from forze.base.exceptions import CoreException
-from forze_http import http_lifecycle_step
+from forze_http import HttpClientDepKey, http_lifecycle_step
 from forze_http.execution.deps.configs import HttpServiceConfig
 from forze_http.execution.deps.factories import ConfigurableHttpService
 from forze_http.execution.deps.module import HttpDepsModule
@@ -187,6 +187,25 @@ class TestTheClient:
 
 
 class TestDestinations:
+    async def test_a_request_leaving_a_service_s_base_url_is_judged_under_the_client_s_target(
+        self,
+    ) -> None:
+        guard = TransportGuard(
+            policy=TransportPolicy(enforce=True), production=True, exempt=frozenset({"http_service:billing"})
+        )
+        client = HttpClient()
+        client.admit_service("http://billing.example", target="http_service:billing")
+        await client.initialize(transport_guard=guard, transport_target="forze_http:h")
+
+        try:
+            with pytest.raises(CoreException) as caught:
+                await client.request("GET", "http://billing-mirror.example/x")
+
+        finally:
+            await client.close()
+
+        assert caught.value.details == {"target": "forze_http:h", "rules": [PLAINTEXT]}
+
     async def test_an_off_route_plaintext_url_and_a_redirect_to_one_are_judged(
         self, spy: MagicMock
     ) -> None:
@@ -468,6 +487,28 @@ class TestRoutedTenants:
         assert isinstance(routed, RoutedHttpClient)
         assert routed.transport_guard is guard
         assert routed.leg_target == "http_service:ledger"
+
+    async def test_a_tenant_service_on_the_shared_client_is_judged_under_the_client_s_target(
+        self,
+    ) -> None:
+        shared = RoutedHttpClient(
+            secrets=MagicMock(), secret_ref_for_tenant={}, tenant_provider=lambda: None
+        )
+        await shared.startup(transport_guard=_enforcing(), transport_target="forze_http:http")
+        ctx = MagicMock()
+        ctx.deps.provide.side_effect = lambda key, **kwargs: (
+            shared if key is HttpClientDepKey else MagicMock()
+        )
+        spec = MagicMock()
+        spec.name = "ledger"
+
+        resolved = ConfigurableHttpService(
+            config=HttpServiceConfig(tenant_aware=True)
+        )._resolve_client(ctx, spec)
+        derived = shared.transport_leg(HttpRoutingCredentials(base_url="https://tenant.example"))
+
+        assert resolved is shared
+        assert derived.target == "forze_http:http"
 
 
 

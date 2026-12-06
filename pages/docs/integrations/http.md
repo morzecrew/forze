@@ -235,10 +235,15 @@ The details stay on the exception for your code; a client sees none of them.
 
 ## Notes
 
-- **Transport floor.** Each service, tenant service and request leaving its base URL is judged under `http_service:<name>`; [HTTP](../running-in-prod/transport-security.md#http-identity-providers-and-served-models) lists what passes.
+- **Transport floor.** A static service and a tenant service with its own
+  `secret_ref_for_tenant` are judged under `http_service:<name>`. A tenant service on the shared
+  `RoutedHttpClient`, and a request or redirect that leaves an admitted base URL, are judged under
+  the client's own target, such as `forze_http:<step id>`;
+  [HTTP](../running-in-prod/transport-security.md#http-identity-providers-and-served-models)
+  lists what passes.
 - A service is either static (`base_url`) or per-tenant — `tenant_aware=True`
   forbids a static `base_url` (it comes from secrets) and requires
-  `secret_ref_for_tenant`.
+  `secret_ref_for_tenant`, or a `RoutedHttpClient` registered at `HttpClientDepKey`.
 - `HttpAuthConfig` covers `bearer`, `api_key`, custom-`header`, and `basic` auth. The
   `basic` kind takes `username` and `password` and sends the RFC 7617 header; declare one
   half without the other and wiring is refused, because sending no header at all would
