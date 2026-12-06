@@ -338,6 +338,43 @@ async def test_a_use_alias_under_one_seals_each_value_under_a_fresh_key(uses: in
     assert len({unpack_envelope(blob).wrapped_dek for blob in sealed}) == 2
 
 
+# A key sealed while ``uses < max_dek_messages``: the keys six seals took before the budget.
+_USE_ALIAS_KEYS = [
+    (1.5, 2, 3),
+    (2.0, 2, 3),
+    (2.5, 3, 2),
+    (float("nan"), 1, 6),  # ``uses < nan`` never held, so each key sealed once
+    (float("inf"), 2**63 - 1, 1),
+    (1e300, 2**63 - 1, 1),
+    (0, 1, 6),
+    (-3, 1, 6),
+    (float("-inf"), 1, 6),
+    (True, 1, 6),
+]
+
+
+@pytest.mark.parametrize("path", ["async", "sync"])
+@pytest.mark.parametrize("how", ["init", "setter"])
+@pytest.mark.parametrize(("value", "bound", "keys"), _USE_ALIAS_KEYS, ids=repr)
+async def test_a_use_alias_of_any_number_keeps_the_keys_it_took(
+    value: Any, bound: int, keys: int, how: str, path: str
+) -> None:
+    if how == "init":
+        ring = _ring(max_dek_messages=value)
+
+    else:
+        ring = _ring()
+        ring.max_dek_messages = value
+
+    for _ in range(6):
+        await ring.warm(None)
+        await _seal(ring, path, b"a")
+
+    assert ring.max_dek_messages == bound
+    assert type(ring.max_dek_messages) is int
+    assert ring.stats().data_keys_generated == keys
+
+
 @pytest.mark.parametrize("seconds", [0.0, -1.0, -1e30, float("-inf")])
 def test_a_ttl_alias_at_or_under_zero_expires_a_key_at_once(seconds: float) -> None:
     async def scenario() -> None:

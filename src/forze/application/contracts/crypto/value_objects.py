@@ -112,6 +112,9 @@ class DataKeyBudget:
     a single value longer than the byte bound, and a stream's chunk past its bound, are
     refused. A short :attr:`decrypt_ttl` beside a long :attr:`encrypt_ttl` keeps unwrapped
     keys briefly while one active key seals many values.
+
+    Each count is an ``int`` of at least one (not a ``bool``) and each TTL a positive
+    ``timedelta``; anything else is refused with ``core.crypto.bad_data_key_budget``.
     """
 
     encrypt_max_uses: int = 1 << 20
@@ -140,23 +143,34 @@ class DataKeyBudget:
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
-        if self.encrypt_max_uses < 1:
-            raise exc.configuration(
-                f"DataKeyBudget encrypt_max_uses must be at least 1, got {self.encrypt_max_uses}",
-                code="core.crypto.bad_data_key_budget",
-            )
-
         for name, bound in (
+            ("encrypt_max_uses", self.encrypt_max_uses),
             ("encrypt_max_bytes", self.encrypt_max_bytes),
             ("stream_max_chunks", self.stream_max_chunks),
         ):
-            if bound is not None and bound < 1:
+            if bound is None and name != "encrypt_max_uses":
+                continue
+
+            # A float would bound at its ceiling and NaN at nothing; ``bool`` is an ``int``.
+            if isinstance(bound, bool) or not isinstance(bound, int):
+                raise exc.configuration(
+                    f"DataKeyBudget {name} must be an int, got {bound!r}",
+                    code="core.crypto.bad_data_key_budget",
+                )
+
+            if bound < 1:
                 raise exc.configuration(
                     f"DataKeyBudget {name} must be at least 1, got {bound}",
                     code="core.crypto.bad_data_key_budget",
                 )
 
         for name, ttl in (("encrypt_ttl", self.encrypt_ttl), ("decrypt_ttl", self.decrypt_ttl)):
+            if ttl is not None and not isinstance(ttl, timedelta):
+                raise exc.configuration(
+                    f"DataKeyBudget {name} must be a timedelta, got {ttl!r}",
+                    code="core.crypto.bad_data_key_budget",
+                )
+
             if ttl is None or ttl > timedelta(0):
                 continue
 

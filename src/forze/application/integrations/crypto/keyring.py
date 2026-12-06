@@ -29,7 +29,9 @@ one way to open a value with no scope, and it is counted.
 
 import asyncio
 import inspect
+import math
 import os
+import sys
 import weakref
 import zlib
 from collections import OrderedDict
@@ -177,20 +179,42 @@ def _fresh_locks() -> tuple[asyncio.Lock, ...]:
 _ALIAS_TTL_CEILING: Final = timedelta.max.total_seconds()
 """Seconds past which ``dek_ttl_seconds`` never expired a key: no deadline was reached."""
 
+_ALIAS_UNBOUNDED_USES: Final = sys.maxsize
+"""The use bound ``max_dek_messages`` at or past this, infinity included, maps to: no key's
+count reaches it."""
 
-def _alias_budget(max_dek_messages: int | None, dek_ttl_seconds: float | None) -> DataKeyBudget:
+
+def _alias_uses(max_dek_messages: float | None) -> int:
+    """The use bound ``max_dek_messages`` enforced, for any number it took.
+
+    A key sealed again while ``uses < max_dek_messages``, which for a whole count of uses is
+    ``uses < ceil(max_dek_messages)``. NaN never compared true, so each key sealed once.
+    """
+
+    if max_dek_messages is None:
+        return DataKeyBudget().encrypt_max_uses
+
+    if max_dek_messages != max_dek_messages or max_dek_messages < 1:  # NaN, or none left
+        return 1
+
+    if max_dek_messages >= _ALIAS_UNBOUNDED_USES:
+        return _ALIAS_UNBOUNDED_USES
+
+    return math.ceil(max_dek_messages)
+
+
+def _alias_budget(max_dek_messages: float | None, dek_ttl_seconds: float | None) -> DataKeyBudget:
     """The budget ``max_dek_messages`` and ``dek_ttl_seconds`` describe, for any value they took.
 
     The aliases refuse nothing they accepted before the budget existed. A use bound under one
-    already sealed each value under a fresh key, as one does. A TTL at or under zero expires a
+    already sealed each value under a fresh key, as one does, and any other number becomes the
+    whole bound it enforced (:func:`_alias_uses`). A TTL at or under zero expires a
     key the moment it is cached, as it always did. A positive TTL under one microsecond, the
     shortest a ``timedelta`` holds, becomes one microsecond. A TTL that is not a number, or too
     long for a ``timedelta``, never expired a key.
     """
 
-    uses = (
-        DataKeyBudget().encrypt_max_uses if max_dek_messages is None else max(max_dek_messages, 1)
-    )
+    uses = _alias_uses(max_dek_messages)
 
     if dek_ttl_seconds is not None and dek_ttl_seconds <= 0:
         return _expiring_at_once(uses)

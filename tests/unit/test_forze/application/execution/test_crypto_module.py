@@ -115,6 +115,17 @@ def test_a_budget_and_an_alias_together_are_refused_when_the_deps_are_built() ->
     assert refused.value.code == "core.crypto.budget_and_alias"
 
 
+@pytest.mark.parametrize(("value", "bound"), [(1.5, 2), (float("nan"), 1), (float("inf"), 2**63 - 1)], ids=repr)
+def test_a_use_alias_of_any_number_builds_the_keyring_it_did(value: float, bound: int) -> None:
+    module = CryptoDepsModule(
+        kms=MockKeyManagement(),
+        directory=StaticKeyDirectory(KeyRef(key_id="cmk")),
+        max_dek_messages=value,  # type: ignore[arg-type]
+    )
+
+    assert context_from_modules(module).deps.provide(KeyringDepKey).budget.encrypt_max_uses == bound
+
+
 def test_the_use_alias_reads_its_default_and_only_another_value_conflicts_with_a_budget() -> None:
     budget = DataKeyBudget(encrypt_max_uses=9)
     beside = CryptoDepsModule(
