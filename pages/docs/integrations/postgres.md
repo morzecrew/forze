@@ -392,6 +392,7 @@ a role that does not own the tables, or force RLS on them.
 
 ## Notes
 
+- **Transport floor.** Each pool, tenant pool, rotation check and wake listener is judged from its effective `sslmode`; [Postgres](../running-in-prod/transport-security.md#postgres) lists what passes.
 - **You own the schema.** Forze *introspects* existing relations; it never
   creates application tables. Provision read / write / history / search relations
   (and extensions) with your migration tool first. For forze's store tables (durable

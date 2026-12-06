@@ -88,7 +88,7 @@ the name a resolution error prints. Handlers should keep to the accessor.
 | [Field encryption](../identity-tenancy-enc/encryption.md) | `FieldEncryption` | declared on a spec; applied by the plane, never called directly | `AeadDepKey` / `DeterministicCipherDepKey` (+ `RequiredReachDepKey` for the tier floor) |
 | [Key management](../identity-tenancy-enc/encryption.md#wiring-the-keyring) | `KeyRef` | by dep key | `KeyringDepKey` / `KeyManagementDepKey` (+ `KeyDirectoryDepKey` for per-tenant key lookup) |
 | [Crypto assurance](../running-in-prod/production-posture.md#crypto-assurance) | `CryptoPolicy` | by dep key | `CryptoPolicyDepKey` (+ `CryptoEvidenceDepKey` for evidence observed at runtime) |
-| [Transport floor](../running-in-prod/production-posture.md) | `TransportPolicy` | bound by the runtime from its posture; read where a client is created | `TransportGuardDepKey` |
+| [Transport floor](../running-in-prod/production-posture.md#transport-floor) | `TransportPolicy` | bound by the runtime from its posture; read where a client is created | `TransportGuardDepKey` |
 
 ## Integration
 
