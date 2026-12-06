@@ -374,6 +374,26 @@ def test_a_second_revoke_during_the_second_fill_is_key_revoked(path: str) -> Non
     run_simulation(scenario)
 
 
+def test_a_second_revoke_during_the_second_key_check_is_key_revoked() -> None:
+    async def scenario() -> None:
+        ring = _ring(directory=_Directory(delay=_DELAY))
+        blob = await _sealed()
+
+        opening = asyncio.create_task(ring.decrypt(blob))
+        await asyncio.sleep(_DELAY * 1.5)
+        ring.revoke()  # at 1.5, inside the first unwrap
+        await asyncio.sleep(_DELAY)
+        ring.revoke()  # at 2.5, inside the second key check
+
+        with pytest.raises(CoreException) as refused:
+            await opening
+
+        assert _refusal(refused) == _REVOKED
+        assert ring.stats().data_keys_unwrapped == 1
+
+    run_simulation(scenario)
+
+
 # ....................... #
 # cancellation
 

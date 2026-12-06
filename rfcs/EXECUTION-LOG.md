@@ -14387,7 +14387,9 @@ no tenant, and a portability test matching the old refusal message.
   KMS call) and `::test_an_open_whose_key_check_straddles_a_revoke_checks_the_key_once_more`
   (`decrypt` and `ensure_unwrapped`: the key is checked against the repointed directory, nothing
   is unwrapped, and a sync open after it finds nothing cached). Both seal and `decrypt` cases were
-  red before the change. Raised by a review of the PR.
+  red before the change. `::test_a_second_revoke_during_the_second_key_check_is_key_revoked` pins
+  the second attempt's read; moving any of the four reads after its lookup, or dropping either
+  pre-KMS check, failed one of these. Raised by a review of the PR.
 - **Class:** `spec-gap`: row 9 names the KMS straddle. A straddled directory lookup is the same
   fill.
 - **Proposed row:** amend row 9: the fence is read before the key lookup, so a revoke anywhere in
