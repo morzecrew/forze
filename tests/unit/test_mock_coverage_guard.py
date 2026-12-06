@@ -138,6 +138,16 @@ _EXEMPTIONS: dict[str, tuple[str, str]] = {
         "DepKey[EncryptionReach] — a declared reach value read by outbox/transport wiring, "
         "not a port with behaviour to stand in for.",
     ),
+    "crypto.policy": (
+        _CONFIG_VALUE,
+        "DepKey[CryptoPolicy] — a declared policy the deps registry reads once at freeze, "
+        "not a port with behaviour to stand in for.",
+    ),
+    "crypto.evidence": (
+        _OTHER_MODULE,
+        "forze.application.execution.CryptoDepsModule registers the in-memory ledger with a "
+        "crypto policy; the ledger is in-process already, so there is nothing to mock.",
+    ),
 }
 """Contract keys the oracle does not register by default, each with its reason."""
 

@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any, final
 import attrs
 
 from forze.application.contracts.base import BaseSpec
+from forze.application.contracts.crypto import CryptoAssessment
 from forze.application.contracts.deps import (
     DepKey,
     PlainDepsMap,
@@ -89,6 +90,11 @@ class FrozenDepsRegistry:
     """The deps modules that add startup steps and expectations (see
     :class:`~forze.application.execution.posture.LifecycleContributor`), collected when the
     registry was frozen. Wiring passed as built ``Deps`` carries no module, so it adds none."""
+
+    crypto_assessment: CryptoAssessment | None = None
+    """The crypto evidence the deps modules and providers reported when the registry was
+    frozen, judged against the policy registered under ``CryptoPolicyDepKey``. Without a policy
+    it carries the evidence and no findings. ``None`` only on a registry built by hand."""
 
     # ....................... #
 

@@ -4,8 +4,14 @@ from forze.base.crypto import Aead
 
 from ..base import EncryptionReach
 from ..deps import DepKey
+from .assurance import CryptoPolicy
 from .directory import KeyDirectoryPort
-from .ports import DeterministicFieldCipherPort, KeyManagementPort, KeyringPort
+from .ports import (
+    CryptoEvidenceLedgerPort,
+    DeterministicFieldCipherPort,
+    KeyManagementPort,
+    KeyringPort,
+)
 
 # ----------------------- #
 
@@ -39,3 +45,15 @@ RequiredReachDepKey = DepKey[EncryptionReach]("crypto.required_reach")
 floor). Present only when a deployment declares it (via ``CryptoDepsModule``); absent
 means no floor. Read at messaging-encryption resolve points to fail closed against any
 outbox/transport route whose declared reach is weaker."""
+
+# ....................... #
+
+CryptoPolicyDepKey = DepKey[CryptoPolicy]("crypto.policy")
+"""Key registering the deployment's crypto policy (``CryptoDepsModule.required_crypto``).
+Absent means no policy: nothing is assessed. Read once, when the deps registry freezes."""
+
+# ....................... #
+
+CryptoEvidenceDepKey = DepKey[CryptoEvidenceLedgerPort]("crypto.evidence")
+"""Key registering the runtime evidence ledger. Registered with a crypto policy, whose evidence
+TTL caps every record it keeps."""

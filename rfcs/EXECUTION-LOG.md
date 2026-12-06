@@ -14416,6 +14416,585 @@ A coverage run measured branch coverage of the guard and of the shared walker at
 
 ---
 
+# Unit 69 · RFC 0102 P1 — keyring cache scoping (#1108)
+
+Branch `feat/keyring-cache-scoping`, PR #1108. §12's P1: cache identity (§5.1), scope rules S1–S4
+and the call-site census (§5.2), generations, `revoke()` and the fork hook (§5.4), the
+tenant-to-key map's expiry (§5.5) and the four counters (§5.6), in one PR that carries S2's
+behaviour change. P2's `DataKeyBudget` and P3 are not built, and every default is unchanged. Row
+16 was the one `OPEN` row in P1's reach and is settled in D-701; row 8 is P2's. The one `LOCKED`
+row, row 1, was honored.
+
+**Drift count: 0.** Thirty-two entries, D-700 to D-731: twenty-six `spec-gap`, six `discovery`; D-711 to D-731 came from reviews of the PR. The
+discoveries are row 16's answer, which the codec's call order decides (D-701), a series store
+that would have set rows aside on S2's new refusal (D-707), and a `Keyring` that attrs left
+unhashable, which the fork hook's `WeakSet` needs (D-708). The gap with the widest reach is S2's
+claim that a static directory sees no change: a replaced key it no longer names now needs
+declaring as the previous key (D-700). Most of the others are things P1 needed named that the RFC
+left to the code: where the sync open's authorization comes from, a cache scope for unscoped
+decrypts, and how the census tells a keyring decrypt from another `decrypt`. The self-audit of
+the branch found D-710: a warm or unwrap pre-pass that a purge straddled left the sync call after
+it to fail. Forty-three deliberate breaks, each failing at least one test; sixty-six distinct
+tests were seen red, every new test among them and every existing test whose assertion changed. Two integration
+tests read the old behaviour and were updated: a Vault test that decrypted a tenant's value with
+no tenant, and a portability test matching the old refusal message.
+
+## D-700 — A replaced static key needs declaring for reads that name no tenant
+
+- **Touches:** row 1 (`LOCKED`, honored); §5.2 S2 ("Under `StaticKeyDirectory` nothing
+  changes").
+- **Built:** S2 as row 1 states it: a `tenant=None` decrypt accepts the key the directory resolves
+  for no tenant, or its previous key, and refuses any other with
+  `core.crypto.key_id_unauthorized` before a KMS call. Under a `StaticKeyDirectory` whose key was
+  replaced without `previous_key_ref`, a `tenant=None` read of a value sealed under the old key
+  now refuses this way, whether or not the KMS still holds that key. The changelog's
+  **Breaking** entry says to declare the replaced key as the previous one.
+- **Evidence:** `tests/unit/test_forze_kms/local/test_key_management.py::test_dropping_the_previous_key_closes_the_overlap`
+  (a directory naming only v2 refuses a v1 envelope with `key_id_unauthorized`; declaring v1 as
+  previous reaches the KMS, which refuses with `master_key_unknown` once v1 leaves its map), and
+  `test_key_file.py::test_add_and_remove_keys_compose_with_a_rotation_overlap`, which now declares
+  its previous key. Sabotage: `None` skipping the sync check failed the first.
+- **Class:** `spec-gap`: the KMS rotation tests that read a replaced key with no tenant and no
+  declared previous key existed when the RFC was written.
+- **Proposed row:** new, `ASSUMED` — S2's "nothing changes" holds for values under the static
+  directory's current key; values under a replaced key need it declared as the previous key,
+  and the release notes say so.
+
+## D-701 — A frozen snapshot inherits the pre-pass's authorization
+
+- **Touches:** row 16 (`OPEN`), §10, row 2 (`ASSUMED`).
+- **Built:** `freeze_decryptor(envelopes, *, tenant=None)` copies only the entries cached under
+  the named scope and records the fence. A snapshot open looks up `(scope, key id, version,
+  suite, wrapped key)` and raises `cipher_not_warm` on a miss; it does not run the key-id check
+  again. Every entry it can find was put there by a fill that authorized that scope.
+- **Evidence:** the codec's call order: `_adecode_rows` in
+  `forze/application/integrations/persistence/gateway_mixins.py` awaits `_prepare_decode` (the
+  async pre-pass, with the tenant) immediately before freezing. A synchronous re-check would
+  raise `cipher_not_warm` for overlap envelopes under a directory whose previous-key lookup is
+  async only (`YcKmsKeyDirectory.resolve_previous`), so a batch read during a KEK migration would
+  fail where a single-row read passes. Tests:
+  `test_keyring_scope.py::test_a_snapshot_frozen_under_tenant_a_never_answers_tenant_b` and
+  `::test_a_snapshot_reads_only_the_keys_warmed_under_its_scope`; collapsing every scope to one
+  failed both.
+- **Class:** `discovery`: row 16 left this to execution, and both deciding facts are in the code.
+- **Proposed row:** settles row 16, `ASSUMED` — the snapshot inherits the pre-pass's authorization
+  through its scope-keyed lookup, and records the fence it was frozen under.
+
+## D-702 — A synchronous open finds only its own scope's keys and does not re-check
+
+- **Touches:** row 2 (`ASSUMED`), row 5 (`ASSUMED`), §5.2 S1–S2.
+- **Built:** `decrypt_sync` and `decrypt_envelope_sync` take `tenant=None` and look up the scoped
+  entry, raising `cipher_not_warm` on a miss, without a key-id check of their own. The async
+  `decrypt` still authorizes before its lookup, as before. A sync open must therefore name the
+  tenant its `ensure_unwrapped` warmed; one that names none after a tenant's pre-pass now misses.
+  That is the second **Breaking** note in the changelog.
+- **Evidence:** `test_keyring_scope.py::test_a_tenant_a_entry_never_answers_a_tenant_b_sync_open`
+  (red with scopes collapsed); `test_keyring.py::test_sync_guard_fails_closed_under_an_async_only_directory`
+  (red with `None` skipping the sync check).
+- **Class:** `spec-gap`: row 2 says a hit carries the filling call's authorization, and the RFC
+  does not say whether the sync open relies on that or checks again.
+- **Proposed row:** fold into row 2: on the sync paths the scope-keyed hit is the authorization.
+
+## D-703 — The scope capability is public and probed by signature
+
+- **Touches:** row 5 (`ASSUMED`): "a `_SupportsScopedDecrypt` capability the codec probes".
+- **Built:** `SupportsScopedDecrypt` (a `Protocol` with `decrypt_envelope_sync(..., tenant)` and
+  `freeze_decryptor(..., tenant)`) and `takes_decrypt_scope(cipher)`, a `TypeGuard` that reads
+  `inspect.signature` for a `tenant` parameter, both in `forze/application/integrations/crypto/codec.py`
+  and not re-exported. The codec decides once per instance; the search snapshot imports the same
+  probe. `FieldCipherPort` is unchanged.
+- **Evidence:** a runtime-checkable protocol's `isinstance` sees method names, not keywords, so
+  every cipher with `decrypt_envelope_sync` would pass it. The search snapshot needs the probe
+  from another module, and the repo has no import of a private name across modules. Sabotage: the
+  codec never taking the scoped path failed three document and codec tests; the snapshot never
+  taking it failed `test_snapshot_encryption.py::test_a_tenant_bound_snapshot_opens_under_its_tenant_scope`.
+- **Class:** `spec-gap`.
+- **Proposed row:** amend row 5's name: a public `SupportsScopedDecrypt` with a signature probe,
+  `takes_decrypt_scope`.
+
+## D-704 — Unscoped decrypts cache under a scope of their own
+
+- **Touches:** row 1 (`LOCKED`, honored), row 2 (`ASSUMED`), §5.2 S4.
+- **Built:** `decrypt_unscoped` counts the call on entry, checks the suite and AAD as every
+  decrypt does, and caches under the sentinel scope `"\x00unscoped"`, which no tenant id can
+  equal. An unscoped fill never answers a scoped call, and no scoped entry answers it.
+- **Evidence:** `test_keyring_scope.py::test_unscoped_and_scoped_entries_never_serve_each_other`
+  (red with the unscoped call cached under the deployment's scope);
+  `::test_an_unscoped_decrypt_still_checks_the_aad_and_the_suite` (red with its suite check
+  removed).
+- **Class:** `spec-gap`: S4 says the method is counted and on no port, and is silent on its cache.
+- **Proposed row:** new, `ASSUMED` — `decrypt_unscoped` caches under its own scope, so it shares
+  no entry with a scoped call.
+
+## D-705 — The tenant-to-key map keeps out of date answers by not publishing them
+
+- **Touches:** row 14 (`ASSUMED`), §5.5 ("carry the decrypt-side TTL expiry … and the generation
+  they were filled in").
+- **Built:** an entry carries its expiry only. A resolution is published only when no purge or
+  revoke ran while the directory answered, and purge empties the map, so no entry from an earlier
+  generation can exist to be compared. A stale entry is a miss and the directory is read again.
+- **Evidence:** `test_keyring_lifecycle.py::test_a_resolution_that_straddles_a_purge_is_not_remembered`
+  (red with the publish unconditional); `::test_a_tenant_to_key_resolution_expires_with_the_decrypt_ttl`
+  (red with expiry ignored).
+- **Class:** `spec-gap`: the same guarantee by another mechanism; nothing reads a stored generation.
+- **Proposed row:** fold into row 14: resolutions are not published across a generation change.
+
+## D-706 — What each counter counts
+
+- **Touches:** row 15 (`ASSUMED`), §5.6.
+- **Built:** `budget_rotations` counts an active key retired by its use bound or TTL, on the async
+  and sync seal paths; a warm does not spend a use. `fenced_fills` counts every fill kept out of
+  the cache, after a purge and after a revoke. `unscoped_decrypts` counts each call on entry,
+  whether or not it opens. `revocations` counts `revoke()` calls, a forked child's included.
+  `instrument_crypto` exports all four as observable counters labelled `forze.keyring` only.
+  Row 15's "exposes its budget" is P2's `DataKeyBudget` and is not built.
+- **Evidence:** `test_crypto_telemetry.py::test_instrument_crypto_reports_rotations_unscoped_decrypts_and_revocations`
+  (red with one counter reading another field); `test_keyring_lifecycle.py::test_warming_spends_no_use_and_each_retired_key_counts_one_rotation`
+  (red with either rotation increment removed, and with warm consuming).
+- **Class:** `spec-gap`: §5.6 names the counters, not their events.
+- **Proposed row:** fold into row 15, with these definitions.
+
+## D-707 — A series store moves nothing aside on a key-id refusal
+
+- **Touches:** §5.2 S2; RFC 0098 §5.2 (a series sets aside what it cannot open).
+- **Built:** the series codec's `unopenable` returns `False` for `core.crypto.key_id_unauthorized`,
+  so the error reaches the caller and no row or store is set aside. A row naming a key id the
+  directory does not declare now blocks reads until the key is declared, where a lost key or a
+  damaged row is still set aside.
+- **Evidence:** `tests/unit/test_forze/application/integrations/test_series_codec.py::test_only_a_lost_key_or_a_bad_row_counts_as_unopenable`
+  (red with the exclusion removed).
+- **Class:** `discovery`: before S2 a series decrypt named no scope and was never refused this way.
+  S2 makes a directory misconfiguration look like a lost key to the series' quarantine rule.
+- **Proposed row:** new, `ASSUMED` — a key-id refusal is a configuration fault, not an unopenable
+  row; a series reports it and moves nothing.
+
+## D-708 — A keyring compares by identity
+
+- **Touches:** row 11 (`ASSUMED`): the fork hook walks a `WeakSet` of keyrings.
+- **Built:** `Keyring` is `attrs.define(eq=False)`: equality is identity and the class is
+  hashable. attrs' generated `__eq__` made it unhashable, and a `WeakSet` refused it. Two keyrings
+  never compared equal before either, since each holds its own lock objects.
+- **Evidence:** `test_keyring_fork.py` (all three tests construct and fork with keyrings in the
+  set); the first construction raised `TypeError: cannot use weakref as set element` before the
+  change.
+- **Class:** `discovery`.
+- **Proposed row:** fold into row 11.
+
+## D-709 — The census finds keyring decrypts by name and keyword
+
+- **Touches:** §5.2 S3, §6 "Census".
+- **Built:** `tests/unit/test_forze/application/integrations/crypto/test_decrypt_scope_census.py`
+  walks `src/` and treats a call as a keyring decrypt when its method is `ensure_unwrapped`,
+  `decrypt_stream` or `open_chunked_stream`, or `decrypt` with an `aad=` keyword (a field cipher's
+  `decrypt` takes none). Each must pass `tenant=`. A literal `None` is allowed in five modules (the
+  series codec, three SQLite files, TOTP), and a call with no scope or a `decrypt_unscoped` only in
+  the Temporal codec. A minimum set of modules must be found, so a walk that finds nothing fails.
+- **Evidence:** red with `payload.py` dropping its scope, red with the idempotency store passing a
+  literal `None`, and red with the source root misplaced (the expected modules went missing).
+- **Class:** `spec-gap`: the AST carries no receiver types, so the rule needed a shape the RFC
+  does not give.
+- **Proposed row:** none; a test detail.
+
+## D-710 — A pre-pass that a purge straddles runs again
+
+- **Touches:** row 9 (`ASSUMED`): a fill that straddles `purge()` "serves its own call and is not
+  cached"; row 10 (`ASSUMED`): `purge()` lets in-flight work finish.
+- **Built:** `warm` and `ensure_unwrapped` exist to fill the cache for the sync call that follows
+  them. Each reads the generation before it starts and, if a purge or revoke ran meanwhile, runs
+  once more in full, so what it filled is cached in the current generation. A lock that refuses
+  the KMS then surfaces from the pre-pass as `core.crypto.locked`, not from the sync call after
+  it as `cipher_not_warm`. A second straddle is settled by D-714 and D-721: the pre-pass returns
+  only once the sync call after it would hit, and otherwise raises `core.crypto.cache_purged`,
+  so a batch read never goes on to fail with `cipher_not_warm`.
+- **Evidence:** `test_keyring_lifecycle.py::test_a_pre_pass_that_straddles_a_purge_runs_again_so_sync_calls_hit`
+  (a two-envelope batch whose purge lands after the first key is cached, then a warm) and
+  `::test_a_pre_pass_that_straddles_a_lock_meets_the_locked_backend`; removing either rerun failed
+  them. Found by the self-audit: as first built, a batch read whose pre-pass a purge straddled
+  failed with `cipher_not_warm`, an `internal` error, where purge promises in-flight work
+  finishes.
+- **Class:** `spec-gap`: row 9 says the straddling result serves its call, and a pre-pass's call
+  is the cache fill.
+- **Proposed row:** fold into row 9: a pre-pass serves its call by running again in the new
+  generation.
+
+## D-711 — A key that is out keeps its error through the TOTP adapter
+
+- **Touches:** §5.5 (`core.crypto.key_revoked`, kind `unavailable`, reaching callers).
+- **Built:** the TOTP adapter turned every `CoreException` from `decrypt` into `internal`
+  `totp_secret_unreadable`, so a revoked, locked or unreachable key read as a corrupt secret. It
+  now applies the rule the SQLite adapters already use (`unopenable`): only a secret that does
+  not open is unreadable, and any other error propagates.
+- **Evidence:** `test_totp_adapter.py::TestSealing::test_a_key_that_cannot_be_reached_propagates_its_error`
+  (revoked, locked, unreachable), all three red before the change. Raised by a review of the PR.
+- **Class:** `spec-gap`.
+- **Proposed row:** none.
+
+## D-712 — A snapshot that takes no scope is not taken for a cipher whose open does
+
+- **Touches:** row 5 (`ASSUMED`), as D-703 named it: one capability covering the sync open and
+  the snapshot.
+- **Built:** `takes_decrypt_scope` reads the open's signature only, so a cipher could take
+  `tenant=` on `decrypt_envelope_sync` and not on `freeze_decryptor`. `freeze_for_decrypt` now
+  reads the snapshot's signature too and, when it lacks `tenant`, returns `None`, so the batch
+  decodes inline through the scoped open.
+- **Evidence:** `test_decrypt_snapshot.py::test_a_cipher_whose_snapshot_takes_no_scope_is_decoded_inline`,
+  red before the change with `TypeError: ... got an unexpected keyword argument 'tenant'` from
+  `freeze_decryptor`. Raised by a review of the PR.
+- **Class:** `spec-gap`.
+- **Proposed row:** amend row 5: the codec snapshots a scoped cipher only if its snapshot takes the
+  scope too, and otherwise decodes inline.
+
+## D-713 — A revoke during the key lookup drops the fill too
+
+- **Touches:** row 9 (`ASSUMED`): a fill that straddles `revoke()` "is dropped and re-resolved
+  once"; §5.4: the resolution "meets the KMS as it now is: ... the new key after a repoint".
+- **Built:** a seal reads the fence before it resolves the key, and an open before it checks the
+  envelope's key id, on `encrypt`, `warm`, `decrypt` and `ensure_unwrapped`; the fill compares
+  that value. A fill whose fence has moved by the time it holds its stripe is dropped before any
+  KMS call (counted in `fenced_fills`), and the key is resolved or checked once more against the
+  directory as it now is. `decrypt_unscoped` checks no key id and reads the fence at its fill.
+- **Evidence:** `test_keyring_lifecycle.py::test_a_seal_whose_key_lookup_straddles_a_revoke_looks_the_key_up_once_more`
+  (a revoke and a repoint while the directory answers: the seal uses the new key and makes one
+  KMS call) and `::test_an_open_whose_key_check_straddles_a_revoke_checks_the_key_once_more`
+  (`decrypt` and `ensure_unwrapped`: the key is checked against the repointed directory, nothing
+  is unwrapped, and a sync open after it finds nothing cached). Both seal and `decrypt` cases were
+  red before the change. `::test_a_second_revoke_during_the_second_key_check_is_key_revoked` pins
+  the second attempt's read; moving any of the four reads after its lookup, or dropping either
+  pre-KMS check, failed one of these. `::test_a_seal_waiting_for_its_stripe_through_a_revoke_looks_its_key_up_once_more`
+  pins a seal resolved before the revoke that waits for its stripe (it seals under the old
+  version against the keyring as first built). Raised by a review of the PR.
+- **Class:** `spec-gap`: row 9 names the KMS straddle. A straddled directory lookup is the same
+  fill.
+- **Proposed row:** amend row 9: the fence is read before the key lookup, so a revoke anywhere in
+  a fill drops it.
+
+## D-714 — A pre-pass emptied again during its rerun raises `cache_purged`
+
+- **Touches:** row 9 (`ASSUMED`) and D-710, whose last sentence this replaces.
+- **Built:** `warm` and `ensure_unwrapped` still run once more when a purge or revoke empties
+  the cache while they run. If the cache is emptied again during that run, each now raises
+  `unavailable` `core.crypto.cache_purged` (a new code in the `core.crypto` family), so the
+  caller retries a request rather than returning with no keys cached. A revoke during a KMS
+  call still ends in the fill's own `core.crypto.key_revoked`. `kms.md` names the code beside
+  `purge`.
+- **Evidence:** `test_keyring_lifecycle.py::test_a_pre_pass_purged_again_while_it_reruns_raises_cache_purged`
+  (`warm` and `ensure_unwrapped`, a purge inside each attempt's KMS call), red before the change:
+  both calls returned. Raised by a review of the PR.
+- **Class:** `spec-gap`: row 9 bounds a revoke's straddles and says nothing of a purge's.
+- **Proposed row:** fold into row 9: a pre-pass runs at most twice, then raises
+  `core.crypto.cache_purged`.
+
+## D-715 — Every seal seeds its own scope, a cached key's included
+
+- **Touches:** §5.1: "the encrypt-side fill seeds the decrypt cache under the sealing call's
+  scope".
+- **Built:** the encrypt cache is keyed by key id, version and suite, so scopes sharing a key,
+  such as every tenant under a static directory, share one active data key. Only the fill
+  seeded the decrypt cache, under the scope that filled it. Every seal now seeds its own scope
+  when the entry is missing: the async and sync fills, a cached hit on `encrypt` and `warm`,
+  and a cached hit on `encrypt_sync`. The scope resolved the key itself, so the seed carries
+  that authorization. A present entry is left as it is, so its TTL is not refreshed. A write
+  path that decodes the rows it just wrote with no decrypt pre-pass, such as the Postgres
+  gateway's `create_many`, relies on the seed.
+- **Evidence:** `test_keyring_scope.py::test_a_second_scope_sealing_under_a_cached_key_reads_its_write_back`
+  (`encrypt`, `warm` then `encrypt_sync`, and `encrypt_sync` with the key lookup already
+  known), all three red before the change with `cipher_not_warm`. Raised by a review of the PR.
+- **Class:** `spec-gap`: §5.1 names the fill, and a seal that hits the cache fills nothing.
+- **Proposed row:** none; amend §5.1's sentence to "each seal seeds the decrypt cache under its
+  own scope".
+
+## D-716 — An open that waited for its stripe through a revoke checks its key again
+
+- **Touches:** row 9 (`ASSUMED`) and D-713.
+- **Built:** D-713 carried the pre-check fence into `_fill_dek` and compared it before the
+  lock-free cache lookup and after the KMS call. `_fill_dek` now also compares it once it holds
+  the stripe, before the cache lookup there and before any KMS request. A revoke while an open
+  waited for its stripe goes to the existing path that checks the key id again, so no unwrap is
+  requested on the earlier check. This covers `ensure_unwrapped`'s `authorized_under` path too.
+  `_active_data_key` already compared it under the stripe. The comparison before the lock-free
+  lookup is dropped as redundant: an entry found there was published by a fill whose own
+  comparison ran after any revoke, so only counters differed (its sabotage survived).
+- **Evidence:** `test_keyring_lifecycle.py::test_an_open_waiting_for_its_stripe_through_a_revoke_checks_its_key_once_more`
+  (two opens on one stripe; a revoke and a repoint while the second waits): red before the
+  change with two unwraps, one after. Raised by a review of the PR.
+- **Class:** `spec-gap`.
+- **Proposed row:** fold into row 9 with D-713.
+
+## D-717 — A snapshot records the fence read before its envelopes
+
+- **Touches:** §5.4: the frozen snapshot "records its scope and the fence it was taken under".
+- **Built:** `freeze_decryptor` reads the fence before it iterates `envelopes` and gives the
+  snapshot that value. A revoke while a lazy iterable runs therefore stops the snapshot at its
+  first open with `core.crypto.key_revoked`. A purge still lets it finish.
+- **Evidence:** `test_keyring_lifecycle.py::test_a_snapshot_whose_envelopes_are_read_through_a_revoke_opens_nothing`
+  (a generator that revokes between its two envelopes), red before the change. Raised by a
+  review of the PR.
+- **Class:** `spec-gap`: "taken under" did not say when.
+- **Proposed row:** fold into row 10: the snapshot's fence is read before its envelopes.
+
+## D-718 — A seeded decrypt entry expires with the active key
+
+- **Touches:** D-715 and §5.5's TTLs.
+- **Built:** D-715 seeded each sealing scope with a fresh decrypt TTL, so a scope that sealed late
+  in an active key's life kept its entry past the key's expiry. The seed now carries the active
+  key's own deadline, on fills and cached hits alike. A scope's entry never outlives the key that
+  filled it, and a present entry is still left as it is.
+- **Evidence:** `test_keyring_lifecycle.py::test_a_scope_seeded_from_a_cached_key_loses_the_entry_when_the_key_expires`
+  (a TTL of 10, tenant B sealing on a hit at 6: its sync open refuses at 12), red before the
+  change. Raised by a review of the PR.
+- **Class:** `spec-gap`.
+- **Proposed row:** none; §5.1's seeding sentence, amended as D-715 proposes, adds "expiring with
+  the active key".
+
+## D-719 — A refusal reads the current key once more
+
+- **Touches:** S1–S2 (§5.2) and the key-id check, which predates this RFC: its tenant-to-key map
+  answered from cache, and the previous key was read in a second call.
+- **Built:** the check accepts a key id the directory names as current or previous. It tries the
+  cached current key, then the previous key; before refusing, it now reads the current key from
+  the directory once more and remembers it. A process that cached the current key before a
+  rotation opens the new key's values, and a key the directory moves from previous to current
+  between the two reads is accepted. A key the directory names as neither is still refused. The
+  sync check does the same through a synchronous directory, and an async-only one refuses as
+  before. A refusal now costs one more directory read.
+- **Evidence:** `test_keyring_scope.py::test_a_rotation_reaches_a_scope_whose_current_key_is_cached`
+  and `::test_a_key_moved_to_current_between_the_reads_of_one_check_opens`, each on `decrypt`
+  and on the sync pre-pass: all four red before the change with `key_id_unauthorized`. The first
+  also pins that a never-named key is refused. Raised by a review of the PR.
+- **Class:** `discovery`: the stale cached current key was there before this branch.
+- **Proposed row:** none.
+
+## D-720 — A slow key lookup never replaces one that started later
+
+- **Touches:** §5.5 (the tenant-to-key map) and D-705. The overwrite predates this RFC.
+- **Built:** the map kept whichever answer arrived last. A repoint moves no generation, so a slow
+  lookup that read the old key could replace a later lookup's answer, and `encrypt_sync` sealed
+  under it until the entry expired. Each lookup now takes a number from a per-keyring counter as
+  it starts, the entry records it, and only a lookup that started later replaces an entry. A
+  synchronous lookup takes its number when it remembers. The directory port carries no version,
+  so start order stands in for read order. That is exact for a directory that reads as it is
+  called, as the shipped ones do. A directory that reorders its own reads would need a versioned
+  answer, which is a port change and not in this PR (a candidate for P2's directory work).
+- **Evidence:** `test_keyring_lifecycle.py::test_a_slow_key_lookup_from_before_a_repoint_does_not_replace_a_later_one`
+  (a lookup that reads v1 and answers at 2, then a repoint and a lookup that reads v2 at once: a
+  sync seal afterwards uses v2), red before the change. Raised by a review of the PR.
+- **Class:** `discovery`.
+- **Proposed row:** none; §5.5 gains "a later-started lookup's answer wins".
+
+## D-721 — A pre-pass returns once the sync call after it would hit
+
+- **Touches:** row 9 (`ASSUMED`), row 10 (`ASSUMED`), D-710 and D-714.
+- **Built:** D-710 and D-714 decided whether to run again by comparing the generation. That missed
+  a key lookup whose TTL ran out during a slow KMS call, which left `warm` returning with
+  `encrypt_sync` unable to find the key. It also refused a rerun whose fill started after the last
+  purge and was cached. Each pre-pass now checks what the sync call needs:
+  - `warm` checks the scope's remembered key and a usable active key for it;
+  - `ensure_unwrapped` checks every envelope's key under the scope.
+  If anything is missing it runs once more, with a fresh key lookup that keeps its own TTL. If the
+  second run leaves something missing, it raises `core.crypto.cache_purged`, whose message now
+  names a purge, a revoke or a TTL. `kms.md` and the CHANGELOG line say the same.
+- **Evidence:** in `test_keyring_lifecycle.py`, both red before the change:
+  - `::test_a_warm_whose_key_lookup_expires_during_the_kms_call_looks_it_up_again`: a TTL of half
+    the KMS delay; `encrypt_sync` raised `cipher_not_warm`.
+  - `::test_a_rerun_whose_fill_starts_after_the_last_purge_returns_warm`: a purge inside the
+    first unwrap, then one inside the rerun's key check; it raised `cache_purged`.
+
+  The D-710 and D-714 tests still pass. Raised by a review of the PR.
+- **Class:** `spec-gap`.
+- **Proposed row:** fold into row 9 with D-714: a pre-pass runs at most twice, until the sync call
+  it prepares would hit, then raises `core.crypto.cache_purged`. Row 10 names that error.
+
+## D-722 — The field-cipher port documents scoped opens
+
+- **Touches:** D-703 (`FieldCipherPort` unchanged) and the breaking CHANGELOG line on scoped sync
+  opens.
+- **Built:** `FieldCipherPort` keeps its tenantless sync signatures. Its docstring now documents
+  scoped opens. A cipher with a scoped decrypt cache takes `tenant=` on `decrypt_sync`,
+  `decrypt_envelope_sync` and `freeze_decryptor`. It finds a key only under the tenant
+  `ensure_unwrapped` ran under, and with no tenant it looks in the deployment's scope, so a
+  tenant's pre-pass followed by a tenantless open raises `cipher_not_warm`. `ensure_unwrapped`'s
+  `tenant` and `decrypt_sync` point to that rule.
+- **Evidence:** `test_keyring_scope.py::test_a_tenant_a_entry_never_answers_a_tenant_b_sync_open`
+  pins it: after tenant A's pre-pass, a tenantless sync open raises `cipher_not_warm`. Docs only.
+  Raised by a review of the PR.
+- **Class:** `spec-gap`: D-703 kept the port's signature and said nothing in its docs.
+- **Proposed row:** amend row 5: the port documents the keyword it does not declare.
+
+## D-723 — A repoint reaches sync seals at the next warm
+
+- **Touches:** §5.1 ("a version repoint applies from the next seal") and the CHANGELOG line that
+  repeats it.
+- **Built:** `encrypt_sync` cannot read the directory. It seals under the key the scope's last
+  lookup found, whether from a `warm`, an async seal or a key check. With no TTL that lookup never
+  expires, so a repoint reaches sync seals at the next `warm`, which reads the directory each time
+  and which the field codec runs before every encode. The contract now says so: `FieldCipherPort.warm`
+  and `encrypt_sync`, `Keyring.encrypt_sync`, the encryption page and the CHANGELOG line ("from
+  the next seal, or a sync seal's next `warm`"). That line was shortened to stay within 320
+  characters. Expiring the lookup on the sync path would leave sync seals cold with nothing to
+  refill them, so the rule is stated rather than changed.
+- **Evidence:** `test_keyring_scope.py::test_a_version_repoint_reaches_sync_seals_at_the_next_warm`
+  (warm, sync seal v1, repoint, sync seal still v1, warm, sync seal v2). It pins the stated rule.
+  Raised by a review of the PR.
+- **Class:** `spec-gap`.
+- **Proposed row:** none; §5.1's sentence gains "or, for a sync seal, from the next warm".
+
+## D-724 — A dropped answer still outranks an older lookup
+
+- **Touches:** D-720.
+- **Built:** D-720 compared start numbers only against the scope's remembered entry. Once that
+  entry was evicted by another scope or dropped on expiry, a lookup that started before it could
+  remember its older answer, and `encrypt_sync` sealed under the old key. The keyring now keeps
+  the latest start among answers dropped by eviction or expiry, and a scope with no entry
+  remembers only a lookup that started after it. The mark is shared by every scope, so an older
+  lookup elsewhere is served but not remembered and its scope reads the directory again; nothing
+  older is ever kept. A purge needs no mark, since it already drops every lookup still out.
+- **Evidence:** `test_keyring_lifecycle.py::test_a_slow_key_lookup_does_not_replace_a_later_one_that_was_evicted`
+  (`enc_cache_max=1`, the later answer evicted by another tenant's lookup), red before the change;
+  `..._that_expired` (the later answer dropped on expiry). Removing either mark fails its test.
+  Raised by a review of the PR.
+- **Class:** `spec-gap`.
+- **Proposed row:** none; folds into D-720's "a later-started lookup's answer wins".
+
+## D-725 — A positional-only `tenant` is not a scope keyword
+
+- **Touches:** D-703 and D-712 (the signature probe).
+- **Built:** the probe checked only that a parameter named `tenant` exists. A cipher declaring
+  `decrypt_envelope_sync(self, envelope, tenant=None, /, *, aad=b"")` would then be called with
+  `tenant=` and raise `TypeError`. `_takes_tenant` now accepts the name only as a
+  positional-or-keyword or keyword-only parameter, for the open and the snapshot alike. Such a
+  cipher is called without the keyword, as before this branch.
+- **Evidence:** `test_decrypt_snapshot.py::test_a_cipher_taking_tenant_by_position_only_is_called_as_before`,
+  red before the change with `TypeError: ... positional-only arguments passed as keyword
+  arguments: 'tenant'`. Raised by a review of the PR.
+- **Class:** `spec-gap`.
+- **Proposed row:** amend row 5: the probe reads a `tenant` the call can pass by keyword.
+
+## D-726 — A KMS call that fails across a revoke is fenced like one that answers
+
+- **Touches:** row 9 (`ASSUMED`) and §5.4: a revoke during the KMS call drops the fill, and the
+  streams raise `core.crypto.key_revoked`.
+- **Built:** each of the five async KMS call sites compared the fence only after a successful
+  return, so a call that failed across a revoke surfaced the backend's own error. They now
+  compare it on failure too:
+  - `_active_data_key` and `_fill_dek` treat the failed call as a fenced fill (counted in
+    `fenced_fills`) and resolve once more, so `encrypt`, `warm`, `decrypt`, `ensure_unwrapped` and
+    `decrypt_unscoped` meet the KMS as it now is;
+  - `encrypt_stream`, `decrypt_stream` and `open_chunked_stream` raise `key_revoked` in place of
+    the error.
+
+  With no revoke the error propagates as before. The synchronous KMS calls cannot straddle a
+  revoke. A directory or key-check failure keeps its own error: it carries no key material.
+- **Evidence:** in `test_keyring_lifecycle.py`, with a backend whose call fails after a delay:
+  - `::test_a_kms_call_that_fails_across_a_revoke_resolves_once_more` (`decrypt`,
+    `decrypt_unscoped`, `encrypt`) and `::test_a_stream_whose_kms_call_fails_across_a_revoke_is_key_revoked`
+    (all three streams) were red before the change with `RuntimeError: connection dropped`;
+  - `::test_a_kms_call_that_fails_with_no_revoke_raises_its_error` pins that the error still
+    surfaces with no revoke.
+
+  Raised by a review of the PR.
+- **Class:** `spec-gap`: row 9 names the answer that straddles, not the failure.
+- **Proposed row:** fold into row 9: a KMS call that answers or fails across a revoke is fenced.
+
+## D-727 — A sync key check that cannot read the directory asks for the pre-pass
+
+- **Touches:** D-719, whose "an async-only one refuses as before" this replaces, and the sync
+  check's own contract: never refuse on a half-known state.
+- **Built:** with a synchronous KMS and an async-only directory, a remembered key from before a
+  repoint missed a valid envelope's key id. The sync check could not read the directory again,
+  yet refused with `key_id_unauthorized`. It now raises `cipher_not_warm` there, so the async
+  pre-pass reads the directory and decides. `key_id_unauthorized` stays for a synchronous
+  directory that confirms the mismatch. Nothing is accepted that the directory does not name.
+- **Evidence:** `test_keyring_scope.py::test_a_sync_check_that_cannot_reread_an_async_directory_asks_for_the_pre_pass`
+  (k1 remembered, repoint to k2, a sync pre-pass for a k2 envelope), red before the change with
+  `key_id_unauthorized`. The async pre-pass then opens it. `::test_a_rotation_reaches_a_scope_whose_current_key_is_cached[sync]`
+  and `::test_the_deployment_scope_refuses_a_tenant_key_on_the_sync_fill` pin the confirmed
+  refusal. Raised by a review of the PR.
+- **Class:** `spec-gap`.
+- **Proposed row:** none.
+
+## D-728 — A key check that sees a repoint leaves sync seals cold until the next warm
+
+- **Touches:** D-719 and D-723.
+- **Built:** no code change. Since D-719 a decrypt's key check that finds a repointed current key
+  remembers it. With an async-only KMS that key has no active data key yet, so `encrypt_sync` for
+  the scope raises `cipher_not_warm` until the next `warm`. This is kept on purpose. The
+  alternative, leaving the sealing lookup on the old key, would seal under a key the keyring
+  already knows is replaced. The field codec warms before every encode, so only a caller that
+  seals without warming meets it. The port's `encrypt_sync`, `Keyring.encrypt_sync` and the
+  encryption page now say that sync seals use the latest remembered lookup and need a new `warm`
+  when it has no usable active key.
+- **Evidence:** `test_keyring_scope.py::test_a_read_that_sees_a_repoint_leaves_sync_seals_cold_until_the_next_warm`
+  (warm under k1, repoint, open a k2 value, sync seal raises, warm, sync seal uses k2). It pins
+  the kept behaviour: a key check that does not remember the new key fails it. Raised by a review
+  of the PR.
+- **Class:** `spec-gap`: D-723's rule named only `warm` for the port.
+- **Proposed row:** none; folds into D-723's §5.1 amendment.
+
+## D-729 — Correction to D-719: a remembered current key opens until it expires
+
+- **Touches:** D-719, whose "a key the directory names as neither is still refused" overstates
+  the check. D-719 is not edited.
+- **Built:** no code change. The check returns on a match with the scope's remembered current key
+  before it reads the directory or the previous key. That lookup lasts as long as a cached data
+  key: until its TTL runs out, or until `purge()` or `revoke()`, and with no TTL until one of
+  those. In that window, a value under a key the directory has moved out of current without
+  declaring it previous still opens. D-719's sentence holds only for a key the scope has not
+  remembered. This predates the RFC, and D-719's extra read does not widen it, since that read
+  runs only before a refusal. The encryption page now says so beside the deployment-scope rule.
+- **Evidence:** the path is `_authorize_key_id_value`'s first return, on `_known_key_ref`. A
+  scratch run confirmed it: remember k1, point the directory at k2 with no previous key, and a
+  `decrypt` of a k1 value still opens; after `purge()` it raises `key_id_unauthorized`. Raised
+  by a review of the PR.
+- **Class:** `discovery`.
+- **Proposed row:** none; §5.5's map TTL already bounds it.
+
+## D-730 — Correction to D-724: the shared mark applies only to a scope with no entry
+
+- **Touches:** D-724, whose "nothing older is ever kept" reads as a claim across scopes. D-724 is
+  not edited.
+- **Built:** no code change. `_remember_key_ref` compares a lookup's start with the shared mark
+  only when its scope has no entry (`newest = self._forgotten if entry is None else
+  entry.started`). A scope that still holds an entry compares against that entry alone. So with
+  scope A holding an answer numbered 1 and another scope's answer numbered 3 evicted, A's lookup
+  numbered 2 is remembered although the mark is 3. That is right for A: an entry is replaced by
+  every later answer the scope remembers, so A's entry is its newest remembered answer, and no
+  answer of A's newer than 1 was dropped. The claim holds per scope: a scope never keeps an answer
+  older than its newest remembered or dropped one. The shared mark is a conservative bound for a
+  scope with no entry, not an ordering across scopes.
+- **Evidence:** the comparison in `_remember_key_ref`, and D-724's two tests, which each drop the
+  scope's own entry. Raised by a review of the PR.
+- **Class:** `spec-gap`.
+- **Proposed row:** none.
+
+## D-731 — Correction to D-729: the remembered key is a ceiling, not a guarantee
+
+- **Touches:** D-729, whose "a value under a key the directory has moved out of current ... still
+  opens" in that window reads as certain. D-729 is not edited.
+- **Built:** no code change. The window D-729 names is an upper bound. The remembered key can go
+  sooner: a later directory answer for the scope replaces it (a refusal's re-read, a fill or a
+  `warm`), and the per-scope map's LRU bound evicts it when `enc_cache_max` scopes are held. After
+  either, a value under the old key meets the directory's current answer and is refused. So a key
+  the directory stops naming may keep opening until the TTL, `purge()` or `revoke()`, and no
+  longer; the encryption page now says "may".
+- **Evidence:** `_remember_key_ref` overwrites the scope's entry on each answer it keeps, and its
+  eviction loop pops the oldest scope past `enc_cache_max`. Raised by a review of the PR.
+- **Class:** `spec-gap`.
+- **Proposed row:** none.
+
+## Close-out: `LOCKED` rows
+
+- **Row 1, honored.** `tenant=None` is authorized against `directory.resolve(None)` and its
+  previous key on the async, sync, stream and opener paths:
+  `test_keyring_scope.py::test_the_deployment_scope_refuses_a_tenant_key_on_every_async_path`
+  (no KMS call is made), `::test_the_deployment_scope_refuses_a_tenant_key_on_the_sync_fill` and
+  `::test_the_deployment_scope_opens_the_default_key_and_its_previous_one`, each red with the
+  check skipped for `None`. `decrypt_unscoped` is on the concrete `Keyring` only, counted, and
+  called only from the Temporal codec, which the census enforces. A cipher without it is decoded
+  through the port's `decrypt`
+  (`test_payload_encryption.py::test_decode_falls_back_to_the_port_decrypt_for_a_cipher_without_an_unscoped_one`).
+
+---
+
 # Unit 70 · RFC 0110 P1 — HS256 key ids and password cost checks (#1106)
 
 Branch `feat/token-secret-rotation`, PR #1106. §12's P1: §5.3 (`Hs256Signer.kid`, the routing rule,
@@ -15132,3 +15711,468 @@ Still open:
   the checks. `functools.cache` keeps one result, and the checks have no side effects.
 - **A finalized hasher raises pyca's own error.** Updating or finalizing an `MlDsaMuHasher` a
   second time raises `AlreadyFinalized`, not a forze error.
+
+---
+
+# Unit 73 · RFC 0100 P1 — crypto assurance wiring and the evidence ledger (#1112)
+
+Branch `feat/crypto-assurance-wiring`, PR #1112. The second of §12's two P1 PRs: `CryptoPolicyDepKey`
+and `CryptoEvidenceDepKey`; `required_crypto` and `crypto_evidence()` on `CryptoDepsModule`; the
+freeze step that collects evidence, assesses it, keeps `FrozenDepsRegistry.crypto_assessment` and
+escalates findings; reporters on the AWS, Google Cloud, Yandex Cloud, local and lockable key
+backends, Vault Transit and both mock crypto adapters; `WiringFinding.exemptable`; §5.7's four
+refusals; `CryptoEvidenceLedgerPort`, `InMemoryCryptoEvidenceLedger` and `ensure_evidence` with
+`core.crypto.evidence_unknown`; §6's wiring tests and §7's pages. PR #1108, open, rewrites the
+keyring, so `keyring.py` and `codec.py` are untouched, and the P1 pieces that need the keyring to
+report its backend wait for it (D-831). No `OPEN` row is settled here. Row 32 was settled in Unit
+67 by keeping the RFC's names; this PR adds two the RFC does not give, `InMemoryCryptoEvidenceLedger`
+(D-832) and `synthetic_finding` (D-830). No `LOCKED` row was departed from.
+
+**Drift count: 1.** Twenty entries, D-830 to D-849: seventeen `spec-gap`, two `discovery`, one
+`drift`; D-845 and D-846 came from a self-audit of the branch, and D-847 to D-849 from a review
+of the PR. The drift is row 36's `key_wrap`, left out of `REPORTED_PURPOSES` because a keyring in
+built `Deps` does not report its backend and the file that would make it is held by #1108 (D-831).
+One discovery is that #1092 shipped a mock gate under other targets after the RFC's base, so
+building §5.7 renames them (D-830), the one breaking change; the other is that `COMPATIBLE` logs a
+deterministic finding at every boot without a deterministic root (D-844). The rest settle what
+§5.6 to §5.8 leave open: when the ledger is registered, what a policy-less freeze stores, what an
+absent runtime record means, how the entropy and review refusals read their inputs, and the
+refusal counter, which waits for a caller (D-834). Sixty-seven deliberate breaks, one per
+behaviour, each failed a test: twenty-two of the freeze step, six of the posture, nine of
+`CryptoDepsModule`, eight of the ledger, eleven of `ensure_evidence`, four of the mocks and seven
+of the key backends. Two survived the first pass, the ledger's TTL source and the registry folding
+a mock's two findings into one, and failed once their tests were tightened; every one of the
+fifty-four new test functions failed at least once. A coverage run over the new lines then found
+one no test reached, a suite named in the policy's per-operation map; three more breaks, one per
+place a policy names a suite, each failed the widened test. Every other added line in `src` is
+covered. The three review fixes added ten more breaks, each of which failed a test.
+
+**Drift count: 3.** Twenty-four entries, D-830 to D-853: eighteen `spec-gap`, three
+`discovery`, three `drift`; D-850 to D-853 came from a second review of the PR. The two new
+drifts were defects, both fixed on the branch: the keyring records passed a storage requirement
+that names no suite for an AEAD outside the catalogue, which §5.2 and row 26 read as `unknown`
+(D-851), and the registry's fold of duplicate findings let an exemptable copy lift a finding
+row 27 makes unexemptable (D-853). D-831 remains the one deliberate departure. The four fixes
+added eight more breaks, each of which failed a test.
+
+## D-830 — The mock gate moves to §5.7's targets
+
+- **Touches:** row 5 (`LOCKED`): crypto findings ride RFC 0061's channel; row 15 (`ASSUMED`):
+  the test-double refusal applies from P1; §5.7's first row (`crypto:synthetic:<component>`,
+  reported "however they are registered").
+- **Built:** `MockKeyManagement` and `MockDeterministicFieldCipher` report `synthetic` evidence as
+  `crypto.kms` and `crypto.deterministic`, and the freeze step escalates each as
+  `crypto:synthetic:<component>`. #1092, merged after the RFC was written, already refused both
+  mocks in production, as `key_management:mock` and `deterministic_cipher:mock`; those targets are
+  gone. The mocks keep `posture_findings()`, now returning the same finding from a new public
+  `synthetic_finding(component)` in `posture.py`, because a `Keyring` or `EnvelopeCipher` holding
+  the mock in built `Deps` reports its backend's posture findings and not yet its evidence (D-831).
+  The registry's existing de-duplication by `(target, rule)` folds the two into one. The one
+  breaking change: an `Exempt` naming an old target no longer lets a mock boot.
+- **Evidence:** `test_mock_crypto.py` (every refusal test now names the new targets, and the
+  module test counts each target once); `test_crypto_assurance_wiring.py::TestRefusalsThatNeedNoRequirement::test_a_test_double_fails_compatible_too`,
+  `::test_any_synthetic_record_is_refused_in_production`,
+  `::test_a_provider_registered_as_built_deps_reports_too`; the break that dropped the escalation failed `::test_any_synthetic_record_is_refused_in_production`, and the one that emptied the mock's `posture_findings()` failed the two built-`Deps` cipher cases in `test_mock_crypto.py`.
+- **Class:** `discovery`: the RFC names no existing target because none existed at its base
+  commit.
+- **Proposed row:** new, `ASSUMED` — a test double's refusal target is §5.7's
+  `crypto:synthetic:<component>` only; #1092's targets are retired, and the mocks'
+  `posture_findings()` stays as a bridge until every holder of a key backend reports its
+  evidence.
+
+## D-831 — `key_wrap` stays out of `REPORTED_PURPOSES` until the keyring reports its backend
+
+- **Touches:** row 36 (`ASSUMED`): P1's set is `key_wrap` and `kem`, a purpose joining "with its
+  last reporter"; D-619's proposed amendment (`key_wrap` joins in the PR that ships the
+  key-backend reporters and the presence record); row 13 (`ASSUMED`): the presence record.
+- **Built:** `REPORTED_PURPOSES` is still `{kem}`. Every key backend now reports, and
+  `CryptoDepsModule` writes a presence record for one that does not, but a `Keyring` or an
+  `EnvelopeCipher` registered in built `Deps` holds a key backend that is not itself a provider,
+  so nothing polls it. Listing `key_wrap` would read a `key_wrap` requirement as
+  `not_applicable`/`no_component` for such a deployment, which counts toward `satisfied`, when its
+  backend is a mock or reports nothing. The fix is for both to delegate `crypto_evidence()` to
+  their backend, as they already delegate `posture_findings()`; `Keyring`'s lives in
+  `keyring.py`, which the open #1108 rewrites, and `EnvelopeCipher` delegating alone would not
+  make the purpose fully reported. Both delegations and `key_wrap` joining the set are moved until
+  after #1108.
+- **Evidence:** `src/forze/application/integrations/crypto/keyring.py:403` (`posture_findings`
+  reads `self.kms`, and no `crypto_evidence` exists there);
+  `src/forze/application/contracts/crypto/cipher.py:47`;
+  `test_assurance.py::TestMatching::test_reported_purposes_are_curated_per_release` still pins
+  `{kem}`.
+- **Class:** `drift`: row 36 puts `key_wrap` in P1's set, and this PR closes P1's list without it.
+  The deliberate break is a scheduling one, forced by a file another PR holds.
+- **Proposed row:** 36 amendment `ASSUMED` — `key_wrap` joins `REPORTED_PURPOSES` when `Keyring`
+  and `EnvelopeCipher` delegate `crypto_evidence()` to their key backend, after #1108.
+
+## D-832 — The ledger is registered only with a policy, and takes the policy's TTL
+
+- **Touches:** row 14 (`ASSUMED`): `required_crypto=None` registers nothing; row 20 (`ASSUMED`):
+  the ledger caps at `observed_at + evidence_ttl`; §5.8 ("an in-memory ledger that
+  `CryptoDepsModule` registers under `CryptoEvidenceDepKey`").
+- **Built:** `CryptoDepsModule` registers `InMemoryCryptoEvidenceLedger(ttl=policy.evidence_ttl)`
+  under `CryptoEvidenceDepKey` beside the policy, and neither without one. §5.8 says the module
+  registers the ledger and row 14 says no policy registers nothing; the ledger caps by a TTL that
+  only a policy carries, so it follows the policy. The class name is new: §5.8 names the port and
+  not its in-memory implementation.
+- **Evidence:** `test_crypto_assurance_wiring.py::TestWithoutAPolicy::test_nothing_is_registered`
+  (failed with the ledger always registered); `TestWithAPolicy::test_the_policy_and_a_ledger_with_its_ttl_are_registered`
+  (failed with the ledger at its default TTL, once the test used a 5-minute policy: with
+  `COMPATIBLE`'s 15 minutes the break survived the first pass).
+- **Class:** `spec-gap`.
+- **Proposed row:** 20 amendment `ASSUMED` — the ledger is registered with `required_crypto`,
+  with that policy's `evidence_ttl`, and not without it.
+
+## D-833 — Every freeze stores an assessment and logs each finding that does not pass
+
+- **Touches:** row 12 (`ASSUMED`): evidence collected and assessed once at freeze; row 14
+  (`ASSUMED`): no policy assesses nothing; §5.6 ("stores `FrozenDepsRegistry.crypto_assessment`
+  (read by 0099)"; "logs each non-passing finding once, in either mode, without values").
+- **Built:** `crypto_assessment` is set on every freeze, holding the evidence collected and, with
+  no policy, no findings, so the inventory export has the evidence whether or not a policy is
+  set. It is `None` only on a `FrozenDepsRegistry` built by hand. A finding that does not pass is
+  logged once per freeze, with its target, status, reason, policy name and mode and no other
+  field of a record; a process that freezes twice logs twice.
+- **Evidence:** `TestTheFreezeCollectsEvidence::test_modules_and_providers_report_and_the_assessment_keeps_it`
+  and eight more failed with the assessment dropped; `TestWithoutAPolicy::test_posture_findings_are_unchanged_and_the_freeze_logs_nothing`;
+  `TestReportVersusEnforce::test_report_mode_logs_each_finding_once_and_escalates_none` and
+  `::test_no_value_reaches_a_refusal_or_a_log`.
+- **Class:** `spec-gap`: row 14's "nothing assessed" and §5.6's "stores ... (read by 0099)" meet
+  at a deployment with reporters and no policy.
+- **Proposed row:** 14 amendment `ASSUMED` — with no policy, the freeze still stores the collected
+  evidence as an assessment with no findings; nothing is registered, judged or logged.
+
+## D-834 — The `ensure_evidence` refusal counter waits for its first caller
+
+- **Touches:** §5.8 ("each `ensure_evidence` refusal is counted per purpose and mode (RFC 0099's
+  metric labels) and logged once per component").
+- **Built:** the log, not the counter. No forze component calls `ensure_evidence` yet (its first
+  writer and caller is RFC 0112 P1), core metrics are opt-in `instrument_*` functions with no
+  crypto instrument to extend, and `observability.py`, where one would go, is touched by the open
+  #1108. A counter with no caller would be a series no deployment emits.
+- **Evidence:** `grep -rn "ensure_evidence(" src` finds only its definition; the brief's label set
+  (`forze.crypto.purpose`, `.operation`, `.outcome` and the rest) is unused here.
+- **Class:** `spec-gap`.
+- **Proposed row:** new, `ASSUMED` — the refusal counter ships with the first caller of
+  `ensure_evidence`, labelled with `forze.crypto.purpose` and the mode.
+
+## D-835 — At a point of use, an absent record is `unknown` for every purpose
+
+- **Touches:** §5.8 (`current`: "absent == expired"; `ensure_evidence` raises for "unknown or
+  expired evidence"); row 36 (`ASSUMED`): `REPORTED_PURPOSES` makes an unmatched requirement
+  `not_applicable`.
+- **Built:** with no current record, every matching requirement reads `unknown`/`expired`, even
+  for a purpose in `REPORTED_PURPOSES`. Row 36's rule answers "does anything in this deployment use
+  the purpose?" at boot; a caller of `ensure_evidence` is using it, so a missing record is missing
+  evidence, never `not_applicable`.
+- **Evidence:** `test_evidence_ledger.py::TestEnsureEvidence::test_an_absent_record_is_unknown`,
+  `::test_an_expired_record_is_unknown`, `::test_an_absent_record_is_unknown_for_a_fully_reported_purpose_too`
+  (failed when an absent record of a reported purpose passed).
+- **Class:** `spec-gap`.
+- **Proposed row:** none; §5.8's "absent == expired" covers it once read at the point of use.
+
+## D-836 — `ensure_evidence` judges the requirements matching the call, and a fail outranks an unknown
+
+- **Touches:** §5.8's `ensure_evidence` signature (`component`, `purpose`, `scope`); §5.4's
+  matching by purpose, `component_prefix` and scopes.
+- **Built:** the requirements judged are those `assess` would match to a record with the call's
+  component, purpose and scope; with none, nothing is judged and nothing is logged. When some
+  requirements fail and others are `unknown`, the call raises `policy_denied`: the evidence is
+  known to be wrong, which waiting will not fix. The refusal carries a fixed summary and no
+  details.
+- **Evidence:** `::test_with_no_matching_requirement_nothing_is_judged` (failed with the filter
+  dropped and with the scope ignored); `::test_a_fail_outranks_an_unknown`;
+  `::test_a_failing_record_is_denied_unechoed` (failed with the component in the details).
+- **Class:** `spec-gap`.
+- **Proposed row:** none.
+
+## D-837 — `ensure_evidence` logs once per component per process, in either mode
+
+- **Touches:** §5.8 ("logged once per component").
+- **Built:** a module-level set of component names; the first refusal or report-mode finding for
+  a component logs its status, reason, policy name and mode, and later ones do not. The set is
+  per process and nothing clears it, `invalidate` included: a component that logged under one
+  policy stays silent under the next until the process restarts. Flagged for RFC 0108 and RFC
+  0112, whose policy changes call `invalidate`.
+- **Evidence:** `::test_a_component_is_logged_once_without_values[report]` and `[enforce]`
+  (failed with every call logging).
+- **Class:** `spec-gap`.
+- **Proposed row:** none.
+
+## D-838 — The ledger's cap is an instant
+
+- **Touches:** row 20 (`ASSUMED`): the cap at `observed_at + evidence_ttl`; §5.8.
+- **Built:** `observed_at` and `expires_at` are converted to UTC before the TTL is added and the
+  two are compared. Adding a `timedelta` to an aware datetime keeps its wall clock, so a record
+  observed in a repeated hour got a cap an hour off.
+- **Evidence:** `test_evidence_ledger.py::TestTheLedger::test_the_cap_is_an_instant_across_a_repeated_hour`
+  (01:30 on 2026-11-01 in New York, the second time; failed with the sum in local time).
+- **Class:** `spec-gap`.
+- **Proposed row:** none.
+
+## D-839 — Something other than a `CryptoPolicy` under `CryptoPolicyDepKey` is refused at freeze
+
+- **Touches:** §5.6 ("with any policy under `CryptoPolicyDepKey`"); row 21 (`ASSUMED`): the error
+  family.
+- **Built:** the freeze step raises `configuration`/`core.crypto.policy_declaration` when the key
+  holds anything else, instead of judging evidence against it or skipping the assessment.
+- **Evidence:** `TestTheFreezeCollectsEvidence::test_a_registered_policy_that_is_not_a_crypto_policy_is_refused`;
+  `pages/docs/reference/errors.md` § Crypto codes.
+- **Class:** `spec-gap`.
+- **Proposed row:** none.
+
+## D-840 — Non-system secret entropy is refused under its own target only
+
+- **Touches:** row 16 (`ASSUMED`): such entropy "is synthetic evidence"; §5.7's first and second
+  rows.
+- **Built:** the freeze step adds a synthetic `bearer_secret` record named `entropy.secret` to the
+  assessment and escalates `crypto:entropy.secret`, but not `crypto:synthetic:entropy.secret`,
+  which §5.7's first row would also produce for the same record: one cause, one target to exempt.
+- **Evidence:** `TestRefusalsThatNeedNoRequirement::test_non_system_secret_entropy_is_refused_in_production`
+  (failed with the record dropped, and with it recorded under another purpose).
+- **Class:** `spec-gap`.
+- **Proposed row:** none.
+
+## D-841 — Where the review scan looks for a suite
+
+- **Touches:** row 27 (`ASSUMED`): naming or using a `REVIEW_REQUIRED` suite is an unexemptable
+  finding; row 17 (`ASSUMED`): an observed suite counts when its count is above zero; §5.7
+  ("appears in the policy or in any collected evidence").
+- **Built:** evidence names a suite by `configured_suite`, `negotiated_suite` or an
+  `observed_suites` entry with a count above zero; a policy names one by a requirement's
+  permitted or legacy suites or by its `suites` map. One finding per suite, sorted.
+  `REVIEW_REQUIRED` is empty in this release, so nothing is refused today.
+- **Evidence:** `TestSuitesAwaitingReview::test_a_reported_suite_is_refused_even_when_exempted`,
+  `::test_a_suite_named_only_by_the_policy_is_refused`,
+  `::test_an_observed_suite_counts_only_when_it_was_seen[0-False]` (failed when a zero count
+  counted), `::test_with_nothing_awaiting_review_nothing_is_refused`.
+- **Class:** `spec-gap`.
+- **Proposed row:** none.
+
+## D-842 — What each key backend calls itself, and Vault reports no data-key size
+
+- **Touches:** §5.6's reporter table; row 24 (`ASSUMED`): no suite and no network call for a
+  remote backend.
+- **Built:** `implementation` is `aws-kms`, `gcp-kms`, `yandex-cloud-kms`, `vault-transit`,
+  `forze_kms.local` (both local backends) and `forze_mock`; §5.6 names none. AWS, Google Cloud and
+  Yandex Cloud report `parameters={"key": dek_bytes}`; Vault Transit reports none, because Transit
+  generates the data key and the adapter configures no size ("where configurable"). The lockable
+  backend reports the same record locked or unlocked, from constants.
+- **Evidence:** `test_kms_crypto_evidence.py` (each remote backend with a client double that fails
+  on any attribute read; the local pair locked and unlocked); one break per backend failed its
+  case.
+- **Class:** `spec-gap`.
+- **Proposed row:** none.
+
+## D-843 — `exemptable` takes only a bool, and the no-effect log names the target
+
+- **Touches:** row 27 (`ASSUMED`): the new defaulted `WiringFinding` field; §5.7 ("logs that the
+  exemption had no effect").
+- **Built:** `WiringFinding.__attrs_post_init__` refuses a non-bool `exemptable` through
+  `require_bool_flags`, as every security flag here is checked. `ProductionPosture.findings` logs
+  one warning per exempted target whose finding it still refuses, naming the target and nothing
+  else, each time it is asked; outside production nothing is refused or logged.
+- **Evidence:** `test_production_posture.py::TestAFindingThatCannotBeExempted` (four tests: the
+  flag refused for `0`, `"false"` and `None`; the warning for that target only; existing findings
+  still exemptable; silent outside production).
+- **Class:** `spec-gap`.
+- **Proposed row:** none.
+
+## D-844 — `COMPATIBLE` logs a deterministic finding when no root is wired
+
+- **Touches:** row 36 (`ASSUMED`): a requirement nothing matches is `unknown`/`no_reporter` outside
+  `REPORTED_PURPOSES`; row 2 (`LOCKED`): `unknown` is never `pass`; §5.5's `COMPATIBLE`.
+- **Built:** no change. `COMPATIBLE` carries a `deterministic` requirement, and a deployment with
+  no deterministic root has no record of that purpose, so the freeze logs
+  `crypto:deterministic` `unknown`/`no_reporter` at every boot. A policy of the app's own with that
+  requirement in enforce mode is refused at boot for the same reason. The adoption path on the
+  posture page says to write the requirements the deployment needs into its own policy, which
+  drops it. Flagged, not changed: `DETERMINISTIC` cannot join `REPORTED_PURPOSES` while a
+  `DeterministicFieldCipher` in built `Deps` reports nothing (D-831's shape).
+- **Evidence:** `TestReportVersusEnforce::test_report_mode_logs_each_finding_once_and_escalates_none`
+  expects both warnings.
+- **Class:** `discovery`.
+- **Proposed row:** none; a question for P2's presets.
+
+## D-845 — The mock deterministic cipher reports itself, not `MockDepsModule`
+
+- **Touches:** §5.6's reporter table (`MockDepsModule`'s deterministic root: reporter
+  `MockDepsModule`); §5.7's first row ("however they are registered").
+- **Built:** `MockDeterministicFieldCipher.crypto_evidence()` reports `crypto.deterministic`,
+  `synthetic`. `MockDepsModule` registers that cipher as a provider, which the freeze step polls,
+  so the record arrives through `MockDepsModule` as the table has it, and also when the cipher is
+  registered any other way. A record from the module itself would also report a mock that a real
+  registration over the fallback has displaced.
+- **Evidence:** `test_mock_crypto.py::test_the_mock_cipher_reports_synthetic_evidence_for_its_suite`;
+  the break that gave `MockDepsModule` its own `crypto_evidence()` failed
+  `TestTheFreezeCollectsEvidence::test_a_backend_displaced_by_another_registration_reports_nothing`
+  and two cases in `test_mock_crypto.py`.
+- **Class:** `spec-gap`. Found by the self-audit: built that way without an entry.
+- **Proposed row:** none.
+
+## D-846 — The posture page's adoption path stops before the strict presets
+
+- **Touches:** §7 (`production-posture.md`: "the path `COMPATIBLE` → `PQ_STANDARD.reporting()` →
+  `PQ_STANDARD`"); §12, which puts `PQ_STANDARD` and `reporting()` in P2.
+- **Built:** the page's path is `COMPATIBLE`, then a `CryptoPolicy` of the app's own in `report`
+  mode, then `mode="enforce"`. Neither `PQ_STANDARD` nor `reporting()` exists in P1, and a page
+  naming them would point at names an import cannot find. P2 rewrites the path with its presets.
+- **Evidence:** `pages/docs/running-in-prod/production-posture.md` § Crypto assurance;
+  `grep -rn PQ_STANDARD src` finds nothing.
+- **Class:** `spec-gap`. Found by the self-audit: written that way without an entry.
+- **Proposed row:** none; §12 already puts the strict path in P2.
+
+## D-847 — The ledger keeps the newest observation, not the last write
+
+- **Touches:** row 20 (`ASSUMED`): the ledger caps at `observed_at + evidence_ttl`, recheck is the
+  reporter observing again, and `invalidate` runs on a key, epoch or policy change; §5.8's
+  `record` and `invalidate`.
+- **Built:** `record` replaces the held record only with one observed at the same instant or
+  later, a tie going to the later call; it drops an observation made before the component, or
+  the whole ledger, was last invalidated, a tie again going to the observation; and it counts an
+  `observed_at` ahead of the clock from now, storing that instant as the record's `observed_at`.
+  Before, the last write won, so an observation that arrived late replaced a newer one, and one
+  made before an invalidation repopulated the ledger after it. The clamp keeps the new ordering
+  from letting one record dated ahead outrank every later observation, and outlive the TTL.
+  Instants are compared in UTC.
+- **Evidence:** `test_evidence_ledger.py::TestTheLedger::test_a_late_older_observation_does_not_replace_a_newer_one`,
+  `::test_an_observation_from_before_an_invalidation_is_dropped` and
+  `::test_an_observation_dated_ahead_counts_from_now` failed before the fix (the late record
+  replaced the newer, the pre-invalidation one was kept, and the record dated ahead expired an
+  hour late); `::test_a_newer_record_replaces_the_older` pins the tie. Breaks restoring the last
+  write, keeping the held record on a tie, dropping either invalidation floor or the clamp each
+  failed one of them. Raised by a review of the PR.
+- **Class:** `spec-gap`: §5.8 says what the ledger caps and forgets, not which of two
+  observations it keeps.
+- **Proposed row:** 20 amendment `ASSUMED` — the ledger keeps the newest observation per
+  component and purpose, ties to the later write, drops one observed before the last
+  `invalidate`, and counts one dated ahead of the clock from now.
+
+## D-848 — `ensure_evidence` judges only a record of the operation's scope
+
+- **Touches:** §5.8's `ensure_evidence(..., scope)`; §5.4's matching ("a record of scope
+  `deployment` serves every path").
+- **Built:** after selecting the requirements by the call's scope, `ensure_evidence` judges the
+  component's record only when its scope is the call's or `deployment`; a record of another scope
+  reads `unknown`/`no_component`, refused in enforce mode with `core.crypto.evidence_unknown`.
+  Before, the record was judged whatever its scope, so a record observed on one class of path
+  could satisfy a requirement that covers only another.
+- **Evidence:** `test_evidence_ledger.py::TestEnsureEvidence::test_a_record_serves_only_its_own_scope[messaging-False]`
+  did not raise before the fix; the `[external_api-True]` and `[deployment-True]` cases pin the
+  records that serve. Breaks dropping the check, refusing a deployment record, and logging the
+  mismatch as `expired` each failed a case. Raised by a review of the PR.
+- **Class:** `spec-gap`: the signature carries a scope, and neither §5.8 nor §5.4 says what a
+  record of another scope means at a point of use.
+- **Proposed row:** none.
+
+## D-849 — Every data-key size a key backend reports is judged
+
+- **Touches:** §5.6's reporter table (keyring records carry `parameters={"key": n}` "when the
+  backend reports its DEK size"); row 17 (`ASSUMED`): duplicates by `(component, purpose)` are
+  all judged.
+- **Built:** `CryptoDepsModule.crypto_evidence()` writes one keyring record per distinct data-key
+  size the backend's `key_wrap` records report, per format, instead of copying the first size
+  onto both. A backend reporting several sizes now has each judged, and a size other than the
+  suite's fails the stored-value requirement even beside a size that passes. Forze's own
+  backends report one size each, set on the backend rather than per key reference, so their
+  records are unchanged; the case is a backend of the application's own that reports several.
+- **Evidence:** `test_crypto_assurance_wiring.py::TestTheFreezeCollectsEvidence::test_every_data_key_size_the_backend_reports_is_judged`
+  failed before the fix (only the 32-byte records existed); a break keeping only the first size
+  failed it again. `dek_bytes` is a field of each remote adapter and `_DEK_SIZE` a constant of the
+  local ones. Raised by a review of the PR.
+- **Class:** `spec-gap`: the table speaks of one size and the port allows several records.
+- **Proposed row:** none.
+
+## D-850 — Data-key sizes are collected without comparing them
+
+- **Touches:** §5.4 (`CryptoEvidence.parameters` takes `int | str` values); D-849.
+- **Built:** `CryptoDepsModule.crypto_evidence()` de-duplicates the sizes the backend reports in
+  report order instead of sorting them. Sorting, added by D-849, raised `TypeError` for a backend
+  reporting `32` and `"32"`, so every freeze failed before the assessment, with or without a
+  policy. Each size keeps its own keyring record as reported: a size given as text fails the
+  stored-value requirement as `parameter_mismatch`, since a descriptor's parameters are numbers.
+- **Evidence:** `test_crypto_assurance_wiring.py::TestTheFreezeCollectsEvidence::test_a_size_reported_as_text_is_judged_beside_the_same_number`
+  raised `TypeError` at `module.py:138` before the fix; breaks restoring the sort and converting
+  each size to `int` each failed it. Raised by a review of the PR.
+- **Class:** `discovery`: mixed value types only meet once several records' sizes are gathered,
+  which D-849 introduced.
+- **Proposed row:** none.
+
+## D-851 — An AEAD outside the catalogue reads `unknown` under any storage requirement
+
+- **Touches:** §5.2 ("reports no suite, which any requirement on `aead_storage` reads as
+  `unknown`"); row 26 (`ASSUMED`); row 37 (`LOCKED`): a limitation caps a finding at `unknown`.
+- **Built:** the keyring records for an AEAD whose label `v1_suite` does not know carry the
+  `unobservable` limitation beside their empty suite. Before, a requirement naming no suite,
+  property or parameter passed them, because `_judge` reaches no suite check; only requirements
+  that named one read `unknown`.
+- **Evidence:** `test_crypto_module.py::test_an_aead_outside_the_catalogue_is_unknown_under_any_storage_requirement[uncatalogued]`
+  read `pass`/`satisfied` before the fix; the `[chacha]` case pins a catalogued AEAD passing. A
+  break dropping the limitation failed the first, and one applying it always failed six tests.
+  Raised by a review of the PR.
+- **Class:** `drift`: §5.2 and row 26 cover the case, and it was built otherwise. Fixed.
+- **Proposed row:** none; row 26 holds.
+
+## D-852 — The deterministic cipher reports itself; the keyring's records still need the module
+
+- **Touches:** §5.6's reporter table (the deterministic cipher's record from `CryptoDepsModule`,
+  "when a root is set"); row 12 (`ASSUMED`): evidence from every module and provider; D-831.
+- **Built:** `DeterministicFieldCipher.crypto_evidence()` reports `crypto.deterministic`, and the
+  module no longer writes that record, so the registry polls it as a provider whether the module
+  or the `Deps` it built is wired. The keyring's two records stay on the module: a `Keyring`
+  does not report itself until it delegates `crypto_evidence()`, which is D-831's change in
+  `keyring.py`, moved until after #1108. Until then, over built `Deps`, a requirement on
+  `aead_storage` reads `unknown`/`no_reporter` and enforce mode refuses the boot, and the
+  posture page says so and to give the runtime the module. A provider carrying the module's
+  records into built `Deps` was rejected: it would describe the module's configuration, not the
+  keyring the store actually holds once another registration replaces it.
+- **Evidence:** `test_crypto_assurance_wiring.py::TestTheFreezeCollectsEvidence::test_the_deterministic_cipher_reports_itself[built-deps]`
+  found no record before the fix; `::test_keyring_evidence_comes_from_the_module_until_the_keyring_reports`
+  pins the module passing and built `Deps` refused; breaks emptying the cipher's report or its
+  suite each failed both cases. Raised by a review of the PR.
+- **Class:** `spec-gap`: §5.6 puts the keyring's and the deterministic cipher's records on the
+  module, and §5.7 promises reporting "however they are registered" only for the mocks.
+- **Proposed row:** 12 amendment `ASSUMED` — a component reports its own evidence where its own
+  configuration suffices; the module reports only for the keyring, until the keyring delegates.
+
+## D-853 — A folded duplicate finding is unexemptable if any copy is
+
+- **Touches:** row 27 (`ASSUMED`): a suite awaiting review is a finding with `exemptable=False`;
+  §5.7 ("The review finding takes no `Exempt`"); the registry's existing fold of findings by
+  `(target, rule)`.
+- **Built:** when copies of one `(target, rule)` disagree, the folded finding keeps the first
+  copy's fields and is unexemptable. Before, the first copy won outright, so an exemptable copy
+  that a provider reported before the crypto step's unexemptable one let an `Exempt` lift it.
+- **Evidence:** `test_crypto_assurance_wiring.py::TestSuitesAwaitingReview::test_an_exemptable_duplicate_reported_first_does_not_lift_it`
+  kept `exemptable=True` before the fix; breaks keeping the first copy and keeping the last each
+  failed it. Raised by a review of the PR.
+- **Class:** `drift`: the row makes the finding unexemptable, and the fold built around it did not
+  keep that. Fixed.
+- **Proposed row:** none.
+
+## Close-out: `LOCKED` rows
+
+- **Row 1, honored.** The freeze step stores `assess`'s result and escalates findings; no score
+  or ordering is computed anywhere: `TestReportVersusEnforce::test_a_passing_policy_escalates_nothing`.
+- **Row 2, honored.** A synthetic record fails `COMPATIBLE` and is refused in production whether a
+  policy is set or not; `unknown` is escalated beside `fail` in enforce mode and is never counted as
+  met: `TestRefusalsThatNeedNoRequirement::test_a_test_double_fails_compatible_too`,
+  `TestReportVersusEnforce::test_enforce_mode_escalates_every_finding_that_does_not_pass`,
+  `test_evidence_ledger.py::TestEnsureEvidence::test_a_limited_record_is_unknown`.
+- **Row 3, honored.** Nothing here adds to the catalogue or dispatches on a suite read from data;
+  reporters name catalogued suites by constant, and an uncatalogued AEAD reports none:
+  `test_crypto_module.py::test_the_keyring_records_name_the_aead_s_suite[uncatalogued]`.
+- **Row 4, honored.** Review status is read from `REVIEW_REQUIRED` at freeze, never from a
+  descriptor: `TestSuitesAwaitingReview`.
+- **Row 5, honored.** Every crypto refusal is a `WiringFinding` in `posture_findings`, judged by
+  `ProductionPosture` through both gates and lifted by `Exempt` unless unexemptable; no second
+  refusal model: `TestReportVersusEnforce::test_check_wiring_reports_an_enforced_finding`,
+  `::test_the_runtime_refuses_it_in_production`, `::test_outside_production_or_exempted_it_boots`.
+- **Row 6, honored.** `required_crypto` is a separate field; `required_reach`, the lattices and
+  `required_encryption` are untouched (no diff in `wiring.py` or the route code), and a policy
+  registers only its own two keys: `TestWithAPolicy::test_the_policy_and_a_ledger_with_its_ttl_are_registered`.
+- **Row 7, honored.** No code is assigned or read here.
+- **Row 37, honored.** The presence record carries `unobservable` and reads `unknown` under every
+  requirement it matches, and a limited runtime record is `unknown` at a point of use:
+  `TestTheFreezeCollectsEvidence::test_a_presence_record_reads_unknown_under_a_requirement_with_every_field_defaulted`,
+  `test_evidence_ledger.py::TestEnsureEvidence::test_a_limited_record_is_unknown`.

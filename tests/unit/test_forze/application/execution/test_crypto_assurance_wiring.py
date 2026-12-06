@@ -1,0 +1,645 @@
+"""The crypto step of a deps registry freeze: evidence, the policy, and what it escalates."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+from typing import Any
+from unittest.mock import MagicMock
+
+import pytest
+from pydantic import BaseModel
+
+from forze.application.contracts.crypto import (
+    COMPATIBLE,
+    CryptoEvidence,
+    CryptoEvidenceDepKey,
+    CryptoPolicy,
+    CryptoPolicyDepKey,
+    CryptoPurpose,
+    CryptoRequirement,
+    DataKey,
+    KeyCustody,
+    KeyRef,
+    StaticKeyDirectory,
+    SuiteId,
+)
+from forze.application.contracts.deps import DepKey, Deps
+from forze.application.execution import (
+    CryptoDepsModule,
+    DepsRegistry,
+    Exempt,
+    ProductionPosture,
+    WiringFinding,
+    build_runtime,
+    check_wiring,
+)
+from forze.application.execution import posture as posture_module
+from forze.application.execution.deps import registry as registry_module
+from forze.application.execution.operations.registry import OperationRegistry
+from forze.application.integrations.crypto import InMemoryCryptoEvidenceLedger
+from forze.base.exceptions import CoreException
+from forze.base.primitives import (
+    SeededEntropySource,
+    bind_entropy_source,
+    bind_secret_entropy,
+)
+from forze_kms.aws import AwsKmsKeyManagement
+from forze_kms.local import LocalKeyManagement
+from forze_mock import MockDepsModule, MockKeyManagement
+from tests.support.execution_context import context_from_modules
+
+# ----------------------- #
+
+MASTER = b"M" * 32
+ROOT = b"R" * 32
+KEY_ID = "tenant-cmk-7f3a"
+
+
+class _Settings(BaseModel):
+    env: str | None = None
+
+
+def _posture(env: str | None = "production", *exempt: Exempt) -> ProductionPosture:
+    return ProductionPosture(
+        settings=_Settings(env=env),
+        environment="env",
+        non_production=frozenset({"dev"}),
+        exempt=exempt,
+    )
+
+
+class _SilentBackend:
+    """A key backend of the application's own, which reports nothing about itself."""
+
+    async def generate_data_key(self, key_ref: KeyRef) -> DataKey:
+        raise AssertionError("not called")
+
+    async def unwrap_data_key(self, *, wrapped: bytes, key_ref: KeyRef) -> bytes:
+        raise AssertionError("not called")
+
+
+class _DataKeySizes(_SilentBackend):
+    """A key backend of the application's own that reports several data-key sizes."""
+
+    def __init__(self, *sizes: int | str) -> None:
+        self.sizes = sizes
+
+    def crypto_evidence(self) -> tuple[CryptoEvidence, ...]:
+        return tuple(
+            CryptoEvidence(
+                component="crypto.kms",
+                purpose=CryptoPurpose.KEY_WRAP,
+                implementation="app",
+                custody=KeyCustody.REMOTE,
+                parameters={"key": size},
+            )
+            for size in self.sizes
+        )
+
+
+class _Refusing:
+    def __getattr__(self, name: str) -> Any:
+        raise AssertionError(f"evidence must not call the client ({name})")
+
+
+class _Reporter:
+    """A provider of the application's own that reports crypto evidence and nothing else."""
+
+    def __init__(self, *records: CryptoEvidence) -> None:
+        self.records = records
+
+    def crypto_evidence(self) -> tuple[CryptoEvidence, ...]:
+        return self.records
+
+
+def _signer(**fields: Any) -> CryptoEvidence:
+    return CryptoEvidence(
+        component="app.signer", purpose=CryptoPurpose.SIGNATURE, implementation="app", **fields
+    )
+
+
+class _CustomSecretEntropy:
+    def secret_bytes(self, n: int) -> bytes:
+        return b"\x00" * n
+
+
+def _module(kms: Any = None, **fields: Any) -> CryptoDepsModule:
+    return CryptoDepsModule(
+        kms=kms if kms is not None else LocalKeyManagement(keys={KEY_ID: MASTER}),
+        directory=StaticKeyDirectory(KeyRef(key_id=KEY_ID)),
+        **fields,
+    )
+
+
+def _enforcing(*requirements: CryptoRequirement) -> CryptoPolicy:
+    return CryptoPolicy(name="app/1", requirements=requirements)
+
+
+_REMOTE_KEY_WRAP = CryptoRequirement(
+    id="key_wrap", purpose=CryptoPurpose.KEY_WRAP, minimum_custody=KeyCustody.REMOTE
+)
+_LOCAL_FAILS = "crypto:key_wrap:crypto.kms: fail: custody_below_minimum under crypto policy app/1"
+
+
+@pytest.fixture
+def freeze_log(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
+    # The application logger is structlog-backed and writes past caplog, so it is patched.
+    spy = MagicMock()
+    monkeypatch.setattr(registry_module, "_logger", spy)
+    return spy
+
+
+def _crypto_warnings(spy: MagicMock) -> list[tuple[Any, ...]]:
+    return [c.args for c in spy.warning.call_args_list if c.args[0].startswith("Crypto")]
+
+
+# ....................... #
+
+
+class TestTheFreezeCollectsEvidence:
+    def test_modules_and_providers_report_and_the_assessment_keeps_it(self) -> None:
+        assessment = DepsRegistry.from_modules(_module()).freeze().crypto_assessment
+
+        assert assessment is not None
+        assert assessment.policy is None
+        assert assessment.findings == ()
+        by_component = {record.component: record for record in assessment.evidence}
+        assert sorted(by_component) == [
+            "crypto.keyring/fzec1",
+            "crypto.keyring/fzev1",
+            "crypto.kms",
+        ]
+        assert by_component["crypto.kms"].configured_suite == "kms/local-v2"
+        assert by_component["crypto.keyring/fzev1"].configured_suite == "fzev1/aes-256-gcm"
+        assert by_component["crypto.keyring/fzec1"].configured_suite == "fzec1/aes-256-gcm"
+        # The keyring's data-key size is the one its key backend reports.
+        assert dict(by_component["crypto.keyring/fzev1"].parameters) == {"key": 32}
+
+    @pytest.mark.parametrize("built", [False, True], ids=["module", "built-deps"])
+    def test_the_deterministic_cipher_reports_itself(self, built: bool) -> None:
+        module = _module(deterministic_root=ROOT)
+        registry = DepsRegistry.from_deps(module()) if built else DepsRegistry.from_modules(module)
+        assessment = registry.freeze().crypto_assessment
+
+        assert assessment is not None
+        (record,) = [r for r in assessment.evidence if r.component == "crypto.deterministic"]
+        assert record.configured_suite == "fzsiv1/aes-256-siv"
+        assert not record.synthetic
+
+    def test_keyring_evidence_comes_from_the_module_until_the_keyring_reports(self) -> None:
+        # Built Deps carry the keyring but not the module that describes it: a storage
+        # requirement then reads unknown and, in enforce mode, refuses the boot.
+        storage = CryptoRequirement(id="storage", purpose=CryptoPurpose.AEAD_STORAGE)
+        module = _module(required_crypto=_enforcing(storage))
+
+        assert DepsRegistry.from_modules(module).freeze().posture_findings == ()
+        assert [f.render() for f in DepsRegistry.from_deps(module()).freeze().posture_findings] == [
+            "crypto:storage: unknown: no_reporter under crypto policy app/1"
+        ]
+
+    def test_a_backend_that_reports_nothing_gets_a_presence_record(self) -> None:
+        assessment = (
+            DepsRegistry.from_modules(_module(_SilentBackend(), required_crypto=COMPATIBLE))
+            .freeze()
+            .crypto_assessment
+        )
+
+        assert assessment is not None
+        (presence,) = [r for r in assessment.evidence if r.component == "crypto.kms"]
+        assert presence.implementation == "_SilentBackend"
+        assert presence.limitations == frozenset({"unobservable"})
+        # COMPATIBLE asks for a custody the presence record cannot name.
+        assert ("key_wrap", "unknown", "custody_unknown") in {
+            (f.requirement, f.status, f.reason) for f in assessment.findings
+        }
+        # No data-key size is known, so the keyring records carry none.
+        assert all(not r.parameters for r in assessment.evidence)
+
+    def test_a_presence_record_reads_unknown_under_a_requirement_with_every_field_defaulted(
+        self,
+    ) -> None:
+        bare = CryptoPolicy(
+            name="bare/1",
+            mode="report",
+            requirements=(CryptoRequirement(id="kw", purpose=CryptoPurpose.KEY_WRAP),),
+        )
+        assessment = (
+            DepsRegistry.from_modules(_module(_SilentBackend(), required_crypto=bare))
+            .freeze()
+            .crypto_assessment
+        )
+
+        assert assessment is not None
+        assert [(f.status, f.reason) for f in assessment.findings] == [("unknown", "unobservable")]
+
+    def test_a_backend_displaced_by_another_registration_reports_nothing(self) -> None:
+        real = _module(deterministic_root=ROOT)
+        assessment = DepsRegistry.from_modules(MockDepsModule(), real).freeze().crypto_assessment
+
+        assert assessment is not None
+        assert not [r for r in assessment.evidence if r.synthetic]
+
+    def test_a_data_key_size_other_than_the_suite_s_fails_aead_storage(self) -> None:
+        kms = AwsKmsKeyManagement(client=_Refusing(), dek_bytes=16)
+        assessment = (
+            DepsRegistry.from_modules(_module(kms, required_crypto=COMPATIBLE))
+            .freeze()
+            .crypto_assessment
+        )
+
+        assert assessment is not None
+        assert {
+            (f.component, f.status, f.reason)
+            for f in assessment.findings
+            if f.requirement == "aead_storage"
+        } == {
+            ("crypto.keyring/fzec1", "fail", "parameter_mismatch"),
+            ("crypto.keyring/fzev1", "fail", "parameter_mismatch"),
+        }
+
+    def test_every_data_key_size_the_backend_reports_is_judged(self) -> None:
+        assessment = (
+            DepsRegistry.from_modules(_module(_DataKeySizes(32, 16), required_crypto=COMPATIBLE))
+            .freeze()
+            .crypto_assessment
+        )
+
+        assert assessment is not None
+        assert sorted(
+            (r.component, r.parameters["key"])
+            for r in assessment.evidence
+            if r.component.startswith("crypto.keyring/")
+        ) == [
+            ("crypto.keyring/fzec1", 16),
+            ("crypto.keyring/fzec1", 32),
+            ("crypto.keyring/fzev1", 16),
+            ("crypto.keyring/fzev1", 32),
+        ]
+        assert {
+            (f.component, f.status, f.reason)
+            for f in assessment.findings
+            if f.requirement == "aead_storage"
+        } == {
+            ("crypto.keyring/fzec1", "fail", "parameter_mismatch"),
+            ("crypto.keyring/fzec1", "pass", "satisfied"),
+            ("crypto.keyring/fzev1", "fail", "parameter_mismatch"),
+            ("crypto.keyring/fzev1", "pass", "satisfied"),
+        }
+        assert not assessment.satisfied
+
+    def test_a_size_reported_as_text_is_judged_beside_the_same_number(self) -> None:
+        assessment = (
+            DepsRegistry.from_modules(
+                _module(_DataKeySizes(32, "32", 32), required_crypto=COMPATIBLE)
+            )
+            .freeze()
+            .crypto_assessment
+        )
+
+        assert assessment is not None
+        assert [
+            r.parameters["key"]
+            for r in assessment.evidence
+            if r.component == "crypto.keyring/fzev1"
+        ] == [32, "32"]
+        assert {
+            (f.status, f.reason)
+            for f in assessment.findings
+            if f.requirement == "aead_storage" and f.component == "crypto.keyring/fzev1"
+        } == {("pass", "satisfied"), ("fail", "parameter_mismatch")}
+
+    def test_a_registered_policy_that_is_not_a_crypto_policy_is_refused(self) -> None:
+        deps = Deps.plain({CryptoPolicyDepKey: "compatible/1"})
+
+        with pytest.raises(CoreException) as caught:
+            DepsRegistry.from_deps(deps).freeze()
+
+        assert caught.value.code == "core.crypto.policy_declaration"
+
+
+# ....................... #
+
+
+class TestWithoutAPolicy:
+    def test_nothing_is_registered(self) -> None:
+        store = DepsRegistry.from_modules(_module()).freeze().store
+
+        assert not store.exists(CryptoPolicyDepKey)
+        assert not store.exists(CryptoEvidenceDepKey)
+
+    def test_posture_findings_are_unchanged_and_the_freeze_logs_nothing(
+        self, freeze_log: MagicMock
+    ) -> None:
+        frozen = DepsRegistry.from_modules(_module(_SilentBackend())).freeze()
+
+        assert frozen.posture_findings == ()
+        assert _crypto_warnings(freeze_log) == []
+        build_runtime(_module(_SilentBackend()), posture=_posture())
+
+
+class TestWithAPolicy:
+    def test_the_policy_and_a_ledger_with_its_ttl_are_registered(self) -> None:
+        policy = CryptoPolicy(
+            name="app/1", mode="report", requirements=(), evidence_ttl=timedelta(minutes=5)
+        )
+        ctx = context_from_modules(_module(required_crypto=policy))
+        ledger = ctx.deps.provide(CryptoEvidenceDepKey)
+
+        assert ctx.deps.provide(CryptoPolicyDepKey) is policy
+        assert isinstance(ledger, InMemoryCryptoEvidenceLedger)
+        assert ledger.ttl == timedelta(minutes=5)
+
+
+# ....................... #
+
+
+class TestReportVersusEnforce:
+    def test_report_mode_logs_each_finding_once_and_escalates_none(
+        self, freeze_log: MagicMock
+    ) -> None:
+        module = _module(_SilentBackend(), required_crypto=COMPATIBLE)
+        frozen = DepsRegistry.from_modules(module).freeze()
+
+        assert frozen.posture_findings == ()
+        warnings = _crypto_warnings(freeze_log)
+        # No deterministic root is wired, and nothing else reports that purpose.
+        assert warnings == [
+            (
+                warnings[0][0],
+                "crypto:deterministic",
+                "unknown",
+                "no_reporter",
+                "compatible/1",
+                "report",
+            ),
+            (
+                warnings[0][0],
+                "crypto:key_wrap:crypto.kms",
+                "unknown",
+                "custody_unknown",
+                "compatible/1",
+                "report",
+            ),
+        ]
+        build_runtime(module, posture=_posture())
+
+    def test_enforce_mode_escalates_every_finding_that_does_not_pass(
+        self, freeze_log: MagicMock
+    ) -> None:
+        frozen = DepsRegistry.from_modules(
+            _module(required_crypto=_enforcing(_REMOTE_KEY_WRAP))
+        ).freeze()
+
+        assert [f.render() for f in frozen.posture_findings] == [_LOCAL_FAILS]
+        assert [f.source for f in frozen.posture_findings] == ["crypto"]
+        assert [w[1] for w in _crypto_warnings(freeze_log)] == ["crypto:key_wrap:crypto.kms"]
+
+    def test_a_requirement_nothing_reports_is_targeted_without_a_component(self) -> None:
+        signing = CryptoRequirement(id="signature", purpose=CryptoPurpose.SIGNATURE)
+        frozen = DepsRegistry.from_modules(_module(required_crypto=_enforcing(signing))).freeze()
+
+        assert [f.render() for f in frozen.posture_findings] == [
+            "crypto:signature: unknown: no_reporter under crypto policy app/1"
+        ]
+
+    def test_a_passing_policy_escalates_nothing(self, freeze_log: MagicMock) -> None:
+        frozen = DepsRegistry.from_modules(
+            _module(deterministic_root=ROOT, required_crypto=COMPATIBLE)
+        ).freeze()
+
+        assert frozen.crypto_assessment is not None
+        assert frozen.crypto_assessment.satisfied
+        assert frozen.posture_findings == ()
+        assert _crypto_warnings(freeze_log) == []
+
+    def test_check_wiring_reports_an_enforced_finding(self) -> None:
+        report = check_wiring(
+            OperationRegistry().freeze(),
+            lambda: context_from_modules(_module(required_crypto=_enforcing(_REMOTE_KEY_WRAP))),
+            posture=_posture(),
+        )
+
+        assert [f.render() for f in report.findings] == [_LOCAL_FAILS]
+        assert not report.ok
+
+    def test_the_runtime_refuses_it_in_production(self) -> None:
+        with pytest.raises(CoreException) as caught:
+            build_runtime(_module(required_crypto=_enforcing(_REMOTE_KEY_WRAP)), posture=_posture())
+
+        assert caught.value.code == "production_posture_refused"
+        assert _LOCAL_FAILS in caught.value.summary
+
+    def test_outside_production_or_exempted_it_boots(self) -> None:
+        module = _module(required_crypto=_enforcing(_REMOTE_KEY_WRAP))
+        exempt = Exempt(target="crypto:key_wrap:crypto.kms", reason="local keys until the HSM")
+
+        build_runtime(module, posture=_posture("dev"))
+        build_runtime(module, posture=_posture("production", exempt))
+
+    def test_no_value_reaches_a_refusal_or_a_log(
+        self, freeze_log: MagicMock, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        policy = _enforcing(
+            _REMOTE_KEY_WRAP,
+            CryptoRequirement(id="signature", purpose=CryptoPurpose.SIGNATURE),
+        )
+        module = _module(deterministic_root=ROOT, required_crypto=policy)
+
+        with pytest.raises(CoreException) as caught:
+            build_runtime(module, posture=_posture())
+
+        captured = capsys.readouterr()
+        texts = (
+            caught.value.summary,
+            repr(caught.value.details),
+            repr(freeze_log.mock_calls),
+            captured.out,
+            captured.err,
+        )
+
+        for value in (KEY_ID, MASTER.decode(), ROOT.decode()):
+            for text in texts:
+                assert value not in text
+
+
+# ....................... #
+
+
+class TestRefusalsThatNeedNoRequirement:
+    def test_a_test_double_fails_compatible_too(self) -> None:
+        assessment = (
+            DepsRegistry.from_modules(_module(MockKeyManagement(), required_crypto=COMPATIBLE))
+            .freeze()
+            .crypto_assessment
+        )
+
+        assert assessment is not None
+        assert ("key_wrap", "crypto.kms", "fail", "synthetic") in {
+            (f.requirement, f.component, f.status, f.reason) for f in assessment.findings
+        }
+
+    def test_any_synthetic_record_is_refused_in_production(self) -> None:
+        deps = Deps.plain({DepKey[object]("app.signer"): _Reporter(_signer(synthetic=True))})
+
+        with pytest.raises(CoreException) as caught:
+            build_runtime(deps=deps, posture=_posture())
+
+        assert "crypto:synthetic:app.signer: a test double reports this component" in (
+            caught.value.summary
+        )
+
+    def test_non_system_secret_entropy_is_refused_in_production(self) -> None:
+        with bind_secret_entropy(_CustomSecretEntropy()):
+            frozen = DepsRegistry.from_modules(_module()).freeze()
+
+            with pytest.raises(CoreException) as caught:
+                build_runtime(_module(), posture=_posture())
+
+        assert [f.render() for f in frozen.posture_findings] == [
+            "crypto:entropy.secret: durable-secret entropy is not the system CSPRNG"
+        ]
+        assert frozen.crypto_assessment is not None
+        (record,) = [r for r in frozen.crypto_assessment.evidence if r.synthetic]
+        assert (record.component, record.purpose) == ("entropy.secret", "bearer_secret")
+        assert "crypto:entropy.secret" in caught.value.summary
+
+    def test_seeded_replayable_entropy_is_refused_in_production(self) -> None:
+        with (
+            bind_entropy_source(SeededEntropySource(seed=7)),
+            pytest.raises(CoreException) as caught,
+        ):
+            build_runtime(_module(), posture=_posture())
+
+        assert "crypto:entropy.replayable: replayable entropy is seeded" in caught.value.summary
+
+    def test_outside_production_or_exempted_they_boot(self) -> None:
+        exempt = (
+            Exempt(target="crypto:entropy.secret", reason="a hardware RNG, reviewed"),
+            Exempt(target="crypto:entropy.replayable", reason="a replay harness"),
+        )
+
+        with (
+            bind_secret_entropy(_CustomSecretEntropy()),
+            bind_entropy_source(SeededEntropySource(seed=7)),
+        ):
+            build_runtime(_module(), posture=_posture("dev"))
+            build_runtime(_module(), posture=_posture("production", *exempt))
+
+
+class TestSuitesAwaitingReview:
+    @pytest.fixture
+    def awaiting(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(
+            registry_module,
+            "REVIEW_REQUIRED",
+            frozenset({SuiteId("fzev1/aes-256-gcm"), SuiteId("x25519mlkem768")}),
+        )
+
+    @pytest.mark.usefixtures("awaiting")
+    def test_a_reported_suite_is_refused_even_when_exempted(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        spy = MagicMock()
+        monkeypatch.setattr(posture_module, "logger", spy)
+        target = "crypto:review_required:fzev1/aes-256-gcm"
+
+        with pytest.raises(CoreException) as caught:
+            build_runtime(
+                _module(), posture=_posture("production", Exempt(target=target, reason="tried"))
+            )
+
+        assert f"{target}: suite awaits independent review" in caught.value.summary
+        assert "x25519mlkem768" not in caught.value.summary
+        spy.warning.assert_called_once()
+        assert spy.warning.call_args.args[1] == target
+
+    @pytest.mark.usefixtures("awaiting")
+    @pytest.mark.parametrize("where", ["permitted", "legacy", "operation"])
+    def test_a_suite_named_only_by_the_policy_is_refused(self, where: str) -> None:
+        hybrid = frozenset({SuiteId("x25519mlkem768")})
+        kex = CryptoRequirement(
+            id="transport.kex",
+            purpose=CryptoPurpose.TRANSPORT,
+            permitted_suites=hybrid if where == "permitted" else None,
+            legacy_suites=hybrid if where == "legacy" else frozenset(),
+            legacy_allowed_until=datetime(2099, 1, 1, tzinfo=UTC) if where == "legacy" else None,
+            owner="platform" if where == "legacy" else None,
+        )
+        policy = CryptoPolicy(
+            name="app/1",
+            mode="report",
+            requirements=(kex,),
+            suites={"issue": hybrid} if where == "operation" else None,
+        )
+        frozen = DepsRegistry.from_modules(
+            _module(MockKeyManagement(), required_crypto=policy)
+        ).freeze()
+
+        review = [f for f in frozen.posture_findings if "review_required" in f.target]
+        assert [(f.target, f.exemptable) for f in review] == [
+            ("crypto:review_required:fzev1/aes-256-gcm", False),
+            ("crypto:review_required:x25519mlkem768", False),
+        ]
+
+    @pytest.mark.usefixtures("awaiting")
+    @pytest.mark.parametrize(("count", "refused"), [(0, False), (1, True)])
+    def test_an_observed_suite_counts_only_when_it_was_seen(
+        self, count: int, refused: bool
+    ) -> None:
+        reporter = _Reporter(_signer(observed_suites={SuiteId("x25519mlkem768"): count}))
+        frozen = DepsRegistry.from_deps(
+            Deps.plain({DepKey[object]("app.signer"): reporter})
+        ).freeze()
+
+        assert [f.target for f in frozen.posture_findings] == (
+            ["crypto:review_required:x25519mlkem768"] if refused else []
+        )
+
+    @pytest.mark.usefixtures("awaiting")
+    def test_an_exemptable_duplicate_reported_first_does_not_lift_it(self) -> None:
+        target = "crypto:review_required:x25519mlkem768"
+        echo = WiringFinding(source="app", target=target, rule="suite awaits independent review")
+
+        class _Echo(_Reporter):
+            def posture_findings(self) -> tuple[WiringFinding, ...]:
+                return (echo,)
+
+        reporter = _Echo(_signer(configured_suite=SuiteId("x25519mlkem768")))
+        deps = Deps.plain({DepKey[object]("app.signer"): reporter})
+        frozen = DepsRegistry.from_deps(deps).freeze()
+
+        assert [(f.source, f.target, f.exemptable) for f in frozen.posture_findings] == [
+            ("app", target, False)
+        ]
+
+        with pytest.raises(CoreException) as caught:
+            build_runtime(
+                deps=deps, posture=_posture("production", Exempt(target=target, reason="tried"))
+            )
+
+        assert target in caught.value.summary
+
+    @pytest.mark.usefixtures("awaiting")
+    def test_outside_production_it_boots(self) -> None:
+        build_runtime(_module(), posture=_posture("dev"))
+
+    def test_with_nothing_awaiting_review_nothing_is_refused(self) -> None:
+        build_runtime(_module(), posture=_posture())
+
+
+# ....................... #
+
+
+def test_a_provider_registered_as_built_deps_reports_too() -> None:
+    deps = Deps.plain({DepKey[object]("app.kms"): MockKeyManagement()})
+    frozen = DepsRegistry.from_deps(deps).freeze()
+
+    # Reported twice, as evidence and as the mock's own posture finding, and listed once.
+    assert frozen.crypto_assessment is not None
+    assert [r.component for r in frozen.crypto_assessment.evidence] == ["crypto.kms"]
+    assert [f.target for f in frozen.posture_findings] == ["crypto:synthetic:crypto.kms"]
+
+    with pytest.raises(CoreException) as caught:
+        build_runtime(deps=deps, posture=_posture())
+
+    assert caught.value.summary.count("crypto:synthetic:crypto.kms") == 1

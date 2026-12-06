@@ -68,6 +68,10 @@ CRYPTO_DATA_KEYS_GENERATED_COUNTER = "forze.crypto.data_keys.generated"
 CRYPTO_DATA_KEYS_UNWRAPPED_COUNTER = "forze.crypto.data_keys.unwrapped"
 CRYPTO_CACHE_HITS_COUNTER = "forze.crypto.cache.hits"
 CRYPTO_COLD_MISS_COUNTER = "forze.crypto.cold_miss"
+CRYPTO_BUDGET_ROTATIONS_COUNTER = "forze.crypto.budget_rotations"
+CRYPTO_FENCED_FILLS_COUNTER = "forze.crypto.fenced_fills"
+CRYPTO_UNSCOPED_DECRYPTS_COUNTER = "forze.crypto.unscoped_decrypts"
+CRYPTO_REVOCATIONS_COUNTER = "forze.crypto.revocations"
 
 TENANT_POOL_SIZE_GAUGE = "forze.tenancy.pool.size"
 TENANT_POOL_CAPACITY_GAUGE = "forze.tenancy.pool.capacity"
@@ -567,6 +571,14 @@ def instrument_crypto(
       a cold cache and raised ``cipher_not_warm`` (a missing async pre-pass). The alert
       that matters — it should sit at ~0; a sustained rate means a gateway read/write path
       is skipping ``warm`` / ``ensure_unwrapped``.
+    - ``forze.crypto.budget_rotations`` (observable counter): active data keys retired by
+      their use bound or TTL.
+    - ``forze.crypto.fenced_fills`` (observable counter): fills kept out of the cache because
+      a purge or revocation ran while their KMS call was out.
+    - ``forze.crypto.unscoped_decrypts`` (observable counter): decrypts that named no scope
+      (``decrypt_unscoped``), so no key id was authorized.
+    - ``forze.crypto.revocations`` (observable counter): keyring revocations, a forked
+      child's included.
 
     Emits via the global OTel meter unless *meter* is supplied. Call once at assembly
     time, alongside the other ``instrument_*`` calls.
@@ -625,6 +637,30 @@ def instrument_crypto(
         callbacks=[_observe(lambda s: s.cold_misses)],
         unit="1",
         description="Cumulative synchronous cipher cold misses (cipher_not_warm).",
+    )
+    meter.create_observable_counter(
+        CRYPTO_BUDGET_ROTATIONS_COUNTER,
+        callbacks=[_observe(lambda s: s.budget_rotations)],
+        unit="1",
+        description="Cumulative active data keys retired by their use bound or TTL.",
+    )
+    meter.create_observable_counter(
+        CRYPTO_FENCED_FILLS_COUNTER,
+        callbacks=[_observe(lambda s: s.fenced_fills)],
+        unit="1",
+        description="Cumulative fills kept out of the cache by a purge or revocation.",
+    )
+    meter.create_observable_counter(
+        CRYPTO_UNSCOPED_DECRYPTS_COUNTER,
+        callbacks=[_observe(lambda s: s.unscoped_decrypts)],
+        unit="1",
+        description="Cumulative decrypts that named no scope (no key id authorized).",
+    )
+    meter.create_observable_counter(
+        CRYPTO_REVOCATIONS_COUNTER,
+        callbacks=[_observe(lambda s: s.revocations)],
+        unit="1",
+        description="Cumulative keyring revocations.",
     )
 
 

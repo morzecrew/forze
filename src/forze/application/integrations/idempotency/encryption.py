@@ -116,7 +116,9 @@ class EncryptingIdempotencyPort:
             return result  # legacy plaintext record — replay as-is
 
         tenant = self.tenant_provider()
-        return await self.cipher.decrypt(result, aad=self._aad(op, key, tenant=tenant))
+        return await self.cipher.decrypt(
+            result, aad=self._aad(op, key, tenant=tenant), tenant=tenant
+        )
 
 
 # ....................... #

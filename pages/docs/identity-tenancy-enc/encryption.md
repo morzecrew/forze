@@ -29,6 +29,23 @@ reader needs only the key backend to open it, never an out-of-band scheme. The
 across a scope up to `max_dek_messages` before rotating — one KMS round-trip
 amortized over many values.
 
+A cached key answers only to what it was resolved under. Sealing reuses a key for
+the same key id and version, so a directory that repoints the version takes effect
+at the next seal. A synchronous seal cannot read the directory, so it takes the
+repoint at the next `warm`, which the field codec runs before each write; once a
+read has seen the new key, a synchronous seal before that `warm` raises
+`cipher_not_warm` rather than seal under the old one. Opening reuses an unwrapped
+key only for calls in the same scope: a tenant, or, with no tenant, the deployment,
+which opens only the key the directory resolves for no tenant and its previous key.
+The keyring remembers each scope's current key for at most as long as a cached data
+key, so a key the directory stops naming may still open until that TTL runs out, or
+until `purge()` or `revoke()`; a newer directory answer or the cache's size bound can
+end it sooner. `keyring.purge()` drops every cached key and lets work in
+flight finish with its key; `keyring.revoke()` drops them too
+and stops in-flight streams and decrypt snapshots at their next chunk or open with
+`core.crypto.key_revoked`. Both act on this process only, and both drop references
+rather than erase memory.
+
 Every ciphertext is bound to **associated data** (AAD): at minimum the tenant
 and the field name (plus the spec name for document fields), so an envelope lifted from one tenant or column cannot be
 replayed into another. The cipher is AEAD (AES-256-GCM by default, ChaCha20-
@@ -70,9 +87,10 @@ keys, swap the directory (see [Per-tenant keys](#per-tenant-keys-byok) below).
     and every read decrypts, with the real `Keyring` enforcing the same key-ownership
     policy as production. That makes the mock's *policy* conformant; it does not make
     a mock-backed deployment secure. A [production posture](../running-in-prod/production-posture.md)
-    refuses a boot that wires it, named `key_management:mock`, and refuses the mock
+    refuses a boot that wires it, named `crypto:synthetic:crypto.kms`, and refuses the mock
     module's `MockDeterministicFieldCipher` for searchable fields, named
-    `deterministic_cipher:mock`, unless `CryptoDepsModule(deterministic_root=...)` replaces it.
+    `crypto:synthetic:crypto.deterministic`, unless `CryptoDepsModule(deterministic_root=...)`
+    replaces it.
 
 ## Where data gets encrypted
 
@@ -308,6 +326,21 @@ PostgresDepsModule(
 A spec that forgot to mark a field, or a storage route left in the clear, fails
 to wire instead of quietly persisting plaintext. Leave it unset (the default)
 and nothing is enforced — coverage stays opt-in per spec.
+
+### Coverage, reach and assurance
+
+Three declarations constrain encryption, and none stands in for another:
+
+| Axis | Asks | Declared by | Checked |
+|------|------|-------------|---------|
+| Coverage | how much of a stored value is sealed: `none`, `field` or `envelope` | `required_encryption` on each integration's deps module | per route, at wiring |
+| Reach | who can unwrap a message payload: `none`, `at_rest` or `end_to_end` | `required_reach` on `CryptoDepsModule` | per outbox and transport route, at resolve |
+| Assurance | which constructions, key custody and evidence each crypto purpose meets | `required_crypto` on `CryptoDepsModule` | once, when the deps registry freezes |
+
+Coverage and reach are ordered floors. Assurance is not: a requirement on 256-bit keys and one
+on key custody are not comparable, so a policy is a set of independent requirements met only
+when every one is. Its findings, report and enforce modes, and the refusals it adds are in
+[Production posture → Crypto assurance](../running-in-prod/production-posture.md#crypto-assurance).
 
 ## Per-tenant keys (BYOK)
 

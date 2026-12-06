@@ -371,7 +371,7 @@ class SealedFile:
             return key
 
         try:
-            key = await cipher.decrypt(sealed, aad=aad)
+            key = await cipher.decrypt(sealed, aad=aad, tenant=None)
 
         except CoreException as error:
             if unopenable(error):
