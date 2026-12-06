@@ -61,6 +61,32 @@ and the field name (plus the spec name for document fields), so an envelope lift
 replayed into another. The cipher is AEAD (AES-256-GCM by default, ChaCha20-
 Poly1305 optional) — tampering fails the open, it doesn't return garbage.
 
+### Reading more than one AEAD
+
+An envelope names its AEAD, and a reader maps that name to exactly one suite through a fixed
+table: `AES-256-GCM` to `fzev1/aes-256-gcm` and `ChaCha20-Poly1305` to
+`fzev1/chacha20-poly1305`, or `fzec1/…` for a stream. Any other name is refused with
+`core.crypto.unknown_suite`. The value opens with that suite's AEAD alone, and a failed open is
+never retried under another suite.
+
+Which suites a keyring opens depends on its policy:
+
+- **No policy:** only the suites of the AEAD it is wired with. A value sealed under the other
+  AEAD raises `core.crypto.algorithm_mismatch`.
+- **A policy** (`CryptoDepsModule(required_crypto=...)`, or `policy=` on a `Keyring` or an
+  `EnvelopeCipher`): its wired AEAD's suites, plus the other framework suites in the policy's
+  `read` set. A deployment moving from AES-256-GCM to ChaCha20-Poly1305 reads both while old
+  values remain. A suite outside the set is refused with `core.crypto.policy_denied`, before any
+  key check or KMS call. A policy without `suites`, such as `COMPATIBLE`, reads both.
+
+Writes always seal under the wired AEAD, so the bytes a keyring writes do not depend on the
+policy. `parse_envelope` returns a `ParsedEnvelope` that names the suite, for code that reads
+envelopes itself.
+
+An AEAD of your own, whose name the table does not know, keeps opening only values that carry
+its own name, and a keyring or `EnvelopeCipher` built over it logs a warning: a later release
+refuses it at wiring. Wire `AesGcmAead` or `ChaCha20Poly1305Aead` instead.
+
 ## Wiring the keyring
 
 `CryptoDepsModule` composes the whole stack from a key backend and a directory
