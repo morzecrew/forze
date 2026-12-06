@@ -61,6 +61,16 @@ async def test_asymmetric_round_trip(signer_factory, alg) -> None:  # type: igno
     assert "tid" in claims
 
 
+@pytest.mark.parametrize("key_size", [1024, 2047])
+def test_an_rsa_key_under_2048_bits_is_refused(key_size: int) -> None:
+    key = rsa.generate_private_key(public_exponent=65537, key_size=key_size)
+
+    with pytest.raises(CoreException) as caught:
+        LocalAsymmetricSigner(private_key=key, algorithm="RS256")
+
+    assert caught.value.kind is ExceptionKind.CONFIGURATION
+
+
 async def test_asymmetric_token_verifiable_via_jwks() -> None:
     """An external verifier validates our RS256 token using only the JWKS."""
 
