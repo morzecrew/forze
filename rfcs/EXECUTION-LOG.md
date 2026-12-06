@@ -14878,6 +14878,14 @@ one no test reached, a suite named in the policy's per-operation map; three more
 place a policy names a suite, each failed the widened test. Every other added line in `src` is
 covered. The three review fixes added ten more breaks, each of which failed a test.
 
+**Drift count: 3.** Twenty-four entries, D-830 to D-853: eighteen `spec-gap`, three
+`discovery`, three `drift`; D-850 to D-853 came from a second review of the PR. The two new
+drifts were defects, both fixed on the branch: the keyring records passed a storage requirement
+that names no suite for an AEAD outside the catalogue, which §5.2 and row 26 read as `unknown`
+(D-851), and the registry's fold of duplicate findings let an exemptable copy lift a finding
+row 27 makes unexemptable (D-853). D-831 remains the one deliberate departure. The four fixes
+added eight more breaks, each of which failed a test.
+
 ## D-830 — The mock gate moves to §5.7's targets
 
 - **Touches:** row 5 (`LOCKED`): crypto findings ride RFC 0061's channel; row 15 (`ASSUMED`):
@@ -15204,6 +15212,73 @@ covered. The three review fixes added ten more breaks, each of which failed a te
   failed it again. `dek_bytes` is a field of each remote adapter and `_DEK_SIZE` a constant of the
   local ones. Raised by a review of the PR.
 - **Class:** `spec-gap`: the table speaks of one size and the port allows several records.
+- **Proposed row:** none.
+
+## D-850 — Data-key sizes are collected without comparing them
+
+- **Touches:** §5.4 (`CryptoEvidence.parameters` takes `int | str` values); D-849.
+- **Built:** `CryptoDepsModule.crypto_evidence()` de-duplicates the sizes the backend reports in
+  report order instead of sorting them. Sorting, added by D-849, raised `TypeError` for a backend
+  reporting `32` and `"32"`, so every freeze failed before the assessment, with or without a
+  policy. Each size keeps its own keyring record as reported: a size given as text fails the
+  stored-value requirement as `parameter_mismatch`, since a descriptor's parameters are numbers.
+- **Evidence:** `test_crypto_assurance_wiring.py::TestTheFreezeCollectsEvidence::test_a_size_reported_as_text_is_judged_beside_the_same_number`
+  raised `TypeError` at `module.py:138` before the fix; breaks restoring the sort and converting
+  each size to `int` each failed it. Raised by a review of the PR.
+- **Class:** `discovery`: mixed value types only meet once several records' sizes are gathered,
+  which D-849 introduced.
+- **Proposed row:** none.
+
+## D-851 — An AEAD outside the catalogue reads `unknown` under any storage requirement
+
+- **Touches:** §5.2 ("reports no suite, which any requirement on `aead_storage` reads as
+  `unknown`"); row 26 (`ASSUMED`); row 37 (`LOCKED`): a limitation caps a finding at `unknown`.
+- **Built:** the keyring records for an AEAD whose label `v1_suite` does not know carry the
+  `unobservable` limitation beside their empty suite. Before, a requirement naming no suite,
+  property or parameter passed them, because `_judge` reaches no suite check; only requirements
+  that named one read `unknown`.
+- **Evidence:** `test_crypto_module.py::test_an_aead_outside_the_catalogue_is_unknown_under_any_storage_requirement[uncatalogued]`
+  read `pass`/`satisfied` before the fix; the `[chacha]` case pins a catalogued AEAD passing. A
+  break dropping the limitation failed the first, and one applying it always failed six tests.
+  Raised by a review of the PR.
+- **Class:** `drift`: §5.2 and row 26 cover the case, and it was built otherwise. Fixed.
+- **Proposed row:** none; row 26 holds.
+
+## D-852 — The deterministic cipher reports itself; the keyring's records still need the module
+
+- **Touches:** §5.6's reporter table (the deterministic cipher's record from `CryptoDepsModule`,
+  "when a root is set"); row 12 (`ASSUMED`): evidence from every module and provider; D-831.
+- **Built:** `DeterministicFieldCipher.crypto_evidence()` reports `crypto.deterministic`, and the
+  module no longer writes that record, so the registry polls it as a provider whether the module
+  or the `Deps` it built is wired. The keyring's two records stay on the module: a `Keyring`
+  does not report itself until it delegates `crypto_evidence()`, which is D-831's change in
+  `keyring.py`, moved until after #1108. Until then, over built `Deps`, a requirement on
+  `aead_storage` reads `unknown`/`no_reporter` and enforce mode refuses the boot, and the
+  posture page says so and to give the runtime the module. A provider carrying the module's
+  records into built `Deps` was rejected: it would describe the module's configuration, not the
+  keyring the store actually holds once another registration replaces it.
+- **Evidence:** `test_crypto_assurance_wiring.py::TestTheFreezeCollectsEvidence::test_the_deterministic_cipher_reports_itself[built-deps]`
+  found no record before the fix; `::test_keyring_evidence_comes_from_the_module_until_the_keyring_reports`
+  pins the module passing and built `Deps` refused; breaks emptying the cipher's report or its
+  suite each failed both cases. Raised by a review of the PR.
+- **Class:** `spec-gap`: §5.6 puts the keyring's and the deterministic cipher's records on the
+  module, and §5.7 promises reporting "however they are registered" only for the mocks.
+- **Proposed row:** 12 amendment `ASSUMED` — a component reports its own evidence where its own
+  configuration suffices; the module reports only for the keyring, until the keyring delegates.
+
+## D-853 — A folded duplicate finding is unexemptable if any copy is
+
+- **Touches:** row 27 (`ASSUMED`): a suite awaiting review is a finding with `exemptable=False`;
+  §5.7 ("The review finding takes no `Exempt`"); the registry's existing fold of findings by
+  `(target, rule)`.
+- **Built:** when copies of one `(target, rule)` disagree, the folded finding keeps the first
+  copy's fields and is unexemptable. Before, the first copy won outright, so an exemptable copy
+  that a provider reported before the crypto step's unexemptable one let an `Exempt` lift it.
+- **Evidence:** `test_crypto_assurance_wiring.py::TestSuitesAwaitingReview::test_an_exemptable_duplicate_reported_first_does_not_lift_it`
+  kept `exemptable=True` before the fix; breaks keeping the first copy and keeping the last each
+  failed it. Raised by a review of the PR.
+- **Class:** `drift`: the row makes the finding unexemptable, and the fold built around it did not
+  keep that. Fixed.
 - **Proposed row:** none.
 
 ## Close-out: `LOCKED` rows
