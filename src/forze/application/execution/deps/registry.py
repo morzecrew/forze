@@ -552,11 +552,16 @@ class DepsRegistry:
 
         _refuse_unbound_requirements(store)
         crypto_assessment, crypto_findings = _assess_crypto(self.modules, store)
-        # A module and the providers it registered may report one finding; keep the first.
+        # A module and the providers it registered may report one finding; keep the first,
+        # unexemptable if any copy is, so an exemptable copy reported earlier cannot lift it.
         unique: dict[tuple[str, str], WiringFinding] = {}
 
         for finding in (*findings, *_provider_findings(store), *crypto_findings):
-            unique.setdefault((finding.target, finding.rule), finding)
+            key = (finding.target, finding.rule)
+            held = unique.setdefault(key, finding)
+
+            if held.exemptable and not finding.exemptable:
+                unique[key] = attrs.evolve(held, exemptable=False)
 
         findings = tuple(unique.values())
         _report_fallbacks(store)

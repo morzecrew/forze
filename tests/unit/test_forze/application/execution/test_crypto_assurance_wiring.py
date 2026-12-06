@@ -29,6 +29,7 @@ from forze.application.execution import (
     DepsRegistry,
     Exempt,
     ProductionPosture,
+    WiringFinding,
     build_runtime,
     check_wiring,
 )
@@ -593,6 +594,30 @@ class TestSuitesAwaitingReview:
         assert [f.target for f in frozen.posture_findings] == (
             ["crypto:review_required:x25519mlkem768"] if refused else []
         )
+
+    @pytest.mark.usefixtures("awaiting")
+    def test_an_exemptable_duplicate_reported_first_does_not_lift_it(self) -> None:
+        target = "crypto:review_required:x25519mlkem768"
+        echo = WiringFinding(source="app", target=target, rule="suite awaits independent review")
+
+        class _Echo(_Reporter):
+            def posture_findings(self) -> tuple[WiringFinding, ...]:
+                return (echo,)
+
+        reporter = _Echo(_signer(configured_suite=SuiteId("x25519mlkem768")))
+        deps = Deps.plain({DepKey[object]("app.signer"): reporter})
+        frozen = DepsRegistry.from_deps(deps).freeze()
+
+        assert [(f.source, f.target, f.exemptable) for f in frozen.posture_findings] == [
+            ("app", target, False)
+        ]
+
+        with pytest.raises(CoreException) as caught:
+            build_runtime(
+                deps=deps, posture=_posture("production", Exempt(target=target, reason="tried"))
+            )
+
+        assert target in caught.value.summary
 
     @pytest.mark.usefixtures("awaiting")
     def test_outside_production_it_boots(self) -> None:
