@@ -15900,7 +15900,7 @@ evidence of its own any more, so a storage requirement reads the same over the m
 only from the providers the store kept, which a test now pins over built `Deps`. The posture and
 KMS pages drop the advice to give the runtime the module, and #1112's unreleased changelog entry is
 revised rather than joined by a second. `key_wrap` stays out of `REPORTED_PURPOSES` (D-894). Row
-32 (`OPEN`) is decided for one name (D-893). No `LOCKED` row was departed from.
+32 (`OPEN`) is decided for two names (D-893, D-897). No `LOCKED` row was departed from.
 
 **Drift count: 1.** Five entries, D-890 to D-894: three `spec-gap`, one `discovery`, one `drift`.
 D-890 builds the row 12 amendment D-852 proposed. D-891 names the helper both holders share.
@@ -15912,6 +15912,15 @@ deliberate breaks, one per behaviour, were each committed first and restored wit
 `git checkout --`, and each failed a test. On an earlier pass of this branch, one break survived
 until a test pinned it: the keyring reading data-key sizes from records of any purpose (D-890).
 Every new test function failed before its change or under a break.
+
+**Drift count: 3.** Nine entries, D-890 to D-898: four `spec-gap`, two `discovery`, three
+`drift`. D-895 to D-898 came from a review of the branch. The two new drifts were defects, both
+fixed on the branch. A backend whose report held no `key_wrap` record got no presence record
+(D-895). Two checks compared purposes by identity where `assess` compares by value (D-896). A
+registered archive sealer now reports its AEAD and its backend (D-897), which narrows D-894 to a
+sealer that is not registered. The shared `crypto.kms` component is left for a follow-up (D-898).
+The fixes added seven breaks, each committed first and restored with `git checkout --`, and each
+failed a test.
 
 ## D-890 — The keyring reports its own records, and the module none
 
@@ -15998,24 +16007,130 @@ Every new test function failed before its change or under a break.
     dropping the backend's records, and dropping the limitation.
 - **Class:** `spec-gap`.
 
-## D-894 — `key_wrap` stays out of `REPORTED_PURPOSES` until the archive sealer reports
+## D-894 — `key_wrap` stays out of `REPORTED_PURPOSES` until every archive sealer is judged
 
 - **Touches:** row 36 (`ASSUMED`): P1's set is `key_wrap` and `kem`, and a purpose joins only when
   every framework component using it reports; D-831 and its proposed amendment.
-- **Built:** `REPORTED_PURPOSES` is still `{kem}`. The keyring and the envelope cipher now pass on
-  their backend's records. But the portability archive sealer, `forze_kits`' `ArchiveSealer`,
-  holds a key backend that no registry polls: it is passed to the export and import calls rather
-  than registered. So `key_wrap` joins when the sealer reports. Until then, a `key_wrap`
-  requirement that no record matches reads `unknown`/`no_reporter`. D-831 counted the keyring and
-  the envelope cipher as the components that hold a backend; the sealer, found while building
-  this unit, is a third.
+- **Built:** `REPORTED_PURPOSES` is still `{kem}`. The keyring, the envelope cipher and a
+  registered archive sealer now pass on their backend's records (D-897). But the portability
+  archive sealer, `forze_kits`' `ArchiveSealer`, is normally built by hand and passed to the export
+  and import calls, and no registry polls a sealer that is not registered. So `key_wrap` joins when
+  a sealer that is not registered is also judged. Until then, a `key_wrap` requirement that no
+  record matches reads `unknown`/`no_reporter`. D-831 counted the keyring and the envelope cipher
+  as the components that hold a backend; the sealer, found while building this unit, is a third.
 - **Evidence:** `test_crypto_assurance_wiring.py::TestTheFreezeCollectsEvidence::test_a_key_wrap_requirement_nothing_matches_reads_unknown`;
   `test_assurance.py::TestMatching::test_reported_purposes_are_curated_per_release` still pins
   `{kem}`. A break adding `key_wrap` to the set failed both.
   `src/forze_kits/integrations/portability/_crypt.py` (`ArchiveSealer.kms`).
 - **Class:** `drift`: row 36 puts `key_wrap` in P1's set, and P1 closes without it.
-- **Proposed row:** 36 amendment `ASSUMED` — `key_wrap` joins `REPORTED_PURPOSES` when the
-  portability archive sealer reports its key backend, as the keyring and the envelope cipher do.
+- **Proposed row:** 36 amendment `ASSUMED` — `key_wrap` joins `REPORTED_PURPOSES` when an archive
+  sealer that is not registered in `Deps` is judged too, as a registered one is.
+
+## D-895 — A backend whose report holds no `key_wrap` record is reported present
+
+- **Touches:** row 13 (`ASSUMED`): a wired component that cannot describe itself gets a presence
+  record and reads `unknown` under every requirement it matches; §5.6's row for a key backend that
+  reports nothing; D-891.
+- **Built:** `key_backend_evidence` gave the presence record only to a backend with no
+  `crypto_evidence` method. A backend whose method returned no record, or no `key_wrap` record,
+  passed on nothing about key wrapping, so a `key_wrap` requirement was decided by other
+  components' records alone. The helper now adds the presence record whenever the backend's report
+  holds no `key_wrap` record, after whatever the backend does report. It compares the purpose by
+  value (D-896). The KMS page says so.
+- **Evidence:**
+  - `test_keyring_evidence.py::test_a_backend_that_reports_nothing_is_reported_present_and_unobservable[no-record]`
+    and `::test_a_backend_reporting_no_key_wrap_record_is_reported_present_beside_its_records`
+    both failed before the fix.
+  - The review's probe put a keyring over a backend whose report is empty beside an envelope
+    cipher over a backend reporting `remote` custody. A requirement for `remote` custody passed
+    before the fix. After it, the requirement reads `unknown`/`custody_unknown`, which enforce
+    mode escalates.
+  - Breaks: restoring the old rule, a presence record only for a backend with no method, failed
+    both tests.
+- Raised by a review of the branch.
+- **Class:** `drift`: row 13 and §5.6 promise the presence record to a backend that reports
+  nothing, and D-891 built it only for a backend with no method.
+
+## D-896 — Purposes are compared by value
+
+- **Touches:** §5.6's keyring row (`parameters={"key": n}` when the backend reports its data-key
+  size); `CryptoRequirement.permitted_suites` (a suite of another purpose is never permitted);
+  row 17 (`ASSUMED`): `assess` matches a record when the purposes are equal.
+- **Built:** `CryptoEvidence` and `CryptoRequirement` accept a purpose as its plain text, and
+  `assess` matches by value. Two checks compared purposes by identity:
+  - the data-key size filter, which came from Unit 73 and now lives in `aead_storage_evidence`;
+  - `_judge`'s check that each judged suite has the requirement's purpose, from Unit 67.
+
+  So a backend's `key_wrap` record named in text matched requirements but gave the keyring no
+  data-key size. And a requirement naming its purpose in text read a catalogued suite as one of
+  another purpose. Both checks now compare by value, and no other comparison by identity on a
+  purpose is left in `src`. Normalizing the field at construction was rejected as the larger
+  change: converters on two classes, against two comparisons.
+- **Evidence:**
+  - `test_keyring_evidence.py::test_a_key_wrap_purpose_given_as_text_carries_its_data_key_size`
+    and `test_assurance.py::TestMatching::test_a_purpose_given_as_its_text_judges_like_the_member`
+    both failed before the fix.
+  - The review's probe used a backend whose text record reports 16-byte data keys. A storage
+    requirement passed before the fix. After it, the requirement fails with `parameter_mismatch`,
+    as it does for the enum member.
+  - Breaks: comparing by identity at each of the two sites, and in D-895's presence check, each
+    failed a test.
+- Raised by a review of the branch.
+- **Class:** `drift`: §5.6 carries the backend's size into the keyring's records, and a suite of
+  the requirement's own purpose is permitted. Both held only for the enum member.
+
+## D-897 — A registered archive sealer reports its AEAD and its backend
+
+- **Touches:** §5.6's reporter table, which has no row for the sealer; row 12 (`ASSUMED`); row 32
+  (`OPEN`): final public names, decided here for one more component name; D-893, D-894.
+- **Built:**
+  - `ArchiveSealer.crypto_evidence()` reports `crypto.archive/fzec1` for its AEAD, built with
+    `aead_storage_evidence`, then `key_backend_evidence(self.kms)`. `fzec1` is the chunked format
+    the sealer seals every data file and blob in.
+  - `ArchiveSealer.posture_findings()` passes on the backend's posture findings, as the keyring's
+    and the envelope cipher's do.
+  - The name follows `crypto.envelope/fzev1`.
+  - How a sealer is obtained: it is built by hand, as `ArchiveSealer(kms=..., key_ref=...)`, and
+    passed as an argument to `export_archive`, `import_archive` or the exporter and importer
+    classes. No dep key registers one, and the portability page shows it passed as `sealer=`. So
+    it reports only when an application registers it in `Deps` itself.
+  - The posture and portability pages say so.
+- **Evidence:**
+  - `test_portability_encryption.py::test_a_sealer_reports_its_aead_and_its_key_backend` and
+    `::test_a_sealer_registered_in_deps_is_judged` both failed before the change.
+  - The review's probe registered a sealer over a mock backend beside a reporting keyring. Before
+    the change the policy was satisfied and no synthetic record appeared. After it, the mock's
+    record is listed and `crypto:synthetic:crypto.kms` is a posture finding.
+  - Breaks: each of these failed a test: reporting only the backend, naming the whole-value
+    suite, and passing on no posture finding.
+- Raised by a review of the branch.
+- **Class:** `spec-gap`.
+
+## D-898 — Every key backend's records share the component `crypto.kms`
+
+- **Touches:** row 5 (`LOCKED`): crypto findings ride `Exempt`; §5.6's presence record
+  (`crypto.kms`); D-891.
+- **Built:** nothing.
+  - Every shipped key backend names its records `KeyManagementDepKey.name`, `crypto.kms`: the AWS,
+    Google Cloud and Yandex Cloud backends, `LocalKeyManagement`, `LockableKeyManagement`, Vault
+    Transit and the mock.
+    The presence record does too.
+  - A finding's target is `crypto:<requirement>:<component>`. So an `Exempt` written for one
+    backend's finding under a requirement also names every other backend's finding under it,
+    presence records included, whichever holder passes them on.
+  - Since the backends share the name, the presence record keeps it. Renaming the backends here
+    would also move the synthetic target `crypto:synthetic:crypto.kms`, which the unreleased
+    changelog already tells readers to exempt.
+  - The follow-up gives each passed-on backend a component of its own, either qualified by its
+    holder or by its implementation, moves the synthetic target with it, and says so in the
+    changelog.
+- **Evidence:** `src/forze_kms/{aws,gcp,yc,local}/adapters/key_management.py`,
+  `src/forze_vault/adapters/key_management.py` and `src/forze_mock/adapters/crypto.py` all report
+  `component=KeyManagementDepKey.name`. The review's probe exempted the local backend's finding,
+  and that exemption also covered another backend's `unknown` finding; that behaviour is
+  unchanged.
+- Raised by a review of the branch.
+- **Class:** `discovery`.
 
 ## Close-out: `LOCKED` rows
 
@@ -16027,14 +16142,17 @@ Every new test function failed before its change or under a break.
   AEAD read `unknown`:
   `test_mock_crypto.py::TestMockKeyManagementUnderAPosture::test_production_refuses_it_inside_a_cipher_in_built_deps`,
   `TestTheFreezeCollectsEvidence::test_a_presence_record_reads_unknown_under_a_requirement_with_every_field_defaulted`,
-  `::test_an_envelope_cipher_s_aead_is_judged_beside_a_keyring_s`.
+  `::test_an_envelope_cipher_s_aead_is_judged_beside_a_keyring_s`,
+  `test_portability_encryption.py::test_a_sealer_registered_in_deps_is_judged`.
 - **Row 3, honored.** Both holders name catalogued suites through `v1_suite`, and an AEAD outside
   the catalogue names none: `test_keyring_evidence.py::test_the_records_name_the_aead_s_suite[uncatalogued]`,
-  `test_cipher.py::test_its_aead_record_names_the_aead_s_suite[uncatalogued]`.
+  `test_cipher.py::test_its_aead_record_names_the_aead_s_suite[uncatalogued]`; the sealer names
+  `fzec1/aes-256-gcm`: `test_portability_encryption.py::test_a_sealer_reports_its_aead_and_its_key_backend`.
 - **Row 4, honored.** Review status is untouched.
-- **Row 5, honored.** No new refusal path: findings on the keyring's and the cipher's records
-  reach `posture_findings` through the freeze step:
-  `TestTheFreezeCollectsEvidence::test_a_key_backend_held_only_by_a_cipher_is_judged`.
+- **Row 5, honored.** No new refusal path: findings on the keyring's, the cipher's and a
+  registered sealer's records reach `posture_findings` through the freeze step:
+  `TestTheFreezeCollectsEvidence::test_a_key_backend_held_only_by_a_cipher_is_judged`. An
+  `Exempt` still names a target, which every backend's `crypto.kms` records share (D-898).
 - **Row 6, honored.** `required_crypto` is unchanged, and no diff touches `required_reach` or the
   route code.
 - **Row 7, honored.** No code is assigned or read here.
