@@ -25,6 +25,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **A keyring opens with a cached data key only in the scope that cached it, and caches by key version and suite,** so a version repoint applies from the next seal. **Breaking:** `decrypt_sync`, `decrypt_envelope_sync` and `freeze_decryptor` name the `tenant` their `ensure_unwrapped` warmed, or raise `cipher_not_warm`.
 
+- **A keyring's `warm` or `ensure_unwrapped` that a purge interrupts runs once more,** so the sync call after it finds its keys. It raises `core.crypto.cache_purged` (kind `unavailable`) if a second purge or revoke lands during that run; retry the call.
+
 ### Fixed
 
 - **A TOTP check whose key is locked, revoked or unreachable raises that error,** not `totp_secret_unreadable`, which now means only a stored secret that does not open.

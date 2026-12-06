@@ -14156,7 +14156,7 @@ behaviour change. P2's `DataKeyBudget` and P3 are not built, and every default i
 16 was the one `OPEN` row in P1's reach and is settled in D-701; row 8 is P2's. The one `LOCKED`
 row, row 1, was honored.
 
-**Drift count: 0.** Fourteen entries, D-700 to D-713: eleven `spec-gap`, three `discovery`; D-711 to D-713 came from reviews of the PR. The
+**Drift count: 0.** Fifteen entries, D-700 to D-714: twelve `spec-gap`, three `discovery`; D-711 to D-714 came from reviews of the PR. The
 discoveries are row 16's answer, which the codec's call order decides (D-701), a series store
 that would have set rows aside on S2's new refusal (D-707), and a `Keyring` that attrs left
 unhashable, which the fork hook's `WeakSet` needs (D-708). The gap with the widest reach is S2's
@@ -14394,6 +14394,22 @@ no tenant, and a portability test matching the old refusal message.
   fill.
 - **Proposed row:** amend row 9: the fence is read before the key lookup, so a revoke anywhere in
   a fill drops it.
+
+## D-714 — A pre-pass emptied again during its rerun raises `cache_purged`
+
+- **Touches:** row 9 (`ASSUMED`) and D-710, whose last sentence this replaces.
+- **Built:** `warm` and `ensure_unwrapped` still run once more when a purge or revoke empties
+  the cache while they run. If the cache is emptied again during that run, each now raises
+  `unavailable` `core.crypto.cache_purged` (a new code in the `core.crypto` family), so the
+  caller retries a request rather than returning with no keys cached. A revoke during a KMS
+  call still ends in the fill's own `core.crypto.key_revoked`. `kms.md` names the code beside
+  `purge`.
+- **Evidence:** `test_keyring_lifecycle.py::test_a_pre_pass_purged_again_while_it_reruns_raises_cache_purged`
+  (`warm` and `ensure_unwrapped`, a purge inside each attempt's KMS call), red before the change:
+  both calls returned. Raised by a review of the PR.
+- **Class:** `spec-gap`: row 9 bounds a revoke's straddles and says nothing of a purge's.
+- **Proposed row:** fold into row 9: a pre-pass runs at most twice, then raises
+  `core.crypto.cache_purged`.
 
 ## Close-out: `LOCKED` rows
 

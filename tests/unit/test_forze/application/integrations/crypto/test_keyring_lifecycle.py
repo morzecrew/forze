@@ -209,6 +209,30 @@ def test_a_pre_pass_that_straddles_a_purge_runs_again_so_sync_calls_hit() -> Non
     run_simulation(scenario)
 
 
+@pytest.mark.parametrize("path", ["warm", "ensure_unwrapped"])
+def test_a_pre_pass_purged_again_while_it_reruns_raises_cache_purged(path: str) -> None:
+    async def scenario() -> None:
+        ring = _ring()
+        blob = await _sealed()
+
+        call = (
+            ring.warm(None) if path == "warm" else ring.ensure_unwrapped([unpack_envelope(blob)])
+        )
+        warming = asyncio.create_task(call)
+
+        for _ in range(2):  # at 0.5 and 1.5: once inside each attempt's KMS call
+            await asyncio.sleep(_DELAY / 2)
+            ring.purge()
+            await asyncio.sleep(_DELAY / 2)
+
+        with pytest.raises(CoreException) as refused:
+            await warming
+
+        assert _refusal(refused) == (ExceptionKind.UNAVAILABLE, "core.crypto.cache_purged")
+
+    run_simulation(scenario)
+
+
 def test_a_pre_pass_that_straddles_a_lock_meets_the_locked_backend() -> None:
     async def scenario() -> None:
         kms = _unlocked()

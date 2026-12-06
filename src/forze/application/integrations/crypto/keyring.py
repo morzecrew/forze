@@ -131,6 +131,13 @@ def _revoked() -> Exception:
     )
 
 
+def _purged() -> Exception:
+    return exc.unavailable(
+        "The keyring's caches were emptied again while this pre-pass refilled them; retry it.",
+        code="core.crypto.cache_purged",
+    )
+
+
 def _fresh_locks() -> tuple[asyncio.Lock, ...]:
     return tuple(asyncio.Lock() for _ in range(_LOCK_STRIPES))
 
@@ -1003,6 +1010,9 @@ class Keyring:
         ``max_dek_messages`` budget, so warming a key one use short of the limit
         still leaves room for the encrypt the warm was preparing for. A :meth:`purge`
         while it runs empties what it filled, so it runs once more.
+
+        :raises CoreException: ``unavailable`` ``core.crypto.cache_purged`` when a purge
+            or revoke empties the cache again while it runs once more.
         """
 
         for _ in range(2):
@@ -1011,6 +1021,8 @@ class Keyring:
 
             if generation == self._generation:
                 return
+
+        raise _purged()
 
     # ....................... #
 
@@ -1030,6 +1042,9 @@ class Keyring:
         are cached under that scope: a sync decrypt finds them only when it names the
         same one. A :meth:`purge` while it runs empties what it filled, so the batch runs
         once more.
+
+        :raises CoreException: ``unavailable`` ``core.crypto.cache_purged`` when a purge
+            or revoke empties the cache again while the batch runs once more.
         """
 
         scope = _scope(tenant)
@@ -1047,6 +1062,8 @@ class Keyring:
 
             if generation == self._generation:
                 return
+
+        raise _purged()
 
     # ....................... #
 
