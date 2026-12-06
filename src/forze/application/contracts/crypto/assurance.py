@@ -802,7 +802,8 @@ def ensure_evidence(
 
     Only requirements *component* matches are judged, as :func:`assess` matches a record. With
     none, the call returns. An absent record reads as expired, since the ledger forgets a
-    record when it expires. A record that does not pass is logged once per component, without
+    record when it expires, and a record of another scope than *scope* (other than
+    ``deployment``) reads as unknown, since it describes another class of path. A record that does not pass is logged once per component, without
     values, in either mode; only enforce mode refuses.
 
     :param policy: The deployment's policy.
@@ -827,11 +828,18 @@ def ensure_evidence(
 
     record = ledger.current(component, purpose)
     now = utcnow().astimezone(UTC)
-    outcomes: set[tuple[FindingStatus, FindingReason]] = (
-        {("unknown", "expired")}
-        if record is None
-        else {_judge(requirement, record, now) for requirement in requirements}
-    )
+    outcomes: set[tuple[FindingStatus, FindingReason]]
+
+    if record is None:
+        outcomes = {("unknown", "expired")}
+
+    # A record observed on another class of path says nothing about this one; a deployment
+    # record serves every path, as in matching.
+    elif record.scope not in (scope, CryptoScope.DEPLOYMENT):
+        outcomes = {("unknown", "no_component")}
+
+    else:
+        outcomes = {_judge(requirement, record, now) for requirement in requirements}
     failed = sorted(outcome for outcome in outcomes if outcome[0] == "fail")
     unknown = sorted(outcome for outcome in outcomes if outcome[0] == "unknown")
 

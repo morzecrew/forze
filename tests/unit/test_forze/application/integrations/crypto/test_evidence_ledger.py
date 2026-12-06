@@ -254,6 +254,31 @@ class TestEnsureEvidence:
 
         assert caught.value.code == "core.crypto.evidence_unknown"
 
+    @pytest.mark.parametrize(
+        ("scope", "serves"),
+        [
+            (CryptoScope.EXTERNAL_API, True),
+            (CryptoScope.DEPLOYMENT, True),
+            (CryptoScope.MESSAGING, False),
+        ],
+    )
+    def test_a_record_serves_only_its_own_scope(
+        self, scope: CryptoScope, serves: bool, point_of_use_log: MagicMock
+    ) -> None:
+        ledger = InMemoryCryptoEvidenceLedger()
+        ledger.record(_leg(scope=scope))
+        policy = _policy("enforce", _kex(scope=CryptoScope.EXTERNAL_API))
+
+        if serves:
+            _ensure(ledger, policy)
+            return
+
+        with pytest.raises(CoreException) as caught:
+            _ensure(ledger, policy)
+
+        assert caught.value.code == "core.crypto.evidence_unknown"
+        assert point_of_use_log.warning.call_args.args[3:5] == ("unknown", "no_component")
+
     def test_a_limited_record_is_unknown(self) -> None:
         ledger = InMemoryCryptoEvidenceLedger()
         ledger.record(_leg(limitations=frozenset({"not_enforced"})))
