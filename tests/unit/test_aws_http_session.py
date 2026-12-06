@@ -143,14 +143,27 @@ def _server_context(issued: _Issued, *, client_ca: _Ca | None = None) -> ssl.SSL
 
 
 @asynccontextmanager
-async def _endpoint(issued: _Issued) -> AsyncIterator[str]:
-    """Serve ``200 ok`` over TLS with *issued*, at a ``localhost`` URL."""
+async def _endpoint(
+    issued: _Issued, *, client_ca: _Ca | None = None, client_certs: list[Any] | None = None
+) -> AsyncIterator[str]:
+    """Serve ``200 ok`` over TLS with *issued*, at a ``localhost`` URL.
+
+    With *client_ca*, the server asks for a client certificate and appends each one it is
+    shown (``None`` for none) to *client_certs*.
+    """
+
+    async def ok(request: web.Request) -> web.Response:
+        if client_certs is not None:
+            client_certs.append(request.transport.get_extra_info("peercert"))  # type: ignore[union-attr]
+
+        return web.Response(text="ok")
 
     app = web.Application()
-    app.router.add_get("/", lambda _request: web.Response(text="ok"))
+    app.router.add_get("/", ok)
     runner = web.AppRunner(app)
     await runner.setup()
-    site = web.TCPSite(runner, "127.0.0.1", 0, ssl_context=_server_context(issued))
+    context = _server_context(issued, client_ca=client_ca)
+    site = web.TCPSite(runner, "127.0.0.1", 0, ssl_context=context)
     await site.start()
     port = runner.addresses[0][1]
 
@@ -425,8 +438,10 @@ async def test_an_https_proxy_is_shown_proxy_client_cert_not_client_cert(
     endpoint_client = client_ca.issue("endpoint-client")
     proxy_client = client_ca.issue("proxy-client")
     proxy = _ConnectProxy(_server_context(proxy_ca.issue("localhost"), client_ca=client_ca))
+    endpoint_seen: list[Any] = []
+    endpoint = _endpoint(ca.issue("localhost"), client_ca=client_ca, client_certs=endpoint_seen)
 
-    async with _endpoint(ca.issue("localhost")) as url, proxy.serving() as proxy_url:
+    async with endpoint as url, proxy.serving() as proxy_url:
         monkeypatch.setenv("HTTPS_PROXY", proxy_url)
 
         status = await _get(
@@ -443,6 +458,39 @@ async def test_an_https_proxy_is_shown_proxy_client_cert_not_client_cert(
     assert status == 200
     [presented] = proxy.client_certs
     assert presented["subject"] == ((("commonName", "proxy-client"),),)
+    [endpoint_presented] = endpoint_seen
+    assert endpoint_presented["subject"] == ((("commonName", "endpoint-client"),),)
+
+
+@pytest.mark.parametrize("through_proxy", [False, True], ids=["direct", "proxy"])
+async def test_the_endpoint_is_shown_client_cert(
+    module: ModuleType,
+    ca: _Ca,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    through_proxy: bool,
+) -> None:
+    client_ca = _Ca(tmp_path, "client-ca")
+    endpoint_client = client_ca.issue("endpoint-client")
+    proxy = _ConnectProxy()
+    seen: list[Any] = []
+    endpoint = _endpoint(ca.issue("localhost"), client_ca=client_ca, client_certs=seen)
+
+    async with endpoint as url, proxy.serving() as proxy_url:
+        if through_proxy:
+            monkeypatch.setenv("HTTPS_PROXY", proxy_url)
+
+        status = await _get(
+            module.VerifyingAIOHTTPSession,
+            url,
+            verify=ca.file,
+            client_cert=(endpoint_client.cert, endpoint_client.key),
+        )
+
+    assert status == 200
+    assert proxy.tunnels == (1 if through_proxy else 0)
+    [presented] = seen
+    assert presented["subject"] == ((("commonName", "endpoint-client"),),)
 
 
 def test_the_session_refuses_an_aiohttp_without_its_proxy_hook(
