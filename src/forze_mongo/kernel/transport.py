@@ -7,7 +7,7 @@ every member of a replica set, and the TXT record of an SRV name may carry no TL
 from typing import Any, Final
 
 from pymongo.errors import ConfigurationError
-from pymongo.uri_parser_shared import split_hosts, split_options
+from pymongo.uri_parser_shared import _validate_uri
 
 from forze.application.contracts.transport import (
     Channel,
@@ -19,9 +19,6 @@ from forze.application.contracts.transport import (
 from forze.base.exceptions import exc
 
 # ----------------------- #
-
-_SRV: Final = "mongodb+srv://"
-_PLAIN: Final = "mongodb://"
 
 _TLS_FILES: Final = (
     "tlscertificatekeyfile",
@@ -37,21 +34,13 @@ _TLS_FLAGS: Final = (
 
 
 def _parse(uri: str) -> tuple[bool, list[str], Any]:
-    """``(srv, hosts, options)``; refused without the string's text, which holds the password."""
-
-    srv = uri.startswith(_SRV)
+    """``(srv, hosts, options)``, split by pymongo's own parser so the leg reads the string as the
+    driver does; refused without the string's text, which holds the password."""
 
     try:
-        if not srv and not uri.startswith(_PLAIN):
-            raise ValueError
-
-        rest = uri[len(_SRV if srv else _PLAIN) :]
-        authority, _, tail = rest.partition("/")
-        hosts = authority.rpartition("@")[2]
-        query = tail.partition("?")[2]
-        # Unvalidated: validation opens a named CA file, and a leg is read without I/O.
-        options = split_options(query, validate=False) if query else {}
-        nodes = [hosts] if srv else [host for host, _ in split_hosts(hosts)]
+        # Unvalidated: validation opens a named CA file, and a leg is read without I/O. An SRV
+        # name is not resolved here either.
+        parsed = _validate_uri(uri, validate=False)
 
     except (ConfigurationError, ValueError):
         raise exc.configuration(
@@ -59,7 +48,9 @@ def _parse(uri: str) -> tuple[bool, list[str], Any]:
             code="mongo_uri_invalid",
         ) from None
 
-    return srv, nodes, options
+    nodes = [str(host) for host, _ in parsed["nodelist"]]
+
+    return parsed["fqdn"] is not None, nodes, parsed["options"]
 
 
 def _flag(options: Any, name: str, default: bool | None) -> bool | None:

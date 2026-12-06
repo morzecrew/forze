@@ -103,6 +103,51 @@ class TestTheLeg:
         assert _facts(uri) == facts
         assert TransportGuard().findings(transport.leg(uri, target="forze_mongo:t")) == rules
 
+    @pytest.mark.parametrize(
+        ("uri", "facts", "rules"),
+        [
+            ("mongodb://db.example?tls=true", ("tcp", True, True, True, TlsFloor.TLS1_2), ()),
+            ("mongodb://db.example:27017?tls=true", ("tcp", True, True, True, TlsFloor.TLS1_2), ()),
+            ("mongodb://db.example/?tls=true", ("tcp", True, True, True, TlsFloor.TLS1_2), ()),
+            ("mongodb://db.example/app?tls=true", ("tcp", True, True, True, TlsFloor.TLS1_2), ()),
+            ("mongodb+srv://u:pw@cluster.example?tls=false", ("tcp", False, None, None, None), (PLAINTEXT,)),
+            ("mongodb+srv://u:pw@cluster.example/?tls=false", ("tcp", False, None, None, None), (PLAINTEXT,)),
+            (
+                "mongodb+srv://u:pw@cluster.example?tlsInsecure=true",
+                ("tcp", True, False, False, TlsFloor.TLS1_2),
+                (CHAIN_OFF, HOSTNAME_OFF),
+            ),
+            (
+                "mongodb+srv://u:pw@cluster.example/app?tlsInsecure=true",
+                ("tcp", True, False, False, TlsFloor.TLS1_2),
+                (CHAIN_OFF, HOSTNAME_OFF),
+            ),
+        ],
+        ids=["host?q", "host:port?q", "host/?q", "host/db?q", "srv?q", "srv/?q", "srv?insecure", "srv/db?insecure"],
+    )
+    def test_the_options_are_read_wherever_the_query_starts(
+        self, uri: str, facts: tuple[Any, ...], rules: tuple[str, ...]
+    ) -> None:
+        assert _facts(uri) == facts
+        assert TransportGuard().findings(transport.leg(uri, target="forze_mongo:t")) == rules
+
+    @pytest.mark.parametrize(
+        "uri",
+        [
+            "mongodb://db.example?tls=true",
+            "mongodb://db.example:27017?tls=true",
+            "mongodb://u:pw@a.example,b.example:27018?replicaSet=rs",
+            "mongodb+srv://u:pw@cluster.example?retryWrites=true",
+            "mongodb://%2Ftmp%2Fmongodb-27017.sock?tls=false",
+        ],
+    )
+    def test_a_string_pymongo_accepts_is_never_refused_by_the_reader(self, uri: str) -> None:
+        from pymongo import AsyncMongoClient
+
+        AsyncMongoClient(uri, connect=False)
+
+        transport.leg(uri, target="forze_mongo:t")
+
     def test_a_local_plaintext_leg_needs_a_declaration_in_production(self) -> None:
         derived = transport.leg("mongodb://127.0.0.1/app", target="forze_mongo:t")
 
