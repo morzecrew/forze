@@ -17264,8 +17264,8 @@ itself says execution does not choose its numbers (D-969). Row 1, the one `LOCKE
 touched. Release A holds: no default changes and no boot that worked before is refused
 (D-960, D-962). Nothing a deployment stores changes.
 
-**Drift count: 8.** Seventeen entries, D-960 to D-976: eight `spec-gap`, eight `drift`, one
-`irreducible`. All eight drifts are defects of this branch, fixed on it. Two were found by tests
+**Drift count: 9.** Eighteen entries, D-960 to D-977: eight `spec-gap`, nine `drift`, one
+`irreducible`. All nine drifts are defects of this branch, fixed on it. Two were found by tests
 written while building: a seal's read-back copy expired at the
 decrypt TTL from the key's fill, so a late seal under a decrypt TTL shorter than the encrypt TTL
 could not read its own write back (D-963); and the inline fill of a synchronous backend generated
@@ -17275,13 +17275,15 @@ cancellation trials over 25,599 seals and found no budget overrun: a warm passed
 were spent, so a write failed at every byte rotation (D-971); a later seal in the same scope did
 not extend its read-back copy (D-972); a TTL alias at or under zero no longer expired a key at once
 (D-973); D-965's fix changed the key backend's calls under defaults (D-974); and the aliases
-stopped being settable (D-975). One was raised by a review of the PR: a warm, which seals
-nothing, kept a seal's read-back copy past the decrypt TTL from that seal (D-976). The departures are D-960 (the aliases are not validated as a budget
-is, so they refuse nothing they took; its zero-TTL mapping is replaced by D-973) and D-962
+stopped being settable (D-975). Two were raised by a review of the PR: a warm, which seals
+nothing, kept a seal's read-back copy past the decrypt TTL from that seal (D-976); and a budget
+took a float or NaN for a count, which bounded at its ceiling or at nothing (D-977). The
+departures are D-960 (the aliases are not validated as a budget is, so they refuse nothing they
+took; its zero-TTL mapping is replaced by D-973, and its use mapping extended by D-977) and D-962
 (`stream_max_chunks` has no default bound). Twenty-eight deliberate breaks of the first build's
-checks, twenty-six of the review fixes' and three of D-976's, at least one per new check, were each committed first, applied
-with an asserted replacement, run, and restored with `git checkout --`; each failed at least one
-test. A first run of twenty-seven left eight unseen: one break changed nothing and was rewritten,
+checks, twenty-six of the review fixes', three of D-976's and nine of D-977's, at least one per
+new check, were each committed first, applied with an asserted replacement, run, and restored
+with `git checkout --`; each failed at least one test. A first run of twenty-seven left eight unseen: one break changed nothing and was rewritten,
 tests for six landed in `e624fd467`, and one clause no input reaches was dropped in `58330e64b`
 with its break. Every new test function failed before its change or under a break.
 
@@ -17654,6 +17656,44 @@ with its break. Every new test function failed before its change or under a brea
 - **Class:** `drift`: D-964 and D-972 measure a copy from its seal, and a warm renewed it.
 - **Proposed row:** none; D-964's rule stands, with "a seal" meaning a call that seals.
 
+## D-977 — A budget's counts are ints and its TTLs timedeltas; the use alias maps any number
+
+- **Touches:** §5.3: "Values are validated in `__attrs_post_init__`: integers positive, TTLs above
+  zero"; D-960; row 6 (`ASSUMED`): the aliases remain; Release A.
+- **Built:** `DataKeyBudget` checked only that a count was at least one, so it took any number. A
+  float bounded at its ceiling: `stream_max_chunks=1.5` sealed two chunks, and
+  `encrypt_max_uses=1.5` gave three keys for six seals, as 2 does. NaN passed the check and
+  bounded nothing as a chunk bound, while as a use or byte bound it gave every seal a fresh key
+  and the sync seal `cache_purged`. `True` counted as 1. A TTL that was not a `timedelta` raised a
+  bare `TypeError` from the comparison. Now `encrypt_max_uses`, `encrypt_max_bytes` and
+  `stream_max_chunks` refuse anything but an `int`, `bool` included, and both TTLs anything but
+  a `timedelta`, with `configuration` `core.crypto.bad_data_key_budget`.
+  `max_dek_messages` passed `max(value, 1)` into the budget, and `main` took any number there
+  (`uses < max_dek_messages`), so the alias now maps a number to the whole bound it enforced. For
+  a whole count of uses, `uses < x` holds exactly when `uses < ceil(x)`. NaN never compared true,
+  so it maps to one seal per key (`max(nan, 1)` is NaN, so the old mapping passed it through).
+  Under one stays one, as D-960 has it. Infinity, and any value at or past `sys.maxsize`, maps
+  to `sys.maxsize`: no count reaches it, and it keeps the bound a machine-sized int. The setter
+  and `CryptoDepsModule.max_dek_messages` go through the same mapping. The alias reads back as
+  that int (`2` for `1.5`, `sys.maxsize` for infinity), where `main` read back what was set; for
+  a value under one the branch already read back `1`. On `main` the sync seal under NaN raised
+  `cache_purged`, as under 0 and -3, and the branch seals there one value per key, as D-960
+  already does under one. Fixed in `1ba313e3d`. Raised by a review of the PR.
+- **Evidence:** `test_data_key_budget.py::test_a_bound_of_the_wrong_type_is_refused` (16 cases:
+  floats, NaN, infinity, `True`, `None` and a string for the counts; a float, an int and a string
+  for the TTLs; red before the change), `test_keyring_budget.py::test_a_use_alias_of_any_number_keeps_the_keys_it_took`
+  (1.5, 2.0, 2.5, NaN, infinity, 1e300, 0, -3, -infinity and `True`, set at construction and
+  through the setter, on both paths: the keys six seals take, pinned from `main`, and the int the
+  alias reads back; the reads back of the non-integers were red before the change, and the key
+  counts already matched),
+  `test_crypto_module.py::test_a_use_alias_of_any_number_builds_the_keyring_it_did`. A script over
+  six seals counted the keys generated: `main` 3, 3, 6, 1, 6 and 6 for 1.5, 2.0, NaN, infinity, 0
+  and -3 through the keyring, the setter and the module, async; the branch the same after the
+  change on both paths.
+- **Class:** `drift`: §5.3 validates integers, and the budget took any number.
+- **Proposed row:** fold into D-960's proposed row 6: a use alias maps any number to the ceiling
+  of it, NaN and anything under one to one, infinity to `sys.maxsize`.
+
 ## Close-out: `LOCKED` rows
 
 - **Row 1, honored.** P2 changes no scope rule: the budget bounds lifetimes and counts, and every
@@ -17665,4 +17705,4 @@ with its break. Every new test function failed before its change or under a brea
   `test_keyring_budget.py::test_a_keyring_with_no_budget_keeps_today_s_bounds`), and so are the key
   backend's calls under defaults (D-974). The new refusals need a new argument: a `DataKeyBudget`,
   or one beside an alias that is not at its default. The aliases refuse nothing they took, do what
-  they did (D-960, D-973), and can be set after construction (D-975). No stored shape changes.
+  they did (D-960, D-973, D-977), and can be set after construction (D-975). No stored shape changes.
