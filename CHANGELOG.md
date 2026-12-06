@@ -11,11 +11,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **`Hs256Signer(kid=...)` lets an HS256 secret rotate with an overlap.** The `kid` goes in the token header and selects the secret on verify. Issue under a new `kid` and keep the old signer, without one, in `access_token_verifiers` until its tokens expire.
 
+- **Every authn pepper can rotate as a `PepperRing`:** one active `Pepper` and up to two previous ones. A named pepper stores digests as `<id>:<hex>`; a bare `bytes` pepper keeps the bare hex. Lookups try every configured pepper, so stored rows keep working.
+
+- **`AuthnKernelConfig.webauthn_handle_key` keeps new passkey user handles and hinted-login decoys fixed while the challenge pepper rotates.** With login hints on, a challenge ring with a previous pepper and no handle key is refused at wiring.
+
 ### Changed
 
 - **A token without a `kid` verifies under the one signer without a `kid`,** issuing or in `access_token_verifiers`, else under the issuing signer. **Breaking:** two signers sharing a `kid`, or two without one, now raise `configuration` when the access-token service is built; give each key its own `kid`.
 
 - **`PasswordConfig` checks its costs at construction,** raising `configuration` for a non-integer, a `time_cost`, `parallelism` or `hashing_concurrency` under 1, a `memory_cost` under 8 KiB per lane, or a `hash_length` or `salt_length` under 16. **Breaking** for lengths under 16: raise them; stored hashes still verify.
+
+- **A `*_pepper` field of `AuthnKernelConfig` and a token, API-key or recovery-code service's `pepper` hold a `PepperRing`.** **Breaking:** read `.active.secret` for the bytes; a pepper under 32 bytes raises `configuration` instead of `ValueError`.
 
 ### Fixed
 

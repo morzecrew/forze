@@ -324,8 +324,9 @@ AuthnDepsModule(
 lifecycle_steps = [authn_challenge_purge_lifecycle_step()]
 ```
 
-The two peppers are secrets of their own, at least 32 bytes each. They join the kernel's
-refusal of a revocation-state MAC key that reuses another authn secret.
+The two peppers are secrets of their own, at least 32 bytes each, and rotate like the others
+(see [Peppers](#peppers)). They join the kernel's refusal of a revocation-state MAC key that
+reuses another authn secret.
 
 `build_authn_registry(spec)` then registers these operations, and `attach_authn_routes`
 mounts them:
@@ -769,8 +770,18 @@ A hinted login lists exactly that many ids. A refused registration in the kit's 
 leaves its ceremony unspent until it expires.
 The user handle stored on the authenticator is the same for each of the principal's passkeys
 and never its id: its first passkey's, revoked or not, so a new passkey replaces one left on the
-authenticator, or for its first an HMAC of `rp_id` and the principal id under the challenge
-pepper. A registration emits `FACTOR_ENROLLED`; a revocation emits `FACTOR_REMOVED`.
+authenticator, or for its first an HMAC of `rp_id` and the principal id under the handle key.
+A registration emits `FACTOR_ENROLLED`; a revocation emits `FACTOR_REMOVED`.
+
+**The handle key** keys a new principal's user handle and a hinted login's decoys. It is
+`AuthnKernelConfig.webauthn_handle_key`, at least 32 bytes, or without one the challenge
+pepper's active secret, so both move when the challenge pepper rotates. A passkey already
+registered keeps its stored handle either way. Before rotating the challenge pepper with
+`login_hints` on, set `webauthn_handle_key` to the challenge secret in use and keep it from then
+on: the decoys stay where they were. With `login_hints` on, a challenge ring that has a previous
+pepper and no handle key is refused when the module is built (`webauthn_handle_key_missing`). The
+refusal cannot see a handle key dropped after the previous pepper is removed, so keep it in the
+configuration for good.
 
 **Hinted login is off by default.** `begin_login(None)` starts a usernameless login with a
 discoverable passkey. With `login_hints=True`, `begin_login(login)` resolves the login through
@@ -1144,8 +1155,8 @@ namespace, so deployments that share one Redis are kept apart; but two deploymen
 same namespace name and the same `key_mac`, a staging copy of production or customers served
 from one secrets bundle, accept each other's states, and a state copied from one admits its key
 in the other without a row read. Never reuse another secret as `key_mac` either: the kernel
-refuses one equal to any of its peppers, its token secret or an HS256 signer's secret
-(`authn_state_mac_key_reused`). It cannot see a key held by an asymmetric or KMS-backed signer;
+refuses one equal to any pepper of any of its rings, `webauthn_handle_key`, its token secret or
+an HS256 signer's secret (`authn_state_mac_key_reused`). It cannot see a key held by an asymmetric or KMS-backed signer;
 what makes any reuse harmless is that each MAC key is used only through a key derived from it.
 
 A states store of your own needs `ApiKeyStatesPort` as well as `RevocationStatesPort` for
@@ -1337,6 +1348,77 @@ verifies, so each service holding it can issue tokens too. Use `LocalAsymmetricS
 held in a KMS, such as [Vault Transit](vault.md), and serve the public keys with
 [`attach_jwks_route`](../reference/fastapi-routes.md#infrastructure-routes); `jwks_document`
 never includes an HS256 secret.
+
+## Peppers
+
+Six peppers key the digests stored for the credentials the kernel mints:
+`refresh_token_pepper`, `invite_token_pepper`, `reset_token_pepper`, `api_key_pepper`,
+`challenge_token_pepper` and `recovery_code_pepper`. Each takes `bytes` or a `PepperRing`. A
+`bytes` value is a ring of one unnamed pepper, which stores each digest as 64 hex characters, as
+earlier releases did.
+
+A `PepperRing` holds one `active` pepper and up to two `previous` ones. A `Pepper` has a `secret`
+of at least 32 bytes and an `id` matching `[a-z0-9][a-z0-9-]{0,15}`, or none. A digest under a
+named pepper is stored as `<id>:<hex>`, and one under the unnamed pepper stays bare hex. New
+digests are written under `active`. A lookup tries the digest under `active`, then under each
+`previous` pepper, and a comparison uses the pepper the stored digest's id names. Construction
+refuses with `configuration` more than two previous peppers, two peppers with one id, two unnamed
+peppers, and two named peppers with one secret.
+
+**Rotate a pepper** by making a new named pepper active while the old one stays in `previous`:
+
+```python
+from forze_identity.authn import AuthnKernelConfig, Pepper, PepperRing
+
+kernel = AuthnKernelConfig(
+    refresh_token_pepper=PepperRing(
+        active=Pepper(secret=new_pepper, id="r2"),
+        previous=(Pepper(secret=old_pepper),),
+    ),
+)
+```
+
+Rows stored before the switch are found under the old pepper, and new ones carry `r2:`. The next
+rotation goes from id to id: `"r3"` writes while `"r2"` is read. On a fleet, first add the new
+pepper to `previous` on every process, then make it `active`, so no process meets a row it
+cannot find. The unnamed pepper may share its secret with one named pepper, so the secret in use
+can take an id without a new secret and without a reissue:
+`PepperRing(active=Pepper(secret=old_pepper, id="r1"), previous=(Pepper(secret=old_pepper),))`.
+Rotating `challenge_token_pepper` with passkey login hints on needs
+[the handle key](#passkeys) first.
+
+**Drop the previous pepper** once nothing stored under it is still wanted:
+
+| Kind | What retires the old rows | Drop the previous pepper |
+|---|---|---|
+| refresh tokens | expiry; a refresh stores its successor under `active` | `RefreshTokenConfig.expires_in` after the switch, 7 days by default |
+| invites | expiry | `InviteTokenConfig.expires_in` after the switch, 7 days by default |
+| resets | expiry | `ResetTokenConfig.expires_in` after the switch, 1 hour by default |
+| challenges | expiry | the longest challenge lifetime: `TotpConfig.enrolment_ttl` (10 minutes), `WebAuthnConfig.challenge_ttl` and `MfaPolicy.ticket_ttl` (5 minutes each) |
+| API keys | revocation, expiry (none by default) or reissue | once every key under it is reissued, or is meant to stop working |
+| recovery codes | regeneration | once every set under it is regenerated, or is meant to stop working |
+
+A row under a pepper no longer configured is not found: its session ends, its invite, reset or
+challenge stops working, and its API key or recovery code is refused.
+
+**Count what is left.** The digest is `refresh_digest` for sessions, `key_hash` for API keys,
+`token_digest` for invites, resets and challenges, and the `digest` of each entry in a recovery
+code set's `codes`. On Postgres, the live sessions under the pepper named `r1`, and the active
+API keys under the unnamed pepper, whose digests have no colon:
+
+```sql
+SELECT count(*) FROM app.authn_token_sessions
+WHERE refresh_digest LIKE 'r1:%' AND revoked_at IS NULL AND expires_at > now();
+
+SELECT count(*) FROM app.authn_api_key_accounts
+WHERE key_hash NOT LIKE '%:%' AND is_active AND (expires_at IS NULL OR expires_at > now());
+```
+
+A count of zero is what makes the previous pepper safe to drop. Forze runs no such count itself.
+
+**Rotation is for responding**, when a pepper may have been exposed or a policy asks for it;
+nothing needs a schedule. Everything minted after the switch is under the new pepper. An exposed
+recovery pepper needs more than a rotation: have every principal regenerate their recovery codes.
 
 ## Password costs
 

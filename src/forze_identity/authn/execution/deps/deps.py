@@ -1513,6 +1513,7 @@ class ConfigurableWebAuthn:
             pa_qry=pa_qry,
             events=_resolve_events(ctx, spec),
             eligibility=_resolve_eligibility(ctx, spec),
+            handle_key=self.shared.webauthn_handle_key,
         )
 
 

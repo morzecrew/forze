@@ -272,12 +272,12 @@ class PasswordResetAdapter(PasswordResetPort):
             raise exc.authentication(INVALID_RESET_TOKEN_MSG)
 
         try:
-            digest = self.reset_svc.calculate_token_digest(token)
+            digests = self.reset_svc.candidate_digests(token)
 
         except Exception as e:
             raise exc.authentication(INVALID_RESET_TOKEN_MSG) from e
 
-        reset = await find_password_reset_by_digest(self.reset_qry, digest)
+        reset = await find_password_reset_by_digest(self.reset_qry, digests)
 
         if reset is None or reset.used_at is not None:
             raise exc.authentication(INVALID_RESET_TOKEN_MSG)

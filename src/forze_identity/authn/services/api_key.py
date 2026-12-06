@@ -8,8 +8,7 @@ import attrs
 from forze.base.exceptions import exc
 from forze.base.primitives import secure_random_bytes
 
-from ._hmac_token import check_token_length
-from .constants import MIN_SECRET_BYTES
+from ._hmac_token import PepperRing, as_pepper_ring, check_token_length
 
 # ----------------------- #
 
@@ -63,7 +62,10 @@ class ApiKeyConfig:
 class ApiKeyService:
     """API key generation and verification service."""
 
-    pepper: bytes = attrs.field(repr=False, validator=attrs.validators.min_len(MIN_SECRET_BYTES))
+    pepper: PepperRing = attrs.field(repr=False, converter=as_pepper_ring)
+    """The peppers key digests are keyed by; a bare ``bytes`` is one unnamed pepper, whose
+    digests are the bare hex earlier releases stored."""
+
     config: ApiKeyConfig = attrs.field(factory=ApiKeyConfig)
 
     # ....................... #
@@ -83,16 +85,28 @@ class ApiKeyService:
 
     # ....................... #
 
+    def _mac(self, secret: bytes, key: str) -> bytes:
+        return hmac.new(secret, key.encode("utf-8"), hashlib.sha256).digest()
+
     def calculate_key_digest(self, key: str) -> str:
-        return hmac.new(self.pepper, key.encode("utf-8"), hashlib.sha256).hexdigest()
+        """The digest *key* is stored as, under the active pepper."""
+
+        active = self.pepper.active
+
+        return active.stored(self._mac(active.secret, key))
+
+    def candidate_digests(self, key: str) -> tuple[str, ...]:
+        """The digests *key* may be stored as, one per pepper, active first."""
+
+        return tuple(pepper.stored(self._mac(pepper.secret, key)) for pepper in self.pepper.peppers)
 
     # ....................... #
 
     def verify_key(self, key: str, expected_digest: str) -> bool:
+        """Whether *expected_digest* is *key*'s, under the pepper its tag names."""
+
         try:
-            got = self.calculate_key_digest(key)
+            return self.pepper.verify(expected_digest, lambda secret: self._mac(secret, key))
 
         except Exception:
             return False
-
-        return hmac.compare_digest(got, expected_digest)

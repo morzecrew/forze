@@ -251,7 +251,18 @@ class WebAuthnAdapter(WebAuthnVerifierPort, WebAuthnCeremonyPort):
     transaction, and where a locking read excludes nothing (Mongo, the mock), the count and the
     insert are separate writes and both races remain. ``None`` skips the read."""
 
+    handle_key: bytes | None = attrs.field(default=None, repr=False)
+    """Keys new user handles and a hinted login's decoy ids; ``None`` keys them with the
+    challenge pepper's active secret."""
+
     # ....................... #
+
+    @property
+    def _handle_key(self) -> bytes:
+        if self.handle_key is not None:
+            return self.handle_key
+
+        return self.challenges.token_svc.pepper.active.secret
 
     def __attrs_post_init__(self) -> None:
         forbid_cache_and_history(self.qry.spec, self.cmd.spec, label="Passkey")
@@ -292,11 +303,9 @@ class WebAuthnAdapter(WebAuthnVerifierPort, WebAuthnCeremonyPort):
 
         # The first passkey's handle at the relying party, revoked or not, so a new passkey
         # replaces one left on the authenticator instead of naming a second account, whatever
-        # the pepper has become; for a principal without one, a handle keyed from both ids.
+        # the handle key has become; for a principal without one, a handle keyed from both ids.
         handle = (
-            rows[0].user_handle
-            if rows
-            else user_handle(self.challenges.token_svc.pepper, rp.rp_id, principal_id)
+            rows[0].user_handle if rows else user_handle(self._handle_key, rp.rp_id, principal_id)
         )
         challenge = b64url(secure_random_bytes(_RANDOM_BYTES))
         account = (
@@ -400,7 +409,7 @@ class WebAuthnAdapter(WebAuthnVerifierPort, WebAuthnCeremonyPort):
         # An unknown login reads too, so its answer costs the same work.
         rows = await principal_credentials(self.qry, principal_id or uuid4(), active=True)
         allowed = hinted_credential_ids(
-            self.challenges.token_svc.pepper,
+            self._handle_key,
             login,
             [row.credential_id for row in self._at(rp.rp_id, rows)],
             count=self.config.max_credentials,

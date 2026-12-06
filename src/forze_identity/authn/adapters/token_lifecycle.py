@@ -254,16 +254,17 @@ class TokenLifecycleAdapter(TokenLifecyclePort):
         refreshes once into a bound successor. Rotated, it answers as any rotated row does,
         expired or not, for as long as the row is kept: a replay after the grace revokes the
         family under any audience, as it would under its own. Its digest is immutable, so the
-        row cannot be rebound when it rotates.
+        row cannot be rebound when it rotates. Each candidate digest is read in turn, under the
+        active pepper first (:meth:`RefreshTokenService.candidate_session_digests`).
         """
 
         if not refresh_token.token:
             return None
 
         try:
-            digests = (
-                self._bound_digest(refresh_token.token),
-                self.refresh_svc.calculate_token_digest(refresh_token.token),
+            digests = self.refresh_svc.candidate_session_digests(
+                refresh_token.token,
+                self.access_svc.config.audience,
             )
 
         except ValueError:
