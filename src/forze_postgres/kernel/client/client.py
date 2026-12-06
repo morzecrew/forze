@@ -45,10 +45,16 @@ from psycopg_pool import AsyncConnectionPool, PoolTimeout
 
 from forze.application.contracts.pools import ConnectionPoolStats
 from forze.application.contracts.transaction import require_tx_lock_in_transaction
+from forze.application.contracts.transport import (
+    DEFAULT_TRANSPORT_GUARD,
+    TransportGuard,
+    TransportLeg,
+)
 from forze.base.exceptions import CoreException, exc
 from forze.base.exceptions._utils import reraise_mapped
 from forze.base.primitives import JsonDict, uuid4
 
+from .. import transport
 from .._logger import logger
 from .errors import copy_data_error, exc_interceptor, pool_acquire_error
 from .helpers import isolation_level_enum
@@ -479,6 +485,8 @@ class PostgresClient(PostgresClientPort):
     """
 
     __pool: AsyncConnectionPool | None = attrs.field(default=None, init=False)
+    __leg: TransportLeg | None = attrs.field(default=None, init=False)
+    """The leg admitted when the client opened; a guard a later call brings judges it again."""
     __ctx_conn: ContextVar[AsyncConnection | None] = attrs.field(
         factory=lambda: ContextVar(
             "pg_conn",
@@ -522,6 +530,7 @@ class PostgresClient(PostgresClientPort):
     """Cap for parallel operations that each checkout a pool connection."""
 
     __deadline_pushdown: DeadlinePushdownPolicy | None = attrs.field(default=None, init=False)
+    __guard: TransportGuard = attrs.field(default=DEFAULT_TRANSPORT_GUARD, init=False)
     """Invocation-deadline ``statement_timeout`` push-down policy, or ``None`` when disabled
     (set from config in :meth:`initialize`)."""
 
@@ -550,20 +559,34 @@ class PostgresClient(PostgresClientPort):
         *,
         config: PostgresConfig = PostgresConfig(),
         acquire_timeout: timedelta = timedelta(seconds=5),
+        transport_guard: TransportGuard | None = None,
+        transport_target: str = "forze_postgres:PostgresClient",
     ) -> None:
         """Creates and opens the connection pool.
 
-        Idempotent; safe to call multiple times. Later calls are no-ops.
+        Idempotent; safe to call multiple times. A later call opens nothing.
         Concurrent calls serialize on an internal lock so only one coroutine
-        performs the setup.
+        performs the setup. The leg is admitted before the pool exists, with what the policy
+        asks for and the string leaves unset filled in.
 
         :param dsn: Database connection string.
         :param config: Pool configuration. Defaults to :class:`PostgresConfig`.
         :param acquire_timeout: Timeout when acquiring a connection from the pool.
+        :param transport_guard: The guard the leg is admitted with; ``None`` reports and never
+            refuses. On an open client it judges the
+            leg the client opened, and the call raises where it refuses that leg.
+        :param transport_target: The target the leg is judged under.
+        :raises CoreException: ``configuration``, code ``core.transport.refused``, when the
+            guard refuses the leg; no connection is opened.
         """
 
         async with self.__init_lock:
             if self.__pool is not None:
+                # Opened by an earlier call: a guard this one brings judges the open leg too.
+                if transport_guard is not None and self.__leg is not None:
+                    transport_guard.admit(attrs.evolve(self.__leg, target=transport_target))
+                    self.__guard = transport_guard
+
                 return
 
             if config.max_concurrent_queries is not None:
@@ -584,6 +607,13 @@ class PostgresClient(PostgresClientPort):
 
             if isinstance(dsn, SecretStr):
                 dsn = dsn.get_secret_value()
+
+            guard = transport_guard or DEFAULT_TRANSPORT_GUARD
+            dsn = transport.apply(dsn, guard.policy)
+            leg = transport.leg(dsn, target=transport_target)
+            guard.admit(leg)
+            self.__leg = leg
+            self.__guard = guard
 
             self.__returned_at = (
                 WeakKeyDictionary()
@@ -625,6 +655,14 @@ class PostgresClient(PostgresClientPort):
             self.__pool = pool  # type: ignore[assignment]
             self.__opened += 1
             logger.trace("Postgres pool opened")
+
+    # ....................... #
+
+    @property
+    def transport_guard(self) -> TransportGuard:
+        """The guard the pool's leg was admitted with, for a connection opened beside it."""
+
+        return self.__guard
 
     # ....................... #
 

@@ -4,6 +4,7 @@ require_oidc()
 
 # ....................... #
 
+import ssl
 import warnings
 from datetime import timedelta
 from typing import Any, Final, Protocol, final
@@ -12,9 +13,11 @@ import attrs
 from jwt import InvalidTokenError, PyJWKClientConnectionError, PyJWKClientError, PyJWTError
 from jwt.jwks_client import PyJWKClient
 
+from forze.application.contracts.transport import TransportGuard
 from forze.base.exceptions import exc
 from forze.base.primitives import monotonic
 
+from .._transport import admit_url
 from ._cache import MAX_CACHE_TTL
 from .discovery import require_https
 
@@ -117,6 +120,11 @@ class JwksKeyProvider(SigningKeyProviderPort):
     )
     """HTTP timeout for JWKS fetches."""
 
+    transport_guard: TransportGuard | None = None
+    """The guard the key-set leg is admitted with when the client is created, under
+    ``forze_identity:jwks``. ``None`` reports and never refuses; the OIDC verifier factory builds
+    a provider per scope guard."""
+
     # Non-init field to lazily create the client.
     _client: PyJWKClient | None = attrs.field(default=None, init=False)
 
@@ -145,7 +153,16 @@ class JwksKeyProvider(SigningKeyProviderPort):
         if self._client is not None:
             return self._client
 
+        # urllib verifies against the system store, so a policy-built context keeps it.
+        context = admit_url(
+            self.jwks_uri,
+            target="forze_identity:jwks",
+            guard=self.transport_guard,
+            injected=False,
+            driver_default=ssl.create_default_context,
+        )
         self._client = _JwksClient(
+            ssl_context=context,
             retry_interval=min(self.cache_ttl.total_seconds(), _FETCH_RETRY_INTERVAL),
             uri=self.jwks_uri,
             # Keys come from the key-set cache alone, so `lifespan` bounds every lookup.

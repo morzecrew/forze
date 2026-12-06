@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from pydantic import SecretStr
 
+from forze.application.contracts.transport import DEFAULT_TRANSPORT_GUARD
 from forze.application.execution import Deps, LifecyclePlan
 from forze_postgres.execution.deps import PostgresClientDepKey
 from forze_postgres.execution.lifecycle.pool import (
@@ -33,6 +34,8 @@ async def test_postgres_startup_hook_initializes_client() -> None:
     client.initialize.assert_awaited_once_with(
         SecretStr("postgresql://u:p@localhost/db"),
         config=config,
+        transport_guard=DEFAULT_TRANSPORT_GUARD,
+        transport_target="forze_postgres:postgres_lifecycle",
     )
 
 

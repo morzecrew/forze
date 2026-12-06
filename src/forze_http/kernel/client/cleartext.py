@@ -7,31 +7,20 @@ answers start disagreeing — and the tenant path is the one where a mistake aff
 tenant quietly rather than the whole deployment loudly.
 """
 
-from ipaddress import ip_address
 from urllib.parse import urlsplit
-from urllib.request import getproxies
+
+# The transport guard asks the same questions; one predicate answers each for both.
+from forze.application.contracts.transport import env_proxy_set, is_loopback_host
 
 # ----------------------- #
 
-
-def is_loopback_host(host: str) -> bool:
-    """Whether *host* names the local machine — a developer's own setup.
-
-    Parsed rather than matched against a list of spellings: ``127.0.0.2`` is as loopback as
-    ``127.0.0.1``, and a check that fires on one and not the other reads as a bug. A
-    non-address host is loopback only when it is literally ``localhost``; what a name
-    resolves to is not something a config can know.
-    """
-
-    if host == "localhost":
-        return True
-
-    try:
-        return ip_address(host).is_loopback
-
-    except ValueError:
-        return False
-
+__all__ = [
+    "env_proxy_set",
+    "is_absolute_url",
+    "is_cleartext_destination",
+    "is_loopback_host",
+    "is_tls_or_loopback",
+]
 
 # ....................... #
 
@@ -101,21 +90,3 @@ def is_tls_or_loopback(url: str | None, *, proxied: bool = False) -> bool:
         and not proxied
         and not env_proxy_set(parts.scheme)
     )
-
-
-# ....................... #
-
-
-def env_proxy_set(scheme: str) -> bool:
-    """Whether an environment proxy (``HTTP_PROXY``, ``ALL_PROXY``, …) is set for *scheme*,
-    which httpx's default ``trust_env`` may send a request through.
-
-    A loopback destination is exempt only while the request stays on the machine. ``NO_PROXY``
-    is not consulted: libraries match its entries differently, so a host one of them excludes
-    another may still send through the proxy. With a proxy set, a loopback destination counts
-    as remote.
-    """
-
-    proxies = getproxies()
-
-    return bool(proxies.get(scheme) or proxies.get("all"))

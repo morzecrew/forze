@@ -7,6 +7,7 @@ from pydantic import SecretStr
 
 from forze.application.contracts.deps import DepKey
 from forze.application.contracts.execution import LifecycleHook, LifecycleStep
+from forze.application.contracts.transport import transport_guard_of
 from forze.application.execution import ExecutionContext
 from forze.application.execution.lifecycle.builtin import (
     ClientShutdownHook,
@@ -17,11 +18,17 @@ from forze_http.kernel.client import HttpClient, HttpConfig
 
 # ----------------------- #
 
+HTTP_CLIENT_CAPABILITY = "http.client"
+"""Capability provided when the httpx client is initialized."""
+
 
 @final
 @attrs.define(slots=True, frozen=True, kw_only=True)
 class HttpStartupHook(LifecycleHook):
     """Initialize the httpx async client."""
+
+    step_id: str = "http_lifecycle"
+    """The step's id; the client's own legs are judged under ``forze_http:<step_id>``."""
 
     base_url: str | None = None
     config: HttpConfig = attrs.field(factory=HttpConfig, repr=False)
@@ -48,6 +55,8 @@ class HttpStartupHook(LifecycleHook):
             self.base_url,
             config=self.config,
             default_headers=headers,
+            transport_guard=transport_guard_of(ctx.deps),
+            transport_target=f"forze_http:{self.step_id}",
         )
 
 
@@ -78,7 +87,9 @@ def http_lifecycle_step(
 
     return LifecycleStep(
         id=name,
+        provides=(HTTP_CLIENT_CAPABILITY,),
         startup=HttpStartupHook(
+            step_id=name,
             base_url=base_url,
             config=config or HttpConfig(),
             default_headers=default_headers or {},

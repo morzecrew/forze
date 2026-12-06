@@ -5,6 +5,7 @@ from typing import final
 import attrs
 
 from forze.application.contracts.authn import AuthnSpec, TokenVerifierPort
+from forze.application.contracts.transport import transport_guard_of
 from forze.application.execution import ExecutionContext
 
 from .config import VkIdOidcConfig
@@ -33,10 +34,11 @@ class ConfigurableVkIdOidcVerifier:
         ctx: ExecutionContext,
         spec: AuthnSpec,
     ) -> TokenVerifierPort:
-        _ = ctx, spec
+        _ = spec
         return VkPublicInfoTokenVerifier(
             client_id=self.config.client_id,
             public_info_url=self.config.public_info_endpoint,
             issuer=self.config.issuer,
             timeout=self.config.verify_timeout,
+            transport_guard=transport_guard_of(ctx.deps),
         )

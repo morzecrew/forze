@@ -313,6 +313,7 @@ it is a server setting forze cannot check.
 
 ## Notes
 
+- **Transport floor.** Each client and tenant client is judged from its URL's scheme and TLS options; [Redis](../running-in-prod/transport-security.md#redis) lists what passes.
 - **Namespaces are deliberate.** Give each contract its own namespace; don't
   share one across unrelated resources.
 - **TTLs are logical.** `CacheSpec` / `IdempotencySpec` TTLs are expiry intents —
