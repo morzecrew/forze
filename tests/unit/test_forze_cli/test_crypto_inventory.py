@@ -630,7 +630,7 @@ class TestRetention:
         result = _run("from_modules", "--json", "--retention", path)
 
         assert result.exit_code == 2
-        assert "--retention for 'crypto.kms' is not a duration" in result.output
+        assert "--retention entry 1 is not a duration" in result.output
         assert support.KEY_ID not in result.output
 
     @pytest.mark.parametrize("value", ["1d", "9999w", "18m", "7y", "indefinite"])
@@ -646,8 +646,14 @@ class TestRetention:
 
     @pytest.mark.parametrize(
         "content",
-        [f'{{"crypto.kms": "{support.KEY_ID}"', f'["{support.KEY_ID}"]', None],
-        ids=["not-json", "not-an-object", "missing"],
+        [
+            f'{{"crypto.kms": "{support.KEY_ID}"',
+            f'["{support.KEY_ID}"]',
+            None,
+            # Nested deeper than the parser recurses.
+            f'{{"{support.KEY_ID}": ' + "[" * 200_000,
+        ],
+        ids=["not-json", "not-an-object", "missing", "too-deep"],
     )
     def test_a_file_that_is_not_an_object_is_refused_unechoed(
         self, tmp_path: Path, content: str | None
@@ -658,3 +664,17 @@ class TestRetention:
         assert result.exit_code == 2
         assert "--retention" in result.output
         assert support.KEY_ID not in result.output
+
+    def test_an_entry_for_a_ciphertext_shaped_surface_is_named_by_position(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        record = CryptoEvidence(
+            component=support.SEALED, purpose=CryptoPurpose.SIGNATURE, implementation="app"
+        )
+        monkeypatch.setattr(support, "target", _reporting(record))
+        path = self._write(tmp_path, {support.SEALED: "bogus"})
+        result = _run("target", "--json", "--retention", path)
+
+        assert result.exit_code == 2
+        assert "--retention entry 1 is not a duration" in result.output
+        assert support.SEALED not in result.output

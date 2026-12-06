@@ -352,13 +352,13 @@ def _inventory(
 
 def _merge_retention(path: Path, records: list[dict[str, Any]]) -> None:
     """Merge *path*'s retentions into *records* by surface, refusing the file before any
-    value could reach the output or an error: an unlisted key is named by position only, and
-    no value is ever echoed."""
+    value could reach the output or an error: an entry is named by its position only, since a
+    key could be shaped like ciphertext, and no value is ever echoed."""
 
     try:
         retention = json.loads(path.read_text(encoding="utf-8"))
 
-    except (OSError, UnicodeDecodeError, ValueError):
+    except (OSError, UnicodeDecodeError, ValueError, RecursionError):
         _fail(f"--retention {str(path)!r} is not a readable JSON file.", EXIT_USAGE)
 
     if not isinstance(retention, dict):
@@ -375,7 +375,7 @@ def _merge_retention(path: Path, records: list[dict[str, Any]]) -> None:
 
         if value != "indefinite" and not (isinstance(value, str) and _RETENTION.fullmatch(value)):
             _fail(
-                f"--retention for {surface!r} is not a duration such as '7y', or 'indefinite'.",
+                f"--retention entry {position} is not a duration such as '7y', or 'indefinite'.",
                 EXIT_USAGE,
             )
 

@@ -137,8 +137,8 @@ leading zero followed by `d`, `w`, `m` or `y`, or `"indefinite"`. Forze does not
 it checks the file and merges it.
 
 A key the inventory does not list, a value of any other form, or a file that cannot be read, is
-not JSON or is not an object refuses the export with exit `2`. The error names a listed surface,
-or an unlisted key by its position in the file, and never echoes a value.
+not JSON or is not an object refuses the export with exit `2`. The error names an entry by its
+position in the file, and never echoes a key or a value.
 
 ## Exit codes
 
