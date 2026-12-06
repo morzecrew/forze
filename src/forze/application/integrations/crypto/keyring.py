@@ -1753,7 +1753,8 @@ class Keyring:
         non-consuming prefetch of a fresh key starts at ``uses=0`` so the encrypt it primes is
         the one that counts — and generates the spare a byte bound calls for.
 
-        A fresh key seeds the decrypt cache under *scope*, the sealing call's. A
+        A seal, and a fresh key, seed the decrypt cache under *scope*, the sealing call's. A
+        warm seeds no key it found cached, so it extends no read-back copy a seal left. A
         :meth:`purge` while the KMS call is out leaves the key serving this call only, and
         a :meth:`revoke` since *fence*, which the caller read before it resolved *key_ref*,
         drops it (``None``) for the caller to resolve *key_ref* once more.
@@ -1776,8 +1777,7 @@ class Keyring:
                     self._n_enc_hits += 1
                     cached.uses += 1
                     cached.sealed += size
-
-                self._seed(scope, cached)
+                    self._seed(scope, cached)
 
                 return cached
 
@@ -1820,7 +1820,6 @@ class Keyring:
             # A warm readying the key after *cached*: it waits as the spare.
             if cached is not None:
                 cached.spare = active
-                self._seed(scope, cached)
                 return cached
 
             _lru_put(self._enc_cache, enc_key, active, cap=self.enc_cache_max)

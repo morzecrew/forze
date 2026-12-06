@@ -171,6 +171,41 @@ async def test_a_seal_keeps_a_copy_cached_before_any_ttl_was_set() -> None:
     assert ring.decrypt_sync(blob) == b"a"
 
 
+@pytest.mark.parametrize("path", ["async", "sync"])
+def test_a_warm_seals_nothing_and_extends_no_read_back_copy(path: str) -> None:
+    async def scenario() -> None:
+        ring = _ring(budget=_budget(decrypt_ttl=10))
+        blob = await _seal(ring, path, b"a")  # its copy ends at 10
+
+        await asyncio.sleep(9)
+        await ring.warm(None)
+
+        await asyncio.sleep(6)  # 15
+        assert _cold(lambda: ring.decrypt_sync(blob))
+
+        later = await _seal(ring, path, b"b")  # a seal after the warm reads back on its own
+        assert ring.decrypt_sync(later) == b"b"
+
+    run_simulation(scenario)
+
+
+def test_a_warm_that_readies_a_spare_extends_no_read_back_copy() -> None:
+    async def scenario() -> None:
+        kms = _AsyncOnlyKms()
+        ring = _ring(kms=kms, budget=_budget(decrypt_ttl=10, encrypt_max_bytes=100))
+        await ring.warm(None)
+        blob = ring.encrypt_sync(b"a", tenant=None)  # its copy ends at 10
+
+        await asyncio.sleep(9)
+        await ring.warm(None)  # readies the spare
+        assert kms.generated == 2
+
+        await asyncio.sleep(6)  # 15
+        assert _cold(lambda: ring.decrypt_sync(blob))
+
+    run_simulation(scenario)
+
+
 def test_a_seal_keeps_the_longer_lived_copy_an_unwrap_left() -> None:
     async def scenario() -> None:
         ring = _ring(budget=_budget(encrypt_ttl=20, decrypt_ttl=10))
