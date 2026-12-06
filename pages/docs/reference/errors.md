@@ -54,6 +54,21 @@ summary generic. Being retryable, it is redelivered like `throttled`: a
 [commit-stream consumer](../integrations/kafka.md#poison-and-rebalance) retries it with no
 cap of its own on some paths, so pair a long-lived switch-off with pausing the consumer.
 
+## Post-quantum crypto codes
+
+The [typed ML-DSA keys](../identity-tenancy-enc/encryption.md#post-quantum-primitives) and the
+native self-test raise these codes:
+
+| Code | Kind | Raised when |
+|------|------|-------------|
+| `core.crypto.native_unsupported` | `configuration` | a key is built for a primitive the installed `cryptography` build did not pass the self-test for |
+| `core.crypto.signature_invalid` | `authentication` | an ML-DSA signature does not verify, a signature, context or mu of the wrong length included |
+| `core.crypto.key_invalid` | `validation` | a public key or seed has the wrong length, the backend refuses it, or the parameter set is unknown |
+| `core.crypto.pq_argument_invalid` | `validation` | a context over 255 bytes, or a mu that is not 64 bytes, is passed for signing |
+
+A message names the parameter set and the expected size, never key or signature bytes.
+`core.crypto.key_invalid` is not the AEAD's `core.crypto.aead_key_invalid`.
+
 ## Outcomes
 
 Handlers return a result or raise. Where code needs the *outcome* rather than a

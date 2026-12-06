@@ -1,0 +1,54 @@
+# ML-DSA cross-implementation check: forze's typed keys against PyCryptodome.
+#
+# PyCryptodome is no dependency of forze, so this job installs it over the locked environment
+# and runs the one module that needs it; everywhere else that module is a skip. Weekly, since
+# neither side changes faster than that, and on demand.
+name: Crypto interop
+
+on:
+  schedule:
+    # 05:00 UTC on Mondays: after the nightly DST run, clear of the weekly CodeQL and
+    # Scorecard runs at 03:00.
+    - cron: "0 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  mldsa:
+    name: ML-DSA against PyCryptodome
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+
+      - name: Checkout code # zizmor: ignore[artipacked] no workspace/.git is uploaded as an artifact
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          enable-cache: true
+          cache-dependency-glob: |
+            uv.lock
+            pyproject.toml
+
+      - name: Install dependencies
+        run: uv sync --all-groups --all-extras
+
+      # A release without ML-DSA would turn the run below into a skip; fail here instead.
+      # The steps below run with `--no-sync`: a plain `uv run` would sync the lock back.
+      - name: Install PyCryptodome
+        run: |
+          uv pip install "pycryptodome>=4.7"
+          uv run --no-sync python -c "import Crypto.PublicKey.MLDSA"
+
+      - name: Cross-verify
+        run: uv run --no-sync pytest -p no:cacheprovider tests/unit/test_forze/base/crypto/test_mldsa_interop.py

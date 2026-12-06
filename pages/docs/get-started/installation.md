@@ -22,6 +22,10 @@ wheels run ML-KEM and ML-DSA, sign over an external mu and compute that mu incre
 app that pins `cryptography` below 50 fails to resolve beside Forze: raise the pin. The
 `webauthn` extra adds fido2, which caps `cryptography` below 52.
 
+A `cryptography` built against an OpenSSL older than 3.5, as some distributions ship it, can lack
+ML-KEM and ML-DSA even at 50. [`native_self_test()`](../identity-tenancy-enc/encryption.md#checking-the-backend)
+reports what yours runs.
+
 ## Install core
 
 Install the framework core:
