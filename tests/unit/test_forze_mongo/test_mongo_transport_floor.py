@@ -83,6 +83,14 @@ class TestTheLeg:
             ("mongodb://%2Ftmp%2Fmongodb-27017.sock/app?tls=true", ("unix", None, True, True, TlsFloor.TLS1_2), ()),
             ("mongodb://localhost,db.example/app", ("tcp", False, None, None, None), (PLAINTEXT,)),
             ("mongodb://db.example/app?tls=TRUE", ("tcp", True, True, True, TlsFloor.TLS1_2), ()),
+            ("mongodb://db.example/?tlsCAFile=/ca.pem", ("tcp", True, True, True, TlsFloor.TLS1_2), ()),
+            (
+                "mongodb://db.example/?tlsAllowInvalidHostnames=false",
+                ("tcp", True, True, True, TlsFloor.TLS1_2),
+                (),
+            ),
+            ("mongodb://db.example/?tlsInsecure=false", ("tcp", True, True, True, TlsFloor.TLS1_2), ()),
+            ("mongodb://db.example/?tlsAllowInvalidHostnames=true", ("tcp", False, None, None, None), (PLAINTEXT,)),
             ("mongodb://db.example/app?tls=yes", ("tcp", None, None, None, None), (UNDETERMINED,)),
             (
                 "mongodb://db.example/app?tls=true&tlsAllowInvalidHostnames=maybe",
@@ -144,6 +152,13 @@ class TestTheFill:
     )
     def test_nothing_is_filled_where_tls_is_off_or_a_ca_is_set(self, uri: str) -> None:
         assert transport.client_options(uri, TransportPolicy(ca_file="/etc/ca.pem")) == {}
+
+    def test_a_tls_option_alone_is_a_tls_leg_to_fill(self) -> None:
+        policy = TransportPolicy(ca_file="/etc/ca.pem")
+
+        assert transport.client_options("mongodb://db.example/?tlsCRLFile=/crl.pem", policy) == {
+            "tlsCAFile": "/etc/ca.pem"
+        }
 
     def test_without_a_ca_file_nothing_is_filled(self) -> None:
         policy = TransportPolicy(min_tls=TlsFloor.TLS1_3)

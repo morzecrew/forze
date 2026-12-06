@@ -23,6 +23,18 @@ from forze.base.exceptions import exc
 _SRV: Final = "mongodb+srv://"
 _PLAIN: Final = "mongodb://"
 
+_TLS_FILES: Final = (
+    "tlscertificatekeyfile",
+    "tlscertificatekeyfilepassword",
+    "tlscafile",
+    "tlscrlfile",
+)
+_TLS_FLAGS: Final = (
+    "tlsallowinvalidcertificates",
+    "tlsallowinvalidhostnames",
+    "tlsdisableocspendpointcheck",
+)
+
 
 def _parse(uri: str) -> tuple[bool, list[str], Any]:
     """``(srv, hosts, options)``; refused without the string's text, which holds the password."""
@@ -50,7 +62,7 @@ def _parse(uri: str) -> tuple[bool, list[str], Any]:
     return srv, nodes, options
 
 
-def _flag(options: Any, name: str, default: bool) -> bool | None:
+def _flag(options: Any, name: str, default: bool | None) -> bool | None:
     """A boolean option as pymongo reads it; a value it would refuse is unknown."""
 
     value = options.get(name)
@@ -61,8 +73,25 @@ def _flag(options: Any, name: str, default: bool) -> bool | None:
     return {"true": True, "false": False}.get(str(value).lower())
 
 
+def _tls(options: Any, srv: bool) -> bool | None:
+    """Whether pymongo turns TLS on: ``tls`` when it is set; otherwise on when a TLS file option
+    is set or a TLS flag is set to false, as pymongo implies it, and on for ``mongodb+srv``."""
+
+    if options.get("tls") is not None:
+        return _flag(options, "tls", srv)
+
+    if any(options.get(name) for name in _TLS_FILES):
+        return True
+
+    if any(_flag(options, name, None) is False for name in _TLS_FLAGS):
+        return True
+
+    return srv
+
+
 def leg(uri: str, *, target: str) -> TransportLeg:
-    """The leg pymongo opens for *uri*: ``tls`` (on by default for ``mongodb+srv``), and what
+    """The leg pymongo opens for *uri*: ``tls`` (on by default for ``mongodb+srv``, and implied by
+    the TLS options pymongo reads that way), and what
     ``tlsInsecure``, ``tlsAllowInvalidCertificates`` and ``tlsAllowInvalidHostnames`` turn off.
 
     The async client verifies on Python's ``ssl``, whose floor is TLS 1.2; pymongo has no
@@ -74,7 +103,7 @@ def leg(uri: str, *, target: str) -> TransportLeg:
     """
 
     srv, nodes, options = _parse(uri)
-    tls = _flag(options, "tls", srv)
+    tls = _tls(options, srv)
     channels = {channel_of(node) for node in nodes}
     # A resolved SRV name is a list of remote hosts.
     channel: Channel = "tcp" if srv or len(channels) != 1 else channels.pop()
@@ -122,7 +151,7 @@ def client_options(uri: str, policy: TransportPolicy) -> dict[str, Any]:
 
     srv, _, options = _parse(uri)
 
-    if not _flag(options, "tls", srv) or "tlscafile" in options:
+    if not _tls(options, srv) or "tlscafile" in options:
         return {}
 
     return {"tlsCAFile": policy.ca_file}
