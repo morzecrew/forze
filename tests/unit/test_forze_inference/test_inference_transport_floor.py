@@ -131,6 +131,23 @@ async def test_a_floor_alone_keeps_the_anchors_httpx_reads_from_the_environment(
             await client.close()
 
 
+async def test_a_policy_context_starts_from_httpx_s_own_default(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    built: list[object] = []
+    original = httpx.create_ssl_context
+    monkeypatch.setattr(httpx, "create_ssl_context", lambda: built.append(1) or original())
+    client = InferenceHttpClient()
+
+    await client.initialize(
+        "https://models.example",
+        transport_guard=TransportGuard(policy=TransportPolicy(min_tls=TlsFloor.TLS1_3)),
+    )
+    await client.close()
+
+    assert built == [1]
+
+
 async def test_the_policy_ca_verifies_a_real_peer(tmp_path: Any) -> None:
     pki: Pki = make_pki(tmp_path)
     client = InferenceHttpClient()

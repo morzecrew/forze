@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import ssl
 from typing import Any, cast
 from unittest.mock import MagicMock
 
@@ -23,7 +24,10 @@ from forze.application.contracts.transport import (
 from forze.application.contracts.transport import guard as guard_module
 from forze.application.execution import ExecutionContext
 from forze.base.exceptions import CoreException
+from forze_identity import _transport
+from forze_identity.builtin.idp import _exchange
 from forze_identity.builtin.idp._exchange import oidc_code_exchange
+from forze_identity.builtin.idp.vk import verifier as vk_verifier
 from forze_identity.builtin.idp.vk import VkPublicInfoTokenVerifier
 from forze_identity.oidc import (
     BasicClientAuth,
@@ -36,6 +40,7 @@ from forze_identity.oidc import (
     WhoamiConfig,
     fetch_oidc_configuration,
 )
+from forze_identity.oidc import discovery, introspection, whoami
 from tests.support.tls_peer import Pki, TlsPeer, make_pki
 
 # ----------------------- #
@@ -184,6 +189,85 @@ class TestAdmittedBeforeAnyRequest:
         provider = factory._verifier.key_provider
         assert isinstance(provider, JwksKeyProvider)
         assert provider.transport_guard is guard
+
+
+class _Stop(BaseException):
+    pass
+
+
+class TestTheContextBase:
+    def test_the_helper_starts_from_the_client_library_s_default(self) -> None:
+        built: list[object] = []
+
+        def default() -> ssl.SSLContext:
+            built.append(1)
+
+            return ssl.create_default_context()
+
+        _transport.admit_url(
+            ISSUER,
+            target="forze_identity:t",
+            guard=TransportGuard(policy=TransportPolicy(min_tls=TlsFloor.TLS1_3)),
+            injected=False,
+            driver_default=default,
+        )
+
+        assert built == [1]
+
+    @pytest.mark.parametrize(
+        "module", [_exchange, vk_verifier, introspection, whoami, discovery], ids=lambda m: m.__name__
+    )
+    async def test_each_httpx_leg_starts_from_httpx_s_own_default(
+        self, module: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        seen: dict[str, Any] = {}
+
+        def admit(*args: Any, **kwargs: Any) -> None:
+            seen.update(kwargs)
+            raise _Stop
+
+        monkeypatch.setattr(module, "admit_url", admit)
+        guard = TransportGuard()
+        credentials = AccessTokenCredentials(token=CANARY)
+
+        with pytest.raises(_Stop):
+            if module is _exchange:
+                await oidc_code_exchange(
+                    token_endpoint=f"{ISSUER}/token",
+                    data={},
+                    headers={},
+                    provider="Test",
+                    error_code="test_exchange_failed",
+                    timeout=5,
+                    transport_guard=guard,
+                )
+
+            elif module is vk_verifier:
+                await VkPublicInfoTokenVerifier(client_id="vk-app", transport_guard=guard).verify_token(
+                    credentials
+                )
+
+            elif module is introspection:
+                config = IntrospectionConfig(
+                    endpoint=f"{ISSUER}/introspect",
+                    issuer=ISSUER,
+                    audience="api",
+                    client_auth=BasicClientAuth(client_id="rs", client_secret="rs-pass"),
+                )
+                factory = ConfigurableIntrospectionVerifier(config=config)
+                await factory(_ctx(guard), cast(AuthnSpec, None)).verify_token(credentials)
+
+            elif module is whoami:
+                config = WhoamiConfig(
+                    endpoint=f"{ISSUER}/sessions/whoami", issuer=ISSUER, credential_style="x_session_token"
+                )
+                factory = ConfigurableWhoamiVerifier(config=config)
+                await factory(_ctx(guard), cast(AuthnSpec, None)).verify_token(credentials)
+
+            else:
+                await fetch_oidc_configuration(ISSUER, transport_guard=guard)
+
+        assert seen["driver_default"] is httpx.create_ssl_context
 
 
 # ....................... #

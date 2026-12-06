@@ -29,7 +29,7 @@ from forze_http.execution.deps.factories import ConfigurableHttpService
 from forze_http.execution.deps.module import HttpDepsModule
 from forze_http.kernel.client import HttpClient, HttpRoutingCredentials, RoutedHttpClient
 from forze_http.kernel.client.port import HttpClientPort
-from forze_http.kernel.client.transport import leg
+from forze_http.kernel.client.transport import leg, policy_verify
 from tests.support.tls_peer import Pki, TlsPeer, make_pki
 
 # ----------------------- #
@@ -251,6 +251,16 @@ class TestDestinations:
         rules = {call.kwargs["rule"] for call in spy.warning.call_args_list if call.kwargs["target"] == target}
 
         assert PLAINTEXT in rules
+
+
+def test_a_policy_context_starts_from_httpx_s_own_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    built: list[object] = []
+    original = httpx.create_ssl_context
+    monkeypatch.setattr(httpx, "create_ssl_context", lambda: built.append(1) or original())
+
+    policy_verify(TransportGuard(policy=TransportPolicy(min_tls=TlsFloor.TLS1_3)))
+
+    assert built == [1]
 
 
 # ....................... #
