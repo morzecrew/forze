@@ -15899,8 +15899,8 @@ evidence and strict presets, and P4 are not built. The `OPEN` rows are decided b
 with the phase that owns them: row 9 keeps the passkey defaults (D-866), and rows 13 and 14 are
 outside P1. No `LOCKED` row was departed from.
 
-**Drift count: 1.** Twenty entries, D-860 to D-879: sixteen `spec-gap`, three `discovery` and one
-`drift`; D-876 to D-879 came from a review of the PR. The drift is D-876: the token is hashed
+**Drift count: 1.** Twenty-one entries, D-860 to D-880: seventeen `spec-gap`, three `discovery` and
+one `drift`; D-876 to D-880 came from reviews of the PR. The drift is D-876: the token is hashed
 before the strict parse, as §5.1 orders, where row 5's wording puts the parse first.
 The ones that change what P1 promises are D-862 (the payload parse also refuses `NaN`,
 `Infinity` and a BOM, which PyJWT reads; invalid UTF-8 it already refused, D-877), D-878 (a
@@ -16228,6 +16228,21 @@ It is fixed, red first, in `5e921e7a5`.
 - **Class:** `spec-gap`.
 - **Proposed row:** none.
 
+## D-880 — Correction to D-876: an entry that goes stale during the key lookup is parsed after it
+
+- **Touches:** D-876's "on a miss or a stale entry the strict parse, before any key lookup or
+  signature check". D-876 is not edited.
+- **Built:** no code change. Only a miss is parsed before the key lookup. A hit is re-checked
+  after `verification_key()`: if its deadline passed while that awaited, or its inputs (key,
+  algorithm, issuer, audience) no longer match, the token is parsed then, after the lookup and
+  before the signature check. That token was parsed when its entry was cached. So the strict parse
+  precedes the signature check on every path, and the key lookup on a miss.
+- **Evidence:** `_decode`'s `parsed = parsed or _parse(token)` on the stale branch. Raised by a
+  review of the PR.
+- **Class:** `spec-gap`.
+- **Proposed row:** none; D-876's amendment should read "before any signature check, and before
+  the key lookup on a miss".
+
 ## Close-out: `LOCKED` rows
 
 - **Row 1, followed.** No `jwt.register_algorithm` and no private PyJWT attribute: the parse
@@ -16243,4 +16258,4 @@ It is fixed, red first, in `5e921e7a5`.
   ML-DSA-44 case fits under the size limit and is still refused. No token is split across
   cookies.
 
-Drift count: 0.
+`LOCKED`-row departures: 0. The drift count above, 1, counts the `ASSUMED` row 5 (D-876).
