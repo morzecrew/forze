@@ -27,6 +27,7 @@ import attrs
 from pydantic import BaseModel, SecretBytes, SecretStr
 
 from forze.application._logger import logger
+from forze.application.contracts.transport import TransportPolicy
 from forze.base.exceptions import exc
 from forze.base.validators import require_bool_flags
 
@@ -311,11 +312,23 @@ class ProductionPosture:
     exempt: tuple[Exempt, ...] = ()
     """Targets not refused, each with its reason."""
 
+    transport: TransportPolicy = attrs.field(factory=TransportPolicy)
+    """The floor every outbound leg is judged against where its client is created. Report mode
+    by default: findings are warnings, and only ``TransportPolicy(enforce=True)`` refuses one,
+    in production, unless :attr:`exempt` names its target."""
+
     def __attrs_post_init__(self) -> None:
         if not isinstance(self.settings, BaseModel):
             raise exc.configuration(
                 "ProductionPosture.settings must be the application's settings model (a "
                 f"pydantic BaseModel), got {type(self.settings).__name__}.",
+                code="production_posture_declaration",
+            )
+
+        if not isinstance(self.transport, TransportPolicy):
+            raise exc.configuration(
+                "ProductionPosture.transport must be a TransportPolicy, got "
+                f"{type(self.transport).__name__}.",
                 code="production_posture_declaration",
             )
 

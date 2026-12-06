@@ -81,6 +81,7 @@ lifecycle = LifecyclePlan.from_steps(
 
 ## Notes
 
+- **Transport floor.** Each client, tenant client and rotation check is judged from its connection string's TLS options; [MongoDB](../running-in-prod/transport-security.md#mongodb) lists what passes.
 - **You own the collections and indexes.** Forze reads existing collections; it
   doesn't create or index them. The one exception is tenant provisioning below,
   which writes a marker into a tenant's own database — and even that creates no

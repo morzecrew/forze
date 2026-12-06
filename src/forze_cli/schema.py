@@ -295,7 +295,11 @@ async def _read_deltas(
 
     await _probe(dsn)
     client = PostgresClient()
-    await client.initialize(dsn, config=PostgresConfig(min_size=0, max_size=1, pool_headroom=0))
+    await client.initialize(
+        dsn,
+        config=PostgresConfig(min_size=0, max_size=1, pool_headroom=0),
+        transport_target=_TRANSPORT_TARGET,
+    )
 
     try:
         introspector = PostgresIntrospector(client=client)
@@ -322,6 +326,8 @@ async def _read_deltas(
         await client.close()
 
 
+_TRANSPORT_TARGET: Final = "forze_cli:schema"
+
 _LOGIN_REFUSED: Final = (
     "authentication failed",
     "no pg_hba.conf entry",
@@ -339,17 +345,23 @@ async def _probe(dsn: str) -> None:
 
     A connection string psycopg cannot parse is reported without its text, which may hold the
     password. A failed connection keeps libpq's message, which names the host and user only,
-    and exits ``78`` when the server refused the login, since retrying cannot fix that.
+    and exits ``78`` when the server refused the login, since retrying cannot fix that. The
+    leg is judged first, in report mode: the command runs outside any runtime's posture.
     """
 
     import psycopg
     from psycopg.conninfo import conninfo_to_dict
+
+    from forze.application.contracts.transport import DEFAULT_TRANSPORT_GUARD
+    from forze_postgres.kernel.transport import leg
 
     try:
         conninfo_to_dict(dsn)
 
     except psycopg.Error:
         _fail(f"{DSN_ENV} is not a valid Postgres connection string.", EXIT_CONFIG)
+
+    DEFAULT_TRANSPORT_GUARD.admit(leg(dsn, target=_TRANSPORT_TARGET))
 
     try:
         connection = await psycopg.AsyncConnection.connect(dsn, connect_timeout=10)

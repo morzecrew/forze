@@ -69,6 +69,7 @@ lifecycle = LifecyclePlan.from_steps(vault_lifecycle_step())
 
 ## Notes
 
+- **Transport floor.** The client is judged from `url` and `verify` before it connects; [Vault](../running-in-prod/transport-security.md#vault) lists what passes.
 - **KV v2 only.** The mount is set once on `VaultConfig.mount_point`; a
   `SecretRef.path` is mount-relative.
 - The client needs the lifecycle step — `VaultDepsModule` only registers an

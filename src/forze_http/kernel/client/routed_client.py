@@ -12,6 +12,7 @@ from forze.application.contracts.secrets import SecretRef, SecretsPort
 from forze.application.contracts.tenancy.routed_client_base import (
     StructuredSecretRoutedTenantClientBase,
 )
+from forze.application.contracts.transport import DEFAULT_TRANSPORT_GUARD, TransportLeg
 from forze.base.primitives import JsonDict
 
 from .._logger import logger
@@ -20,6 +21,7 @@ from .client import HttpClient
 from .credentials import credential_auth_headers
 from .port import HttpClientPort
 from .routing_credentials import HttpRoutingCredentials, routing_fingerprint
+from .transport import leg
 from .value_objects import HttpConfig
 
 # ----------------------- #
@@ -59,6 +61,16 @@ class RoutedHttpClient(
 
     # ....................... #
 
+    def transport_leg(self, creds: HttpRoutingCredentials) -> TransportLeg:
+        return leg(
+            creds.base_url,
+            target=self.leg_target,
+            guard=self.transport_guard or DEFAULT_TRANSPORT_GUARD,
+            injected=False,
+        )
+
+    # ....................... #
+
     async def initialize_client(
         self,
         tenant_id: UUID,
@@ -89,6 +101,8 @@ class RoutedHttpClient(
             creds.base_url,
             config=self.client_config,
             default_headers=headers,
+            transport_guard=self.transport_guard,
+            transport_target=self.leg_target,
         )
 
         return client

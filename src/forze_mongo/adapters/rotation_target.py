@@ -46,10 +46,12 @@ from forze.application.contracts.secrets import (
     RotationTargetPort,
     SecretsPort,
 )
+from forze.application.contracts.transport import TransportGuard, judging_guards
 from forze.base.exceptions import exc
-from forze.base.primitives import JsonDict
+from forze.base.primitives import JsonDict, OnceCell
 from forze.base.validators import require_bool_flags
 
+from ..kernel import transport
 from ..kernel.client import MongoClientPort
 from ..kernel.uri import mongo_uri_password, mongo_uri_username, with_mongo_credentials
 
@@ -104,6 +106,11 @@ class MongoRotationTarget(RotationTargetPort):
     server selection and connection establishment. Set this to at least that wait so
     :attr:`apply_latency_bound` covers the command's whole possible lifetime — it is
     validated against the client's own configured timeouts."""
+
+    _bound_guard: OnceCell[TransportGuard] = attrs.field(
+        factory=OnceCell, init=False, eq=False, repr=False
+    )
+    """The guard of the scope a rotation runs in, bound by the rotator."""
 
     # ....................... #
 
@@ -201,6 +208,8 @@ class MongoRotationTarget(RotationTargetPort):
         self._validate_dispatch_allowance()
 
         uri = await self.secrets.resolve_str(pending.ref)
+        # Judged before the user changes: a leg verify would refuse halts the run here instead.
+        self._admit_pending(uri)
         user = mongo_uri_username(uri)
         password = mongo_uri_password(uri)
 
@@ -221,6 +230,34 @@ class MongoRotationTarget(RotationTargetPort):
 
     # ....................... #
 
+    def bind_transport_guard(self, guard: TransportGuard) -> None:
+        """Judge the pending connection with *guard*, the scope's, too."""
+
+        self._bound_guard.set(guard)
+
+    # ....................... #
+
+    def _admit_pending(self, uri: str) -> TransportGuard:
+        """Judge the pending *uri*'s leg with the guard the client was opened with and the
+        scope's, read through any client that wraps it; the guard whose policy the verify
+        connection takes.
+
+        :raises CoreException: ``configuration``, code ``core.transport.refused``, where
+            either refuses.
+        """
+
+        guards = judging_guards(
+            getattr(self.client, "transport_guard", None), self._bound_guard.peek()
+        )
+        leg = transport.leg(uri, target="forze_mongo:rotation_verify")
+
+        for guard in guards:
+            guard.admit(leg)
+
+        return guards[0]
+
+    # ....................... #
+
     async def verify(self, tenant_id: UUID | None, pending: PendingCredential) -> None:
         """Prove the pending URI works: authenticate for real and run a command.
 
@@ -229,11 +266,13 @@ class MongoRotationTarget(RotationTargetPort):
         """
 
         uri = await self.secrets.resolve_str(pending.ref)
+        guard = self._admit_pending(uri)
         millis = max(1, int(self.verify_timeout.total_seconds() * 1000))
         connection: AsyncMongoClient[JsonDict] = AsyncMongoClient(
             uri,
             serverSelectionTimeoutMS=millis,
             connectTimeoutMS=millis,
+            **transport.client_options(uri, guard.policy),
         )
 
         try:

@@ -14,8 +14,10 @@ from redis.asyncio.client import Pipeline
 
 from forze.application.contracts.secrets import SecretRef, SecretsPort
 from forze.application.contracts.tenancy.routed_client_base import DsnRoutedTenantClientBase
+from forze.application.contracts.transport import DEFAULT_TRANSPORT_GUARD, TransportLeg
 from forze.base.primitives import JsonDict
 
+from .. import transport
 from .client import RedisClient
 from .port import RedisClientPort
 from .types import (
@@ -50,9 +52,21 @@ class RoutedRedisClient(DsnRoutedTenantClientBase[RedisClient], RedisClientPort)
         init=False,
     )
 
+    def transport_leg(self, creds: str) -> TransportLeg:
+        policy = (self.transport_guard or DEFAULT_TRANSPORT_GUARD).policy
+
+        return transport.leg(
+            creds, target=self.leg_target, options=transport.client_options(creds, policy)
+        )
+
     async def initialize_client(self, tenant_id: UUID, creds: str) -> RedisClient:
         client = RedisClient()
-        await client.initialize(creds, config=self.pool_config)
+        await client.initialize(
+            creds,
+            config=self.pool_config,
+            transport_guard=self.transport_guard,
+            transport_target=self.leg_target,
+        )
 
         return client
 

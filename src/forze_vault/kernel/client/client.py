@@ -21,9 +21,15 @@ from requests import PreparedRequest, Response
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
+from forze.application.contracts.transport import (
+    DEFAULT_TRANSPORT_GUARD,
+    TransportGuard,
+    TransportLeg,
+)
 from forze.application.execution import WiringFinding
 from forze.base.exceptions import exc
 from forze.base.primitives import GuardedLifecycle, JsonDict
+from forze_vault.kernel import transport
 from forze_vault.kernel._logger import logger
 
 from ..._net import is_loopback
@@ -119,12 +125,45 @@ class VaultClient(VaultClientPort):
 
     _client: Any = attrs.field(default=None, init=False, repr=False)
     _lifecycle: GuardedLifecycle = attrs.field(factory=GuardedLifecycle, init=False)
+    _leg: TransportLeg | None = attrs.field(default=None, init=False, repr=False)
+    """The leg admitted when the client opened; a guard a later call brings judges it again."""
+    _verify: bool | str = attrs.field(default=True, init=False, repr=False)
+    """``config.verify``, with the policy's CA file where it is left ``True``."""
     _renew_task: asyncio.Task[None] | None = attrs.field(default=None, init=False, repr=False)
 
     # ....................... #
 
-    async def initialize(self) -> None:
+    async def initialize(
+        self,
+        *,
+        transport_guard: TransportGuard | None = None,
+        transport_target: str = "forze_vault:VaultClient",
+    ) -> None:
+        """Build the client and check its token, once; later calls do nothing.
+
+        :param transport_guard: The guard the leg is admitted with before anything connects;
+            ``None`` reports and never refuses. On an open client it judges the
+            leg the client opened, and the call raises where it refuses that leg.
+        :param transport_target: The target the leg is judged under.
+        :raises CoreException: ``configuration``, code ``core.transport.refused``, when the
+            guard refuses the leg.
+        """
+
+        opened = False
+
         async def setup() -> None:
+            nonlocal opened
+            guard = transport_guard or DEFAULT_TRANSPORT_GUARD
+            self._verify = transport.verify_for(self.config.url, self.config.verify, guard.policy)
+            leg = transport.leg(
+                self.config.url,
+                self._verify,
+                policy=guard.policy,
+                target=transport_target,
+            )
+            guard.admit(leg)
+            self._leg = leg
+            opened = True
             self._client = await asyncio.to_thread(self._create_client)
 
             if self.config.renew_token:
@@ -136,6 +175,10 @@ class VaultClient(VaultClientPort):
             setup,
             ready=lambda: self._client is not None,
         )
+
+        # Opened by an earlier call: a guard this one brings judges the open leg too.
+        if not opened and transport_guard is not None and self._leg is not None:
+            transport_guard.admit(attrs.evolve(self._leg, target=transport_target))
 
     # ....................... #
 
@@ -258,13 +301,13 @@ class VaultClient(VaultClientPort):
         )
         session = build_session(self.config.url, retry=retry)
         # hvac takes `verify` from a session it is given over its own argument.
-        session.verify = self.config.verify
+        session.verify = self._verify
 
         client = hvac.Client(
             url=self.config.url,
             token=self.config.token.get_secret_value(),
             namespace=self.config.namespace,
-            verify=self.config.verify,
+            verify=self._verify,
             session=session,
             timeout=int(self.config.timeout.total_seconds()),
         )

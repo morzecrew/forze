@@ -10,8 +10,10 @@ from forze.application.contracts.authn import (
     TokenVerifierPort,
     VerifiedAssertion,
 )
+from forze.application.contracts.transport import TransportGuard
 from forze.base.exceptions import exc
 from forze.base.primitives import JsonDict
+from forze_identity._transport import admit_url
 from forze_identity.oidc.discovery import require_https
 
 from .config import VK_ID_OIDC_ISSUER, VK_ID_PUBLIC_INFO_ENDPOINT
@@ -58,6 +60,9 @@ class VkPublicInfoTokenVerifier(TokenVerifierPort):
     transport: httpx.AsyncBaseTransport | None = attrs.field(default=None, eq=False)
     """Optional httpx transport override (inject :class:`httpx.MockTransport` in tests)."""
 
+    transport_guard: TransportGuard | None = attrs.field(default=None, eq=False)
+    """The guard the leg is admitted with before each client opens; ``None`` reports."""
+
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
@@ -80,10 +85,19 @@ class VkPublicInfoTokenVerifier(TokenVerifierPort):
             "id_token": credentials.token,
         }
 
+        verify = admit_url(
+            self.public_info_url,
+            target="forze_identity:vk_public_info",
+            guard=self.transport_guard,
+            injected=self.transport is not None,
+            driver_default=httpx.create_ssl_context,
+        )
+
         try:
             async with httpx.AsyncClient(
                 timeout=self.timeout,
                 transport=self.transport,
+                verify=verify or True,
             ) as client:
                 response = await client.post(
                     self.public_info_url,
