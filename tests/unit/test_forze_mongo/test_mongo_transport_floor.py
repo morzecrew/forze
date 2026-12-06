@@ -435,12 +435,19 @@ class TestWhereItIsAdmitted:
         assert caught.value.details == {"target": "forze_mongo:rotation_verify", "rules": [PLAINTEXT]}
         built.assert_not_called()
 
-    async def test_apply_judges_the_pending_leg_before_the_password_changes(self) -> None:
+    @pytest.mark.parametrize(
+        "client_guard",
+        [TransportGuard(), TransportGuard(production=True)],
+        ids=["default", "reporting"],
+    )
+    async def test_apply_judges_the_pending_leg_before_the_password_changes(
+        self, client_guard: TransportGuard
+    ) -> None:
         secrets = MagicMock()
         secrets.resolve_str = AsyncMock(return_value=_PLAINTEXT)
         client = MagicMock(spec=["db", "transport_guard"])
         client.db = AsyncMock()
-        client.transport_guard = TransportGuard()
+        client.transport_guard = client_guard
         target = MongoRotationTarget(secrets=secrets, client=client, user_pair=("app_a", "app_b"))
         target.bind_transport_guard(_ENFORCING)
 
