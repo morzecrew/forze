@@ -176,7 +176,9 @@ class TestGcp:
 
         assert _rules(derived, min_tls=TlsFloor.TLS1_3) == (FLOOR_BELOW,)
 
-    async def test_a_refused_emulator_opens_no_channel(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def test_a_refused_emulator_opens_no_channel(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         channel = MagicMock()
         monkeypatch.setattr(gcp_client_module.grpc.aio, "insecure_channel", channel)
 
@@ -236,13 +238,18 @@ class TestAnOpenClient:
     async def test_gcp(self, monkeypatch: pytest.MonkeyPatch) -> None:
         channel = MagicMock()
         monkeypatch.setattr(gcp_client_module.grpc.aio, "insecure_channel", channel)
+        monkeypatch.setattr(
+            gcp_client_module, "KeyManagementServiceGrpcAsyncIOTransport", MagicMock()
+        )
         monkeypatch.setattr(gcp_client_module, "KeyManagementServiceAsyncClient", MagicMock())
         client = GcpKmsClient()
         await client.initialize(endpoint="127.0.0.1:8080")
 
         with pytest.raises(CoreException) as caught:
             await client.initialize(
-                endpoint="127.0.0.1:8080", transport_guard=_ENFORCING, transport_target="forze_kms:gcp"
+                endpoint="127.0.0.1:8080",
+                transport_guard=_ENFORCING,
+                transport_target="forze_kms:gcp",
             )
 
         assert caught.value.details == {"target": "forze_kms:gcp", "rules": [LOCAL_UNDECLARED]}
