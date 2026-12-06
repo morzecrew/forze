@@ -3,11 +3,13 @@ from datetime import timedelta
 from typing import Any, final
 
 import attrs
-from botocore.config import Config as AioConfig
+from aiobotocore.config import AioConfig
 from pydantic import SecretStr
 
 from forze.base.exceptions import exc
 from forze.base.serialization.pydantic import pydantic_secret_converter
+
+from .http_session import PinnedSessionAioConfig, http_session_cls
 
 # ----------------------- #
 
@@ -47,7 +49,7 @@ class AwsKmsConfig:
     # ....................... #
 
     def to_aio_config(self) -> AioConfig:
-        """Build botocore :class:`~botocore.config.Config` for aioboto3."""
+        """Build the ``aiobotocore`` client config, connecting through :func:`http_session_cls`."""
 
         params = attrs.asdict(self, filter=lambda _attr, value: value is not None)
         params["retries"] = params.get("retries") or dict(_DEFAULT_RETRIES)
@@ -58,7 +60,7 @@ class AwsKmsConfig:
             if isinstance(val, timedelta):
                 params[key] = val.total_seconds()
 
-        return AioConfig(**params)
+        return PinnedSessionAioConfig(http_session_cls=http_session_cls(), **params)
 
 
 # ....................... #

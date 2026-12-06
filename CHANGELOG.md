@@ -81,6 +81,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **A Postgres connection string that does not parse fails when the client initializes,** with code `postgres_dsn_invalid` and without its text, instead of at the first query.
 
+- **The `s3`, `sqs`, `kms-aws` and `inference-sagemaker` extras need `aiohttp` 3.13.3 or later, and exclude `aiobotocore` 3.8.** **Breaking** for an app that pins `aiohttp` below 3.13.3: raise the pin.
+
 ### Fixed
 
 - **A keyring's remembered key lookups follow the directory.** It reads the current key again before refusing an envelope's key id, and a slow lookup never replaces one that started later, so a cached or late answer does not undo a rotation or repoint.
@@ -100,6 +102,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The Vault client follows a redirect from an `https` address only to another `https` address,** and refuses any other with `infrastructure`. **Breaking** for a Vault that redirects to `http`: serve the redirect target over `https`.
 
 - **The `authn` and `oidc` extras need PyJWT 2.15 or later,** whose key-set client does not follow a redirect away from the JWKS URI. **Breaking** for an app that pins `pyjwt` below 2.15: raise the pin to 2.15 or later.
+
+- **AWS clients (S3, SQS, KMS, SageMaker) verify the endpoint's certificate and hostname on every connection, including through an HTTPS proxy.** **Breaking:** address an endpoint by a name its certificate carries, and name a private CA in `AWS_CA_BUNDLE`.
 
 ## [0.28.0] - 2026-12-05
 
