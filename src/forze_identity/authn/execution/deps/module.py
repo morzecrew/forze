@@ -631,16 +631,19 @@ class AuthnDepsModule(DepsModule):
         """Crypto evidence for the kernel's secrets (:func:`authn_crypto_evidence`), and for
         each verifier override that reports none of its own.
 
-        Such an override verifies keys or passwords the module cannot see, so it gets a presence
-        record, ``authn.api_key:<route>`` (``bearer_secret``) or ``authn.password:<route>``
-        (``password_hash``), carrying ``unobservable``: it reads ``unknown`` under every
-        requirement it matches, never ``pass``. Read from configuration only.
+        Such an override verifies keys, passwords or tokens the module cannot see, so it gets a
+        presence record, ``authn.api_key:<route>`` (``bearer_secret``),
+        ``authn.password:<route>`` (``password_hash``) or
+        ``authn.access_token.verify:<route>`` (``mac``), carrying ``unobservable``: it reads
+        ``unknown`` under every requirement it matches, never ``pass``. Read from configuration
+        only.
         """
 
         records = list(authn_crypto_evidence(shared))
         overrides: tuple[tuple[str, CryptoPurpose, StrKeyMapping[object] | None], ...] = (
             ("authn.api_key", CryptoPurpose.BEARER_SECRET, self.api_key_verifiers),
             ("authn.password", CryptoPurpose.PASSWORD_HASH, self.password_verifiers),
+            ("authn.access_token.verify", CryptoPurpose.MAC, self.token_verifiers),
         )
 
         for surface, purpose, factories in overrides:

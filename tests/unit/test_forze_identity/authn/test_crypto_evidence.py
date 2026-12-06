@@ -508,6 +508,39 @@ def test_an_overriding_verifier_reads_unknown_never_pass() -> None:
     assert findings["authn.api_key"] == findings["authn.password"] == ("pass", "satisfied")
 
 
+def test_a_token_verifier_override_reads_unknown_never_pass() -> None:
+    module = AuthnDepsModule(
+        kernel=_kernel(),
+        authn={"main": frozenset({"token"}), "partner": frozenset({"token"})},
+        token_verifiers={"partner": _AppVerifier()},
+        # An override of token verification needs its own resolver; any factory does here.
+        resolvers={"partner": _AppVerifier()},
+        eligibility=_gate,
+    )
+    records = _evidence(module)
+
+    assert [
+        (r.component, r.purpose, r.implementation, r.limitations, r.observed_properties)
+        for r in records
+        if ":" in r.component
+    ] == [
+        (
+            "authn.access_token.verify:partner",
+            MAC,
+            "_AppVerifier",
+            frozenset({"unobservable"}),
+            frozenset(),
+        )
+    ]
+
+    findings = _findings(
+        records, CryptoRequirement(id="mac", purpose=MAC, required_properties=KEY_256)
+    )
+
+    assert findings["authn.access_token.verify:partner"][0] == "unknown"
+    assert findings["authn.access_token.issue"] == ("pass", "satisfied")
+
+
 @pytest.mark.parametrize(
     "factory",
     [
