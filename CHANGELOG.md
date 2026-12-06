@@ -23,6 +23,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Every access token is parsed strictly before its signature is checked.** A token that is not ASCII is refused, as is one over `AccessTokenConfig.max_token_bytes` (8,192), with a padded segment, a repeated JSON member or a header member besides `alg`, `typ` and `kid`. **Breaking** for such tokens minted outside forze.
 
+- **An access token with an unknown `kid` gets the message every invalid token gets,** "Invalid access token" rather than "Unknown signing key", and counts as a failed verify in `SigningStats`. The code stays `invalid_access_token`.
+
 - **`JwksKeyProvider.cache_ttl` is capped at 5 minutes.** A longer TTL raises `configuration`, so a key an IdP removes stops verifying within 5 minutes. **Breaking** for a provider built with a longer TTL: lower it.
 
 - **A token without a `kid` verifies under the one signer without a `kid`,** issuing or in `access_token_verifiers`, else under the issuing signer. **Breaking:** two signers sharing a `kid`, or two without one, now raise `configuration` when the access-token service is built; give each key its own `kid`.
