@@ -1,0 +1,265 @@
+"""In-process TLS peers for transport tests: a per-session PKI and a recording server.
+
+The PKI carries Authority and Subject Key Identifiers, which Python 3.13 and later's strict
+default verification requires of a test CA. The server runs in a thread on 127.0.0.1 so a
+synchronous client (urllib, under ``PyJWKClient``) and an async one can both reach it. It counts
+TCP accepts and records every application byte it receives, so a negative peer can assert that
+nothing, a canary credential included, reached it.
+"""
+
+from __future__ import annotations
+
+import socket
+import ssl
+import threading
+from datetime import UTC, datetime, timedelta
+from ipaddress import ip_address
+from pathlib import Path
+from typing import Literal
+
+import attrs
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.x509.oid import NameOID
+
+# ----------------------- #
+
+PeerMode = Literal["good", "wrong_hostname", "untrusted", "tls12", "plaintext"]
+
+
+@attrs.define(frozen=True, kw_only=True)
+class Pki:
+    """File paths of a generated PKI."""
+
+    ca_file: str
+    """The trusted CA, the one a test hands its client."""
+
+    good: tuple[str, str]
+    """Certificate and key for ``localhost`` and ``127.0.0.1``, signed by the trusted CA."""
+
+    wrong_hostname: tuple[str, str]
+    """Certificate and key for another name, signed by the trusted CA."""
+
+    untrusted: tuple[str, str]
+    """Certificate and key for ``localhost``, signed by a CA nobody trusts."""
+
+
+def _key() -> ec.EllipticCurvePrivateKey:
+    return ec.generate_private_key(ec.SECP256R1())
+
+
+def _ca(common_name: str) -> tuple[x509.Certificate, ec.EllipticCurvePrivateKey]:
+    key = _key()
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, common_name)])
+    now = datetime.now(UTC)
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - timedelta(minutes=5))
+        .not_valid_after(now + timedelta(days=1))
+        .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+        .add_extension(
+            x509.KeyUsage(
+                digital_signature=True,
+                content_commitment=False,
+                key_encipherment=False,
+                data_encipherment=False,
+                key_agreement=False,
+                key_cert_sign=True,
+                crl_sign=True,
+                encipher_only=False,
+                decipher_only=False,
+            ),
+            critical=True,
+        )
+        .add_extension(x509.SubjectKeyIdentifier.from_public_key(key.public_key()), critical=False)
+        .sign(key, hashes.SHA256())
+    )
+
+    return cert, key
+
+
+def _leaf(
+    ca: x509.Certificate, ca_key: ec.EllipticCurvePrivateKey, names: list[str]
+) -> tuple[x509.Certificate, ec.EllipticCurvePrivateKey]:
+    key = _key()
+    now = datetime.now(UTC)
+    alt: list[x509.GeneralName] = []
+
+    for name in names:
+        try:
+            alt.append(x509.IPAddress(ip_address(name)))
+
+        except ValueError:
+            alt.append(x509.DNSName(name))
+
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, names[0])]))
+        .issuer_name(ca.subject)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - timedelta(minutes=5))
+        .not_valid_after(now + timedelta(days=1))
+        .add_extension(x509.SubjectAlternativeName(alt), critical=False)
+        .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+        .add_extension(
+            x509.ExtendedKeyUsage([x509.oid.ExtendedKeyUsageOID.SERVER_AUTH]), critical=False
+        )
+        .add_extension(x509.SubjectKeyIdentifier.from_public_key(key.public_key()), critical=False)
+        .add_extension(
+            x509.AuthorityKeyIdentifier.from_issuer_public_key(ca_key.public_key()),
+            critical=False,
+        )
+        .sign(ca_key, hashes.SHA256())
+    )
+
+    return cert, key
+
+
+def _write(directory: Path, stem: str, cert: x509.Certificate, key: ec.EllipticCurvePrivateKey) -> tuple[str, str]:
+    cert_path = directory / f"{stem}.crt"
+    key_path = directory / f"{stem}.key"
+    cert_path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+    key_path.write_bytes(
+        key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        )
+    )
+    key_path.chmod(0o600)
+
+    return str(cert_path), str(key_path)
+
+
+def make_pki(directory: Path) -> Pki:
+    """Generate a trusted CA, an untrusted one, and three server certificates in *directory*."""
+
+    ca, ca_key = _ca("forze-test-ca")
+    other, other_key = _ca("forze-untrusted-ca")
+    ca_file = directory / "ca.crt"
+    ca_file.write_bytes(ca.public_bytes(serialization.Encoding.PEM))
+
+    return Pki(
+        ca_file=str(ca_file),
+        good=_write(directory, "good", *_leaf(ca, ca_key, ["localhost", "127.0.0.1"])),
+        wrong_hostname=_write(directory, "wrong", *_leaf(ca, ca_key, ["elsewhere.test"])),
+        untrusted=_write(directory, "untrusted", *_leaf(other, other_key, ["localhost", "127.0.0.1"])),
+    )
+
+
+# ....................... #
+
+
+@attrs.define(kw_only=True, eq=False)
+class TlsPeer:
+    """A recording HTTP/1.1 peer on 127.0.0.1, in a thread, answering every request with *body*.
+
+    Use as a context manager. :attr:`accepts` counts TCP connections, handshakes included;
+    :attr:`received` holds every application byte read after a handshake.
+    """
+
+    mode: PeerMode
+    pki: Pki
+    body: bytes = b"{}"
+
+    accepts: int = attrs.field(default=0, init=False)
+    received: bytearray = attrs.field(factory=bytearray, init=False)
+    port: int = attrs.field(default=0, init=False)
+
+    _listener: socket.socket | None = attrs.field(default=None, init=False)
+    _thread: threading.Thread | None = attrs.field(default=None, init=False)
+    _context: ssl.SSLContext | None = attrs.field(default=None, init=False)
+
+    @property
+    def url(self) -> str:
+        scheme = "http" if self.mode == "plaintext" else "https"
+
+        return f"{scheme}://localhost:{self.port}"
+
+    def _server_context(self) -> ssl.SSLContext | None:
+        if self.mode == "plaintext":
+            return None
+
+        cert, key = {
+            "good": self.pki.good,
+            "tls12": self.pki.good,
+            "wrong_hostname": self.pki.wrong_hostname,
+            "untrusted": self.pki.untrusted,
+        }[self.mode]
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(cert, key)
+
+        if self.mode == "tls12":
+            context.maximum_version = ssl.TLSVersion.TLSv1_2
+
+        return context
+
+    def __enter__(self) -> TlsPeer:
+        self._context = self._server_context()
+        listener = socket.create_server(("127.0.0.1", 0))
+        listener.settimeout(0.2)
+        self.port = listener.getsockname()[1]
+        self._listener = listener
+        self._thread = threading.Thread(target=self._serve, daemon=True)
+        self._thread.start()
+
+        return self
+
+    def __exit__(self, *exc_info: object) -> None:
+        listener, self._listener = self._listener, None
+
+        if listener is not None:
+            listener.close()
+
+        if self._thread is not None:
+            self._thread.join(timeout=5)
+
+    def _serve(self) -> None:
+        while self._listener is not None:
+            try:
+                conn, _ = self._listener.accept()
+
+            except (TimeoutError, OSError):
+                continue
+
+            self.accepts += 1
+            threading.Thread(target=self._handle, args=(conn,), daemon=True).start()
+
+    def _handle(self, conn: socket.socket) -> None:
+        conn.settimeout(5)
+
+        try:
+            stream: socket.socket = conn
+
+            if self._context is not None:
+                stream = self._context.wrap_socket(conn, server_side=True)
+
+            data = b""
+
+            while b"\r\n\r\n" not in data:
+                chunk = stream.recv(65536)
+
+                if not chunk:
+                    return
+
+                data += chunk
+
+            self.received.extend(data)
+            response = (
+                b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                b"Content-Length: " + str(len(self.body)).encode() + b"\r\n"
+                b"Connection: close\r\n\r\n" + self.body
+            )
+            stream.sendall(response)
+
+        except (ssl.SSLError, OSError):
+            return
+
+        finally:
+            conn.close()

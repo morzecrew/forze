@@ -9,12 +9,19 @@ from uuid import UUID
 import attrs
 from pydantic import BaseModel
 
+from forze.application._logger import logger
 from forze.application.contracts.secrets import (
     SecretRef,
     SecretsPort,
     TenantSecretResolver,
 )
-from forze.base.exceptions import exc
+from forze.application.contracts.transport import (
+    DEFAULT_TRANSPORT_GUARD,
+    TRANSPORT_REFUSED,
+    TransportGuard,
+    TransportLeg,
+)
+from forze.base.exceptions import CoreException, exc
 from forze.base.primitives.fingerprint import stable_fingerprint
 
 from .fingerprint import ensure_dsn_fingerprint, ensure_structured_fingerprint
@@ -97,6 +104,15 @@ class RoutedTenantClientBase(Generic[C]):
     prefer the signal-driven path when a rotation notification is available.
     """
 
+    transport_guard: TransportGuard | None = None
+    """The guard each tenant's leg is admitted with when its client is built. The lifecycle step
+    that starts this client binds the runtime's; ``None`` until then reports and never refuses."""
+
+    transport_target: str | None = None
+    """The target this client's legs are judged and exempted under. ``None`` takes
+    ``<package>:<lifecycle step id>`` from the step that starts it, or
+    ``<package>:<class name>`` without one."""
+
     _pool: TenantClientRegistry[C, str] = attrs.field(init=False)
 
     # ....................... #
@@ -114,7 +130,24 @@ class RoutedTenantClientBase(Generic[C]):
 
     # ....................... #
 
-    async def startup(self) -> None:
+    async def startup(
+        self,
+        *,
+        transport_guard: TransportGuard | None = None,
+        transport_target: str | None = None,
+    ) -> None:
+        """Mark the pool started, binding the guard and target its lifecycle step passes.
+
+        :param transport_guard: The runtime's guard, which replaces any held.
+        :param transport_target: Used only when the client was built without a target.
+        """
+
+        if transport_guard is not None:
+            self.transport_guard = transport_guard
+
+        if self.transport_target is None and transport_target is not None:
+            self.transport_target = transport_target
+
         await self._pool.startup()
 
     # ....................... #
@@ -171,8 +204,50 @@ class RoutedTenantClientBase(Generic[C]):
 
     # ....................... #
 
+    @property
+    def leg_target(self) -> str:
+        """The target this client's legs are judged under (see :attr:`transport_target`)."""
+
+        if self.transport_target is not None:
+            return self.transport_target
+
+        return f"{type(self).__module__.split('.')[0]}:{type(self).__name__}"
+
+    def transport_leg(self, creds: Any) -> TransportLeg | None:
+        """The leg a client built from *creds* will open, read without I/O.
+
+        ``None``, the default, means this package has no adapter yet: the leg is reported as
+        ``transport not judged``, refused under an enforcing production posture unless its
+        target is exempt.
+        """
+
+        return None
+
+    # ....................... #
+
     async def _create_client(self, tenant_id: UUID) -> C:
         creds = await self.resolve_credentials(tenant_id)
+        guard = self.transport_guard or DEFAULT_TRANSPORT_GUARD
+        leg = self.transport_leg(creds)
+
+        try:
+            if leg is None:
+                guard.admit_unjudged(self.leg_target)
+
+            else:
+                guard.admit(leg)
+
+        except CoreException as error:
+            # Not cached: the pool keeps nothing for a refused build, so the next call
+            # re-resolves the tenant's secret, and a corrected one recovers without a restart.
+            if error.code == TRANSPORT_REFUSED:
+                logger.warning(
+                    "transport.tenant.refused",
+                    tenant_id=str(tenant_id),
+                    target=self.leg_target,
+                )
+
+            raise
 
         return await self.initialize_client(tenant_id, creds)
 

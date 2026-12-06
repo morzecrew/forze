@@ -148,6 +148,11 @@ _EXEMPTIONS: dict[str, tuple[str, str]] = {
         "forze.application.execution.CryptoDepsModule registers the in-memory ledger with a "
         "crypto policy; the ledger is in-process already, so there is nothing to mock.",
     ),
+    "transport.guard": (
+        _CONFIG_VALUE,
+        "DepKey[TransportGuard] — the runtime binds it from its posture's transport policy; a "
+        "value that judges a leg's settings, not a port with behaviour to stand in for.",
+    ),
 }
 """Contract keys the oracle does not register by default, each with its reason."""
 

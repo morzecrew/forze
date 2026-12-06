@@ -29,6 +29,7 @@ from forze.application.contracts.secrets import SecretRef, SecretsPort
 from forze.application.contracts.tenancy.routed_client_base import (
     DsnRoutedTenantClientBase,
 )
+from forze.application.contracts.transport import TransportGuard
 from forze.base.exceptions import exc
 from forze.base.primitives import JsonDict
 
@@ -119,7 +120,12 @@ class RoutedPostgresClient(DsnRoutedTenantClientBase[PostgresClient], PostgresCl
 
     # ....................... #
 
-    async def startup(self) -> None:
+    async def startup(
+        self,
+        *,
+        transport_guard: TransportGuard | None = None,
+        transport_target: str | None = None,
+    ) -> None:
         """Mark the client as ready (idempotent)."""
 
         cfg = self.pool_config
@@ -129,7 +135,7 @@ class RoutedPostgresClient(DsnRoutedTenantClientBase[PostgresClient], PostgresCl
             else max(1, cfg.max_size - cfg.pool_headroom)
         )
         self._gather_sem = asyncio.Semaphore(lim)
-        await super().startup()
+        await super().startup(transport_guard=transport_guard, transport_target=transport_target)
 
     # ....................... #
 

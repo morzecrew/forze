@@ -1,0 +1,269 @@
+"""A deployment's transport floor, and the facts one network leg reports against it."""
+
+import ssl
+from collections.abc import Iterable
+from enum import StrEnum
+from ipaddress import ip_address
+from typing import Final, Literal, final
+
+import attrs
+
+from forze.base.exceptions import exc
+from forze.base.validators import require_bool_flags
+
+# ----------------------- #
+
+Channel = Literal["tcp", "loopback", "unix"]
+"""How a leg reaches its peer: over the network, to this machine's loopback, or a Unix socket."""
+
+_CHANNELS: Final = frozenset({"tcp", "loopback", "unix"})
+_DECLARATION_CODE: Final = "transport_policy_declaration"
+
+
+class TlsFloor(StrEnum):
+    """The lowest TLS version a leg may negotiate."""
+
+    TLS1_2 = "1.2"
+    TLS1_3 = "1.3"
+
+
+_FLOOR_RANK: Final = {TlsFloor.TLS1_2: 0, TlsFloor.TLS1_3: 1}
+
+_FLOOR_VERSION: Final = {
+    TlsFloor.TLS1_2: ssl.TLSVersion.TLSv1_2,
+    TlsFloor.TLS1_3: ssl.TLSVersion.TLSv1_3,
+}
+
+
+def floor_below(floor: TlsFloor, required: TlsFloor) -> bool:
+    """Whether *floor* allows a version older than *required* does."""
+
+    return _FLOOR_RANK[floor] < _FLOOR_RANK[required]
+
+
+# ....................... #
+
+
+def is_loopback_host(host: str) -> bool:
+    """Whether *host* names the local machine.
+
+    Parsed rather than matched against a list of spellings: ``127.0.0.2`` is as loopback as
+    ``127.0.0.1``. A non-address host is loopback only when it is literally ``localhost``;
+    what a name resolves to is not something a config can know.
+    """
+
+    if host == "localhost":
+        return True
+
+    try:
+        return ip_address(host).is_loopback
+
+    except ValueError:
+        return False
+
+
+def channel_of(host: str) -> Channel:
+    """The channel a leg to *host* uses: a path is a Unix socket, then loopback, then tcp."""
+
+    if host.startswith("/"):
+        return "unix"
+
+    return "loopback" if is_loopback_host(host) else "tcp"
+
+
+# ....................... #
+
+
+def _require_text(owner: object, *names: str) -> None:
+    for name in names:
+        value = getattr(owner, name)
+
+        if not isinstance(value, str) or not value.strip():
+            raise exc.configuration(
+                f"{type(owner).__name__}.{name} must be non-blank text.",
+                code=_DECLARATION_CODE,
+            )
+
+
+def _require_channel(owner: object, value: object, allowed: frozenset[str]) -> None:
+    if value not in allowed:
+        raise exc.configuration(
+            f"{type(owner).__name__}.channel must be one of {sorted(allowed)}, got {value!r}.",
+            code=_DECLARATION_CODE,
+        )
+
+
+# ....................... #
+
+
+@final
+@attrs.define(slots=True, frozen=True, kw_only=True)
+class LocalLeg:
+    """A plaintext leg to a sidecar on this machine, declared and reviewed.
+
+    Both statements are required and cannot be blank, as an
+    :class:`~forze.application.execution.Exempt` reason cannot: the reviewer of the deployment
+    reads who can open the socket and how the peer is known.
+    """
+
+    target: str
+    """The leg it covers, as :attr:`TransportLeg.target`."""
+
+    channel: Literal["loopback", "unix"]
+    """The channel the leg uses. A leg on another channel does not match, a tcp leg included."""
+
+    reachable_by: str
+    """Who can open the socket, such as ``the pod's containers``."""
+
+    attested_by: str
+    """How the peer is known, such as ``image digest pinned in the pod spec``."""
+
+    def __attrs_post_init__(self) -> None:
+        _require_text(self, "target", "reachable_by", "attested_by")
+        _require_channel(self, self.channel, frozenset({"loopback", "unix"}))
+
+
+# ....................... #
+
+
+def _local_legs(value: Iterable[LocalLeg]) -> tuple[LocalLeg, ...]:
+    return tuple(value)
+
+
+@final
+@attrs.define(slots=True, frozen=True, kw_only=True)
+class TransportPolicy:
+    """The transport floor every outbound leg is judged against.
+
+    Report mode by default: each finding is a warning, logged once per target. With
+    :attr:`enforce` set, a finding refuses the leg in production unless the posture exempts its
+    target.
+    """
+
+    enforce: bool = False
+    """Refuse findings in production instead of logging them."""
+
+    min_tls: TlsFloor = attrs.field(default=TlsFloor.TLS1_2, converter=TlsFloor)
+    """The lowest TLS version a leg may negotiate."""
+
+    ca_file: str | None = None
+    """Trust anchors for contexts this policy builds. ``None`` keeps each driver's default."""
+
+    local: tuple[LocalLeg, ...] = attrs.field(default=(), converter=_local_legs)
+    """Plaintext legs to a sidecar on this machine that production admits."""
+
+    def __attrs_post_init__(self) -> None:
+        require_bool_flags(self, "enforce")
+
+        if self.ca_file is not None:
+            _require_text(self, "ca_file")
+
+        if any(not isinstance(leg, LocalLeg) for leg in self.local):
+            raise exc.configuration(
+                "TransportPolicy.local takes LocalLeg declarations.", code=_DECLARATION_CODE
+            )
+
+        targets = [leg.target for leg in self.local]
+
+        if len(set(targets)) != len(targets):
+            raise exc.configuration(
+                "TransportPolicy.local declares a target twice; one leg has one declaration.",
+                code=_DECLARATION_CODE,
+            )
+
+    # ....................... #
+
+    @property
+    def asks_for_context(self) -> bool:
+        """Whether a leg needs a context this policy builds: a CA file, or a TLS 1.3 floor.
+
+        Without either, a driver's default handshake already meets the policy and is left
+        alone.
+        """
+
+        return self.ca_file is not None or self.min_tls is TlsFloor.TLS1_3
+
+    def local_leg(self, target: str) -> LocalLeg | None:
+        """The declaration covering *target*, if any."""
+
+        return next((leg for leg in self.local if leg.target == target), None)
+
+    def client_context(self, *, driver_cafile: str | None) -> ssl.SSLContext:
+        """A new client context, built for one leg and never shared across legs.
+
+        Starts from :func:`ssl.create_default_context` and only tightens it: the chain and the
+        hostname are verified, and the minimum version is raised to :attr:`min_tls` when the
+        default is lower. No module default is changed.
+
+        :param driver_cafile: The trust anchors the leg's driver uses by default, so adopting the
+            policy changes none unless :attr:`ca_file` is set. ``None`` uses the system store.
+        :returns: The context.
+        """
+
+        context = ssl.create_default_context(cafile=self.ca_file or driver_cafile)
+        context.verify_mode = ssl.CERT_REQUIRED
+        context.check_hostname = True
+        floor = _FLOOR_VERSION[self.min_tls]
+
+        if context.minimum_version < floor:
+            context.minimum_version = floor
+
+        return context
+
+
+# ....................... #
+
+
+@final
+@attrs.define(slots=True, frozen=True, kw_only=True)
+class TransportLeg:
+    """What one leg will do on the wire, read from its effective settings.
+
+    Carries no secret, no userinfo, no URL path and no query string. ``None`` in a fact means it
+    cannot be told from the settings.
+    """
+
+    target: str
+    """What an ``Exempt`` and a :class:`LocalLeg` match: ``<package>:<step or client>``, or
+    ``http_service:<name>`` for a declared HTTP service."""
+
+    kind: str
+    """What the leg reaches: ``http``, ``database``, ``cache``, ``kms``, …"""
+
+    host: str | None
+    """The peer's host, a Unix socket path, or ``None`` when the settings do not say."""
+
+    channel: Channel
+    """How the leg reaches its peer."""
+
+    encrypted: bool | None
+    """Whether the leg runs TLS."""
+
+    verifies_chain: bool | None
+    """Whether the peer's certificate chain is verified."""
+
+    verifies_hostname: bool | None
+    """Whether the peer's certificate is checked against its host."""
+
+    min_tls: TlsFloor | None
+    """The lowest TLS version the leg accepts, the driver's default included."""
+
+    stack: str
+    """The TLS implementation: ``python-ssl``, ``libpq``, ``grpc-core``, …"""
+
+    policy_context: bool
+    """Whether the handshake runs on :meth:`TransportPolicy.client_context`."""
+
+    proxied: bool = False
+    """Whether the first hop is an egress proxy rather than the peer."""
+
+    def __attrs_post_init__(self) -> None:
+        _require_text(self, "target", "kind", "stack")
+        _require_channel(self, self.channel, _CHANNELS)
+        require_bool_flags(self, "policy_context", "proxied")
+        require_bool_flags(self, "encrypted", "verifies_chain", "verifies_hostname", optional=True)
+
+        if self.min_tls is not None and not isinstance(self.min_tls, TlsFloor):
+            raise exc.configuration(
+                "TransportLeg.min_tls must be a TlsFloor or None.", code=_DECLARATION_CODE
+            )
