@@ -17253,9 +17253,9 @@ the proxy case of D-940 and the module-only shape of D-941. D-946's test pins a 
 
 ---
 
-# Unit 78 · RFC 0102 P2 — data-key budgets and the keyring benchmark
+# Unit 78 · RFC 0102 P2 — data-key budgets and the keyring benchmark (#1119)
 
-Branch `feat/keyring-cache-p2`, no PR yet, after #1108 (Unit 69) and #1116 (Unit 75). §12's P2:
+Branch `feat/keyring-cache-p2`, PR #1119, after #1108 (Unit 69) and #1116 (Unit 75). §12's P2:
 the `DataKeyBudget` type and its aliases (§5.3) and the benchmark (§6). `Keyring(budget=...)` and
 `CryptoDepsModule(budget=...)` take it, the decrypt TTL bounds the tenant-to-key map as row 14
 says for P2, and `Keyring.budget` is readable (row 15). The benchmark is
