@@ -1572,27 +1572,34 @@ class Keyring:
     # ....................... #
 
     def _seed(self, scope: str | None, active: _ActiveDataKey) -> None:
-        """Cache *active*'s cipher for opens in *scope*, the sealing call's, if it is not yet.
+        """Cache *active*'s cipher for opens in *scope*, the sealing call's.
 
         Run on every seal, fresh key or cached, so each scope sealing under a shared key reads
         its own writes back. The scope resolved the key itself, which authorizes it. The entry
         lives for the decrypt TTL from this seal, so a write reads back however late in the
         key's life it was sealed, but never past :attr:`_ActiveDataKey.opens_until`, so no copy
-        outlives the longer TTL from the fill. A present entry is left as it is.
+        outlives the longer TTL from the fill. A present entry that lives longer, such as one
+        an unwrap left, is kept.
         """
 
         key = (scope, active.key_id, active.key_version, self.aead.algorithm, active.wrapped)
+        expires_at = self._deadline(self._budget.decrypt_ttl)
 
-        if self._cached_dek(key) is None:
-            expires_at = self._deadline(self._budget.decrypt_ttl)
+        if expires_at is None or (
+            active.opens_until is not None and active.opens_until < expires_at
+        ):
+            expires_at = active.opens_until
 
-            if expires_at is None or (
-                active.opens_until is not None and active.opens_until < expires_at
-            ):
-                expires_at = active.opens_until
+        present = _lru_get(self._dec_cache, key)
 
-            entry = _CachedDek(active.cipher, expires_at)
-            _lru_put(self._dec_cache, key, entry, cap=self.decrypt_cache_max)
+        if present is not None and (
+            present.expires_at is None
+            or (expires_at is not None and present.expires_at >= expires_at)
+        ):
+            return
+
+        entry = _CachedDek(active.cipher, expires_at)
+        _lru_put(self._dec_cache, key, entry, cap=self.decrypt_cache_max)
 
     # ....................... #
 

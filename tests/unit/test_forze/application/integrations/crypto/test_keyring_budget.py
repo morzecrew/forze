@@ -143,6 +143,41 @@ def test_each_scope_reads_its_write_back_for_the_decrypt_ttl_from_its_seal(path:
 
 
 @pytest.mark.parametrize("path", ["async", "sync"])
+def test_a_later_seal_in_the_same_scope_reads_back_for_the_decrypt_ttl_from_it(path: str) -> None:
+    async def scenario() -> None:
+        ring = _ring(budget=_budget(encrypt_ttl=100, decrypt_ttl=10))
+        tenant = TenantIdentity(tenant_id=uuid4())
+
+        await _seal(ring, path, b"a", tenant)  # filled at 0
+        await asyncio.sleep(9)
+        late = await _seal(ring, path, b"b", tenant)  # a hit at 9
+
+        await asyncio.sleep(2)  # 11: past 0 + 10, not past 9 + 10
+        assert ring.decrypt_sync(late, tenant=tenant) == b"b"
+
+        await asyncio.sleep(9)  # 20
+        assert _cold(lambda: ring.decrypt_sync(late, tenant=tenant))
+
+    run_simulation(scenario)
+
+
+def test_a_seal_keeps_the_longer_lived_copy_an_unwrap_left() -> None:
+    async def scenario() -> None:
+        ring = _ring(budget=_budget(encrypt_ttl=20, decrypt_ttl=10))
+        blob = await ring.encrypt(b"a", tenant=None)  # filled at 0: no read-back past 20
+
+        await asyncio.sleep(11)
+        assert await ring.decrypt(blob) == b"a"  # its copy expired at 10: unwrapped, kept to 21
+        await ring.encrypt(b"b", tenant=None)  # a hit at 11, whose copy would end at 20
+
+        await asyncio.sleep(9.5)  # 20.5
+        assert ring.decrypt_sync(blob) == b"a"
+        assert ring.stats().data_keys_unwrapped == 1
+
+    run_simulation(scenario)
+
+
+@pytest.mark.parametrize("path", ["async", "sync"])
 def test_no_read_back_copy_outlives_the_longer_ttl_from_the_fill(path: str) -> None:
     async def scenario() -> None:
         ring = _ring(budget=_budget(encrypt_ttl=10, decrypt_ttl=5))
