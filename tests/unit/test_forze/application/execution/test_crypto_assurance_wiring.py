@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -471,13 +471,23 @@ class TestSuitesAwaitingReview:
         assert spy.warning.call_args.args[1] == target
 
     @pytest.mark.usefixtures("awaiting")
-    def test_a_suite_named_only_by_the_policy_is_refused(self) -> None:
+    @pytest.mark.parametrize("where", ["permitted", "legacy", "operation"])
+    def test_a_suite_named_only_by_the_policy_is_refused(self, where: str) -> None:
+        hybrid = frozenset({SuiteId("x25519mlkem768")})
         kex = CryptoRequirement(
             id="transport.kex",
             purpose=CryptoPurpose.TRANSPORT,
-            permitted_suites=frozenset({SuiteId("x25519mlkem768")}),
+            permitted_suites=hybrid if where == "permitted" else None,
+            legacy_suites=hybrid if where == "legacy" else frozenset(),
+            legacy_allowed_until=datetime(2099, 1, 1, tzinfo=UTC) if where == "legacy" else None,
+            owner="platform" if where == "legacy" else None,
         )
-        policy = CryptoPolicy(name="app/1", mode="report", requirements=(kex,))
+        policy = CryptoPolicy(
+            name="app/1",
+            mode="report",
+            requirements=(kex,),
+            suites={"issue": hybrid} if where == "operation" else None,
+        )
         frozen = DepsRegistry.from_modules(
             _module(MockKeyManagement(), required_crypto=policy)
         ).freeze()
