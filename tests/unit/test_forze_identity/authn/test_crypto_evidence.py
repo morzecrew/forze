@@ -132,6 +132,17 @@ class _AppVerifier:
         raise AssertionError("not called")
 
 
+class _ReportingVerifier:
+    """Registered as the class itself, its ``crypto_evidence`` is unbound, so the freeze never
+    polls it: it reports nothing, and the module must not count on it."""
+
+    def __init__(self, ctx: Any, spec: Any) -> None:
+        raise AssertionError("not called")
+
+    def crypto_evidence(self) -> tuple[CryptoEvidence, ...]:
+        raise AssertionError("not called")
+
+
 class _Settings(BaseModel):
     env: str | None = None
 
@@ -359,8 +370,10 @@ def test_an_overriding_verifier_reads_unknown_never_pass() -> None:
             "main": frozenset({"token", "api_key", "password"}),
             "partner": frozenset({"api_key"}),
             "demo": frozenset({"api_key"}),
+            "beta": frozenset({"api_key"}),
         },
-        api_key_verifiers={"partner": _AppVerifier(), "demo": local},
+        # Out of order: the records come sorted by route.
+        api_key_verifiers={"partner": _AppVerifier(), "demo": local, "beta": _ReportingVerifier},
         password_verifiers={"main": _AppVerifier()},
         eligibility=_gate,
     )
@@ -368,10 +381,12 @@ def test_an_overriding_verifier_reads_unknown_never_pass() -> None:
     presence = [r for r in records if ":" in r.component]
 
     # The local factory reports itself when it is polled, so it gets no presence record.
-    assert [(r.component, r.purpose, r.implementation) for r in presence] == [
-        ("authn.api_key:partner", BEARER, "_AppVerifier"),
-        ("authn.password:main", PASSWORD, "_AppVerifier"),
+    assert [(r.component, r.purpose) for r in presence] == [
+        ("authn.api_key:beta", BEARER),
+        ("authn.api_key:partner", BEARER),
+        ("authn.password:main", PASSWORD),
     ]
+    assert [r.implementation for r in presence[1:]] == ["_AppVerifier", "_AppVerifier"]
 
     for record in presence:
         assert record.limitations == frozenset({"unobservable"})
