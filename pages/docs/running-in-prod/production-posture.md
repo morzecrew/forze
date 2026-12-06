@@ -148,18 +148,8 @@ production posture the boot is refused, named `gcp_kms_client`, `gcs_client`, `b
 or `firestore_client`. The tenant-routed GCS, BigQuery and Firestore clients report the same
 names.
 
-`MockKeyManagement`, the test key backend from `forze_mock`, protects nothing, so under a
-production posture it refuses the boot, named `key_management:mock`. It is found however it is
-wired: through `MockDepsModule`, through `CryptoDepsModule(kms=...)`, or as built `Deps`. A real
-key backend registered beside `MockDepsModule` replaces the mock one, and the finding goes with
-it. A demo deployment that holds no real data can write that down with
-`Exempt(target="key_management:mock", reason=...)`.
-
-`MockDepsModule` also registers `MockDeterministicFieldCipher`, which serves equality-searchable
-encrypted fields under a root published in the source. Under a production posture it refuses
-the boot too, named `deterministic_cipher:mock`, wherever it is wired. A real key backend does
-not replace it: set `CryptoDepsModule(deterministic_root=...)` beside the mock module, and the
-finding goes with it. A demo deployment exempts both targets.
+The crypto test doubles from `forze_mock`, and entropy that is not the system's, refuse the
+boot too; [Crypto assurance](#crypto-assurance) lists them.
 
 A Postgres document route that no startup step validates against its table is a finding too,
 named `postgres_document:<route>`. With a spec registry, forze validates its own tables by
@@ -179,6 +169,106 @@ report = check_wiring(
     posture=posture,
 )
 ```
+
+## Crypto assurance
+
+A crypto policy says what the deployment requires of its cryptography, purpose by purpose:
+256-bit keys for stored values, key-encryption keys that never leave a remote service. Each
+component reports **evidence** about itself: the suite it is configured with, where its keys
+live, how it knows. When the deps registry freezes, at boot, every requirement is judged against
+every component that matches it, and each pair yields one **finding**: `pass`, `fail`, `unknown`
+or `not_applicable`. The policy is met only when every finding passes or does not apply. There is
+no score, and `unknown` never counts as a pass.
+
+```python
+from forze.application.contracts.crypto import COMPATIBLE
+from forze.application.execution import CryptoDepsModule
+
+crypto = CryptoDepsModule(kms=kms, directory=directory, required_crypto=COMPATIBLE)
+```
+
+`required_crypto` defaults to `None`, which registers, assesses and logs nothing. It is
+independent of `required_reach` and of each route's `required_encryption`; the
+[three axes](../identity-tenancy-enc/encryption.md#coverage-reach-and-assurance) never stand in
+for one another.
+
+**Report or enforce.** A policy in `report` mode logs each finding that does not pass, once, when
+the registry freezes, and refuses nothing. In `enforce` mode each `fail` and `unknown` finding is
+also a posture finding, named `crypto:<requirement>:<component>`, or `crypto:<requirement>` when
+no component reports that purpose at all:
+
+```text
+crypto:key_wrap:crypto.kms: fail: custody_below_minimum under crypto policy app/1
+```
+
+`COMPATIBLE` is a report-mode preset that asks only what forze's own constructions already give.
+What it logs is what cannot be seen or what disagrees: a key backend that reports nothing, a
+purpose no component fully reports yet, a data-key size other than its suite's, a test double.
+A preset is a bundle of requirements, not a ranking. To move to enforcement, read what
+`COMPATIBLE` logs, write the requirements you need into a `CryptoPolicy` of your own in
+`report` mode, fix or exempt what it finds, then set `mode="enforce"`:
+
+```python
+from forze.application.contracts.crypto import (
+    CryptoPolicy,
+    CryptoPurpose,
+    CryptoRequirement,
+    KeyCustody,
+)
+
+policy = CryptoPolicy(
+    name="app/1",
+    mode="report",  # "enforce" once the log is clean
+    requirements=(
+        CryptoRequirement(
+            id="key_wrap",
+            purpose=CryptoPurpose.KEY_WRAP,
+            minimum_custody=KeyCustody.REMOTE,
+        ),
+    ),
+)
+```
+
+A green assessment means the declared requirements are met by the reported evidence, and no
+more. A component that cannot describe itself, such as a key backend of your own, reads
+`unknown` under every requirement it matches; exempting its target, with the reason, is how a
+deployment accepts that. The frozen registry keeps the whole assessment, every record and every
+finding, as `crypto_assessment`.
+
+### Refusals that need no policy
+
+These are raised whenever the registry freezes, with or without `required_crypto`, and refused
+under a production posture like any other finding:
+
+| Target | Raised when |
+|--------|-------------|
+| `crypto:synthetic:<component>` | A test double reports the component: `MockKeyManagement` as `crypto:synthetic:crypto.kms`, `MockDeterministicFieldCipher` as `crypto:synthetic:crypto.deterministic`. Found however they are wired: through `MockDepsModule`, `CryptoDepsModule(kms=...)` or built `Deps`. |
+| `crypto:entropy.secret` | The source of durable secrets at freeze is not the system CSPRNG, as inside `bind_secret_entropy(...)`. |
+| `crypto:entropy.replayable` | The replayable entropy source at freeze is a `SeededEntropySource`. |
+| `crypto:review_required:<suite>` | The policy or any evidence names a suite this release does not yet consider reviewed for production. No `Exempt` lifts it. |
+
+A real key backend registered beside `MockDepsModule` replaces the mock one, and the finding
+goes with it; the mock deterministic cipher goes when `CryptoDepsModule(deterministic_root=...)`
+is set beside the mock module. A demo deployment that holds no real data exempts both targets. A
+secret entropy source of your own, such as a hardware generator, boots in production only
+through an `Exempt`. The entropy checks read the context at freeze, so they catch a binding
+left in place at boot, not one made later.
+
+An `Exempt` naming a `crypto:review_required:` target has no effect, and the posture logs a
+warning saying so. No suite in this release awaits review.
+
+### Evidence observed while running
+
+Some evidence exists only once traffic flows, such as the group a TLS connection negotiated.
+With a policy, `CryptoDepsModule` registers an in-memory ledger for it under
+`CryptoEvidenceDepKey`. A component records what it observed, and the record stops counting
+`evidence_ttl` after it was observed (15 minutes by default) unless the component observes
+again. Where an operation needs the property, `ensure_evidence(policy, ledger, component=...,
+purpose=..., scope=...)` judges the current record. In `enforce` mode it raises `unavailable`
+(`core.crypto.evidence_unknown`) for a record that is absent, expired or unknown, and
+`validation` (`core.crypto.policy_denied`) for one that fails; only that operation is refused,
+and readiness is untouched. Each component that does not pass is logged once. No forze component
+records into the ledger yet.
 
 !!! warning "Adopting a posture can refuse a deployment that boots today"
 

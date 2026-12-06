@@ -16,10 +16,11 @@ from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from types import MappingProxyType
-from typing import Final, Literal, Protocol, final, get_args, runtime_checkable
+from typing import TYPE_CHECKING, Final, Literal, Protocol, final, get_args, runtime_checkable
 
 import attrs
 
+from forze.application._logger import logger
 from forze.base.crypto import (
     REVIEW_REQUIRED,
     SUITE_CATALOGUE,
@@ -34,6 +35,9 @@ from forze.base.primitives import MappingConverter, utcnow
 from forze.base.validators import require_bool_flags
 
 from .value_objects import KeyIdentity
+
+if TYPE_CHECKING:
+    from .ports import CryptoEvidenceLedgerPort
 
 # ----------------------- #
 
@@ -156,6 +160,7 @@ _MODES: Final = ("report", "enforce")
 _POLICY_DECLARATION_CODE: Final = "core.crypto.policy_declaration"
 _POLICY_DENIED_CODE: Final = "core.crypto.policy_denied"
 _KEY_PURPOSE_MISMATCH_CODE: Final = "core.crypto.key_purpose_mismatch"
+_EVIDENCE_UNKNOWN_CODE: Final = "core.crypto.evidence_unknown"
 
 # ....................... #
 
@@ -572,15 +577,19 @@ bundle of requirements, not a level."""
 # ....................... #
 
 
-def _matches(requirement: CryptoRequirement, record: CryptoEvidence) -> bool:
+def _matches(
+    requirement: CryptoRequirement,
+    *,
+    component: str,
+    purpose: CryptoPurpose,
+    scope: CryptoScope,
+) -> bool:
     return (
-        record.purpose == requirement.purpose
-        and (
-            requirement.scope is None or record.scope in (requirement.scope, CryptoScope.DEPLOYMENT)
-        )
+        purpose == requirement.purpose
+        and (requirement.scope is None or scope in (requirement.scope, CryptoScope.DEPLOYMENT))
         and (
             requirement.component_prefix is None
-            or record.component.startswith(requirement.component_prefix)
+            or component.startswith(requirement.component_prefix)
         )
     )
 
@@ -728,7 +737,16 @@ def assess(
     findings: set[CryptoFinding] = set()
 
     for requirement in () if policy is None else policy.requirements:
-        matched = [record for record in records if _matches(requirement, record)]
+        matched = [
+            record
+            for record in records
+            if _matches(
+                requirement,
+                component=record.component,
+                purpose=record.purpose,
+                scope=record.scope,
+            )
+        ]
 
         if not matched:
             if requirement.purpose in REPORTED_PURPOSES:
@@ -764,3 +782,79 @@ def assess(
         evidence=records,
         findings=tuple(sorted(findings, key=_finding_order)),
     )
+
+
+# ....................... #
+
+_REFUSALS_LOGGED: Final[set[str]] = set()
+"""Components whose evidence a point of use has already logged as not passing."""
+
+
+def ensure_evidence(
+    policy: CryptoPolicy,
+    ledger: "CryptoEvidenceLedgerPort",
+    *,
+    component: str,
+    purpose: CryptoPurpose,
+    scope: CryptoScope,
+) -> None:
+    """Judge *component*'s current runtime record for *purpose* at a point of use.
+
+    Only requirements *component* matches are judged, as :func:`assess` matches a record. With
+    none, the call returns. An absent record reads as expired, since the ledger forgets a
+    record when it expires. A record that does not pass is logged once per component, without
+    values, in either mode; only enforce mode refuses.
+
+    :param policy: The deployment's policy.
+    :param ledger: The ledger the component's reporter records into.
+    :param component: The component, as its records name it.
+    :param purpose: The purpose the operation needs.
+    :param scope: The class of path the operation serves.
+    :raises CoreException: In enforce mode, ``validation`` (``core.crypto.policy_denied``)
+        when the record fails a requirement, else ``unavailable``
+        (``core.crypto.evidence_unknown``) when it is absent, expired or unknown under one;
+        each with a fixed summary.
+    """
+
+    requirements = [
+        requirement
+        for requirement in policy.requirements
+        if _matches(requirement, component=component, purpose=purpose, scope=scope)
+    ]
+
+    if not requirements:
+        return
+
+    record = ledger.current(component, purpose)
+    now = utcnow().astimezone(UTC)
+    outcomes: set[tuple[FindingStatus, FindingReason]] = (
+        {("unknown", "expired")}
+        if record is None
+        else {_judge(requirement, record, now) for requirement in requirements}
+    )
+    failed = sorted(outcome for outcome in outcomes if outcome[0] == "fail")
+    unknown = sorted(outcome for outcome in outcomes if outcome[0] == "unknown")
+
+    if not failed and not unknown:
+        return
+
+    if component not in _REFUSALS_LOGGED:
+        _REFUSALS_LOGGED.add(component)
+        status, reason = (failed or unknown)[0]
+        logger.warning(
+            "Crypto evidence for %s (%s) is %s: %s under crypto policy %s, in %s mode",
+            component,
+            purpose.value,
+            status,
+            reason,
+            policy.name,
+            policy.mode,
+        )
+
+    if policy.mode == "report":
+        return
+
+    if failed:
+        raise exc.validation("Crypto evidence does not meet the policy", code=_POLICY_DENIED_CODE)
+
+    raise exc.unavailable("Crypto evidence is unknown", code=_EVIDENCE_UNKNOWN_CODE)

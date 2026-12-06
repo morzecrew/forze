@@ -7,8 +7,10 @@
    confidentiality — never wire it in production. A production deployment uses a
    real key backend (a KMS / HSM / Vault transit engine). Under a production
    posture (:class:`~forze.application.execution.ProductionPosture`) it refuses the
-   boot, named ``key_management:mock``. :class:`MockDeterministicFieldCipher` is the same:
-   a deterministic cipher under a fixed, published root, named ``deterministic_cipher:mock``.
+   boot, named ``crypto:synthetic:crypto.kms``. :class:`MockDeterministicFieldCipher` is the
+   same: a deterministic cipher under a fixed, published root, named
+   ``crypto:synthetic:crypto.deterministic``. Each reports synthetic crypto evidence, which
+   satisfies no crypto requirement.
 
 The *cipher* is not mocked: the real :class:`~forze.base.crypto.AesGcmAead`
 (or another :class:`~forze.base.crypto.Aead`) is wired alongside this, so only
@@ -24,8 +26,18 @@ from typing import TYPE_CHECKING, final
 
 import attrs
 
-from forze.application.contracts.crypto import DataKey, KeyRef
+from forze.application.contracts.crypto import (
+    CryptoEvidence,
+    CryptoPurpose,
+    DataKey,
+    DeterministicCipherDepKey,
+    KeyCustody,
+    KeyManagementDepKey,
+    KeyRef,
+    SuiteId,
+)
 from forze.application.execution import WiringFinding
+from forze.application.execution.posture import synthetic_finding
 from forze.application.integrations.crypto import DeterministicFieldCipher
 from forze.base.exceptions import exc
 from forze.base.primitives import secure_random_bytes
@@ -55,24 +67,33 @@ class MockKeyManagement:
     exactly why it is insecure. Data keys themselves are random per call.
     """
 
+    def crypto_evidence(self) -> tuple[CryptoEvidence, ...]:
+        """One synthetic record, which fails every crypto requirement it is judged against
+        and which a production posture refuses as ``crypto:synthetic:crypto.kms``."""
+
+        return (
+            CryptoEvidence(
+                component=KeyManagementDepKey.name,
+                purpose=CryptoPurpose.KEY_WRAP,
+                implementation="forze_mock",
+                custody=KeyCustody.NONE,
+                synthetic=True,
+            ),
+        )
+
+    # ....................... #
+
     def posture_findings(self) -> tuple[WiringFinding, ...]:
         """One finding, so a production posture refuses the boot unless an ``Exempt`` names
-        ``key_management:mock``.
+        ``crypto:synthetic:crypto.kms``.
 
-        Reported from the registered provider, so it is found however the backend is wired:
-        through :class:`~forze_mock.execution.MockDepsModule`, through
-        :class:`~forze.application.execution.CryptoDepsModule`, or as built ``Deps``. A real
-        key backend registered over the mock module's fallback displaces it, and with it the
+        The finding the deps registry raises from :meth:`crypto_evidence`, reported here too
+        so a cipher holding this backend reports it however it is registered. A real key
+        backend registered over the mock module's fallback displaces it, and with it the
         finding.
         """
 
-        return (
-            WiringFinding(
-                source="forze_mock",
-                target="key_management:mock",
-                rule="is MockKeyManagement, a test-only key backend",
-            ),
-        )
+        return tuple(synthetic_finding(record.component) for record in self.crypto_evidence())
 
     # ....................... #
 
@@ -154,22 +175,33 @@ class MockDeterministicFieldCipher:
 
     # ....................... #
 
+    def crypto_evidence(self) -> tuple[CryptoEvidence, ...]:
+        """One synthetic record, which fails every crypto requirement it is judged against
+        and which a production posture refuses as ``crypto:synthetic:crypto.deterministic``."""
+
+        return (
+            CryptoEvidence(
+                component=DeterministicCipherDepKey.name,
+                purpose=CryptoPurpose.DETERMINISTIC,
+                implementation="forze_mock",
+                configured_suite=SuiteId("fzsiv1/aes-256-siv"),
+                custody=KeyCustody.NONE,
+                synthetic=True,
+            ),
+        )
+
+    # ....................... #
+
     def posture_findings(self) -> tuple[WiringFinding, ...]:
         """One finding, so a production posture refuses the boot unless an ``Exempt`` names
-        ``deterministic_cipher:mock``.
+        ``crypto:synthetic:crypto.deterministic``.
 
         Reported from the registered provider, so it is found however the cipher is wired. A
         real deterministic root registered over the mock module's fallback
         (``CryptoDepsModule(deterministic_root=...)``) displaces it, and with it the finding.
         """
 
-        return (
-            WiringFinding(
-                source="forze_mock",
-                target="deterministic_cipher:mock",
-                rule="is MockDeterministicFieldCipher, under a published root",
-            ),
-        )
+        return tuple(synthetic_finding(record.component) for record in self.crypto_evidence())
 
     # ....................... #
 

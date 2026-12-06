@@ -70,9 +70,10 @@ keys, swap the directory (see [Per-tenant keys](#per-tenant-keys-byok) below).
     and every read decrypts, with the real `Keyring` enforcing the same key-ownership
     policy as production. That makes the mock's *policy* conformant; it does not make
     a mock-backed deployment secure. A [production posture](../running-in-prod/production-posture.md)
-    refuses a boot that wires it, named `key_management:mock`, and refuses the mock
+    refuses a boot that wires it, named `crypto:synthetic:crypto.kms`, and refuses the mock
     module's `MockDeterministicFieldCipher` for searchable fields, named
-    `deterministic_cipher:mock`, unless `CryptoDepsModule(deterministic_root=...)` replaces it.
+    `crypto:synthetic:crypto.deterministic`, unless `CryptoDepsModule(deterministic_root=...)`
+    replaces it.
 
 ## Where data gets encrypted
 
@@ -308,6 +309,21 @@ PostgresDepsModule(
 A spec that forgot to mark a field, or a storage route left in the clear, fails
 to wire instead of quietly persisting plaintext. Leave it unset (the default)
 and nothing is enforced — coverage stays opt-in per spec.
+
+### Coverage, reach and assurance
+
+Three declarations constrain encryption, and none stands in for another:
+
+| Axis | Asks | Declared by | Checked |
+|------|------|-------------|---------|
+| Coverage | how much of a stored value is sealed: `none`, `field` or `envelope` | `required_encryption` on each integration's deps module | per route, at wiring |
+| Reach | who can unwrap a message payload: `none`, `at_rest` or `end_to_end` | `required_reach` on `CryptoDepsModule` | per outbox and transport route, at resolve |
+| Assurance | which constructions, key custody and evidence each crypto purpose meets | `required_crypto` on `CryptoDepsModule` | once, when the deps registry freezes |
+
+Coverage and reach are ordered floors. Assurance is not: a requirement on 256-bit keys and one
+on key custody are not comparable, so a policy is a set of independent requirements met only
+when every one is. Its findings, report and enforce modes, and the refusals it adds are in
+[Production posture → Crypto assurance](../running-in-prod/production-posture.md#crypto-assurance).
 
 ## Per-tenant keys (BYOK)
 

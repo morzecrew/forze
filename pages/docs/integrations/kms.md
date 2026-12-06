@@ -390,6 +390,22 @@ keeps working while the KMS is locked.
 | Key directory (Yandex Cloud only) | `YcKmsKeyDirectory` | passed to `CryptoDepsModule(directory=…)` |
 | Raw client | `AwsKmsClient` · `GcpKmsClient` · `YcKmsClient` | `AwsKmsClientDepKey` · `GcpKmsClientDepKey` · `YcKmsClientDepKey` |
 
+What each backend reports as [crypto evidence](../running-in-prod/production-posture.md#crypto-assurance),
+read from its configuration alone, with no call to the provider. Every record is at level
+`configured`, and none claims `hardware` custody.
+
+| Backend | Custody | Suite | Data-key size |
+|---------|---------|-------|---------------|
+| AWS, Google Cloud, Yandex Cloud KMS | `remote` | none: the KEK's algorithm is the provider's | `dek_bytes` |
+| Vault Transit | `remote` | none | not reported; Transit fixes it |
+| `LocalKeyManagement`, `LockableKeyManagement` | `software` | `kms/local-v2` | 32 bytes |
+| `MockKeyManagement` | `none`, reported as a test double | none | not reported |
+
+A backend of your own reports nothing, so `CryptoDepsModule` reports it as present and
+unobservable, which reads `unknown` under every requirement it matches. The keyring's records
+carry the data-key size the backend reports, so a size other than the AEAD's 32 bytes fails a
+requirement on stored values.
+
 What a `KeyRef.key_id` names, per provider:
 
 | Provider | Extra | `key_id` | Credentials when unset |

@@ -11,9 +11,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Crypto suite and assurance types.** A fixed catalogue gives each forze construction and TLS group a suite id and a wire code; `KeyIdentity` names one resolved key version; `CryptoPolicy`, the report-mode `COMPATIBLE` preset and `assess()` judge evidence against requirements. Nothing is wired into a runtime yet.
 
+- **`CryptoDepsModule(required_crypto=...)` judges crypto evidence at boot.** Key backends, the keyring and the deterministic cipher report suite, custody and data-key size, kept as `crypto_assessment`. In `enforce` mode each finding that does not pass is a posture finding; `COMPATIBLE` only logs.
+
+- **A ledger for crypto evidence observed at runtime.** With a policy, `CryptoDepsModule` registers `InMemoryCryptoEvidenceLedger` under `CryptoEvidenceDepKey`, expiring records after `evidence_ttl`; in enforce mode `ensure_evidence()` refuses an operation whose record is absent, expired, unknown or failing.
+
+- **`WiringFinding(exemptable=False)` marks a finding no `Exempt` lifts.** A production posture refuses it even when an exemption names it, and logs that the exemption had no effect. Existing findings stay exemptable.
+
 - **`Hs256Signer(kid=...)` lets an HS256 secret rotate with an overlap.** The `kid` goes in the token header and selects the secret on verify. Issue under a new `kid` and keep the old signer, without one, in `access_token_verifiers` until its tokens expire.
 
 ### Changed
+
+- **A production posture refuses crypto test doubles as `crypto:synthetic:<component>`, and custom or seeded entropy at boot.** **Breaking:** exempt `crypto:synthetic:crypto.kms` and `crypto:synthetic:crypto.deterministic` in place of `key_management:mock` and `deterministic_cipher:mock`.
 
 - **A token without a `kid` verifies under the one signer without a `kid`,** issuing or in `access_token_verifiers`, else under the issuing signer. **Breaking:** two signers sharing a `kid`, or two without one, now raise `configuration` when the access-token service is built; give each key its own `kid`.
 

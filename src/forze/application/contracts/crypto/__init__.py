@@ -38,10 +38,13 @@ from .assurance import (
     KeyCustody,
     Limitation,
     assess,
+    ensure_evidence,
 )
 from .cipher import EnvelopeCipher
 from .deps import (
     AeadDepKey,
+    CryptoEvidenceDepKey,
+    CryptoPolicyDepKey,
     DeterministicCipherDepKey,
     KeyDirectoryDepKey,
     KeyManagementDepKey,
@@ -67,6 +70,7 @@ from .payload_envelope import (
 from .ports import (
     BytesCipherPort,
     ChunkedStreamOpener,
+    CryptoEvidenceLedgerPort,
     DeterministicFieldCipherPort,
     FieldCipherPort,
     KeyManagementPort,
@@ -126,6 +130,8 @@ __all__ = [
     "KeyringDepKey",
     "DeterministicCipherDepKey",
     "RequiredReachDepKey",
+    "CryptoPolicyDepKey",
+    "CryptoEvidenceDepKey",
     # wiring policy
     "EncryptionTier",
     "encryption_satisfies",
@@ -152,6 +158,8 @@ __all__ = [
     "CryptoPolicy",
     "COMPATIBLE",
     "assess",
+    "ensure_evidence",
+    "CryptoEvidenceLedgerPort",
     # whole-payload encrypted-message marker
     "ENCRYPTED_PAYLOAD_KEY",
     "wrap_encrypted_payload",

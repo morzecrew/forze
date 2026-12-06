@@ -126,14 +126,15 @@ with more than one rendered response.
 
 `core.crypto.*` names cryptographic operations and crypto policy. A refusal saying that a
 network leg may not carry data is not in this family, even when a crypto requirement caused
-it. The codes from suite lookups and crypto policies:
+it. The codes from suite lookups, crypto policies and evidence checks:
 
 | Code | Kind | Raised by |
 |------|------|-----------|
 | `core.crypto.unknown_suite` | `validation` | `suite()`, `suite_by_code()`, `v1_suite()` and `CryptoPolicy.require`, for a suite id, wire code or label outside the catalogue |
-| `core.crypto.policy_denied` | `validation` | `CryptoPolicy.require`, when the policy does not let the operation use the suite |
+| `core.crypto.policy_denied` | `validation` | `CryptoPolicy.require`, when the policy does not let the operation use the suite; `ensure_evidence()` in enforce mode, when the component's current evidence fails a requirement |
 | `core.crypto.key_purpose_mismatch` | `validation` | `CryptoPolicy.require(..., key=...)`, when the key's purpose, or its algorithm where known, does not match the suite |
-| `core.crypto.policy_declaration` | `configuration` | building a `CryptoRequirement`, `CryptoPolicy` or `CryptoEvidence` that is malformed (an uncatalogued suite, repeated requirement ids, a legacy allowance without a date and an owner, a suite both permitted and legacy, a naive `legacy_allowed_until`, `observed_at` or `expires_at`, an unknown mode or limitation), or calling `assess()` with a naive `now` |
+| `core.crypto.evidence_unknown` | `unavailable` | `ensure_evidence()` in enforce mode, when the component's current evidence is absent, expired or `unknown` under a requirement |
+| `core.crypto.policy_declaration` | `configuration` | building a `CryptoRequirement`, `CryptoPolicy` or `CryptoEvidence` that is malformed (an uncatalogued suite, repeated requirement ids, a legacy allowance without a date and an owner, a suite both permitted and legacy, a naive `legacy_allowed_until`, `observed_at` or `expires_at`, an unknown mode or limitation), calling `assess()` with a naive `now`, or freezing deps that register something other than a `CryptoPolicy` under `CryptoPolicyDepKey` |
 
 A suite id, code or key can come from a header someone else wrote, and a `validation`
 error's details reach the caller. So the three `validation` codes carry a fixed summary and

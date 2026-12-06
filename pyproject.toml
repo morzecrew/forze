@@ -908,6 +908,7 @@ keys = [
     "resilience_executor",
     "resilience_port_policies",
     "embeddings_provider",
+    "crypto.evidence",
 ]
 reason = """
 Kernel-side ports with a single in-process implementation registered by the execution layer \
@@ -939,6 +940,13 @@ if an integration package ever registers the key.\
 kind = "config-value"
 reason = """
 A declared EncryptionReach value read by outbox and transport wiring rather than a port with \
+behaviour, so there is nothing for a conformance leg to observe.\
+"""
+
+[tool.conformance_manifest.exemptions."crypto.policy"]
+kind = "config-value"
+reason = """
+A declared CryptoPolicy value the deps registry reads once, at freeze, rather than a port with \
 behaviour, so there is nothing for a conformance leg to observe.\
 """
 

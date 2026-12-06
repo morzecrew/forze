@@ -2,9 +2,15 @@
 
 from __future__ import annotations
 
+from typing import Any
+
+import pytest
+
 from forze.application.contracts.crypto import (
     AeadDepKey,
     AesGcmAead,
+    ChaCha20Poly1305Aead,
+    CryptoPurpose,
     KeyDirectoryDepKey,
     KeyManagementDepKey,
     KeyRef,
@@ -80,3 +86,41 @@ def test_keyring_defaults_match_when_knobs_unset() -> None:
     assert keyring.decrypt_cache_max == 1024
     assert keyring.enc_cache_max == 1024
     assert keyring.max_chunk_size == 64 << 20
+
+
+# ....................... #
+
+
+class _UncataloguedAead:
+    """An application's own AEAD, whose label the catalogue does not know."""
+
+    algorithm = "AES-256-GCM-SIV"
+
+    def seal(self, *, key: bytes, plaintext: bytes, aad: bytes = b"") -> tuple[bytes, bytes]:
+        raise AssertionError("not called")
+
+    def open(self, *, key: bytes, nonce: bytes, ciphertext: bytes, aad: bytes = b"") -> bytes:
+        raise AssertionError("not called")
+
+
+@pytest.mark.parametrize(
+    ("aead", "suites"),
+    [
+        (ChaCha20Poly1305Aead(), ("fzev1/chacha20-poly1305", "fzec1/chacha20-poly1305")),
+        (_UncataloguedAead(), (None, None)),
+    ],
+    ids=["chacha", "uncatalogued"],
+)
+def test_the_keyring_records_name_the_aead_s_suite(aead: Any, suites: tuple[Any, ...]) -> None:
+    module = CryptoDepsModule(
+        kms=MockKeyManagement(), directory=StaticKeyDirectory(KeyRef(key_id="cmk")), aead=aead
+    )
+    records = {r.component: r for r in module.crypto_evidence()}
+
+    assert (
+        records["crypto.keyring/fzev1"].configured_suite,
+        records["crypto.keyring/fzec1"].configured_suite,
+    ) == suites
+    assert records["crypto.keyring/fzev1"].purpose is CryptoPurpose.AEAD_STORAGE
+    # A backend that reports itself gets no presence record from the module.
+    assert "crypto.kms" not in records

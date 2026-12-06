@@ -7,7 +7,7 @@ and registers the whole crypto stack under its dep keys. Integrations that opt
 into encryption (object storage, field codecs) resolve ``KeyringDepKey`` from here.
 """
 
-from typing import Any, final
+from typing import Any, Final, final
 
 import attrs
 
@@ -15,6 +15,12 @@ from forze.application.contracts.base import EncryptionReach
 from forze.application.contracts.crypto import (
     AeadDepKey,
     AesGcmAead,
+    CryptoEvidence,
+    CryptoEvidenceDepKey,
+    CryptoEvidenceSource,
+    CryptoPolicy,
+    CryptoPolicyDepKey,
+    CryptoPurpose,
     DeterministicCipherDepKey,
     KeyDirectoryDepKey,
     KeyDirectoryPort,
@@ -22,12 +28,22 @@ from forze.application.contracts.crypto import (
     KeyManagementPort,
     KeyringDepKey,
     RequiredReachDepKey,
+    SuiteId,
 )
 from forze.application.contracts.deps import DepKey, Deps
-from forze.application.integrations.crypto import DeterministicFieldCipher, Keyring
-from forze.base.crypto import DEFAULT_MAX_CHUNK_SIZE, Aead
+from forze.application.integrations.crypto import (
+    DeterministicFieldCipher,
+    InMemoryCryptoEvidenceLedger,
+    Keyring,
+)
+from forze.base.crypto import DEFAULT_MAX_CHUNK_SIZE, Aead, v1_suite
+from forze.base.exceptions import CoreException
 
 # ----------------------- #
+
+_DETERMINISTIC_SUITE: Final = SuiteId("fzsiv1/aes-256-siv")
+
+# ....................... #
 
 
 @final
@@ -89,6 +105,81 @@ class CryptoDepsModule:
     allows. A transport has no ``at_rest`` level, so an ``at_rest`` floor forces it to
     ``end_to_end``."""
 
+    required_crypto: CryptoPolicy | None = None
+    """The deployment's crypto policy, assessed when the deps registry freezes (``None`` = no
+    policy: nothing is registered or assessed).
+
+    Registered under ``CryptoPolicyDepKey``, with a runtime evidence ledger under
+    ``CryptoEvidenceDepKey`` whose records expire after the policy's ``evidence_ttl``. In
+    ``enforce`` mode every finding that does not pass is a wiring finding a production posture
+    refuses; in ``report`` mode it is only logged. Independent of :attr:`required_reach` and of
+    every route's ``required_encryption``."""
+
+    # ....................... #
+
+    def crypto_evidence(self) -> tuple[CryptoEvidence, ...]:
+        """Evidence for the components that cannot report it themselves.
+
+        One record per keyring format (``crypto.keyring/fzev1`` and ``crypto.keyring/fzec1``),
+        naming the suite of :attr:`aead`, or none for an AEAD outside the catalogue, with the
+        key backend's data-key size when it reports one. A record for the deterministic cipher
+        when :attr:`deterministic_root` is set. For a key backend that reports nothing, a
+        presence record that reads ``unknown`` under every requirement it matches. Read from
+        configuration only.
+        """
+
+        backend = (
+            tuple(self.kms.crypto_evidence())
+            if isinstance(self.kms, CryptoEvidenceSource)
+            else None
+        )
+        dek_sizes = [
+            record.parameters["key"]
+            for record in backend or ()
+            if record.purpose is CryptoPurpose.KEY_WRAP and "key" in record.parameters
+        ]
+        records = [
+            CryptoEvidence(
+                component=f"crypto.keyring/{encoding}",
+                purpose=CryptoPurpose.AEAD_STORAGE,
+                implementation=type(self.aead).__qualname__,
+                configured_suite=self._aead_suite(chunked=encoding == "fzec1"),
+                parameters={"key": dek_sizes[0]} if dek_sizes else {},
+            )
+            for encoding in ("fzev1", "fzec1")
+        ]
+
+        if backend is None:
+            records.append(
+                CryptoEvidence(
+                    component=KeyManagementDepKey.name,
+                    purpose=CryptoPurpose.KEY_WRAP,
+                    implementation=type(self.kms).__qualname__,
+                    limitations=frozenset({"unobservable"}),
+                )
+            )
+
+        if self.deterministic_root is not None:
+            records.append(
+                CryptoEvidence(
+                    component=DeterministicCipherDepKey.name,
+                    purpose=CryptoPurpose.DETERMINISTIC,
+                    implementation=DeterministicFieldCipher.__qualname__,
+                    configured_suite=_DETERMINISTIC_SUITE,
+                )
+            )
+
+        return tuple(records)
+
+    # ....................... #
+
+    def _aead_suite(self, *, chunked: bool) -> SuiteId | None:
+        try:
+            return v1_suite(self.aead.algorithm, chunked=chunked).id
+
+        except CoreException:
+            return None
+
     # ....................... #
 
     def __call__(self) -> Deps:
@@ -118,5 +209,11 @@ class CryptoDepsModule:
 
         if self.required_reach is not None:
             deps[RequiredReachDepKey] = self.required_reach
+
+        if self.required_crypto is not None:
+            deps[CryptoPolicyDepKey] = self.required_crypto
+            deps[CryptoEvidenceDepKey] = InMemoryCryptoEvidenceLedger(
+                ttl=self.required_crypto.evidence_ttl
+            )
 
         return Deps.plain(deps)

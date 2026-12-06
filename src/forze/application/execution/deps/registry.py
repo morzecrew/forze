@@ -2,7 +2,7 @@
 
 import inspect
 import os
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from typing import TYPE_CHECKING, Any, Self, cast, final
 
 import attrs
@@ -14,16 +14,33 @@ if TYPE_CHECKING:
 
     from forze.base.logging import Logger
 
+from forze.application.contracts.crypto import (
+    CryptoAssessment,
+    CryptoEvidence,
+    CryptoEvidenceSource,
+    CryptoPolicy,
+    CryptoPolicyDepKey,
+    CryptoPurpose,
+    assess,
+)
 from forze.application.contracts.deps import (
     DeclaresRequirements,
     Deps,
     DepsModule,
     ProviderStore,
 )
+from forze.base.crypto import REVIEW_REQUIRED
 from forze.base.exceptions import exc
+from forze.base.primitives import (
+    SeededEntropySource,
+    SystemSecretEntropy,
+    current_entropy_source,
+    current_secret_entropy,
+    utcnow,
+)
 
 from ..interception import PortInterceptor, PortInterceptorChain
-from ..posture import LifecycleContributor, PostureAware, WiringFinding
+from ..posture import LifecycleContributor, PostureAware, WiringFinding, synthetic_finding
 from ..tracing import RuntimeTracer, runtime_tracer_from_flag
 from .frozen import FrozenDepsRegistry
 from .resolution import (
@@ -153,6 +170,142 @@ def _provider_findings(store: ProviderStore) -> Iterator[WiringFinding]:
     for _, _, provider in store.providers():
         if _declares(provider, PostureAware, "posture_findings"):
             yield from cast(PostureAware, provider).posture_findings()
+
+
+# ....................... #
+
+
+def _crypto_evidence(
+    modules: Iterable[DepsModule], store: ProviderStore
+) -> Iterator[CryptoEvidence]:
+    """The crypto evidence every module and registered provider reports, the posture
+    collection's shape: a provider displaced by another registration reports nothing."""
+
+    for source in (*modules, *(provider for _, _, provider in store.providers())):
+        if _declares(source, CryptoEvidenceSource, "crypto_evidence"):
+            yield from cast(CryptoEvidenceSource, source).crypto_evidence()
+
+
+# ....................... #
+
+
+def _crypto_policy(store: ProviderStore) -> CryptoPolicy | None:
+    if not store.exists(CryptoPolicyDepKey):
+        return None
+
+    policy = store.get_provider(CryptoPolicyDepKey)
+
+    if not isinstance(policy, CryptoPolicy):  # pyright: ignore[reportUnnecessaryIsInstance]
+        raise exc.configuration(
+            f"'{CryptoPolicyDepKey.name}' must be registered as a CryptoPolicy instance.",
+            code="core.crypto.policy_declaration",
+        )
+
+    return policy
+
+
+# ....................... #
+
+
+def _assess_crypto(
+    modules: Iterable[DepsModule], store: ProviderStore
+) -> tuple[CryptoAssessment, tuple[WiringFinding, ...]]:
+    """Assess the reported crypto evidence against the registered policy, if any.
+
+    Returns the assessment and the findings it escalates: a test double, non-system entropy or
+    a suite awaiting review always, and under an ``enforce`` policy every finding that does
+    not pass. Each finding that does not pass is logged once, in either mode, without values.
+    """
+
+    evidence = list(_crypto_evidence(modules, store))
+    policy = _crypto_policy(store)
+    findings = [synthetic_finding(record.component) for record in evidence if record.synthetic]
+    secret_entropy = current_secret_entropy()
+
+    if type(secret_entropy) is not SystemSecretEntropy:
+        evidence.append(
+            CryptoEvidence(
+                component="entropy.secret",
+                purpose=CryptoPurpose.BEARER_SECRET,
+                implementation=type(secret_entropy).__qualname__,
+                synthetic=True,
+            )
+        )
+        findings.append(
+            WiringFinding(
+                source="crypto",
+                target="crypto:entropy.secret",
+                rule="durable-secret entropy is not the system CSPRNG",
+            )
+        )
+
+    if isinstance(current_entropy_source(), SeededEntropySource):
+        findings.append(
+            WiringFinding(
+                source="crypto",
+                target="crypto:entropy.replayable",
+                rule="replayable entropy is seeded",
+            )
+        )
+
+    named = {
+        suite_id
+        for record in evidence
+        for suite_id in (
+            record.configured_suite,
+            record.negotiated_suite,
+            *(suite_id for suite_id, count in record.observed_suites.items() if count > 0),
+        )
+        if suite_id is not None
+    }
+
+    if policy is not None:
+        for requirement in policy.requirements:
+            named |= requirement.permitted_suites or frozenset()
+            named |= requirement.legacy_suites
+
+        for allowed in (policy.suites or {}).values():
+            named |= allowed
+
+    findings.extend(
+        WiringFinding(
+            source="crypto",
+            target=f"crypto:review_required:{suite_id}",
+            rule="suite awaits independent review",
+            exemptable=False,
+        )
+        for suite_id in sorted(named & REVIEW_REQUIRED)
+    )
+    assessment = assess(policy, evidence, now=utcnow())
+
+    for finding in assessment.findings:
+        if policy is None or finding.status not in ("fail", "unknown"):
+            continue
+
+        target = f"crypto:{finding.requirement}"
+
+        if finding.component is not None:
+            target = f"{target}:{finding.component}"
+
+        _logger.warning(
+            "Crypto finding %s: %s (%s) under crypto policy %s, in %s mode",
+            target,
+            finding.status,
+            finding.reason,
+            policy.name,
+            policy.mode,
+        )
+
+        if policy.mode == "enforce":
+            findings.append(
+                WiringFinding(
+                    source="crypto",
+                    target=target,
+                    rule=f"{finding.status}: {finding.reason} under crypto policy {policy.name}",
+                )
+            )
+
+    return assessment, tuple(findings)
 
 
 # ....................... #
@@ -398,10 +551,11 @@ class DepsRegistry:
             store = ProviderStore.merge(*(d.store for d in built))
 
         _refuse_unbound_requirements(store)
+        crypto_assessment, crypto_findings = _assess_crypto(self.modules, store)
         # A module and the providers it registered may report one finding; keep the first.
         unique: dict[tuple[str, str], WiringFinding] = {}
 
-        for finding in (*findings, *_provider_findings(store)):
+        for finding in (*findings, *_provider_findings(store), *crypto_findings):
             unique.setdefault((finding.target, finding.rule), finding)
 
         findings = tuple(unique.values())
@@ -415,4 +569,5 @@ class DepsRegistry:
             otel_port_tracer=self.otel_port_tracer,
             posture_findings=findings,
             lifecycle_contributors=contributors,
+            crypto_assessment=crypto_assessment,
         )
