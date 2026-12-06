@@ -1,7 +1,8 @@
 """Dependency-light crypto primitives: the envelope wire format and AEAD seam.
 
 This package owns only pure, stdlib-backed building blocks — the
-self-describing :class:`EncryptedEnvelope` and the :class:`Aead` protocol. Key
+self-describing :class:`EncryptedEnvelope`, the :class:`Aead` protocol, and the
+catalogue of suites that names each construction. Key
 management (the async, DI-injected service) and the orchestrating cipher live in
 :mod:`forze.application.contracts.crypto`; concrete ciphers and key backends
 live in integration packages.
@@ -32,6 +33,19 @@ from .envelope import (
     pack_envelope,
     unpack_envelope,
 )
+from .suites import (
+    REVIEW_REQUIRED,
+    SUITE_CATALOGUE,
+    CryptoProperty,
+    CryptoPurpose,
+    KeyRole,
+    Leakage,
+    SuiteDescriptor,
+    SuiteId,
+    suite,
+    suite_by_code,
+    v1_suite,
+)
 
 # ----------------------- #
 
@@ -60,4 +74,16 @@ __all__ = [
     "seal_chunk",
     "unpack_chunked_header",
     "unpack_envelope",
+    # purpose-scoped suites
+    "REVIEW_REQUIRED",
+    "SUITE_CATALOGUE",
+    "CryptoProperty",
+    "CryptoPurpose",
+    "KeyRole",
+    "Leakage",
+    "SuiteDescriptor",
+    "SuiteId",
+    "suite",
+    "suite_by_code",
+    "v1_suite",
 ]

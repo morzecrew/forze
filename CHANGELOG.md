@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Crypto suite and assurance types.** A fixed catalogue gives each forze construction and TLS group a suite id and a wire code; `KeyIdentity` names one resolved key version; `CryptoPolicy`, the report-mode `COMPATIBLE` preset and `assess()` judge evidence against requirements. Nothing is wired into a runtime yet.
+
 - **ML-DSA keys and a native self-test.** `MlDsaSigningKey` and `MlDsaVerifyingKey` sign and verify ML-DSA-44, 65 and 87, with a context or over an external mu, and export only the seed. `native_self_test()` reports which post-quantum primitives `cryptography` runs; `ensure_native()` refuses the rest.
 
 - **`Hs256Signer(kid=...)` lets an HS256 secret rotate with an overlap.** The `kid` goes in the token header and selects the secret on verify. Issue under a new `kid` and keep the old signer, without one, in `access_token_verifiers` until its tokens expire.
