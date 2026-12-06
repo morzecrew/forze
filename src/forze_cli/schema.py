@@ -107,25 +107,29 @@ def _fail(message: str, code: int) -> NoReturn:
 def _load(ref: str, flag: str, accepted: Callable[[object], bool]) -> object:
     """The object *ref* names, or what it returns when it is a zero-argument factory.
 
-    A deps module refuses a bad configuration as it is built: while it imports, or while its
-    factory runs. Either exits 78; any other failure keeps its traceback.
+    Any failure while it imports, or while its factory runs, exits 78. A deps module refusing
+    its configuration is reported by its summary; any other failure by its type alone, since
+    its message or traceback can echo the configuration that failed, such as a DSN in a
+    validation error or the source line of a syntax error.
     """
 
     from forze.base.exceptions import CoreException, ExceptionKind
 
-    def refused(error: CoreException) -> NoReturn:
-        if error.kind is not ExceptionKind.CONFIGURATION:
-            raise error
+    def refused(error: Exception) -> NoReturn:
+        if isinstance(error, CoreException) and error.kind is ExceptionKind.CONFIGURATION:
+            _fail(f"Cannot load {flag} {ref!r}: {error.summary}", EXIT_CONFIG)
 
-        _fail(f"Cannot load {flag} {ref!r}: {error.summary}", EXIT_CONFIG)
+        what = type(error).__name__
+
+        if isinstance(error, ModuleNotFoundError) and error.name:
+            what = f"{what} (no module named {error.name!r})"
+
+        _fail(f"Cannot load {flag} {ref!r} as 'module:attribute': {what}.", EXIT_CONFIG)
 
     try:
         obj = load_object(ref)
 
-    except (ImportError, AttributeError, ValueError) as error:
-        _fail(f"Cannot load {flag} {ref!r}: {error}", EXIT_CONFIG)
-
-    except CoreException as error:
+    except Exception as error:
         refused(error)
 
     if not callable(obj) or accepted(obj):
@@ -143,7 +147,7 @@ def _load(ref: str, flag: str, accepted: Callable[[object], bool]) -> object:
     try:
         return obj()
 
-    except CoreException as error:
+    except Exception as error:
         refused(error)
 
 

@@ -206,7 +206,9 @@ another role's build.
 | `75` | The database could not be reached or read; safe to retry |
 | `78` | Configuration: `--deps` does not load or name one `PostgresDepsModule`, `--specs` does not load or name a spec registry, a framework spec's table cannot be printed, `FORZE_SCHEMA_DSN` is unset or does not parse, the server refuses the login, the role lacks access, or the `postgres` extra is missing |
 
-A DSN that does not parse is reported without its text, which may hold a password.
+A DSN that does not parse is reported without its text, which may hold a password. A `--deps`
+or `--specs` target that fails to import or build is reported by its error's type alone, for
+the same reason: a validation message or a syntax error's source line can echo it.
 
 The codes say what the diff found, whether or not `--check` printed it. A note, such as a
 retired column still present, changes no exit code. A refused login is told from an

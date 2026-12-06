@@ -115,13 +115,14 @@ class TestSql:
         assert "Cannot load --deps" in result.stderr
         assert "No such tenant schema" in result.stderr
 
-    def test_a_bug_in_a_factory_keeps_its_traceback(self) -> None:
+    def test_a_bug_in_a_factory_prints_its_type_only(self) -> None:
         result = runner.invoke(
             app, ["schema", "sql", "--deps", "tests.support.schema_cli:crashing_factory"]
         )
 
-        assert result.exit_code == 1
-        assert isinstance(result.exception, RuntimeError)
+        assert result.exit_code == schema_cli.EXIT_CONFIG
+        assert result.stderr.strip().endswith(": RuntimeError.")
+        assert "Traceback" not in result.output
 
     def test_a_sequence_holding_one_deps_module_is_accepted(self) -> None:
         result = runner.invoke(
@@ -453,10 +454,59 @@ def test_the_diff_runs_on_a_loop_psycopg_accepts(
     assert (seen.get("loop_factory") is asyncio.SelectorEventLoop) is selector
 
 
-def test_a_bug_in_the_deps_module_keeps_its_traceback() -> None:
-    from forze.base.exceptions import CoreException
-
+def test_a_bug_in_the_deps_module_prints_its_type_only() -> None:
     result = runner.invoke(app, ["schema", "sql", "--deps", "tests.support.schema_cli_crash:deps"])
 
-    assert result.exit_code == 1
-    assert isinstance(result.exception, CoreException)
+    assert result.exit_code == schema_cli.EXIT_CONFIG
+    assert result.stderr.strip().endswith(": CoreException.")
+
+
+_PLANTED = "postgres://app:planted-db-password@db/prod"
+
+_FAILING_SOURCES = {
+    # An application reading its settings at import; the environment held a DSN.
+    "validation-at-import": (
+        "from pydantic import BaseModel\n"
+        "class Settings(BaseModel):\n"
+        "    pool_size: int\n"
+        f"Settings(pool_size={_PLANTED!r})\n"
+    ),
+    # A syntax error shows its source line, here the one holding the DSN.
+    "syntax": f"DSN = {_PLANTED!r} registry = 1\n",
+    "error-at-import": f"raise KeyError({_PLANTED!r})\n",
+    "factory": f"def registry():\n    raise RuntimeError({_PLANTED!r})\n",
+}
+
+
+@pytest.mark.parametrize(
+    "command",
+    [["schema", "sql", "--deps"], ["schema", "sql", "--specs"], ["crypto", "inventory", "--deps"]],
+    ids=["schema-deps", "schema-specs", "crypto-deps"],
+)
+@pytest.mark.parametrize("source", list(_FAILING_SOURCES.values()), ids=list(_FAILING_SOURCES))
+def test_a_target_that_fails_to_load_prints_its_error_type_not_its_message(
+    tmp_path, monkeypatch, command: list[str], source: str
+) -> None:  # type: ignore[no-untyped-def]
+    import uuid
+
+    name = f"leaky_app_{uuid.uuid4().hex}"
+    (tmp_path / f"{name}.py").write_text(source)
+    monkeypatch.syspath_prepend(str(tmp_path))
+    extra = {"--specs": ["--deps", _DEPS], "--deps": []}[command[-1]]
+
+    if command[0] == "crypto":
+        extra = ["--json"]
+
+    result = runner.invoke(app, [*command, f"{name}:registry", *extra])
+
+    assert result.exit_code == schema_cli.EXIT_CONFIG, result.output
+    assert "planted-db-password" not in result.output
+    assert "Traceback" not in result.output
+    assert "as 'module:attribute'" in result.output
+
+
+def test_a_missing_module_is_named() -> None:
+    result = runner.invoke(app, ["schema", "sql", "--deps", "no_such_module_anywhere:deps"])
+
+    assert result.exit_code == schema_cli.EXIT_CONFIG
+    assert "ModuleNotFoundError (no module named 'no_such_module_anywhere')" in result.stderr

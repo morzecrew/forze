@@ -148,3 +148,6 @@ or an unlisted key by its position in the file, and never echoes a value.
 | `1` | Internal error |
 | `2` | Usage error: `--json` missing, or the `--retention` file refused |
 | `78` | Configuration: `--deps` or `--specs` does not load or name a registry, the registry does not freeze or carries no crypto assessment, or a value to print looks like ciphertext |
+
+A `--deps` or `--specs` target that fails to import or build is reported by its error's type
+alone, since its message or traceback can echo a secret from the configuration.
