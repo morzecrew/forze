@@ -565,6 +565,29 @@ class TestWhereItIsAdmitted:
         assert caught.value.details == {"target": "forze_postgres:rotation_verify", "rules": [PLAINTEXT]}
         client.execute.assert_not_awaited()
 
+    async def test_the_verify_connection_takes_the_scope_s_policy_over_a_default_guard(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        connect = AsyncMock(side_effect=OSError("stop"))
+        monkeypatch.setattr("psycopg.AsyncConnection.connect", connect)
+        secrets = MagicMock()
+        secrets.resolve_str = AsyncMock(
+            return_value="postgresql://app:pw@db.example/app?sslmode=verify-full"
+        )
+        client = MagicMock(spec=["transport_guard"])
+        client.transport_guard = TransportGuard()
+        target = PostgresRotationTarget(secrets=secrets, client=client, role_pair=("app_a", "app_b"))
+        target.bind_transport_guard(
+            TransportGuard(policy=TransportPolicy(enforce=True, ca_file="/scope-ca.pem"), production=True)
+        )
+
+        with pytest.raises(CoreException):
+            await target.verify(
+                None, PendingCredential(ref=SecretRef(path="db/pending"), version=SecretVersion(token="v2"))
+            )
+
+        assert "sslrootcert=/scope-ca.pem" in connect.call_args.args[0]
+
     async def test_the_wake_listener_is_judged_before_it_connects(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
