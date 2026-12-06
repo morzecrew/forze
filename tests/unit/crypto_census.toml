@@ -405,6 +405,123 @@ protocol_fixed = false
 owner = "forze"
 
 [[site]]
+path = "src/forze/base/crypto/mldsa.py"
+function = "<module>"
+primitives = ["cryptography.hazmat.primitives.asymmetric.mldsa.MLDSA44PrivateKey", "cryptography.hazmat.primitives.asymmetric.mldsa.MLDSA44PublicKey", "cryptography.hazmat.primitives.asymmetric.mldsa.MLDSA65PrivateKey", "cryptography.hazmat.primitives.asymmetric.mldsa.MLDSA65PublicKey", "cryptography.hazmat.primitives.asymmetric.mldsa.MLDSA87PrivateKey", "cryptography.hazmat.primitives.asymmetric.mldsa.MLDSA87PublicKey"]
+purpose = "signature"
+algorithm = "ML-DSA-44, ML-DSA-65 and ML-DSA-87 (FIPS 204) key classes, chosen by a parameter set the caller passes in code"
+strength = "NIST categories 2, 3 and 5; 32-byte seed"
+protocol_fixed = false
+owner = "RFC 0101"
+note = "Every MlDsaSigningKey and MlDsaVerifyingKey loads and type-checks its key through this table, after its lengths are checked."
+
+[[site]]
+path = "src/forze/base/crypto/mldsa.py"
+function = "MlDsaSigningKey.generate"
+primitives = ["secure_random_bytes"]
+purpose = "signature"
+algorithm = "ML-DSA key generation from a seed drawn through SecretEntropy"
+strength = "32-byte seed"
+protocol_fixed = false
+owner = "RFC 0101"
+
+[[site]]
+path = "src/forze/base/crypto/mldsa.py"
+function = "MlDsaVerifyingKey.mu_hasher"
+primitives = ["cryptography.hazmat.primitives.asymmetric.mldsa.MLDSAMuHasher"]
+purpose = "signature"
+algorithm = "FIPS 204 external mu over the public key, the context and the message"
+strength = "64-byte mu; context of at most 255 bytes"
+protocol_fixed = false
+owner = "RFC 0101"
+
+[[site]]
+path = "src/forze/base/crypto/mldsa.py"
+function = "MlDsaVerifyingKey.verify"
+primitives = ["cryptography.exceptions.InvalidSignature"]
+purpose = "signature"
+algorithm = "ML-DSA verification over a message, with a context"
+strength = "the key's parameter set; signature and context lengths checked first"
+protocol_fixed = false
+owner = "RFC 0101"
+note = "Every failure, a wrong length included, is core.crypto.signature_invalid."
+
+[[site]]
+path = "src/forze/base/crypto/mldsa.py"
+function = "MlDsaVerifyingKey.verify_mu"
+primitives = ["cryptography.exceptions.InvalidSignature"]
+purpose = "signature"
+algorithm = "ML-DSA verification over an external mu"
+strength = "the key's parameter set; signature and mu lengths checked first"
+protocol_fixed = false
+owner = "RFC 0101"
+note = "Every failure, a wrong length included, is core.crypto.signature_invalid."
+
+[[site]]
+path = "src/forze/base/crypto/selftest.py"
+function = "_known_key"
+primitives = ["hashlib.sha256"]
+purpose = "fingerprint"
+algorithm = "SHA-256 of the public key a fixed ACVP seed generates, compared with an embedded known answer"
+strength = "n/a"
+protocol_fixed = false
+owner = "RFC 0101"
+note = "Self-test only; the seeds are public NIST test vectors."
+
+[[site]]
+path = "src/forze/base/crypto/selftest.py"
+function = "_mldsa"
+primitives = ["cryptography.hazmat.primitives.asymmetric.mldsa", "cryptography.hazmat.primitives.asymmetric.mldsa.MLDSAMuHasher"]
+purpose = "signature"
+algorithm = "ML-DSA-44, 65 and 87 self-test: fixed-seed key generation, sign and verify with and without a context, tamper refusal, external mu"
+strength = "NIST categories 2, 3 and 5"
+protocol_fixed = false
+owner = "RFC 0101"
+note = "Self-test only: public seeds, a fixed message, nothing returned but a pass or fail."
+
+[[site]]
+path = "src/forze/base/crypto/selftest.py"
+function = "_mlkem"
+primitives = ["cryptography.hazmat.primitives.asymmetric.mlkem"]
+purpose = "kem"
+algorithm = "ML-KEM-768 and ML-KEM-1024 self-test: fixed-seed key generation, encapsulate, decapsulate, implicit rejection of a modified ciphertext"
+strength = "NIST categories 3 and 5"
+protocol_fixed = false
+owner = "RFC 0101"
+note = "Self-test only: the shared secrets are compared and dropped; none leaves the function."
+
+[[site]]
+path = "src/forze/base/crypto/selftest.py"
+function = "_refused"
+primitives = ["cryptography.exceptions.InvalidSignature"]
+purpose = "signature"
+algorithm = "ML-DSA verification the self-test expects to refuse (a flipped bit, a wrong context)"
+strength = "the self-test key's parameter set"
+protocol_fixed = false
+owner = "RFC 0101"
+
+[[site]]
+path = "src/forze/base/crypto/selftest.py"
+function = "_status"
+primitives = ["cryptography.exceptions.UnsupportedAlgorithm"]
+purpose = "signature"
+algorithm = "classifies a self-test check as passed, unsupported or failed"
+strength = "NIST categories 2, 3 and 5"
+protocol_fixed = false
+owner = "RFC 0101"
+note = "Classifies the ML-KEM checks too; an unsupported primitive is refused at construction."
+
+[[site]]
+path = "src/forze/base/crypto/selftest.py"
+function = "native_self_test"
+primitives = ["cryptography.__version__", "cryptography.hazmat.backends.openssl.backend.openssl_version_text"]
+purpose = "identifier"
+algorithm = "reads the installed cryptography and OpenSSL versions for the report"
+strength = "n/a"
+protocol_fixed = false
+owner = "RFC 0101"
+
+[[site]]
 path = "src/forze/base/primitives/entropy_source.py"
 function = "derive_seed"
 primitives = ["hashlib.blake2b"]
@@ -1002,7 +1119,7 @@ function = "LocalAsymmetricSigner"
 primitives = ["provider:SignerPort"]
 purpose = "signature"
 algorithm = "RS256-512, ES256-512 or EdDSA under an in-process private key (provider shape)"
-strength = "the operator's key: RSA modulus as supplied, EC curve matched to the algorithm, Ed25519"
+strength = "the operator's key: RSA modulus of at least 2048 bits, EC curve matched to the algorithm, Ed25519"
 protocol_fixed = true
 protocol = "RFC 7518"
 owner = "forze_identity"
@@ -1013,7 +1130,7 @@ function = "_asymmetric_algorithm"
 primitives = ["jwt.algorithms.ECAlgorithm", "jwt.algorithms.OKPAlgorithm", "jwt.algorithms.RSAAlgorithm"]
 purpose = "signature"
 algorithm = "PyJWT RSAAlgorithm, ECAlgorithm or OKPAlgorithm for the configured algorithm"
-strength = "the operator's key: RSA modulus as supplied, EC curve matched to the algorithm, Ed25519"
+strength = "the operator's key: RSA modulus of at least 2048 bits, EC curve matched to the algorithm, Ed25519"
 protocol_fixed = true
 protocol = "RFC 7518"
 owner = "forze_identity"

@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Crypto suite and assurance types.** A fixed catalogue gives each forze construction and TLS group a suite id and a wire code; `KeyIdentity` names one resolved key version; `CryptoPolicy`, the report-mode `COMPATIBLE` preset and `assess()` judge evidence against requirements. Nothing is wired into a runtime yet.
 
+- **ML-DSA keys and a native self-test.** `MlDsaSigningKey` and `MlDsaVerifyingKey` sign and verify ML-DSA-44, 65 and 87, with a context or over an external mu, and export only the seed. `native_self_test()` reports which post-quantum primitives `cryptography` runs; `ensure_native()` refuses the rest.
+
 - **`Hs256Signer(kid=...)` lets an HS256 secret rotate with an overlap.** The `kid` goes in the token header and selects the secret on verify. Issue under a new `kid` and keep the old signer, without one, in `access_token_verifiers` until its tokens expire.
 
 - **Every authn pepper can rotate as a `PepperRing`:** one active `Pepper` and up to two previous ones. A named pepper stores digests as `<id>:<hex>`; a bare `bytes` pepper keeps the bare hex. Lookups try every configured pepper, so stored rows keep working.
@@ -18,6 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`AuthnKernelConfig.webauthn_handle_key` keeps new passkey user handles and hinted-login decoys fixed while the challenge pepper rotates.** With login hints on, a challenge ring with a previous pepper and no handle key is refused at wiring.
 
 ### Changed
+
+- **The core needs `cryptography` 50 or later,** up from 44.0.1: the first release line whose wheels run ML-KEM and ML-DSA and compute an external mu incrementally. **Breaking** for an app that pins `cryptography` below 50: raise the pin to 50 or later.
 
 - **A token without a `kid` verifies under the one signer without a `kid`,** issuing or in `access_token_verifiers`, else under the issuing signer. **Breaking:** two signers sharing a `kid`, or two without one, now raise `configuration` when the access-token service is built; give each key its own `kid`.
 
@@ -28,6 +32,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **A passkey registration begun under a different user handle is refused,** with `webauthn_registration_failed`, once another passkey of the principal at that relying party is stored, revoked or not; begin it again to reuse the stored handle.
+
+### Security
+
+- **`LocalAsymmetricSigner` refuses an RSA key under 2048 bits,** raising `configuration` when it is built.
 
 ## [0.28.0] - 2026-12-05
 
