@@ -97,6 +97,8 @@ runs in. Either one refusing halts the run.
 - **Read from:** the URL's scheme, and whether an environment proxy (`HTTPS_PROXY` and the like)
   carries it. A request or redirect that leaves an admitted base URL is judged as its own leg,
   and so is a served-model request to another scheme, host or port.
+- **Scope guards:** a verifier or service factory that two runtimes share hands each runtime a
+  verifier or tenant client under that runtime's own guard.
 - **Undetermined:** an `https` leg over an httpx transport you injected, which forze did not build.
 - **Code exchange:** `exchange_authorization_code` (VK, Telegram) is a function your handler
   calls, not a client a step opens. Pass it `transport_guard=transport_guard_of(ctx.deps)`;

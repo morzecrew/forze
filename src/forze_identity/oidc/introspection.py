@@ -27,7 +27,7 @@ from forze.application.contracts.authn import (
 from forze.application.contracts.transport import TransportGuard, transport_guard_of
 from forze.application.execution import ExecutionContext
 from forze.base.exceptions import exc
-from forze.base.primitives import OnceCell, secure_token_urlsafe, utcnow
+from forze.base.primitives import secure_token_urlsafe, utcnow
 from forze.base.validators import require_bool_flags
 
 from .._transport import admit_url
@@ -298,12 +298,8 @@ class IntrospectionTokenVerifier(TokenVerifierPort):
     """Optional httpx transport override (inject :class:`httpx.MockTransport` in tests)."""
 
     transport_guard: TransportGuard | None = attrs.field(default=None, eq=False)
-    """The guard the leg is admitted with. ``None`` takes the one a factory binds with
-    :meth:`bind_transport_guard`, else reports and never refuses."""
-
-    _bound_guard: OnceCell[TransportGuard] = attrs.field(
-        factory=OnceCell, init=False, eq=False, repr=False
-    )
+    """The guard the leg is admitted with; ``None`` reports and never refuses. The factory hands
+    each scope a verifier carrying that scope's guard."""
 
     cache: TokenCache = attrs.field(
         eq=False,
@@ -316,8 +312,8 @@ class IntrospectionTokenVerifier(TokenVerifierPort):
             takes_self=True,
         ),
     )
-    """Active verdicts by token digest. One per verifier: the key is the token alone, so a cache
-    shared with another verifier would serve that verifier's verdicts here."""
+    """Active verdicts by token digest. One per config: the key is the token alone, so a cache
+    shared with a verifier of another config would serve that verifier's verdicts here."""
 
     # ....................... #
 
@@ -345,18 +341,11 @@ class IntrospectionTokenVerifier(TokenVerifierPort):
 
     # ....................... #
 
-    def bind_transport_guard(self, guard: TransportGuard) -> None:
-        """Admit legs with *guard* unless one was given at construction."""
-
-        self._bound_guard.set(guard)
-
-    # ....................... #
-
     async def _introspect(self, token: str) -> dict[str, Any]:
         verify = admit_url(
             self.config.endpoint,
             target="forze_identity:introspection",
-            guard=self.transport_guard or self._bound_guard.peek(),
+            guard=self.transport_guard,
             injected=self.transport is not None,
             driver_default=httpx.create_ssl_context,
         )
@@ -480,9 +469,9 @@ class IntrospectionTokenVerifier(TokenVerifierPort):
 @final
 @attrs.define(slots=True, kw_only=True, frozen=True)
 class ConfigurableIntrospectionVerifier:
-    """Build :class:`IntrospectionTokenVerifier` once and return it for every call.
+    """Build :class:`IntrospectionTokenVerifier` once and hand each call a copy under its scope's guard.
 
-    Built once so its verdict cache spans requests; wire this as the route's
+    Every copy shares the one verdict cache, so it spans requests; wire this as the route's
     ``TokenVerifierPort`` factory and do not reconstruct it per request.
     """
 
@@ -507,6 +496,6 @@ class ConfigurableIntrospectionVerifier:
         spec: AuthnSpec,
     ) -> TokenVerifierPort:
         _ = spec
-        self._verifier.bind_transport_guard(transport_guard_of(ctx.deps))
 
-        return self._verifier
+        # The scope's own guard admits its leg; the verdict cache stays the one built here.
+        return attrs.evolve(self._verifier, transport_guard=transport_guard_of(ctx.deps))

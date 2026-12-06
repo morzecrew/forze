@@ -432,11 +432,11 @@ def test_insecure_endpoint_refused(endpoint: str) -> None:
     assert caught.value.kind is ExceptionKind.CONFIGURATION
 
 
-def test_factory_builds_the_verifier_once() -> None:
+def test_every_call_shares_the_one_verdict_cache() -> None:
     factory = ConfigurableIntrospectionVerifier(config=_config())
     spec = AuthnSpec(name="api", enabled_methods=frozenset({"token"}))
 
     first = factory(MagicMock(), spec)
 
     assert isinstance(first, IntrospectionTokenVerifier)
-    assert factory(MagicMock(), spec) is first
+    assert factory(MagicMock(), spec).cache is first.cache

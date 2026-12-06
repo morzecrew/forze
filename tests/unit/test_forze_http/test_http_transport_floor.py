@@ -554,6 +554,30 @@ class TestRoutedTenants:
         assert routed.transport_guard is guard
         assert routed.leg_target == "http_service:ledger"
 
+    def test_a_later_scope_does_not_lend_an_earlier_one_its_guard(self) -> None:
+        def ctx(guard: TransportGuard) -> Any:
+            built = MagicMock()
+            built.deps.exists.return_value = True
+            built.deps.provide.side_effect = lambda key, **kwargs: {
+                "transport.guard": guard,
+            }.get(key.name, MagicMock())
+
+            return built
+
+        factory = ConfigurableHttpService(
+            config=HttpServiceConfig(tenant_aware=True, secret_ref_for_tenant={})
+        )
+        spec = MagicMock()
+        spec.name = "ledger"
+        enforcing, reporting = _enforcing(), TransportGuard()
+
+        reported = factory._resolve_client(ctx(reporting), spec)
+        enforced = factory._resolve_client(ctx(enforcing), spec)
+
+        assert isinstance(enforced, RoutedHttpClient)
+        assert enforced.transport_guard is enforcing
+        assert factory._resolve_client(ctx(reporting), spec) is reported
+
     async def test_a_tenant_service_on_the_shared_client_is_judged_under_the_client_s_target(
         self,
     ) -> None:

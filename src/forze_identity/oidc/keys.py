@@ -122,8 +122,8 @@ class JwksKeyProvider(SigningKeyProviderPort):
 
     transport_guard: TransportGuard | None = None
     """The guard the key-set leg is admitted with when the client is created, under
-    ``forze_identity:jwks``. ``None`` reports and never refuses; the OIDC verifier factory sets
-    the scope's."""
+    ``forze_identity:jwks``. ``None`` reports and never refuses; the OIDC verifier factory builds
+    a provider per scope guard."""
 
     # Non-init field to lazily create the client.
     _client: PyJWKClient | None = attrs.field(default=None, init=False)

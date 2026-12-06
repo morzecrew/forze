@@ -184,11 +184,62 @@ class TestAdmittedBeforeAnyRequest:
             preset=OidcIdpPreset(issuer=ISSUER, jwks_uri=f"{ISSUER}/certs", audience="api")
         )
 
-        factory(_ctx(guard), cast(AuthnSpec, None))
+        verifier = factory(_ctx(guard), cast(AuthnSpec, None))
 
-        provider = factory._verifier.key_provider
+        provider = verifier.key_provider
         assert isinstance(provider, JwksKeyProvider)
         assert provider.transport_guard is guard
+
+
+class TestAFactorySharedByTwoScopes:
+    """A factory two runtimes resolve hands each a verifier under its own scope's guard."""
+
+    @staticmethod
+    def _factories() -> list[Any]:
+        loopback = "http://127.0.0.1:1"
+
+        return [
+            ConfigurableIntrospectionVerifier(
+                config=IntrospectionConfig(
+                    endpoint=f"{loopback}/introspect",
+                    issuer=ISSUER,
+                    audience="api",
+                    client_auth=BasicClientAuth(client_id="rs", client_secret="rs-pass"),
+                )
+            ),
+            ConfigurableWhoamiVerifier(
+                config=WhoamiConfig(
+                    endpoint=f"{loopback}/whoami", issuer=ISSUER, credential_style="x_session_token"
+                )
+            ),
+        ]
+
+    @pytest.mark.parametrize("which", [0, 1], ids=["introspection", "whoami"])
+    async def test_a_later_scope_does_not_lend_an_earlier_one_its_guard(self, which: int) -> None:
+        factory = self._factories()[which]
+        enforced = factory(_ctx(_enforcing()), cast(AuthnSpec, None))
+        reporting = factory(_ctx(TransportGuard()), cast(AuthnSpec, None))
+
+        with pytest.raises(CoreException) as caught:
+            await enforced.verify_token(AccessTokenCredentials(token=CANARY))
+
+        assert caught.value.details["rules"] == [LOCAL_UNDECLARED]
+        # The verdict cache is still the factory's one.
+        assert enforced.cache is reporting.cache
+
+    def test_each_scope_s_key_set_client_is_admitted_under_its_own_guard(self) -> None:
+        factory = ConfigurableOidcIdpVerifier(
+            preset=OidcIdpPreset(issuer=ISSUER, jwks_uri="http://127.0.0.1:1/certs", audience="api")
+        )
+        reporting = factory(_ctx(TransportGuard()), cast(AuthnSpec, None))
+        enforced = factory(_ctx(_enforcing()), cast(AuthnSpec, None))
+
+        with pytest.raises(CoreException) as caught:
+            enforced.key_provider.get_signing_key("x.y.z")
+
+        assert caught.value.details["rules"] == [LOCAL_UNDECLARED]
+        # The same scope's guard gets the same verifier, and with it the same key-set cache.
+        assert factory(_ctx(TransportGuard()), cast(AuthnSpec, None)) is reporting
 
 
 class _Stop(BaseException):
