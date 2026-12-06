@@ -33,6 +33,7 @@ import typer
 
 from forze._logging import ForzeLogger
 from forze._version import __version__
+from forze_cli.loader import loading
 from forze_cli.schema import (
     EXIT_CONFIG,
     EXIT_USAGE,
@@ -116,20 +117,15 @@ def _registry_logs_dropped() -> Iterator[None]:
 
 def _frozen(ref: str) -> tuple[FrozenDepsRegistry, CryptoAssessment]:
     from forze.application.execution import DepsRegistry, FrozenDepsRegistry
-    from forze.base.exceptions import CoreException, ExceptionKind
 
     with _registry_logs_dropped():
         obj = _load(ref, "--deps", lambda o: isinstance(o, DepsRegistry | FrozenDepsRegistry))
 
+        # Freezing builds the modules and asks providers for their evidence: the application's
+        # code, reported as a load failure is.
         if isinstance(obj, DepsRegistry):
-            try:
+            with loading(f"Cannot freeze --deps {ref!r}", EXIT_CONFIG):
                 obj = obj.freeze()
-
-            except CoreException as error:
-                if error.kind is not ExceptionKind.CONFIGURATION:
-                    raise
-
-                _fail(f"Cannot freeze --deps {ref!r}: {error.summary}", EXIT_CONFIG)
 
     if not isinstance(obj, FrozenDepsRegistry):
         _fail(

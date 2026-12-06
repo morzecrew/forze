@@ -176,11 +176,14 @@ class TestRun:
 
         return runner.invoke(app, [*args, "--warm-s", "0", "--out", str(out), *extra])
 
-    def test_a_scenario_that_exits_exits_2_not_1(self, tmp_path: Path) -> None:
-        result = self._run("exiting_plan", tmp_path / "e.jsonl")
+    @pytest.mark.parametrize("plan", ["exiting_plan", "message_exiting_plan"])
+    def test_a_scenario_that_exits_exits_2_not_1(self, tmp_path: Path, plan: str) -> None:
+        result = self._run(plan, tmp_path / "e.jsonl")
 
         assert result.exit_code == 2, result.output
         assert "exited" in result.output
+        # sys.exit takes a message as readily as a number, so the status is never printed.
+        assert "planted-plan-password" not in result.output
 
     def test_refusals_raised_inside_a_task_group_are_refusals(self, tmp_path: Path) -> None:
         result = self._run("grouped_refusal_plan", tmp_path / "g.jsonl")

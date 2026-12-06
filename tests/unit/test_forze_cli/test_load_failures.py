@@ -40,6 +40,12 @@ _FAILING_SOURCES = {
     "syntax": (f"DSN = {_PLANTED!r} registry = 1\n", "SyntaxError"),
     "error-at-import": (f"raise KeyError({_PLANTED!r})\n", "KeyError"),
     "factory": (f"def registry():\n    raise RuntimeError({_PLANTED!r})\n", "RuntimeError"),
+    # An application that cannot configure itself may exit with a message, which Python prints.
+    "exit-at-import": (f"import sys\nsys.exit({_PLANTED!r})\n", "SystemExit"),
+    "exit-in-factory": (
+        f"import sys\ndef registry():\n    sys.exit({_PLANTED!r})\n",
+        "SystemExit",
+    ),
 }
 
 # The command line with ``{ref}`` for the target, and the exit code of a failed load.
@@ -80,7 +86,7 @@ def test_a_target_that_fails_to_load_prints_its_error_type_not_its_message(
 ) -> None:
     (args, code), (text, error_type) = command, source
 
-    if args[:2] == ["dst", "campaign"] and error_type == "RuntimeError":
+    if args[:2] == ["dst", "campaign"] and "def registry" in text:
         pytest.skip("a misuse corpus is a sequence, never called")
 
     ref = f"{_module(tmp_path, monkeypatch, text)}:registry"
@@ -112,6 +118,76 @@ def test_a_replayed_target_that_fails_to_load_is_named_by_its_error_type(
 
     assert result.exit_code == 1, result.output
     assert f"could not be loaded ({error_type})" in result.output
+    assert "planted-db-password" not in result.output
+
+
+@pytest.mark.parametrize(
+    ("raised", "error_type"),
+    [(f"RuntimeError({_PLANTED!r})", "RuntimeError"), (f"SystemExit({_PLANTED!r})", "SystemExit")],
+    ids=["error", "exit"],
+)
+def test_a_composition_that_fails_to_freeze_is_named_by_its_error_type(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, raised: str, error_type: str
+) -> None:
+    # Freezing asks every registered provider for its evidence: the application's own code.
+    text = (
+        "from forze.application.contracts.crypto import CryptoEvidenceSource\n"
+        "from forze.application.contracts.deps import DepKey, Deps\n"
+        "from forze.application.execution import DepsRegistry\n"
+        "class Reporter(CryptoEvidenceSource):\n"
+        "    def crypto_evidence(self):\n"
+        f"        raise {raised}\n"
+        "registry = DepsRegistry.from_deps(Deps.plain({DepKey('app.reporter'): Reporter()}))\n"
+    )
+    ref = f"{_module(tmp_path, monkeypatch, text)}:registry"
+
+    result = runner.invoke(app, ["crypto", "inventory", "--deps", ref, "--json"])
+
+    assert result.exit_code == 78, result.output
+    assert result.exception is None or isinstance(result.exception, SystemExit)
+    assert f"Cannot freeze --deps {ref!r}: {error_type}" in result.output
+    assert "planted-db-password" not in result.output
+
+
+def test_a_misuse_corpus_that_fails_to_iterate_is_named_by_its_error_type(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    text = f"class Corpus:\n    def __iter__(self):\n        raise RuntimeError({_PLANTED!r})\n"
+    ref = f"{_module(tmp_path, monkeypatch, text + 'registry = Corpus()\n')}:registry"
+
+    result = runner.invoke(app, ["dst", "campaign", ref])
+
+    assert result.exit_code == 78, result.output
+    assert f"Cannot load {ref!r}: RuntimeError" in result.output
+    assert "planted-db-password" not in result.output
+
+
+@pytest.mark.parametrize(
+    ("args", "code"),
+    [(["schema", "sql", "--deps", "{ref}"], 78), (["mock", "serve", "{ref}"], 1)],
+    ids=["schema-deps", "mock-app"],
+)
+def test_a_factory_whose_signature_fails_to_read_is_not_echoed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, args: list[str], code: int
+) -> None:
+    # Reading a factory's signature runs its ``__signature__``, which is the application's code.
+    text = (
+        "class Factory:\n"
+        "    @property\n"
+        "    def __signature__(self):\n"
+        f"        raise SystemExit({_PLANTED!r})\n"
+        "    def __call__(self):\n"
+        f"        raise RuntimeError({_PLANTED!r})\n"
+        "registry = Factory()\n"
+    )
+    ref = f"{_module(tmp_path, monkeypatch, text)}:registry"
+
+    result = runner.invoke(
+        app, [ref if arg == "{ref}" else arg for arg in args], env={"FORZE_MOCK_SERVER": "1"}
+    )
+
+    assert result.exit_code == code, result.output
+    assert result.exception is None or isinstance(result.exception, SystemExit)
     assert "planted-db-password" not in result.output
 
 

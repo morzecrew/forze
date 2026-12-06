@@ -15,7 +15,13 @@ import typer
 
 from forze.base.primitives import utcnow
 from forze_cli._compat import require_dst
-from forze_cli.loader import describe_load_failure, load_object, load_simulation
+from forze_cli.loader import (
+    APP_FAILURES,
+    describe_load_failure,
+    load_object,
+    load_simulation,
+    loading,
+)
 from forze_dst import PCTScheduler, RandomScheduler, SimulationConfig, Strategy
 from forze_dst.artifacts import (
     RegressionEntry,
@@ -69,12 +75,14 @@ def _loaded[T](load: Callable[[str], T], target: str) -> T:
     unless the loader or a configuration refused it, since a message can echo the app's
     configuration."""
 
-    try:
+    with loading(f"Cannot load {target!r}", 78):
         return load(target)
 
-    except Exception as error:
-        typer.echo(f"Cannot load {target!r}: {describe_load_failure(error)}", err=True)
-        raise typer.Exit(code=78) from None
+
+def _sequence(ref: str) -> list[Any]:
+    """The registry *ref* names, read whole: iterating it runs the application's code too."""
+
+    return list(load_object(ref))
 
 
 # ....................... #
@@ -369,7 +377,7 @@ def campaign(
 ) -> None:
     """Detection-time campaigns over a misuse corpus; print the survival/FP summary."""
 
-    mutants: list[MisuseMutant] = list(_loaded(load_object, corpus))
+    mutants: list[MisuseMutant] = _loaded(_sequence, corpus)
     campaign_records: list[CampaignRecord] = []
     for mutant in mutants:
         typer.echo(f"· {mutant.mutant_id} ({campaigns} campaigns × strategies)")
@@ -390,7 +398,7 @@ def campaign(
         explore = mutants[0].killing.explore
         if explore is None:
             raise typer.BadParameter("the corpus's first mutant carries no explore knobs")
-        control_registry: list[MisuseControl] = list(_loaded(load_object, controls))
+        control_registry: list[MisuseControl] = _loaded(_sequence, controls)
         for control in control_registry:
             typer.echo(f"· {control.control_id} ({fp_runs} runs × strategies)")
             fp_records.extend(
@@ -523,7 +531,7 @@ def replay(
     for app, group in grouped.items():
         try:
             sim = load_simulation(app)
-        except Exception as e:
+        except APP_FAILURES as e:
             # One unloadable target (renamed/moved app, typo) previously raised a raw traceback and
             # aborted every remaining seed. Report it, count its seeds as ERRORS (unverified, not
             # confirmed violations — non-zero exit either way), and keep replaying the other targets.

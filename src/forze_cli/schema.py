@@ -36,7 +36,7 @@ import typer
 
 from forze._version import __version__
 from forze_cli._compat import require_postgres
-from forze_cli.loader import bare_call_refusal, describe_load_failure, load_object
+from forze_cli.loader import bare_call_refusal, load_object, loading
 
 if TYPE_CHECKING:
     from forze.application.contracts.inventory import FrozenSpecRegistry, SpecRegistry
@@ -112,14 +112,8 @@ def _load(ref: str, flag: str, accepted: Callable[[object], bool]) -> object:
     summary, anything else by its type alone.
     """
 
-    def refused(error: Exception) -> NoReturn:
-        _fail(f"Cannot load {flag} {ref!r}: {describe_load_failure(error)}", EXIT_CONFIG)
-
-    try:
+    with loading(f"Cannot load {flag} {ref!r}", EXIT_CONFIG):
         obj = load_object(ref)
-
-    except Exception as error:
-        refused(error)
 
     if not callable(obj) or accepted(obj):
         return obj
@@ -133,11 +127,8 @@ def _load(ref: str, flag: str, accepted: Callable[[object], bool]) -> object:
             EXIT_CONFIG,
         )
 
-    try:
+    with loading(f"Cannot load {flag} {ref!r}", EXIT_CONFIG):
         return obj()
-
-    except Exception as error:
-        refused(error)
 
 
 # ....................... #

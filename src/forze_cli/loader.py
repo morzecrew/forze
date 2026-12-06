@@ -21,7 +21,11 @@ from __future__ import annotations
 import importlib
 import os
 import sys
-from typing import Any
+from collections.abc import Iterator
+from contextlib import contextmanager
+from typing import Any, Final
+
+import typer
 
 from forze.application.execution.operations.registry import FrozenOperationRegistry
 from forze_dst import Simulation
@@ -79,6 +83,28 @@ def describe_load_failure(error: BaseException) -> str:
         return f"{what} (no attribute {error.name!r})"
 
     return what
+
+
+APP_FAILURES: Final = (Exception, SystemExit)
+"""What the application's own code may raise while a command loads, builds or freezes its
+target. An application module may ``sys.exit`` when it cannot configure itself. An interrupt is
+left out, so it stays one."""
+
+
+@contextmanager
+def loading(what: str, code: int) -> Iterator[None]:
+    """Run the application's code that loads, builds or freezes a target. On any failure, print
+    *what* and :func:`describe_load_failure`'s wording of the failure on stderr, and exit *code*.
+
+    Keep the CLI's own exits out of the block: a ``typer.Exit`` is an :class:`Exception` too.
+    """
+
+    try:
+        yield
+
+    except APP_FAILURES as error:
+        typer.echo(f"{what}: {describe_load_failure(error)}", err=True)
+        raise typer.Exit(code) from None
 
 
 # ....................... #
@@ -161,9 +187,10 @@ def bare_call_refusal(target: object, *, unknown_refused: bool = False) -> TypeE
     # Nothing to check — a builtin with no signature, or a callable whose ``__signature__``
     # is itself unusable. Acquiring the signature and binding it are separate steps because
     # only the second one means "this needs arguments"; failing the first says nothing about
-    # the call, so it must not be reported as though it did.
-    except (TypeError, ValueError) as error:
-        return TypeError(f"its signature cannot be read: {error}") if unknown_refused else None
+    # the call, so it must not be reported as though it did. A ``__signature__`` is the
+    # application's code, so its failure is not echoed.
+    except APP_FAILURES:
+        return TypeError("its signature cannot be read") if unknown_refused else None
 
     try:
         signature.bind()

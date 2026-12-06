@@ -58,19 +58,13 @@ def _load(ref: str | None) -> OpsApp:
         )
         raise typer.Exit(EXIT_USAGE)
 
-    from forze_cli.loader import describe_load_failure, load_object
+    from forze_cli.loader import load_object, loading
 
-    try:
+    with loading(f"Cannot load the OpsApp {module}:{attr}", EXIT_CONFIG):
         target = load_object(f"{module}:{attr}")
 
         if callable(target) and not isinstance(target, OpsApp):
             target = target()
-
-    except Exception as error:
-        typer.echo(
-            f"Cannot load the OpsApp {module}:{attr}: {describe_load_failure(error)}", err=True
-        )
-        raise typer.Exit(EXIT_CONFIG) from None
 
     if not isinstance(target, OpsApp):
         typer.echo(

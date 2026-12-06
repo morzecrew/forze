@@ -20,7 +20,12 @@ import typer
 
 from forze.base.exceptions import CoreException
 from forze_cli._compat import require_load
-from forze_cli.loader import configuration_refusal, describe_load_failure, load_object
+from forze_cli.loader import (
+    APP_FAILURES,
+    configuration_refusal,
+    describe_load_failure,
+    load_object,
+)
 
 # ----------------------- #
 
@@ -140,12 +145,10 @@ def run_command(
         if callable(target) and not isinstance(target, LoadPlan):
             target = target()
 
-    except SystemExit as error:
-        _plan_failed(error, "the plan's module or factory")
-
     # A plan module or factory that builds a refused credential or profile is a refusal; any
-    # other failure is named by its type, since its message can echo the plan's configuration.
-    except Exception as error:
+    # other failure, an exit included, is named by its type, since its message or exit status
+    # can echo the plan's configuration.
+    except APP_FAILURES as error:
         if (summary := configuration_refusal(error)) is not None:
             typer.echo(f"refused: {summary}", err=True)
 
@@ -266,8 +269,9 @@ def _plan_failed(error: BaseException, where: str) -> NoReturn:
     The traceback has no locals: a plan's frames hold its principals' credentials.
     """
 
+    # Never the status: ``sys.exit`` takes a message as readily as a number.
     if isinstance(error, SystemExit):
-        typer.echo(f"{where} exited (status {error.code!r}); the run did not finish", err=True)
+        typer.echo(f"{where} exited; the run did not finish", err=True)
 
     else:
         traceback.print_exception(error, file=sys.stderr)
