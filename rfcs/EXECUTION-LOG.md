@@ -19118,7 +19118,7 @@ suite that was already checked; that would undo D-1058's ordering for the open.
   deployment may read v1 is policy". D-1051 takes that authority away for the wired AEAD's own
   v1 suites: a policy whose read set leaves them out cannot refuse them in P1. That is a departure
   from a `LOCKED` row, not a reading of it. Do not rely on D-1051's classification.
-- **Release A requirement relied on:** RFC 0098 §12, "Release A, compatible. Nothing a deployment
+- **Release A requirement relied on:** RFC 0098 §5.6 (Release plan), "Release A, compatible. Nothing a deployment
   stores changes, and every default stays", with its row 12: "No default changes silently".
   - Before this branch, a read set had no runtime effect (D-1051, `registry.py:267`), and a
     keyring always read its own AEAD's values.
