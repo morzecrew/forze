@@ -1301,6 +1301,16 @@ class Keyring:
         if key_id == self._previous_key_id_sync(tenant):
             return
 
+        # As on the async path, read the current key once more before refusing.
+        directory = self.directory
+
+        if isinstance(directory, SyncKeyDirectoryPort):
+            expected = directory.resolve_sync(tenant)
+            self._remember_key_ref(scope, expected)
+
+            if key_id == expected.key_id:
+                return
+
         raise _unauthorized()
 
     # ....................... #
@@ -1608,6 +1618,12 @@ class Keyring:
         # A KEK migration opens a read overlap: the scope's *previous* key stays
         # readable so a sweep can re-encrypt onto the current one. Writes never use it.
         if key_id == await self._previous_key_id(tenant):
+            return
+
+        # Read the current key once more before refusing: a cached answer can be out of
+        # date, and the directory can move a key to current between the two reads above.
+        # Only a key the directory names as current or previous is ever accepted.
+        if key_id == (await self._resolve_key_ref(tenant)).key_id:
             return
 
         raise _unauthorized()

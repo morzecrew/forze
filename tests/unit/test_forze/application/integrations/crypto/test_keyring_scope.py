@@ -66,6 +66,35 @@ class _RepointableDirectory:
         return self.key_ref
 
 
+@attrs.define(slots=True)
+class _RotatingDirectory:
+    """A directory naming a current and a previous key, both of which the test moves."""
+
+    current: KeyRef
+    previous: KeyRef | None = None
+    swap_on_previous: bool = False
+    """Swap the two keys inside the next previous-key read, between the reads of one check."""
+
+    def resolve_sync(self, tenant: TenantIdentity | None) -> KeyRef:
+        _ = tenant
+        return self.current
+
+    def resolve_previous_sync(self, tenant: TenantIdentity | None) -> KeyRef | None:
+        _ = tenant
+
+        if self.swap_on_previous and self.previous is not None:
+            self.swap_on_previous = False
+            self.current, self.previous = self.previous, self.current
+
+        return self.previous
+
+    async def resolve(self, tenant: TenantIdentity | None) -> KeyRef:
+        return self.resolve_sync(tenant)
+
+    async def resolve_previous(self, tenant: TenantIdentity | None) -> KeyRef | None:
+        return self.resolve_previous_sync(tenant)
+
+
 def _ring(directory=None, kms=None, **kw) -> Keyring:  # type: ignore[no-untyped-def]
     return Keyring(
         kms=kms or _CountingKms(),
@@ -363,6 +392,52 @@ async def test_an_unscoped_decrypt_still_checks_the_aad_and_the_suite() -> None:
 
 # ....................... #
 # rotation overlap, versions and suites in the cache keys
+
+
+async def _open(ring: Keyring, blob: bytes, path: str) -> bytes:
+    if path == "decrypt":
+        return await ring.decrypt(blob)
+
+    ring.ensure_unwrapped_sync([unpack_envelope(blob)])
+
+    return ring.decrypt_sync(blob)
+
+
+def _rotating_ring(directory: _RotatingDirectory, path: str) -> Keyring:
+    # The mock key backend computes, so the sync pre-pass checks the key id on the sync path.
+    return _ring(directory, MockKeyManagement() if path == "sync" else None)
+
+
+async def _sealed_under(key_id: str, plaintext: bytes) -> bytes:
+    return await _ring(StaticKeyDirectory(KeyRef(key_id=key_id))).encrypt(plaintext, tenant=None)
+
+
+@pytest.mark.parametrize("path", ["decrypt", "sync"])
+async def test_a_rotation_reaches_a_scope_whose_current_key_is_cached(path: str) -> None:
+    k1, k2 = KeyRef(key_id="k1"), KeyRef(key_id="k2")
+    directory = _RotatingDirectory(current=k1)
+    ring = _rotating_ring(directory, path)
+    old, new, other = [await _sealed_under(k, k.encode()) for k in ("k1", "k2", "k3")]
+
+    assert await ring.decrypt(old) == b"k1"  # caches k1 as the deployment's current key
+    directory.current, directory.previous = k2, k1
+
+    assert [await _open(ring, blob, path) for blob in (new, old)] == [b"k2", b"k1"]
+
+    with pytest.raises(CoreException) as refused:
+        await _open(ring, other, path)
+
+    assert _code(refused) == "core.crypto.key_id_unauthorized"
+
+
+@pytest.mark.parametrize("path", ["decrypt", "sync"])
+async def test_a_key_moved_to_current_between_the_reads_of_one_check_opens(path: str) -> None:
+    directory = _RotatingDirectory(current=KeyRef(key_id="k1"), previous=KeyRef(key_id="k2"))
+    ring = _rotating_ring(directory, path)
+    blob = await _sealed_under("k2", b"value")
+    directory.swap_on_previous = True  # the check reads k1 as current, then k1 as previous
+
+    assert await _open(ring, blob, path) == b"value"
 
 
 async def test_a_previous_key_opens_during_an_overlap_and_never_seals() -> None:

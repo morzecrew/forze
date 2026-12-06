@@ -29,6 +29,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A keyring reads the directory's current key again before it refuses an envelope's key id,** so a process that cached the old key before a rotation, or that read the directory while it moved a key, opens values under the key the directory now names.
+
 - **A TOTP check whose key is locked, revoked or unreachable raises that error,** not `totp_secret_unreadable`, which now means only a stored secret that does not open.
 
 ## [0.28.0] - 2026-12-05

@@ -14156,7 +14156,7 @@ behaviour change. P2's `DataKeyBudget` and P3 are not built, and every default i
 16 was the one `OPEN` row in P1's reach and is settled in D-701; row 8 is P2's. The one `LOCKED`
 row, row 1, was honored.
 
-**Drift count: 0.** Nineteen entries, D-700 to D-718: sixteen `spec-gap`, three `discovery`; D-711 to D-718 came from reviews of the PR. The
+**Drift count: 0.** Twenty entries, D-700 to D-719: sixteen `spec-gap`, four `discovery`; D-711 to D-719 came from reviews of the PR. The
 discoveries are row 16's answer, which the codec's call order decides (D-701), a series store
 that would have set rows aside on S2's new refusal (D-707), and a `Keyring` that attrs left
 unhashable, which the fork hook's `WeakSet` needs (D-708). The gap with the widest reach is S2's
@@ -14474,6 +14474,24 @@ no tenant, and a portability test matching the old refusal message.
 - **Class:** `spec-gap`.
 - **Proposed row:** none; §5.1's seeding sentence, amended as D-715 proposes, adds "expiring with
   the active key".
+
+## D-719 — A refusal reads the current key once more
+
+- **Touches:** S1–S2 (§5.2) and the key-id check, which predates this RFC: its tenant-to-key map
+  answered from cache, and the previous key was read in a second call.
+- **Built:** the check accepts a key id the directory names as current or previous. It tries the
+  cached current key, then the previous key; before refusing, it now reads the current key from
+  the directory once more and remembers it. A process that cached the current key before a
+  rotation opens the new key's values, and a key the directory moves from previous to current
+  between the two reads is accepted. A key the directory names as neither is still refused. The
+  sync check does the same through a synchronous directory, and an async-only one refuses as
+  before. A refusal now costs one more directory read.
+- **Evidence:** `test_keyring_scope.py::test_a_rotation_reaches_a_scope_whose_current_key_is_cached`
+  and `::test_a_key_moved_to_current_between_the_reads_of_one_check_opens`, each on `decrypt`
+  and on the sync pre-pass: all four red before the change with `key_id_unauthorized`. The first
+  also pins that a never-named key is refused. Raised by a review of the PR.
+- **Class:** `discovery`: the stale cached current key was there before this branch.
+- **Proposed row:** none.
 
 ## Close-out: `LOCKED` rows
 
