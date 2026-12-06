@@ -1403,12 +1403,13 @@ challenge stops working, and its API key or recovery code is refused.
 
 **Count what is left.** The digest is `refresh_digest` for sessions, `key_hash` for API keys,
 `token_digest` for invites, resets and challenges, and the `digest` of each entry in a recovery
-code set's `codes`. On Postgres, the live sessions under the pepper named `r1`, and the active
-API keys under the unnamed pepper, whose digests have no colon:
+code set's `codes`. On Postgres, the sessions under the pepper named `r1`, and the active API
+keys under the unnamed pepper, whose digests have no colon. A session counts until the purge
+deletes it, expired or rotated, since reuse detection still reads it:
 
 ```sql
 SELECT count(*) FROM app.authn_token_sessions
-WHERE refresh_digest LIKE 'r1:%' AND revoked_at IS NULL AND expires_at > now();
+WHERE refresh_digest LIKE 'r1:%';
 
 SELECT count(*) FROM app.authn_api_key_accounts
 WHERE key_hash NOT LIKE '%:%' AND is_active AND (expires_at IS NULL OR expires_at > now());
