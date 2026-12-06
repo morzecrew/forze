@@ -15889,9 +15889,9 @@ added eight more breaks, each of which failed a test.
 
 ---
 
-# Unit 75 · RFC 0100 P1 follow-up — the keyring reports its evidence
+# Unit 75 · RFC 0100 P1 follow-up — the keyring reports its evidence (#1116)
 
-Branch `feat/keyring-crypto-evidence`, after #1108 and #1112. These are the P1 pieces Unit 73
+Branch `feat/keyring-crypto-evidence`, PR #1116, after #1108 and #1112. These are the P1 pieces Unit 73
 moved until #1108 had rewritten `keyring.py` (D-831, D-852). `Keyring.crypto_evidence()` reports
 the keyring's two records and passes on its key backend's. `EnvelopeCipher.crypto_evidence()`
 reports a record for its own AEAD and passes on its backend's. `CryptoDepsModule` reports no
