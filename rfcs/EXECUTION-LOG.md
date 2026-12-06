@@ -14425,7 +14425,7 @@ behaviour change. P2's `DataKeyBudget` and P3 are not built, and every default i
 16 was the one `OPEN` row in P1's reach and is settled in D-701; row 8 is P2's. The one `LOCKED`
 row, row 1, was honored.
 
-**Drift count: 0.** Thirty entries, D-700 to D-729: twenty-four `spec-gap`, six `discovery`; D-711 to D-729 came from reviews of the PR. The
+**Drift count: 0.** Thirty-one entries, D-700 to D-730: twenty-five `spec-gap`, six `discovery`; D-711 to D-730 came from reviews of the PR. The
 discoveries are row 16's answer, which the codec's call order decides (D-701), a series store
 that would have set rows aside on S2's new refusal (D-707), and a `Keyring` that attrs left
 unhashable, which the fork hook's `WeakSet` needs (D-708). The gap with the widest reach is S2's
@@ -14947,6 +14947,24 @@ no tenant, and a portability test matching the old refusal message.
   by a review of the PR.
 - **Class:** `discovery`.
 - **Proposed row:** none; §5.5's map TTL already bounds it.
+
+## D-730 — Correction to D-724: the shared mark applies only to a scope with no entry
+
+- **Touches:** D-724, whose "nothing older is ever kept" reads as a claim across scopes. D-724 is
+  not edited.
+- **Built:** no code change. `_remember_key_ref` compares a lookup's start with the shared mark
+  only when its scope has no entry (`newest = self._forgotten if entry is None else
+  entry.started`). A scope that still holds an entry compares against that entry alone. So with
+  scope A holding an answer numbered 1 and another scope's answer numbered 3 evicted, A's lookup
+  numbered 2 is remembered although the mark is 3. That is right for A: an entry is replaced by
+  every later answer the scope remembers, so A's entry is its newest remembered answer, and no
+  answer of A's newer than 1 was dropped. The claim holds per scope: a scope never keeps an answer
+  older than its newest remembered or dropped one. The shared mark is a conservative bound for a
+  scope with no entry, not an ordering across scopes.
+- **Evidence:** the comparison in `_remember_key_ref`, and D-724's two tests, which each drop the
+  scope's own entry. Raised by a review of the PR.
+- **Class:** `spec-gap`.
+- **Proposed row:** none.
 
 ## Close-out: `LOCKED` rows
 
