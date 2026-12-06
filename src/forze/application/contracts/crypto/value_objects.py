@@ -1,8 +1,10 @@
-"""Crypto contract value objects: key references and data keys."""
+"""Crypto contract value objects: key references, key identities and data keys."""
 
 from typing import final
 
 import attrs
+
+from forze.base.crypto import CryptoPurpose
 
 # ----------------------- #
 
@@ -24,6 +26,46 @@ class KeyRef:
     version: str | None = None
     """Optional key version. ``None`` asks the backend for its current version on
     encrypt; on decrypt it is taken from the stored envelope."""
+
+
+# ....................... #
+
+
+@final
+@attrs.define(slots=True, frozen=True, kw_only=True)
+class KeyIdentity:
+    """The resolved, immutable name of one key version. Carries no key material.
+
+    :class:`KeyRef` stays the reference a caller asks for, aliases included; a
+    ``KeyIdentity`` is what resolving it yields, and what a persisted record, a cache key or
+    an authorization check names. An alias or "current" is resolved for issuance only and is
+    never persisted.
+
+    It names the key :attr:`key_id` names: a keyring's key-encryption key has purpose
+    ``key_wrap`` and the provider's wrapping algorithm or ``None``, never the data keys'
+    AEAD, which is a suite.
+    """
+
+    provider: str
+    """Backend namespace, such as ``aws-kms:<region>``, ``vault:<mount>`` or
+    ``local:<fingerprint>``."""
+
+    key_id: str
+    """Opaque provider id, or a content address for a key forze holds itself."""
+
+    version: str | None
+    """Immutable version. ``None`` only where the provider's ciphertext names its own
+    version."""
+
+    algorithm: str | None
+    """This key's own algorithm, in the lowercase primitive vocabulary suites use
+    (``aes-256-gcm``, ``ml-dsa-65``). ``None`` when the backend does not say."""
+
+    purpose: CryptoPurpose
+    """What the key is for. A key of one purpose is never used for another."""
+
+    scope: str | None
+    """Tenant id or trust-domain name; ``None`` for a deployment-wide key."""
 
 
 # ....................... #
