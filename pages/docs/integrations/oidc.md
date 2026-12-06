@@ -80,8 +80,14 @@ every issuer:
 - Discovery is construction-time only: an IdP outage can delay startup, never fail
   a request. It does not read algorithms from the document — pass `algorithms`
   yourself, so a remote file cannot widen the allowlist. It does trust the document
-  for endpoint locations, which may sit on other hosts than the issuer (Google's do);
-  when that trust is not acceptable, pin the endpoints by hand.
+  for endpoint locations, which may sit on other hosts than the issuer (Google's do).
+  When that trust is not acceptable, pass `allowed_endpoint_hosts={"idp.example", ...}`
+  to `OidcIdpPreset` or `from_issuer`: the JWKS URI and every endpoint in the
+  document must then sit on one of those hosts, compared without case or port (a
+  subdomain is another host), or the preset refuses to build with `configuration`.
+  The default, `None`, allows any host.
+- An IdP's signature algorithm is the IdP's to choose; `algorithms` only says which
+  of its algorithms you accept. Moving off a classical algorithm waits on the IdP.
 - Discovery, JWKS, introspection and whoami endpoints must be `https` (plain `http`
   only on a loopback host), and so must a vendor preset's token, JWKS and
   `public_info` endpoints. Discovery, introspection and whoami do not follow
@@ -111,7 +117,8 @@ every issuer:
   (`metadata_public`, admin-written), never from `traits`. `_forze.email` is not
   proof the user owns the address.
 - `JwksKeyProvider`'s `cache_ttl` and `timeout` are `timedelta`s. A key the IdP
-  removes from its JWKS stops verifying within `cache_ttl` (5 minutes by default).
+  removes from its JWKS stops verifying within `cache_ttl`, which is 5 minutes by
+  default and may lie between 1 second and 5 minutes.
   A JWKS that cannot be fetched past `cache_ttl` fails verification, and the fetch
   is retried at most every 30 s. `cache_keys` is deprecated and has no effect.
   Issuer and audience are required by default.

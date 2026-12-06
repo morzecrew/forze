@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Crypto suite and assurance types.** A fixed catalogue gives each forze construction and TLS group a suite id and a wire code; `KeyIdentity` names one resolved key version; `CryptoPolicy`, the report-mode `COMPATIBLE` preset and `assess()` judge evidence against requirements. Nothing is wired into a runtime yet.
 
+- **`OidcIdpPreset(allowed_endpoint_hosts=...)` pins where an IdP's endpoints may sit.** When set, the JWKS URI and every endpoint in the discovery document must be on a listed host, or the preset raises `configuration`. The default allows any host.
+
 - **`AuthnCookieCarrier` refuses a cookie a browser would drop.** A name and value over 4,096 bytes raise `configuration` (`authn_cookie_too_large`), and an access token whose header names an ML-DSA algorithm raises `authn_cookie_suite_refused`, before either cookie is set.
 
 - **Each passkey reports its algorithm.** `WebAuthnCredentialInfo` and `AuthnWebAuthnCredentialDTO` gain `alg`, the COSE id it was registered with. A registration refuses a COSE key over 4,096 bytes, and `SoftwareAuthenticator(algorithm=-49)` makes ML-DSA-65 passkeys for tests; -48 and -50 make the other sizes.
@@ -20,6 +22,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - **Every access token is parsed strictly before its signature is checked.** A token that is not ASCII is refused, as is one over `AccessTokenConfig.max_token_bytes` (8,192), with a padded segment, a repeated JSON member or a header member besides `alg`, `typ` and `kid`. **Breaking** for such tokens minted outside forze.
+
+- **`JwksKeyProvider.cache_ttl` is capped at 5 minutes.** A longer TTL raises `configuration`, so a key an IdP removes stops verifying within 5 minutes. **Breaking** for a provider built with a longer TTL: lower it.
 
 - **A token without a `kid` verifies under the one signer without a `kid`,** issuing or in `access_token_verifiers`, else under the issuing signer. **Breaking:** two signers sharing a `kid`, or two without one, now raise `configuration` when the access-token service is built; give each key its own `kid`.
 

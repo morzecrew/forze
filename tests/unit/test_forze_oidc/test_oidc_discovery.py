@@ -265,3 +265,62 @@ async def test_unusable_timeout_refused_before_any_request(timeout: float) -> No
 
     assert caught.value.kind is ExceptionKind.CONFIGURATION
     assert seen == []
+
+
+# ....................... #
+
+
+async def test_from_issuer_keeps_discovered_endpoints_on_allowed_hosts() -> None:
+    preset = await OidcIdpPreset.from_issuer(
+        ISSUER,
+        audience="a",
+        transport=_transport(),
+        allowed_endpoint_hosts={"idp.example"},
+    )
+
+    assert preset.allowed_endpoint_hosts == frozenset({"idp.example"})
+
+
+@pytest.mark.parametrize(
+    "field", ["jwks_uri", "introspection_endpoint", "token_endpoint", "userinfo_endpoint"]
+)
+async def test_a_discovered_endpoint_outside_allowed_endpoint_hosts_is_refused(
+    field: str,
+) -> None:
+    document = _document(**{field: "https://keys.elsewhere.example/x"})
+
+    with pytest.raises(CoreException) as caught:
+        await OidcIdpPreset.from_issuer(
+            ISSUER,
+            audience="a",
+            transport=_transport(document),
+            allowed_endpoint_hosts={"idp.example"},
+        )
+
+    assert caught.value.kind is ExceptionKind.CONFIGURATION
+    assert field in caught.value.summary
+    assert "elsewhere" not in caught.value.summary
+
+
+async def test_without_allowed_endpoint_hosts_any_host_is_accepted() -> None:
+    document = _document(jwks_uri="https://www.keys.example/certs")
+
+    preset = await OidcIdpPreset.from_issuer(ISSUER, audience="a", transport=_transport(document))
+
+    assert preset.allowed_endpoint_hosts is None
+    assert preset.jwks_uri == "https://www.keys.example/certs"
+
+
+def test_a_configured_jwks_uri_is_checked_beside_the_metadata() -> None:
+    metadata = OidcProviderMetadata(issuer=ISSUER, jwks_uri=f"{ISSUER}/certs")
+
+    with pytest.raises(CoreException) as caught:
+        OidcIdpPreset(
+            issuer=ISSUER,
+            jwks_uri="https://keys.elsewhere.example/certs",
+            audience="a",
+            metadata=metadata,
+            allowed_endpoint_hosts={"idp.example"},
+        )
+
+    assert "jwks_uri" in caught.value.summary
