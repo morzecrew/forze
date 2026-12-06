@@ -24,7 +24,22 @@ def policy_verify(guard: TransportGuard) -> ssl.SSLContext | None:
     return guard.policy.client_context(driver_default=httpx.create_ssl_context)
 
 
-def leg(url: str, *, target: str, guard: TransportGuard, injected: bool) -> TransportLeg:
-    """The leg to *url* from an httpx client, *injected* with a transport or built by forze."""
+def leg(
+    url: str,
+    *,
+    target: str,
+    guard: TransportGuard,
+    injected: bool,
+    proxied_schemes: frozenset[str] | None = None,
+) -> TransportLeg:
+    """The leg to *url* from an httpx client, *injected* with a transport or built by forze,
+    with the proxy schemes an open client kept (see :func:`url_leg`)."""
 
-    return url_leg(url, target=target, kind="http", policy=guard.policy, injected=injected)
+    return url_leg(
+        url,
+        target=target,
+        kind="http",
+        policy=guard.policy,
+        injected=injected,
+        proxied_schemes=proxied_schemes,
+    )

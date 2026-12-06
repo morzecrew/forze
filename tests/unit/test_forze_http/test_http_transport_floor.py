@@ -187,6 +187,31 @@ class TestTheClient:
 
 
 class TestDestinations:
+    async def test_a_destination_keeps_the_proxy_the_client_was_built_with(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from forze.application.contracts.transport import LocalLeg
+
+        local = LocalLeg(
+            target="forze_http:h", channel="loopback", reachable_by="this host", attested_by="test"
+        )
+        guard = _enforcing(local=(local,))
+        monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:9")
+        client = HttpClient()
+        await client.initialize(transport_guard=guard, transport_target="forze_http:h")
+        monkeypatch.delenv("HTTP_PROXY")
+
+        try:
+            # httpx still sends through the proxy it read when it was built.
+            with pytest.raises(CoreException) as caught:
+                await client.request("GET", "http://localhost:8123/x")
+
+        finally:
+            await client.close()
+
+        assert caught.value.details["target"] == "forze_http:h"
+        assert "plaintext transport" in caught.value.details["rules"]
+
     async def test_a_request_leaving_a_service_s_base_url_is_judged_under_the_client_s_target(
         self,
     ) -> None:

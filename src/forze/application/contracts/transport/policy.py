@@ -74,6 +74,12 @@ def is_loopback_host(host: str) -> bool:
         return False
 
 
+def env_proxied_schemes() -> frozenset[str]:
+    """The schemes :func:`env_proxy_set` holds for now, to keep with a client built now."""
+
+    return frozenset(scheme for scheme in ("http", "https") if env_proxy_set(scheme))
+
+
 def env_proxy_set(scheme: str) -> bool:
     """Whether an environment proxy (``HTTP_PROXY``, ``ALL_PROXY``, …) is set for *scheme*,
     which httpx's default ``trust_env``, and urllib's default opener, may send a request through.
@@ -318,6 +324,7 @@ def url_leg(
     kind: str,
     policy: TransportPolicy,
     injected: bool = False,
+    proxied_schemes: frozenset[str] | None = None,
 ) -> TransportLeg:
     """The leg to an ``http``/``https`` *url* over Python's ``ssl``, read without I/O.
 
@@ -334,6 +341,8 @@ def url_leg(
     :param kind: What the leg reaches.
     :param policy: The policy the leg is judged under.
     :param injected: Whether the client was handed a transport forze did not build.
+    :param proxied_schemes: The schemes an environment proxy carried when the client was built,
+        which it keeps; ``None`` reads the environment now, for a client about to be built.
     :returns: The leg, carrying the host and never the path, query or userinfo.
     """
 
@@ -345,7 +354,11 @@ def url_leg(
         scheme, host = "", None
 
     policy_context = not injected and policy.asks_for_context
-    proxied = not injected and scheme in ("http", "https") and env_proxy_set(scheme)
+    proxied = (
+        not injected
+        and scheme in ("http", "https")
+        and (env_proxy_set(scheme) if proxied_schemes is None else scheme in proxied_schemes)
+    )
     encrypted: bool | None = None
     verified: bool | None = None
     min_tls: TlsFloor | None = None

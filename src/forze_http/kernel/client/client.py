@@ -15,13 +15,17 @@ require_http()
 import attrs
 import httpx
 
-from forze.application.contracts.transport import DEFAULT_TRANSPORT_GUARD, TransportGuard
+from forze.application.contracts.transport import (
+    DEFAULT_TRANSPORT_GUARD,
+    TransportGuard,
+    env_proxied_schemes,
+)
 from forze.base.exceptions import exc
 from forze.base.exceptions._utils import reraise_mapped
 from forze.base.primitives import GuardedLifecycle, JsonDict
 
 from .._logger import logger
-from .cleartext import env_proxy_set, is_absolute_url
+from .cleartext import is_absolute_url
 from .errors import RETRY_AFTER_HEADERS_EXTENSION, exc_interceptor
 from .port import HttpClientPort
 from .transport import leg as transport_leg
@@ -313,7 +317,8 @@ class HttpClient(HttpClientPort):
     __client: httpx.AsyncClient | None = attrs.field(default=None, init=False)
     __transport: httpx.AsyncBaseTransport | None = attrs.field(default=None, init=False)
     __base_url: str | None = attrs.field(default=None, init=False)
-    __env_proxied: bool = attrs.field(default=False, init=False)
+    __proxied: frozenset[str] = attrs.field(factory=frozenset, init=False)
+    """The schemes an environment proxy carried when the client was built, which httpx keeps."""
     __max_response_bytes: int | None = attrs.field(default=None, init=False)
     __retry_after_headers: tuple[RetryAfterHeader, ...] = attrs.field(default=(), init=False)
     __default_headers: dict[str, str] = attrs.field(factory=dict, init=False)
@@ -345,7 +350,7 @@ class HttpClient(HttpClientPort):
         """Whether the open client was built with an environment ``http`` proxy, which httpx
         reads once, at construction: a later change to the environment does not move it."""
 
-        return self.__env_proxied
+        return "http" in self.__proxied
 
     # ....................... #
 
@@ -413,6 +418,8 @@ class HttpClient(HttpClientPort):
             self.__built_with = guard
             self.__target = transport_target
             self.__injected = transport is not None
+            # httpx reads the proxy environment once, here, and ignores it given a transport.
+            self.__proxied = frozenset() if transport is not None else env_proxied_schemes()
             self.__admitted = []
 
             if base_url is not None:
@@ -455,8 +462,6 @@ class HttpClient(HttpClientPort):
 
             self.__client = httpx.AsyncClient(**client_kwargs)
             self.__transport = transport
-            # httpx ignores environment proxies when it is handed a transport.
-            self.__env_proxied = transport is None and env_proxy_set("http")
             owned = True
             logger.trace("HTTP client connected", base_url=_redact_url(base_url))
 
@@ -482,7 +487,11 @@ class HttpClient(HttpClientPort):
             for url, target in legs:
                 transport_guard.admit(
                     transport_leg(
-                        url, target=target, guard=self.__built_with, injected=self.__injected
+                        url,
+                        target=target,
+                        guard=self.__built_with,
+                        injected=self.__injected,
+                        proxied_schemes=self.__proxied,
                     )
                 )
 
@@ -493,7 +502,13 @@ class HttpClient(HttpClientPort):
 
     def __admit(self, url: str, target: str) -> None:
         self.__guard.admit(
-            transport_leg(url, target=target, guard=self.__built_with, injected=self.__injected)
+            transport_leg(
+                url,
+                target=target,
+                guard=self.__built_with,
+                injected=self.__injected,
+                proxied_schemes=self.__proxied,
+            )
         )
         self.__admitted.append(url)
 
@@ -506,7 +521,11 @@ class HttpClient(HttpClientPort):
         # A destination of its own, judged under the client's target; not admitted for later.
         self.__guard.admit(
             transport_leg(
-                url, target=self.__target, guard=self.__built_with, injected=self.__injected
+                url,
+                target=self.__target,
+                guard=self.__built_with,
+                injected=self.__injected,
+                proxied_schemes=self.__proxied,
             )
         )
 
@@ -555,7 +574,7 @@ class HttpClient(HttpClientPort):
             self.__client = None
             self.__transport = None
             self.__base_url = None
-            self.__env_proxied = False
+            self.__proxied = frozenset()
             self.__admitted = []
             logger.trace("HTTP client closed")
 

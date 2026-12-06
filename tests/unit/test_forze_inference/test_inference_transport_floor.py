@@ -232,3 +232,32 @@ async def test_a_later_guard_judges_each_request_to_another_origin() -> None:
         await client.close()
 
     assert caught.value.details == {"target": "forze_inference:m", "rules": [LOCAL_UNDECLARED]}
+
+
+async def test_a_destination_keeps_the_proxy_the_client_was_built_with(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from forze.application.contracts.transport import LocalLeg
+
+    local = LocalLeg(
+        target="forze_inference:m", channel="loopback", reachable_by="this host", attested_by="test"
+    )
+    monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:9")
+    client = InferenceHttpClient()
+    await client.initialize(
+        "https://localhost:1",
+        transport_guard=_enforcing(local=(local,)),
+        transport_target="forze_inference:m",
+    )
+    monkeypatch.delenv("HTTP_PROXY")
+
+    try:
+        # httpx still sends through the proxy it read when it was built.
+        with pytest.raises(CoreException) as caught:
+            await client.post_json("http://127.0.0.1:9000/v1/score", {"x": 1})
+
+    finally:
+        await client.close()
+
+    assert caught.value.details["target"] == "forze_inference:m"
+    assert PLAINTEXT in caught.value.details["rules"]

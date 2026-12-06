@@ -16,6 +16,7 @@ from forze.application.contracts.transport import (
     DEFAULT_TRANSPORT_GUARD,
     TransportGuard,
     TransportLeg,
+    env_proxied_schemes,
     url_leg,
 )
 from forze.base.exceptions import exc
@@ -101,12 +102,23 @@ def _translate_status(status: int, body_bytes: int) -> Exception:
 
 
 def endpoint_leg(
-    base_url: str, *, target: str, guard: TransportGuard, injected: bool
+    base_url: str,
+    *,
+    target: str,
+    guard: TransportGuard,
+    injected: bool,
+    proxied_schemes: frozenset[str] | None = None,
 ) -> TransportLeg:
-    """The leg an endpoint client opens to *base_url*, read without I/O."""
+    """The leg an endpoint client opens to *base_url*, read without I/O, with the proxy schemes
+    an open client kept (see :func:`url_leg`)."""
 
     return url_leg(
-        base_url, target=target, kind="inference", policy=guard.policy, injected=injected
+        base_url,
+        target=target,
+        kind="inference",
+        policy=guard.policy,
+        injected=injected,
+        proxied_schemes=proxied_schemes,
     )
 
 
@@ -130,6 +142,8 @@ class InferenceHttpClient(InferenceHttpClientPort):
     """The guard whose policy the open client was built on, which a leg's facts follow."""
     __target: str = attrs.field(default="forze_inference:InferenceHttpClient", init=False)
     __injected: bool = attrs.field(default=False, init=False)
+    __proxied: frozenset[str] = attrs.field(factory=frozenset, init=False)
+    """The schemes an environment proxy carried when the client was built, which httpx keeps."""
 
     # ....................... #
 
@@ -179,6 +193,8 @@ class InferenceHttpClient(InferenceHttpClientPort):
             self.__guard = self.__built_with = guard
             self.__target = transport_target
             self.__injected = injected
+            # httpx reads the proxy environment once, as the client is built below.
+            self.__proxied = frozenset() if injected else env_proxied_schemes()
             client_kwargs: dict[str, Any] = {
                 "base_url": base_url,
                 "timeout": httpx.Timeout(timeout_s),
@@ -242,6 +258,7 @@ class InferenceHttpClient(InferenceHttpClientPort):
                     target=self.__target,
                     guard=self.__built_with,
                     injected=self.__injected,
+                    proxied_schemes=self.__proxied,
                 )
             )
 
