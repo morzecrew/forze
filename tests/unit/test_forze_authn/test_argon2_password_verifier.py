@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
 import pytest
+from argon2 import PasswordHasher
 
 from forze.application.contracts.authn import PasswordCredentials
 from forze.application.contracts.base import CountlessPage
@@ -83,6 +84,14 @@ def _old_params_hash(password: str) -> str:
     return old_svc.hash_password_sync(password)
 
 
+def _short_hash_and_salt(password: str) -> str:
+    """A hash with an 8-byte hash and salt, which ``PasswordConfig`` now refuses to make."""
+
+    return PasswordHasher(
+        time_cost=1, memory_cost=8192, parallelism=1, hash_len=8, salt_len=8
+    ).hash(password)
+
+
 def _assert_invalid_login(exc: BaseException) -> None:
     assert isinstance(exc, CoreException)
     assert exc.kind == ExceptionKind.AUTHENTICATION
@@ -152,9 +161,10 @@ async def test_valid_password_returns_assertion() -> None:
 
 
 @pytest.mark.asyncio
-async def test_outdated_hash_is_rehashed_when_command_port_wired() -> None:
+@pytest.mark.parametrize("make_old_hash", [_old_params_hash, _short_hash_and_salt])
+async def test_outdated_hash_is_rehashed_when_command_port_wired(make_old_hash) -> None:  # type: ignore[no-untyped-def]
     pwd = PasswordService(config=_slow_password_config())
-    old_hash = _old_params_hash("correct")
+    old_hash = make_old_hash("correct")
     account = _account(password_hash=old_hash)
     pa_cmd = _pa_cmd()
     verifier = _verifier(account=account, password_svc=pwd, pa_cmd=pa_cmd)
