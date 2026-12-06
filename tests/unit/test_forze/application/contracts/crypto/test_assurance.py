@@ -413,8 +413,8 @@ class TestMatching:
             assert _findings(_requirement(purpose=purpose)) == [expected]
 
     def test_reported_purposes_are_curated_per_release(self) -> None:
-        # A purpose joins only when every framework component using it reports; the key
-        # backends do not report yet.
+        # A purpose joins only when every framework component using it reports. key_wrap
+        # waits for the portability archive sealer, whose key backend no registry polls.
         assert frozenset({CryptoPurpose.KEM}) == REPORTED_PURPOSES
 
     def test_the_plaintext_requirement_judges_only_plaintext_decoders(self) -> None:

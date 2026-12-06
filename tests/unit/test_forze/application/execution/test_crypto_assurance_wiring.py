@@ -190,6 +190,13 @@ class TestTheFreezeCollectsEvidence:
         assert record.configured_suite == "fzsiv1/aes-256-siv"
         assert not record.synthetic
 
+    def test_a_key_wrap_requirement_nothing_matches_reads_unknown(self) -> None:
+        deps = Deps.plain({CryptoPolicyDepKey: _enforcing(_REMOTE_KEY_WRAP)})
+
+        assert [f.render() for f in DepsRegistry.from_deps(deps).freeze().posture_findings] == [
+            "crypto:key_wrap: unknown: no_reporter under crypto policy app/1"
+        ]
+
     def test_a_storage_requirement_reads_the_same_over_the_module_and_its_built_deps(
         self,
     ) -> None:
