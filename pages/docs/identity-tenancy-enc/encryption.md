@@ -34,10 +34,13 @@ the same key id and version, so a directory that repoints the version takes effe
 at the next seal. A synchronous seal cannot read the directory, so it takes the
 repoint at the next `warm`, which the field codec runs before each write; once a
 read has seen the new key, a synchronous seal before that `warm` raises
-`cipher_not_warm` rather than seal under the old one. Opening reuses an unwrapped key only for calls in the same scope:
-a tenant, or, with no tenant, the deployment, which opens only the key the directory
-resolves for no tenant and its previous key. `keyring.purge()` drops every cached
-key and lets work in flight finish with its key; `keyring.revoke()` drops them too
+`cipher_not_warm` rather than seal under the old one. Opening reuses an unwrapped
+key only for calls in the same scope: a tenant, or, with no tenant, the deployment,
+which opens only the key the directory resolves for no tenant and its previous key.
+The keyring remembers each scope's current key for as long as a cached data key, so
+a key the directory stops naming still opens until that TTL runs out, or until
+`purge()` or `revoke()`. `keyring.purge()` drops every cached key and lets work in
+flight finish with its key; `keyring.revoke()` drops them too
 and stops in-flight streams and decrypt snapshots at their next chunk or open with
 `core.crypto.key_revoked`. Both act on this process only, and both drop references
 rather than erase memory.

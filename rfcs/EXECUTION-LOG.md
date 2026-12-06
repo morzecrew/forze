@@ -14425,7 +14425,7 @@ behaviour change. P2's `DataKeyBudget` and P3 are not built, and every default i
 16 was the one `OPEN` row in P1's reach and is settled in D-701; row 8 is P2's. The one `LOCKED`
 row, row 1, was honored.
 
-**Drift count: 0.** Twenty-nine entries, D-700 to D-728: twenty-four `spec-gap`, five `discovery`; D-711 to D-728 came from reviews of the PR. The
+**Drift count: 0.** Thirty entries, D-700 to D-729: twenty-four `spec-gap`, six `discovery`; D-711 to D-729 came from reviews of the PR. The
 discoveries are row 16's answer, which the codec's call order decides (D-701), a series store
 that would have set rows aside on S2's new refusal (D-707), and a `Keyring` that attrs left
 unhashable, which the fork hook's `WeakSet` needs (D-708). The gap with the widest reach is S2's
@@ -14929,6 +14929,24 @@ no tenant, and a portability test matching the old refusal message.
   of the PR.
 - **Class:** `spec-gap`: D-723's rule named only `warm` for the port.
 - **Proposed row:** none; folds into D-723's §5.1 amendment.
+
+## D-729 — Correction to D-719: a remembered current key opens until it expires
+
+- **Touches:** D-719, whose "a key the directory names as neither is still refused" overstates
+  the check. D-719 is not edited.
+- **Built:** no code change. The check returns on a match with the scope's remembered current key
+  before it reads the directory or the previous key. That lookup lasts as long as a cached data
+  key: until its TTL runs out, or until `purge()` or `revoke()`, and with no TTL until one of
+  those. In that window, a value under a key the directory has moved out of current without
+  declaring it previous still opens. D-719's sentence holds only for a key the scope has not
+  remembered. This predates the RFC, and D-719's extra read does not widen it, since that read
+  runs only before a refusal. The encryption page now says so beside the deployment-scope rule.
+- **Evidence:** the path is `_authorize_key_id_value`'s first return, on `_known_key_ref`. A
+  scratch run confirmed it: remember k1, point the directory at k2 with no previous key, and a
+  `decrypt` of a k1 value still opens; after `purge()` it raises `key_id_unauthorized`. Raised
+  by a review of the PR.
+- **Class:** `discovery`.
+- **Proposed row:** none; §5.5's map TTL already bounds it.
 
 ## Close-out: `LOCKED` rows
 
