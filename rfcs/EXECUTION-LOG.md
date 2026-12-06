@@ -14555,9 +14555,9 @@ deployment configured before the field existed does, and fails.
 
 ---
 
-# Unit 73 · RFC 0100 P1 — crypto assurance wiring and the evidence ledger (#TBD)
+# Unit 73 · RFC 0100 P1 — crypto assurance wiring and the evidence ledger (#1112)
 
-Branch `feat/crypto-assurance-wiring`, PR #TBD. The second of §12's two P1 PRs: `CryptoPolicyDepKey`
+Branch `feat/crypto-assurance-wiring`, PR #1112. The second of §12's two P1 PRs: `CryptoPolicyDepKey`
 and `CryptoEvidenceDepKey`; `required_crypto` and `crypto_evidence()` on `CryptoDepsModule`; the
 freeze step that collects evidence, assesses it, keeps `FrozenDepsRegistry.crypto_assessment` and
 escalates findings; reporters on the AWS, Google Cloud, Yandex Cloud, local and lockable key
