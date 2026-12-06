@@ -1483,7 +1483,9 @@ A hash nobody logs in with keeps its old costs.
   `logout_by_refresh_token` operation, through
   `TokenLifecyclePort.revoke_tokens_by_refresh_token`). The access cookie expires
   first, so the refresh cookie's path must cover the logout route; `runtime_lifespan`
-  refuses to start otherwise.
+  refuses to start otherwise. A cookie a browser would drop, over 4,096 bytes with its
+  name, is refused with `authn_cookie_too_large`, and an ML-DSA access token with
+  `authn_cookie_suite_refused`: browsers stay on classical tokens.
 - Authorization is a sibling plane — `forze_identity.authz` (`AuthzDepsModule`).
 - The conceptual model (verify → resolve, resolver flavors) is in
   [Identity & access](../identity-tenancy-enc/identity.md); this page is the wiring.
