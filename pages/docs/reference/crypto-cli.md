@@ -15,10 +15,13 @@ forze crypto inventory --deps MODULE:ATTR [--specs MODULE:ATTR] [--retention FIL
 
 `--deps` names the application's `DepsRegistry` or `FrozenDepsRegistry`, or a callable taking no
 arguments that returns either. A `DepsRegistry` is frozen first, as the runtime freezes it, and
-the inventory reads what that freeze kept: the crypto evidence its providers reported, the
-findings of the policy registered under `CryptoPolicyDepKey`, and the crypto posture findings. It
-reads the same records whether the application is wired as modules or as the `Deps` they build.
-A `FrozenDepsRegistry` built by hand carries no assessment and is refused.
+the inventory reads what that freeze kept: the crypto evidence and posture findings its modules
+and providers reported, and the findings of the policy registered under `CryptoPolicyDepKey`.
+What registered providers report reads the same whether the application is wired as modules or as
+the `Deps` they build, and every forze component reports its crypto evidence that way. A deps
+module of your own that reports for itself is read only when it is passed as a module, since
+built `Deps` carry no module. A `FrozenDepsRegistry` built by hand carries no assessment and is
+refused.
 
 `--specs` names the application's `SpecRegistry` or `FrozenSpecRegistry`, or a callable taking no
 arguments that returns either. It adds a record for each sealed field set of each catalogued
