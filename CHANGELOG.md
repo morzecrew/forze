@@ -33,7 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **`DataKeyBudget` bounds a keyring's sealing and opening apart.** Pass it as `CryptoDepsModule(budget=...)`: `encrypt_max_uses` and `encrypt_ttl` retire an active data key; `decrypt_ttl` bounds opened keys. Defaults are unchanged; `max_dek_messages` and `dek_ttl_seconds` stay as aliases, refused beside `budget`.
 
-- **`DataKeyBudget(encrypt_max_bytes=...)` bounds the plaintext one data key seals.** A seal that would pass the bound takes a fresh key, and a single value longer than it is refused with `core.crypto.value_over_budget` before any KMS call. No bound by default.
+- **`DataKeyBudget(encrypt_max_bytes=...)` bounds the plaintext one data key seals.** A seal that would pass the bound takes a fresh key, readied by the write's warm, and a single value longer than it is refused with `core.crypto.value_over_budget` before any KMS call. No bound by default.
 
 - **`DataKeyBudget(stream_max_chunks=...)` bounds the chunks one stream seals.** `encrypt_stream` raises `core.crypto.value_over_budget` at the chunk past the bound, after the chunks before it went out. No bound by default.
 

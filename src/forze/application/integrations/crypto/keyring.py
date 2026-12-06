@@ -385,6 +385,10 @@ class _ActiveDataKey:
     own writes back may live: the longer of the two TTLs counted from the fill, the last time
     the key backend was asked (``None`` when either path has no TTL)."""
 
+    spare: "_ActiveDataKey | None" = attrs.field(default=None, repr=False)
+    """A fresh key a warm generated once a value within the byte bound might no longer fit
+    this one, for the synchronous seal it does not fit to take in its place."""
+
 
 # ....................... #
 
@@ -831,6 +835,49 @@ class Keyring:
 
     # ....................... #
 
+    def _retire(
+        self,
+        enc_key: _EncKey,
+        retired: _ActiveDataKey,
+        size: int,
+    ) -> _ActiveDataKey | None:
+        """Retire *retired*, and make its spare the active key if *size* bytes fit it.
+
+        :returns: The spare, now cached as the active key, or ``None`` when there is none
+            that fits.
+        """
+
+        self._n_budget_rotations += 1
+        del self._enc_cache[enc_key]
+        spare = retired.spare
+
+        if spare is None or not self._fits(spare, size):
+            return None
+
+        _lru_put(self._enc_cache, enc_key, spare, cap=self.enc_cache_max)
+
+        return spare
+
+    # ....................... #
+
+    def _needs_spare(self, active: _ActiveDataKey) -> bool:
+        """Whether a warm must leave *active* a spare: under a byte bound, once *active* has
+        sealed anything, a value within the bound may not fit it, and a synchronous seal that
+        cannot generate a key itself would then fail. A spare is never older than its key, so
+        it outlives the key's TTL and needs no check of its own here."""
+
+        return (
+            self._budget.encrypt_max_bytes is not None
+            and active.sealed > 0
+            and active.spare is None
+            and not (
+                isinstance(self.kms, SyncKeyManagementPort)
+                and isinstance(self.directory, SyncKeyDirectoryPort)
+            )
+        )
+
+    # ....................... #
+
     def _refuse_over_budget(self, size: int) -> None:
         """Refuse, before any key is looked up, a value no data key may seal whole."""
 
@@ -1238,9 +1285,10 @@ class Keyring:
         :attr:`budget`, so warming a key one use short of the limit
         still leaves room for the encrypt the warm was preparing for. It returns once a
         sync encrypt for *tenant* would hit, and runs once more if a purge, a revoke or a
-        TTL took what it filled meanwhile. It cannot know the size of the values to come: a
-        sync encrypt whose value would pass :attr:`DataKeyBudget.encrypt_max_bytes` retires
-        the key all the same.
+        TTL took what it filled meanwhile. It cannot know the size of the values to come, so
+        under :attr:`DataKeyBudget.encrypt_max_bytes`, once the key has sealed anything, it
+        also generates the next key, which the first sync encrypt the key cannot fit takes in
+        its place: a value within the bound never fails for want of a fresh key.
 
         :raises CoreException: ``unavailable`` ``core.crypto.cache_purged`` when its second
             run leaves no hit either.
@@ -1254,7 +1302,7 @@ class Keyring:
             key_ref = self._known_key_ref(scope)
             active = None if key_ref is None else _lru_get(self._enc_cache, self._enc_key(key_ref))
 
-            if active is not None and self._fits(active, 0):
+            if active is not None and self._fits(active, 0) and not self._needs_spare(active):
                 return
 
         raise _purged()
@@ -1319,8 +1367,9 @@ class Keyring:
         *and* a :class:`SyncKeyDirectoryPort` directory — the mock wiring), a cache
         miss is filled inline instead of raising, since generating the data key is
         pure computation. A real KMS never qualifies, so the pre-pass discipline is
-        unchanged in production: a key whose uses or bytes run out mid-batch raises
-        ``cipher_not_warm`` until the next :meth:`warm` there.
+        unchanged in production: a key whose uses run out mid-batch, or whose bytes run out
+        with no spare left from the last :meth:`warm`, raises ``cipher_not_warm`` until the
+        next :meth:`warm` there.
 
         :raises CoreException: ``validation`` ``core.crypto.value_over_budget`` when
             *plaintext* is longer than :attr:`DataKeyBudget.encrypt_max_bytes`.
@@ -1337,9 +1386,7 @@ class Keyring:
             active = _lru_get(self._enc_cache, enc_key)
 
             if active is not None and not self._fits(active, size):
-                self._n_budget_rotations += 1
-                del self._enc_cache[enc_key]
-                active = None
+                active = self._retire(enc_key, active, size)
 
         if active is None:
             active = self._fill_active_sync(tenant, size)
@@ -1496,14 +1543,13 @@ class Keyring:
         enc_key = self._enc_key(key_ref)
         cached = _lru_get(self._enc_cache, enc_key)
 
-        if cached is not None:
-            if self._fits(cached, size):
-                self._n_enc_hits += 1
-                self._seed(scope, cached)
-                return cached
+        if cached is not None and not self._fits(cached, size):
+            cached = self._retire(enc_key, cached, size)
 
-            self._n_budget_rotations += 1
-            del self._enc_cache[enc_key]
+        if cached is not None:
+            self._n_enc_hits += 1
+            self._seed(scope, cached)
+            return cached
 
         data_key = kms.generate_data_key_sync(key_ref)
         self._n_generated += 1
@@ -1665,10 +1711,10 @@ class Keyring:
 
         *consume* records that the caller will perform one encryption with the key, of
         *size* plaintext bytes: it reserves that use and those bytes, and bumps the cache-hit
-        metric. A cached key they would not fit is retired for a fresh one. :meth:`warm` passes
-        ``consume=False`` to prefetch without spending budget — a non-consuming
-        prefetch of a fresh key starts at ``uses=0`` so the encrypt it primes is
-        the one that counts.
+        metric. A cached key they would not fit is retired for its spare, or a fresh one.
+        :meth:`warm` passes ``consume=False`` to prefetch without spending budget — a
+        non-consuming prefetch of a fresh key starts at ``uses=0`` so the encrypt it primes is
+        the one that counts — and generates the spare a byte bound calls for.
 
         A fresh key seeds the decrypt cache under *scope*, the sealing call's. A
         :meth:`purge` while the KMS call is out leaves the key serving this call only, and
@@ -1685,19 +1731,18 @@ class Keyring:
 
             cached = _lru_get(self._enc_cache, enc_key)
 
-            if cached is not None:
-                if self._fits(cached, size):
-                    if consume:
-                        self._n_enc_hits += 1
-                        cached.uses += 1
-                        cached.sealed += size
+            if cached is not None and not self._fits(cached, size):
+                cached = self._retire(enc_key, cached, size)
 
-                    self._seed(scope, cached)
+            if cached is not None and (consume or not self._needs_spare(cached)):
+                if consume:
+                    self._n_enc_hits += 1
+                    cached.uses += 1
+                    cached.sealed += size
 
-                    return cached
+                self._seed(scope, cached)
 
-                self._n_budget_rotations += 1
-                del self._enc_cache[enc_key]
+                return cached
 
             generation = self._generation
 
@@ -1734,6 +1779,12 @@ class Keyring:
             if generation != self._generation:
                 self._n_fenced += 1
                 return active
+
+            # A warm readying the key after *cached*: it waits as the spare.
+            if cached is not None:
+                cached.spare = active
+                self._seed(scope, cached)
+                return cached
 
             _lru_put(self._enc_cache, enc_key, active, cap=self.enc_cache_max)
             self._seed(scope, active)

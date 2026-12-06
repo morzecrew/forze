@@ -30,7 +30,10 @@ within its `DataKeyBudget`, by default up to 2^20 seals per DEK with no TTL — 
 round-trip amortized over many values. The budget bounds sealing and opening apart:
 `encrypt_max_uses`, `encrypt_max_bytes` and `encrypt_ttl` retire an active DEK, and the
 next seal takes a fresh one; a single value longer than `encrypt_max_bytes` is refused
-with `core.crypto.value_over_budget`. A stream takes a DEK of its own, and
+with `core.crypto.value_over_budget`. Under a byte bound, the `warm` before each write
+also readies the next DEK once the current one has sealed anything, so a write whose
+values together fit one DEK never fails at the rotation; the backend is asked for each
+DEK a write or more early. A stream takes a DEK of its own, and
 `stream_max_chunks` refuses one at the chunk past it with the same code. `decrypt_ttl`
 bounds how long an unwrapped DEK, and each scope's resolved key, stays cached. Pass it as `CryptoDepsModule(budget=DataKeyBudget(...))`.
 `max_dek_messages` and `dek_ttl_seconds` remain as shorthands, and either one beside

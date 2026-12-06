@@ -33,9 +33,9 @@ from forze_kms.local import LocalKeyManagement
 _MASTER = {"cmk": b"\x07" * 32}
 
 
-def _ring(directory: Any = None, **kw: Any) -> Keyring:
+def _ring(directory: Any = None, kms: Any = None, **kw: Any) -> Keyring:
     return Keyring(
-        kms=LocalKeyManagement(dict(_MASTER)),
+        kms=kms if kms is not None else LocalKeyManagement(dict(_MASTER)),
         aead=AesGcmAead(),
         directory=directory if directory is not None else StaticKeyDirectory(KeyRef(key_id="cmk")),
         **kw,
@@ -304,6 +304,65 @@ async def test_a_value_longer_than_the_byte_bound_is_refused_before_any_kms_call
     assert refused.value.kind is ExceptionKind.VALIDATION
     assert refused.value.code == "core.crypto.value_over_budget"
     assert ring.stats().data_keys_generated == 0
+
+
+@attrs.define(slots=True)
+class _AsyncOnlyKms:
+    """The local key backend behind its async port only, as a real KMS is: a sync seal
+    cannot generate a key, and only a warm can."""
+
+    inner: LocalKeyManagement = attrs.field(factory=lambda: LocalKeyManagement(dict(_MASTER)))
+    generated: int = 0
+
+    async def generate_data_key(self, key_ref: KeyRef) -> Any:
+        self.generated += 1
+        return await self.inner.generate_data_key(key_ref)
+
+    async def unwrap_data_key(self, *, wrapped: bytes, key_ref: KeyRef) -> bytes:
+        return await self.inner.unwrap_data_key(wrapped=wrapped, key_ref=key_ref)
+
+
+async def test_a_warm_readies_the_next_key_so_no_sync_seal_within_the_byte_bound_fails() -> None:
+    kms = _AsyncOnlyKms()
+    ring = _ring(kms=kms, budget=DataKeyBudget(encrypt_max_bytes=10))
+    sizes = [10, 1, 9, 3, 8, 10, 2]
+    sealed: list[bytes] = []
+
+    for size in sizes:
+        await ring.warm(None)
+        sealed.append(ring.encrypt_sync(b"x" * size, tenant=None))
+
+    per_key: dict[bytes, int] = {}
+
+    for size, blob in zip(sizes, sealed, strict=True):
+        wrapped = unpack_envelope(blob).wrapped_dek
+        per_key[wrapped] = per_key.get(wrapped, 0) + size
+
+    assert list(per_key.values()) == [10, 10, 3, 8, 10, 2]  # none past the bound
+    assert ring.stats().budget_rotations == 5
+    assert kms.generated == 6  # one per key used, each readied by the warm before
+    assert [ring.decrypt_sync(blob) for blob in sealed] == [b"x" * size for size in sizes]
+
+
+async def test_a_warm_with_no_byte_bound_readies_no_second_key() -> None:
+    kms = _AsyncOnlyKms()
+    ring = _ring(kms=kms)
+
+    for _ in range(5):
+        await ring.warm(None)
+        ring.encrypt_sync(b"x", tenant=None)
+
+    assert kms.generated == 1
+
+
+async def test_a_warm_readies_no_second_key_where_a_sync_seal_generates_its_own() -> None:
+    ring = _ring(budget=DataKeyBudget(encrypt_max_bytes=10))
+
+    for size in (6, 1, 1):
+        await ring.warm(None)
+        ring.encrypt_sync(b"x" * size, tenant=None)
+
+    assert ring.stats().data_keys_generated == 1  # the local backend fills inline when due
 
 
 async def test_a_value_longer_than_the_byte_bound_reads_no_key() -> None:
