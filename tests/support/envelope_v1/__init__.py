@@ -233,10 +233,11 @@ async def _pieces(data: bytes) -> AsyncIterator[bytes]:
         yield data[i : i + 7]
 
 
-async def write(case: Case) -> bytes:
-    """Write *case* as the keyring does, with the fixed data key and nonces."""
+async def write(case: Case, **kw: Any) -> bytes:
+    """Write *case* as the keyring does, with the fixed data key and nonces; *kw* reaches the
+    keyring, such as a policy, which must change no byte written."""
 
-    ring = keyring(case)
+    ring = keyring(case, **kw)
 
     with bind_secret_entropy(FixedNonces()):
         if case.framing == "whole":

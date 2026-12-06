@@ -110,7 +110,12 @@ class CryptoDepsModule:
     ``CryptoEvidenceDepKey`` whose records expire after the policy's ``evidence_ttl``. In
     ``enforce`` mode every finding that does not pass is a wiring finding a production posture
     refuses; in ``report`` mode it is only logged. Independent of :attr:`required_reach` and of
-    every route's ``required_encryption``."""
+    every route's ``required_encryption``.
+
+    The keyring takes it too, as :attr:`Keyring.policy`: its read set decides which suites the
+    keyring opens, so values sealed under another framework AEAD read beside those of
+    :attr:`aead` once it permits them. With no policy the keyring reads :attr:`aead`'s suites
+    only."""
 
     # ....................... #
 
@@ -129,6 +134,7 @@ class CryptoDepsModule:
             enc_cache_max=self.enc_cache_max,
             dek_ttl_seconds=self.dek_ttl_seconds,
             max_chunk_size=self.max_chunk_size,
+            policy=self.required_crypto,
         )
 
         deps: dict[DepKey[Any], Any] = {

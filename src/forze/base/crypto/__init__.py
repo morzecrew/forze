@@ -28,9 +28,11 @@ from .ciphers import AesGcmAead, ChaCha20Poly1305Aead
 from .envelope import (
     ENVELOPE_B64_PREFIX,
     EncryptedEnvelope,
+    ParsedEnvelope,
     ensure_algorithm,
     is_envelope,
     pack_envelope,
+    parse_envelope,
     unpack_envelope,
 )
 from .suites import (
@@ -62,6 +64,7 @@ __all__ = [
     "ChunkedStreamReader",
     "EncryptedEnvelope",
     "KeyedAead",
+    "ParsedEnvelope",
     "bind_aead",
     "chunk_frame_stride",
     "ensure_algorithm",
@@ -70,6 +73,7 @@ __all__ = [
     "open_chunk",
     "pack_chunked_header",
     "pack_envelope",
+    "parse_envelope",
     "parse_frame",
     "seal_chunk",
     "unpack_chunked_header",

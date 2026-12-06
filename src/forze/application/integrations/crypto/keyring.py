@@ -44,6 +44,7 @@ import attrs
 from forze.application.contracts.crypto import (
     CryptoEvidence,
     CryptoKeyringStats,
+    CryptoPolicy,
     DataKeyBudget,
     KeyDirectoryPort,
     KeyDirectoryWithPrevious,
@@ -55,7 +56,7 @@ from forze.application.contracts.crypto import (
     SyncKeyManagementPort,
     key_backend_evidence,
 )
-from forze.application.contracts.crypto.cipher import aead_storage_evidence
+from forze.application.contracts.crypto.cipher import SuiteDispatch, aead_storage_evidence
 from forze.application.contracts.crypto.value_objects import _expiring_at_once
 from forze.application.contracts.tenancy import TenantIdentity
 from forze.base.crypto import (
@@ -69,7 +70,6 @@ from forze.base.crypto import (
     EncryptedEnvelope,
     KeyedAead,
     bind_aead,
-    ensure_algorithm,
     open_chunk,
     pack_chunked_header,
     pack_envelope,
@@ -110,8 +110,8 @@ def _scope(tenant: TenantIdentity | None) -> str | None:
 
 
 def _dec_key(scope: str | None, envelope: EncryptedEnvelope) -> _DecKey:
-    # The suite is the label the envelope records; ``ensure_algorithm`` checks it against
-    # the wired AEAD before any open.
+    # The suite part is the label the envelope records: the v1 table maps each whole-value
+    # label to one suite, and every path maps it there before it looks a key up.
     return (scope, envelope.key_id, envelope.key_version, envelope.alg, envelope.wrapped_dek)
 
 
@@ -244,16 +244,14 @@ class _FrozenFieldCipher:
     It holds the data keys of one scope, the one it was frozen under, and stops with
     ``core.crypto.key_revoked`` once its keyring is revoked."""
 
-    aead: Aead
-    """The AEAD, shared with the source keyring (stateless, thread-safe)."""
-
     ciphers: dict[_DecKey, KeyedAead] = attrs.field(repr=False)
     """Resolved data keys for this batch, by decrypt-cache key (scope included), each bound
     into its cipher (``repr`` suppressed — the values hold plaintext data keys). The ciphers
     are shared with the source keyring's cache entries; they keep no per-call state."""
 
     ring: "Keyring" = attrs.field(repr=False)
-    """The keyring it was frozen from; only its revocation fence is read."""
+    """The keyring it was frozen from; only its revocation fence and its suite dispatch, which
+    nothing changes, are read."""
 
     fence: int
     """The keyring's revocation fence when the snapshot was taken."""
@@ -307,7 +305,7 @@ class _FrozenFieldCipher:
         """Open *envelope* with a data key frozen under *tenant*'s scope (the deployment's
         when ``None``); a key frozen under another scope is a miss (``cipher_not_warm``)."""
 
-        ensure_algorithm(envelope, self.aead.algorithm)
+        self.ring._suites.aead_for(envelope.alg, chunked=False)
         self.ring._check_fence(self.fence)
         cipher = self.ciphers.get(_dec_key(_scope(tenant), envelope))
 
@@ -472,7 +470,7 @@ class _ChunkedStreamOpener:
     """
 
     aead: Aead
-    """Local authenticated cipher applied under each data key."""
+    """The AEAD of the suite the stream's header names."""
 
     _dek: bytes = attrs.field(repr=False, alias="dek")
     """Pre-unwrapped data key."""
@@ -548,7 +546,18 @@ class Keyring:
     default whatever this is set to. Raise it only to read objects written with a larger
     chunk."""
 
+    policy: CryptoPolicy | None = None
+    """The deployment's crypto policy, whose read set decides which suites this keyring opens:
+    each value is opened with the AEAD of the suite its header names, and a suite outside the
+    set is refused before any key lookup. ``None`` opens the suites of :attr:`aead` only, as
+    before. Writes always seal under :attr:`aead`. ``CryptoDepsModule`` passes its
+    ``required_crypto``."""
+
     # ....................... #
+
+    _suites: SuiteDispatch = attrs.field(init=False, repr=False)
+    """Which AEAD opens each suite this keyring may read, compiled from :attr:`aead` and
+    :attr:`policy` when it is built."""
 
     _budget: DataKeyBudget = attrs.field(init=False)
     """The budget in force: the one given, or the one its aliases describe."""
@@ -632,6 +641,8 @@ class Keyring:
                 f"got {self.max_chunk_size}",
                 code="core.crypto.chunked_bad_chunk_size",
             )
+
+        self._suites = SuiteDispatch(self.aead, self.policy)
 
         # A backend that can lock tells this keyring when it does, so no data key cached
         # here outlives the master keys it was unwrapped with.
@@ -1070,12 +1081,13 @@ class Keyring:
         lookup or KMS unwrap (confused-deputy guard): *tenant*'s current or previous key,
         or for ``None`` the deployment's — the key the directory resolves for no tenant,
         or its previous one. A value with no scope at all opens only through
-        :meth:`decrypt_unscoped`.
+        :meth:`decrypt_unscoped`. Before that, its suite is checked against :attr:`policy`,
+        and it is opened with that suite's AEAD alone.
         """
 
         envelope = unpack_envelope(blob)
-        ensure_algorithm(envelope, self.aead.algorithm)
-        cipher = await self._unwrap(envelope, tenant=tenant)
+        aead = self._suites.aead_for(envelope.alg, chunked=False)
+        cipher = await self._unwrap(envelope, aead, tenant=tenant)
 
         return cipher.open(nonce=envelope.nonce, ciphertext=envelope.ciphertext, aad=aad)
 
@@ -1093,12 +1105,12 @@ class Keyring:
 
         self._n_unscoped += 1
         envelope = unpack_envelope(blob)
-        ensure_algorithm(envelope, self.aead.algorithm)
+        aead = self._suites.aead_for(envelope.alg, chunked=False)
         key = _dec_key(_UNSCOPED, envelope)
-        cipher = await self._fill_dek(key, envelope, fence=self._fence)
+        cipher = await self._fill_dek(key, envelope, aead, fence=self._fence)
 
         if cipher is None:  # a revoke fenced the fill: unwrap once more
-            cipher = await self._fill_dek(key, envelope, fence=self._fence)
+            cipher = await self._fill_dek(key, envelope, aead, fence=self._fence)
 
         if cipher is None:
             raise _revoked()
@@ -1191,8 +1203,9 @@ class Keyring:
     ) -> AsyncIterator[bytes]:
         """Decrypt a chunked-AEAD stream, yielding plaintext one chunk at a time.
 
-        The header's key id is authorized against the call's scope (as in :meth:`decrypt`)
-        before the data key is unwrapped. A stream that ends without a terminating chunk
+        The header's suite is checked against :attr:`policy` and its key id authorized
+        against the call's scope (as in :meth:`decrypt`) before the data key is unwrapped,
+        and every chunk is opened with that suite's AEAD. A stream that ends without a terminating chunk
         (truncation) or carries trailing bytes after it is rejected, and one in flight when
         :meth:`revoke` runs raises ``core.crypto.key_revoked`` at its next chunk.
         """
@@ -1200,6 +1213,7 @@ class Keyring:
         fence = self._fence
         reader = ChunkedStreamReader(max_chunk_size=self.max_chunk_size)
         header: ChunkedHeader | None = None
+        aead: Aead | None = None
         dek: bytes | None = None
         index = 0
         seen_final = False
@@ -1213,13 +1227,7 @@ class Keyring:
                 if header is None:
                     continue
 
-                if header.alg != self.aead.algorithm:
-                    raise exc.validation(
-                        f"Stream was sealed with {header.alg!r} but the wired cipher is "
-                        f"{self.aead.algorithm!r}; the matching AEAD is required to decrypt it",
-                        code="core.crypto.algorithm_mismatch",
-                    )
-
+                aead = self._suites.aead_for(header.alg, chunked=True)
                 await self._authorize_key_id_value(header.key_id, tenant)
 
                 try:
@@ -1245,7 +1253,7 @@ class Keyring:
                 self._check_fence(fence)
 
                 yield open_chunk(
-                    self.aead,
+                    aead,  # type: ignore[arg-type]  # set once the header is parsed
                     key=dek,  # type: ignore[arg-type]  # set once the header is parsed
                     base_aad=aad,
                     index=index,
@@ -1291,14 +1299,7 @@ class Keyring:
 
         fence = self._fence
         header, header_len = unpack_chunked_header(header_bytes, max_chunk_size=self.max_chunk_size)
-
-        if header.alg != self.aead.algorithm:
-            raise exc.validation(
-                f"Stream was sealed with {header.alg!r} but the wired cipher is "
-                f"{self.aead.algorithm!r}; the matching AEAD is required to decrypt it",
-                code="core.crypto.algorithm_mismatch",
-            )
-
+        aead = self._suites.aead_for(header.alg, chunked=True)
         await self._authorize_key_id_value(header.key_id, tenant)
 
         try:
@@ -1315,7 +1316,7 @@ class Keyring:
         self._check_fence(fence)
 
         return _ChunkedStreamOpener(
-            aead=self.aead,
+            aead=aead,
             dek=dek,
             aad=aad,
             chunk_size=header.chunk_size,
@@ -1372,7 +1373,9 @@ class Keyring:
         the call's scope (as in :meth:`decrypt`) on hits and misses alike, and the keys
         are cached under that scope: a sync decrypt finds them only when it names the
         same one. It returns once every key is cached under that scope, and runs the batch
-        once more if a purge, a revoke or a TTL took any of them meanwhile.
+        once more if a purge, a revoke or a TTL took any of them meanwhile. Every envelope's
+        suite is checked against :attr:`policy` first, so a batch holding one the keyring may
+        not read is refused before any key check or KMS call.
 
         :raises CoreException: ``unavailable`` ``core.crypto.cache_purged`` when its second
             run leaves a key uncached too.
@@ -1380,14 +1383,15 @@ class Keyring:
 
         scope = _scope(tenant)
         batch = list(envelopes)
+        aeads = [self._suites.aead_for(envelope.alg, chunked=False) for envelope in batch]
 
         for _ in range(2):
-            for envelope in batch:
+            for envelope, aead in zip(batch, aeads, strict=True):
                 fence = self._fence
                 await self._authorize_key_id(envelope, tenant)
 
                 if self._cached_dek(_dec_key(scope, envelope)) is None:
-                    await self._unwrap(envelope, tenant=tenant, authorized_under=fence)
+                    await self._unwrap(envelope, aead, tenant=tenant, authorized_under=fence)
 
             if all(self._cached_dek(_dec_key(scope, e)) is not None for e in batch):
                 return
@@ -1497,10 +1501,11 @@ class Keyring:
         """:meth:`decrypt_sync` for an envelope the caller already parsed.
 
         Lets the field codec parse each stored value once and hand the result to both its
-        pre-pass and this open, instead of the keyring parsing the bytes a second time.
+        pre-pass and this open, instead of the keyring parsing the bytes a second time. The
+        envelope's suite is checked against :attr:`policy` before the cache is read.
         """
 
-        ensure_algorithm(envelope, self.aead.algorithm)
+        self._suites.aead_for(envelope.alg, chunked=False)
         cipher = self._cached_dek(_dec_key(_scope(tenant), envelope))
 
         if cipher is None:
@@ -1547,8 +1552,10 @@ class Keyring:
             return
 
         scope = _scope(tenant)
+        batch = list(envelopes)
+        aeads = [self._suites.aead_for(envelope.alg, chunked=False) for envelope in batch]
 
-        for envelope in envelopes:
+        for envelope, aead in zip(batch, aeads, strict=True):
             self._authorize_key_id_sync(envelope.key_id, tenant)
             key = _dec_key(scope, envelope)
 
@@ -1558,7 +1565,7 @@ class Keyring:
                     key_ref=KeyRef(key_id=envelope.key_id, version=envelope.key_version),
                 )
                 self._n_unwrapped += 1
-                self._store_dek(key, bind_aead(self.aead, dek))
+                self._store_dek(key, bind_aead(aead, dek))
 
     # ....................... #
 
@@ -1755,7 +1762,7 @@ class Keyring:
                 if cipher is not None:
                     ciphers[key] = cipher
 
-        return _FrozenFieldCipher(aead=self.aead, ciphers=ciphers, ring=self, fence=fence)
+        return _FrozenFieldCipher(ciphers=ciphers, ring=self, fence=fence)
 
     # ....................... #
 
@@ -1856,6 +1863,7 @@ class Keyring:
     async def _unwrap(
         self,
         envelope: EncryptedEnvelope,
+        aead: Aead,
         *,
         tenant: TenantIdentity | None,
         authorized_under: int | None = None,
@@ -1873,14 +1881,14 @@ class Keyring:
             await self._authorize_key_id(envelope, tenant)
 
         key = _dec_key(_scope(tenant), envelope)
-        cipher = await self._fill_dek(key, envelope, fence=fence)
+        cipher = await self._fill_dek(key, envelope, aead, fence=fence)
 
         if cipher is None:
             # A revoke landed while the key check or the KMS call was out: authorize and
             # unwrap once more, against the directory and the KMS as they now are.
             fence = self._fence
             await self._authorize_key_id(envelope, tenant)
-            cipher = await self._fill_dek(key, envelope, fence=fence)
+            cipher = await self._fill_dek(key, envelope, aead, fence=fence)
 
         if cipher is None:
             raise _revoked()
@@ -1893,10 +1901,12 @@ class Keyring:
         self,
         key: _DecKey,
         envelope: EncryptedEnvelope,
+        aead: Aead,
         *,
         fence: int,
     ) -> KeyedAead | None:
-        """The data key cached under *key*, unwrapped on a miss; ``None`` if a revoke fenced it.
+        """The data key cached under *key*, bound into *aead* (the AEAD of the envelope's
+        suite) on a miss; ``None`` if a revoke fenced it.
 
         *fence* is read before the caller checked the envelope's key id, so a revoke since
         then, by the time the fill holds its stripe or during the KMS call, drops it. A hit
@@ -1946,7 +1956,7 @@ class Keyring:
                 self._n_fenced += 1
                 return None
 
-            cipher = bind_aead(self.aead, dek)
+            cipher = bind_aead(aead, dek)
 
             if generation != self._generation:
                 self._n_fenced += 1
