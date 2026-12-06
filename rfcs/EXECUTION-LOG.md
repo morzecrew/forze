@@ -17789,3 +17789,41 @@ the first pass broke them (D-1016 to D-1018, D-1020, D-1023). With the fixes:
 
 **Drift count: 10.** Twenty-five entries, D-1000 to D-1024: fifteen `spec-gap`, ten `drift`.
 D-1024 extends D-1018 to the other four commands that load an app target.
+
+## D-1025 — An exit or a freeze failure while loading is named by its type
+
+- **Raised by a review of the PR.**
+- **Touches:** row 2 (`LOCKED`); D-1018; D-1024.
+- **Built:** D-1024's catch was `Exception`, and `SystemExit` is not one, so an app module or
+  factory calling `sys.exit("…")` reached Python, which printed the string, in every command
+  but `forze load run`. That one caught it and printed the status. `forze crypto inventory`
+  re-raised any failure but a configuration refusal from the freeze, which builds the modules
+  and asks each provider for its evidence, so a reporter's error printed its message and
+  traceback. Every place a command runs the app's code while it loads, builds or freezes the
+  target now goes through one context manager in the loader, `loading(what, code)`, over
+  `APP_FAILURES`: `Exception` and `SystemExit`, never `KeyboardInterrupt`. A `SystemExit` is
+  named by its type and its status is never printed. Thirteen sites: D-1024's eleven, the
+  freeze, and `dst campaign` reading its corpus whole, since iterating it runs app code too.
+  `dst replay` and `load run`, which word their own lines, catch `APP_FAILURES`. Two more
+  places run app code and were found by the same sweep. Reading a factory's signature runs its
+  `__signature__`, so any failure there now reads as a signature that cannot be read, without
+  its message. A scenario that exits during `load run` no longer prints its status either. A
+  configuration refusal still keeps its summary, which an app can raise too: that was M3's
+  decision and is unchanged.
+- **Evidence:** `test_load_failures.py::test_a_target_that_fails_to_load_prints_its_error_type_not_its_message`
+  (two exit sources, at import and in a factory: 48 cases, two skipped as a corpus is never
+  called),
+  `::test_a_replayed_target_that_fails_to_load_is_named_by_its_error_type`,
+  `::test_a_composition_that_fails_to_freeze_is_named_by_its_error_type` (a reporter raising
+  and exiting), `::test_a_misuse_corpus_that_fails_to_iterate_is_named_by_its_error_type`,
+  `::test_a_factory_whose_signature_fails_to_read_is_not_echoed`;
+  `test_load_command.py::TestRun::test_a_scenario_that_exits_exits_2_not_1`
+  (`message_exiting_plan`). Twenty-three new cases failed before the fix. Ten breaks, each
+  applied to the committed code, checked to have applied, run, and restored with
+  `git checkout --`. Each failed a test.
+- **Class:** `drift`. D-1024 named the class as every failure while loading, and caught only
+  `Exception` from loading alone.
+- **Proposed row:** none.
+
+**Drift count: 11.** Twenty-six entries, D-1000 to D-1025: fifteen `spec-gap`, eleven `drift`.
+D-1025 closes what D-1024 left: an exit, and the freeze.
