@@ -247,8 +247,11 @@ class FieldCipherPort(Protocol):
     ) -> bytes:
         """Encrypt synchronously against the warmed cache.
 
-        Seals under the key the tenant's last :meth:`warm` looked up, until the next
-        warm looks it up again.
+        Seals under the tenant's most recently remembered key lookup, which a
+        :meth:`warm`, an async encrypt or a decrypt's key check can refresh. When that key
+        has no usable active data key, as after a key check that found a repointed key, it
+        raises ``cipher_not_warm`` until the next :meth:`warm`, rather than seal under the
+        key it replaced.
 
         :raises CoreException: ``internal`` ``core.crypto.cipher_not_warm`` when
             the tenant's active data key has not been :meth:`warm`-ed.

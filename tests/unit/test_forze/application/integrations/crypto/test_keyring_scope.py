@@ -516,6 +516,25 @@ async def test_a_version_repoint_reaches_sync_seals_at_the_next_warm() -> None:
     assert _sync_version() == "v2"
 
 
+async def test_a_read_that_sees_a_repoint_leaves_sync_seals_cold_until_the_next_warm() -> None:
+    directory = _RepointableDirectory(KeyRef(key_id="k1"))
+    ring = _ring(directory)  # an async key backend: a sync seal cannot fill
+
+    await ring.warm(None)
+    assert unpack_envelope(ring.encrypt_sync(b"x", tenant=None)).key_id == "k1"
+
+    directory.key_ref = KeyRef(key_id="k2")
+    assert await ring.decrypt(await _sealed_under("k2", b"k2")) == b"k2"  # remembers k2
+
+    with pytest.raises(CoreException) as cold:
+        ring.encrypt_sync(b"x", tenant=None)  # never under k1 once k2 is known
+
+    assert _code(cold) == "core.crypto.cipher_not_warm"
+
+    await ring.warm(None)
+    assert unpack_envelope(ring.encrypt_sync(b"x", tenant=None)).key_id == "k2"
+
+
 async def test_an_envelope_naming_another_suite_misses_the_cached_entry() -> None:
     kms = _CountingKms()
     ring = _ring(kms=kms)

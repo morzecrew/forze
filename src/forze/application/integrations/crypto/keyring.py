@@ -1140,7 +1140,9 @@ class Keyring:
 
         Seals under the key the scope's last lookup found (a :meth:`warm`, an async seal or
         a key check), so a directory repoint reaches it at the next :meth:`warm`, which the
-        field codec runs before each encode. With a TTL the lookup also expires.
+        field codec runs before each encode. With a TTL the lookup also expires. A key check
+        that finds a repointed key remembers it with no active key behind it, so this raises
+        ``cipher_not_warm`` until that :meth:`warm` rather than seal under the replaced key.
 
         Under a fully synchronous key backend (a :class:`SyncKeyManagementPort` KMS
         *and* a :class:`SyncKeyDirectoryPort` directory — the mock wiring), a cache

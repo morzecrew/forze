@@ -14425,7 +14425,7 @@ behaviour change. P2's `DataKeyBudget` and P3 are not built, and every default i
 16 was the one `OPEN` row in P1's reach and is settled in D-701; row 8 is P2's. The one `LOCKED`
 row, row 1, was honored.
 
-**Drift count: 0.** Twenty-eight entries, D-700 to D-727: twenty-three `spec-gap`, five `discovery`; D-711 to D-727 came from reviews of the PR. The
+**Drift count: 0.** Twenty-nine entries, D-700 to D-728: twenty-four `spec-gap`, five `discovery`; D-711 to D-728 came from reviews of the PR. The
 discoveries are row 16's answer, which the codec's call order decides (D-701), a series store
 that would have set rows aside on S2's new refusal (D-707), and a `Keyring` that attrs left
 unhashable, which the fork hook's `WeakSet` needs (D-708). The gap with the widest reach is S2's
@@ -14911,6 +14911,24 @@ no tenant, and a portability test matching the old refusal message.
   refusal. Raised by a review of the PR.
 - **Class:** `spec-gap`.
 - **Proposed row:** none.
+
+## D-728 — A key check that sees a repoint leaves sync seals cold until the next warm
+
+- **Touches:** D-719 and D-723.
+- **Built:** no code change. Since D-719 a decrypt's key check that finds a repointed current key
+  remembers it. With an async-only KMS that key has no active data key yet, so `encrypt_sync` for
+  the scope raises `cipher_not_warm` until the next `warm`. This is kept on purpose. The
+  alternative, leaving the sealing lookup on the old key, would seal under a key the keyring
+  already knows is replaced. The field codec warms before every encode, so only a caller that
+  seals without warming meets it. The port's `encrypt_sync`, `Keyring.encrypt_sync` and the
+  encryption page now say that sync seals use the latest remembered lookup and need a new `warm`
+  when it has no usable active key.
+- **Evidence:** `test_keyring_scope.py::test_a_read_that_sees_a_repoint_leaves_sync_seals_cold_until_the_next_warm`
+  (warm under k1, repoint, open a k2 value, sync seal raises, warm, sync seal uses k2). It pins
+  the kept behaviour: a key check that does not remember the new key fails it. Raised by a review
+  of the PR.
+- **Class:** `spec-gap`: D-723's rule named only `warm` for the port.
+- **Proposed row:** none; folds into D-723's §5.1 amendment.
 
 ## Close-out: `LOCKED` rows
 
