@@ -24,6 +24,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from jwt import InvalidTokenError, PyJWKClient, PyJWKClientConnectionError, PyJWKClientError
 from jwt.algorithms import ECAlgorithm
 from packaging.requirements import Requirement
+from packaging.version import Version
 
 from forze.base.exceptions import CoreException, ExceptionKind
 from forze_identity.oidc.keys import JwksKeyProvider, StaticKeyProvider
@@ -371,5 +372,14 @@ class TestJwksRedirect:
             if requirement.name == "pyjwt"
         ]
 
+        floor = Version("2.15.0")
+
         assert specifiers
-        assert not any(specifier.contains("2.14.0") for specifier in specifiers)
+        # A lower bound at the floor or above, so no exclusion can leave an older release in.
+        assert all(
+            any(
+                clause.operator in (">=", ">", "==", "~=") and Version(clause.version) >= floor
+                for clause in specifier
+            )
+            for specifier in specifiers
+        )
