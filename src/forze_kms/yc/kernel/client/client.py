@@ -28,8 +28,10 @@ from yandex.cloud.kms.v1.symmetric_key_service_pb2 import (
 )
 from yandex.cloud.kms.v1.symmetric_key_service_pb2_grpc import SymmetricKeyServiceStub
 
+from forze.application.contracts.transport import DEFAULT_TRANSPORT_GUARD, TransportGuard
 from forze.base.exceptions import exc
 
+from .. import transport
 from .._logger import logger
 from .errors import exc_interceptor
 from .port import YcKmsClientPort
@@ -71,6 +73,8 @@ class YcKmsClient(YcKmsClientPort):
         oauth_token: str | None = None,
         service_account_key: Mapping[str, str] | None = None,
         config: YcKmsConfig | None = None,
+        transport_guard: TransportGuard | None = None,
+        transport_target: str = "forze_kms:YcKmsClient",
     ) -> None:
         """Build the long-lived Yandex Cloud KMS stub.
 
@@ -79,6 +83,12 @@ class YcKmsClient(YcKmsClientPort):
         *service_account_key* (the authorized-key JSON, whose IAM tokens the SDK
         refreshes). With none of them the SDK falls back to the instance metadata
         service (a Yandex Cloud VM / serverless runtime).
+
+        :param transport_guard: The guard the leg is admitted with before anything connects;
+            ``None`` reports and never refuses.
+        :param transport_target: The target the leg is judged under.
+        :raises CoreException: ``configuration``, code ``core.transport.refused``, when the
+            guard refuses the leg.
         """
 
         async with self.__init_lock:
@@ -86,6 +96,8 @@ class YcKmsClient(YcKmsClientPort):
                 return
 
             cfg = config if config is not None else YcKmsConfig()
+            guard = transport_guard or DEFAULT_TRANSPORT_GUARD
+            guard.admit(transport.leg(cfg.endpoint, target=transport_target))
             self.__request_timeout = cfg.request_timeout
 
             def _build() -> tuple[Any, Any, Any]:

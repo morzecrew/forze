@@ -235,6 +235,7 @@ The details stay on the exception for your code; a client sees none of them.
 
 ## Notes
 
+- **Transport floor.** Each service, tenant service and request leaving its base URL is judged under `http_service:<name>`; [HTTP](../running-in-prod/transport-security.md#http-identity-providers-and-served-models) lists what passes.
 - A service is either static (`base_url`) or per-tenant — `tenant_aware=True`
   forbids a static `base_url` (it comes from secrets) and requires
   `secret_ref_for_tenant`.

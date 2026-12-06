@@ -82,6 +82,7 @@ nav = [
         ] },
         { "Running in production" = [
             "running-in-prod/production-posture.md",
+            "running-in-prod/transport-security.md",
             "running-in-prod/deadlines.md",
             "running-in-prod/resilience.md",
             "running-in-prod/load-shedding.md",

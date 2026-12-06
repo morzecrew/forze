@@ -10,6 +10,7 @@ from forze.application.contracts.http import (
     HttpServiceSpec,
 )
 from forze.application.contracts.secrets import SecretsDepKey
+from forze.application.contracts.transport import transport_guard_of
 from forze.application.execution import ExecutionContext
 from forze.base.exceptions import exc
 from forze_http.adapters.http_service import HttpServiceAdapter
@@ -70,6 +71,10 @@ class ConfigurableHttpService(HttpServiceDepPort):
                     # the config's own cleartext check never sees one. The declaration
                     # travels with the client instead, and the check runs per tenant.
                     egress_sensitive=self.config.egress_sensitive,
+                    # One routed client per service, so its tenants' legs carry the
+                    # service's target, which an existing exemption already names.
+                    transport_guard=transport_guard_of(ctx.deps),
+                    transport_target=f"http_service:{spec.name}",
                 )
 
             return self._service_routed

@@ -19,10 +19,12 @@ from forze.application.contracts.authn import (
     TokenVerifierPort,
     VerifiedAssertion,
 )
+from forze.application.contracts.transport import TransportGuard, transport_guard_of
 from forze.application.execution import ExecutionContext
 from forze.base.exceptions import exc
-from forze.base.primitives import utcnow
+from forze.base.primitives import OnceCell, utcnow
 
+from .._transport import admit_url
 from ._cache import TokenCache
 from .claims import OidcClaimMapper
 from .discovery import require_https, require_timeout
@@ -176,6 +178,14 @@ class WhoamiSessionVerifier(TokenVerifierPort):
     transport: httpx.AsyncBaseTransport | None = attrs.field(default=None, eq=False)
     """Optional httpx transport override (inject :class:`httpx.MockTransport` in tests)."""
 
+    transport_guard: TransportGuard | None = attrs.field(default=None, eq=False)
+    """The guard the leg is admitted with. ``None`` takes the one a factory binds with
+    :meth:`bind_transport_guard`, else reports and never refuses."""
+
+    _bound_guard: OnceCell[TransportGuard] = attrs.field(
+        factory=OnceCell, init=False, eq=False, repr=False
+    )
+
     cache: TokenCache = attrs.field(
         eq=False,
         repr=False,
@@ -214,6 +224,13 @@ class WhoamiSessionVerifier(TokenVerifierPort):
 
     # ....................... #
 
+    def bind_transport_guard(self, guard: TransportGuard) -> None:
+        """Admit legs with *guard* unless one was given at construction."""
+
+        self._bound_guard.set(guard)
+
+    # ....................... #
+
     async def _whoami(self, token: str) -> dict[str, Any]:
         cfg = self.config
         headers = {"Accept": "application/json"}
@@ -227,7 +244,18 @@ class WhoamiSessionVerifier(TokenVerifierPort):
         # shortcut: a client per call, as the VK verifier and the code-exchange helpers do, so
         # a cache miss pays a TLS handshake; a lifecycle-closed client if miss latency matters.
         try:
-            async with httpx.AsyncClient(timeout=cfg.timeout, transport=self.transport) as client:
+            async with httpx.AsyncClient(
+                timeout=cfg.timeout,
+                transport=self.transport,
+                verify=admit_url(
+                    cfg.endpoint,
+                    target="forze_identity:whoami",
+                    guard=self.transport_guard or self._bound_guard.peek(),
+                    injected=self.transport is not None,
+                    driver_default=httpx.create_ssl_context,
+                )
+                or True,
+            ) as client:
                 response = await client.get(cfg.endpoint, headers=headers)
 
         except httpx.HTTPError as e:
@@ -347,5 +375,7 @@ class ConfigurableWhoamiVerifier:
         ctx: ExecutionContext,
         spec: AuthnSpec,
     ) -> TokenVerifierPort:
-        _ = ctx, spec
+        _ = spec
+        self._verifier.bind_transport_guard(transport_guard_of(ctx.deps))
+
         return self._verifier

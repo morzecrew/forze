@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 from typing import cast
+from unittest.mock import MagicMock
 
 import httpx
 import pytest
 
 from forze.application.contracts.authn import AccessTokenCredentials, AuthnSpec
+from forze.application.contracts.transport import DEFAULT_TRANSPORT_GUARD
 from forze.application.execution import ExecutionContext
 from forze.base.exceptions import CoreException, ExceptionKind
 from forze_identity.builtin.idp.vk import (
@@ -244,12 +246,16 @@ async def test_configurable_factory_builds_introspection_verifier() -> None:
     )
     factory = ConfigurableVkIdOidcVerifier(config=config)
 
+    ctx = MagicMock()
+    ctx.deps.exists.return_value = False
+
     verifier = factory(
-        cast(ExecutionContext, None),
+        cast(ExecutionContext, ctx),
         cast(AuthnSpec, None),
     )
 
     assert isinstance(verifier, VkPublicInfoTokenVerifier)
+    assert verifier.transport_guard is DEFAULT_TRANSPORT_GUARD
     assert verifier.client_id == "vk-app"
     assert verifier.public_info_url == config.public_info_endpoint
     assert verifier.issuer == config.issuer

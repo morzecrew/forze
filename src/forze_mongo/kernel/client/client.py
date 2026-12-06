@@ -38,9 +38,11 @@ from pymongo.asynchronous.database import AsyncDatabase
 from pymongo.asynchronous.mongo_client import AsyncMongoClient
 
 from forze.application.contracts.pools import ConnectionPoolStats
+from forze.application.contracts.transport import DEFAULT_TRANSPORT_GUARD, TransportGuard
 from forze.base.exceptions import exc
 from forze.base.primitives import JsonDict, driver_deadline_budget, monotonic
 
+from .. import transport
 from .._logger import logger
 from .errors import exc_interceptor
 from .port import MongoClientPort, MongoUpdate
@@ -307,6 +309,8 @@ class MongoClient(MongoClientPort):
 
     __init_lock: asyncio.Lock = attrs.field(factory=asyncio.Lock, init=False)
 
+    __guard: TransportGuard = attrs.field(default=DEFAULT_TRANSPORT_GUARD, init=False)
+
     # ....................... #
     # Lifecycle
 
@@ -316,14 +320,21 @@ class MongoClient(MongoClientPort):
         *,
         db_name: str,
         config: MongoConfig = MongoConfig(),
+        transport_guard: TransportGuard | None = None,
+        transport_target: str = "forze_mongo:MongoClient",
     ) -> None:
         """Create the client. Idempotent; later calls are no-ops. Concurrent
         calls serialize on an internal lock so only one coroutine performs the
-        setup.
+        setup. The leg is admitted before the client exists.
 
         :param uri: Mongo connection string.
         :param db_name: Default database name used by :meth:`db`.
         :param config: Client configuration.
+        :param transport_guard: The guard the leg is admitted with; ``None`` reports and never
+            refuses.
+        :param transport_target: The target the leg is judged under.
+        :raises CoreException: ``configuration``, code ``core.transport.refused``, when the
+            guard refuses the leg; or when *uri* does not parse, without its text.
         """
 
         async with self.__init_lock:
@@ -332,6 +343,10 @@ class MongoClient(MongoClientPort):
 
             if isinstance(uri, SecretStr):
                 uri = uri.get_secret_value()
+
+            guard = transport_guard or DEFAULT_TRANSPORT_GUARD
+            guard.admit(transport.leg(uri, target=transport_target))
+            self.__guard = guard
 
             self.__db_name = db_name
             self.__lazy_tx = config.lazy_transaction
@@ -358,12 +373,21 @@ class MongoClient(MongoClientPort):
                 # Always on, since listeners are fixed when the client is built: about 2 µs
                 # per operation, measured against a loopback find_one of about 195 µs.
                 event_listeners=[pool_events],
+                **transport.client_options(uri, guard.policy),
             )
             self.__pool_events = pool_events
             logger.trace("Mongo client connected", db=db_name)
 
             # Optionally force initial server selection early:
             # await self.health()
+
+    # ....................... #
+
+    @property
+    def transport_guard(self) -> TransportGuard:
+        """The guard the client's leg was admitted with, for a connection opened beside it."""
+
+        return self.__guard
 
     # ....................... #
 

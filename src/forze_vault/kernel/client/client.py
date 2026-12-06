@@ -21,9 +21,11 @@ from requests import PreparedRequest, Response
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
+from forze.application.contracts.transport import DEFAULT_TRANSPORT_GUARD, TransportGuard
 from forze.application.execution import WiringFinding
 from forze.base.exceptions import exc
 from forze.base.primitives import GuardedLifecycle, JsonDict
+from forze_vault.kernel import transport
 from forze_vault.kernel._logger import logger
 
 from ..._net import is_loopback
@@ -114,8 +116,31 @@ class VaultClient(VaultClientPort):
 
     # ....................... #
 
-    async def initialize(self) -> None:
+    async def initialize(
+        self,
+        *,
+        transport_guard: TransportGuard | None = None,
+        transport_target: str = "forze_vault:VaultClient",
+    ) -> None:
+        """Build the client and check its token, once; later calls do nothing.
+
+        :param transport_guard: The guard the leg is admitted with before anything connects;
+            ``None`` reports and never refuses.
+        :param transport_target: The target the leg is judged under.
+        :raises CoreException: ``configuration``, code ``core.transport.refused``, when the
+            guard refuses the leg.
+        """
+
         async def setup() -> None:
+            guard = transport_guard or DEFAULT_TRANSPORT_GUARD
+            guard.admit(
+                transport.leg(
+                    self.config.url,
+                    self.config.verify,
+                    policy=guard.policy,
+                    target=transport_target,
+                )
+            )
             self._client = await asyncio.to_thread(self._create_client)
 
             if self.config.renew_token:

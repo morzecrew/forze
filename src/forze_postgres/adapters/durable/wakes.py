@@ -12,9 +12,11 @@ from psycopg import sql
 from pydantic import SecretStr
 
 from forze.application.contracts.durable.function import DurableRunWake
-from forze.base.primitives import current_entropy_source
+from forze.application.contracts.transport import DEFAULT_TRANSPORT_GUARD, TransportGuard
+from forze.base.primitives import OnceCell, current_entropy_source
 from forze_postgres.adapters._logger import logger
 from forze_postgres.execution.deps.configs.durable import DURABLE_RUN_WAKE_CHANNEL
+from forze_postgres.kernel import transport
 from forze_postgres.kernel.client import RoutedPostgresClient
 
 # ----------------------- #
@@ -50,6 +52,24 @@ class PostgresDurableRunWakes:
     channel: str = DURABLE_RUN_WAKE_CHANNEL
     """The channel the run store announces on."""
 
+    transport_guard: TransportGuard | None = attrs.field(default=None, eq=False)
+    """The guard the connection is admitted with before it opens. ``None`` takes the one the
+    durable recovery step binds from the runtime, else reports and never refuses."""
+
+    transport_target: str = "forze_postgres:durable_wakes"
+    """The target the connection is judged under."""
+
+    _bound_guard: OnceCell[TransportGuard] = attrs.field(
+        factory=OnceCell, init=False, eq=False, repr=False
+    )
+
+    # ....................... #
+
+    def bind_transport_guard(self, guard: TransportGuard) -> None:
+        """Admit the connection with *guard* unless one was given at construction."""
+
+        self._bound_guard.set(guard)
+
     # ....................... #
 
     async def listen(self, wake: DurableRunWake) -> None:
@@ -57,6 +77,9 @@ class PostgresDurableRunWakes:
         ``wake(None)`` once listening; raise when the connection fails."""
 
         dsn = self.dsn.get_secret_value() if isinstance(self.dsn, SecretStr) else self.dsn
+        guard = self.transport_guard or self._bound_guard.peek() or DEFAULT_TRANSPORT_GUARD
+        dsn = transport.apply(dsn, guard.policy)
+        guard.admit(transport.leg(dsn, target=self.transport_target))
         tag = current_entropy_source().uuid4().hex[:6]
         # Postgres keeps the first 63 bytes of an application name.
         name = f"{LISTENER_PREFIX}{tag}:{socket.gethostname()}"[:63]
@@ -160,7 +183,13 @@ class RoutedPostgresDurableRunWakes:
         that could not connect included.
         """
 
-        source = PostgresDurableRunWakes(dsn=dsn, channel=self.channel)
+        # The routed client admitted this database's leg; the listener is judged as it was.
+        source = PostgresDurableRunWakes(
+            dsn=dsn,
+            channel=self.channel,
+            transport_guard=self.client.transport_guard or DEFAULT_TRANSPORT_GUARD,
+            transport_target=self.client.leg_target,
+        )
         backoff = _ROUTE_RETRY_FIRST
         # Only a first attempt that gets to listen starts quietly: one that failed first
         # left a gap nobody listened through, whether or not it ever listened.

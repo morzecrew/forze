@@ -1,0 +1,383 @@
+"""libpq legs: the facts read from a connection string and PG* variables, and where they are admitted."""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import timedelta
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
+from forze.application.contracts.secrets import PendingCredential, SecretRef, SecretVersion
+from forze.application.contracts.transport import (
+    CHAIN_OFF,
+    FLOOR_BELOW,
+    HOSTNAME_OFF,
+    PLAINTEXT,
+    TRANSPORT_REFUSED,
+    UNDETERMINED,
+    TlsFloor,
+    TransportGuard,
+    TransportPolicy,
+)
+from forze.application.contracts.transport import guard as guard_module
+from forze.application.execution import DepsRegistry, ExecutionRuntime
+from forze.base.exceptions import CoreException
+from forze_kits.integrations.durable import (
+    DurableFunctionRegistry,
+    DurableFunctionRunner,
+    durable_recovery_background_lifecycle_step,
+)
+from forze_mock import MockDepsModule, MockState
+from forze_postgres.adapters.durable.wakes import PostgresDurableRunWakes
+from forze_postgres.adapters.rotation_target import PostgresRotationTarget
+from forze_postgres.execution.lifecycle.pool import postgres_lifecycle_step
+from forze_postgres.kernel import transport
+from forze_postgres.kernel.client import PostgresClient, RoutedPostgresClient
+from forze_postgres.kernel.client import client as client_module
+
+# ----------------------- #
+
+_PG_ENV = (
+    "PGHOST",
+    "PGHOSTADDR",
+    "PGSSLMODE",
+    "PGSSLROOTCERT",
+    "PGSSLMINPROTOCOLVERSION",
+    "PGSERVICE",
+)
+
+
+@pytest.fixture(autouse=True)
+def _clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in _PG_ENV:
+        monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture
+def spy(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
+    logger = MagicMock()
+    monkeypatch.setattr(guard_module, "logger", logger)
+
+    return logger
+
+
+_ENFORCING = TransportGuard(policy=TransportPolicy(enforce=True), production=True)
+_PLAINTEXT = "postgresql://app:pw-5e1d@db-8812.example/app?sslmode=disable"
+
+
+def _facts(dsn: str) -> tuple[Any, ...]:
+    derived = transport.leg(dsn, target="forze_postgres:t")
+
+    return (
+        derived.channel,
+        derived.encrypted,
+        derived.verifies_chain,
+        derived.verifies_hostname,
+        derived.min_tls,
+    )
+
+
+# ....................... #
+
+
+class TestTheLeg:
+    @pytest.mark.parametrize(
+        ("dsn", "env", "facts", "rules"),
+        [
+            (
+                "postgresql://u@db.example/x",
+                {},
+                ("tcp", None, False, False, TlsFloor.TLS1_2),
+                (CHAIN_OFF, HOSTNAME_OFF, UNDETERMINED),
+            ),
+            ("host=db.example sslmode=disable", {}, ("tcp", False, None, None, None), (PLAINTEXT,)),
+            (
+                "host=db.example sslmode=require",
+                {},
+                ("tcp", True, None, False, TlsFloor.TLS1_2),
+                (HOSTNAME_OFF, UNDETERMINED),
+            ),
+            (
+                "host=db.example sslmode=verify-ca",
+                {},
+                ("tcp", True, True, False, TlsFloor.TLS1_2),
+                (HOSTNAME_OFF,),
+            ),
+            ("host=db.example sslmode=verify-full", {}, ("tcp", True, True, True, TlsFloor.TLS1_2), ()),
+            (
+                "host=db.example sslmode=verify-full ssl_min_protocol_version=TLSv1",
+                {},
+                ("tcp", True, True, True, TlsFloor.TLS1_0),
+                (FLOOR_BELOW,),
+            ),
+            (
+                "host=db.example",
+                {"PGSSLMODE": "verify-full", "PGSSLMINPROTOCOLVERSION": "TLSv1.3"},
+                ("tcp", True, True, True, TlsFloor.TLS1_3),
+                (),
+            ),
+            (
+                "host=db.example sslmode=disable",
+                {"PGSSLMODE": "verify-full"},
+                ("tcp", False, None, None, None),
+                (PLAINTEXT,),
+            ),
+            ("dbname=app", {"PGHOST": "db.example", "PGSSLMODE": "verify-full"}, ("tcp", True, True, True, TlsFloor.TLS1_2), ()),
+            ("host=/var/run/postgresql sslmode=verify-full", {}, ("unix", False, None, None, None), ()),
+            ("dbname=app", {}, ("unix", False, None, None, None), ()),
+            ("host=@pg sslmode=disable", {}, ("unix", False, None, None, None), ()),
+            ("host=localhost sslmode=disable", {}, ("loopback", False, None, None, None), ()),
+            (
+                "host=db.example hostaddr=127.0.0.1 sslmode=verify-full",
+                {},
+                ("loopback", True, True, True, TlsFloor.TLS1_2),
+                (),
+            ),
+            ("host=/tmp,db.example sslmode=disable", {}, ("tcp", False, None, None, None), (PLAINTEXT,)),
+            ("host=db.example sslmode=bogus", {}, ("tcp", None, None, None, TlsFloor.TLS1_2), (UNDETERMINED,)),
+            ("host=db.example service=prod", {}, ("tcp", None, None, None, None), (UNDETERMINED,)),
+            ("dbname=app", {"PGSERVICE": "prod"}, ("tcp", None, None, None, None), (UNDETERMINED,)),
+            ("host=db.example sslmode=verify-full service=prod", {}, ("tcp", True, True, True, None), (UNDETERMINED,)),
+        ],
+    )
+    def test_facts_and_findings(
+        self,
+        dsn: str,
+        env: dict[str, str],
+        facts: tuple[Any, ...],
+        rules: tuple[str, ...],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        for name, value in env.items():
+            monkeypatch.setenv(name, value)
+
+        assert _facts(dsn) == facts
+        assert TransportGuard().findings(transport.leg(dsn, target="forze_postgres:t")) == rules
+
+    @pytest.mark.parametrize(
+        ("dsn", "env", "facts", "rules"),
+        [
+            (
+                "host=sidecar,db.example hostaddr=127.0.0.1, sslmode=disable",
+                {},
+                ("tcp", False, None, None, None),
+                (PLAINTEXT,),
+            ),
+            (
+                "host=db.example hostaddr='' sslmode=disable",
+                {"PGHOSTADDR": "127.0.0.1"},
+                ("tcp", False, None, None, None),
+                (PLAINTEXT,),
+            ),
+            ("host='' sslmode=disable", {"PGHOST": "db.example"}, ("unix", False, None, None, None), ()),
+            ("host=/tmp,db.example sslmode=verify-full", {}, ("tcp", False, None, None, None), (PLAINTEXT,)),
+            ("host=,db.example sslmode=verify-full", {}, ("tcp", False, None, None, None), (PLAINTEXT,)),
+            (
+                "host=db.example,db2.example hostaddr=10.0.0.1,127.0.0.1 sslmode=verify-full",
+                {},
+                ("tcp", True, True, True, TlsFloor.TLS1_2),
+                (),
+            ),
+            (
+                "postgresql://db.example,%2Ftmp/app?sslmode=verify-full",
+                {},
+                ("tcp", False, None, None, None),
+                (PLAINTEXT,),
+            ),
+            # A service file may name a remote hostaddr for a loopback host.
+            ("host=localhost service=prod", {}, ("tcp", None, None, None, None), (UNDETERMINED,)),
+        ],
+        ids=["hostaddr-list", "explicit-empty-hostaddr", "explicit-empty-host", "socket-and-host", "default-and-host", "two-addresses", "uri-socket-and-host", "service-address"],
+    )
+    def test_each_host_is_judged_with_its_own_address(
+        self,
+        dsn: str,
+        env: dict[str, str],
+        facts: tuple[Any, ...],
+        rules: tuple[str, ...],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        for name, value in env.items():
+            monkeypatch.setenv(name, value)
+
+        assert _facts(dsn) == facts
+        assert TransportGuard().findings(transport.leg(dsn, target="forze_postgres:t")) == rules
+
+    def test_the_leg_carries_the_host_and_never_the_password(self) -> None:
+        derived = transport.leg(_PLAINTEXT, target="forze_postgres:t")
+
+        assert derived.host == "db-8812.example"
+        assert "pw-5e1d" not in repr(derived)
+
+    def test_a_string_that_does_not_parse_is_refused_without_its_text(self) -> None:
+        with pytest.raises(CoreException) as caught:
+            transport.leg("host=db password=se cret-71", target="forze_postgres:t")
+
+        assert "cret-71" not in caught.value.summary
+        assert caught.value.__cause__ is None
+        assert caught.value.__suppress_context__
+
+
+class TestTheFill:
+    def test_without_a_request_the_string_is_unchanged(self) -> None:
+        assert transport.apply(_PLAINTEXT, TransportPolicy()) is _PLAINTEXT
+
+    def test_a_ca_file_and_a_tls13_floor_fill_what_is_unset(self) -> None:
+        policy = TransportPolicy(ca_file="/etc/ca.pem", min_tls=TlsFloor.TLS1_3)
+
+        filled = transport.apply("host=db.example sslmode=verify-full", policy)
+
+        assert "sslrootcert=/etc/ca.pem" in filled
+        assert "ssl_min_protocol_version=TLSv1.3" in filled
+        assert _facts(filled)[-1] is TlsFloor.TLS1_3
+
+    @pytest.mark.parametrize(
+        ("dsn", "env"),
+        [
+            ("host=db.example sslrootcert=/own.pem ssl_min_protocol_version=TLSv1.2", {}),
+            ("host=db.example", {"PGSSLROOTCERT": "/own.pem", "PGSSLMINPROTOCOLVERSION": "TLSv1.2"}),
+            ("host=db.example service=prod", {}),
+        ],
+        ids=["string", "environment", "service"],
+    )
+    def test_what_the_deployment_set_or_may_set_is_kept(
+        self, dsn: str, env: dict[str, str], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        for name, value in env.items():
+            monkeypatch.setenv(name, value)
+
+        policy = TransportPolicy(ca_file="/etc/ca.pem", min_tls=TlsFloor.TLS1_3)
+
+        assert transport.apply(dsn, policy) == dsn
+
+    def test_a_weaker_floor_the_deployment_wrote_is_reported(self) -> None:
+        policy = TransportPolicy(min_tls=TlsFloor.TLS1_3)
+        dsn = transport.apply(
+            "host=db.example sslmode=verify-full ssl_min_protocol_version=TLSv1.2", policy
+        )
+
+        assert TransportGuard(policy=policy).findings(
+            transport.leg(dsn, target="forze_postgres:t")
+        ) == (FLOOR_BELOW,)
+
+
+# ....................... #
+
+
+class TestWhereItIsAdmitted:
+    async def test_a_refused_pool_is_never_built(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        built = MagicMock()
+        monkeypatch.setattr(client_module, "AsyncConnectionPool", built)
+
+        with pytest.raises(CoreException) as caught:
+            await PostgresClient().initialize(_PLAINTEXT, transport_guard=_ENFORCING)
+
+        assert caught.value.details == {
+            "target": "forze_postgres:PostgresClient",
+            "rules": [PLAINTEXT],
+        }
+        assert "pw-5e1d" not in repr(caught.value.details)
+        built.assert_not_called()
+
+    async def test_the_pool_opens_on_the_filled_string(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        built = MagicMock()
+        built.return_value.open = AsyncMock()
+        monkeypatch.setattr(client_module, "AsyncConnectionPool", built)
+        guard = TransportGuard(policy=TransportPolicy(ca_file="/etc/ca.pem"))
+        client = PostgresClient()
+
+        await client.initialize("host=db.example sslmode=verify-full", transport_guard=guard)
+
+        assert "sslrootcert=/etc/ca.pem" in built.call_args.kwargs["conninfo"]
+        assert client.transport_guard is guard
+
+    async def test_the_step_judges_under_its_own_name(self) -> None:
+        step = postgres_lifecycle_step("orders_db", dsn=_PLAINTEXT)
+        client = PostgresClient()
+        ctx = MagicMock()
+        ctx.deps.exists.return_value = True
+        ctx.deps.provide.side_effect = lambda key: _ENFORCING if key.name == "transport.guard" else client
+
+        with pytest.raises(CoreException) as caught:
+            await step.startup(ctx)
+
+        assert caught.value.details["target"] == "forze_postgres:orders_db"
+
+    def test_a_tenant_dsn_is_its_own_leg(self) -> None:
+        routed = RoutedPostgresClient(
+            secrets=MagicMock(),
+            secret_ref_for_tenant={},
+            tenant_provider=lambda: None,
+            transport_target="forze_postgres:tenants",
+        )
+
+        derived = routed.transport_leg(_PLAINTEXT)
+
+        assert derived.target == "forze_postgres:tenants"
+        assert TransportGuard().findings(derived) == (PLAINTEXT,)
+
+    async def test_the_rotation_verify_connection_is_judged_with_the_client_s_guard(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        connect = AsyncMock()
+        monkeypatch.setattr("psycopg.AsyncConnection.connect", connect)
+        secrets = MagicMock()
+        secrets.resolve_str = AsyncMock(return_value=_PLAINTEXT)
+        client = RoutedPostgresClient(
+            secrets=secrets, secret_ref_for_tenant={}, tenant_provider=lambda: None
+        )
+        await client.startup(transport_guard=_ENFORCING)
+        target = PostgresRotationTarget(secrets=secrets, client=client, role_pair=("app_a", "app_b"))
+
+        with pytest.raises(CoreException) as caught:
+            await target.verify(
+                None, PendingCredential(ref=SecretRef(path="db/pending"), version=SecretVersion(token="v2"))
+            )
+
+        assert caught.value.details["target"] == "forze_postgres:rotation_verify"
+        connect.assert_not_called()
+
+    async def test_the_wake_listener_is_judged_before_it_connects(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        connect = AsyncMock()
+        monkeypatch.setattr("psycopg.AsyncConnection.connect", connect)
+        wakes = PostgresDurableRunWakes(dsn=_PLAINTEXT)
+        wakes.bind_transport_guard(_ENFORCING)
+
+        with pytest.raises(CoreException) as caught:
+            await wakes.listen(lambda name: None)
+
+        assert caught.value.code == TRANSPORT_REFUSED
+        assert caught.value.details["target"] == "forze_postgres:durable_wakes"
+        connect.assert_not_called()
+
+    async def test_the_recovery_step_binds_the_runtime_s_guard_to_its_wake_source(self) -> None:
+        bound: list[TransportGuard] = []
+
+        class _Source:
+            def bind_transport_guard(self, guard: TransportGuard) -> None:
+                bound.append(guard)
+
+            async def listen(self, wake: Any) -> None:
+                await asyncio.Event().wait()
+
+        registry = DurableFunctionRegistry()
+        step = durable_recovery_background_lifecycle_step(
+            runner=DurableFunctionRunner(registry=registry),
+            interval=timedelta(hours=1),
+            wake=_Source(),
+        )
+        runtime = ExecutionRuntime(
+            deps=DepsRegistry.from_modules(MockDepsModule(state=MockState())).freeze()
+        )
+
+        async with runtime.scope():
+            ctx = runtime.get_context()
+            await step.startup(ctx)
+            await step.shutdown(ctx)
+
+        assert len(bound) == 1
+        assert isinstance(bound[0], TransportGuard)

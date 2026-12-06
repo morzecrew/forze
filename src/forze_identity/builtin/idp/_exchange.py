@@ -9,8 +9,11 @@ from typing import cast
 
 import httpx
 
+from forze.application.contracts.transport import TransportGuard
 from forze.base.exceptions import exc
 from forze.base.primitives import JsonDict
+
+from ..._transport import admit_url
 
 # ----------------------- #
 
@@ -23,6 +26,7 @@ async def oidc_code_exchange(
     provider: str,
     error_code: str,
     timeout: float,
+    transport_guard: TransportGuard | None = None,
 ) -> JsonDict:
     """POST an authorization-code exchange and return the validated JSON payload.
 
@@ -32,12 +36,22 @@ async def oidc_code_exchange(
     :param provider: Human-readable provider label used in error messages.
     :param error_code: Forze error code attached to every failure.
     :param timeout: Request timeout in seconds.
+    :param transport_guard: The guard the leg is admitted with, under
+        ``forze_identity:code_exchange``, before anything connects; ``None`` reports.
     :returns: The decoded JSON object payload.
     :raises CoreException: On transport failure, HTTP >= 400, or non-object JSON.
     """
 
+    verify = admit_url(
+        token_endpoint,
+        target="forze_identity:code_exchange",
+        guard=transport_guard,
+        injected=False,
+        driver_default=httpx.create_ssl_context,
+    )
+
     try:
-        async with httpx.AsyncClient(timeout=timeout) as client:
+        async with httpx.AsyncClient(timeout=timeout, verify=verify or True) as client:
             response = await client.post(token_endpoint, data=data, headers=headers)
 
     except httpx.HTTPError as e:

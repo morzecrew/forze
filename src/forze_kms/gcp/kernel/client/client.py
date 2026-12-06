@@ -26,11 +26,13 @@ from google.cloud.kms_v1.services.key_management_service.transports import (
 )
 from google.cloud.kms_v1.types import CryptoKey, CryptoKeyVersion
 
+from forze.application.contracts.transport import DEFAULT_TRANSPORT_GUARD, TransportGuard
 from forze.application.execution import WiringFinding
 from forze.base.exceptions import exc
 from forze.base.validators import require_bool_flags
 
 from .._logger import logger
+from ..transport import leg as transport_leg
 from .errors import exc_interceptor
 from .port import GcpKmsClientPort
 from .value_objects import GcpKmsConfig
@@ -127,6 +129,8 @@ class GcpKmsClient(GcpKmsClientPort):
         endpoint: str | None = None,
         credentials: Credentials | None = None,
         config: GcpKmsConfig | None = None,
+        transport_guard: TransportGuard | None = None,
+        transport_target: str = "forze_kms:GcpKmsClient",
     ) -> None:
         """Open the long-lived async KMS client.
 
@@ -137,6 +141,12 @@ class GcpKmsClient(GcpKmsClientPort):
         warning. Every other endpoint keeps TLS and credentials.
         *credentials* is an optional ``google.auth`` credentials object
         (``None`` = application-default); it is ignored on the emulator path.
+
+        :param transport_guard: The guard the leg is admitted with before anything connects;
+            ``None`` reports and never refuses.
+        :param transport_target: The target the leg is judged under.
+        :raises CoreException: ``configuration``, code ``core.transport.refused``, when the
+            guard refuses the leg.
         """
 
         async with self.__init_lock:
@@ -147,8 +157,11 @@ class GcpKmsClient(GcpKmsClientPort):
             self.__request_timeout = cfg.request_timeout
 
             local = endpoint is not None and _is_local_endpoint(endpoint)
+            emulator = endpoint is not None and (local or self.allow_insecure_emulator)
+            guard = transport_guard or DEFAULT_TRANSPORT_GUARD
+            guard.admit(transport_leg(endpoint, emulator=emulator, target=transport_target))
 
-            if endpoint is not None and (local or self.allow_insecure_emulator):
+            if endpoint is not None and emulator:
                 if not local:
                     logger.warning(
                         "gcp_kms.insecure_emulator",

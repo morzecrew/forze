@@ -21,6 +21,7 @@ from forze.application.contracts.durable.function import (
 )
 from forze.application.contracts.execution import LifecycleHook, LifecycleStep
 from forze.application.contracts.tenancy import TenantIdentity, require_tenant_global
+from forze.application.contracts.transport import transport_guard_of
 from forze.application.execution.background import (
     DEFAULT_STOP_GRACE_SECONDS,
     BackgroundLoopControl,
@@ -298,6 +299,12 @@ class _DurableRecoveryBackgroundStartup(LifecycleHook):
 
         # Resolved here, not at construction: the registry is complete once the app starts.
         self.claimable = self._resolve_claimable()
+
+        # A source that opens its own connection admits it with the runtime's transport guard.
+        bind = getattr(self.wake, "bind_transport_guard", None)
+
+        if bind is not None:
+            bind(transport_guard_of(ctx.deps))
 
         if self.claimable is not None:
             logger.info(
