@@ -40,7 +40,12 @@ from forze.application.contracts.graph import (
     GraphNodeSpec,
 )
 from forze.application.contracts.inventory import SpecRegistry
-from forze.application.execution import CryptoDepsModule, DepsRegistry, FrozenDepsRegistry
+from forze.application.execution import (
+    CryptoDepsModule,
+    DepsRegistry,
+    FrozenDepsRegistry,
+    WiringFinding,
+)
 from forze.base.crypto import ENVELOPE_B64_PREFIX
 from forze_cli.app import app
 from forze_kms.local import LocalKeyManagement
@@ -285,6 +290,31 @@ def test_a_requirement_nothing_matched_is_listed_at_the_top(
     assert document["findings"] == [
         {"requirement": "tokens", "status": "unknown", "reason": "no_reporter"}
     ]
+
+
+class _HttpConfig:
+    """A provider of the application's own whose config raises a posture finding of its own."""
+
+    def posture_findings(self) -> tuple[WiringFinding, ...]:
+        return (
+            WiringFinding(source="app_http", target="http:planted-route", rule="must be https"),
+        )
+
+
+def test_only_crypto_posture_findings_are_listed(monkeypatch: pytest.MonkeyPatch) -> None:
+    registry = DepsRegistry.from_modules(_keyring(kms=MockKeyManagement())).with_deps(
+        Deps.plain({DepKey[_HttpConfig]("app.http"): _HttpConfig()})
+    )
+    frozen = registry.freeze()
+
+    assert {f.source for f in frozen.posture_findings} == {"crypto", "app_http"}
+
+    document = _of(monkeypatch, registry)
+
+    assert document["posture_findings"] == [
+        {"target": "crypto:synthetic:crypto.kms", "exemptable": True}
+    ]
+    assert "planted-route" not in json.dumps(document)
 
 
 def test_legacy_allowances_and_crypto_posture_findings_are_listed(
