@@ -18,6 +18,9 @@ replaces or ends it. Logout revokes the session from the access cookie or, witho
 the refresh cookie, so the refresh cookie's path must cover the logout route;
 :func:`~forze_fastapi.middlewares.check_authn_cookie_paths` refuses either mistake at
 startup.
+
+Both cookies are refused, loudly, when a browser would drop them: a name and value over
+:data:`MAX_COOKIE_BYTES`, or an ML-DSA access token at any size.
 """
 
 from forze_fastapi._compat import require_fastapi
@@ -26,17 +29,61 @@ require_fastapi()
 
 # ....................... #
 
-from typing import Literal, final
+import base64
+import json
+from typing import Final, Literal, final
 
 import attrs
 from fastapi import Request, Response
 
+from forze.base.exceptions import exc
 from forze.base.validators import require_bool_flags
 from forze_kits.aggregates.authn import AuthnTokenResponseDTO
 
 # ----------------------- #
 
-__all__ = ["AuthnCookieCarrier"]
+__all__ = ["MAX_COOKIE_BYTES", "AuthnCookieCarrier"]
+
+MAX_COOKIE_BYTES: Final = 4096
+"""The longest name plus value a cookie may have, in bytes. A browser drops a longer cookie
+without telling the server, and every request after it is anonymous."""
+
+
+def _check_size(name: str, value: str) -> None:
+    if len(name.encode()) + len(value.encode()) > MAX_COOKIE_BYTES:
+        raise exc.configuration(
+            f"The {name!r} cookie is longer than {MAX_COOKIE_BYTES} bytes with its name, so a "
+            "browser would drop it",
+            code="authn_cookie_too_large",
+        )
+
+
+def _check_suite(name: str, value: str) -> None:
+    """Refuse an ML-DSA access token, which does not fit a cookie at ML-DSA-65 and leaves too
+    little room for claims at ML-DSA-44, and a compact JWS whose header cannot be read. A value
+    that is not three dot-separated segments carries no header and is not read."""
+
+    segments = value.split(".")
+
+    if len(segments) != 3:
+        return
+
+    try:
+        head = segments[0]
+        header = json.loads(base64.urlsafe_b64decode(head + "=" * (-len(head) % 4)))
+
+    except (ValueError, RecursionError):  # binascii.Error and UnicodeDecodeError included
+        header = None
+
+    alg = header.get("alg") if isinstance(header, dict) else None  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
+
+    if not isinstance(alg, str) or alg.startswith("ML-DSA"):
+        raise exc.configuration(
+            f"The {name!r} cookie would carry an access token whose suite cannot ride a "
+            "cookie: send ML-DSA tokens in the Authorization header, and browsers a "
+            "classical one",
+            code="authn_cookie_suite_refused",
+        )
 
 
 @final
@@ -100,8 +147,6 @@ class AuthnCookieCarrier:
         require_bool_flags(self, "secure", "strip_body_tokens")
 
         if self.samesite == "none" and not self.secure:
-            from forze.base.exceptions import exc
-
             raise exc.configuration(
                 "SameSite=None cookies require secure=True — browsers refuse them "
                 "over plain HTTP, which would silently drop the session.",
@@ -114,7 +159,19 @@ class AuthnCookieCarrier:
 
         Called on login, refresh **and** the tenant switch — a rotated refresh token
         overwrites its cookie, which is what makes single-use rotation work in cookie mode.
+
+        :raises CoreException: ``configuration``, before either cookie is set, naming the
+            cookie and never its value: ``authn_cookie_suite_refused`` for an access token
+            whose header names an ML-DSA ``alg`` or cannot be read; ``authn_cookie_too_large``
+            for a cookie whose name and value pass :data:`MAX_COOKIE_BYTES`.
         """
+
+        if tokens.access_token is not None:
+            _check_suite(self.access_cookie, tokens.access_token)
+            _check_size(self.access_cookie, tokens.access_token)
+
+        if tokens.refresh_token is not None:
+            _check_size(self.refresh_cookie, tokens.refresh_token)
 
         if tokens.access_token is not None:
             response.set_cookie(

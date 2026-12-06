@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Crypto suite and assurance types.** A fixed catalogue gives each forze construction and TLS group a suite id and a wire code; `KeyIdentity` names one resolved key version; `CryptoPolicy`, the report-mode `COMPATIBLE` preset and `assess()` judge evidence against requirements. Nothing is wired into a runtime yet.
 
+- **`AuthnCookieCarrier` refuses a cookie a browser would drop.** A name and value over 4,096 bytes raise `configuration` (`authn_cookie_too_large`), and an access token whose header names an ML-DSA algorithm raises `authn_cookie_suite_refused`, before either cookie is set.
+
 - **`Hs256Signer(kid=...)` lets an HS256 secret rotate with an overlap.** The `kid` goes in the token header and selects the secret on verify. Issue under a new `kid` and keep the old signer, without one, in `access_token_verifiers` until its tokens expire.
 
 ### Changed
