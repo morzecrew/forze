@@ -86,7 +86,8 @@ class ApiKeyService:
     # ....................... #
 
     def _mac(self, secret: bytes, key: str) -> bytes:
-        return hmac.new(secret, key.encode("utf-8"), hashlib.sha256).digest()
+        # ``surrogatepass``: a key with a lone surrogate digests to nothing stored, not an error.
+        return hmac.new(secret, key.encode("utf-8", "surrogatepass"), hashlib.sha256).digest()
 
     def calculate_key_digest(self, key: str) -> str:
         """The digest *key* is stored as, under the active pepper."""

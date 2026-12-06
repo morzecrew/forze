@@ -10,6 +10,7 @@ import pytest
 
 from forze.application.contracts.authn import ACT_CLAIM, ApiKeyCredentials
 from forze.application.contracts.authn.value_objects import VerifiedAssertion
+from forze.base.exceptions import CoreException, ExceptionKind
 from forze_identity.authn.domain.constants import ISSUER_FORZE_API_KEY
 from forze_identity.authn.domain.models.account import ReadApiKeyAccount
 from forze_identity.authn.services import ApiKeyConfig, ApiKeyService
@@ -66,3 +67,14 @@ class TestHmacApiKeyVerifier:
         assertion = await _verifier(_account()).verify_api_key(ApiKeyCredentials(key=_KEY))
 
         assert assertion.claims == {}
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("key", ["\ud800", "raw-\udfff-key"])
+    async def test_a_key_with_a_lone_surrogate_is_refused_as_unknown(self, key: str) -> None:
+        verifier = _verifier(_account())
+        verifier.ak_qry.find = AsyncMock(return_value=None)
+
+        with pytest.raises(CoreException) as refused:
+            await verifier.verify_api_key(ApiKeyCredentials(key=key))
+
+        assert refused.value.kind is ExceptionKind.AUTHENTICATION

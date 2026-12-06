@@ -222,6 +222,18 @@ async def test_inactive_or_unacceptable_verdict_is_one_authentication_shape(body
     assert caught.value.code == "invalid_oidc_token"
 
 
+@pytest.mark.parametrize("token", ["\ud800", "tok-\udfff", "jeton-é"])
+async def test_a_token_that_is_not_ascii_is_refused_without_a_request(token: str) -> None:
+    idp = Idp()
+
+    with pytest.raises(CoreException) as caught:
+        await _verifier(idp).verify_token(_creds(token))
+
+    assert caught.value.kind is ExceptionKind.AUTHENTICATION
+    assert caught.value.code == "invalid_oidc_token"
+    assert idp.requests == []
+
+
 async def test_missing_iss_takes_the_configured_issuer() -> None:
     assertion = await _verifier(Idp(_active(iss=None))).verify_token(_creds())
 
