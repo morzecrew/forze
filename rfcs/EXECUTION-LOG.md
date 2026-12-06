@@ -14156,7 +14156,7 @@ behaviour change. P2's `DataKeyBudget` and P3 are not built, and every default i
 16 was the one `OPEN` row in P1's reach and is settled in D-701; row 8 is P2's. The one `LOCKED`
 row, row 1, was honored.
 
-**Drift count: 0.** Twenty-two entries, D-700 to D-721: seventeen `spec-gap`, five `discovery`; D-711 to D-721 came from reviews of the PR. The
+**Drift count: 0.** Twenty-three entries, D-700 to D-722: eighteen `spec-gap`, five `discovery`; D-711 to D-722 came from reviews of the PR. The
 discoveries are row 16's answer, which the codec's call order decides (D-701), a series store
 that would have set rows aside on S2's new refusal (D-707), and a `Keyring` that attrs left
 unhashable, which the fork hook's `WeakSet` needs (D-708). The gap with the widest reach is S2's
@@ -14534,6 +14534,22 @@ no tenant, and a portability test matching the old refusal message.
 - **Class:** `spec-gap`.
 - **Proposed row:** fold into row 9 with D-714: a pre-pass runs at most twice, until the sync call
   it prepares would hit, then raises `core.crypto.cache_purged`. Row 10 names that error.
+
+## D-722 — The field-cipher port documents scoped opens
+
+- **Touches:** D-703 (`FieldCipherPort` unchanged) and the breaking CHANGELOG line on scoped sync
+  opens.
+- **Built:** `FieldCipherPort` keeps its tenantless sync signatures. Its docstring now documents
+  scoped opens. A cipher with a scoped decrypt cache takes `tenant=` on `decrypt_sync`,
+  `decrypt_envelope_sync` and `freeze_decryptor`. It finds a key only under the tenant
+  `ensure_unwrapped` ran under, and with no tenant it looks in the deployment's scope, so a
+  tenant's pre-pass followed by a tenantless open raises `cipher_not_warm`. `ensure_unwrapped`'s
+  `tenant` and `decrypt_sync` point to that rule.
+- **Evidence:** `test_keyring_scope.py::test_a_tenant_a_entry_never_answers_a_tenant_b_sync_open`
+  pins it: after tenant A's pre-pass, a tenantless sync open raises `cipher_not_warm`. Docs only.
+  Raised by a review of the PR.
+- **Class:** `spec-gap`: D-703 kept the port's signature and said nothing in its docs.
+- **Proposed row:** amend row 5: the port documents the keyword it does not declare.
 
 ## Close-out: `LOCKED` rows
 

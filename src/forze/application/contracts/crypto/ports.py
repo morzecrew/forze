@@ -199,6 +199,15 @@ class FieldCipherPort(Protocol):
 
     A sync call with a cold cache raises rather than blocking, surfacing a
     missing pre-pass as a wiring bug.
+
+    **Scoped opens.** The base sync opens take no tenant. A cipher whose decrypt cache
+    is keyed by scope, as the keyring's is, also takes ``tenant=`` on
+    :meth:`decrypt_sync`, on ``decrypt_envelope_sync`` and on ``freeze_decryptor``, and
+    finds a data key only when it names the tenant :meth:`ensure_unwrapped` ran under.
+    Such a call with no tenant looks in the deployment's scope, so after a tenant's
+    pre-pass it raises ``core.crypto.cipher_not_warm``. The field codec detects the
+    keyword and passes the pre-pass's tenant; a direct caller passes it too. A cipher
+    without the keyword keeps the signatures below.
     """
 
     def warm(self, tenant: TenantIdentity | None) -> Awaitable[None]:
@@ -219,7 +228,8 @@ class FieldCipherPort(Protocol):
             the scope's key-encryption key before it is unwrapped, so a foreign key id
             fails closed (``core.crypto.key_id_unauthorized``) with no KMS call.
             The check runs whether or not the data key is already cached — a warm
-            cache never bypasses it.
+            cache never bypasses it. A scoped cipher's sync open finds these keys only
+            when it names the same tenant (see the class's scoped opens).
         """
 
         ...  # pragma: no cover
@@ -242,8 +252,12 @@ class FieldCipherPort(Protocol):
     def decrypt_sync(self, blob: bytes, *, aad: bytes = b"") -> bytes:
         """Decrypt synchronously against the warmed cache.
 
+        A scoped cipher also takes ``tenant=``, which must be the one
+        :meth:`ensure_unwrapped` ran under (see the class's scoped opens).
+
         :raises CoreException: ``internal`` ``core.crypto.cipher_not_warm`` when
-            the envelope's data key is not cached (run :meth:`ensure_unwrapped`).
+            the envelope's data key is not cached under the call's scope (run
+            :meth:`ensure_unwrapped` with the same tenant).
         """
 
         ...  # pragma: no cover
