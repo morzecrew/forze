@@ -148,6 +148,28 @@ async def test_two_scopes_reading_one_key_at_once_each_fill_their_own() -> None:
     assert kms.unwrapped == 2  # one fill per scope, never one scope's for the other
 
 
+@pytest.mark.parametrize("seal", ["encrypt", "warm", "encrypt_sync"])
+async def test_a_second_scope_sealing_under_a_cached_key_reads_its_write_back(seal: str) -> None:
+    kms = _CountingKms()
+    ring = _ring(kms=kms)
+    tenant_a, tenant_b = _tenant(), _tenant()
+    await ring.encrypt(b"a-value", tenant=tenant_a)  # tenant A fills the one active key
+
+    if seal == "encrypt":
+        blob = await ring.encrypt(b"b-value", tenant=tenant_b)
+
+    elif seal == "warm":
+        await ring.warm(tenant_b)
+        blob = ring.encrypt_sync(b"b-value", tenant=tenant_b)
+
+    else:  # tenant B's key lookup is known from an open of a value sealed elsewhere
+        await ring.decrypt(await _ring().encrypt(b"w", tenant=None), tenant=tenant_b)
+        blob = ring.encrypt_sync(b"b-value", tenant=tenant_b)
+
+    assert ring.decrypt_sync(blob, tenant=tenant_b) == b"b-value"
+    assert kms.generated == 1
+
+
 # ....................... #
 # no cross-scope hits, on the async, sync and frozen paths
 

@@ -14156,7 +14156,7 @@ behaviour change. P2's `DataKeyBudget` and P3 are not built, and every default i
 16 was the one `OPEN` row in P1's reach and is settled in D-701; row 8 is P2's. The one `LOCKED`
 row, row 1, was honored.
 
-**Drift count: 0.** Fifteen entries, D-700 to D-714: twelve `spec-gap`, three `discovery`; D-711 to D-714 came from reviews of the PR. The
+**Drift count: 0.** Sixteen entries, D-700 to D-715: thirteen `spec-gap`, three `discovery`; D-711 to D-715 came from reviews of the PR. The
 discoveries are row 16's answer, which the codec's call order decides (D-701), a series store
 that would have set rows aside on S2's new refusal (D-707), and a `Keyring` that attrs left
 unhashable, which the fork hook's `WeakSet` needs (D-708). The gap with the widest reach is S2's
@@ -14410,6 +14410,25 @@ no tenant, and a portability test matching the old refusal message.
 - **Class:** `spec-gap`: row 9 bounds a revoke's straddles and says nothing of a purge's.
 - **Proposed row:** fold into row 9: a pre-pass runs at most twice, then raises
   `core.crypto.cache_purged`.
+
+## D-715 — Every seal seeds its own scope, a cached key's included
+
+- **Touches:** §5.1: "the encrypt-side fill seeds the decrypt cache under the sealing call's
+  scope".
+- **Built:** the encrypt cache is keyed by key id, version and suite, so scopes sharing a key,
+  such as every tenant under a static directory, share one active data key. Only the fill
+  seeded the decrypt cache, under the scope that filled it. Every seal now seeds its own scope
+  when the entry is missing: the async and sync fills, a cached hit on `encrypt` and `warm`,
+  and a cached hit on `encrypt_sync`. The scope resolved the key itself, so the seed carries
+  that authorization. A present entry is left as it is, so its TTL is not refreshed. A write
+  path that decodes the rows it just wrote with no decrypt pre-pass, such as the Postgres
+  gateway's `create_many`, relies on the seed.
+- **Evidence:** `test_keyring_scope.py::test_a_second_scope_sealing_under_a_cached_key_reads_its_write_back`
+  (`encrypt`, `warm` then `encrypt_sync`, and `encrypt_sync` with the key lookup already
+  known), all three red before the change with `cipher_not_warm`. Raised by a review of the PR.
+- **Class:** `spec-gap`: §5.1 names the fill, and a seal that hits the cache fills nothing.
+- **Proposed row:** none; amend §5.1's sentence to "each seal seeds the decrypt cache under its
+  own scope".
 
 ## Close-out: `LOCKED` rows
 

@@ -39,7 +39,6 @@ import attrs
 
 from forze.application.contracts.crypto import (
     CryptoKeyringStats,
-    DataKey,
     KeyDirectoryPort,
     KeyDirectoryWithPrevious,
     KeyManagementPort,
@@ -1106,6 +1105,7 @@ class Keyring:
 
         if not filled:
             self._n_enc_hits += 1
+            self._seed(_scope(tenant), active)
 
         active.uses += 1
         nonce, ciphertext = active.cipher.seal(plaintext=plaintext, aad=aad)
@@ -1251,18 +1251,23 @@ class Keyring:
             expires_at=self._expiry(),
         )
         _lru_put(self._enc_cache, self._enc_key(key_ref), active, cap=self.enc_cache_max)
-
-        # Seed the decrypt cache so a read-after-write is a hit (sharing the bound cipher).
-        self._store_dek(self._seed_key(scope, data_key), cipher)
+        self._seed(scope, active)
 
         return active
 
     # ....................... #
 
-    def _seed_key(self, scope: str | None, data_key: DataKey) -> _DecKey:
-        """The decrypt-cache key a fresh data key's envelopes are read back under."""
+    def _seed(self, scope: str | None, active: _ActiveDataKey) -> None:
+        """Cache *active*'s cipher for opens in *scope*, the sealing call's, if it is not yet.
 
-        return (scope, data_key.key_id, data_key.key_version, self.aead.algorithm, data_key.wrapped)
+        Run on every seal, fresh key or cached, so each scope sealing under a shared key reads
+        its own writes back. The scope resolved the key itself, which authorizes it.
+        """
+
+        key = (scope, active.key_id, active.key_version, self.aead.algorithm, active.wrapped)
+
+        if self._cached_dek(key) is None:
+            self._store_dek(key, active.cipher)
 
     # ....................... #
 
@@ -1389,6 +1394,8 @@ class Keyring:
                         self._n_enc_hits += 1
                         cached.uses += 1
 
+                    self._seed(scope, cached)
+
                     return cached
 
                 self._n_budget_rotations += 1
@@ -1420,9 +1427,7 @@ class Keyring:
                 return active
 
             _lru_put(self._enc_cache, enc_key, active, cap=self.enc_cache_max)
-
-            # Seed the decrypt cache so a read-after-write is a hit (sharing the bound cipher).
-            self._store_dek(self._seed_key(scope, data_key), cipher)
+            self._seed(scope, active)
 
             return active
 
