@@ -148,7 +148,7 @@ it is usually an SDK response nobody closes.
 | `forze.crypto.data_keys.unwrapped` | observable counter | 1 | `forze.keyring` | KMS round-trips on the decrypt path |
 | `forze.crypto.cache.hits` | observable counter | 1 | `forze.keyring`, `forze.crypto.path` | `path` is `encrypt` / `decrypt`; data keys reused without a KMS call |
 | `forze.crypto.cold_miss` | observable counter | 1 | `forze.keyring` | synchronous crypt that hit a cold cache and raised `cipher_not_warm` |
-| `forze.crypto.budget_rotations` | observable counter | 1 | `forze.keyring` | active data keys retired by their use bound or TTL |
+| `forze.crypto.budget_rotations` | observable counter | 1 | `forze.keyring` | active data keys retired by their use bound, byte bound or TTL |
 | `forze.crypto.fenced_fills` | observable counter | 1 | `forze.keyring` | fills kept out of the cache because a purge or revocation ran while their KMS call was out |
 | `forze.crypto.unscoped_decrypts` | observable counter | 1 | `forze.keyring` | decrypts that named no scope (`decrypt_unscoped`), so no key id was authorized |
 | `forze.crypto.revocations` | observable counter | 1 | `forze.keyring` | `Keyring.revoke()` calls, a forked child's included |

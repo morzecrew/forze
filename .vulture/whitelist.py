@@ -827,6 +827,11 @@ _.pool_cleared  # unused method (src/forze_mongo/kernel/client/client.py:182) �
 _.connection_check_out_failed  # unused method (src/forze_mongo/kernel/client/client.py:190) — a pymongo ConnectionPoolListener callback
 _.connection_check_out_started  # unused method (src/forze_mongo/kernel/client/client.py:185) — a pymongo ConnectionPoolListener callback
 _.pool_closed  # unused method (src/forze_mongo/kernel/client/client.py:169) — a pymongo ConnectionPoolListener callback
+reachable_by  # unused variable (src/forze/application/contracts/transport/policy.py:115) — a LocalLeg statement the deployment's reviewer reads
+attested_by  # unused variable (src/forze/application/contracts/transport/policy.py:118) — a LocalLeg statement the deployment's reviewer reads
+policy_context  # unused variable (src/forze/application/contracts/transport/policy.py:254) — a TransportLeg fact recorded for transport evidence, not judged by the guard
+_.asks_for_context  # unused property (src/forze/application/contracts/transport/policy.py:176) — public API, read by each driver's transport adapter
+_.client_context  # unused method (src/forze/application/contracts/transport/policy.py:191) — public API, called by each driver's transport adapter
 _._ssl  # unused attribute (src/forze_s3/kernel/client/http_session.py:53) — aiohttp reads it to open an HTTPS proxy's TLS
 _._ssl  # unused attribute (src/forze_sqs/kernel/client/http_session.py:53) — aiohttp reads it to open an HTTPS proxy's TLS
 _._ssl  # unused attribute (src/forze_kms/aws/kernel/client/http_session.py:53) — aiohttp reads it to open an HTTPS proxy's TLS

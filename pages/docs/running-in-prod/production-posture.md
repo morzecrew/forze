@@ -170,6 +170,85 @@ report = check_wiring(
 )
 ```
 
+## Transport floor
+
+Every outbound leg forze opens, such as a database pool, an HTTP client or a KMS client, is judged
+where its client is created, before anything connects. The posture carries the floor the legs are
+judged against:
+
+```python
+from forze.application.contracts.transport import TlsFloor, TransportPolicy
+
+posture = ProductionPosture(
+    settings=settings,
+    environment="env",
+    non_production={"dev", "test"},
+    rules=(*DEFAULT_RULES, ...),
+    transport=TransportPolicy(min_tls=TlsFloor.TLS1_2),
+)
+```
+
+| Field | Default | Means |
+|-------|---------|-------|
+| `enforce` | `False` | Refuse a leg that breaks the floor, in production. |
+| `min_tls` | `TlsFloor.TLS1_2` | The lowest TLS version a leg may negotiate: TLS 1.2 or 1.3. |
+| `ca_file` | `None` | A CA bundle the legs verify against, where the driver takes one. |
+| `local` | `()` | The plaintext legs to a sidecar on this machine, each a `LocalLeg`. |
+
+**Report, then enforce.** By default a leg that breaks the floor is logged once per target and
+rule, as `transport.leg.below_floor`, and nothing is refused. With `enforce=True`, the same leg in
+production refuses with `configuration` (code `core.transport.refused`); its details name the
+target and the rules, never a value. Outside production it still only logs. Boot a staging
+deployment with the production settings, read what it logs, fix or exempt each target, then set
+`enforce=True`.
+
+| Rule | A leg breaks it when |
+|------|----------------------|
+| `plaintext transport` | it goes over the network without TLS |
+| `local leg undeclared` | in production, it is plaintext over loopback or a Unix socket and no `LocalLeg` names it |
+| `declared local leg does not match` | a `LocalLeg` names it on another channel |
+| `certificate verification off` | it accepts a certificate chain it cannot verify |
+| `hostname verification off` | it accepts a certificate for another host |
+| `TLS floor below policy` | its driver may negotiate a version below `min_tls` |
+| `transport security undetermined` | its TLS settings cannot be read, such as through a transport forze did not build |
+| `transport not judged` | it is a tenant-routed client in a package this release does not judge yet |
+
+**Targets and exemptions.** Each leg is judged under a target. A lifecycle step's leg is
+`<package>:<step id>`, such as `forze_postgres:postgres_lifecycle`; a static HTTP service is
+`http_service:<name>`, the same name the plaintext-credential check above uses. A client
+initialized outside a step uses its class, such as `forze_redis:RedisClient`. An `Exempt` naming
+the target stops the refusal; the finding is still logged.
+
+```python
+Exempt(target="forze_kms:awskms_lifecycle", reason="egress is pinned to the KMS VPC endpoint")
+```
+
+**Sidecars.** A plaintext hop to a sidecar on loopback or a Unix socket is a `LocalLeg`. It needs
+two statements, so the reviewer of the deployment reads how the hop is kept local, not only that
+it is:
+
+```python
+from forze.application.contracts.transport import LocalLeg
+
+TransportPolicy(
+    local=(
+        LocalLeg(
+            target="forze_postgres:postgres_lifecycle",
+            channel="unix",
+            reachable_by="the pod's containers",
+            attested_by="PgBouncer image digest pinned in the pod spec; it verifies the database",
+        ),
+    ),
+)
+```
+
+**A green guard covers the first hop only.** A pooler, an egress proxy or a mesh sidecar opens its
+own leg upstream, and forze cannot see it. Name the upstream arrangement in the local leg's
+`attested_by`; a remote proxy is judged as a normal leg to the proxy. The guard also reads each
+leg's configuration, not the wire: a clean log means every leg is configured to encrypt and verify.
+
+[Transport security](transport-security.md) lists what each driver's leg reads and how it passes.
+
 ## Crypto assurance
 
 A crypto policy says what the deployment requires of its cryptography, purpose by purpose:

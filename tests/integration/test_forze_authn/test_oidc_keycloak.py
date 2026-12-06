@@ -27,6 +27,8 @@ from jwt.algorithms import RSAAlgorithm
 from pydantic import SecretStr
 
 from forze.application.contracts.authn import AccessTokenCredentials, AuthnSpec
+from forze.application.execution import ExecutionContext
+from forze.application.execution.deps import DepsRegistry
 from forze.base.exceptions import CoreException, ExceptionKind
 from forze_identity.oidc import (
     FORZE_CLAIMS,
@@ -195,7 +197,8 @@ async def test_discovery_jwks_and_claims(realm: Realm) -> None:
     assert preset.metadata is not None
     assert preset.metadata.introspection_endpoint is not None
 
-    verifier = ConfigurableOidcIdpVerifier(preset=preset)(None, SPEC)  # type: ignore[arg-type]
+    ctx = ExecutionContext(deps=DepsRegistry().freeze().resolve())
+    verifier = ConfigurableOidcIdpVerifier(preset=preset)(ctx, SPEC)
     assertion = await verifier.verify_token(AccessTokenCredentials(token=realm.token()))
 
     assert assertion.issuer == realm.issuer

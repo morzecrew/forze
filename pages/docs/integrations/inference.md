@@ -79,6 +79,10 @@ The factory runs when the client opens, once. A client that cannot be built, as
 for a base URL with no valid port, closes the transport it was given. So does an
 `initialize` on a client already open, which keeps the transport it holds.
 
+Each endpoint leg meets the [transport floor](../running-in-prod/transport-security.md#http-identity-providers-and-served-models)
+before the client opens. An `https` endpoint over a factory's transport is undetermined there,
+since forze did not build that transport.
+
 `model_name` accepts a static name or a `(tenant_id) -> name` resolver for
 per-tenant models — the same namespace-tier pattern as a per-tenant bucket or
 database. A `tenant_aware=True` route with no bound tenant fails closed

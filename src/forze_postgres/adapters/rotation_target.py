@@ -45,9 +45,12 @@ from forze.application.contracts.secrets import (
     RotationTargetPort,
     SecretsPort,
 )
+from forze.application.contracts.transport import TransportGuard, judging_guards
 from forze.base.exceptions import exc
+from forze.base.primitives import OnceCell
 from forze.base.validators import require_bool_flags
 
+from ..kernel import transport
 from ..kernel.client import PostgresClientPort
 
 # ----------------------- #
@@ -97,6 +100,11 @@ class PostgresRotationTarget(RotationTargetPort):
     establishment) — ``PostgresConfig.reconnect_timeout`` here, psycopg_pool's own
     default elsewhere. Set this to at least that wait so
     :attr:`apply_latency_bound` covers the statement's whole possible lifetime."""
+
+    _bound_guard: OnceCell[TransportGuard] = attrs.field(
+        factory=OnceCell, init=False, eq=False, repr=False
+    )
+    """The guard of the scope a rotation runs in, bound by the rotator."""
 
     # ....................... #
 
@@ -215,7 +223,10 @@ class PostgresRotationTarget(RotationTargetPort):
         # timeout after this target was constructed.
         self._validate_checkout_allowance()
 
-        params = self._parse_dsn(await self.secrets.resolve_str(pending.ref))
+        dsn = await self.secrets.resolve_str(pending.ref)
+        # Judged before the role changes: a leg verify would refuse halts the run here instead.
+        self._admit_pending(dsn)
+        params = self._parse_dsn(dsn)
         user = params.get("user")
         password = params.get("password")
 
@@ -250,10 +261,38 @@ class PostgresRotationTarget(RotationTargetPort):
 
     # ....................... #
 
+    def bind_transport_guard(self, guard: TransportGuard) -> None:
+        """Judge the pending connection with *guard*, the scope's, too."""
+
+        self._bound_guard.set(guard)
+
+    # ....................... #
+
+    def _admit_pending(self, dsn: str) -> str:
+        """Judge the pending *dsn*'s leg with the guard the client was opened with and the
+        scope's, read through any client that wraps it; the DSN the verify connection opens.
+
+        :raises CoreException: ``configuration``, code ``core.transport.refused``, where
+            either refuses.
+        """
+
+        guards = judging_guards(
+            getattr(self.client, "transport_guard", None), self._bound_guard.peek()
+        )
+        dsn = transport.apply(dsn, guards[0].policy)
+        leg = transport.leg(dsn, target="forze_postgres:rotation_verify")
+
+        for guard in guards:
+            guard.admit(leg)
+
+        return dsn
+
+    # ....................... #
+
     async def verify(self, tenant_id: UUID | None, pending: PendingCredential) -> None:
         """Prove the pending DSN works: open a real connection and run ``SELECT 1``."""
 
-        dsn = await self.secrets.resolve_str(pending.ref)
+        dsn = self._admit_pending(await self.secrets.resolve_str(pending.ref))
 
         try:
             connection = await psycopg.AsyncConnection.connect(

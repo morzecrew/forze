@@ -426,6 +426,7 @@ What a `KeyRef.key_id` names, per provider:
 
 ## Notes
 
+- **Transport floor.** Each client is judged before it connects, under `forze_kms:<step id>`; [KMS](../running-in-prod/transport-security.md#kms) lists what passes.
 - **Credentials are implicit by default** — each lifecycle step falls back to its
   platform's ambient chain (the table above). Pass them explicitly when you must:
   `access_key_id` / `secret_access_key` on `awskms_lifecycle_step`, `credentials`

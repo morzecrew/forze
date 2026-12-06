@@ -31,11 +31,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **`Keyring.decrypt_unscoped` opens an envelope for a decoder with no scope to name,** such as the Temporal payload codec, which now uses it. Four keyring counters join the metrics: `forze.crypto.budget_rotations`, `fenced_fills`, `unscoped_decrypts` and `revocations`.
 
+- **`DataKeyBudget` bounds a keyring's sealing and opening apart.** Pass it as `CryptoDepsModule(budget=...)`: `encrypt_max_uses` and `encrypt_ttl` retire an active key; `decrypt_ttl` bounds opened keys. Defaults stay; so do the `max_dek_messages` and `dek_ttl_seconds` aliases, refused beside `budget` unless default.
+
+- **`DataKeyBudget(encrypt_max_bytes=...)` bounds the plaintext one data key seals.** A seal that would pass the bound takes a fresh key, readied by the write's warm, and a single value longer than it is refused with `core.crypto.value_over_budget` before any KMS call. No bound by default.
+
+- **`DataKeyBudget(stream_max_chunks=...)` bounds the chunks one stream seals.** `encrypt_stream` raises `core.crypto.value_over_budget` at the chunk past the bound, after the chunks before it went out. No bound by default.
+
 - **Every authn pepper can rotate as a `PepperRing`:** one active `Pepper` and up to two previous ones. A named pepper stores digests as `<id>:<hex>`; a bare `bytes` pepper keeps the bare hex. Lookups try every configured pepper, so stored rows keep working.
 
 - **`AuthnKernelConfig.webauthn_handle_key` keeps new passkey user handles and hinted-login decoys fixed while the challenge pepper rotates.** With login hints on, a challenge ring with a previous pepper and no handle key is refused at wiring.
 
 - **`AuthnDepsModule` reports crypto evidence for its secrets, built `Deps` included:** token lengths, pepper rings, shared secrets, HMAC access-token signers, Argon2id costs. A token under 32 random bytes never passes a `key_256` requirement; keys it cannot see read `unknown`. Nothing is judged unless a policy asks.
+
+- **A transport floor judges each outbound leg where its client is created, in report mode.** `ProductionPosture(transport=TransportPolicy(...))` declares it; a finding warns once per target. `enforce=True` refuses in production with `core.transport.refused`; `Exempt` a target or declare a sidecar with `LocalLeg`.
+
+- **HTTP, identity provider and served-model legs meet the transport floor.** Each httpx and JWKS leg is admitted before it connects, as is a request or redirect leaving its base URL. A policy `ca_file` or TLS 1.3 floor builds the verifying context, keeping httpx's roots unless it names a CA; proxies still apply.
+
+- **Postgres legs meet the transport floor.** Pools, tenant pools, rotation checks, wake listeners and `forze schema` are judged from the effective `sslmode`, hosts and TLS floor, undetermined where GSSAPI may replace TLS. A policy `ca_file` or TLS 1.3 floor fills `sslrootcert` and `ssl_min_protocol_version` where unset.
+
+- **MongoDB legs meet the transport floor.** The client, tenant clients and rotation checks are judged from `tls` (on by default for `mongodb+srv`) and the `tlsInsecure` and `tlsAllowInvalid*` options, without resolving SRV names. A policy `ca_file` fills `tlsCAFile` on a TLS leg that sets none.
+
+- **Redis legs meet the transport floor.** Clients and tenant clients are judged from the `rediss`/`unix` scheme and the `ssl_cert_reqs`, `ssl_check_hostname`, `ssl_min_version` and verify-flag options. A policy `ca_file` or TLS 1.3 floor fills `ssl_ca_certs` or `ssl_min_version` where a `rediss` URL leaves it unset.
+
+- **KMS and Vault legs meet the transport floor.** AWS, GCP and Yandex Cloud KMS clients and Vault's are judged before they connect, from the endpoint, the emulator setting or `verify`. A plaintext emulator off loopback is a finding. Vault takes a policy CA file where `verify` is `True`; none takes a TLS 1.3 floor.
 
 ### Changed
 
@@ -61,6 +79,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **A `*_pepper` field of `AuthnKernelConfig` and a token, API-key or recovery-code service's `pepper` hold a `PepperRing`.** **Breaking:** read `.active.secret` for the bytes; a pepper under 32 bytes raises `configuration` instead of `ValueError`.
 
+- **A Postgres connection string that does not parse fails when the client initializes,** with code `postgres_dsn_invalid` and without its text, instead of at the first query.
+
 - **The `s3`, `sqs`, `kms-aws` and `inference-sagemaker` extras need `aiohttp` 3.13.3 or later, and exclude `aiobotocore` 3.8.** **Breaking** for an app that pins `aiohttp` below 3.13.3: raise the pin.
 
 ### Fixed
@@ -80,6 +100,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`LocalAsymmetricSigner` refuses an RSA key under 2048 bits,** raising `configuration` when it is built.
 
 - **The Vault client follows a redirect from an `https` address only to another `https` address,** and refuses any other with `infrastructure`. **Breaking** for a Vault that redirects to `http`: serve the redirect target over `https`.
+
+- **The `authn` and `oidc` extras need PyJWT 2.15 or later,** whose key-set client does not follow a redirect away from the JWKS URI. **Breaking** for an app that pins `pyjwt` below 2.15: raise the pin to 2.15 or later.
 
 - **AWS clients (S3, SQS, KMS, SageMaker) verify the endpoint's certificate and hostname on every connection, including through an HTTPS proxy.** **Breaking:** address an endpoint by a name its certificate carries, and name a private CA in `AWS_CA_BUNDLE`.
 

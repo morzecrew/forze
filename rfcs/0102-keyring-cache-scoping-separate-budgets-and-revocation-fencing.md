@@ -1,6 +1,6 @@
 # RFC 0102 — Keyring cache scoping, separate budgets and revocation fencing
 
-- **Status:** 🚧 In progress — P1 shipped (#1108). The secure-profile budget numbers wait on a
+- **Status:** 🚧 In progress — P1 shipped (#1108). P2 (`DataKeyBudget`) shipped (#1119). The secure-profile budget numbers wait on a
   benchmark and a cryptographic review (§10).
 - **Scope:** Hardening of the shipped `Keyring` before any new envelope format, in five parts,
   all inside the keyring and the call sites that hand it a tenant.
