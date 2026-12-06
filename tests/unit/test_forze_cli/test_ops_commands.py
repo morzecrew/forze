@@ -200,15 +200,24 @@ class TestFindingTheDeclaration:
 
         assert result.exit_code == 2
 
-    @pytest.mark.parametrize("ref", [f"{_MODULE}_missing:APP", f"{_MODULE}:unbuildable"])
-    def test_a_failing_import_prints_the_traceback_and_exits_78(self, ref: str) -> None:
+    @pytest.mark.parametrize(
+        ("ref", "error_type"),
+        [
+            (f"{_MODULE}_missing:APP", "ModuleNotFoundError"),
+            (f"{_MODULE}:unbuildable", "RuntimeError"),
+        ],
+    )
+    def test_a_failing_import_prints_its_error_type_and_exits_78(
+        self, ref: str, error_type: str
+    ) -> None:
         result = runner.invoke(
             app, ["ops", "call", "probe.echo", "--app", ref], env={"FORZE_OPS_APP": None}
         )
 
         assert result.exit_code == 78
         assert result.stdout == ""
-        assert "Traceback" in result.stderr
+        assert error_type in result.stderr
+        assert "Traceback" not in result.stderr
 
     def test_something_else_exits_78(self) -> None:
         result = _ops("list", app_name="NOT_AN_OPS_APP")

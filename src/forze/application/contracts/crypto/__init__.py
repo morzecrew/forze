@@ -23,6 +23,7 @@ from forze.base.crypto import (
 
 from .assurance import (
     COMPATIBLE,
+    CRYPTO_METRIC_LABELS,
     REPORTED_PURPOSES,
     CryptoAssessment,
     CryptoEvidence,
@@ -149,6 +150,7 @@ __all__ = [
     "KeyCustody",
     "Limitation",
     "REPORTED_PURPOSES",
+    "CRYPTO_METRIC_LABELS",
     "CryptoOperation",
     "CryptoRequirement",
     "CryptoEvidence",

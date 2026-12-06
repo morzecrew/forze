@@ -36,7 +36,7 @@ import typer
 
 from forze._version import __version__
 from forze_cli._compat import require_postgres
-from forze_cli.loader import bare_call_refusal, load_object
+from forze_cli.loader import bare_call_refusal, load_object, loading
 
 if TYPE_CHECKING:
     from forze.application.contracts.inventory import FrozenSpecRegistry, SpecRegistry
@@ -107,26 +107,13 @@ def _fail(message: str, code: int) -> NoReturn:
 def _load(ref: str, flag: str, accepted: Callable[[object], bool]) -> object:
     """The object *ref* names, or what it returns when it is a zero-argument factory.
 
-    A deps module refuses a bad configuration as it is built: while it imports, or while its
-    factory runs. Either exits 78; any other failure keeps its traceback.
+    Any failure while it imports, or while its factory runs, exits 78 and is reported as
+    :func:`~forze_cli.loader.describe_load_failure` words it: a configuration refusal by its
+    summary, anything else by its type alone.
     """
 
-    from forze.base.exceptions import CoreException, ExceptionKind
-
-    def refused(error: CoreException) -> NoReturn:
-        if error.kind is not ExceptionKind.CONFIGURATION:
-            raise error
-
-        _fail(f"Cannot load {flag} {ref!r}: {error.summary}", EXIT_CONFIG)
-
-    try:
+    with loading(f"Cannot load {flag} {ref!r}", EXIT_CONFIG, ref=ref):
         obj = load_object(ref)
-
-    except (ImportError, AttributeError, ValueError) as error:
-        _fail(f"Cannot load {flag} {ref!r}: {error}", EXIT_CONFIG)
-
-    except CoreException as error:
-        refused(error)
 
     if not callable(obj) or accepted(obj):
         return obj
@@ -140,11 +127,8 @@ def _load(ref: str, flag: str, accepted: Callable[[object], bool]) -> object:
             EXIT_CONFIG,
         )
 
-    try:
+    with loading(f"Cannot load {flag} {ref!r}", EXIT_CONFIG, ref=ref):
         return obj()
-
-    except CoreException as error:
-        refused(error)
 
 
 # ....................... #

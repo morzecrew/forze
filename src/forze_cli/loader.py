@@ -21,12 +21,115 @@ from __future__ import annotations
 import importlib
 import os
 import sys
-from typing import Any
+from collections.abc import Iterator
+from contextlib import contextmanager
+from typing import Any, Final
+
+import typer
 
 from forze.application.execution.operations.registry import FrozenOperationRegistry
 from forze_dst import Simulation
 
 # ----------------------- #
+
+
+class _TargetRefusal(Exception):
+    """A refusal the loader raises about a reference or the object it names, worded from the
+    reference alone, so it is safe to print. Private, so only the loader raises it."""
+
+
+class _NoSingleTarget(_TargetRefusal, ValueError):
+    """A reference or module that names no single target."""
+
+
+class _NotATarget(_TargetRefusal, TypeError):
+    """An object that is not what the command drives."""
+
+
+def configuration_refusal(error: BaseException) -> str | None:
+    """The summary of *error* when it is forze refusing a configuration, else ``None``."""
+
+    from forze.base.exceptions import CoreException, ExceptionKind
+
+    if isinstance(error, CoreException) and error.kind is ExceptionKind.CONFIGURATION:
+        return error.summary
+
+    return None
+
+
+def _reference_names(ref: str | None) -> frozenset[str]:
+    """The names a ``module:attr`` or bare-module *ref* spells: each leading run of its module
+    path, and each part of its attribute path."""
+
+    if not ref:
+        return frozenset()
+
+    module, _, attr = ref.partition(":")
+    parts = module.split(".")
+
+    return frozenset(".".join(parts[: i + 1]) for i in range(len(parts))) | frozenset(
+        attr.split(".") if attr else ()
+    )
+
+
+def describe_load_failure(error: BaseException, ref: str | None = None) -> str:
+    """What a command may print about *error*, raised while importing or building the target a
+    user pointed it at: a configuration refusal's summary, the loader's own refusal, or else the
+    error's type alone. A :class:`ModuleNotFoundError` or an :class:`AttributeError` adds the
+    missing name only when *ref*, the reference the user gave, spells it.
+
+    Never the message or the traceback of anything else: a validation error at import carries
+    its input value, and a syntax error's traceback shows its source line, so either can echo a
+    secret from the application's configuration. A missing name the application's own code
+    looked up, such as ``getattr(settings, value)``, is held back for the same reason.
+
+    :param error: What the application's code raised.
+    :param ref: The reference the command was pointed at, or ``None`` to name nothing.
+    """
+
+    if (summary := configuration_refusal(error)) is not None:
+        return summary
+
+    if isinstance(error, _TargetRefusal):
+        return str(error)
+
+    what = type(error).__name__
+    spelled = _reference_names(ref)
+
+    if isinstance(error, ModuleNotFoundError) and error.name in spelled:
+        return f"{what} (no module named {error.name!r})"
+
+    if isinstance(error, AttributeError) and error.name in spelled:
+        return f"{what} (no attribute {error.name!r})"
+
+    return what
+
+
+APP_FAILURES: Final = (Exception, SystemExit)
+"""What the application's own code may raise while a command loads, builds or freezes its
+target. An application module may ``sys.exit`` when it cannot configure itself. An interrupt is
+left out, so it stays one."""
+
+
+@contextmanager
+def loading(what: str, code: int, *, ref: str | None = None) -> Iterator[None]:
+    """Run the application's code that loads, builds or freezes a target. On any failure, print
+    *what* and :func:`describe_load_failure`'s wording of the failure on stderr, and exit *code*.
+
+    Keep the CLI's own exits out of the block: a ``typer.Exit`` is an :class:`Exception` too.
+
+    :param ref: The reference the user gave, whose own names a failure may repeat.
+    """
+
+    try:
+        yield
+
+    except APP_FAILURES as error:
+        typer.echo(f"{what}: {describe_load_failure(error, ref)}", err=True)
+        raise typer.Exit(code) from None
+
+
+# ....................... #
 
 
 def _ensure_cwd_importable() -> None:
@@ -71,7 +174,9 @@ def load_object(ref: str) -> Any:
     module_path, separator, attr_path = ref.partition(":")
 
     if not separator or not module_path or not attr_path:
-        raise ValueError(f"expected an import string of the form 'module:attribute', got {ref!r}")
+        raise _NoSingleTarget(
+            f"expected an import string of the form 'module:attribute', got {ref!r}"
+        )
 
     obj: Any = importlib.import_module(module_path)
 
@@ -104,9 +209,10 @@ def bare_call_refusal(target: object, *, unknown_refused: bool = False) -> TypeE
     # Nothing to check — a builtin with no signature, or a callable whose ``__signature__``
     # is itself unusable. Acquiring the signature and binding it are separate steps because
     # only the second one means "this needs arguments"; failing the first says nothing about
-    # the call, so it must not be reported as though it did.
-    except (TypeError, ValueError) as error:
-        return TypeError(f"its signature cannot be read: {error}") if unknown_refused else None
+    # the call, so it must not be reported as though it did. A ``__signature__`` is the
+    # application's code, so its failure is not echoed.
+    except APP_FAILURES:
+        return TypeError("its signature cannot be read") if unknown_refused else None
 
     try:
         signature.bind()
@@ -133,7 +239,7 @@ def _discover(module_path: str) -> Simulation:
         return simulations[0]
 
     if len(simulations) > 1:
-        raise ValueError(
+        raise _NoSingleTarget(
             f"{module_path!r} exposes several Simulations — name one with 'module:attr'"
         )
 
@@ -143,11 +249,11 @@ def _discover(module_path: str) -> Simulation:
         return _coerce(registries[0])  # type: ignore[return-value]  # not None for a registry
 
     if len(registries) > 1:
-        raise ValueError(
+        raise _NoSingleTarget(
             f"{module_path!r} exposes several registries — name one with 'module:attr'"
         )
 
-    raise ValueError(
+    raise _NoSingleTarget(
         f"{module_path!r} exposes no Simulation or FrozenOperationRegistry; "
         "expose one, or point at it with 'module:attribute'"
     )
@@ -175,7 +281,7 @@ def load_simulation(ref: str) -> Simulation:
         if simulation is not None:
             return simulation
 
-    raise TypeError(
+    raise _NotATarget(
         f"{ref!r} is not a Simulation or FrozenOperationRegistry "
         "(or a zero-arg callable returning one)"
     )

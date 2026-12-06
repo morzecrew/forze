@@ -20,7 +20,12 @@ import typer
 
 from forze.base.exceptions import CoreException
 from forze_cli._compat import require_load
-from forze_cli.loader import load_object
+from forze_cli.loader import (
+    APP_FAILURES,
+    configuration_refusal,
+    describe_load_failure,
+    load_object,
+)
 
 # ----------------------- #
 
@@ -140,18 +145,17 @@ def run_command(
         if callable(target) and not isinstance(target, LoadPlan):
             target = target()
 
-    # A plan module or factory that builds a refused credential or profile is a refusal too.
-    except CoreException as error:
-        typer.echo(f"refused: {error.summary}", err=True)
-        raise typer.Exit(code=2) from error
+    # A plan module or factory that builds a refused credential or profile is a refusal; any
+    # other failure, an exit included, is named by its type, since its message or exit status
+    # can echo the plan's configuration.
+    except APP_FAILURES as error:
+        if (summary := configuration_refusal(error)) is not None:
+            typer.echo(f"refused: {summary}", err=True)
 
-    except (ValueError, ImportError, AttributeError) as error:
-        typer.echo(f"cannot load {ref!r}: {error}", err=True)
-        raise typer.Exit(code=2) from error
+        else:
+            typer.echo(f"cannot load {ref!r}: {describe_load_failure(error, ref)}", err=True)
 
-    # Anything else a plan module or factory raises, or exits with, is a bug in the plan.
-    except (Exception, SystemExit) as error:
-        _plan_failed(error, "the plan's module or factory")
+        raise typer.Exit(code=2) from None
 
     if not isinstance(target, LoadPlan):
         typer.echo(
@@ -265,8 +269,9 @@ def _plan_failed(error: BaseException, where: str) -> NoReturn:
     The traceback has no locals: a plan's frames hold its principals' credentials.
     """
 
+    # Never the status: ``sys.exit`` takes a message as readily as a number.
     if isinstance(error, SystemExit):
-        typer.echo(f"{where} exited (status {error.code!r}); the run did not finish", err=True)
+        typer.echo(f"{where} exited; the run did not finish", err=True)
 
     else:
         traceback.print_exception(error, file=sys.stderr)
