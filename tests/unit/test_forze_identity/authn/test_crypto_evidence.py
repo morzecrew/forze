@@ -23,6 +23,7 @@ from forze.application.contracts.crypto import (
     StaticKeyDirectory,
     assess,
 )
+from forze.application.contracts.deps import Deps
 from forze.application.execution import (
     CryptoDepsModule,
     DepsRegistry,
@@ -93,6 +94,17 @@ def _module(kernel: AuthnKernelConfig | None = None, **fields: Any) -> AuthnDeps
         eligibility=_gate,
         **fields,
     )
+
+
+def _evidence(*wiring: AuthnDepsModule | Deps) -> tuple[CryptoEvidence, ...]:
+    """What the freeze collects from *wiring*, modules and built ``Deps`` alike."""
+
+    registry = DepsRegistry.from_modules(*(w for w in wiring if isinstance(w, AuthnDepsModule)))
+    frozen = registry.with_deps(*(w for w in wiring if isinstance(w, Deps))).freeze()
+
+    assert frozen.crypto_assessment is not None
+
+    return frozen.crypto_assessment.evidence
 
 
 def _by_key(records: tuple[CryptoEvidence, ...]) -> dict[tuple[str, CryptoPurpose], CryptoEvidence]:
@@ -189,7 +201,7 @@ class _Settings(BaseModel):
 
 
 def test_the_default_kernel_reports_every_secret_it_holds() -> None:
-    records = _module().crypto_evidence()
+    records = _evidence(_module())
 
     assert [(r.component, r.purpose) for r in records] == [
         ("authn.refresh_token", BEARER),
@@ -275,7 +287,7 @@ def test_a_length_under_32_bytes_never_passes_a_256_bit_requirement(
         api_key=ApiKeyConfig(length=length),
     )
 
-    assert _findings(_module(kernel).crypto_evidence(), _FLOOR) == {
+    assert _findings(_evidence(_module(kernel)), _FLOOR) == {
         "authn.refresh_token": expected,
         "authn.invite_token": expected,
         "authn.reset_token": expected,
@@ -286,7 +298,7 @@ def test_a_length_under_32_bytes_never_passes_a_256_bit_requirement(
 
 
 def test_recovery_codes_report_their_pepper_and_no_bearer_secret() -> None:
-    records = _module().crypto_evidence()
+    records = _evidence(_module())
 
     assert [r.purpose for r in records if r.component == "authn.recovery_codes"] == [MAC]
 
@@ -299,7 +311,7 @@ def test_a_named_ring_reports_its_shape_and_no_id() -> None:
         ),
         invite_token_pepper=PepperRing(active=Pepper(secret=INVITE, id="invite-kappa")),
     )
-    records = _module(kernel).crypto_evidence()
+    records = _evidence(_module(kernel))
     by_key = _by_key(records)
 
     assert by_key[("authn.refresh_token", MAC)].parameters == {
@@ -323,7 +335,7 @@ def test_a_secret_shared_across_purposes_names_the_components_and_no_value() -> 
         access_token_secret=CHALLENGE,
         access_token_verifiers=(Hs256Signer(secret=API_KEY, kid="old"),),
     )
-    records = _module(kernel).crypto_evidence()
+    records = _evidence(_module(kernel))
     shared = {
         r.component: r.parameters["shared_with"] for r in records if "shared_with" in r.parameters
     }
@@ -360,7 +372,7 @@ def test_the_handle_key_and_a_ring_s_own_peppers_are_not_shared_secrets() -> Non
 
     assert {
         r.parameters["shared_with"]
-        for r in _module(kernel).crypto_evidence()
+        for r in _evidence(_module(kernel))
         if "shared_with" in r.parameters
     } == {"none"}
 
@@ -371,17 +383,17 @@ def test_the_hs256_issuer_reports_its_kid_and_an_asymmetric_one_nothing() -> Non
     )
     asymmetric = _kernel(access_token_secret=None, access_token_signer=_Signer("RS256"))
 
-    issuer = _by_key(_module(named).crypto_evidence())[("authn.access_token.issue", MAC)]
+    issuer = _by_key(_evidence(_module(named)))[("authn.access_token.issue", MAC)]
 
     assert issuer.parameters == {"algorithm": "jws/hs256", "kid": "set", "shared_with": "none"}
     assert "authn.access_token.issue" not in {
-        r.component for r in _module(asymmetric).crypto_evidence()
+        r.component for r in _evidence(_module(asymmetric))
     }
 
 
 def test_an_hmac_signer_that_hides_its_key_reads_unknown() -> None:
     kernel = _kernel(access_token_secret=None, access_token_signer=_Signer("HS512", kid=None))
-    records = _module(kernel).crypto_evidence()
+    records = _evidence(_module(kernel))
     issuer = _by_key(records)[("authn.access_token.issue", MAC)]
 
     assert issuer.implementation == "_Signer"
@@ -415,7 +427,7 @@ def test_an_overriding_verifier_reads_unknown_never_pass() -> None:
         password_verifiers={"main": _AppVerifier()},
         eligibility=_gate,
     )
-    records = module.crypto_evidence()
+    records = _evidence(module)
     presence = [r for r in records if ":" in r.component]
 
     # The local factory reports itself when it is polled, so it gets no presence record.
@@ -507,9 +519,50 @@ def test_the_local_preset_s_keys_read_unknown() -> None:
         assert _findings(records, _FLOOR) == {"authn.api_key.local": ("unknown", "no_suite")}
 
 
+@pytest.mark.parametrize(
+    "shape",
+    ["modules", "deps", "modules_then_deps", "deps_then_modules"],
+)
+def test_a_requirement_reads_the_same_however_the_module_is_wired(shape: str) -> None:
+    main = AuthnDepsModule(
+        kernel=AuthnKernelConfig(api_key_pepper=API_KEY),
+        authn={"main": frozenset({"api_key"})},
+        eligibility=_gate,
+    )
+    # Its key verifier is the application's, which reports nothing.
+    partner = AuthnDepsModule(
+        kernel=AuthnKernelConfig(),
+        authn={"partner": frozenset({"api_key"})},
+        api_key_verifiers={"partner": _AppVerifier()},
+        eligibility=_gate,
+    )
+    registry = {
+        "modules": lambda: DepsRegistry.from_modules(main, partner),
+        "deps": lambda: DepsRegistry.from_deps(main(), partner()),
+        "modules_then_deps": lambda: DepsRegistry.from_modules(main).with_deps(partner()),
+        "deps_then_modules": lambda: DepsRegistry.from_deps(main()).with_modules(partner),
+    }[shape]()
+    frozen = registry.freeze()
+
+    assert frozen.crypto_assessment is not None
+
+    records = frozen.crypto_assessment.evidence
+
+    # Each record once: the module reports nothing beside the Deps it builds.
+    assert sorted((r.component, r.purpose) for r in records) == [
+        ("authn.api_key", BEARER),
+        ("authn.api_key", MAC),
+        ("authn.api_key:partner", BEARER),
+    ]
+    assert _findings(records, _FLOOR) == {
+        "authn.api_key": ("pass", "satisfied"),
+        "authn.api_key:partner": ("unknown", "no_suite"),
+    }
+
+
 def test_a_module_with_no_route_reports_nothing() -> None:
-    assert AuthnDepsModule(kernel=_kernel()).crypto_evidence() == ()
-    assert AuthnDepsModule().crypto_evidence() == ()
+    assert _evidence(AuthnDepsModule(kernel=_kernel())) == ()
+    assert _evidence(AuthnDepsModule()) == ()
 
 
 @pytest.mark.parametrize("policy", [None, COMPATIBLE], ids=["no_policy", "compatible"])
@@ -538,7 +591,7 @@ def test_the_freeze_keeps_the_records_and_refuses_nothing_by_default(
         (r.component, r.purpose, r.parameters)
         for r in frozen.crypto_assessment.evidence
         if r.component.startswith("authn.")
-    ] == [(r.component, r.purpose, r.parameters) for r in module.crypto_evidence()]
+    ] == [(r.component, r.purpose, r.parameters) for r in _evidence(module)]
     assert not [
         f for f in frozen.crypto_assessment.findings if (f.component or "").startswith("authn.")
     ]

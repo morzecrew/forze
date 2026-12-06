@@ -1,7 +1,7 @@
 """Authn dependency module for the application kernel."""
 
 from collections.abc import Collection
-from typing import Literal, cast, final
+from typing import Final, Literal, cast, final
 
 import attrs
 
@@ -41,7 +41,7 @@ from forze.application.contracts.crypto import (
     CryptoEvidenceSource,
     CryptoPurpose,
 )
-from forze.application.contracts.deps import Deps, DepsModule
+from forze.application.contracts.deps import DepKey, Deps, DepsModule
 from forze.application.execution import WiringFinding
 from forze.application.execution.deps.registry import (
     _declares,  # pyright: ignore[reportPrivateUsage]
@@ -63,6 +63,7 @@ from ...services import TotpConfig
 from ...services.webauthn import WebAuthnConfig
 from .configs import (
     AuthnKernelConfig,
+    AuthnSharedServices,
     authn_crypto_evidence,
     build_authn_shared_services,
     validate_shared_matches_route_sets,
@@ -97,6 +98,30 @@ type EligibilityChoice = Literal["policy_principal", "allow_all"] | PrincipalEli
 a gate factory over the principal registry the deployment has."""
 
 _ELIGIBILITY_NAMES = frozenset({"policy_principal", "allow_all"})
+
+_CRYPTO_EVIDENCE: Final = DepKey[CryptoEvidenceSource]("authn_crypto_evidence")
+"""Carries a built module's crypto evidence to the freeze, which polls every provider. Nothing
+resolves it."""
+
+# ....................... #
+
+
+@final
+@attrs.define(slots=True, frozen=True)
+class _CryptoEvidence:
+    """The crypto evidence of one built :class:`AuthnDepsModule`, registered in the ``Deps`` it
+    builds, as a keyring reports its own, so the records reach the freeze however the module is
+    wired."""
+
+    records: tuple[CryptoEvidence, ...]
+
+    # ....................... #
+
+    def crypto_evidence(self) -> tuple[CryptoEvidence, ...]:
+        """The records, read from configuration when the module was built."""
+
+        return self.records
+
 
 # ....................... #
 
@@ -602,21 +627,17 @@ class AuthnDepsModule(DepsModule):
 
     # ....................... #
 
-    def crypto_evidence(self) -> tuple[CryptoEvidence, ...]:
+    def _crypto_evidence(self, shared: AuthnSharedServices) -> _CryptoEvidence:
         """Crypto evidence for the kernel's secrets (:func:`authn_crypto_evidence`), and for
         each verifier override that reports none of its own.
 
         Such an override verifies keys or passwords the module cannot see, so it gets a presence
         record, ``authn.api_key:<route>`` (``bearer_secret``) or ``authn.password:<route>``
         (``password_hash``), carrying ``unobservable``: it reads ``unknown`` under every
-        requirement it matches, never ``pass``. Nothing is reported when the module registers no
-        route. Read from configuration only.
+        requirement it matches, never ``pass``. Read from configuration only.
         """
 
-        if self.kernel is None or not self._eligibility_routes():
-            return ()
-
-        records = list(authn_crypto_evidence(build_authn_shared_services(self.kernel)))
+        records = list(authn_crypto_evidence(shared))
         overrides: tuple[tuple[str, CryptoPurpose, StrKeyMapping[object] | None], ...] = (
             ("authn.api_key", CryptoPurpose.BEARER_SECRET, self.api_key_verifiers),
             ("authn.password", CryptoPurpose.PASSWORD_HASH, self.password_verifiers),
@@ -639,7 +660,7 @@ class AuthnDepsModule(DepsModule):
                     )
                 )
 
-        return tuple(records)
+        return _CryptoEvidence(tuple(records))
 
     # ....................... #
 
@@ -743,6 +764,17 @@ class AuthnDepsModule(DepsModule):
                 gates = dict.fromkeys(eligibility_routes, factory)
 
             merged = merged.merge(Deps.routed({PrincipalEligibilityDepKey: gates}))
+
+            # Once, under the first route by name: the freeze polls each registration.
+            merged = merged.merge(
+                Deps.routed(
+                    {
+                        _CRYPTO_EVIDENCE: {
+                            min(eligibility_routes, key=str.__str__): self._crypto_evidence(shared)
+                        },
+                    },
+                ),
+            )
 
         # One shared sink for every wired route (observability is cross-cutting,
         # like actor_claim); override per route by merging an extra routed
