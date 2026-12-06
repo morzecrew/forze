@@ -4370,6 +4370,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#crypto-evidence" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Crypto evidence
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#notes" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -7303,6 +7314,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#crypto-evidence" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Crypto evidence
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#notes" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -9205,6 +9227,71 @@ logins against older hashes still take their old time and memory until those has
 rehashed. With <code>AuthnDepsModule(password_rehash_on_login=True)</code>, a successful login whose stored
 hash was made with other costs hashes the password again with the current ones and stores that.
 A hash nobody logs in with keeps its old costs.</p>
+<h2 id="crypto-evidence">Crypto evidence<a class="headerlink" href="#crypto-evidence" title="Permanent link">&para;</a></h2>
+<p>The module reports <a href="../../running-in-prod/production-posture/#crypto-assurance">crypto evidence</a>
+about the secrets its kernel holds, so a crypto policy can judge them at boot. Nothing is judged
+without a policy that asks for these purposes, and no default changes. The records travel in the
+<code>Deps</code> the module builds, so a requirement reads the same whether the runtime gets the module or
+its built <code>Deps</code>, as <code>local_identity_deps</code> returns.</p>
+<table>
+<thead>
+<tr>
+<th>Component</th>
+<th>Purpose</th>
+<th>Reports</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>authn.refresh_token</code>, <code>authn.invite_token</code>, <code>authn.reset_token</code>, <code>authn.challenge_token</code>, <code>authn.api_key</code></td>
+<td><code>bearer_secret</code></td>
+<td>the configured <code>length</code>, with <code>key_256</code> from 32 bytes</td>
+</tr>
+<tr>
+<td>the same, and <code>authn.recovery_codes</code></td>
+<td><code>mac</code></td>
+<td><code>hmac-sha256</code>; whether the active pepper is named; how many previous peppers the ring keeps; <code>shared_with</code>, the other components holding one of its secrets, or <code>none</code></td>
+</tr>
+<tr>
+<td><code>authn.access_token.issue</code>, and <code>authn.access_token.verify</code> per signer in <code>access_token_verifiers</code></td>
+<td><code>mac</code></td>
+<td>for an HMAC signer, its algorithm and whether it has a <code>kid</code>; for an <code>Hs256Signer</code>, <code>shared_with</code> too</td>
+</tr>
+<tr>
+<td><code>authn.password</code></td>
+<td><code>password_hash</code></td>
+<td><code>argon2id</code>, its three costs, and <code>memory_hard</code></td>
+</tr>
+</tbody>
+</table>
+<p><strong>A token under 32 random bytes never passes</strong> a requirement that asks for <code>key_256</code>:</p>
+<div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">forze.application.contracts.crypto</span><span class="w"> </span><span class="kn">import</span> <span class="n">CryptoProperty</span><span class="p">,</span> <span class="n">CryptoPurpose</span><span class="p">,</span> <span class="n">CryptoRequirement</span>
+
+<span class="n">bearer</span> <span class="o">=</span> <span class="n">CryptoRequirement</span><span class="p">(</span>
+    <span class="nb">id</span><span class="o">=</span><span class="s2">"bearer_secret"</span><span class="p">,</span>
+    <span class="n">purpose</span><span class="o">=</span><span class="n">CryptoPurpose</span><span class="o">.</span><span class="n">BEARER_SECRET</span><span class="p">,</span>
+    <span class="n">required_properties</span><span class="o">=</span><span class="nb">frozenset</span><span class="p">({</span><span class="n">CryptoProperty</span><span class="o">.</span><span class="n">KEY_256</span><span class="p">}),</span>
+<span class="p">)</span>
+</code></pre></div>
+<p>Under it, a 16-byte <code>RefreshTokenConfig(length=16)</code> reads <code>unknown</code>, and an <code>enforce</code> policy
+refuses the boot as <code>crypto:bearer_secret:authn.refresh_token</code>. The record speaks for tokens
+minted with the current configuration. A token minted before a length change keeps its length
+until it expires or is revoked.</p>
+<p><strong>What the module cannot see reads <code>unknown</code>.</strong> A route whose <code>api_key_verifiers</code>,
+<code>password_verifiers</code> or <code>token_verifiers</code> entry reports nothing of its own gets a record of its
+own: <code>authn.api_key:&lt;route&gt;</code>, <code>authn.password:&lt;route&gt;</code> or <code>authn.access_token.verify:&lt;route&gt;</code>
+(<code>mac</code>). An HMAC signer other than <code>Hs256Signer</code>, issuing or verifying, hides its key, and the <a href="../../recipes/local-identity/">local preset</a>'s API keys are
+written by an operator, reported as <code>authn.api_key.local</code>. Each of these records carries
+<code>unobservable</code>, so it reads <code>unknown</code> under every requirement it matches.</p>
+<p><strong>Shared secrets</strong> are compared across purposes: every pepper of every ring, and each HS256
+secret of the access token, issuing or in <code>access_token_verifiers</code>. A ring's own peppers are not
+compared with each other, nor are the access token's own signers, and neither is
+<code>webauthn_handle_key</code>, which a challenge-pepper rotation sets to the challenge secret. Recording
+a shared secret refuses nothing by default.</p>
+<p><strong>Not reported:</strong> pepper ids and secret values, and an asymmetric signer's signatures. Recovery
+codes are not bearer secrets here: each holds 50 bits and is typed by a person. They are
+single-use, the lockout and the per-source limits bound online guesses, and guessing offline
+needs the pepper and the stored digests together.</p>
 <h2 id="notes">Notes<a class="headerlink" href="#notes" title="Permanent link">&para;</a></h2>
 <ul>
 <li><strong>Document-backed:</strong> wire the account / session / identity-mapping specs to a

@@ -7256,6 +7256,11 @@ finding, as <code>crypto_assessment</code>; without a policy it holds the record
 its one, <code>crypto.archive/fzec1</code>; each passes on its key backend's, so a backend held only inside
 one of them is judged too. Only what the registry keeps reports: a keyring another registration
 replaced is not judged, and nor is a sealer passed straight to an export or import.</p>
+<p><code>AuthnDepsModule</code> reports its token lengths, peppers, HMAC access-token signers and password
+costs, under <code>bearer_secret</code>, <code>mac</code> and <code>password_hash</code>, however it is wired
+(<a href="../../integrations/authn/#crypto-evidence">authn</a>).
+Other components use those purposes and report nothing yet, so a requirement on one still reads
+<code>unknown</code> wherever no record matches it.</p>
 <h3 id="refusals-that-need-no-policy">Refusals that need no policy<a class="headerlink" href="#refusals-that-need-no-policy" title="Permanent link">&para;</a></h3>
 <p>These are raised whenever the registry freezes, with or without <code>required_crypto</code>, and refused
 under a production posture like any other finding:</p>
