@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
@@ -22,6 +23,7 @@ from forze.base.exceptions import CoreException
 from forze_vault.kernel import transport
 from forze_vault.kernel.client import VaultClient, VaultConfig
 from forze_vault.kernel.client import client as client_module
+from tests.support.tls_peer import TlsPeer, make_pki
 
 # ----------------------- #
 
@@ -105,3 +107,51 @@ async def test_a_later_guard_judges_an_open_client_s_leg(monkeypatch: pytest.Mon
 
     assert caught.value.details == {"target": "forze_vault:v", "rules": [CHAIN_OFF, HOSTNAME_OFF]}
     assert built.call_count == 1
+
+
+# ....................... #
+
+
+@pytest.mark.parametrize(
+    ("url", "verify", "ca_file", "env", "expected"),
+    [
+        ("https://vault.example", True, "/ca.pem", {}, "/ca.pem"),
+        ("https://vault.example", "/own.pem", "/ca.pem", {}, "/own.pem"),
+        ("https://vault.example", False, "/ca.pem", {}, False),
+        ("https://vault.example", True, None, {}, True),
+        ("https://vault.example", True, "/ca.pem", {"REQUESTS_CA_BUNDLE": "/env.pem"}, True),
+        ("https://vault.example", True, "/ca.pem", {"CURL_CA_BUNDLE": "/env.pem"}, True),
+        ("https://127.0.0.1:8200", True, "/ca.pem", {"REQUESTS_CA_BUNDLE": "/env.pem"}, "/ca.pem"),
+    ],
+    ids=["filled", "own-bundle", "off", "no-request", "requests-variable", "curl-variable", "loopback-ignores-variables"],
+)
+def test_a_policy_ca_fills_only_a_verify_left_true(
+    url: str,
+    verify: bool | str,
+    ca_file: str | None,
+    env: dict[str, str],
+    expected: bool | str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for name in ("REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE"):
+        monkeypatch.delenv(name, raising=False)
+
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+
+    assert transport.verify_for(url, verify, TransportPolicy(ca_file=ca_file)) == expected
+
+
+async def test_the_policy_ca_verifies_a_real_peer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in ("REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE"):
+        monkeypatch.delenv(name, raising=False)
+
+    pki = make_pki(tmp_path)
+    guard = TransportGuard(policy=TransportPolicy(enforce=True, ca_file=pki.ca_file), production=True)
+
+    with TlsPeer(mode="good", pki=pki) as peer:
+        client = VaultClient(config=VaultConfig(url=peer.url, token="t-31", renew_token=False))
+        await client.initialize(transport_guard=guard)
+        await client.close()
+
+    assert b"lookup-self" in bytes(peer.received)

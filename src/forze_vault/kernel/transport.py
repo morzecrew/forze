@@ -1,5 +1,6 @@
 """The transport leg the hvac client opens to Vault, read without I/O."""
 
+import os
 from urllib.parse import urlsplit
 
 from forze.application.contracts.transport import (
@@ -13,6 +14,29 @@ from forze.application.contracts.transport import (
 from .._net import is_loopback
 
 # ----------------------- #
+
+
+def verify_for(url: str, verify: bool | str, policy: TransportPolicy) -> bool | str:
+    """*verify* with the policy's CA file filled in where it is left ``True`` and requests
+    reads no CA bundle variable for *url*: it reads ``REQUESTS_CA_BUNDLE`` and
+    ``CURL_CA_BUNDLE`` only where it trusts the environment, which it does not for loopback.
+    """
+
+    if verify is not True or policy.ca_file is None:
+        return verify
+
+    try:
+        host = urlsplit(url).hostname
+
+    except ValueError:
+        host = None
+
+    if not is_loopback(host) and (
+        os.environ.get("REQUESTS_CA_BUNDLE") or os.environ.get("CURL_CA_BUNDLE")
+    ):
+        return verify
+
+    return policy.ca_file
 
 
 def leg(url: str, verify: bool | str, *, policy: TransportPolicy, target: str) -> TransportLeg:

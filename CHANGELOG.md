@@ -47,7 +47,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Redis legs meet the transport floor.** Clients and tenant clients are judged from the `rediss`/`unix` scheme and the `ssl_cert_reqs`, `ssl_check_hostname`, `ssl_min_version` and verify-flag options. A policy `ca_file` or TLS 1.3 floor fills `ssl_ca_certs` or `ssl_min_version` where a `rediss` URL leaves it unset.
 
-- **KMS and Vault legs meet the transport floor.** AWS, GCP and Yandex Cloud KMS clients and the Vault client are judged before they connect, from the endpoint, the emulator setting or `verify`. A plaintext emulator off loopback is a finding; none of these takes a policy CA file or TLS 1.3 floor.
+- **KMS and Vault legs meet the transport floor.** AWS, GCP and Yandex Cloud KMS clients and Vault's are judged before they connect, from the endpoint, the emulator setting or `verify`. A plaintext emulator off loopback is a finding. Vault takes a policy CA file where `verify` is `True`; none takes a TLS 1.3 floor.
 
 ### Changed
 

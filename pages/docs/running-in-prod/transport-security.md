@@ -118,8 +118,10 @@ that wraps it, else with the guard of the scope the rotation runs in.
 - **Passes with:** an `https://` URL and `verify` left `True` or set to a CA bundle path.
 - **Trust roots:** requests' bundle (certifi's, or `REQUESTS_CA_BUNDLE`), or the bundle `verify`
   names.
-- **TLS floor:** TLS 1.2. The client takes no policy context, so under a TLS 1.3 policy floor the
-  leg's floor is undetermined.
+- **TLS floor:** TLS 1.2. No policy context reaches the client, so under a TLS 1.3 policy floor
+  the leg's floor is undetermined.
+- **Policy fills:** `ca_file` becomes `verify` where it is left `True` and requests reads no
+  `REQUESTS_CA_BUNDLE` or `CURL_CA_BUNDLE` for the URL; it ignores both for a loopback Vault.
 
 ## What the guard does not see
 
