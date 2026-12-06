@@ -61,6 +61,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **A `*_pepper` field of `AuthnKernelConfig` and a token, API-key or recovery-code service's `pepper` hold a `PepperRing`.** **Breaking:** read `.active.secret` for the bytes; a pepper under 32 bytes raises `configuration` instead of `ValueError`.
 
+- **The `s3`, `sqs`, `kms-aws` and `inference-sagemaker` extras need `aiohttp` 3.13.3 or later, and exclude `aiobotocore` 3.8.** **Breaking** for an app that pins `aiohttp` below 3.13.3: raise the pin.
+
 ### Fixed
 
 - **A keyring's remembered key lookups follow the directory.** It reads the current key again before refusing an envelope's key id, and a slow lookup never replaces one that started later, so a cached or late answer does not undo a rotation or repoint.
@@ -78,6 +80,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`LocalAsymmetricSigner` refuses an RSA key under 2048 bits,** raising `configuration` when it is built.
 
 - **The Vault client follows a redirect from an `https` address only to another `https` address,** and refuses any other with `infrastructure`. **Breaking** for a Vault that redirects to `http`: serve the redirect target over `https`.
+
+- **AWS clients (S3, SQS, KMS, SageMaker) verify the endpoint's certificate and hostname on every connection, including through an HTTPS proxy.** **Breaking:** address an endpoint by a name its certificate carries, and name a private CA in `AWS_CA_BUNDLE`.
 
 ## [0.28.0] - 2026-12-05
 

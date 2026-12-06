@@ -12,6 +12,7 @@ require_inference_sagemaker()
 
 import aioboto3
 import attrs
+from aiobotocore.httpsession import AIOHTTPSession
 from botocore.config import Config as AioConfig
 from botocore.exceptions import BotoCoreError, ClientError
 from pydantic import SecretStr
@@ -20,6 +21,7 @@ from forze.base.exceptions import exc
 from forze.base.logging import get_logger
 from forze.base.primitives import GuardedLifecycle
 
+from .http_session import PinnedSessionAioConfig, http_session_cls
 from .port import SageMakerRuntimeClientPort
 
 # ----------------------- #
@@ -134,13 +136,27 @@ class SageMakerRuntimeClient(SageMakerRuntimeClientPort):
         :param config: Optional botocore configuration. Whatever is passed, botocore
             retries stay pinned to a single attempt unless the config sets ``retries``
             explicitly (see ``_SINGLE_ATTEMPT_CONFIG`` — ``invoke_endpoint`` is metered
-            and non-idempotent, so silent transport-level retries are opt-in only).
+            and non-idempotent, so silent transport-level retries are opt-in only). The
+            client connects through :func:`http_session_cls` unless the config is an
+            ``aiobotocore`` ``AioConfig`` naming its own ``http_session_cls``.
         """
 
         async def setup() -> None:
             session = aioboto3.Session()
 
-            effective_config = config if config is not None else _SINGLE_ATTEMPT_CONFIG
+            # The caller's own session class, else the verifying one; merges keep it.
+            session_cls = getattr(config, "http_session_cls", AIOHTTPSession)
+
+            if session_cls is AIOHTTPSession:
+                session_cls = http_session_cls()
+
+            effective_config = PinnedSessionAioConfig(
+                http_session_cls=session_cls,
+                connector_args=getattr(config, "connector_args", None),
+            )
+
+            if config is not None:
+                effective_config = effective_config.merge(config)
 
             # botocore sets Config attributes dynamically, so read via getattr.
             if getattr(effective_config, "retries", None) is None:

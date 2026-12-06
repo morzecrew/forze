@@ -68,7 +68,7 @@ async def test_initialize_injects_default_retries_when_missing(
     client = S3Client()
     fake_session = _FakeSession()
 
-    monkeypatch.setattr(s3_value_objects, "AioConfig", _FakeAioConfig)
+    monkeypatch.setattr(s3_value_objects, "PinnedSessionAioConfig", _FakeAioConfig)
     monkeypatch.setattr(s3_client_module.aioboto3, "Session", lambda: fake_session)
 
     await client.initialize(
@@ -92,7 +92,7 @@ async def test_initialize_preserves_explicit_retries(
     client = S3Client()
     fake_session = _FakeSession()
 
-    monkeypatch.setattr(s3_value_objects, "AioConfig", _FakeAioConfig)
+    monkeypatch.setattr(s3_value_objects, "PinnedSessionAioConfig", _FakeAioConfig)
     monkeypatch.setattr(s3_client_module.aioboto3, "Session", lambda: fake_session)
 
     await client.initialize(
@@ -147,7 +147,7 @@ async def test_initialize_converts_timedelta_to_float(
     client = S3Client()
     fake_session = _FakeSession()
 
-    monkeypatch.setattr(s3_value_objects, "AioConfig", _FakeAioConfig)
+    monkeypatch.setattr(s3_value_objects, "PinnedSessionAioConfig", _FakeAioConfig)
     monkeypatch.setattr(s3_client_module.aioboto3, "Session", lambda: fake_session)
 
     config = S3Config(
@@ -175,7 +175,7 @@ async def test_initialize_converts_timedelta_to_float(
 async def test_initialize_is_idempotent(monkeypatch: pytest.MonkeyPatch) -> None:
     client = S3Client()
     fake_session = _FakeSession()
-    monkeypatch.setattr(s3_value_objects, "AioConfig", _FakeAioConfig)
+    monkeypatch.setattr(s3_value_objects, "PinnedSessionAioConfig", _FakeAioConfig)
     monkeypatch.setattr(s3_client_module.aioboto3, "Session", lambda: fake_session)
 
     await client.initialize(
@@ -245,7 +245,7 @@ async def test_client_nested_reuses_context_client(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     client = S3Client()
-    monkeypatch.setattr(s3_value_objects, "AioConfig", _FakeAioConfig)
+    monkeypatch.setattr(s3_value_objects, "PinnedSessionAioConfig", _FakeAioConfig)
     monkeypatch.setattr(s3_client_module.aioboto3, "Session", _FakeSession)
 
     await client.initialize(
@@ -283,7 +283,7 @@ async def test_client_unwraps_secret_access_key(
 
             return _cm()
 
-    monkeypatch.setattr(s3_value_objects, "AioConfig", _FakeAioConfig)
+    monkeypatch.setattr(s3_value_objects, "PinnedSessionAioConfig", _FakeAioConfig)
     monkeypatch.setattr(s3_client_module.aioboto3, "Session", _Sess)
 
     client = S3Client()
@@ -510,7 +510,7 @@ async def test_initialize_injects_retries_when_config_has_no_retries(
 ) -> None:
     client = S3Client()
     fake_session = _FakeSession()
-    monkeypatch.setattr(s3_value_objects, "AioConfig", _FakeAioConfig)
+    monkeypatch.setattr(s3_value_objects, "PinnedSessionAioConfig", _FakeAioConfig)
     monkeypatch.setattr(s3_client_module.aioboto3, "Session", lambda: fake_session)
 
     cfg = S3Config(region_name="eu-west-1")
@@ -979,7 +979,7 @@ async def test_initialize_without_region_omits_region_from_config(
 
     client = S3Client()
     fake_session = _FakeSession()
-    monkeypatch.setattr(s3_value_objects, "AioConfig", _FakeAioConfig)
+    monkeypatch.setattr(s3_value_objects, "PinnedSessionAioConfig", _FakeAioConfig)
     monkeypatch.setattr(s3_client_module.aioboto3, "Session", lambda: fake_session)
 
     await client.initialize(
