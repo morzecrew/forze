@@ -15886,3 +15886,157 @@ added eight more breaks, each of which failed a test.
   requirement it matches, and a limited runtime record is `unknown` at a point of use:
   `TestTheFreezeCollectsEvidence::test_a_presence_record_reads_unknown_under_a_requirement_with_every_field_defaulted`,
   `test_evidence_ledger.py::TestEnsureEvidence::test_a_limited_record_is_unknown`.
+
+---
+
+# Unit 75 · RFC 0100 P1 follow-up — the keyring reports its evidence
+
+Branch `feat/keyring-crypto-evidence`, after #1108 and #1112. These are the P1 pieces Unit 73
+moved until #1108 had rewritten `keyring.py` (D-831, D-852). `Keyring.crypto_evidence()` reports
+the keyring's two records and passes on its key backend's. `EnvelopeCipher.crypto_evidence()`
+reports a record for its own AEAD and passes on its backend's. `CryptoDepsModule` reports no
+evidence of its own any more, so a storage requirement reads the same over the module and over the
+`Deps` it builds, and the test that pinned the refusal over built `Deps` is inverted. Records come
+only from the providers the store kept, which a test now pins over built `Deps`. The posture and
+KMS pages drop the advice to give the runtime the module, and #1112's unreleased changelog entry is
+revised rather than joined by a second. `key_wrap` stays out of `REPORTED_PURPOSES` (D-894). Row
+32 (`OPEN`) is decided for one name (D-893). No `LOCKED` row was departed from.
+
+**Drift count: 1.** Five entries, D-890 to D-894: three `spec-gap`, one `discovery`, one `drift`.
+D-890 builds the row 12 amendment D-852 proposed. D-891 names the helper both holders share.
+D-892 records that a backend registered beside a keyring holding it is reported twice. D-893 has
+the envelope cipher report its own AEAD and names that record. The drift is D-894: row 36's P1 set
+includes `key_wrap`, and it stays out, because the portability archive sealer holds a key backend
+that no registry polls. That carries D-831's departure forward for a different reason. Thirteen
+deliberate breaks, one per behaviour, were each committed first and restored with
+`git checkout --`, and each failed a test. On an earlier pass of this branch, one break survived
+until a test pinned it: the keyring reading data-key sizes from records of any purpose (D-890).
+Every new test function failed before its change or under a break.
+
+## D-890 — The keyring reports its own records, and the module none
+
+- **Touches:** §5.6's reporter table (the keyring's records and the presence record from
+  `CryptoDepsModule`) and its code block (`crypto_evidence()` on the module, "for components that
+  cannot speak"); row 12 (`ASSUMED`) and D-852's proposed amendment; row 13 (`ASSUMED`): the
+  presence record.
+- **Built:** `Keyring.crypto_evidence()` returns `crypto.keyring/fzev1` and `/fzec1`. Each names
+  the suite of the keyring's AEAD and carries every data-key size the backend reports in a
+  `key_wrap` record. They are followed by the backend's own records, or by the presence record when
+  the backend reports nothing. The logic moved unchanged from the module, which no longer has
+  `crypto_evidence()`. With the keyring reporting, the module's records would describe the same
+  keyring a second time, and would go on describing it after another registration replaced it.
+  The registry polls the keyring as a provider, so only the keyring the store kept reports, whether
+  the runtime is given the module or the `Deps` it builds.
+- **Evidence:**
+  - `test_crypto_assurance_wiring.py::TestTheFreezeCollectsEvidence::test_a_storage_requirement_reads_the_same_over_the_module_and_its_built_deps`
+    is inverted from `test_keyring_evidence_comes_from_the_module_until_the_keyring_reports`.
+    Built `Deps` read `unknown`/`no_reporter` before the change.
+  - `::test_built_deps_report_the_keyring_that_was_kept`: a fallback keyring over a mock backend
+    loses to a keyring over `LocalKeyManagement` with ChaCha20-Poly1305, and only the kept
+    keyring's records appear.
+  - `::test_a_key_backend_held_only_by_a_cipher_is_judged[keyring]`.
+  - The module's two record tests moved to `test_keyring_evidence.py`.
+  - Breaks: each of these failed a test: dropping the backend's records, dropping the keyring's
+    own, ignoring the AEAD's suite, and letting a displaced registration win.
+  - Reading sizes from records of any purpose survived on the first pass. The purpose filter came
+    from Unit 73 without a test, and it failed once
+    `test_keyring_evidence.py::test_data_key_sizes_come_from_the_backend_s_key_wrap_records_only`
+    pinned it.
+- **Class:** `spec-gap`: as in D-852, §5.6 puts the records on the module without saying who
+  reports over built `Deps`. The keyring now reports what its own configuration covers.
+- **Proposed row:** 12 amendment `ASSUMED` — a component reports its own evidence where its own
+  configuration suffices, the keyring included; `CryptoDepsModule` reports none.
+
+## D-891 — `key_backend_evidence` passes a held backend's records on
+
+- **Touches:** row 13 (`ASSUMED`): the presence record; row 32 (`OPEN`): final public names.
+- **Built:** `key_backend_evidence(kms)`, exported from `forze.application.contracts.crypto`,
+  returns the backend's records, or the presence record when it reports nothing. `Keyring` and
+  `EnvelopeCipher` both call it. A backend counts as reporting only when its `crypto_evidence` is a
+  bound method, the same check the registry's `_declares` applies to a provider. A field holding a
+  callable therefore gets the presence record instead of being called. The function is public so
+  that an application's own component holding a backend can report the same way, as the KMS page
+  says.
+- **Evidence:** `test_keyring_evidence.py::test_a_backend_that_reports_nothing_is_reported_present_and_unobservable[silent]`
+  and `[field]`. Breaks returning nothing for a silent backend and calling any callable each failed
+  a test.
+- **Class:** `spec-gap`: the RFC names no helper. This adds a public name beside Unit 73's two.
+
+## D-892 — A backend registered beside a keyring holding it reports twice
+
+- **Touches:** row 12 (`ASSUMED`); row 17 (`ASSUMED`): `assess` judges every record, duplicates
+  included, and collapses identical findings.
+- **Built:** `CryptoDepsModule` registers the backend under `KeyManagementDepKey` and also the
+  keyring that holds it. Both report the backend's records, so `crypto_assessment.evidence` lists
+  them twice. Each copy is judged, and the identical findings collapse to one, both in the
+  assessment and in the posture findings. De-duplicating records was rejected: the two copies
+  differ in `observed_at`, and nothing that reads the assessment needs them unique.
+- **Evidence:** `TestTheFreezeCollectsEvidence::test_a_backend_registered_beside_a_keyring_holding_it_yields_one_finding`.
+  A break keeping `assess`'s findings in a list instead of a set failed it.
+- **Class:** `discovery`.
+
+## D-893 — The envelope cipher reports its own AEAD as `crypto.envelope/fzev1`
+
+- **Touches:** row 32 (`OPEN`): final public names, decided here for one component name; §5.6's
+  reporter table, which has no row for `EnvelopeCipher`; D-831.
+- **Built:** `EnvelopeCipher.aead` is a field, so the cipher's AEAD is configured, not fixed. Had
+  the cipher only passed on its backend's records, a keyring's passing records could satisfy a
+  storage requirement while the cipher's AEAD was never judged. The cipher now reports
+  `crypto.envelope/fzev1` (`aead_storage`, the AEAD's whole-value suite), then its backend's
+  records. The name follows the keyring's `crypto.keyring/<format>` pattern; `fzev1` is the only
+  format `pack_envelope` writes. Both holders build these records with one helper,
+  `aead_storage_evidence` in `contracts/crypto/cipher.py`. It is not exported from the package,
+  and it carries the suite, every data-key size and the `unobservable` limitation for an AEAD
+  outside the catalogue, as D-890's records do.
+- **Evidence:**
+  - `test_cipher.py::test_it_reports_its_own_aead_then_its_key_backend_s_evidence`.
+  - `::test_its_aead_record_names_the_aead_s_suite[chacha]` and `[uncatalogued]`.
+  - `TestTheFreezeCollectsEvidence::test_an_envelope_cipher_s_aead_is_judged_beside_a_keyring_s`:
+    an uncatalogued AEAD in the cipher reads `unknown` while the keyring's records pass. Before
+    the change this boot was not refused.
+  - Breaks: each of these failed a test: dropping the cipher's record, naming the chunked suite,
+    dropping the backend's records, and dropping the limitation.
+- **Class:** `spec-gap`.
+
+## D-894 — `key_wrap` stays out of `REPORTED_PURPOSES` until the archive sealer reports
+
+- **Touches:** row 36 (`ASSUMED`): P1's set is `key_wrap` and `kem`, and a purpose joins only when
+  every framework component using it reports; D-831 and its proposed amendment.
+- **Built:** `REPORTED_PURPOSES` is still `{kem}`. The keyring and the envelope cipher now pass on
+  their backend's records. But the portability archive sealer, `forze_kits`' `ArchiveSealer`,
+  holds a key backend that no registry polls: it is passed to the export and import calls rather
+  than registered. So `key_wrap` joins when the sealer reports. Until then, a `key_wrap`
+  requirement that no record matches reads `unknown`/`no_reporter`. D-831 counted the keyring and
+  the envelope cipher as the components that hold a backend; the sealer, found while building
+  this unit, is a third.
+- **Evidence:** `test_crypto_assurance_wiring.py::TestTheFreezeCollectsEvidence::test_a_key_wrap_requirement_nothing_matches_reads_unknown`;
+  `test_assurance.py::TestMatching::test_reported_purposes_are_curated_per_release` still pins
+  `{kem}`. A break adding `key_wrap` to the set failed both.
+  `src/forze_kits/integrations/portability/_crypt.py` (`ArchiveSealer.kms`).
+- **Class:** `drift`: row 36 puts `key_wrap` in P1's set, and P1 closes without it.
+- **Proposed row:** 36 amendment `ASSUMED` — `key_wrap` joins `REPORTED_PURPOSES` when the
+  portability archive sealer reports its key backend, as the keyring and the envelope cipher do.
+
+## Close-out: `LOCKED` rows
+
+- **Row 1, honored.** The keyring's and the cipher's records are judged by `assess` like any
+  other, with no score or ordering:
+  `TestTheFreezeCollectsEvidence::test_a_storage_requirement_reads_the_same_over_the_module_and_its_built_deps`.
+- **Row 2, honored.** A mock backend inside a keyring or an envelope cipher reports synthetic
+  evidence through its holder and is refused in production. A presence record and an uncatalogued
+  AEAD read `unknown`:
+  `test_mock_crypto.py::TestMockKeyManagementUnderAPosture::test_production_refuses_it_inside_a_cipher_in_built_deps`,
+  `TestTheFreezeCollectsEvidence::test_a_presence_record_reads_unknown_under_a_requirement_with_every_field_defaulted`,
+  `::test_an_envelope_cipher_s_aead_is_judged_beside_a_keyring_s`.
+- **Row 3, honored.** Both holders name catalogued suites through `v1_suite`, and an AEAD outside
+  the catalogue names none: `test_keyring_evidence.py::test_the_records_name_the_aead_s_suite[uncatalogued]`,
+  `test_cipher.py::test_its_aead_record_names_the_aead_s_suite[uncatalogued]`.
+- **Row 4, honored.** Review status is untouched.
+- **Row 5, honored.** No new refusal path: findings on the keyring's and the cipher's records
+  reach `posture_findings` through the freeze step:
+  `TestTheFreezeCollectsEvidence::test_a_key_backend_held_only_by_a_cipher_is_judged`.
+- **Row 6, honored.** `required_crypto` is unchanged, and no diff touches `required_reach` or the
+  route code.
+- **Row 7, honored.** No code is assigned or read here.
+- **Row 37, honored.** The presence record carries `unobservable` and no custody, suite or
+  parameter: `test_keyring_evidence.py::test_a_backend_that_reports_nothing_is_reported_present_and_unobservable`.
