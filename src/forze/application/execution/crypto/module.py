@@ -107,7 +107,7 @@ class CryptoDepsModule:
 
     required_crypto: CryptoPolicy | None = None
     """The deployment's crypto policy, assessed when the deps registry freezes (``None`` = no
-    policy: nothing is registered or assessed).
+    policy: nothing is registered or judged, and the reported evidence is kept unjudged).
 
     Registered under ``CryptoPolicyDepKey``, with a runtime evidence ledger under
     ``CryptoEvidenceDepKey`` whose records expire after the policy's ``evidence_ttl``. In

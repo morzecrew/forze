@@ -187,7 +187,8 @@ from forze.application.execution import CryptoDepsModule
 crypto = CryptoDepsModule(kms=kms, directory=directory, required_crypto=COMPATIBLE)
 ```
 
-`required_crypto` defaults to `None`, which registers, assesses and logs nothing. It is
+`required_crypto` defaults to `None`, which registers, judges and logs nothing; the
+[refusals that need no policy](#refusals-that-need-no-policy) apply either way. It is
 independent of `required_reach` and of each route's `required_encryption`; the
 [three axes](../identity-tenancy-enc/encryption.md#coverage-reach-and-assurance) never stand in
 for one another.
@@ -233,7 +234,7 @@ A green assessment means the declared requirements are met by the reported evide
 more. A component that cannot describe itself, such as a key backend of your own, reads
 `unknown` under every requirement it matches; exempting its target, with the reason, is how a
 deployment accepts that. The frozen registry keeps the whole assessment, every record and every
-finding, as `crypto_assessment`.
+finding, as `crypto_assessment`; without a policy it holds the records and no findings.
 
 ### Refusals that need no policy
 

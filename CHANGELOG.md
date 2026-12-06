@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Crypto suite and assurance types.** A fixed catalogue gives each forze construction and TLS group a suite id and a wire code; `KeyIdentity` names one resolved key version; `CryptoPolicy`, the report-mode `COMPATIBLE` preset and `assess()` judge evidence against requirements. Nothing is wired into a runtime yet.
 
-- **`CryptoDepsModule(required_crypto=...)` judges crypto evidence at boot.** Key backends, the keyring and the deterministic cipher report suite, custody and data-key size, kept as `crypto_assessment`. In `enforce` mode each finding that does not pass is a posture finding; `COMPATIBLE` only logs.
+- **`CryptoDepsModule(required_crypto=...)` judges crypto evidence at boot.** Key backends and `CryptoDepsModule` report suite, custody and data-key size, kept as `crypto_assessment`. In `enforce` mode each finding that does not pass is a posture finding; `COMPATIBLE` only logs.
 
 - **A ledger for crypto evidence observed at runtime.** With a policy, `CryptoDepsModule` registers `InMemoryCryptoEvidenceLedger` under `CryptoEvidenceDepKey`, expiring records after `evidence_ttl`; in enforce mode `ensure_evidence()` refuses an operation whose record is absent, expired, unknown or failing.
 
