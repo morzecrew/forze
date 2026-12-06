@@ -17264,8 +17264,8 @@ itself says execution does not choose its numbers (D-969). Row 1, the one `LOCKE
 touched. Release A holds: no default changes and no boot that worked before is refused
 (D-960, D-962). Nothing a deployment stores changes.
 
-**Drift count: 7.** Sixteen entries, D-960 to D-975: eight `spec-gap`, seven `drift`, one
-`irreducible`. All seven drifts are defects of this branch, fixed on it. Two were found by tests
+**Drift count: 8.** Seventeen entries, D-960 to D-976: eight `spec-gap`, eight `drift`, one
+`irreducible`. All eight drifts are defects of this branch, fixed on it. Two were found by tests
 written while building: a seal's read-back copy expired at the
 decrypt TTL from the key's fill, so a late seal under a decrypt TTL shorter than the encrypt TTL
 could not read its own write back (D-963); and the inline fill of a synchronous backend generated
@@ -17275,10 +17275,11 @@ cancellation trials over 25,599 seals and found no budget overrun: a warm passed
 were spent, so a write failed at every byte rotation (D-971); a later seal in the same scope did
 not extend its read-back copy (D-972); a TTL alias at or under zero no longer expired a key at once
 (D-973); D-965's fix changed the key backend's calls under defaults (D-974); and the aliases
-stopped being settable (D-975). The departures are D-960 (the aliases are not validated as a budget
+stopped being settable (D-975). One was raised by a review of the PR: a warm, which seals
+nothing, kept a seal's read-back copy past the decrypt TTL from that seal (D-976). The departures are D-960 (the aliases are not validated as a budget
 is, so they refuse nothing they took; its zero-TTL mapping is replaced by D-973) and D-962
 (`stream_max_chunks` has no default bound). Twenty-eight deliberate breaks of the first build's
-checks and twenty-six of the review fixes', one per new check, were each committed first, applied
+checks, twenty-six of the review fixes' and three of D-976's, at least one per new check, were each committed first, applied
 with an asserted replacement, run, and restored with `git checkout --`; each failed at least one
 test. A first run of twenty-seven left eight unseen: one break changed nothing and was rewritten,
 tests for six landed in `3b440d13f`, and one clause no input reaches was dropped in `2872a52aa`
@@ -17627,6 +17628,31 @@ with its break. Every new test function failed before its change or under a brea
   `('set', 5)` and `('set', 30.0)` after, as on `main`.
 - **Class:** `drift`: row 6 keeps the aliases, and they stopped being settable.
 - **Proposed row:** fold into row 6: a module alias at its default stands beside a budget.
+
+## D-976 — A warm seeds no read-back copy of a key it found cached
+
+- **Touches:** D-964 ("the decrypt TTL from its seal"); D-972; §5.3.
+- **Built:** a warm seals nothing, but it seeded the decrypt cache from the cached key, on a plain
+  hit and when it readied a spare (D-971). With a decrypt TTL of 10 and no encrypt TTL, a write
+  sealed at 0 still read back at 15 after a warm at 9, since D-972 lets a seed extend a shorter
+  copy, and after a warm at 11, which seeded a new copy once the old one lapsed. The second case
+  dates from the first build: a decrypt TTL shorter than the encrypt TTL leaves the key cached
+  after its copy lapses. With one TTL on both paths, as `main` and the aliases have it, the cap
+  from the fill stops both, and `main`'s seed skipped a present copy, so this is not `main`'s
+  behaviour. Only a consuming call seeds a cached key now. Each seal seeds on its own: the async
+  seal through the fill, and the sync seal on its hit and in its inline fill. A warm that fills a
+  fresh key still seeds it, as on `main`: nothing was sealed under it, so that copy ends before
+  any later seal's. Fixed in `37524487c`. Raised by a review of the PR.
+- **Evidence:** `test_keyring_budget.py::test_a_warm_seals_nothing_and_extends_no_read_back_copy`
+  (both paths, red before the change), `::test_a_warm_that_readies_a_spare_extends_no_read_back_copy`
+  (red under a break that restores the spare path's seed). A script under virtual time, a seal at
+  0 and a read at 15: `ok` after a warm at 9 or 11 before the change, for a decrypt TTL of 10
+  alone, beside an encrypt TTL of 100, and beside a byte bound, on both paths;
+  `cipher_not_warm` in all twelve after. The first build gave `cipher_not_warm` for the warm at 9
+  and `ok` for the warm at 11. `main` under `dek_ttl_seconds=10`, warm at 9, read at 10.5:
+  `cipher_not_warm`, as on the branch.
+- **Class:** `drift`: D-964 and D-972 measure a copy from its seal, and a warm renewed it.
+- **Proposed row:** none; D-964's rule stands, with "a seal" meaning a call that seals.
 
 ## Close-out: `LOCKED` rows
 
