@@ -237,10 +237,10 @@ deployment accepts that. The frozen registry keeps the whole assessment, every r
 finding, as `crypto_assessment`; without a policy it holds the records and no findings.
 
 Key backends, keyrings and the deterministic cipher report however they are wired, as
-`CryptoDepsModule` or as the `Deps` it builds. A keyring reports its two records and passes on
-its key backend's, and an `EnvelopeCipher` passes on its backend's, so a backend held only
-inside either is judged too. Only what the registry keeps reports: a keyring another
-registration replaced is not judged.
+`CryptoDepsModule` or as the `Deps` it builds. A keyring reports its two records and an
+`EnvelopeCipher` its one, `crypto.envelope/fzev1`, and each passes on its key backend's, so a
+backend held only inside either is judged too. Only what the registry keeps reports: a keyring
+another registration replaced is not judged.
 
 ### Refusals that need no policy
 

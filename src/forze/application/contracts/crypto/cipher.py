@@ -10,6 +10,7 @@ tenant per key version) is a later optimization layered above this seam.
 """
 
 import inspect
+from collections.abc import Sequence
 from typing import TYPE_CHECKING, final
 
 import attrs
@@ -21,7 +22,9 @@ from forze.base.crypto import (
     ensure_algorithm,
     pack_envelope,
     unpack_envelope,
+    v1_suite,
 )
+from forze.base.exceptions import CoreException
 
 from .assurance import CryptoEvidence
 from .deps import KeyManagementDepKey
@@ -60,6 +63,56 @@ def key_backend_evidence(kms: KeyManagementPort) -> tuple[CryptoEvidence, ...]:
 # ....................... #
 
 
+def aead_storage_evidence(
+    component: str,
+    aead: Aead,
+    backend: Sequence[CryptoEvidence],
+    *,
+    chunked: bool,
+) -> tuple[CryptoEvidence, ...]:
+    """Records for values *aead* seals under data keys from a backend that reports *backend*.
+
+    Each names the suite of *aead* in the chunked or whole-value format and carries the
+    data-key size the backend reports in a ``key_wrap`` record, one record per size when it
+    reports several and one with no size when it reports none. An AEAD outside the catalogue
+    names no suite and carries the ``unobservable`` limitation, so it reads ``unknown`` under
+    any storage requirement.
+    """
+
+    try:
+        suite = v1_suite(aead.algorithm, chunked=chunked).id
+
+    except CoreException:
+        suite = None
+
+    # Every size the backend reports gets its own record, so a smaller one is judged too.
+    # De-duplicated in report order, never sorted: a size may be text beside a number.
+    sizes = list(
+        dict.fromkeys(
+            record.parameters["key"]
+            for record in backend
+            if record.purpose is CryptoPurpose.KEY_WRAP and "key" in record.parameters
+        )
+    )
+
+    return tuple(
+        CryptoEvidence(
+            component=component,
+            purpose=CryptoPurpose.AEAD_STORAGE,
+            implementation=type(aead).__qualname__,
+            configured_suite=suite,
+            parameters={} if size is None else {"key": size},
+            # An AEAD outside the catalogue names no construction, so it cannot back a pass
+            # under any storage requirement, even one that names no suite.
+            limitations=frozenset() if suite else frozenset({"unobservable"}),
+        )
+        for size in sizes or (None,)
+    )
+
+
+# ....................... #
+
+
 @final
 @attrs.define(slots=True, frozen=True, kw_only=True)
 class EnvelopeCipher:
@@ -84,10 +137,16 @@ class EnvelopeCipher:
     # ....................... #
 
     def crypto_evidence(self) -> tuple[CryptoEvidence, ...]:
-        """The key backend's crypto evidence, so the backend is judged however this cipher is
-        wired; see :func:`key_backend_evidence`."""
+        """A ``crypto.envelope/fzev1`` record for :attr:`aead` (see
+        :func:`aead_storage_evidence`), then the key backend's own (see
+        :func:`key_backend_evidence`), so both are judged however this cipher is wired."""
 
-        return key_backend_evidence(self.kms)
+        backend = key_backend_evidence(self.kms)
+
+        return (
+            *aead_storage_evidence("crypto.envelope/fzev1", self.aead, backend, chunked=False),
+            *backend,
+        )
 
     # ....................... #
 

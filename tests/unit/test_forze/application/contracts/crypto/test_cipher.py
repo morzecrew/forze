@@ -6,16 +6,20 @@ full encrypt → pack → unpack → decrypt path runs with no infrastructure.
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 
 from forze.application.contracts.crypto import (
     AesGcmAead,
+    ChaCha20Poly1305Aead,
     CryptoPurpose,
     EnvelopeCipher,
     KeyRef,
     is_envelope,
 )
 from forze.base.exceptions import CoreException, ExceptionKind
+from forze_kms.local import LocalKeyManagement
 from forze_mock import MockKeyManagement
 
 # ----------------------- #
@@ -115,11 +119,50 @@ async def test_decrypt_rejects_non_envelope() -> None:
 # ....................... #
 
 
-def test_it_reports_its_key_backend_s_evidence() -> None:
-    (record,) = _cipher().crypto_evidence()
+class _UncataloguedAead:
+    """An application's own AEAD, whose label the catalogue does not know."""
 
-    assert (record.component, record.purpose, record.synthetic) == (
+    algorithm = "AES-256-GCM-SIV"
+
+    def seal(self, *, key: bytes, plaintext: bytes, aad: bytes = b"") -> tuple[bytes, bytes]:
+        raise AssertionError("not called")
+
+    def open(self, *, key: bytes, nonce: bytes, ciphertext: bytes, aad: bytes = b"") -> bytes:
+        raise AssertionError("not called")
+
+
+def test_it_reports_its_own_aead_then_its_key_backend_s_evidence() -> None:
+    own, backend = _cipher().crypto_evidence()
+
+    assert (own.component, own.purpose, own.configured_suite, own.limitations) == (
+        "crypto.envelope/fzev1",
+        CryptoPurpose.AEAD_STORAGE,
+        "fzev1/aes-256-gcm",
+        frozenset(),
+    )
+    assert (backend.component, backend.purpose, backend.synthetic) == (
         "crypto.kms",
         CryptoPurpose.KEY_WRAP,
         True,
+    )
+
+
+@pytest.mark.parametrize(
+    ("aead", "suite", "limitations"),
+    [
+        (ChaCha20Poly1305Aead(), "fzev1/chacha20-poly1305", frozenset()),
+        (_UncataloguedAead(), None, frozenset({"unobservable"})),
+    ],
+    ids=["chacha", "uncatalogued"],
+)
+def test_its_aead_record_names_the_aead_s_suite(
+    aead: Any, suite: str | None, limitations: frozenset[str]
+) -> None:
+    kms = LocalKeyManagement(keys={"cmk": b"k" * 32})
+    own, _ = EnvelopeCipher(kms=kms, aead=aead).crypto_evidence()
+
+    assert (own.configured_suite, own.limitations, dict(own.parameters)) == (
+        suite,
+        limitations,
+        {"key": 32},
     )
