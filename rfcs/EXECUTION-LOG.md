@@ -16827,10 +16827,10 @@ failed a test.
 # Unit 77 · RFC 0110 P3 — the token-entropy floor and its evidence (#TBD)
 
 Branch `feat/token-entropy-evidence`, PR #TBD. §12's P3, as far as it can ship before RFC 0100's
-P2: §5.8's evidence from `AuthnDepsModule.crypto_evidence()` (token lengths, pepper rings, the HMAC
-access-token issuer, password costs), presence records for the verifiers and signers the module
-cannot see, the local preset's own record, and §5.1's floor as the `key_256` property a bearer
-record carries from 32 bytes. Report mode only: nothing is judged without a policy that asks for
+P2: §5.8's evidence from `AuthnDepsModule`, carried in the `Deps` it builds (D-941): token
+lengths, pepper rings, the HMAC access-token issuer and verifiers, password costs. Presence records
+for the verifiers and signers the module cannot see, the local preset's own record, and §5.1's
+floor as the `key_256` property a bearer record carries from 32 bytes. Report mode only: nothing is judged without a policy that asks for
 `bearer_secret`, `mac` or `password_hash`, so no boot that passes today is refused (D-939). The
 strict presets are RFC 0100 P2's and are not built here; their hookup moves there (D-934). Row 1,
 the only `OPEN` row, stays open. No `LOCKED` row was departed from. §5.1 and §5.8 ask for
@@ -16849,8 +16849,23 @@ Twenty-five deliberate breaks, one per check. Each was applied to the committed 
 have applied, run against the new tests, and restored with `git checkout --`. Twenty-three failed a
 test at once. Two survived the first pass: presence records left unsorted by route, and a verifier
 registered as a class taken for one that reports. The override test now registers its routes out
-of order and adds a class factory (2807eaec6), and both breaks then failed it. All sixteen cases
+of order and adds a class factory (the `✅ test(authn)` commit), and both breaks then failed it. All sixteen cases
 of the new test module failed against the source before the branch.
+
+**Drift count: 5.** Seventeen entries, D-930 to D-946: nine `spec-gap`, three `discovery`, five
+`drift`. D-940 to D-946 came from a review of the branch. The four new drifts were defects, all
+fixed on the branch, and each left a wired component the module cannot see without a record, so
+a requirement it should have held at `unknown` could pass:
+- an override whose `crypto_evidence` the freeze never polls (D-940);
+- an override in built `Deps`, which carried no record at all (D-941);
+- an HMAC signer in `access_token_verifiers` (D-942);
+- a `token_verifiers` override (D-943).
+
+D-944 makes a finding's log line readable through the scrubber, and D-945 names what it still
+masks. D-946 ties the reported length to minted bytes. The fixes added thirteen breaks, each
+applied to the committed code, checked to have applied, and restored with `git checkout --`. Each
+failed a test. Every new test failed before its fix, except two cases that pin what already held:
+the proxy case of D-940 and the module-only shape of D-941. D-946's test pins a claim that held.
 
 ## D-930 — Under a 256-bit requirement, a short token reads `unknown`, not `fail`
 
@@ -17053,6 +17068,160 @@ of the new test module failed against the source before the branch.
   it.
 - **Proposed row:** none.
 
+## D-940 — An override gets a presence record unless the freeze polls it
+
+- **Touches:** D-936; RFC 0100 row 13 (`ASSUMED`): a wired component that cannot describe itself
+  gets a presence record.
+- **Built:** the presence record was skipped for any override that passed the
+  `CryptoEvidenceSource` protocol check. The freeze polls only a provider whose
+  `crypto_evidence` is a method bound to it. A `staticmethod`, a `classmethod` or an instance
+  attribute passes the protocol check and is never polled, so its route reported nothing. The
+  skip now calls the registry's own predicate, `_declares`, imported rather than copied, so the
+  two cannot disagree.
+- **Evidence:** `test_crypto_evidence.py::test_an_override_the_freeze_does_not_poll_gets_a_presence_record`:
+  the `staticmethod`, `classmethod` and attribute cases failed before the fix. The proxy case,
+  whose forwarded method is bound to the inner factory, already held and stays as a pin. The
+  review's probe2 P2 read `satisfied` for all three before, and `unknown`/`no_suite` for
+  `authn.api_key:partner` after. Break: restoring the protocol check failed the test.
+- Raised by a review of the branch.
+- **Class:** `drift`: D-936 promised the record to every override that does not report itself.
+- **Proposed row:** D-936's row, amended: "unless the freeze polls their own evidence".
+
+## D-941 — The records travel in the built `Deps`, not on the module
+
+- **Touches:** §5.8 ("The authn deps module reports RFC 0100 `CryptoEvidence` for its secrets");
+  RFC 0100 §5.6's collection from "every module and provider"; row 13 (`ASSUMED`); Unit 75's
+  D-890, which moved `CryptoDepsModule`'s records onto the keyring for the same reason.
+- **Built:**
+  - The module reported its kernel and presence records from its own `crypto_evidence()`, so
+    built `Deps` carried none. Alone they read `no_reporter`. Mixed, as
+    `from_modules(a).with_deps(b())`, the presence record of `b`'s non-reporting override was
+    lost and a `bearer_secret` requirement read `satisfied`.
+  - The records are now built with the services in `__call__` and registered in the built
+    `Deps` as one provider with a bound `crypto_evidence()`, as the keyring reports its own. The
+    module's method is removed, so nothing is reported twice.
+  - No provider the module already registers can carry them. The eligibility gate may be the
+    application's, and each verifier or lifecycle holds a subset of the secrets on a subset of
+    the routes and can be replaced. So the provider is the module's own, under a private dep key
+    (`authn_crypto_evidence`, not a contract key), registered once under the first route by
+    name. Registered on every route, the freeze would poll it once per route.
+  - The authn page drops its advice to give the runtime the module, as Unit 75 did for the
+    keyring.
+- **Evidence:** `test_crypto_evidence.py::test_a_requirement_reads_the_same_however_the_module_is_wired`,
+  over `from_modules`, `from_deps` and both mixed orders. The three shapes with built `Deps`
+  failed before the fix, and the module-only shape pins that each record appears once. The
+  review's probe P4 read 6 records from modules and 0 from `Deps` before, 6 and 6 after. Probe2
+  P5's mixed wiring read `satisfied` before and `unknown`/`no_suite` after. Breaks: an empty
+  provider, the provider on every route, and the module reporting beside its `Deps` each failed
+  a test.
+- Raised by a review of the branch.
+- **Class:** `drift`: §5.8 has the module report for its secrets, and over built `Deps` it
+  reported nothing.
+- **Proposed row:** new `ASSUMED`: the module's records are carried by a provider in the `Deps`
+  it builds, so a requirement reads the same over the module and its `Deps`.
+
+## D-942 — Each HMAC verifier is reported beside the issuer
+
+- **Touches:** §5.8's `authn.access_token.issue` row; D-937 (verifier secrets were compared, but
+  verifiers had no record); row 13 (`ASSUMED`).
+- **Built:**
+  - Only the issuer had a record, so a signer in `access_token_verifiers` was never judged. An
+    HMAC signer of the application's own with a one-byte key went unseen, and a `mac`
+    requirement read `satisfied`.
+  - Each HMAC verifier now gets an `authn.access_token.verify` record under `mac`. An
+    `Hs256Signer` gets the issuer's facts (`jws/hs256`, `kid`, `shared_with`, `key_256`). Any
+    other HMAC signer carries `unobservable`. An asymmetric one reports nothing, as an
+    asymmetric issuer does.
+  - A secret held by both the issuer and a verifier is not reuse: `shared_with` leaves out the
+    access token's own signers on both records. The issuer and a verifier cannot be one object:
+    `AccessTokenService` refuses two signers sharing a `kid`, and two without one.
+- **Evidence:** `test_crypto_evidence.py::test_each_hmac_verifier_reports_and_one_that_hides_its_key_reads_unknown`
+  failed before the fix. `::test_the_handle_key_and_a_ring_s_own_peppers_are_not_shared_secrets`
+  pins the shared issuer secret, and `::test_a_secret_shared_across_purposes_names_the_components_and_no_value`
+  now names the verifier's record. The review's probe P1 and P1b read `satisfied` before, and
+  `unknown`/`no_suite` for `authn.access_token.verify` after. Breaks: no verifier records, an
+  `Hs256Signer` verifier read as unobservable, a hidden-key verifier left out, and the issuer's
+  secret counted as reuse each failed a test.
+- Raised by a review of the branch.
+- **Class:** `drift`: row 13 promises a record to a wired component that cannot describe itself.
+- **Proposed row:** §5.8 amendment `ASSUMED`: `authn.access_token.verify`, one `mac` record per
+  HMAC signer in `access_token_verifiers`, with the issuer's facts.
+
+## D-943 — A token verifier override reads `unknown`, under `mac`
+
+- **Touches:** D-936; row 13 (`ASSUMED`). The RFC does not put token verifier overrides out of
+  scope.
+- **Built:**
+  - A route whose `token_verifiers` entry replaced the default verifier had no record, so the
+    kernel's HS256 issuer alone satisfied a `mac` requirement.
+  - Each such route now gets `authn.access_token.verify:<route>` under `mac`, carrying
+    `unobservable`, unless the override reports itself (D-940).
+  - The purpose is `mac` because the module cannot tell what the override checks. An external
+    verifier checking an asymmetric signature also reads `unknown` under a `mac` requirement,
+    and nothing under a `signature` one, until it reports its own evidence.
+- **Evidence:** `test_crypto_evidence.py::test_a_token_verifier_override_reads_unknown_never_pass`
+  failed before the fix. The review's probe P3 read `satisfied` before, and `unknown`/`no_suite`
+  for `authn.access_token.verify:main` after. Breaks: no record, and the record under
+  `signature`, each failed the test.
+- Raised by a review of the branch.
+- **Class:** `drift`: D-936 covered the API-key and password overrides and left this one out.
+- **Proposed row:** D-936's row, amended to name token verifier overrides, under `mac`.
+
+## D-944 — A finding's log line no longer puts a colon after the target
+
+- **Touches:** RFC 0100 §5.6 (report mode logs each finding); `forze.base.scrubbing`'s rule that
+  masks a value after `<word>:` when the word is sensitive (`api_key`, `token`, …).
+- **Built:** the freeze logged `Crypto finding <target>: <status> (<reason>)`. Component names
+  carry `api_key` and `token`, so the scrubber masked the status: two findings both logged as
+  `crypto:bearer:authn.********** (no_suite)`. The line is now
+  `Crypto finding <target> is <status> (<reason>)`, which the rule cannot match after the
+  target. No component is renamed. The arguments keep their order, so the tests spying on them
+  are unchanged.
+- **Evidence:** `test_crypto_assurance_wiring.py::TestReportVersusEnforce::test_the_scrubbed_log_line_keeps_the_component_and_the_status`
+  formats each logged call, scrubs it, and failed before the fix. The review's probe3 logged
+  `crypto:bearer:authn.**********` with no status before; after, `authn.api_key` and
+  `authn.refresh_token` read in full with `is unknown (no_suite)`. Break: restoring the colon
+  failed the test.
+- Raised by a review of the branch.
+- **Class:** `discovery`: two shipped mechanisms interact. No text promised the line's shape.
+- **Proposed row:** none.
+
+## D-945 — What the scrubber still masks in a finding's target
+
+- **Touches:** D-944; the brief's "do not rename components".
+- **Built:** nothing. A target is `crypto:<requirement>:<component>`, and a colon inside it
+  still follows a sensitive word in three cases, which the scrubber masks:
+  - a presence record's route, as in `authn.api_key:<route>` and
+    `authn.access_token.verify:<route>`. The status stays readable, the route does not;
+  - a requirement id such as `token_floor`, which masks the whole target;
+  - the enforce-mode refusal, whose rendered finding reads `<target>: <status>: <reason>`,
+    wherever that text is logged.
+
+  The follow-up is the core's: either the scrubber stops at these targets, or targets use a
+  separator the rule does not read. Renaming components was ruled out.
+- **Evidence:** the review's probe3 after D-944 still logs `crypto:bearer:authn.********** is
+  unknown (no_suite)` for `authn.api_key:main`. `scrub_log_string` masks
+  `crypto:token_floor:authn.refresh_token is …` and `crypto:bearer:authn.api_key: fail: …` the
+  same way.
+- Raised by a review of the branch.
+- **Class:** `discovery`.
+- **Proposed row:** none. The follow-up belongs to RFC 0100's logging and to the scrubber.
+
+## D-946 — The reported length is the minted token's random bytes
+
+- **Touches:** D-938 (lengths are read from the services the module builds); §5.8's "configured
+  `length`".
+- **Built:** a test only. It mints one token of each kind from the kernel the module builds from,
+  decodes it, and compares its byte count with the reported `length`. It uses a different length
+  per kind, so a record carrying another kind's length fails it too. The claim held: no source
+  changed.
+- **Evidence:** `test_crypto_evidence.py::test_the_reported_length_is_the_random_bytes_each_token_carries`.
+  Breaks: one fixed length for every token, and the API key reporting the refresh token's length,
+  each failed it. The review's probe P8 matched for all five kinds before and after.
+- Raised by a review of the branch.
+- **Class:** `discovery`: the claim was untested.
+- **Proposed row:** none.
+
 ## Close-out: `LOCKED` rows
 
 - **Row 5, honored.** No digest is computed, stored or changed here. The evidence reads a ring's
@@ -17061,10 +17230,18 @@ of the new test module failed against the source before the branch.
   `test_pepper_rings.py` passes unchanged.
 - **Row 6, honored.** No tag is written or parsed, and no pepper id is reported:
   `test_crypto_evidence.py::test_a_named_ring_reports_its_shape_and_no_id`.
-- **RFC 0100 row 2, honored.** Everything the module cannot see reads `unknown`, never `pass`,
-  and no record is synthetic: `test_crypto_evidence.py::test_an_overriding_verifier_reads_unknown_never_pass`,
+- **RFC 0100 row 2, honored.** No record reads `pass` while `unknown`, and no record is
+  synthetic. The first pass claimed here that everything the module cannot see reads `unknown`.
+  The review found four wirings where such a component had no record at all, so a requirement
+  passed on the others' records (D-940 to D-943). All four are fixed: the claim now holds over
+  modules and built `Deps` alike:
+  `test_crypto_evidence.py::test_an_overriding_verifier_reads_unknown_never_pass`,
   `::test_an_hmac_signer_that_hides_its_key_reads_unknown`,
-  `::test_the_local_preset_s_keys_read_unknown`.
+  `::test_the_local_preset_s_keys_read_unknown`,
+  `::test_an_override_the_freeze_does_not_poll_gets_a_presence_record`,
+  `::test_a_requirement_reads_the_same_however_the_module_is_wired`,
+  `::test_each_hmac_verifier_reports_and_one_that_hides_its_key_reads_unknown`,
+  `::test_a_token_verifier_override_reads_unknown_never_pass`.
 - **RFC 0100 row 3, honored.** Nothing is added to the catalogue, and no record names a suite:
   `test_crypto_evidence.py::test_the_default_kernel_reports_every_secret_it_holds`
   (`configured_suite` is `None` on every record).
