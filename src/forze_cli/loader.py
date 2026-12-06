@@ -29,16 +29,16 @@ from forze_dst import Simulation
 # ----------------------- #
 
 
-class TargetRefusal(Exception):
+class _TargetRefusal(Exception):
     """A refusal the loader raises about a reference or the object it names, worded from the
-    reference alone, so it is safe to print."""
+    reference alone, so it is safe to print. Private, so only the loader raises it."""
 
 
-class _NoSingleTarget(TargetRefusal, ValueError):
+class _NoSingleTarget(_TargetRefusal, ValueError):
     """A reference or module that names no single target."""
 
 
-class _NotATarget(TargetRefusal, TypeError):
+class _NotATarget(_TargetRefusal, TypeError):
     """An object that is not what the command drives."""
 
 
@@ -67,7 +67,7 @@ def describe_load_failure(error: BaseException) -> str:
     if (summary := configuration_refusal(error)) is not None:
         return summary
 
-    if isinstance(error, TargetRefusal):
+    if isinstance(error, _TargetRefusal):
         return str(error)
 
     what = type(error).__name__
