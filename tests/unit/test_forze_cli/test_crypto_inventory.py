@@ -482,6 +482,32 @@ def test_a_value_shaped_like_ciphertext_is_refused_unechoed(
     assert component not in result.output
 
 
+def test_migration_evidence_prints_counts_and_expiry_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Fields an application's own reporter may fill with anything, a key id included.
+    record = CryptoEvidence(
+        component="app.migration",
+        purpose=CryptoPurpose.AEAD_STORAGE,
+        implementation="app",
+        configured_suite=SuiteId("fzev1/aes-256-gcm"),
+        observed_suites={
+            SuiteId("fzev1/chacha20-poly1305"): 2,
+            SuiteId("fzev1/aes-256-gcm"): 7,
+        },
+        expires_at=datetime(2027, 1, 2, 3, 4, 5, tzinfo=UTC),
+        provider_version=support.KEY_ID,
+        parameters={"key": support.KEY_ID},
+    )
+    document = _of(monkeypatch, _reporting(record))
+    migration = _one(document, "app.migration", "aead_storage")
+
+    assert migration["observed_suites"] == {
+        "fzev1/aes-256-gcm": 7,
+        "fzev1/chacha20-poly1305": 2,
+    }
+    assert migration["evidence_expires_at"] == "2027-01-02T03:04:05Z"
+    assert support.KEY_ID not in json.dumps(document)
+
+
 def test_a_ciphertext_shaped_key_is_named_by_position(monkeypatch: pytest.MonkeyPatch) -> None:
     record = CryptoEvidence(
         component="app.cipher",
