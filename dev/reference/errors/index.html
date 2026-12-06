@@ -6707,6 +6707,17 @@
   
 </li>
       
+        <li class="md-nav__item">
+  <a href="#crypto-codes" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Crypto codes
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
     </ul>
   
 </nav>
@@ -6876,6 +6887,17 @@
     <span class="md-ellipsis">
       <span class="md-typeset">
         Non-disclosing denials
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#crypto-codes" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Crypto codes
       </span>
     </span>
   </a>
@@ -7187,6 +7209,44 @@ covered at once.</p>
 <p>To check it holds across a workload, add <code>denial_bodies_identical("notes.read", ...)</code> from
 <code>forze_dst.invariants</code> to a <a href="../../dst/invariants/">simulation</a>: it fails when one operation refuses
 with more than one rendered response.</p>
+<h2 id="crypto-codes">Crypto codes<a class="headerlink" href="#crypto-codes" title="Permanent link">&para;</a></h2>
+<p><code>core.crypto.*</code> names cryptographic operations and crypto policy. A refusal saying that a
+network leg may not carry data is not in this family, even when a crypto requirement caused
+it. The codes from suite lookups and crypto policies:</p>
+<table>
+<thead>
+<tr>
+<th>Code</th>
+<th>Kind</th>
+<th>Raised by</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>core.crypto.unknown_suite</code></td>
+<td><code>validation</code></td>
+<td><code>suite()</code>, <code>suite_by_code()</code>, <code>v1_suite()</code> and <code>CryptoPolicy.require</code>, for a suite id, wire code or label outside the catalogue</td>
+</tr>
+<tr>
+<td><code>core.crypto.policy_denied</code></td>
+<td><code>validation</code></td>
+<td><code>CryptoPolicy.require</code>, when the policy does not let the operation use the suite</td>
+</tr>
+<tr>
+<td><code>core.crypto.key_purpose_mismatch</code></td>
+<td><code>validation</code></td>
+<td><code>CryptoPolicy.require(..., key=...)</code>, when the key's purpose, or its algorithm where known, does not match the suite</td>
+</tr>
+<tr>
+<td><code>core.crypto.policy_declaration</code></td>
+<td><code>configuration</code></td>
+<td>building a <code>CryptoRequirement</code>, <code>CryptoPolicy</code> or <code>CryptoEvidence</code> that is malformed (an uncatalogued suite, repeated requirement ids, a legacy allowance without a date and an owner, a suite both permitted and legacy, a naive <code>legacy_allowed_until</code>, <code>observed_at</code> or <code>expires_at</code>, an unknown mode or limitation), or calling <code>assess()</code> with a naive <code>now</code></td>
+</tr>
+</tbody>
+</table>
+<p>A suite id, code or key can come from a header someone else wrote, and a <code>validation</code>
+error's details reach the caller. So the three <code>validation</code> codes carry a fixed summary and
+no details, and never repeat the suite id, code or key they refused.</p>
 
 
 

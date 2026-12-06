@@ -11989,7 +11989,12 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 <h2 id="unreleased"><a href="https://github.com/morzecrew/forze/compare/v0.28.0...HEAD">Unreleased</a><a class="headerlink" href="#unreleased" title="Permanent link">&para;</a></h2>
 <h3 id="added">Added<a class="headerlink" href="#added" title="Permanent link">&para;</a></h3>
 <ul>
-<li><strong><code>Hs256Signer(kid=...)</code> lets an HS256 secret rotate with an overlap.</strong> The <code>kid</code> goes in the token header and selects the secret on verify. Issue under a new <code>kid</code> and keep the old signer, without one, in <code>access_token_verifiers</code> until its tokens expire.</li>
+<li>
+<p><strong>Crypto suite and assurance types.</strong> A fixed catalogue gives each forze construction and TLS group a suite id and a wire code; <code>KeyIdentity</code> names one resolved key version; <code>CryptoPolicy</code>, the report-mode <code>COMPATIBLE</code> preset and <code>assess()</code> judge evidence against requirements. Nothing is wired into a runtime yet.</p>
+</li>
+<li>
+<p><strong><code>Hs256Signer(kid=...)</code> lets an HS256 secret rotate with an overlap.</strong> The <code>kid</code> goes in the token header and selects the secret on verify. Issue under a new <code>kid</code> and keep the old signer, without one, in <code>access_token_verifiers</code> until its tokens expire.</p>
+</li>
 </ul>
 <h3 id="changed">Changed<a class="headerlink" href="#changed" title="Permanent link">&para;</a></h3>
 <ul>

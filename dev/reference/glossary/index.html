@@ -5713,6 +5713,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#crypto-assurance" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Crypto assurance
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#patterns" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -6892,6 +6903,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#crypto-assurance" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Crypto assurance
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#patterns" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -7050,6 +7072,20 @@ Skim it, or search for a single word.</p>
 :   The tenant context bound to a request. Determines data isolation strategy.</p>
 <p><strong>Tenant tier</strong>
 :   The isolation level for a resource: <code>none</code> (not tenant-scoped), <code>tagged</code> (a tenant marker, such as a column or a <code>tenant_aware</code> key prefix), <code>namespace</code> (a per-tenant container a resolver picks, such as a schema, collection, bucket or namespace), or <code>dedicated</code> (separate instance).</p>
+<hr />
+<h2 id="crypto-assurance">Crypto assurance<a class="headerlink" href="#crypto-assurance" title="Permanent link">&para;</a></h2>
+<p><strong>Crypto purpose</strong>
+:   What a use of cryptography is for: storage envelopes, searchable equality, key wrapping, signatures, a TLS leg and a few more. The set is closed (<code>CryptoPurpose</code>); a requirement, a suite and a key each name one.</p>
+<p><strong>Suite</strong>
+:   One fixed wire construction, named by a suite id such as <code>fzev1/aes-256-gcm</code> and by a numeric code. Neither ever changes meaning. The catalogue (<code>SUITE_CATALOGUE</code>) ships with forze, an application cannot add to it, and an unknown id is refused.</p>
+<p><strong>Evidence</strong>
+:   What a component reports about one purpose (<code>CryptoEvidence</code>): the suite it is configured with or negotiated, where its keys live, and how it knows — configured, supported, negotiated or verified.</p>
+<p><strong>Limitation</strong>
+:   A code on evidence saying why it cannot back a pass: <code>not_enforced</code>, <code>not_verified</code> or <code>unobservable</code>, and no other. Any one makes the finding <code>unknown</code>; it never turns a <code>fail</code> into anything else.</p>
+<p><strong>Finding</strong>
+:   The outcome of judging one evidence record against one requirement: <code>pass</code>, <code>fail</code>, <code>unknown</code> or <code>not_applicable</code>, with a reason. A policy is met only when every finding passes or does not apply. There is no score.</p>
+<p><strong>Preset</strong>
+:   A named bundle of crypto requirements, such as <code>COMPATIBLE</code>. Presets are bundles, not a ranking, and a shipped preset never changes: a change is a new preset with a new name.</p>
 <hr />
 <h2 id="patterns">Patterns<a class="headerlink" href="#patterns" title="Permanent link">&para;</a></h2>
 <p><strong><abbr title="Command Query Responsibility Segregation">CQRS</abbr></strong>
