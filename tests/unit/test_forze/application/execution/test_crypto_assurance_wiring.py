@@ -17,6 +17,7 @@ from forze.application.contracts.crypto import (
     CryptoEvidenceDepKey,
     CryptoPolicy,
     CryptoPolicyDepKey,
+    CryptoProperty,
     CryptoPurpose,
     CryptoRequirement,
     DataKey,
@@ -42,6 +43,7 @@ from forze.application.execution.deps import registry as registry_module
 from forze.application.execution.operations.registry import OperationRegistry
 from forze.application.integrations.crypto import InMemoryCryptoEvidenceLedger, Keyring
 from forze.base.exceptions import CoreException
+from forze.base.scrubbing.policy import scrub_log_string
 from forze.base.primitives import (
     SeededEntropySource,
     bind_entropy_source,
@@ -473,6 +475,39 @@ class TestReportVersusEnforce:
             ),
         ]
         build_runtime(module, posture=_posture())
+
+    def test_the_scrubbed_log_line_keeps_the_component_and_the_status(
+        self, freeze_log: MagicMock
+    ) -> None:
+        # Component names carry words the log scrubber masks a value after, such as
+        # ``api_key`` and ``token``: a line that puts a colon there loses the status.
+        reporter = _Reporter(
+            *(
+                CryptoEvidence(component=component, purpose=CryptoPurpose.MAC, implementation="app")
+                for component in ("app.api_key", "app.refresh_token")
+            )
+        )
+        policy = CryptoPolicy(
+            name="app/1",
+            mode="report",
+            requirements=(
+                CryptoRequirement(
+                    id="mac",
+                    purpose=CryptoPurpose.MAC,
+                    required_properties=frozenset({CryptoProperty.KEY_256}),
+                ),
+            ),
+        )
+        DepsRegistry.from_deps(
+            Deps.plain({DepKey[object]("app.reporter"): reporter, CryptoPolicyDepKey: policy})
+        ).freeze()
+
+        assert [scrub_log_string(w[0] % w[1:]) for w in _crypto_warnings(freeze_log)] == [
+            "Crypto finding crypto:mac:app.api_key is unknown (no_suite) under crypto policy "
+            "app/1, in report mode",
+            "Crypto finding crypto:mac:app.refresh_token is unknown (no_suite) under crypto "
+            "policy app/1, in report mode",
+        ]
 
     def test_enforce_mode_escalates_every_finding_that_does_not_pass(
         self, freeze_log: MagicMock

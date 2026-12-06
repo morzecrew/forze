@@ -287,8 +287,10 @@ def _assess_crypto(
         if finding.component is not None:
             target = f"{target}:{finding.component}"
 
+        # No colon after the target: the log scrubber masks a value after a colon that follows
+        # a word such as ``api_key`` or ``token``, which component names carry.
         _logger.warning(
-            "Crypto finding %s: %s (%s) under crypto policy %s, in %s mode",
+            "Crypto finding %s is %s (%s) under crypto policy %s, in %s mode",
             target,
             finding.status,
             finding.reason,
