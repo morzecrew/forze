@@ -380,10 +380,10 @@ class _ActiveDataKey:
     """Monotonic deadline after which this cached key is stale and must be regenerated
     (``None`` = no TTL). Bounds how long a rotated/revoked KEK's data key stays live."""
 
-    seed_expires_at: float | None = None
-    """Monotonic deadline of the decrypt-cache copies its seals leave for reading their own
-    writes back: the decrypt TTL counted from when the key was filled, so a scope that seals
-    late in the key's life gets no longer an entry than one that sealed first."""
+    opens_until: float | None = None
+    """Monotonic deadline past which no decrypt-cache copy its seals leave for reading their
+    own writes back may live: the longer of the two TTLs counted from the fill, the last time
+    the key backend was asked (``None`` when either path has no TTL)."""
 
 
 # ....................... #
@@ -635,12 +635,22 @@ class Keyring:
         """The longest a cached data key stays live, in seconds: the longer of the budget's two
         TTLs, or ``None`` when either path has none."""
 
+        longest = self._longest_ttl()
+
+        return None if longest is None else longest.total_seconds()
+
+    # ....................... #
+
+    def _longest_ttl(self) -> timedelta | None:
+        """The longer of the budget's two TTLs, or ``None`` when either path has none: how long
+        a data key may stay cached on either path after the key backend was last asked."""
+
         encrypt_ttl, decrypt_ttl = self._budget.encrypt_ttl, self._budget.decrypt_ttl
 
         if encrypt_ttl is None or decrypt_ttl is None:
             return None
 
-        return max(encrypt_ttl, decrypt_ttl).total_seconds()
+        return max(encrypt_ttl, decrypt_ttl)
 
     # ....................... #
 
@@ -1506,7 +1516,7 @@ class Keyring:
             key_version=data_key.key_version,
             uses=0,
             expires_at=self._deadline(self._budget.encrypt_ttl),
-            seed_expires_at=self._deadline(self._budget.decrypt_ttl),
+            opens_until=self._deadline(self._longest_ttl()),
         )
         _lru_put(self._enc_cache, enc_key, active, cap=self.enc_cache_max)
         self._seed(scope, active)
@@ -1520,14 +1530,22 @@ class Keyring:
 
         Run on every seal, fresh key or cached, so each scope sealing under a shared key reads
         its own writes back. The scope resolved the key itself, which authorizes it. The entry
-        lives for the decrypt TTL counted from *active*'s fill, never later, however late in
-        its life the scope sealed; a key its encrypt bounds retired still reads back.
+        lives for the decrypt TTL from this seal, so a write reads back however late in the
+        key's life it was sealed, but never past :attr:`_ActiveDataKey.opens_until`, so no copy
+        outlives the longer TTL from the fill. A present entry is left as it is.
         """
 
         key = (scope, active.key_id, active.key_version, self.aead.algorithm, active.wrapped)
 
         if self._cached_dek(key) is None:
-            entry = _CachedDek(active.cipher, active.seed_expires_at)
+            expires_at = self._deadline(self._budget.decrypt_ttl)
+
+            if expires_at is None or (
+                active.opens_until is not None and active.opens_until < expires_at
+            ):
+                expires_at = active.opens_until
+
+            entry = _CachedDek(active.cipher, expires_at)
             _lru_put(self._dec_cache, key, entry, cap=self.decrypt_cache_max)
 
     # ....................... #
@@ -1710,7 +1728,7 @@ class Keyring:
                 uses=1 if consume else 0,
                 sealed=size if consume else 0,
                 expires_at=self._deadline(self._budget.encrypt_ttl),
-                seed_expires_at=self._deadline(self._budget.decrypt_ttl),
+                opens_until=self._deadline(self._longest_ttl()),
             )
 
             if generation != self._generation:

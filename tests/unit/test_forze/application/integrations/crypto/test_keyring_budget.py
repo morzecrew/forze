@@ -91,12 +91,11 @@ def test_a_short_decrypt_ttl_drops_opened_keys_while_the_active_key_seals_on(pat
         blob = await _seal(ring, path, b"value")
 
         await asyncio.sleep(11)
-        await _seal(ring, path, b"again")
-        assert ring.stats().data_keys_generated == 1  # no encrypt TTL: the key seals on
         assert _cold(lambda: ring.decrypt_sync(blob))  # its read-back copy expired at 10
 
-        assert await ring.decrypt(blob) == b"value"
-        assert ring.stats().data_keys_unwrapped == 1
+        again = await _seal(ring, path, b"again")
+        assert ring.stats().data_keys_generated == 1  # no encrypt TTL: the key seals on
+        assert ring.decrypt_sync(again) == b"again"  # a late write reads back all the same
 
     run_simulation(scenario)
 
@@ -122,23 +121,43 @@ def test_a_short_encrypt_ttl_retires_the_active_key_while_its_writes_still_read_
 
 
 @pytest.mark.parametrize("path", ["async", "sync"])
-def test_a_late_sealing_scope_reads_back_no_longer_than_the_decrypt_ttl_from_the_fill(
-    path: str,
-) -> None:
+def test_each_scope_reads_its_write_back_for_the_decrypt_ttl_from_its_seal(path: str) -> None:
     async def scenario() -> None:
         ring = _ring(budget=_budget(encrypt_ttl=100, decrypt_ttl=10))
         tenant_a, tenant_b = TenantIdentity(tenant_id=uuid4()), TenantIdentity(tenant_id=uuid4())
 
-        await _seal(ring, path, b"a", tenant_a)  # filled at 0
+        first = await _seal(ring, path, b"a", tenant_a)  # filled at 0
         await asyncio.sleep(6)
-        blob = await _seal(ring, path, b"b", tenant_b)  # a hit at 6
+        late = await _seal(ring, path, b"b", tenant_b)  # a hit at 6
         assert ring.stats().data_keys_generated == 1
-        assert ring.decrypt_sync(blob, tenant=tenant_b) == b"b"
 
-        await asyncio.sleep(5)  # 11: past 0 + 10, not past 6 + 10, and the key still seals
-        assert _cold(lambda: ring.decrypt_sync(blob, tenant=tenant_b))
-        await _seal(ring, path, b"c", tenant_a)
+        await asyncio.sleep(5)  # 11: past 0 + 10, not past 6 + 10
+        assert _cold(lambda: ring.decrypt_sync(first, tenant=tenant_a))
+        assert ring.decrypt_sync(late, tenant=tenant_b) == b"b"
+
+        await asyncio.sleep(6)  # 17
+        assert _cold(lambda: ring.decrypt_sync(late, tenant=tenant_b))
+        assert ring.stats().data_keys_generated == 1  # the key still seals
+
+    run_simulation(scenario)
+
+
+@pytest.mark.parametrize("path", ["async", "sync"])
+def test_no_read_back_copy_outlives_the_longer_ttl_from_the_fill(path: str) -> None:
+    async def scenario() -> None:
+        ring = _ring(budget=_budget(encrypt_ttl=10, decrypt_ttl=5))
+        tenant_a, tenant_b = TenantIdentity(tenant_id=uuid4()), TenantIdentity(tenant_id=uuid4())
+
+        await _seal(ring, path, b"a", tenant_a)  # filled at 0: no copy lives past 10
+        await asyncio.sleep(8)
+        late = await _seal(ring, path, b"b", tenant_b)  # 8 + 5 would be 13
         assert ring.stats().data_keys_generated == 1
+
+        await asyncio.sleep(1)  # 9
+        assert ring.decrypt_sync(late, tenant=tenant_b) == b"b"
+
+        await asyncio.sleep(2)  # 11
+        assert _cold(lambda: ring.decrypt_sync(late, tenant=tenant_b))
 
     run_simulation(scenario)
 
