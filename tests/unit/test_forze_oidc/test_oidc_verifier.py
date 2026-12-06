@@ -172,6 +172,21 @@ class TestOidcTokenVerifier:
         assert assertion.audience == "my-app"
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("token", ["\ud800.a.b", "a.\udfff.b", "é.a.b"])
+    async def test_a_token_that_is_not_ascii_is_refused(self, token: str) -> None:
+        verifier = OidcTokenVerifier(
+            key_provider=StaticKeyProvider(key=secrets.token_bytes(32)),
+            algorithms=("HS256",),
+            issuer="https://issuer.example",
+            audience="my-app",
+        )
+
+        with pytest.raises(CoreException) as caught:
+            await verifier.verify_token(AccessTokenCredentials(token=token))
+
+        assert caught.value.code == "invalid_oidc_token"
+
+    @pytest.mark.asyncio
     async def test_records_validated_audience_from_array(self) -> None:
         """A multi-audience token records the configured audience the verifier matched,
         not ``aud[0]`` — so the assertion reflects what was actually validated."""

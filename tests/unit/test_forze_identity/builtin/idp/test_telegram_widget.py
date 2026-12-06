@@ -69,6 +69,19 @@ def test_tampered_field_is_rejected() -> None:
     assert ei.value.code == "telegram_widget_invalid"
 
 
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [("first_name", "Al\ud800ice"), ("hash", "\udfff"), ("hash", "é" * 64)],
+)
+def test_a_lone_surrogate_or_non_ascii_hash_is_rejected(field: str, value: str) -> None:
+    verifier = TelegramWidgetVerifier(bot_token=_BOT_TOKEN)
+    payload = {**_sign(_BOT_TOKEN, _fresh_fields()), field: value}
+
+    with pytest.raises(CoreException) as ei:
+        verifier.verify(payload)
+    assert ei.value.code == "telegram_widget_invalid"
+
+
 def test_wrong_bot_token_is_rejected() -> None:
     verifier = TelegramWidgetVerifier(bot_token="other:token")
     payload = _sign(_BOT_TOKEN, _fresh_fields())

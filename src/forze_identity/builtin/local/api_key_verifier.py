@@ -38,12 +38,20 @@ class LocalApiKeyVerifier(ApiKeyVerifierPort):
     ) -> VerifiedAssertion:
         presented = credentials.key
 
-        # Compare UTF-8 bytes: compare_digest raises TypeError on non-ASCII str,
-        # which would turn a bad credential (401) into an internal error (500).
-        presented_bytes = presented.encode()
+        # Compare UTF-8 bytes: compare_digest raises TypeError on non-ASCII str, and a strict
+        # encode raises on a lone surrogate; either would turn a bad credential (401) into an
+        # internal error (500). A presented lone surrogate encodes to bytes no key has, since
+        # a configured key with one never matches.
+        presented_bytes = presented.encode("utf-8", "surrogatepass")
 
         for stored_key, entry in self.config.api_keys.items():
-            if secrets.compare_digest(presented_bytes, stored_key.encode()):
+            try:
+                stored_bytes = stored_key.encode("utf-8")
+
+            except UnicodeEncodeError:
+                continue  # not valid UTF-8, so never a key; from_mapping refuses it
+
+            if secrets.compare_digest(presented_bytes, stored_bytes):
                 return VerifiedAssertion(
                     issuer=ISSUER_FORZE_LOCAL_API_KEY,
                     subject=str(entry.principal_id),

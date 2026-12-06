@@ -315,6 +315,11 @@ class IntrospectionTokenVerifier(TokenVerifierPort):
         self,
         credentials: AccessTokenCredentials,
     ) -> VerifiedAssertion:
+        # An access token is ASCII (RFC 6750's b64token): anything else reaches neither the
+        # cache key nor the authorization server.
+        if not credentials.token.isascii():
+            raise _invalid()
+
         cached = self.cache.get(credentials.token)
 
         if cached is not None:

@@ -84,7 +84,10 @@ class ApiKeyService:
     # ....................... #
 
     def calculate_key_digest(self, key: str) -> str:
-        return hmac.new(self.pepper, key.encode("utf-8"), hashlib.sha256).hexdigest()
+        # ``surrogatepass``: a key with a lone surrogate digests to nothing stored, not an error.
+        return hmac.new(
+            self.pepper, key.encode("utf-8", "surrogatepass"), hashlib.sha256
+        ).hexdigest()
 
     # ....................... #
 

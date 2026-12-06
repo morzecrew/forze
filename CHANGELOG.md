@@ -47,6 +47,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **A TOTP check whose key is locked, revoked or unreachable raises that error,** not `totp_secret_unreadable`, which now means only a stored secret that does not open.
 
+- **An API key, Telegram widget payload or OIDC token with a lone surrogate is refused as invalid,** with `authentication`. `OidcTokenVerifier` and `IntrospectionTokenVerifier` refuse any token that is not ASCII before parsing or calling the IdP; a non-ASCII widget `hash` is refused too.
+
 ### Security
 
 - **`LocalAsymmetricSigner` refuses an RSA key under 2048 bits,** raising `configuration` when it is built.
