@@ -10,19 +10,13 @@ size no request could carry.
 
 from __future__ import annotations
 
-import socket
-import threading
-import time
-from collections.abc import Iterator
-from contextlib import contextmanager
-
 import httpx
 import pytest
-import uvicorn
 from fastapi import FastAPI, Request
 
 from forze_fastapi.middlewares import EdgeGuardMiddleware, LoggingMiddleware
 from forze_identity.authn.services import AccessTokenConfig
+from tests.support.uvicorn_serving import serving
 
 # ----------------------- #
 
@@ -47,30 +41,6 @@ def _app() -> FastAPI:
     return app
 
 
-@contextmanager
-def _serving(http: str) -> Iterator[int]:
-    sock = socket.socket()
-    sock.bind(("127.0.0.1", 0))
-    server = uvicorn.Server(uvicorn.Config(_app(), http=http, lifespan="off", log_level="warning"))
-    thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
-    thread.start()
-
-    for _ in range(500):  # bounded wait for startup
-        if server.started:
-            break
-
-        time.sleep(0.01)
-
-    assert server.started
-
-    try:
-        yield sock.getsockname()[1]
-
-    finally:
-        server.should_exit = True
-        thread.join(timeout=10.0)
-
-
 # ....................... #
 
 
@@ -84,7 +54,7 @@ def test_a_bearer_token_of_the_default_cap_reaches_the_app(http: str, size: int)
     assert AccessTokenConfig().max_token_bytes == 8192
     authorization = "Bearer " + "a" * size
 
-    with _serving(http) as port:
+    with serving(_app(), http=http) as port:
         response = httpx.get(
             f"http://127.0.0.1:{port}/me",
             headers={"Authorization": authorization, "Host": "app.example"},
