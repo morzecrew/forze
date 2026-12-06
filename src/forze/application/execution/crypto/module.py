@@ -122,7 +122,8 @@ class CryptoDepsModule:
 
         One record per keyring format (``crypto.keyring/fzev1`` and ``crypto.keyring/fzec1``),
         naming the suite of :attr:`aead`, or none for an AEAD outside the catalogue, with the
-        key backend's data-key size when it reports one. A record for the deterministic cipher
+        key backend's data-key size when it reports one, and one per size when it reports
+        several. A record for the deterministic cipher
         when :attr:`deterministic_root` is set. For a key backend that reports nothing, a
         presence record that reads ``unknown`` under every requirement it matches. Read from
         configuration only.
@@ -133,20 +134,24 @@ class CryptoDepsModule:
             if isinstance(self.kms, CryptoEvidenceSource)
             else None
         )
-        dek_sizes = [
-            record.parameters["key"]
-            for record in backend or ()
-            if record.purpose is CryptoPurpose.KEY_WRAP and "key" in record.parameters
-        ]
+        # Every size the backend reports gets its own record, so a smaller one is judged too.
+        dek_sizes = sorted(
+            {
+                record.parameters["key"]
+                for record in backend or ()
+                if record.purpose is CryptoPurpose.KEY_WRAP and "key" in record.parameters
+            }
+        )
         records = [
             CryptoEvidence(
                 component=f"crypto.keyring/{encoding}",
                 purpose=CryptoPurpose.AEAD_STORAGE,
                 implementation=type(self.aead).__qualname__,
                 configured_suite=self._aead_suite(chunked=encoding == "fzec1"),
-                parameters={"key": dek_sizes[0]} if dek_sizes else {},
+                parameters={} if size is None else {"key": size},
             )
             for encoding in ("fzev1", "fzec1")
+            for size in dek_sizes or (None,)
         ]
 
         if backend is None:
