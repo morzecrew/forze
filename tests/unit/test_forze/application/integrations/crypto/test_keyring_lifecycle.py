@@ -398,6 +398,29 @@ def test_a_second_revoke_during_the_second_fill_is_key_revoked(path: str) -> Non
     run_simulation(scenario)
 
 
+def test_an_open_waiting_for_its_stripe_through_a_revoke_checks_its_key_once_more() -> None:
+    async def scenario() -> None:
+        directory = _Directory()
+        ring = _ring(directory=directory)
+        first, second = await _sealed(b"one"), await _sealed(b"two")
+
+        holding = asyncio.create_task(ring.decrypt(first))
+        waiting = asyncio.create_task(ring.decrypt(second))
+        await asyncio.sleep(_DELAY / 2)  # the first is at the KMS, the second waits for the stripe
+        directory.key_ref = KeyRef(key_id="other")
+        ring.revoke()
+
+        for task in (holding, waiting):
+            with pytest.raises(CoreException) as refused:
+                await task
+
+            assert refused.value.code == "core.crypto.key_id_unauthorized"
+
+        assert ring.stats().data_keys_unwrapped == 1  # only the call already at the KMS
+
+    run_simulation(scenario)
+
+
 def test_a_second_revoke_during_the_second_key_check_is_key_revoked() -> None:
     async def scenario() -> None:
         ring = _ring(directory=_Directory(delay=_DELAY))

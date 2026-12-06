@@ -14156,7 +14156,7 @@ behaviour change. P2's `DataKeyBudget` and P3 are not built, and every default i
 16 was the one `OPEN` row in P1's reach and is settled in D-701; row 8 is P2's. The one `LOCKED`
 row, row 1, was honored.
 
-**Drift count: 0.** Sixteen entries, D-700 to D-715: thirteen `spec-gap`, three `discovery`; D-711 to D-715 came from reviews of the PR. The
+**Drift count: 0.** Seventeen entries, D-700 to D-716: fourteen `spec-gap`, three `discovery`; D-711 to D-716 came from reviews of the PR. The
 discoveries are row 16's answer, which the codec's call order decides (D-701), a series store
 that would have set rows aside on S2's new refusal (D-707), and a `Keyring` that attrs left
 unhashable, which the fork hook's `WeakSet` needs (D-708). The gap with the widest reach is S2's
@@ -14429,6 +14429,21 @@ no tenant, and a portability test matching the old refusal message.
 - **Class:** `spec-gap`: §5.1 names the fill, and a seal that hits the cache fills nothing.
 - **Proposed row:** none; amend §5.1's sentence to "each seal seeds the decrypt cache under its
   own scope".
+
+## D-716 — An open that waited for its stripe through a revoke checks its key again
+
+- **Touches:** row 9 (`ASSUMED`) and D-713.
+- **Built:** D-713 carried the pre-check fence into `_fill_dek` and compared it before the
+  lock-free cache lookup and after the KMS call. `_fill_dek` now also compares it once it holds
+  the stripe, before the cache lookup there and before any KMS request. A revoke while an open
+  waited for its stripe goes to the existing path that checks the key id again, so no unwrap is
+  requested on the earlier check. This covers `ensure_unwrapped`'s `authorized_under` path too.
+  `_active_data_key` already compared it under the stripe.
+- **Evidence:** `test_keyring_lifecycle.py::test_an_open_waiting_for_its_stripe_through_a_revoke_checks_its_key_once_more`
+  (two opens on one stripe; a revoke and a repoint while the second waits): red before the
+  change with two unwraps, one after. Raised by a review of the PR.
+- **Class:** `spec-gap`.
+- **Proposed row:** fold into row 9 with D-713.
 
 ## Close-out: `LOCKED` rows
 

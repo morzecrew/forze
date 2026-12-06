@@ -1479,8 +1479,9 @@ class Keyring:
         """The data key cached under *key*, unwrapped on a miss; ``None`` if a revoke fenced it.
 
         *fence* is read before the caller checked the envelope's key id, so a revoke since
-        then drops the fill as one during the KMS call does. A :meth:`purge` while the KMS
-        call is out leaves the key serving this call only.
+        then, before the cache lookup, while waiting for the stripe or during the KMS call,
+        drops the fill. A :meth:`purge` while the KMS call is out leaves the key serving
+        this call only.
         """
 
         if fence != self._fence:
@@ -1495,6 +1496,11 @@ class Keyring:
             return cached
 
         async with self._lock_for(envelope.key_id):
+            # A revoke while this call waited for the stripe: check the key id again first.
+            if fence != self._fence:
+                self._n_fenced += 1
+                return None
+
             cached = self._cached_dek(key)
 
             if cached is not None:
