@@ -12,6 +12,8 @@ require_inference_sagemaker()
 
 import aioboto3
 import attrs
+from aiobotocore.config import AioConfig as AiobotocoreConfig
+from aiobotocore.httpsession import AIOHTTPSession
 from botocore.config import Config as AioConfig
 from botocore.exceptions import BotoCoreError, ClientError
 from pydantic import SecretStr
@@ -20,6 +22,7 @@ from forze.base.exceptions import exc
 from forze.base.logging import get_logger
 from forze.base.primitives import GuardedLifecycle
 
+from .http_session import http_session_cls
 from .port import SageMakerRuntimeClientPort
 
 # ----------------------- #
@@ -134,7 +137,9 @@ class SageMakerRuntimeClient(SageMakerRuntimeClientPort):
         :param config: Optional botocore configuration. Whatever is passed, botocore
             retries stay pinned to a single attempt unless the config sets ``retries``
             explicitly (see ``_SINGLE_ATTEMPT_CONFIG`` — ``invoke_endpoint`` is metered
-            and non-idempotent, so silent transport-level retries are opt-in only).
+            and non-idempotent, so silent transport-level retries are opt-in only). The
+            client connects through :func:`http_session_cls` unless the config is an
+            ``aiobotocore`` ``AioConfig`` naming its own ``http_session_cls``.
         """
 
         async def setup() -> None:
@@ -148,7 +153,19 @@ class SageMakerRuntimeClient(SageMakerRuntimeClientPort):
                 # (merge only fills the retries slot; every set option is preserved).
                 effective_config = effective_config.merge(_SINGLE_ATTEMPT_CONFIG)
 
-            client_kwargs: dict[str, Any] = {"config": effective_config}
+            # A merge keeps no session class, so set the caller's own or the verifying one.
+            session_cls = getattr(config, "http_session_cls", AIOHTTPSession)
+
+            if session_cls is AIOHTTPSession:
+                session_cls = http_session_cls()
+
+            aio_config: Any = AiobotocoreConfig(
+                connector_args=getattr(effective_config, "connector_args", None)
+            )
+            aio_config = aio_config.merge(effective_config)
+            aio_config.http_session_cls = session_cls
+
+            client_kwargs: dict[str, Any] = {"config": aio_config}
 
             if region_name is not None:
                 client_kwargs["region_name"] = region_name

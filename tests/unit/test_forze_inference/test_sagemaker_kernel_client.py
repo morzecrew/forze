@@ -13,6 +13,9 @@ from typing import Any
 from uuid import UUID
 
 import pytest
+from aiobotocore.config import AioConfig
+from aiobotocore.httpsession import AIOHTTPSession
+from botocore.config import Config
 from botocore.exceptions import ClientError, EndpointConnectionError
 from pydantic import SecretStr
 
@@ -28,6 +31,7 @@ from forze_inference.sagemaker import (
 )
 from forze_inference.sagemaker.kernel import client as client_module
 from forze_inference.sagemaker.kernel.client import _translate_client_error
+from forze_inference.sagemaker.kernel.http_session import VerifyingAIOHTTPSession
 
 # ----------------------- #
 
@@ -198,6 +202,63 @@ class TestRetryPinning:
             cfg = session.client_kwargs["config"]
             assert cfg.retries == {"max_attempts": 4, "mode": "adaptive"}
             assert cfg.read_timeout == 7
+
+        finally:
+            await client.close()
+
+
+class TestHttpSession:
+    """The runtime client connects through the verifying session unless the caller names its own."""
+
+    @pytest.mark.parametrize(
+        "config",
+        [
+            None,
+            Config(read_timeout=5),
+            Config(read_timeout=5, retries={"max_attempts": 4, "mode": "adaptive"}),
+            AioConfig(read_timeout=5),
+        ],
+        ids=["default", "config", "config-with-retries", "aioconfig"],
+    )
+    async def test_connects_through_the_verifying_session(
+        self, monkeypatch: pytest.MonkeyPatch, config: Config | None
+    ) -> None:
+        session = _fake_aws(monkeypatch, _FakeRuntime())
+        client = SageMakerRuntimeClient()
+
+        await client.initialize(config=config)
+
+        try:
+            cfg = session.client_kwargs["config"]
+            assert cfg.http_session_cls is VerifyingAIOHTTPSession
+            assert cfg.read_timeout == (60 if config is None else 5)
+
+        finally:
+            await client.close()
+
+    @pytest.mark.parametrize(
+        "retries", [None, {"max_attempts": 4, "mode": "adaptive"}], ids=["pinned", "own"]
+    )
+    async def test_a_callers_own_session_class_is_kept(
+        self, monkeypatch: pytest.MonkeyPatch, retries: dict[str, Any] | None
+    ) -> None:
+        class _OwnSession(AIOHTTPSession): ...
+
+        session = _fake_aws(monkeypatch, _FakeRuntime())
+        client = SageMakerRuntimeClient()
+
+        await client.initialize(
+            config=AioConfig(
+                http_session_cls=_OwnSession,
+                connector_args={"keepalive_timeout": 3},
+                retries=retries,
+            )
+        )
+
+        try:
+            cfg = session.client_kwargs["config"]
+            assert cfg.http_session_cls is _OwnSession
+            assert cfg.connector_args == {"keepalive_timeout": 3}
 
         finally:
             await client.close()

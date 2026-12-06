@@ -431,6 +431,9 @@ What a `KeyRef.key_id` names, per provider:
   `access_key_id` / `secret_access_key` on `awskms_lifecycle_step`, `credentials`
   on `gcpkms_lifecycle_step`, and `iam_token` / `oauth_token` /
   `service_account_key` on `yckms_lifecycle_step`.
+- **An AWS KMS `https` endpoint is verified.** Its certificate must name the endpoint's
+  host and chain to botocore's CA bundle, or to the file `AWS_CA_BUNDLE` names,
+  directly and through an `HTTPS_PROXY` alike.
 - **A Google Cloud `endpoint` keeps TLS and credentials.** Only a loopback or
   `unix:` endpoint is treated as a plaintext emulator. For an emulator on another
   host, such as a compose service, construct

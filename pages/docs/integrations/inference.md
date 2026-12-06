@@ -472,6 +472,10 @@ Requests send `{"instances": [...]}` and expect `{"predictions": [...]}` — the
 TF-Serving / sklearn container convention. Credentials default to the botocore
 chain; `endpoint_name` is per-tenant capable like `model_name` above.
 
+The endpoint's certificate must name its host and chain to botocore's CA bundle, or to
+the file `AWS_CA_BUNDLE` names, directly and through an `HTTPS_PROXY` alike. A
+`config` that is an `aiobotocore` `AioConfig` naming its own `http_session_cls` keeps it.
+
 ## Settings
 
 `InferenceHttpSettings` holds the model endpoint, default headers and a bearer token

@@ -352,17 +352,15 @@ class SQSClient(SQSClientPort):
             if self.__session is not None:
                 return
 
+            cfg = config if config is not None else SQSConfig()
+            aio_config = cfg.to_aio_config()
             pool_cap = _DEFAULT_HTTP_POOL_SIZE
 
-            if config is not None:
-                aio_config = config.to_aio_config()
-                if config.max_pool_connections is not None:
-                    pool_cap = max(1, int(config.max_pool_connections))
-            else:
-                aio_config = None
+            if cfg.max_pool_connections is not None:
+                pool_cap = max(1, int(cfg.max_pool_connections))
 
             self.__enqueue_batch_concurrency = clamp(pool_cap, 1, _MAX_ENQUEUE_BATCH_CONCURRENCY)
-            self.__poison_queue_url = config.poison_queue_url if config is not None else None
+            self.__poison_queue_url = cfg.poison_queue_url
 
             self.__opts = SQSConnectionOpts(
                 endpoint=endpoint,

@@ -1,0 +1,138 @@
+"""The ``aiobotocore`` HTTP session an AWS client connects through.
+
+forze_s3, forze_sqs, forze_kms.aws and forze_inference.sagemaker each carry an identical copy,
+since no integration package imports another.
+"""
+
+import ssl
+from typing import Any
+
+import aiobotocore
+from aiobotocore.httpsession import AIOHTTPSession
+from aiohttp import ClientRequest, TCPConnector
+from botocore.httpsession import (
+    InvalidProxiesConfigError,
+    ProxyConfiguration,
+    create_urllib3_context,
+    get_cert_path,
+)
+
+# ----------------------- #
+
+_STOCK_SESSION_FROM = (3, 9)
+"""The ``aiobotocore`` release from which the stock session is used unchanged.
+
+:class:`VerifyingAIOHTTPSession` is written against the synchronous ``_create_connector``
+of ``aiobotocore`` 2.13 through 3.7.
+"""
+
+# ....................... #
+
+
+class _ProxyTLSConnector(TCPConnector):
+    """A connector that opens an HTTPS proxy's TLS with its own context, apart from the endpoint's."""
+
+    def __init__(self, *args: Any, proxy_ssl: ssl.SSLContext | None, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.__proxy_ssl = proxy_ssl
+
+    def _update_proxy_auth_header_and_build_proxy_req(self, req: ClientRequest) -> ClientRequest:
+        proxy_req = super()._update_proxy_auth_header_and_build_proxy_req(req)
+
+        if self.__proxy_ssl is not None:
+            proxy_req._ssl = self.__proxy_ssl
+
+        return proxy_req
+
+
+# ....................... #
+
+
+class VerifyingAIOHTTPSession(AIOHTTPSession):
+    """An ``AIOHTTPSession`` that checks the endpoint's certificate and hostname.
+
+    With ``verify`` set, the endpoint's TLS requires a certificate that chains to the CA
+    bundle ``verify`` names (botocore's bundle for ``True``) and names the host, directly
+    and through a proxy alike. An HTTPS proxy's own TLS is checked the same way, also
+    trusting ``proxy_ca_bundle``, and presents ``proxy_client_cert`` rather than the
+    endpoint's ``client_cert``. With ``verify`` false the stock session runs unchanged.
+    """
+
+    # Set by ``AIOHTTPSession.__init__``; its stubs declare none of them.
+    _verify: bool | str
+    _cert_file: str | None
+    _key_file: str | None
+    _max_pool_connections: int
+    _connector_args: dict[str, Any]
+    _proxy_config: ProxyConfiguration
+
+    # ....................... #
+
+    def _create_connector(self, proxy_url: str | None) -> TCPConnector:
+        if not self._verify:
+            return super()._create_connector(proxy_url)  # type: ignore[misc]
+
+        endpoint_ssl = self.__verify_context()
+
+        if self._cert_file:
+            endpoint_ssl.load_cert_chain(self._cert_file, self._key_file)
+
+        return _ProxyTLSConnector(
+            limit=self._max_pool_connections,
+            ssl=endpoint_ssl,
+            proxy_ssl=self.__proxy_context() if proxy_url else None,
+            **self._connector_args,
+        )
+
+    # ....................... #
+
+    def __verify_context(self) -> ssl.SSLContext:
+        context = create_urllib3_context()
+        context.check_hostname = True
+        ca_certs = get_cert_path(self._verify)  # type: ignore[arg-type]
+
+        if ca_certs:
+            context.load_verify_locations(ca_certs)
+
+        return context
+
+    # ....................... #
+
+    def __proxy_context(self) -> ssl.SSLContext:
+        settings = self._proxy_config.settings
+        ca_bundle = settings.get("proxy_ca_bundle")
+        client_cert = settings.get("proxy_client_cert")
+        context = self.__verify_context()
+
+        try:
+            if ca_bundle is not None:
+                context.load_verify_locations(cafile=ca_bundle)
+
+            if isinstance(client_cert, tuple):
+                context.load_cert_chain(client_cert[0], keyfile=client_cert[1])
+
+            elif isinstance(client_cert, str):
+                context.load_cert_chain(client_cert)
+
+        except OSError as e:
+            raise InvalidProxiesConfigError(error=e) from e
+
+        return context
+
+
+# ....................... #
+
+
+def http_session_cls() -> type[AIOHTTPSession]:
+    """Return the HTTP session class for the installed ``aiobotocore``.
+
+    :returns: :class:`VerifyingAIOHTTPSession`, or the stock ``AIOHTTPSession`` from the
+        release :data:`_STOCK_SESSION_FROM` names.
+    """
+
+    installed = tuple(int(part) for part in aiobotocore.__version__.split(".")[:2])
+
+    if installed >= _STOCK_SESSION_FROM:
+        return AIOHTTPSession
+
+    return VerifyingAIOHTTPSession
