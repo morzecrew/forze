@@ -59,6 +59,15 @@ def _cold(call: Any) -> bool:
     return False
 
 
+async def _seal(
+    ring: Keyring, path: str, plaintext: bytes, tenant: TenantIdentity | None = None
+) -> bytes:
+    if path == "sync":  # the local backend and a static directory fill inline
+        return ring.encrypt_sync(plaintext, tenant=tenant)
+
+    return await ring.encrypt(plaintext, tenant=tenant)
+
+
 @attrs.define(slots=True)
 class _Directory:
     """A directory counting its reads."""
@@ -75,13 +84,14 @@ class _Directory:
 # encrypt and decrypt TTLs apart
 
 
-def test_a_short_decrypt_ttl_drops_opened_keys_while_the_active_key_seals_on() -> None:
+@pytest.mark.parametrize("path", ["async", "sync"])
+def test_a_short_decrypt_ttl_drops_opened_keys_while_the_active_key_seals_on(path: str) -> None:
     async def scenario() -> None:
         ring = _ring(budget=_budget(decrypt_ttl=10))
-        blob = await ring.encrypt(b"value", tenant=None)
+        blob = await _seal(ring, path, b"value")
 
         await asyncio.sleep(11)
-        await ring.encrypt(b"again", tenant=None)
+        await _seal(ring, path, b"again")
         assert ring.stats().data_keys_generated == 1  # no encrypt TTL: the key seals on
         assert _cold(lambda: ring.decrypt_sync(blob))  # its read-back copy expired at 10
 
@@ -91,13 +101,16 @@ def test_a_short_decrypt_ttl_drops_opened_keys_while_the_active_key_seals_on() -
     run_simulation(scenario)
 
 
-def test_a_short_encrypt_ttl_retires_the_active_key_while_its_writes_still_read_back() -> None:
+@pytest.mark.parametrize("path", ["async", "sync"])
+def test_a_short_encrypt_ttl_retires_the_active_key_while_its_writes_still_read_back(
+    path: str,
+) -> None:
     async def scenario() -> None:
         ring = _ring(budget=_budget(encrypt_ttl=10, decrypt_ttl=100))
-        blob = await ring.encrypt(b"value", tenant=None)
+        blob = await _seal(ring, path, b"value")
 
         await asyncio.sleep(11)
-        await ring.encrypt(b"again", tenant=None)
+        await _seal(ring, path, b"again")
         stats = ring.stats()
         assert (stats.data_keys_generated, stats.budget_rotations) == (2, 1)
         assert ring.decrypt_sync(blob) == b"value"  # the retired key reads back until 100
@@ -108,34 +121,37 @@ def test_a_short_encrypt_ttl_retires_the_active_key_while_its_writes_still_read_
     run_simulation(scenario)
 
 
-def test_a_late_sealing_scope_reads_back_no_longer_than_the_decrypt_ttl_from_the_fill() -> None:
+@pytest.mark.parametrize("path", ["async", "sync"])
+def test_a_late_sealing_scope_reads_back_no_longer_than_the_decrypt_ttl_from_the_fill(
+    path: str,
+) -> None:
     async def scenario() -> None:
         ring = _ring(budget=_budget(encrypt_ttl=100, decrypt_ttl=10))
         tenant_a, tenant_b = TenantIdentity(tenant_id=uuid4()), TenantIdentity(tenant_id=uuid4())
 
-        await ring.encrypt(b"a", tenant=tenant_a)  # filled at 0
+        await _seal(ring, path, b"a", tenant_a)  # filled at 0
         await asyncio.sleep(6)
-        blob = await ring.encrypt(b"b", tenant=tenant_b)  # a hit at 6
+        blob = await _seal(ring, path, b"b", tenant_b)  # a hit at 6
         assert ring.stats().data_keys_generated == 1
         assert ring.decrypt_sync(blob, tenant=tenant_b) == b"b"
 
         await asyncio.sleep(5)  # 11: past 0 + 10, not past 6 + 10, and the key still seals
         assert _cold(lambda: ring.decrypt_sync(blob, tenant=tenant_b))
-        await ring.encrypt(b"c", tenant=tenant_a)
+        await _seal(ring, path, b"c", tenant_a)
         assert ring.stats().data_keys_generated == 1
 
     run_simulation(scenario)
 
 
 @pytest.mark.parametrize(
-    ("budget", "reads"),
-    [({"encrypt_ttl": 10}, 1), ({"decrypt_ttl": 10}, 2)],
+    ("budget", "reads", "unwraps"),
+    [({"encrypt_ttl": 10}, 1, 1), ({"decrypt_ttl": 10}, 2, 2)],
     ids=["encrypt-ttl", "decrypt-ttl"],
 )
-def test_a_scope_s_resolved_key_expires_with_the_decrypt_ttl_alone(
-    budget: dict[str, Any], reads: int
+def test_an_opened_key_and_a_resolved_key_expire_with_the_decrypt_ttl_alone(
+    budget: dict[str, Any], reads: int, unwraps: int
 ) -> None:
-    async def scenario() -> int:
+    async def scenario() -> tuple[int, int]:
         directory = _Directory()
         ring = _ring(directory=directory, budget=_budget(**budget))
         blob = await _ring().encrypt(b"value", tenant=None)
@@ -144,9 +160,9 @@ def test_a_scope_s_resolved_key_expires_with_the_decrypt_ttl_alone(
         await asyncio.sleep(11)
         await ring.decrypt(blob)
 
-        return directory.reads
+        return directory.reads, ring.stats().data_keys_unwrapped
 
-    assert run_simulation(scenario) == reads
+    assert run_simulation(scenario) == (reads, unwraps)
 
 
 # ....................... #
@@ -240,11 +256,6 @@ async def test_a_ttl_alias_past_any_deadline_never_expires_a_key(seconds: float)
 # the byte bound
 
 
-async def _seal(ring: Keyring, path: str, plaintext: bytes) -> bytes:
-    if path == "sync":
-        return ring.encrypt_sync(plaintext, tenant=None)
-
-    return await ring.encrypt(plaintext, tenant=None)
 
 
 @pytest.mark.parametrize("path", ["async", "sync"])
@@ -323,3 +334,16 @@ async def test_a_stream_is_refused_at_the_chunk_past_its_bound() -> None:
     assert refused.value.kind is ExceptionKind.VALIDATION
     assert refused.value.code == "core.crypto.value_over_budget"
     assert len(pieces) == 4  # the header and three chunks went out before the fourth
+
+
+def test_a_sync_seal_whose_lookup_expired_with_its_key_counts_the_key_it_retires() -> None:
+    async def scenario() -> None:
+        ring = _ring(dek_ttl_seconds=10)  # the lookup and the key expire together
+        ring.encrypt_sync(b"a", tenant=None)
+
+        await asyncio.sleep(11)
+        ring.encrypt_sync(b"b", tenant=None)
+        stats = ring.stats()
+        assert (stats.data_keys_generated, stats.budget_rotations) == (2, 1)
+
+    run_simulation(scenario)

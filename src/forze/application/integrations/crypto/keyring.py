@@ -1332,7 +1332,7 @@ class Keyring:
                 active = None
 
         if active is None:
-            active = self._fill_active_sync(tenant)
+            active = self._fill_active_sync(tenant, size)
             filled = True
 
         if active is None:
@@ -1454,13 +1454,22 @@ class Keyring:
 
     # ....................... #
 
-    def _fill_active_sync(self, tenant: TenantIdentity | None) -> _ActiveDataKey | None:
-        """Generate and cache an active data key inline, or ``None`` when not possible.
+    def _fill_active_sync(
+        self,
+        tenant: TenantIdentity | None,
+        size: int,
+    ) -> _ActiveDataKey | None:
+        """Resolve *tenant*'s key inline and the active data key a *size*-byte seal takes, or
+        ``None`` when not possible.
 
         Requires both halves of the synchronous opt-in — a :class:`SyncKeyManagementPort`
         KMS *and* a :class:`SyncKeyDirectoryPort` directory — since a sync encrypt needs
         the tenant's key reference before it can generate. No fill lock: the sync path
         runs on one thread with no suspension point, so there is nothing to race.
+
+        A scope's lookup expires with the decrypt TTL, which can be shorter than the active
+        key's own: a cached key the seal fits under is used and counted as a hit, and one it
+        does not fit is retired, before any key is generated.
         """
 
         kms = self.kms
@@ -1474,6 +1483,17 @@ class Keyring:
         scope = _scope(tenant)
         key_ref = directory.resolve_sync(tenant)
         self._remember_key_ref(scope, key_ref)
+        enc_key = self._enc_key(key_ref)
+        cached = _lru_get(self._enc_cache, enc_key)
+
+        if cached is not None:
+            if self._fits(cached, size):
+                self._n_enc_hits += 1
+                self._seed(scope, cached)
+                return cached
+
+            self._n_budget_rotations += 1
+            del self._enc_cache[enc_key]
 
         data_key = kms.generate_data_key_sync(key_ref)
         self._n_generated += 1
@@ -1488,7 +1508,7 @@ class Keyring:
             expires_at=self._deadline(self._budget.encrypt_ttl),
             seed_expires_at=self._deadline(self._budget.decrypt_ttl),
         )
-        _lru_put(self._enc_cache, self._enc_key(key_ref), active, cap=self.enc_cache_max)
+        _lru_put(self._enc_cache, enc_key, active, cap=self.enc_cache_max)
         self._seed(scope, active)
 
         return active
