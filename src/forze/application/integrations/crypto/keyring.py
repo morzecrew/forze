@@ -38,7 +38,9 @@ from typing import TYPE_CHECKING, Any, Final, final
 import attrs
 
 from forze.application.contracts.crypto import (
+    CryptoEvidence,
     CryptoKeyringStats,
+    CryptoPurpose,
     KeyDirectoryPort,
     KeyDirectoryWithPrevious,
     KeyManagementPort,
@@ -47,6 +49,7 @@ from forze.application.contracts.crypto import (
     SyncKeyDirectoryPort,
     SyncKeyDirectoryWithPrevious,
     SyncKeyManagementPort,
+    key_backend_evidence,
 )
 from forze.application.contracts.tenancy import TenantIdentity
 from forze.base.crypto import (
@@ -67,8 +70,9 @@ from forze.base.crypto import (
     seal_chunk,
     unpack_chunked_header,
     unpack_envelope,
+    v1_suite,
 )
-from forze.base.exceptions import exc
+from forze.base.exceptions import CoreException, exc
 from forze.base.primitives import current_time_source
 
 if TYPE_CHECKING:
@@ -539,6 +543,53 @@ class Keyring:
         report = getattr(self.kms, "posture_findings", None)
 
         return tuple(report()) if inspect.ismethod(report) else ()
+
+    # ....................... #
+
+    def crypto_evidence(self) -> tuple[CryptoEvidence, ...]:
+        """One record per format (``crypto.keyring/fzev1`` and ``crypto.keyring/fzec1``), then
+        the key backend's own, so the backend is judged however this keyring is wired.
+
+        Each names the suite of :attr:`aead` and carries the backend's data-key size when it
+        reports one, one record per size when it reports several. An AEAD outside the catalogue
+        names no suite and carries the ``unobservable`` limitation, so it reads ``unknown``
+        under any storage requirement. Read from configuration only.
+        """
+
+        backend = key_backend_evidence(self.kms)
+        # Every size the backend reports gets its own record, so a smaller one is judged too.
+        # De-duplicated in report order, never sorted: a size may be text beside a number.
+        sizes = list(
+            dict.fromkeys(
+                record.parameters["key"]
+                for record in backend
+                if record.purpose is CryptoPurpose.KEY_WRAP and "key" in record.parameters
+            )
+        )
+        records: list[CryptoEvidence] = []
+
+        for encoding, chunked in (("fzev1", False), ("fzec1", True)):
+            try:
+                suite = v1_suite(self.aead.algorithm, chunked=chunked).id
+
+            except CoreException:
+                suite = None
+
+            records.extend(
+                CryptoEvidence(
+                    component=f"crypto.keyring/{encoding}",
+                    purpose=CryptoPurpose.AEAD_STORAGE,
+                    implementation=type(self.aead).__qualname__,
+                    configured_suite=suite,
+                    parameters={} if size is None else {"key": size},
+                    # An AEAD outside the catalogue names no construction, so it cannot back
+                    # a pass under any storage requirement, even one that names no suite.
+                    limitations=frozenset() if suite else frozenset({"unobservable"}),
+                )
+                for size in sizes or (None,)
+            )
+
+        return (*records, *backend)
 
     # ....................... #
 

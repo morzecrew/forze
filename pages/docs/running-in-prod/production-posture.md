@@ -236,10 +236,10 @@ more. A component that cannot describe itself, such as a key backend of your own
 deployment accepts that. The frozen registry keeps the whole assessment, every record and every
 finding, as `crypto_assessment`; without a policy it holds the records and no findings.
 
-Key backends and the deterministic cipher report however they are wired. The keyring's two
-records come from `CryptoDepsModule` itself, so give the runtime the module, not the `Deps` it
-builds: wired as built `Deps`, the keyring reports nothing yet, a requirement on stored values
-reads `unknown`, and `enforce` mode refuses the boot.
+Key backends, keyrings and the deterministic cipher report however they are wired, as
+`CryptoDepsModule` or as the `Deps` it builds. A keyring reports its two records and passes on
+its key backend's, so a backend held only inside a keyring is judged too. Only what the
+registry keeps reports: a keyring another registration replaced is not judged.
 
 ### Refusals that need no policy
 

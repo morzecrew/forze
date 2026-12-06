@@ -7,7 +7,7 @@ and registers the whole crypto stack under its dep keys. Integrations that opt
 into encryption (object storage, field codecs) resolve ``KeyringDepKey`` from here.
 """
 
-from typing import Any, Final, final
+from typing import Any, final
 
 import attrs
 
@@ -15,12 +15,9 @@ from forze.application.contracts.base import EncryptionReach
 from forze.application.contracts.crypto import (
     AeadDepKey,
     AesGcmAead,
-    CryptoEvidence,
     CryptoEvidenceDepKey,
-    CryptoEvidenceSource,
     CryptoPolicy,
     CryptoPolicyDepKey,
-    CryptoPurpose,
     DeterministicCipherDepKey,
     KeyDirectoryDepKey,
     KeyDirectoryPort,
@@ -28,7 +25,6 @@ from forze.application.contracts.crypto import (
     KeyManagementPort,
     KeyringDepKey,
     RequiredReachDepKey,
-    SuiteId,
 )
 from forze.application.contracts.deps import DepKey, Deps
 from forze.application.integrations.crypto import (
@@ -36,14 +32,9 @@ from forze.application.integrations.crypto import (
     InMemoryCryptoEvidenceLedger,
     Keyring,
 )
-from forze.base.crypto import DEFAULT_MAX_CHUNK_SIZE, Aead, v1_suite
-from forze.base.exceptions import CoreException
+from forze.base.crypto import DEFAULT_MAX_CHUNK_SIZE, Aead
 
 # ----------------------- #
-
-_FORMATS: Final = ("fzev1", "fzec1")
-
-# ....................... #
 
 
 @final
@@ -114,71 +105,6 @@ class CryptoDepsModule:
     ``enforce`` mode every finding that does not pass is a wiring finding a production posture
     refuses; in ``report`` mode it is only logged. Independent of :attr:`required_reach` and of
     every route's ``required_encryption``."""
-
-    # ....................... #
-
-    def crypto_evidence(self) -> tuple[CryptoEvidence, ...]:
-        """Evidence for the components that cannot report it themselves.
-
-        One record per keyring format (``crypto.keyring/fzev1`` and ``crypto.keyring/fzec1``),
-        naming the suite of :attr:`aead` and carrying the key backend's data-key size when it
-        reports one, one record per size when it reports several. An AEAD outside the catalogue
-        names no suite and carries the ``unobservable`` limitation, so it reads ``unknown``
-        under any storage requirement. For a key backend that reports nothing, a presence
-        record that reads ``unknown`` under every requirement it matches. Read from
-        configuration only. The deterministic cipher reports itself.
-        """
-
-        backend = (
-            tuple(self.kms.crypto_evidence())
-            if isinstance(self.kms, CryptoEvidenceSource)
-            else None
-        )
-        # Every size the backend reports gets its own record, so a smaller one is judged too.
-        # De-duplicated in report order, never sorted: a size may be text beside a number.
-        dek_sizes = list(
-            dict.fromkeys(
-                record.parameters["key"]
-                for record in backend or ()
-                if record.purpose is CryptoPurpose.KEY_WRAP and "key" in record.parameters
-            )
-        )
-        suites = {encoding: self._aead_suite(chunked=encoding == "fzec1") for encoding in _FORMATS}
-        # An AEAD outside the catalogue names no construction, so it cannot back a pass under
-        # any storage requirement, even one that names no suite.
-        records = [
-            CryptoEvidence(
-                component=f"crypto.keyring/{encoding}",
-                purpose=CryptoPurpose.AEAD_STORAGE,
-                implementation=type(self.aead).__qualname__,
-                configured_suite=suites[encoding],
-                parameters={} if size is None else {"key": size},
-                limitations=frozenset() if suites[encoding] else frozenset({"unobservable"}),
-            )
-            for encoding in _FORMATS
-            for size in dek_sizes or (None,)
-        ]
-
-        if backend is None:
-            records.append(
-                CryptoEvidence(
-                    component=KeyManagementDepKey.name,
-                    purpose=CryptoPurpose.KEY_WRAP,
-                    implementation=type(self.kms).__qualname__,
-                    limitations=frozenset({"unobservable"}),
-                )
-            )
-
-        return tuple(records)
-
-    # ....................... #
-
-    def _aead_suite(self, *, chunked: bool) -> SuiteId | None:
-        try:
-            return v1_suite(self.aead.algorithm, chunked=chunked).id
-
-        except CoreException:
-            return None
 
     # ....................... #
 

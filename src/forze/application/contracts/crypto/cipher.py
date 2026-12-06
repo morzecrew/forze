@@ -16,12 +16,15 @@ import attrs
 
 from forze.base.crypto import (
     Aead,
+    CryptoPurpose,
     EncryptedEnvelope,
     ensure_algorithm,
     pack_envelope,
     unpack_envelope,
 )
 
+from .assurance import CryptoEvidence
+from .deps import KeyManagementDepKey
 from .ports import KeyManagementPort
 from .value_objects import KeyRef
 
@@ -29,6 +32,32 @@ if TYPE_CHECKING:
     from forze.application.execution import WiringFinding
 
 # ----------------------- #
+
+
+def key_backend_evidence(kms: KeyManagementPort) -> tuple[CryptoEvidence, ...]:
+    """The crypto evidence *kms* reports, for a component that holds it to pass on.
+
+    A backend that reports nothing gets a **presence** record instead: ``crypto.kms``,
+    ``key_wrap``, its class name and the ``unobservable`` limitation, so it reads ``unknown``
+    under every requirement it matches, never ``pass`` or ``not_applicable``.
+    """
+
+    report = getattr(kms, "crypto_evidence", None)
+
+    if inspect.ismethod(report):
+        return tuple(report())
+
+    return (
+        CryptoEvidence(
+            component=KeyManagementDepKey.name,
+            purpose=CryptoPurpose.KEY_WRAP,
+            implementation=type(kms).__qualname__,
+            limitations=frozenset({"unobservable"}),
+        ),
+    )
+
+
+# ....................... #
 
 
 @final
