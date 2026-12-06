@@ -19775,8 +19775,8 @@ suite that was already checked; that would undo D-1058's ordering for the open.
   - Keeping those reads is what release A's "every default stays" asks of P1.
 - **Built:** unchanged from D-1051 (`cipher.py::_read_table`). The read set governs only the other
   framework AEAD's suites.
-- **Status:** a `LOCKED` row's author decides. This entry records the departure and the requirement
-  it rests on. It is surfaced to the author for acceptance or reversal, and no row is changed.
-  D-1051's proposed row stays the way out: from P2, an issue suite outside the read set is refused
-  at wiring, and the read set applies to every suite.
+- **Status:** halted on the `LOCKED` row and surfaced in the PR. The maintainer accepted the
+  departure on 2026-12-07: in P1 the wired AEAD's suites open whatever the read set says. Row 2 is
+  not changed. D-1051's proposed row is still only proposed: from P2, an issue suite outside the
+  read set is refused at wiring, and the read set applies to every suite.
 - **Class:** `drift` in the log's own reasoning, not in the code: D-1051's build is unchanged.
