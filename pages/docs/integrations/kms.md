@@ -407,10 +407,13 @@ read from its configuration alone, with no call to the provider. Every record is
 | `LocalKeyManagement`, `LockableKeyManagement` | `software` | `kms/local-v2` | 32 bytes |
 | `MockKeyManagement` | `none`, reported as a test double | none | not reported |
 
-A backend of your own reports nothing, so `CryptoDepsModule` reports it as present and
-unobservable, which reads `unknown` under every requirement it matches. The keyring's records
+A backend of your own reports nothing, so the keyring holding it reports it as present and
+unobservable, which reads `unknown` under every requirement it matches. A backend whose report
+holds no `key_wrap` record is reported present the same way, beside what it does report. The keyring's records
 carry the data-key size the backend reports, so a size other than the AEAD's 32 bytes fails a
-requirement on stored values.
+requirement on stored values. A component of your own that holds a backend reports the
+backend's records, or its presence record, by returning `key_backend_evidence(kms)` from its own
+`crypto_evidence()`.
 
 What a `KeyRef.key_id` names, per provider:
 

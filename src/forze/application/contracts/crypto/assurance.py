@@ -644,7 +644,7 @@ def _judge(
 
     descriptors = [SUITE_CATALOGUE[SuiteId(suite_id)] for suite_id in judged]
 
-    if any(descriptor.purpose is not requirement.purpose for descriptor in descriptors):
+    if any(descriptor.purpose != requirement.purpose for descriptor in descriptors):
         return "fail", "suite_not_permitted"
 
     if judged & (requirement.legacy_suites - live_legacy):

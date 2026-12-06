@@ -38,6 +38,7 @@ from typing import TYPE_CHECKING, Any, Final, final
 import attrs
 
 from forze.application.contracts.crypto import (
+    CryptoEvidence,
     CryptoKeyringStats,
     KeyDirectoryPort,
     KeyDirectoryWithPrevious,
@@ -47,7 +48,9 @@ from forze.application.contracts.crypto import (
     SyncKeyDirectoryPort,
     SyncKeyDirectoryWithPrevious,
     SyncKeyManagementPort,
+    key_backend_evidence,
 )
+from forze.application.contracts.crypto.cipher import aead_storage_evidence
 from forze.application.contracts.tenancy import TenantIdentity
 from forze.base.crypto import (
     DEFAULT_CHUNK_SIZE,
@@ -539,6 +542,22 @@ class Keyring:
         report = getattr(self.kms, "posture_findings", None)
 
         return tuple(report()) if inspect.ismethod(report) else ()
+
+    # ....................... #
+
+    def crypto_evidence(self) -> tuple[CryptoEvidence, ...]:
+        """Records for each format, ``crypto.keyring/fzev1`` and ``crypto.keyring/fzec1`` (see
+        :func:`~forze.application.contracts.crypto.cipher.aead_storage_evidence`), then the key
+        backend's own, so the backend is judged however this keyring is wired. Read from
+        configuration only."""
+
+        backend = key_backend_evidence(self.kms)
+
+        return (
+            *aead_storage_evidence("crypto.keyring/fzev1", self.aead, backend, chunked=False),
+            *aead_storage_evidence("crypto.keyring/fzec1", self.aead, backend, chunked=True),
+            *backend,
+        )
 
     # ....................... #
 

@@ -11,6 +11,8 @@ from pydantic import BaseModel
 
 from forze.application.contracts.crypto import (
     COMPATIBLE,
+    AesGcmAead,
+    ChaCha20Poly1305Aead,
     CryptoEvidence,
     CryptoEvidenceDepKey,
     CryptoPolicy,
@@ -18,8 +20,10 @@ from forze.application.contracts.crypto import (
     CryptoPurpose,
     CryptoRequirement,
     DataKey,
+    EnvelopeCipher,
     KeyCustody,
     KeyRef,
+    KeyringDepKey,
     StaticKeyDirectory,
     SuiteId,
 )
@@ -36,7 +40,7 @@ from forze.application.execution import (
 from forze.application.execution import posture as posture_module
 from forze.application.execution.deps import registry as registry_module
 from forze.application.execution.operations.registry import OperationRegistry
-from forze.application.integrations.crypto import InMemoryCryptoEvidenceLedger
+from forze.application.integrations.crypto import InMemoryCryptoEvidenceLedger, Keyring
 from forze.base.exceptions import CoreException
 from forze.base.primitives import (
     SeededEntropySource,
@@ -95,6 +99,18 @@ class _DataKeySizes(_SilentBackend):
             )
             for size in self.sizes
         )
+
+
+class _UncataloguedAead:
+    """An application's own AEAD, whose label the catalogue does not know."""
+
+    algorithm = "AES-256-GCM-SIV"
+
+    def seal(self, *, key: bytes, plaintext: bytes, aad: bytes = b"") -> tuple[bytes, bytes]:
+        raise AssertionError("not called")
+
+    def open(self, *, key: bytes, nonce: bytes, ciphertext: bytes, aad: bytes = b"") -> bytes:
+        raise AssertionError("not called")
 
 
 class _Refusing:
@@ -186,15 +202,90 @@ class TestTheFreezeCollectsEvidence:
         assert record.configured_suite == "fzsiv1/aes-256-siv"
         assert not record.synthetic
 
-    def test_keyring_evidence_comes_from_the_module_until_the_keyring_reports(self) -> None:
-        # Built Deps carry the keyring but not the module that describes it: a storage
-        # requirement then reads unknown and, in enforce mode, refuses the boot.
+    def test_a_key_wrap_requirement_nothing_matches_reads_unknown(self) -> None:
+        deps = Deps.plain({CryptoPolicyDepKey: _enforcing(_REMOTE_KEY_WRAP)})
+
+        assert [f.render() for f in DepsRegistry.from_deps(deps).freeze().posture_findings] == [
+            "crypto:key_wrap: unknown: no_reporter under crypto policy app/1"
+        ]
+
+    def test_a_storage_requirement_reads_the_same_over_the_module_and_its_built_deps(
+        self,
+    ) -> None:
         storage = CryptoRequirement(id="storage", purpose=CryptoPurpose.AEAD_STORAGE)
         module = _module(required_crypto=_enforcing(storage))
 
         assert DepsRegistry.from_modules(module).freeze().posture_findings == ()
-        assert [f.render() for f in DepsRegistry.from_deps(module()).freeze().posture_findings] == [
-            "crypto:storage: unknown: no_reporter under crypto policy app/1"
+        assert DepsRegistry.from_deps(module()).freeze().posture_findings == ()
+
+    def test_built_deps_report_the_keyring_that_was_kept(self) -> None:
+        directory = StaticKeyDirectory(KeyRef(key_id=KEY_ID))
+        kept = Keyring(
+            kms=LocalKeyManagement(keys={KEY_ID: MASTER}),
+            aead=ChaCha20Poly1305Aead(),
+            directory=directory,
+        )
+        displaced = Keyring(kms=MockKeyManagement(), aead=AesGcmAead(), directory=directory)
+        registry = DepsRegistry.from_deps(
+            Deps.plain({KeyringDepKey: displaced}, fallback=True),
+            Deps.plain({KeyringDepKey: kept}),
+        )
+        assessment = registry.freeze().crypto_assessment
+
+        assert assessment is not None
+        assert [(r.component, r.configured_suite, r.synthetic) for r in assessment.evidence] == [
+            ("crypto.keyring/fzev1", "fzev1/chacha20-poly1305", False),
+            ("crypto.keyring/fzec1", "fzec1/chacha20-poly1305", False),
+            ("crypto.kms", "kms/local-v2", False),
+        ]
+
+    def test_a_backend_registered_beside_a_keyring_holding_it_yields_one_finding(self) -> None:
+        module = _module(required_crypto=_enforcing(_REMOTE_KEY_WRAP))
+        frozen = DepsRegistry.from_modules(module).freeze()
+
+        assert frozen.crypto_assessment is not None
+        # Both the backend and the keyring report the backend's record; each copy is judged.
+        assert [r.component for r in frozen.crypto_assessment.evidence].count("crypto.kms") == 2
+        assert [(f.component, f.status) for f in frozen.crypto_assessment.findings] == [
+            ("crypto.kms", "fail")
+        ]
+        assert [f.render() for f in frozen.posture_findings] == [_LOCAL_FAILS]
+
+    def test_an_envelope_cipher_s_aead_is_judged_beside_a_keyring_s(self) -> None:
+        kms = LocalKeyManagement(keys={KEY_ID: MASTER})
+        keyring = Keyring(
+            kms=kms, aead=AesGcmAead(), directory=StaticKeyDirectory(KeyRef(key_id=KEY_ID))
+        )
+        storage = CryptoRequirement(id="storage", purpose=CryptoPurpose.AEAD_STORAGE)
+        deps = Deps.plain(
+            {
+                KeyringDepKey: keyring,
+                DepKey[object]("app.cipher"): EnvelopeCipher(kms=kms, aead=_UncataloguedAead()),
+                CryptoPolicyDepKey: _enforcing(storage),
+            }
+        )
+
+        assert [f.render() for f in DepsRegistry.from_deps(deps).freeze().posture_findings] == [
+            "crypto:storage:crypto.envelope/fzev1: unknown: unobservable under crypto policy app/1"
+        ]
+
+    @pytest.mark.parametrize("holder", ["keyring", "envelope_cipher"])
+    def test_a_key_backend_held_only_by_a_cipher_is_judged(self, holder: str) -> None:
+        kms = LocalKeyManagement(keys={KEY_ID: MASTER})
+        cipher = (
+            Keyring(kms=kms, aead=AesGcmAead(), directory=StaticKeyDirectory(KeyRef(key_id=KEY_ID)))
+            if holder == "keyring"
+            else EnvelopeCipher(kms=kms, aead=AesGcmAead())
+        )
+        deps = Deps.plain(
+            {
+                DepKey[object]("app.cipher"): cipher,
+                CryptoPolicyDepKey: _enforcing(_REMOTE_KEY_WRAP),
+            }
+        )
+
+        assert [f.render() for f in DepsRegistry.from_deps(deps).freeze().posture_findings] == [
+            _LOCAL_FAILS
         ]
 
     def test_a_backend_that_reports_nothing_gets_a_presence_record(self) -> None:

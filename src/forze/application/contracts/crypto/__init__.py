@@ -40,7 +40,7 @@ from .assurance import (
     assess,
     ensure_evidence,
 )
-from .cipher import EnvelopeCipher
+from .cipher import EnvelopeCipher, key_backend_evidence
 from .deps import (
     AeadDepKey,
     CryptoEvidenceDepKey,
@@ -107,6 +107,7 @@ __all__ = [
     "DataKey",
     "CryptoKeyringStats",
     "EnvelopeCipher",
+    "key_backend_evidence",
     "BytesCipherPort",
     "FieldCipherPort",
     "ChunkedStreamOpener",

@@ -18,13 +18,21 @@ once the DEK is (un)wrapped.
 
 from __future__ import annotations
 
+import inspect
 from collections.abc import Iterator
 from pathlib import Path
-from typing import Protocol, cast
+from typing import TYPE_CHECKING, Protocol, cast
 
 import attrs
 
-from forze.application.contracts.crypto import DataKey, KeyManagementPort, KeyRef
+from forze.application.contracts.crypto import (
+    CryptoEvidence,
+    DataKey,
+    KeyManagementPort,
+    KeyRef,
+    key_backend_evidence,
+)
+from forze.application.contracts.crypto.cipher import aead_storage_evidence
 from forze.base.crypto import (
     DEFAULT_CHUNK_SIZE,
     DEFAULT_MAX_CHUNK_SIZE,
@@ -36,6 +44,9 @@ from forze.base.crypto import (
     seal_chunk,
 )
 from forze.base.exceptions import exc
+
+if TYPE_CHECKING:
+    from forze.application.execution import WiringFinding
 
 # ----------------------- #
 
@@ -80,6 +91,30 @@ class ArchiveSealer:
                 f"got {self.chunk_size}",
                 code="core.crypto.chunked_bad_chunk_size",
             )
+
+    # ....................... #
+
+    def posture_findings(self) -> tuple[WiringFinding, ...]:
+        """The key backend's own posture findings, so a production posture judges the backend
+        when this sealer is registered in ``Deps``."""
+
+        report = getattr(self.kms, "posture_findings", None)
+
+        return tuple(report()) if inspect.ismethod(report) else ()
+
+    # ....................... #
+
+    def crypto_evidence(self) -> tuple[CryptoEvidence, ...]:
+        """A ``crypto.archive/fzec1`` record for :attr:`aead`, then the key backend's own, so
+        both are judged when this sealer is registered in ``Deps``. A sealer passed straight to
+        an export or import is not polled."""
+
+        backend = key_backend_evidence(self.kms)
+
+        return (
+            *aead_storage_evidence("crypto.archive/fzec1", self.aead, backend, chunked=True),
+            *backend,
+        )
 
     # ....................... #
 
