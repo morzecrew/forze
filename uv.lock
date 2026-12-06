@@ -1403,6 +1403,7 @@ inference-http = [
 inference-sagemaker = [
     { name = "aioboto3" },
     { name = "aiobotocore" },
+    { name = "aiohttp" },
     { name = "botocore" },
 ]
 inngest = [
@@ -1414,6 +1415,7 @@ kafka = [
 kms-aws = [
     { name = "aioboto3" },
     { name = "aiobotocore" },
+    { name = "aiohttp" },
     { name = "botocore" },
     { name = "types-aioboto3", extra = ["kms"] },
     { name = "types-aiobotocore" },
@@ -1467,6 +1469,7 @@ redis = [
 s3 = [
     { name = "aioboto3" },
     { name = "aiobotocore" },
+    { name = "aiohttp" },
     { name = "botocore" },
     { name = "python-magic" },
     { name = "types-aioboto3", extra = ["s3"] },
@@ -1483,6 +1486,7 @@ socketio = [
 sqs = [
     { name = "aioboto3" },
     { name = "aiobotocore" },
+    { name = "aiohttp" },
     { name = "botocore" },
     { name = "types-aioboto3", extra = ["sqs"] },
     { name = "types-aiobotocore" },
@@ -1555,6 +1559,10 @@ requires-dist = [
     { name = "aiobotocore", marker = "extra == 'sqs'", specifier = ">=2.25.1" },
     { name = "aiohttp", marker = "extra == 'bigquery'", specifier = ">=3.11.0" },
     { name = "aiohttp", marker = "extra == 'gcs'", specifier = ">=3.11.0" },
+    { name = "aiohttp", marker = "extra == 'inference-sagemaker'", specifier = ">=3.9.2" },
+    { name = "aiohttp", marker = "extra == 'kms-aws'", specifier = ">=3.9.2" },
+    { name = "aiohttp", marker = "extra == 's3'", specifier = ">=3.9.2" },
+    { name = "aiohttp", marker = "extra == 'sqs'", specifier = ">=3.9.2" },
     { name = "aiokafka", marker = "extra == 'kafka'", specifier = ">=0.14.0" },
     { name = "anyio", marker = "extra == 'fastapi'", specifier = ">=4.12.1" },
     { name = "argon2-cffi", marker = "extra == 'authn'", specifier = ">=25.1.0" },
