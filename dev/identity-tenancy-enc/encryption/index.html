@@ -7274,6 +7274,22 @@ reader needs only the key backend to open it, never an out-of-band scheme. The
 <code>Keyring</code> generates a DEK, has the backend wrap it, and <strong>caches and reuses</strong> it
 across a scope up to <code>max_dek_messages</code> before rotating — one <abbr title="Key Management Service">KMS</abbr> round-trip
 amortized over many values.</p>
+<p>A cached key answers only to what it was resolved under. Sealing reuses a key for
+the same key id and version, so a directory that repoints the version takes effect
+at the next seal. A synchronous seal cannot read the directory, so it takes the
+repoint at the next <code>warm</code>, which the field codec runs before each write; once a
+read has seen the new key, a synchronous seal before that <code>warm</code> raises
+<code>cipher_not_warm</code> rather than seal under the old one. Opening reuses an unwrapped
+key only for calls in the same scope: a tenant, or, with no tenant, the deployment,
+which opens only the key the directory resolves for no tenant and its previous key.
+The keyring remembers each scope's current key for at most as long as a cached data
+key, so a key the directory stops naming may still open until that TTL runs out, or
+until <code>purge()</code> or <code>revoke()</code>; a newer directory answer or the cache's size bound can
+end it sooner. <code>keyring.purge()</code> drops every cached key and lets work in
+flight finish with its key; <code>keyring.revoke()</code> drops them too
+and stops in-flight streams and decrypt snapshots at their next chunk or open with
+<code>core.crypto.key_revoked</code>. Both act on this process only, and both drop references
+rather than erase memory.</p>
 <p>Every ciphertext is bound to <strong>associated data</strong> (<abbr title="Additional Authenticated Data">AAD</abbr>): at minimum the tenant
 and the field name (plus the spec name for document fields), so an envelope lifted from one tenant or column cannot be
 replayed into another. The cipher is AEAD (AES-256-GCM by default, ChaCha20-

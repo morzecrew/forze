@@ -7366,8 +7366,14 @@ and purges every keyring built over the adapter of its cached data keys
 (<code>Keyring.purge</code>, wired through <code>LockableKeyManagementPort</code>), so the next read
 or write that needs a key fails at once instead of using a cached one. An
 operation already in flight — a stream being sealed or opened — finishes with the
-key it holds. A document cache with an in-process L1 holds decoded documents,
-not keys, and serves them until they expire.</p>
+key it holds. A <code>warm</code> or <code>ensure_unwrapped</code> whose keys the purge takes runs once
+more, and raises <code>core.crypto.cache_purged</code> (kind <code>unavailable</code>) if that run leaves
+them uncached too. To have a lock stop that work too, register the emergency path
+yourself with <code>kms.on_lock(keyring.revoke)</code>: a stream, ranged read or decrypt
+snapshot in flight then raises <code>core.crypto.key_revoked</code> (kind <code>unavailable</code>) at
+its next chunk or open. Either way the keyring acts on this process only, and drops its
+keys rather than erasing them from memory. A document cache with an in-process L1
+holds decoded documents, not keys, and serves them until they expire.</p>
 <p><strong>Rotating and re-sealing</strong> never touch the envelopes. <code>change_passphrase(old,
 new)</code> re-wraps only the master keys. <code>add_key(passphrase, "k2")</code> and
 <code>remove_key(passphrase, "k1")</code> run the

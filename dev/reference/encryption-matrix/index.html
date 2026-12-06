@@ -7255,8 +7255,8 @@ table.</p>
 <li><strong>Durable <abbr title="Additional Authenticated Data">AAD</abbr> and wiring:</strong> run payloads bind <code>(tenant, run:slot)</code> and step results
   <code>(tenant, run:step)</code>; Inngest events bind <code>(tenant)</code> only, since an event carries no
   reliable id. Temporal binds a constant domain and no tenant, because the worker decodes
-  with no ambient context; with per-tenant keys, the key recorded in the envelope keeps
-  tenants apart. Each refuses to run without a keyring — <code>core.configuration</code> for the run
+  with no ambient context, through the keyring's counted <code>decrypt_unscoped</code>; with
+  per-tenant keys, the key recorded in the envelope keeps tenants apart. Each refuses to run without a keyring — <code>core.configuration</code> for the run
   and step stores, <code>core.durable.encryption_wiring</code> for Inngest,
   <code>core.temporal.encryption_wiring</code> for Temporal — and passes a payload it did not seal
   through unchanged.</li>
@@ -7421,6 +7421,12 @@ observed at runtime.</p>
   for field-encrypted rows, <code>reencrypt_objects</code> for stored blobs), then drop the previous
   key. Without
   the overlap the confused-deputy guard refuses the old envelopes and the data is stranded.</li>
+<li><strong>No tenant is the deployment's scope:</strong> a keyring call with <code>tenant=None</code> opens only
+  values sealed under the key the directory resolves for no tenant — <code>StaticKeyDirectory</code>'s
+  key, <code>TenantTemplateKeyDirectory.default_key_id</code> — or its previous key, and refuses any
+  other with <code>core.crypto.key_id_unauthorized</code>. A decoder with no scope to name calls
+  <code>Keyring.decrypt_unscoped</code>, which authorizes no key id and is counted in
+  <code>forze.crypto.unscoped_decrypts</code>.</li>
 <li>
 <p><strong><abbr title="Key Management Service">KMS</abbr> backends:</strong> every cloud one holds the KEK outside the app, and its wrapped data key is
   decryptable without being told which key version sealed it — so rotation never orphans

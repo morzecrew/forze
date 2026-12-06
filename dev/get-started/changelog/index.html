@@ -12020,6 +12020,12 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 <li>
 <p><strong><code>Hs256Signer(kid=...)</code> lets an HS256 secret rotate with an overlap.</strong> The <code>kid</code> goes in the token header and selects the secret on verify. Issue under a new <code>kid</code> and keep the old signer, without one, in <code>access_token_verifiers</code> until its tokens expire.</p>
 </li>
+<li>
+<p><strong><code>Keyring.revoke()</code> drops every cached key and stops work in flight.</strong> A stream, ranged read or decrypt snapshot raises <code>core.crypto.key_revoked</code> at its next chunk or open; <code>purge()</code> lets it finish. Register it with <code>kms.on_lock(keyring.revoke)</code>; a forked child starts revoked.</p>
+</li>
+<li>
+<p><strong><code>Keyring.decrypt_unscoped</code> opens an envelope for a decoder with no scope to name,</strong> such as the Temporal payload codec, which now uses it. Four keyring counters join the metrics: <code>forze.crypto.budget_rotations</code>, <code>fenced_fills</code>, <code>unscoped_decrypts</code> and <code>revocations</code>.</p>
+</li>
 </ul>
 <h3 id="changed">Changed<a class="headerlink" href="#changed" title="Permanent link">&para;</a></h3>
 <ul>
@@ -12032,10 +12038,24 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 <li>
 <p><strong><code>PasswordConfig</code> checks its costs at construction,</strong> raising <code>configuration</code> for a non-integer, a <code>time_cost</code>, <code>parallelism</code> or <code>hashing_concurrency</code> under 1, a <code>memory_cost</code> under 8 KiB per lane, or a <code>hash_length</code> or <code>salt_length</code> under 16. <strong>Breaking</strong> for lengths under 16: raise them; stored hashes still verify.</p>
 </li>
+<li>
+<p><strong>A keyring call with no tenant opens only the deployment's key or its previous one.</strong> <strong>Breaking:</strong> any other raises <code>core.crypto.key_id_unauthorized</code>, and a <code>YcKmsKeyDirectory</code> needs a <code>default_key_id</code>; pass the tenant, declare a replaced key as previous, or call <code>Keyring.decrypt_unscoped</code>.</p>
+</li>
+<li>
+<p><strong>A keyring opens a cached data key only in the scope that cached it, and caches by key version and suite:</strong> a repoint applies from the next seal, or a sync seal's next <code>warm</code>. <strong>Breaking:</strong> sync opens and <code>freeze_decryptor</code> take the <code>tenant</code> their <code>ensure_unwrapped</code> ran under, or raise <code>cipher_not_warm</code>.</p>
+</li>
+<li>
+<p><strong>A keyring's <code>warm</code> or <code>ensure_unwrapped</code> returns once the sync call after it would find its keys.</strong> It runs once more if a purge, revoke or TTL took them meanwhile, and raises <code>core.crypto.cache_purged</code> (kind <code>unavailable</code>) if that run leaves them uncached too; retry the call.</p>
+</li>
 </ul>
 <h3 id="fixed">Fixed<a class="headerlink" href="#fixed" title="Permanent link">&para;</a></h3>
 <ul>
-<li>...</li>
+<li>
+<p><strong>A keyring's remembered key lookups follow the directory.</strong> It reads the current key again before refusing an envelope's key id, and a slow lookup never replaces one that started later, so a cached or late answer does not undo a rotation or repoint.</p>
+</li>
+<li>
+<p><strong>A TOTP check whose key is locked, revoked or unreachable raises that error,</strong> not <code>totp_secret_unreadable</code>, which now means only a stored secret that does not open.</p>
+</li>
 </ul>
 <h3 id="security">Security<a class="headerlink" href="#security" title="Permanent link">&para;</a></h3>
 <ul>

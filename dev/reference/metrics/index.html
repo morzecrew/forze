@@ -7642,6 +7642,34 @@ it is usually an SDK response nobody closes.</p>
 <td><code>forze.keyring</code></td>
 <td>synchronous crypt that hit a cold cache and raised <code>cipher_not_warm</code></td>
 </tr>
+<tr>
+<td><code>forze.crypto.budget_rotations</code></td>
+<td>observable counter</td>
+<td>1</td>
+<td><code>forze.keyring</code></td>
+<td>active data keys retired by their use bound or TTL</td>
+</tr>
+<tr>
+<td><code>forze.crypto.fenced_fills</code></td>
+<td>observable counter</td>
+<td>1</td>
+<td><code>forze.keyring</code></td>
+<td>fills kept out of the cache because a purge or revocation ran while their <abbr title="Key Management Service">KMS</abbr> call was out</td>
+</tr>
+<tr>
+<td><code>forze.crypto.unscoped_decrypts</code></td>
+<td>observable counter</td>
+<td>1</td>
+<td><code>forze.keyring</code></td>
+<td>decrypts that named no scope (<code>decrypt_unscoped</code>), so no key id was authorized</td>
+</tr>
+<tr>
+<td><code>forze.crypto.revocations</code></td>
+<td>observable counter</td>
+<td>1</td>
+<td><code>forze.keyring</code></td>
+<td><code>Keyring.revoke()</code> calls, a forked child's included</td>
+</tr>
 </tbody>
 </table>
 <p>Hit ratio is <code>hits / (hits + the matching generated|unwrapped)</code> — composed at query time,
