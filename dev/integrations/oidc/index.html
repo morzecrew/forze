@@ -7124,8 +7124,8 @@ every issuer:</p>
   of its algorithms you accept. Moving off a classical algorithm waits on the IdP.</li>
 <li>Discovery, <abbr title="JSON Web Key Set">JWKS</abbr>, introspection and whoami endpoints must be <code>https</code> (plain <code>http</code>
   only on a loopback host), and so must a vendor preset's token, <abbr title="JSON Web Key Set">JWKS</abbr> and
-  <code>public_info</code> endpoints. Discovery, introspection and whoami do not follow
-  redirects.</li>
+  <code>public_info</code> endpoints. Discovery, <abbr title="JSON Web Key Set">JWKS</abbr>, introspection and whoami do not
+  follow redirects.</li>
 <li>Introspection and whoami fail closed. An inactive, revoked, expired, foreign-issuer
   or foreign-audience token is an authentication failure with one shape
   (<code>invalid_oidc_token</code>; <code>invalid_session_token</code> for whoami), and so is a time claim
