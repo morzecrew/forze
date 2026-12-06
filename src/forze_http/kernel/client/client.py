@@ -326,7 +326,8 @@ class HttpClient(HttpClientPort):
     __lifecycle: GuardedLifecycle = attrs.field(factory=GuardedLifecycle, init=False)
     __in_flight: int = attrs.field(default=0, init=False)
     __guard: TransportGuard = attrs.field(default=DEFAULT_TRANSPORT_GUARD, init=False)
-    """The guard each leg is admitted with: the opening call's, or a later call's."""
+    """The guard each leg is admitted with: the latest one a call brought, the opening call's
+    or a later one's, or one :meth:`admit_service` was given while the client was closed."""
     __built_with: TransportGuard = attrs.field(default=DEFAULT_TRANSPORT_GUARD, init=False)
     """The guard whose policy the open client was built on, which a leg's facts follow."""
     __target: str = attrs.field(default="forze_http:HttpClient", init=False)
@@ -400,7 +401,8 @@ class HttpClient(HttpClientPort):
         :param transport: The transport to use, which the client then owns: an open client, or
             one that cannot be built, closes it unused. A leg over it is judged undetermined,
             since forze cannot see how it verifies.
-        :param transport_guard: The guard legs are admitted with; ``None`` reports and never
+        :param transport_guard: The guard legs are admitted with. ``None`` keeps a guard
+            :meth:`admit_service` gave the closed client, and otherwise reports and never
             refuses. On an open client it judges the legs the client opened, then every
             destination after, and the call raises where it refuses one.
         :param transport_target: The target this client's own legs are judged under.
@@ -414,7 +416,7 @@ class HttpClient(HttpClientPort):
         async def setup() -> None:
             nonlocal owned, opened
             opened = True
-            guard = transport_guard or DEFAULT_TRANSPORT_GUARD
+            guard = transport_guard or self.__guard
             self.__guard = guard
             self.__built_with = guard
             self.__target = transport_target
@@ -532,9 +534,10 @@ class HttpClient(HttpClientPort):
 
         :param base_url: The service's base URL.
         :param target: Its target, ``http_service:<name>``.
-        :param transport_guard: The runtime's guard. An open client holding another, as one
-            opened before the runtime started, judges every open leg with it and admits every
-            destination with it from then on.
+        :param transport_guard: The runtime's guard, which governs every leg from then on, as
+            a guard a later :meth:`initialize` brings does. An open client holding another, as
+            one opened before the runtime started, judges every open leg with it at once. A
+            closed client keeps it and opens under it, unless the opening call brings its own.
         :raises CoreException: ``configuration``, code ``core.transport.refused``, when the
             client is open and the guard refuses a leg.
         """
@@ -544,6 +547,9 @@ class HttpClient(HttpClientPort):
             self.__services.append((base_url, target))
 
         if self.__client is None:
+            if transport_guard is not None:
+                self.__guard = transport_guard
+
             return
 
         if transport_guard is not None and transport_guard is not self.__guard:
@@ -583,6 +589,8 @@ class HttpClient(HttpClientPort):
             self.__base_url = None
             self.__proxied = frozenset()
             self.__admitted = []
+            # Opened again, it holds no guard but one a call then brings.
+            self.__guard = DEFAULT_TRANSPORT_GUARD
             logger.trace("HTTP client closed")
 
     # ....................... #

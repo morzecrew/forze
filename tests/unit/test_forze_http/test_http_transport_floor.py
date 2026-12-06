@@ -528,6 +528,59 @@ class TestStaticServices:
         assert caught.value.code == TRANSPORT_REFUSED
         assert caught.value.details["rules"] == [PLAINTEXT]
 
+    async def test_a_closed_client_opens_under_the_guard_its_service_was_declared_with(
+        self,
+    ) -> None:
+        client = HttpClient()
+        client.admit_service(
+            "http://ledger.internal", target="http_service:ledger", transport_guard=_enforcing()
+        )
+
+        with pytest.raises(CoreException) as caught:
+            await client.initialize()
+
+        assert caught.value.details == {"target": "http_service:ledger", "rules": [PLAINTEXT]}
+
+    async def test_it_admits_every_destination_with_that_guard(self) -> None:
+        client = HttpClient()
+        client.admit_service(
+            "https://ledger.example", target="http_service:ledger", transport_guard=_enforcing()
+        )
+        await client.initialize()
+
+        try:
+            with pytest.raises(CoreException) as caught:
+                await client.request("GET", "http://other.internal/x")
+
+        finally:
+            await client.close()
+
+        assert caught.value.details["rules"] == [PLAINTEXT]
+
+    async def test_a_guard_the_opening_call_brings_governs_in_its_place(self, spy: MagicMock) -> None:
+        client = HttpClient()
+        target = f"http_service:{uuid4().hex[:8]}"
+        client.admit_service("http://ledger.internal", target=target, transport_guard=_enforcing())
+
+        await client.initialize(transport_guard=TransportGuard())
+        await client.close()
+
+        assert spy.warning.call_args.kwargs == {
+            "target": target,
+            "rule": PLAINTEXT,
+            "exempt": False,
+            "enforce": False,
+            "production": False,
+        }
+
+    async def test_a_closed_client_opens_again_under_no_guard_it_held_before(self) -> None:
+        client = HttpClient()
+        await client.initialize("https://api.example", transport_guard=_enforcing())
+        await client.close()
+
+        await client.initialize("http://api.internal")
+        await client.close()
+
     async def test_a_service_declared_again_is_judged_once_when_the_client_opens(self) -> None:
         guard = MagicMock(spec=TransportGuard)
         guard.policy = TransportPolicy()
