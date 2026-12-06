@@ -14425,7 +14425,7 @@ behaviour change. P2's `DataKeyBudget` and P3 are not built, and every default i
 16 was the one `OPEN` row in P1's reach and is settled in D-701; row 8 is P2's. The one `LOCKED`
 row, row 1, was honored.
 
-**Drift count: 0.** Twenty-five entries, D-700 to D-724: twenty `spec-gap`, five `discovery`; D-711 to D-724 came from reviews of the PR. The
+**Drift count: 0.** Twenty-six entries, D-700 to D-725: twenty-one `spec-gap`, five `discovery`; D-711 to D-725 came from reviews of the PR. The
 discoveries are row 16's answer, which the codec's call order decides (D-701), a series store
 that would have set rows aside on S2's new refusal (D-707), and a `Keyring` that attrs left
 unhashable, which the fork hook's `WeakSet` needs (D-708). The gap with the widest reach is S2's
@@ -14854,6 +14854,20 @@ no tenant, and a portability test matching the old refusal message.
   Raised by a review of the PR.
 - **Class:** `spec-gap`.
 - **Proposed row:** none; folds into D-720's "a later-started lookup's answer wins".
+
+## D-725 — A positional-only `tenant` is not a scope keyword
+
+- **Touches:** D-703 and D-712 (the signature probe).
+- **Built:** the probe checked only that a parameter named `tenant` exists. A cipher declaring
+  `decrypt_envelope_sync(self, envelope, tenant=None, /, *, aad=b"")` would then be called with
+  `tenant=` and raise `TypeError`. `_takes_tenant` now accepts the name only as a
+  positional-or-keyword or keyword-only parameter, for the open and the snapshot alike. Such a
+  cipher is called without the keyword, as before this branch.
+- **Evidence:** `test_decrypt_snapshot.py::test_a_cipher_taking_tenant_by_position_only_is_called_as_before`,
+  red before the change with `TypeError: ... positional-only arguments passed as keyword
+  arguments: 'tenant'`. Raised by a review of the PR.
+- **Class:** `spec-gap`.
+- **Proposed row:** amend row 5: the probe reads a `tenant` the call can pass by keyword.
 
 ## Close-out: `LOCKED` rows
 

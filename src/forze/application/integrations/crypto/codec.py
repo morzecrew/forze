@@ -177,11 +177,18 @@ def takes_decrypt_scope(cipher: object) -> TypeGuard[SupportsScopedDecrypt]:
 
 
 def _takes_tenant(method: object) -> bool:
+    """Whether *method* accepts ``tenant=`` by keyword (a positional-only one does not)."""
+
     try:
-        return "tenant" in inspect.signature(method).parameters  # type: ignore[arg-type]
+        parameter = inspect.signature(method).parameters.get("tenant")  # type: ignore[arg-type]
 
     except (TypeError, ValueError):
         return False
+
+    return parameter is not None and parameter.kind in _BY_KEYWORD
+
+
+_BY_KEYWORD = frozenset({inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY})
 
 
 @runtime_checkable

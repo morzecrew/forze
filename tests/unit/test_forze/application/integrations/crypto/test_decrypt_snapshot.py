@@ -285,6 +285,37 @@ async def test_a_cipher_whose_snapshot_takes_no_scope_is_decoded_inline() -> Non
     ]
 
 
+class _PositionalTenantCipher(_NoScopeCipher):
+    """A third-party cipher whose open and snapshot take ``tenant`` by position only."""
+
+    def decrypt_envelope_sync(self, envelope, tenant=None, /, *, aad: bytes = b"") -> bytes:  # type: ignore[no-untyped-def]
+        _ = tenant
+        return self.ring.decrypt_envelope_sync(envelope, aad=aad)
+
+    def freeze_decryptor(self, envelopes, tenant=None, /):  # type: ignore[no-untyped-def]
+        _ = tenant
+        return self.ring.freeze_decryptor(envelopes)
+
+
+async def test_a_cipher_taking_tenant_by_position_only_is_called_as_before() -> None:
+    cipher = _PositionalTenantCipher(_keyring())
+    codec = EncryptingModelCodec(
+        inner=default_model_codec(_Profile),
+        cipher=cipher,  # type: ignore[arg-type]
+        fields=frozenset({"email"}),
+        tenant_provider=lambda: None,
+    )
+    await codec.prepare_encrypt()
+    rows = _rows(codec, 3)
+    await codec.prepare_decrypt(rows)
+
+    frozen = codec.freeze_for_decrypt(rows)
+    assert frozen is not None
+
+    for row in rows:
+        assert frozen.decode_mapping(dict(row)) == codec.decode_mapping(dict(row))
+
+
 def test_a_cipher_whose_open_has_no_readable_signature_takes_no_scope() -> None:
     from forze.application.integrations.crypto.codec import takes_decrypt_scope
 
