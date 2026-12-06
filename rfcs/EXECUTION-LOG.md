@@ -14438,7 +14438,9 @@ no tenant, and a portability test matching the old refusal message.
   the stripe, before the cache lookup there and before any KMS request. A revoke while an open
   waited for its stripe goes to the existing path that checks the key id again, so no unwrap is
   requested on the earlier check. This covers `ensure_unwrapped`'s `authorized_under` path too.
-  `_active_data_key` already compared it under the stripe.
+  `_active_data_key` already compared it under the stripe. The comparison before the lock-free
+  lookup is dropped as redundant: an entry found there was published by a fill whose own
+  comparison ran after any revoke, so only counters differed (its sabotage survived).
 - **Evidence:** `test_keyring_lifecycle.py::test_an_open_waiting_for_its_stripe_through_a_revoke_checks_its_key_once_more`
   (two opens on one stripe; a revoke and a repoint while the second waits): red before the
   change with two unwraps, one after. Raised by a review of the PR.
