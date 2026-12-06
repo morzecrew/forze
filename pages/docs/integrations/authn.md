@@ -1308,6 +1308,31 @@ header of every token it signs, and selects the key on verify:
 Two signers with the same `kid`, or more than one without a `kid`, are refused with
 `configuration` when the module is built.
 
+**What a token must look like.** Before its signature is checked, every access token is parsed
+strictly, and anything that fails is `invalid_access_token`, the error every invalid token gets:
+
+- at most `AccessTokenConfig.max_token_bytes`, 8,192 by default, and ASCII only;
+- three segments of unpadded, canonical base64url;
+- a header of `alg`, `typ` and `kid` alone, with `alg` the selected signer's own, `typ` equal to
+  `JWT` in any case when present, and `kid` a string;
+- a header and a payload that are JSON objects with no member repeated.
+
+Tokens forze issues pass unchanged. A token minted elsewhere with a shared HS256 secret is
+refused if its header carries other members (`cty`, `x5t`, `crit`, …) or a segment is padded:
+move that minter to forze's issuer or to an asymmetric signer. With the full claim set, tokens
+measure:
+
+| Suite | Bytes |
+|---|---|
+| HS256 | about 500 |
+| ES256, EdDSA | about 540 |
+| RS256, 2048-bit key | about 800 |
+| RS512, 4096-bit key | about 1,140 |
+
+The default cap leaves room for a post-quantum signature: an ML-DSA-87 token with the same
+claims measures about 6,630 bytes. A deployment issuing these classical suites can lower it, for
+example to 2,048.
+
 **Rotate an HS256 secret** by issuing under a new `kid` while the old secret, still without one,
 verifies the tokens it issued:
 

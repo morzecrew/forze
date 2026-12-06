@@ -15,6 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Every access token is parsed strictly before its signature is checked.** A token that is not ASCII is refused, as is one over `AccessTokenConfig.max_token_bytes` (8,192), with a padded segment, a repeated JSON member or a header member besides `alg`, `typ` and `kid`. **Breaking** for such tokens minted outside forze.
+
 - **A token without a `kid` verifies under the one signer without a `kid`,** issuing or in `access_token_verifiers`, else under the issuing signer. **Breaking:** two signers sharing a `kid`, or two without one, now raise `configuration` when the access-token service is built; give each key its own `kid`.
 
 - **`PasswordConfig` checks its costs at construction,** raising `configuration` for a non-integer, a `time_cost`, `parallelism` or `hashing_concurrency` under 1, a `memory_cost` under 8 KiB per lane, or a `hash_length` or `salt_length` under 16. **Breaking** for lengths under 16: raise them; stored hashes still verify.

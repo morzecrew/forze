@@ -814,14 +814,24 @@ owner = "forze_identity"
 [[site]]
 path = "src/forze_identity/authn/services/access_token.py"
 function = "AccessTokenService._decode"
-primitives = ["hashlib.sha256", "jwt.decode", "jwt.get_unverified_header"]
+primitives = ["hashlib.sha256", "jwt.InvalidAlgorithmError", "jwt.decode"]
 purpose = "commitment"
-algorithm = "SHA-256(token) keys the verify cache; on a miss, jwt.decode with the verifier's one algorithm"
+algorithm = "SHA-256(token) keys the verify cache; on a miss, the strict parse, the header alg checked equal to the verifier's, then jwt.decode with the verifier's one algorithm"
 strength = "SHA-256, 256-bit digest"
 protocol_fixed = false
 findings = ["verification-substitute"]
 owner = "RFC 0109"
-note = "A cache hit stands in for verifying the signature, so collision resistance is load-bearing. The unverified header is read only to pick the verifier by kid."
+note = "A cache hit stands in for verifying the signature, so collision resistance is load-bearing. The size and ASCII check runs before the hash. The parsed header is read only to pick the verifier by kid and to match its alg."
+
+[[site]]
+path = "src/forze_identity/authn/services/access_token.py"
+function = "AccessTokenService._verifier_for"
+primitives = ["jwt.InvalidTokenError"]
+purpose = "signature"
+algorithm = "selects the verifier by the header kid; an unknown kid raises the invalid-token error"
+strength = "the configured verifier's key"
+protocol_fixed = false
+owner = "RFC 0109"
 
 [[site]]
 path = "src/forze_identity/authn/services/access_token.py"
@@ -847,6 +857,16 @@ owner = "forze_identity"
 
 [[site]]
 path = "src/forze_identity/authn/services/access_token.py"
+function = "_check_size"
+primitives = ["jwt.DecodeError"]
+purpose = "signature"
+algorithm = "max_token_bytes cap and ASCII-only check, before the token is hashed or encoded"
+strength = "a size check; no key involved"
+protocol_fixed = false
+owner = "RFC 0109"
+
+[[site]]
+path = "src/forze_identity/authn/services/access_token.py"
 function = "_check_times"
 primitives = ["jwt.ExpiredSignatureError", "jwt.ImmatureSignatureError", "jwt.InvalidTokenError"]
 purpose = "signature"
@@ -855,6 +875,28 @@ strength = "a claim check; no key involved"
 protocol_fixed = true
 protocol = "RFC 7519"
 owner = "forze_identity"
+
+[[site]]
+path = "src/forze_identity/authn/services/access_token.py"
+function = "_json_object"
+primitives = ["jwt.DecodeError"]
+purpose = "signature"
+algorithm = "a token segment read as a UTF-8 JSON object with no repeated member and no NaN or Infinity, before the signature is checked"
+strength = "a parse; no key involved"
+protocol_fixed = true
+protocol = "RFC 7515"
+owner = "RFC 0109"
+
+[[site]]
+path = "src/forze_identity/authn/services/access_token.py"
+function = "_parse"
+primitives = ["jwt.DecodeError"]
+purpose = "signature"
+algorithm = "three non-empty canonical base64url segments; a header of alg, typ and kid only, typ JWT, alg and kid strings"
+strength = "a parse; no key involved"
+protocol_fixed = true
+protocol = "RFC 7515"
+owner = "RFC 0109"
 
 [[site]]
 path = "src/forze_identity/authn/services/api_key.py"
