@@ -136,7 +136,7 @@ never its value ([cookie mode](fastapi-routes.md#cookie-mode)):
 
 `core.crypto.*` names cryptographic operations and crypto policy. A refusal saying that a
 network leg may not carry data is not in this family, even when a crypto requirement caused
-it. The codes from suite lookups and crypto policies:
+it. The codes from suite lookups, crypto policies and the post-quantum primitives:
 
 | Code | Kind | Raised by |
 |------|------|-----------|
@@ -144,7 +144,15 @@ it. The codes from suite lookups and crypto policies:
 | `core.crypto.policy_denied` | `validation` | `CryptoPolicy.require`, when the policy does not let the operation use the suite |
 | `core.crypto.key_purpose_mismatch` | `validation` | `CryptoPolicy.require(..., key=...)`, when the key's purpose, or its algorithm where known, does not match the suite |
 | `core.crypto.policy_declaration` | `configuration` | building a `CryptoRequirement`, `CryptoPolicy` or `CryptoEvidence` that is malformed (an uncatalogued suite, repeated requirement ids, a legacy allowance without a date and an owner, a suite both permitted and legacy, a naive `legacy_allowed_until`, `observed_at` or `expires_at`, an unknown mode or limitation), or calling `assess()` with a naive `now` |
+| `core.crypto.native_unsupported` | `configuration` | a key is built for a primitive the installed `cryptography` build did not pass the self-test for |
+| `core.crypto.signature_invalid` | `authentication` | an ML-DSA signature does not verify, a signature, context or mu of the wrong length included |
+| `core.crypto.key_invalid` | `validation` | a public key or seed has the wrong length, the backend refuses it, the parameter set is unknown, or a key is wrapped under another parameter set |
+| `core.crypto.pq_argument_invalid` | `validation` | a context over 255 bytes is passed for signing or to `mu_hasher()`, or a mu that is not 64 bytes is passed for signing |
 
 A suite id, code or key can come from a header someone else wrote, and a `validation`
-error's details reach the caller. So the three `validation` codes carry a fixed summary and
-no details, and never repeat the suite id, code or key they refused.
+error's details reach the caller. So `unknown_suite`, `policy_denied` and `key_purpose_mismatch`
+carry a fixed summary and no details, and never repeat the suite id, code or key they refused.
+
+The [typed ML-DSA keys](../identity-tenancy-enc/encryption.md#post-quantum-primitives) and the
+native self-test raise the last four. A length refusal names the expected size; no message carries
+key or signature bytes. `core.crypto.key_invalid` is not the AEAD's `core.crypto.aead_key_invalid`.

@@ -21,10 +21,12 @@ from __future__ import annotations
 import importlib.util
 import re
 import sys
+import tomllib
 from pathlib import Path
 from types import ModuleType
 
 import yaml
+from packaging.version import Version
 
 # ----------------------- #
 
@@ -252,4 +254,28 @@ def test_the_docs_gate_is_selected_by_a_docs_only_change() -> None:
     assert any(f"needs.changes.outputs.{name}" in condition for name in selecting), (
         f"filter(s) {selecting} match pages/ but the quality job's condition reads none of "
         f"them, so the docs-snippet gate does not run for a docs-only change"
+    )
+
+
+def test_the_cryptography_floor_leg_installs_the_declared_floor() -> None:
+    """The floor leg has to install the lowest release `pyproject.toml` admits.
+
+    Raise the floor without moving the leg and the leg tests a release the package no longer
+    accepts, while the new floor is tested by no job at all.
+    """
+
+    workflow = yaml.safe_load(_WORKFLOW.read_text(encoding="utf-8"))
+    legs = workflow["jobs"]["python-compat"]["strategy"]["matrix"]["include"]
+    tested = [leg["cryptography"] for leg in legs if leg.get("cryptography", "locked") != "locked"]
+
+    pyproject = tomllib.loads((_REPO / "pyproject.toml").read_text(encoding="utf-8"))
+    (declared,) = (
+        dep.removeprefix("cryptography>=")
+        for dep in pyproject["project"]["dependencies"]
+        if dep.startswith("cryptography>=")
+    )
+
+    assert [Version(v) for v in tested] == [Version(declared)], (
+        f"the python-compat floor leg installs cryptography {tested}, but pyproject.toml "
+        f"declares cryptography>={declared}; move the leg's include entry with the floor"
     )
