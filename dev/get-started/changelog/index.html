@@ -12035,6 +12035,12 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 <li>
 <p><strong><code>Keyring.decrypt_unscoped</code> opens an envelope for a decoder with no scope to name,</strong> such as the Temporal payload codec, which now uses it. Four keyring counters join the metrics: <code>forze.crypto.budget_rotations</code>, <code>fenced_fills</code>, <code>unscoped_decrypts</code> and <code>revocations</code>.</p>
 </li>
+<li>
+<p><strong>Every authn pepper can rotate as a <code>PepperRing</code>:</strong> one active <code>Pepper</code> and up to two previous ones. A named pepper stores digests as <code>&lt;id&gt;:&lt;hex&gt;</code>; a bare <code>bytes</code> pepper keeps the bare hex. Lookups try every configured pepper, so stored rows keep working.</p>
+</li>
+<li>
+<p><strong><code>AuthnKernelConfig.webauthn_handle_key</code> keeps new passkey user handles and hinted-login decoys fixed while the challenge pepper rotates.</strong> With login hints on, a challenge ring with a previous pepper and no handle key is refused at wiring.</p>
+</li>
 </ul>
 <h3 id="changed">Changed<a class="headerlink" href="#changed" title="Permanent link">&para;</a></h3>
 <ul>
@@ -12059,6 +12065,9 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 <li>
 <p><strong>A keyring's <code>warm</code> or <code>ensure_unwrapped</code> returns once the sync call after it would find its keys.</strong> It runs once more if a purge, revoke or TTL took them meanwhile, and raises <code>core.crypto.cache_purged</code> (kind <code>unavailable</code>) if that run leaves them uncached too; retry the call.</p>
 </li>
+<li>
+<p><strong>A <code>*_pepper</code> field of <code>AuthnKernelConfig</code> and a token, API-key or recovery-code service's <code>pepper</code> hold a <code>PepperRing</code>.</strong> <strong>Breaking:</strong> read <code>.active.secret</code> for the bytes; a pepper under 32 bytes raises <code>configuration</code> instead of <code>ValueError</code>.</p>
+</li>
 </ul>
 <h3 id="fixed">Fixed<a class="headerlink" href="#fixed" title="Permanent link">&para;</a></h3>
 <ul>
@@ -12067,6 +12076,12 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 </li>
 <li>
 <p><strong>A TOTP check whose key is locked, revoked or unreachable raises that error,</strong> not <code>totp_secret_unreadable</code>, which now means only a stored secret that does not open.</p>
+</li>
+<li>
+<p><strong>An API key, Telegram widget payload or <abbr title="OpenID Connect">OIDC</abbr> token with a lone surrogate is refused as invalid,</strong> with <code>authentication</code>. <code>OidcTokenVerifier</code> and <code>IntrospectionTokenVerifier</code> refuse any token that is not ASCII before parsing or calling the IdP; a non-ASCII widget <code>hash</code> is refused too.</p>
+</li>
+<li>
+<p><strong>A passkey registration begun under a different user handle is refused,</strong> with <code>webauthn_registration_failed</code>, once another passkey of the principal at that relying party is stored, revoked or not; begin it again to reuse the stored handle.</p>
 </li>
 </ul>
 <h3 id="security">Security<a class="headerlink" href="#security" title="Permanent link">&para;</a></h3>

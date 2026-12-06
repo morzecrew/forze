@@ -7152,6 +7152,9 @@ store can keep one, so startup validation neither requires it nor reports it.</p
 <span class="c1">-- recommended: authn_api_key_accounts relies on it over (principal_id)</span>
 <span class="k">CREATE</span><span class="w"> </span><span class="k">INDEX</span><span class="w"> </span><span class="k">ON</span><span class="w"> </span><span class="n">app</span><span class="p">.</span><span class="n">authn_api_key_accounts</span><span class="w"> </span><span class="p">(</span><span class="n">principal_id</span><span class="p">);</span>
 </code></pre></div>
+<p>A digest column, <code>key_hash</code> here and <code>refresh_digest</code> or <code>token_digest</code> below, holds 64 hex
+characters, or <code>&lt;id&gt;:&lt;hex&gt;</code> under a named <a href="../../integrations/authn/#peppers">pepper</a>: up to 81
+characters. Keep it <code>text</code>, or let a length constraint allow 81.</p>
 <p>Sessions (<code>session_spec</code>). <code>authn_session_purge_lifecycle_step()</code> deletes a row a retention
 after its <code>expires_at</code>, over the <code>expires_at</code> index; <code>forze schema diff --specs</code> prints that
 index for a table created before it was declared:</p>

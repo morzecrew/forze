@@ -6980,7 +6980,9 @@ alike (no account enumeration) and never returns the token;
 sets the new password, and revokes all of the principal's sessions — the same "log out
 everywhere" cascade as change-password. Any bad token — wrong, expired, used, superseded
 — is a uniform <code>401</code>. Only the token's HMAC digest is persisted (a <code>sensitive</code> store like
-the other credentials); a new request supersedes the previous outstanding one.</p>
+the other credentials), as 64 hex characters, or up to 81 as <code>&lt;id&gt;:&lt;hex&gt;</code> under a named
+<a href="../../integrations/authn/#peppers">pepper</a>; a new request supersedes the previous outstanding
+one.</p>
 <h2 id="wire-it">Wire it<a class="headerlink" href="#wire-it" title="Permanent link">&para;</a></h2>
 <p>Add the reset pepper and the <code>password_reset</code> route set on top of the login stack:</p>
 <div class="highlight"><pre><span></span><code><span class="n">AuthnDepsModule</span><span class="p">(</span>
@@ -6988,7 +6990,7 @@ the other credentials); a new request supersedes the previous outstanding one.</
         <span class="n">access_token_secret</span><span class="o">=</span><span class="n">secret</span><span class="p">,</span>
         <span class="n">refresh_token_pepper</span><span class="o">=</span><span class="n">refresh_pepper</span><span class="p">,</span>
         <span class="n">password</span><span class="o">=</span><span class="n">PasswordConfig</span><span class="p">(),</span>
-        <span class="n">reset_token_pepper</span><span class="o">=</span><span class="n">reset_pepper</span><span class="p">,</span>  <span class="c1"># bytes, ≥ 32 — separate from invite_token_pepper</span>
+        <span class="n">reset_token_pepper</span><span class="o">=</span><span class="n">reset_pepper</span><span class="p">,</span>  <span class="c1"># ≥ 32 bytes, or a PepperRing — separate from invite_token_pepper</span>
     <span class="p">),</span>
     <span class="n">authn</span><span class="o">=</span><span class="p">{</span><span class="s2">"api"</span><span class="p">:</span> <span class="nb">frozenset</span><span class="p">({</span><span class="s2">"password"</span><span class="p">,</span> <span class="s2">"token"</span><span class="p">})},</span>
     <span class="n">token_lifecycle</span><span class="o">=</span><span class="p">{</span><span class="s2">"api"</span><span class="p">},</span>
