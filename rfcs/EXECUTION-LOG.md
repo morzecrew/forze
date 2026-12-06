@@ -14156,7 +14156,7 @@ behaviour change. P2's `DataKeyBudget` and P3 are not built, and every default i
 16 was the one `OPEN` row in P1's reach and is settled in D-701; row 8 is P2's. The one `LOCKED`
 row, row 1, was honored.
 
-**Drift count: 0.** Twenty-three entries, D-700 to D-722: eighteen `spec-gap`, five `discovery`; D-711 to D-722 came from reviews of the PR. The
+**Drift count: 0.** Twenty-four entries, D-700 to D-723: nineteen `spec-gap`, five `discovery`; D-711 to D-723 came from reviews of the PR. The
 discoveries are row 16's answer, which the codec's call order decides (D-701), a series store
 that would have set rows aside on S2's new refusal (D-707), and a `Keyring` that attrs left
 unhashable, which the fork hook's `WeakSet` needs (D-708). The gap with the widest reach is S2's
@@ -14550,6 +14550,24 @@ no tenant, and a portability test matching the old refusal message.
   Raised by a review of the PR.
 - **Class:** `spec-gap`: D-703 kept the port's signature and said nothing in its docs.
 - **Proposed row:** amend row 5: the port documents the keyword it does not declare.
+
+## D-723 — A repoint reaches sync seals at the next warm
+
+- **Touches:** §5.1 ("a version repoint applies from the next seal") and the CHANGELOG line that
+  repeats it.
+- **Built:** `encrypt_sync` cannot read the directory. It seals under the key the scope's last
+  lookup found, whether from a `warm`, an async seal or a key check. With no TTL that lookup never
+  expires, so a repoint reaches sync seals at the next `warm`, which reads the directory each time
+  and which the field codec runs before every encode. The contract now says so: `FieldCipherPort.warm`
+  and `encrypt_sync`, `Keyring.encrypt_sync`, the encryption page and the CHANGELOG line ("from
+  the next seal, or a sync seal's next `warm`"). That line was shortened to stay within 320
+  characters. Expiring the lookup on the sync path would leave sync seals cold with nothing to
+  refill them, so the rule is stated rather than changed.
+- **Evidence:** `test_keyring_scope.py::test_a_version_repoint_reaches_sync_seals_at_the_next_warm`
+  (warm, sync seal v1, repoint, sync seal still v1, warm, sync seal v2). It pins the stated rule.
+  Raised by a review of the PR.
+- **Class:** `spec-gap`.
+- **Proposed row:** none; §5.1's sentence gains "or, for a sync seal, from the next warm".
 
 ## Close-out: `LOCKED` rows
 

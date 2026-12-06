@@ -1110,6 +1110,10 @@ class Keyring:
     ) -> bytes:
         """Encrypt against the warmed cache (no awaits); requires a prior :meth:`warm`.
 
+        Seals under the key the scope's last lookup found (a :meth:`warm`, an async seal or
+        a key check), so a directory repoint reaches it at the next :meth:`warm`, which the
+        field codec runs before each encode. With a TTL the lookup also expires.
+
         Under a fully synchronous key backend (a :class:`SyncKeyManagementPort` KMS
         *and* a :class:`SyncKeyDirectoryPort` directory — the mock wiring), a cache
         miss is filled inline instead of raising, since generating the data key is

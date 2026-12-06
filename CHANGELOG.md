@@ -23,7 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **A keyring call with no tenant opens only the deployment's key or its previous one.** **Breaking:** any other raises `core.crypto.key_id_unauthorized`, and a `YcKmsKeyDirectory` needs a `default_key_id`; pass the tenant, declare a replaced key as previous, or call `Keyring.decrypt_unscoped`.
 
-- **A keyring opens with a cached data key only in the scope that cached it, and caches by key version and suite,** so a version repoint applies from the next seal. **Breaking:** `decrypt_sync`, `decrypt_envelope_sync` and `freeze_decryptor` name the `tenant` their `ensure_unwrapped` warmed, or raise `cipher_not_warm`.
+- **A keyring opens a cached data key only in the scope that cached it, and caches by key version and suite:** a repoint applies from the next seal, or a sync seal's next `warm`. **Breaking:** sync opens and `freeze_decryptor` take the `tenant` their `ensure_unwrapped` ran under, or raise `cipher_not_warm`.
 
 - **A keyring's `warm` or `ensure_unwrapped` returns once the sync call after it would find its keys.** It runs once more if a purge, revoke or TTL took them meanwhile, and raises `core.crypto.cache_purged` (kind `unavailable`) if that run leaves them uncached too; retry the call.
 

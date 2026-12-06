@@ -482,6 +482,23 @@ async def test_a_version_repoint_takes_effect_at_the_next_seal() -> None:
     assert kms.generated == 2
 
 
+async def test_a_version_repoint_reaches_sync_seals_at_the_next_warm() -> None:
+    directory = _RepointableDirectory(KeyRef(key_id="cmk", version="v1"))
+    ring = _ring(directory)
+
+    def _sync_version() -> str | None:
+        return unpack_envelope(ring.encrypt_sync(b"x", tenant=None)).key_version
+
+    await ring.warm(None)
+    assert _sync_version() == "v1"
+
+    directory.key_ref = KeyRef(key_id="cmk", version="v2")
+    assert _sync_version() == "v1"  # a sync seal cannot read the directory
+
+    await ring.warm(None)
+    assert _sync_version() == "v2"
+
+
 async def test_an_envelope_naming_another_suite_misses_the_cached_entry() -> None:
     kms = _CountingKms()
     ring = _ring(kms=kms)

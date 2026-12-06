@@ -211,7 +211,11 @@ class FieldCipherPort(Protocol):
     """
 
     def warm(self, tenant: TenantIdentity | None) -> Awaitable[None]:
-        """Pre-resolve *tenant*'s active data key for subsequent sync encrypts."""
+        """Pre-resolve *tenant*'s active data key for subsequent sync encrypts.
+
+        Reads the key directory each time, so a repoint reaches sync encrypts from the
+        next warm; a sync encrypt cannot read the directory itself.
+        """
 
         ...  # pragma: no cover
 
@@ -242,6 +246,9 @@ class FieldCipherPort(Protocol):
         aad: bytes = b"",
     ) -> bytes:
         """Encrypt synchronously against the warmed cache.
+
+        Seals under the key the tenant's last :meth:`warm` looked up, until the next
+        warm looks it up again.
 
         :raises CoreException: ``internal`` ``core.crypto.cipher_not_warm`` when
             the tenant's active data key has not been :meth:`warm`-ed.
