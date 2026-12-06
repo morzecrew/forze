@@ -2073,6 +2073,35 @@
   
   
     <li class="md-nav__item">
+      <a href="../../running-in-prod/transport-security/" class="md-nav__link">
+        
+  
+  
+    <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-lock" viewBox="0 0 24 24"><rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+  
+  <span class="md-ellipsis">
+    
+  
+  Transport security
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../running-in-prod/deadlines/" class="md-nav__link">
         
   
@@ -7425,6 +7454,7 @@ everysec</code> narrows a loss to about a second of <code>INCR</code>s but does 
 it is a server setting forze cannot check.</p>
 <h2 id="notes">Notes<a class="headerlink" href="#notes" title="Permanent link">&para;</a></h2>
 <ul>
+<li><strong>Transport floor.</strong> Each client and tenant client is judged from its URL's scheme and TLS options; <a href="../../running-in-prod/transport-security/#redis">Redis</a> lists what passes.</li>
 <li><strong>Namespaces are deliberate.</strong> Give each contract its own namespace; don't
   share one across unrelated resources.</li>
 <li><strong>TTLs are logical.</strong> <code>CacheSpec</code> / <code>IdempotencySpec</code> TTLs are expiry intents —

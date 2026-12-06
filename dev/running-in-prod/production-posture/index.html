@@ -22,7 +22,7 @@
         <link rel="prev" href="../../identity-tenancy-enc/audit/">
       
       
-        <link rel="next" href="../deadlines/">
+        <link rel="next" href="../transport-security/">
       
       
         
@@ -2160,6 +2160,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#transport-floor" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Transport floor
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#crypto-assurance" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -2202,6 +2213,35 @@
   
 </nav>
       
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../transport-security/" class="md-nav__link">
+        
+  
+  
+    <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-lock" viewBox="0 0 24 24"><rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+  
+  <span class="md-ellipsis">
+    
+  
+  Transport security
+
+    
+  </span>
+  
+  
+
+      </a>
     </li>
   
 
@@ -6886,6 +6926,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#transport-floor" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Transport floor
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#crypto-assurance" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -7196,6 +7247,127 @@ context resolved from the runtime's <code>scope_deps</code>. A context built wit
     <span class="n">posture</span><span class="o">=</span><span class="n">posture</span><span class="p">,</span>
 <span class="p">)</span>
 </code></pre></div>
+<h2 id="transport-floor">Transport floor<a class="headerlink" href="#transport-floor" title="Permanent link">&para;</a></h2>
+<p>Every outbound leg forze opens, such as a database pool, an HTTP client or a <abbr title="Key Management Service">KMS</abbr> client, is judged
+where its client is created, before anything connects. The posture carries the floor the legs are
+judged against:</p>
+<div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">forze.application.contracts.transport</span><span class="w"> </span><span class="kn">import</span> <span class="n">TlsFloor</span><span class="p">,</span> <span class="n">TransportPolicy</span>
+
+<span class="n">posture</span> <span class="o">=</span> <span class="n">ProductionPosture</span><span class="p">(</span>
+    <span class="n">settings</span><span class="o">=</span><span class="n">settings</span><span class="p">,</span>
+    <span class="n">environment</span><span class="o">=</span><span class="s2">"env"</span><span class="p">,</span>
+    <span class="n">non_production</span><span class="o">=</span><span class="p">{</span><span class="s2">"dev"</span><span class="p">,</span> <span class="s2">"test"</span><span class="p">},</span>
+    <span class="n">rules</span><span class="o">=</span><span class="p">(</span><span class="o">*</span><span class="n">DEFAULT_RULES</span><span class="p">,</span> <span class="o">...</span><span class="p">),</span>
+    <span class="n">transport</span><span class="o">=</span><span class="n">TransportPolicy</span><span class="p">(</span><span class="n">min_tls</span><span class="o">=</span><span class="n">TlsFloor</span><span class="o">.</span><span class="n">TLS1_2</span><span class="p">),</span>
+<span class="p">)</span>
+</code></pre></div>
+<table>
+<thead>
+<tr>
+<th>Field</th>
+<th>Default</th>
+<th>Means</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>enforce</code></td>
+<td><code>False</code></td>
+<td>Refuse a leg that breaks the floor, in production.</td>
+</tr>
+<tr>
+<td><code>min_tls</code></td>
+<td><code>TlsFloor.TLS1_2</code></td>
+<td>The lowest TLS version a leg may negotiate: TLS 1.2 or 1.3.</td>
+</tr>
+<tr>
+<td><code>ca_file</code></td>
+<td><code>None</code></td>
+<td>A CA bundle the legs verify against, where the driver takes one.</td>
+</tr>
+<tr>
+<td><code>local</code></td>
+<td><code>()</code></td>
+<td>The plaintext legs to a sidecar on this machine, each a <code>LocalLeg</code>.</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Report, then enforce.</strong> By default a leg that breaks the floor is logged once per target and
+rule, as <code>transport.leg.below_floor</code>, and nothing is refused. With <code>enforce=True</code>, the same leg in
+production refuses with <code>configuration</code> (code <code>core.transport.refused</code>); its details name the
+target and the rules, never a value. Outside production it still only logs. Boot a staging
+deployment with the production settings, read what it logs, fix or exempt each target, then set
+<code>enforce=True</code>.</p>
+<table>
+<thead>
+<tr>
+<th>Rule</th>
+<th>A leg breaks it when</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>plaintext transport</code></td>
+<td>it goes over the network without TLS</td>
+</tr>
+<tr>
+<td><code>local leg undeclared</code></td>
+<td>in production, it is plaintext over loopback or a Unix socket and no <code>LocalLeg</code> names it</td>
+</tr>
+<tr>
+<td><code>declared local leg does not match</code></td>
+<td>a <code>LocalLeg</code> names it on another channel</td>
+</tr>
+<tr>
+<td><code>certificate verification off</code></td>
+<td>it accepts a certificate chain it cannot verify</td>
+</tr>
+<tr>
+<td><code>hostname verification off</code></td>
+<td>it accepts a certificate for another host</td>
+</tr>
+<tr>
+<td><code>TLS floor below policy</code></td>
+<td>its driver may negotiate a version below <code>min_tls</code></td>
+</tr>
+<tr>
+<td><code>transport security undetermined</code></td>
+<td>its TLS settings cannot be read, such as through a transport forze did not build</td>
+</tr>
+<tr>
+<td><code>transport not judged</code></td>
+<td>it is a tenant-routed client in a package this release does not judge yet</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Targets and exemptions.</strong> Each leg is judged under a target. A lifecycle step's leg is
+<code>&lt;package&gt;:&lt;step id&gt;</code>, such as <code>forze_postgres:postgres_lifecycle</code>; a static HTTP service is
+<code>http_service:&lt;name&gt;</code>, the same name the plaintext-credential check above uses. A client
+initialized outside a step uses its class, such as <code>forze_redis:RedisClient</code>. An <code>Exempt</code> naming
+the target stops the refusal; the finding is still logged.</p>
+<div class="highlight"><pre><span></span><code><span class="n">Exempt</span><span class="p">(</span><span class="n">target</span><span class="o">=</span><span class="s2">"forze_kms:awskms_lifecycle"</span><span class="p">,</span> <span class="n">reason</span><span class="o">=</span><span class="s2">"egress is pinned to the KMS VPC endpoint"</span><span class="p">)</span>
+</code></pre></div>
+<p><strong>Sidecars.</strong> A plaintext hop to a sidecar on loopback or a Unix socket is a <code>LocalLeg</code>. It needs
+two statements, so the reviewer of the deployment reads how the hop is kept local, not only that
+it is:</p>
+<div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">forze.application.contracts.transport</span><span class="w"> </span><span class="kn">import</span> <span class="n">LocalLeg</span>
+
+<span class="n">TransportPolicy</span><span class="p">(</span>
+    <span class="n">local</span><span class="o">=</span><span class="p">(</span>
+        <span class="n">LocalLeg</span><span class="p">(</span>
+            <span class="n">target</span><span class="o">=</span><span class="s2">"forze_postgres:postgres_lifecycle"</span><span class="p">,</span>
+            <span class="n">channel</span><span class="o">=</span><span class="s2">"unix"</span><span class="p">,</span>
+            <span class="n">reachable_by</span><span class="o">=</span><span class="s2">"the pod's containers"</span><span class="p">,</span>
+            <span class="n">attested_by</span><span class="o">=</span><span class="s2">"PgBouncer image digest pinned in the pod spec; it verifies the database"</span><span class="p">,</span>
+        <span class="p">),</span>
+    <span class="p">),</span>
+<span class="p">)</span>
+</code></pre></div>
+<p><strong>A green guard covers the first hop only.</strong> A pooler, an egress proxy or a mesh sidecar opens its
+own leg upstream, and forze cannot see it. Name the upstream arrangement in the local leg's
+<code>attested_by</code>; a remote proxy is judged as a normal leg to the proxy. The guard also reads each
+leg's configuration, not the wire: a clean log means every leg is configured to encrypt and verify.</p>
+<p><a href="../transport-security/">Transport security</a> lists what each driver's leg reads and how it passes.</p>
 <h2 id="crypto-assurance">Crypto assurance<a class="headerlink" href="#crypto-assurance" title="Permanent link">&para;</a></h2>
 <p>A crypto policy says what the deployment requires of its cryptography, purpose by purpose:
 256-bit keys for stored values, key-encryption keys that never leave a remote service. Each
@@ -7376,13 +7548,13 @@ you write; the shipped rule is a starting point, and it grades nothing it was no
         
         
           
-          <a href="../deadlines/" class="md-footer__link md-footer__link--next" aria-label="Next: Deadlines">
+          <a href="../transport-security/" class="md-footer__link md-footer__link--next" aria-label="Next: Transport security">
             <div class="md-footer__title">
               <span class="md-footer__direction">
                 Next
               </span>
               <div class="md-ellipsis">
-                Deadlines
+                Transport security
               </div>
             </div>
             <div class="md-footer__button md-icon">

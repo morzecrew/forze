@@ -2073,6 +2073,35 @@
   
   
     <li class="md-nav__item">
+      <a href="../../running-in-prod/transport-security/" class="md-nav__link">
+        
+  
+  
+    <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-lock" viewBox="0 0 24 24"><rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+  
+  <span class="md-ellipsis">
+    
+  
+  Transport security
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../running-in-prod/deadlines/" class="md-nav__link">
         
   
@@ -7235,6 +7264,9 @@ traffic must leave through an egress proxy, name it in the factory.</p>
 <p>The factory runs when the client opens, once. A client that cannot be built, as
 for a base URL with no valid port, closes the transport it was given. So does an
 <code>initialize</code> on a client already open, which keeps the transport it holds.</p>
+<p>Each endpoint leg meets the <a href="../../running-in-prod/transport-security/#http-identity-providers-and-served-models">transport floor</a>
+before the client opens. An <code>https</code> endpoint over a factory's transport is undetermined there,
+since forze did not build that transport.</p>
 <p><code>model_name</code> accepts a static name or a <code>(tenant_id) -&gt; name</code> resolver for
 per-tenant models — the same namespace-tier pattern as a per-tenant bucket or
 database. A <code>tenant_aware=True</code> route with no bound tenant fails closed

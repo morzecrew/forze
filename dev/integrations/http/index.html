@@ -2073,6 +2073,35 @@
   
   
     <li class="md-nav__item">
+      <a href="../../running-in-prod/transport-security/" class="md-nav__link">
+        
+  
+  
+    <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-lock" viewBox="0 0 24 24"><rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+  
+  <span class="md-ellipsis">
+    
+  
+  Transport security
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../running-in-prod/deadlines/" class="md-nav__link">
         
   
@@ -7350,9 +7379,15 @@ loop stops for good on <code>configuration</code>, so a rotated credential would
 <p>The details stay on the exception for your code; a client sees none of them.</p>
 <h2 id="notes">Notes<a class="headerlink" href="#notes" title="Permanent link">&para;</a></h2>
 <ul>
+<li><strong>Transport floor.</strong> A static service and a tenant service with its own
+  <code>secret_ref_for_tenant</code> are judged under <code>http_service:&lt;name&gt;</code>. A tenant service on the shared
+  <code>RoutedHttpClient</code>, and a request or redirect that leaves an admitted base URL, are judged under
+  the client's own target, such as <code>forze_http:&lt;step id&gt;</code>;
+  <a href="../../running-in-prod/transport-security/#http-identity-providers-and-served-models">HTTP</a>
+  lists what passes.</li>
 <li>A service is either static (<code>base_url</code>) or per-tenant — <code>tenant_aware=True</code>
   forbids a static <code>base_url</code> (it comes from secrets) and requires
-  <code>secret_ref_for_tenant</code>.</li>
+  <code>secret_ref_for_tenant</code>, or a <code>RoutedHttpClient</code> registered at <code>HttpClientDepKey</code>.</li>
 <li><code>HttpAuthConfig</code> covers <code>bearer</code>, <code>api_key</code>, custom-<code>header</code>, and <code>basic</code> auth. The
   <code>basic</code> kind takes <code>username</code> and <code>password</code> and sends the RFC 7617 header; declare one
   half without the other and wiring is refused, because sending no header at all would

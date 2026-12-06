@@ -4709,6 +4709,35 @@
   
   
     <li class="md-nav__item">
+      <a href="../../running-in-prod/transport-security/" class="md-nav__link">
+        
+  
+  
+    <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-lock" viewBox="0 0 24 24"><rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+  
+  <span class="md-ellipsis">
+    
+  
+  Transport security
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../running-in-prod/deadlines/" class="md-nav__link">
         
   
@@ -12062,6 +12091,24 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 <li>
 <p><strong><code>AuthnDepsModule</code> reports crypto evidence for its secrets, built <code>Deps</code> included:</strong> token lengths, pepper rings, shared secrets, HMAC access-token signers, Argon2id costs. A token under 32 random bytes never passes a <code>key_256</code> requirement; keys it cannot see read <code>unknown</code>. Nothing is judged unless a policy asks.</p>
 </li>
+<li>
+<p><strong>A transport floor judges each outbound leg where its client is created, in report mode.</strong> <code>ProductionPosture(transport=TransportPolicy(...))</code> declares it; a finding warns once per target. <code>enforce=True</code> refuses in production with <code>core.transport.refused</code>; <code>Exempt</code> a target or declare a sidecar with <code>LocalLeg</code>.</p>
+</li>
+<li>
+<p><strong>HTTP, identity provider and served-model legs meet the transport floor.</strong> Each httpx and <abbr title="JSON Web Key Set">JWKS</abbr> leg is admitted before it connects, as is a request or redirect leaving its base URL. A policy <code>ca_file</code> or TLS 1.3 floor builds the verifying context, keeping httpx's roots unless it names a CA; proxies still apply.</p>
+</li>
+<li>
+<p><strong>Postgres legs meet the transport floor.</strong> Pools, tenant pools, rotation checks, wake listeners and <code>forze schema</code> are judged from the effective <code>sslmode</code>, hosts and TLS floor, undetermined where GSSAPI may replace TLS. A policy <code>ca_file</code> or TLS 1.3 floor fills <code>sslrootcert</code> and <code>ssl_min_protocol_version</code> where unset.</p>
+</li>
+<li>
+<p><strong>MongoDB legs meet the transport floor.</strong> The client, tenant clients and rotation checks are judged from <code>tls</code> (on by default for <code>mongodb+srv</code>) and the <code>tlsInsecure</code> and <code>tlsAllowInvalid*</code> options, without resolving SRV names. A policy <code>ca_file</code> fills <code>tlsCAFile</code> on a TLS leg that sets none.</p>
+</li>
+<li>
+<p><strong>Redis legs meet the transport floor.</strong> Clients and tenant clients are judged from the <code>rediss</code>/<code>unix</code> scheme and the <code>ssl_cert_reqs</code>, <code>ssl_check_hostname</code>, <code>ssl_min_version</code> and verify-flag options. A policy <code>ca_file</code> or TLS 1.3 floor fills <code>ssl_ca_certs</code> or <code>ssl_min_version</code> where a <code>rediss</code> URL leaves it unset.</p>
+</li>
+<li>
+<p><strong><abbr title="Key Management Service">KMS</abbr> and Vault legs meet the transport floor.</strong> AWS, GCP and Yandex Cloud <abbr title="Key Management Service">KMS</abbr> clients and Vault's are judged before they connect, from the endpoint, the emulator setting or <code>verify</code>. A plaintext emulator off loopback is a finding. Vault takes a policy CA file where <code>verify</code> is <code>True</code>; none takes a TLS 1.3 floor.</p>
+</li>
 </ul>
 <h3 id="changed">Changed<a class="headerlink" href="#changed" title="Permanent link">&para;</a></h3>
 <ul>
@@ -12097,6 +12144,9 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 </li>
 <li>
 <p><strong>A <code>*_pepper</code> field of <code>AuthnKernelConfig</code> and a token, API-key or recovery-code service's <code>pepper</code> hold a <code>PepperRing</code>.</strong> <strong>Breaking:</strong> read <code>.active.secret</code> for the bytes; a pepper under 32 bytes raises <code>configuration</code> instead of <code>ValueError</code>.</p>
+</li>
+<li>
+<p><strong>A Postgres connection string that does not parse fails when the client initializes,</strong> with code <code>postgres_dsn_invalid</code> and without its text, instead of at the first query.</p>
 </li>
 </ul>
 <h3 id="fixed">Fixed<a class="headerlink" href="#fixed" title="Permanent link">&para;</a></h3>
