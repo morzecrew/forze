@@ -144,6 +144,45 @@ class TestTheLedger:
 
         assert current is not None and current.negotiated_suite == HYBRID
 
+    def test_a_late_older_observation_does_not_replace_a_newer_one(self) -> None:
+        ledger = InMemoryCryptoEvidenceLedger(ttl=TTL)
+        ledger.record(_leg("x25519"))
+        ledger.record(_leg(observed_at=NOW - timedelta(minutes=1)))
+
+        current = ledger.current(LEG, CryptoPurpose.TRANSPORT)
+
+        assert current is not None and current.negotiated_suite == "x25519"
+
+    def test_an_observation_from_before_an_invalidation_is_dropped(self) -> None:
+        later = NOW + timedelta(minutes=1)
+        ledger = InMemoryCryptoEvidenceLedger(ttl=TTL)
+
+        with bind_time_source(FrozenTimeSource(later)):
+            ledger.invalidate(LEG)
+            ledger.record(_leg())
+            assert ledger.current(LEG, CryptoPurpose.TRANSPORT) is None
+
+            ledger.invalidate()
+            ledger.record(_leg(component="transport:audit"))
+            assert ledger.current("transport:audit", CryptoPurpose.TRANSPORT) is None
+
+            ledger.record(_leg(observed_at=later))
+            assert ledger.current(LEG, CryptoPurpose.TRANSPORT) is not None
+
+    def test_an_observation_dated_ahead_counts_from_now(self) -> None:
+        ledger = InMemoryCryptoEvidenceLedger(ttl=TTL)
+        ledger.record(_leg(observed_at=NOW + timedelta(hours=1)))
+
+        ahead = ledger.current(LEG, CryptoPurpose.TRANSPORT)
+
+        assert ahead is not None and ahead.expires_at == NOW + TTL
+
+        with bind_time_source(FrozenTimeSource(NOW + timedelta(minutes=1))):
+            ledger.record(_leg("x25519", observed_at=NOW + timedelta(minutes=1)))
+            current = ledger.current(LEG, CryptoPurpose.TRANSPORT)
+
+        assert current is not None and current.negotiated_suite == "x25519"
+
     def test_invalidate_drops_one_component_or_every_one(self) -> None:
         ledger = InMemoryCryptoEvidenceLedger()
         ledger.record(_leg())

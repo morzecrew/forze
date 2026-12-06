@@ -437,8 +437,11 @@ class CryptoEvidenceLedgerPort(Protocol):
     def record(self, evidence: CryptoEvidence) -> None:
         """Keep *evidence* as the current record for its component and purpose.
 
-        Its :attr:`~CryptoEvidence.expires_at` is capped at its
-        :attr:`~CryptoEvidence.observed_at` plus the policy's evidence TTL.
+        Only a newer observation replaces the record, a tie going to the later call, and one
+        observed before the component was last invalidated is dropped. An
+        :attr:`~CryptoEvidence.observed_at` ahead of the clock counts from now, and
+        :attr:`~CryptoEvidence.expires_at` is capped at the observation plus the policy's
+        evidence TTL.
         """
 
         ...  # pragma: no cover
@@ -452,7 +455,8 @@ class CryptoEvidenceLedgerPort(Protocol):
         """Drop *component*'s records, or every record when *component* is ``None``.
 
         Called when what the records describe changes: a key rotation, an epoch change, a
-        transport policy change.
+        transport policy change. An observation made before the call, recorded after it, is
+        dropped.
         """
 
         ...  # pragma: no cover
