@@ -220,6 +220,18 @@ class TestTheFreezeCollectsEvidence:
             ("crypto.kms", "kms/local-v2", False),
         ]
 
+    def test_a_backend_registered_beside_a_keyring_holding_it_yields_one_finding(self) -> None:
+        module = _module(required_crypto=_enforcing(_REMOTE_KEY_WRAP))
+        frozen = DepsRegistry.from_modules(module).freeze()
+
+        assert frozen.crypto_assessment is not None
+        # Both the backend and the keyring report the backend's record; each copy is judged.
+        assert [r.component for r in frozen.crypto_assessment.evidence].count("crypto.kms") == 2
+        assert [(f.component, f.status) for f in frozen.crypto_assessment.findings] == [
+            ("crypto.kms", "fail")
+        ]
+        assert [f.render() for f in frozen.posture_findings] == [_LOCAL_FAILS]
+
     @pytest.mark.parametrize("holder", ["keyring", "envelope_cipher"])
     def test_a_key_backend_held_only_by_a_cipher_is_judged(self, holder: str) -> None:
         kms = LocalKeyManagement(keys={KEY_ID: MASTER})
