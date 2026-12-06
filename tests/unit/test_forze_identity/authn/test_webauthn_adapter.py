@@ -541,6 +541,32 @@ class TestUserHandle:
         # The revoked passkey may still sit on the authenticator: the new one replaces it.
         assert after.options["user"]["id"] == before
 
+    @pytest.mark.parametrize("revoked", [False, True])
+    async def test_a_ceremony_begun_under_another_handle_key_does_not_store_a_second_handle(
+        self, revoked: bool
+    ) -> None:
+        ctx = _context()
+        me = AuthnIdentity(principal_id=uuid4())
+        stale = webauthn_adapter(ctx)
+        ceremony = await stale.begin_registration(me)  # no passkey yet: a handle from the old key
+        fresh = webauthn_adapter(ctx, handle_key=b"h" * 32)
+        info = await register(fresh, authenticator(), me.principal_id)
+
+        if revoked:
+            await lifecycle_adapter(ctx).revoke(me, info.credential_id)
+
+        finish = stale.finish_registration(
+            me,
+            WebAuthnRegistrationCredentials(
+                ceremony_id=ceremony.ceremony_id,
+                credential=authenticator().create(ceremony.options),
+            ),
+        )
+
+        assert await _refused_at(finish, code="webauthn_registration_failed") == "user_handle"
+        rows = await principal_credentials(ctx.doc.query(webauthn_credential_spec), me.principal_id)
+        assert len({row.user_handle for row in rows}) == 1
+
 
 # ....................... #
 

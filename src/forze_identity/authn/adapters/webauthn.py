@@ -715,8 +715,9 @@ class WebAuthnAdapter(WebAuthnVerifierPort, WebAuthnCeremonyPort):
         before_store: Callable[[], Awaitable[None]] | None = None,
     ) -> ReadWebAuthnCredential:
         """The principal's eligibility, under its row's lock (:attr:`eligibility`), its passkey
-        count at the relying party, the id's uniqueness across every principal, *before_store*,
-        and the insert, whose unique index decides a race the read could not see."""
+        count and user handle at the relying party, the id's uniqueness across every principal,
+        *before_store*, and the insert, whose unique index decides a race the read could not
+        see."""
 
         if self.eligibility is not None:
             await self.eligibility.require_authentication_allowed(
@@ -724,11 +725,19 @@ class WebAuthnAdapter(WebAuthnVerifierPort, WebAuthnCeremonyPort):
                 for_update=True,
             )
 
-        active = await principal_credentials(self.qry, create.principal_id, active=True)
-        held = self._at(create.rp_id or self.config.rp_id, active)
+        rows = self._at(
+            create.rp_id or self.config.rp_id,
+            await principal_credentials(self.qry, create.principal_id),
+        )
 
-        if len(held) >= self.config.max_credentials:
+        if sum(row.is_active for row in rows) >= self.config.max_credentials:
             raise _Refused("max_credentials")
+
+        # One handle per principal at a relying party, revoked passkeys included: a ceremony
+        # begun before another passkey was stored under a different key would name a second
+        # account on the authenticator.
+        if any(row.user_handle != create.user_handle for row in rows):
+            raise _Refused("user_handle")
 
         if await find_credential(self.qry, create.credential_id) is not None:
             raise _Refused("duplicate")

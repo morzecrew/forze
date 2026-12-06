@@ -27,7 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- ...
+- **A passkey registration begun under a different user handle is refused,** with `webauthn_registration_failed`, once another passkey of the principal at that relying party is stored, revoked or not; begin it again to reuse the stored handle.
 
 ## [0.28.0] - 2026-12-05
 

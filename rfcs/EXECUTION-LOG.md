@@ -14566,7 +14566,7 @@ vectors captured by running that code, and every lookup with one candidate queri
 it did. Rows written the old way are read back through the new code on mock documents and on
 Postgres.
 
-**Drift count: 1.** Twelve entries, D-770 to D-781: eight `spec-gap`, three `discovery`, one `drift`; D-780 and D-781 came from a review of the PR.
+**Drift count: 1.** Fourteen entries, D-770 to D-783: ten `spec-gap`, three `discovery`, one `drift`; D-780 to D-783 came from reviews of the PR.
 The drift is row 7's two session candidates per pepper: the unbound digest is tried only under
 the unnamed pepper, because no release wrote one under a named pepper (D-770). D-774 records the
 break the feature commit is marked for: a `*_pepper` field reads back as a ring, and a short
@@ -14784,6 +14784,35 @@ staged ring of D-778.
   review of the PR.
 - **Class:** `spec-gap`.
 - **Proposed row:** folds into D-779's amendment of row 8.
+
+## D-782 — An explicit passkey handle key is checked at construction
+
+- **Touches:** D-777 (the handle key: checked, compared, and kept); §5.2's secret minimum.
+- **Built:** `WebAuthnAdapter.handle_key` was checked only by the kernel config, so direct
+  construction took `b""` and keyed handles and decoys with it. `__attrs_post_init__` now refuses
+  a value that is not `bytes` or is shorter than `MIN_SECRET_BYTES`, with `configuration`; `None`
+  still falls back to the challenge pepper's active secret. Commit b6f9734e4.
+- **Evidence:** `test_webauthn_handle_key.py::test_a_handle_key_under_the_secret_minimum_or_not_bytes_is_refused`
+  (`b""`, 31 bytes, a `str`, a `bytearray`), red before the change. Raised by a review of the PR.
+- **Class:** `spec-gap`.
+- **Proposed row:** none.
+
+## D-783 — One user handle per principal at a relying party, at store
+
+- **Touches:** the handle reuse in `begin_registration` (a revoked passkey's handle included).
+- **Built:** a registration begun before a passkey existed took a handle from the key in force
+  then. If the handle key or challenge pepper changed and another registration for the same
+  principal finished first, the older ceremony still stored its own handle, and the authenticator
+  listed two accounts. `_store` now reads the principal's passkeys at the relying party, revoked
+  ones included, in one read that also gives the active count, and refuses (`user_handle`,
+  `webauthn_registration_failed`) a handle that differs from a stored one. Beginning again reuses
+  the stored handle. Reusing it at finish was rejected: the authenticator has already bound the
+  new credential to the ceremony's handle, so that passkey's logins would fail.
+- **Evidence:** `test_webauthn_adapter.py::test_a_ceremony_begun_under_another_handle_key_does_not_store_a_second_handle`
+  (`revoked` false and true), red before the change; the Postgres WebAuthn integration tests pass.
+  Raised by a review of the PR.
+- **Class:** `spec-gap`.
+- **Proposed row:** none.
 
 ## Close-out: `LOCKED` rows
 
