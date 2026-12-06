@@ -14156,7 +14156,7 @@ behaviour change. P2's `DataKeyBudget` and P3 are not built, and every default i
 16 was the one `OPEN` row in P1's reach and is settled in D-701; row 8 is P2's. The one `LOCKED`
 row, row 1, was honored.
 
-**Drift count: 0.** Twelve entries, D-700 to D-711: nine `spec-gap`, three `discovery`; D-711 came from a review of the PR. The
+**Drift count: 0.** Thirteen entries, D-700 to D-712: ten `spec-gap`, three `discovery`; D-711 and D-712 came from reviews of the PR. The
 discoveries are row 16's answer, which the codec's call order decides (D-701), a series store
 that would have set rows aside on S2's new refusal (D-707), and a `Keyring` that attrs left
 unhashable, which the fork hook's `WeakSet` needs (D-708). The gap with the widest reach is S2's
@@ -14357,6 +14357,22 @@ no tenant, and a portability test matching the old refusal message.
   (revoked, locked, unreachable), all three red before the change. Raised by a review of the PR.
 - **Class:** `spec-gap`.
 - **Proposed row:** none.
+
+## D-712 — A snapshot that takes no scope is not taken for a cipher whose open does
+
+- **Touches:** row 5 (`ASSUMED`), as D-703 named it: one capability covering the sync open and
+  the snapshot.
+- **Built:** `takes_decrypt_scope` reads the open's signature only, so a cipher could take
+  `tenant=` on `decrypt_envelope_sync` and not on `freeze_decryptor`. `freeze_for_decrypt` now
+  reads the snapshot's signature too and, when it lacks `tenant`, returns `None`, so the batch
+  decodes inline through the scoped open. A snapshot without the scope could hold keys for some
+  other scope than the one the open names.
+- **Evidence:** `test_decrypt_snapshot.py::test_a_cipher_whose_snapshot_takes_no_scope_is_decoded_inline`,
+  red before the change with `TypeError: ... got an unexpected keyword argument 'tenant'` from
+  `freeze_decryptor`. Raised by a review of the PR.
+- **Class:** `spec-gap`.
+- **Proposed row:** amend row 5: the codec snapshots a scoped cipher only if its snapshot takes the
+  scope too, and otherwise decodes inline.
 
 ## Close-out: `LOCKED` rows
 

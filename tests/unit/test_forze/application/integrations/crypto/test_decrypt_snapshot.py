@@ -258,6 +258,33 @@ async def test_a_cipher_without_a_scope_is_frozen_and_opened_as_before() -> None
         assert frozen.decode_mapping(dict(row)) == codec.decode_mapping(dict(row))
 
 
+class _ScopedOpenCipher(_NoScopeCipher):
+    """A third-party field cipher whose open takes a scope and whose snapshot does not."""
+
+    def decrypt_envelope_sync(self, envelope, *, aad: bytes = b"", tenant=None) -> bytes:  # type: ignore[no-untyped-def]
+        return self.ring.decrypt_envelope_sync(envelope, aad=aad, tenant=tenant)
+
+
+async def test_a_cipher_whose_snapshot_takes_no_scope_is_decoded_inline() -> None:
+    tenant = TenantIdentity(tenant_id=uuid4())
+    cipher = _ScopedOpenCipher(_keyring())
+    codec = EncryptingModelCodec(
+        inner=default_model_codec(_Profile),
+        cipher=cipher,  # type: ignore[arg-type]
+        fields=frozenset({"email"}),
+        tenant_provider=lambda: tenant,
+    )
+    await codec.prepare_encrypt()
+    rows = _rows(codec, 3)
+    await codec.prepare_decrypt(rows)
+
+    assert codec.freeze_for_decrypt(rows) is None
+
+    assert [codec.decode_mapping(dict(row)).email for row in rows] == [
+        f"e{i}@x.com" for i in range(3)
+    ]
+
+
 def test_a_cipher_whose_open_has_no_readable_signature_takes_no_scope() -> None:
     from forze.application.integrations.crypto.codec import takes_decrypt_scope
 

@@ -173,13 +173,12 @@ def takes_decrypt_scope(cipher: object) -> TypeGuard[SupportsScopedDecrypt]:
     contract.
     """
 
-    method = getattr(cipher, "decrypt_envelope_sync", None)
+    return _takes_tenant(getattr(cipher, "decrypt_envelope_sync", None))
 
-    if method is None:
-        return False
 
+def _takes_tenant(method: object) -> bool:
     try:
-        return "tenant" in inspect.signature(method).parameters
+        return "tenant" in inspect.signature(method).parameters  # type: ignore[arg-type]
 
     except (TypeError, ValueError):
         return False
@@ -478,8 +477,9 @@ class EncryptingModelCodec[T](ModelCodec[T, Any]):
         (after :meth:`prepare_decrypt` warmed them) into thread-local snapshots, then swaps in
         decrypt-only frozen ciphers — so the copy's decode/decrypt touch no shared,
         LRU-mutating cipher cache and can run under ``run_cpu_map``. Returns ``None`` when a
-        wired cipher cannot snapshot (the caller then decrypts inline). The copy is
-        decrypt-only; use it for reads, never writes.
+        wired cipher cannot snapshot, or when its open takes a scope its snapshot does not
+        (the caller then decrypts inline). The copy is decrypt-only; use it for reads, never
+        writes.
         """
 
         if not isinstance(self.cipher, _SupportsFieldDecryptSnapshot):
@@ -493,6 +493,10 @@ class EncryptingModelCodec[T](ModelCodec[T, Any]):
         ]
 
         if self._scoped_decrypt:
+            # A snapshot that cannot take the scope its open takes: decode inline instead.
+            if not _takes_tenant(self.cipher.freeze_decryptor):
+                return None
+
             # The pre-pass just authorized these envelopes under this tenant; the snapshot
             # reads only data keys cached under the same scope.
             frozen_cipher = cast("SupportsScopedDecrypt", self.cipher).freeze_decryptor(
