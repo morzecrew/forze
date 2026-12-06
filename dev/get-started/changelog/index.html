@@ -12024,6 +12024,15 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 <p><strong><code>WiringFinding(exemptable=False)</code> marks a finding no <code>Exempt</code> lifts.</strong> A production posture refuses it even when an exemption names it, and logs that the exemption had no effect. Existing findings stay exemptable.</p>
 </li>
 <li>
+<p><strong><code>OidcIdpPreset(allowed_endpoint_hosts=...)</code> pins where an IdP's endpoints may sit.</strong> When set, the <abbr title="JSON Web Key Set">JWKS</abbr> URI and every endpoint in the discovery document must be on a listed host, or the preset raises <code>configuration</code>. The default allows any host.</p>
+</li>
+<li>
+<p><strong><code>AuthnCookieCarrier</code> refuses a cookie a browser would drop.</strong> A name and value over 4,096 bytes raise <code>configuration</code> (<code>authn_cookie_too_large</code>), and an access token whose header names an ML-DSA algorithm, or cannot be read, raises <code>authn_cookie_suite_refused</code>, before either cookie is set.</p>
+</li>
+<li>
+<p><strong>Each passkey reports its algorithm.</strong> <code>WebAuthnCredentialInfo</code> and <code>AuthnWebAuthnCredentialDTO</code> gain <code>alg</code>, the COSE id it was registered with. A registration refuses a COSE key over 4,096 bytes, and <code>SoftwareAuthenticator(algorithm=-49)</code> makes ML-DSA-65 passkeys for tests; -48 and -50 make the other sizes.</p>
+</li>
+<li>
 <p><strong>ML-DSA keys and a native self-test.</strong> <code>MlDsaSigningKey</code> and <code>MlDsaVerifyingKey</code> sign and verify ML-DSA-44, 65 and 87, with a context or over an external mu, and export only the seed. <code>native_self_test()</code> reports which post-quantum primitives <code>cryptography</code> runs; <code>ensure_native()</code> refuses the rest.</p>
 </li>
 <li>
@@ -12046,6 +12055,15 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 <ul>
 <li>
 <p><strong>A production posture refuses crypto test doubles as <code>crypto:synthetic:&lt;component&gt;</code>, and custom or seeded entropy at boot.</strong> <strong>Breaking:</strong> exempt <code>crypto:synthetic:crypto.kms</code> and <code>crypto:synthetic:crypto.deterministic</code> in place of <code>key_management:mock</code> and <code>deterministic_cipher:mock</code>.</p>
+</li>
+<li>
+<p><strong>Every access token is parsed strictly before its signature is checked.</strong> A token that is not ASCII is refused, as is one over <code>AccessTokenConfig.max_token_bytes</code> (8,192), with a padded segment, a repeated JSON member or a header member besides <code>alg</code>, <code>typ</code> and <code>kid</code>. <strong>Breaking</strong> for such tokens minted outside forze.</p>
+</li>
+<li>
+<p><strong>An access token with an unknown <code>kid</code> gets the message every invalid token gets,</strong> "Invalid access token" rather than "Unknown signing key", and counts as a failed verify in <code>SigningStats</code>. The code stays <code>invalid_access_token</code>.</p>
+</li>
+<li>
+<p><strong><code>JwksKeyProvider.cache_ttl</code> is capped at 5 minutes.</strong> A longer TTL raises <code>configuration</code>, so a key an IdP removes stops verifying within 5 minutes. <strong>Breaking</strong> for a provider built with a longer TTL: lower it.</p>
 </li>
 <li>
 <p><strong>The core needs <code>cryptography</code> 50 or later,</strong> up from 44.0.1: the first release line whose wheels run ML-KEM and ML-DSA and compute an external mu incrementally. <strong>Breaking</strong> for an app that pins <code>cryptography</code> below 50: raise the pin to 50 or later.</p>

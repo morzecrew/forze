@@ -8422,6 +8422,49 @@ life of its ticket.</p>
 </tbody>
 </table>
 <p>A public suffix as <code>rp_id</code> (<code>co.uk</code>) is not detected; a browser refuses it anyway.</p>
+<p><strong>Algorithms.</strong> <code>algorithms</code> lists the COSE algorithms a new passkey may use, in the order the
+browser offers them; an authenticator takes the first it supports. Each passkey keeps the one it
+was registered with, which the listing reports as <code>alg</code>:</p>
+<table>
+<thead>
+<tr>
+<th><code>alg</code></th>
+<th>Algorithm</th>
+<th>Family</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>-7</td>
+<td>ES256</td>
+<td>classical, in the defaults</td>
+</tr>
+<tr>
+<td>-8</td>
+<td>EdDSA</td>
+<td>classical, in the defaults</td>
+</tr>
+<tr>
+<td>-257</td>
+<td>RS256</td>
+<td>classical, in the defaults</td>
+</tr>
+<tr>
+<td>-48, -49, -50</td>
+<td>ML-DSA-44, -65, -87</td>
+<td>post-quantum, opt-in</td>
+</tr>
+</tbody>
+</table>
+<p>The defaults leave ML-DSA out: where the installed <code>cryptography</code> cannot verify it, listing it
+refuses the module at wiring. List one to accept it, as in
+<code>WebAuthnConfig(..., algorithms=(-49, -7, -8, -257))</code>. Registering an algorithm does not mean
+authenticators implement it: a browser or authenticator without ML-DSA picks the next one
+listed. ML-DSA-87 requests are large: a registration body measures about 4.1 KB and a login
+about 6.7 KB, up to 8.2 KB and 9.5 KB with a 1,023-byte credential id, so an
+<a href="../fastapi/#guard-the-edge">edge</a> body cap on the passkey routes must allow at least 10 KB. Moving a user to an
+ML-DSA passkey is an enrolment, not a conversion: they register one beside the old passkey, log
+in with it, then revoke the old one.</p>
 <p><strong>What a login checks.</strong> The ceremony is consumed first, so it gets one try and a replay finds
 it spent. Then, in this order: the client data's <code>type</code>, its challenge (in constant time), its
 origin, by exact equality with one in <code>origins</code> and never from a cross-origin frame nor with a
@@ -8449,8 +8492,8 @@ it verified the user and completes the login alone.</p>
 <p><strong>Registration.</strong> <code>begin_registration</code> answers creation options whose <code>excludeCredentials</code>
 lists the principal's passkeys. <code>finish_registration</code> checks the same first steps with
 <code>webauthn.create</code>, then requires attestation <code>none</code>, a key algorithm from <code>algorithms</code>, a
-public key a signature can be checked with, a credential id of at most 1023 bytes, fewer than
-<code>max_credentials</code> passkeys, and an id no one has registered. Every failure is
+public key a signature can be checked with and of at most 4,096 bytes in CBOR, a credential id
+of at most 1023 bytes, fewer than <code>max_credentials</code> passkeys, and an id no one has registered. Every failure is
 <code>webauthn_registration_failed</code>. Before it counts, it reads the principal's eligibility, which
 refuses an inactive principal as a login does; inside a transaction on Postgres, as the kit runs
 it on <code>tx_route</code> on <code>/webauthn/register</code> and at <code>mfa_verify</code>, under a row lock that lasts until the passkey commits, so registrations of one
@@ -8492,7 +8535,7 @@ cannot be registered again, and deactivating a principal marks its passkeys inac
 <code>authn_challenge_purge_lifecycle_step()</code> deletes expired ceremonies.</p>
 <p><strong>Testing.</strong> <code>forze_identity.authn.testing.SoftwareAuthenticator</code> answers creation and request
 options with the browser's JSON, with knobs for the flags, the counter, the origin, the RP id,
-discoverability and a corrupted signature. Like a browser, it refuses to create a credential
+discoverability, a corrupted signature and the key's algorithm, ML-DSA included. Like a browser, it refuses to create a credential
 the options exclude, and refuses options whose RP id is neither the host of its <code>origin</code> nor a
 parent of it. It encodes CBOR on its own rather than through <code>fido2</code>, so the
 verifier is checked against an independent encoder.</p>
@@ -8983,6 +9026,50 @@ header of every token it signs, and selects the key on verify:</p>
 </table>
 <p>Two signers with the same <code>kid</code>, or more than one without a <code>kid</code>, are refused with
 <code>configuration</code> when the module is built.</p>
+<p><strong>What a token must look like.</strong> Before its signature is checked, every access token is parsed
+strictly, and anything that fails is <code>invalid_access_token</code>, the error every invalid token gets:</p>
+<ul>
+<li>at most <code>AccessTokenConfig.max_token_bytes</code>, 8,192 by default, and ASCII only;</li>
+<li>three segments of unpadded, canonical base64url;</li>
+<li>a header of <code>alg</code>, <code>typ</code> and <code>kid</code> alone, with <code>alg</code> the selected signer's own, <code>typ</code> equal to
+  <code>JWT</code> in any case when present, and <code>kid</code> a string;</li>
+<li>a header and a payload that are JSON objects with no member repeated.</li>
+</ul>
+<p>Tokens forze issues pass unchanged. A token minted elsewhere with a shared HS256 secret is
+refused if its header carries other members (<code>cty</code>, <code>x5t</code>, <code>crit</code>, …) or a segment is padded:
+move that minter to forze's issuer or to an asymmetric signer. With the full claim set, tokens
+measure:</p>
+<table>
+<thead>
+<tr>
+<th>Suite</th>
+<th>Bytes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>HS256</td>
+<td>about 500</td>
+</tr>
+<tr>
+<td>ES256, EdDSA</td>
+<td>about 540</td>
+</tr>
+<tr>
+<td>RS256, 2048-bit key</td>
+<td>about 800</td>
+</tr>
+<tr>
+<td>RS512, 4096-bit key</td>
+<td>about 1,140</td>
+</tr>
+</tbody>
+</table>
+<p>The default cap leaves room for a post-quantum signature: an ML-DSA-87 token with the same
+claims measures about 6,630 bytes. A deployment issuing these classical suites can lower it, for
+example to 2,048. Uvicorn admits a header of the full cap, with h11 or httptools; a proxy in front
+may not. nginx's default <code>large_client_header_buffers 4 8k</code> refuses a header line over 8 KB, so
+raise it before tokens near the cap pass through.</p>
 <p><strong>Rotate an HS256 secret</strong> by issuing under a new <code>kid</code> while the old secret, still without one,
 verifies the tokens it issued:</p>
 <div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">forze_identity.authn</span><span class="w"> </span><span class="kn">import</span> <span class="n">AuthnKernelConfig</span>
@@ -9187,7 +9274,9 @@ A hash nobody logs in with keeps its old costs.</p>
   <code>logout_by_refresh_token</code> operation, through
   <code>TokenLifecyclePort.revoke_tokens_by_refresh_token</code>). The access cookie expires
   first, so the refresh cookie's path must cover the logout route; <code>runtime_lifespan</code>
-  refuses to start otherwise.</li>
+  refuses to start otherwise. A cookie a browser would drop, over 4,096 bytes with its
+  name, is refused with <code>authn_cookie_too_large</code>, and an ML-DSA access token with
+  <code>authn_cookie_suite_refused</code>: browsers stay on classical tokens.</li>
 <li>Authorization is a sibling plane — <code>forze_identity.authz</code> (<code>AuthzDepsModule</code>).</li>
 <li>The conceptual model (verify → resolve, resolver flavors) is in
   <a href="../../identity-tenancy-enc/identity/">Identity &amp; access</a>; this page is the wiring.</li>

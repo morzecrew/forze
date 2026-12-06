@@ -7084,8 +7084,14 @@ every issuer:</p>
 <li>Discovery is construction-time only: an IdP outage can delay startup, never fail
   a request. It does not read algorithms from the document — pass <code>algorithms</code>
   yourself, so a remote file cannot widen the allowlist. It does trust the document
-  for endpoint locations, which may sit on other hosts than the issuer (Google's do);
-  when that trust is not acceptable, pin the endpoints by hand.</li>
+  for endpoint locations, which may sit on other hosts than the issuer (Google's do).
+  When that trust is not acceptable, pass <code>allowed_endpoint_hosts={"idp.example", ...}</code>
+  to <code>OidcIdpPreset</code> or <code>from_issuer</code>: the <abbr title="JSON Web Key Set">JWKS</abbr> URI and every endpoint in the
+  document must then sit on one of those hosts, compared without case or port (a
+  subdomain is another host), or the preset refuses to build with <code>configuration</code>.
+  The default, <code>None</code>, allows any host.</li>
+<li>An IdP's signature algorithm is the IdP's to choose; <code>algorithms</code> only says which
+  of its algorithms you accept. Moving off a classical algorithm waits on the IdP.</li>
 <li>Discovery, <abbr title="JSON Web Key Set">JWKS</abbr>, introspection and whoami endpoints must be <code>https</code> (plain <code>http</code>
   only on a loopback host), and so must a vendor preset's token, <abbr title="JSON Web Key Set">JWKS</abbr> and
   <code>public_info</code> endpoints. Discovery, introspection and whoami do not follow
@@ -7115,7 +7121,8 @@ every issuer:</p>
   (<code>metadata_public</code>, admin-written), never from <code>traits</code>. <code>_forze.email</code> is not
   proof the user owns the address.</li>
 <li><code>JwksKeyProvider</code>'s <code>cache_ttl</code> and <code>timeout</code> are <code>timedelta</code>s. A key the IdP
-  removes from its <abbr title="JSON Web Key Set">JWKS</abbr> stops verifying within <code>cache_ttl</code> (5 minutes by default).
+  removes from its <abbr title="JSON Web Key Set">JWKS</abbr> stops verifying within <code>cache_ttl</code>, which is 5 minutes by
+  default and may lie between 1 second and 5 minutes.
   A <abbr title="JSON Web Key Set">JWKS</abbr> that cannot be fetched past <code>cache_ttl</code> fails verification, and the fetch
   is retried at most every 30 s. <code>cache_keys</code> is deprecated and has no effect.
   Issuer and audience are required by default.</li>

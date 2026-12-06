@@ -6708,6 +6708,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#authn-cookie-codes" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Authn cookie codes
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#crypto-codes" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -6887,6 +6898,17 @@
     <span class="md-ellipsis">
       <span class="md-typeset">
         Non-disclosing denials
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#authn-cookie-codes" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Authn cookie codes
       </span>
     </span>
   </a>
@@ -7209,6 +7231,30 @@ covered at once.</p>
 <p>To check it holds across a workload, add <code>denial_bodies_identical("notes.read", ...)</code> from
 <code>forze_dst.invariants</code> to a <a href="../../dst/invariants/">simulation</a>: it fails when one operation refuses
 with more than one rendered response.</p>
+<h2 id="authn-cookie-codes">Authn cookie codes<a class="headerlink" href="#authn-cookie-codes" title="Permanent link">&para;</a></h2>
+<p><code>AuthnCookieCarrier.apply</code> raises these before it sets either cookie, naming the cookie and
+never its value (<a href="../fastapi-routes/#cookie-mode">cookie mode</a>):</p>
+<table>
+<thead>
+<tr>
+<th>Code</th>
+<th>Kind</th>
+<th>Raised for</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>authn_cookie_too_large</code></td>
+<td><code>configuration</code></td>
+<td>a cookie whose name and value pass 4,096 bytes, which a browser would drop</td>
+</tr>
+<tr>
+<td><code>authn_cookie_suite_refused</code></td>
+<td><code>configuration</code></td>
+<td>an access token whose header names an ML-DSA algorithm, or a three-part value whose header cannot be read</td>
+</tr>
+</tbody>
+</table>
 <h2 id="crypto-codes">Crypto codes<a class="headerlink" href="#crypto-codes" title="Permanent link">&para;</a></h2>
 <p><code>core.crypto.*</code> names cryptographic operations and crypto policy. A refusal saying that a
 network leg may not carry data is not in this family, even when a crypto requirement caused

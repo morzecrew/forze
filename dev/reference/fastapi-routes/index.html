@@ -7977,6 +7977,15 @@ refresh answers 401 <code>refresh_superseded</code> instead of revoking the sess
 client refreshes again once the winner's response has set the new cookie: a retry sent
 before then gets <code>refresh_superseded</code> again, so wait for the other refresh or retry after
 a short delay.</p>
+<p>A browser drops a cookie whose name and value pass 4,096 bytes without telling the server, and
+every request after it is anonymous. The carrier refuses such a cookie instead, before it sets
+either one, with <code>configuration</code> and code <code>authn_cookie_too_large</code>. It also refuses an access
+token whose header names an ML-DSA algorithm, at any size, with <code>authn_cookie_suite_refused</code>:
+an ML-DSA-65 token measures about 4,870 bytes, and ML-DSA-44 fits with too little room for
+its claims to grow. A three-part value whose header cannot be read is refused the same way;
+any other value, such as an opaque id, is judged by its size alone. Send ML-DSA tokens to
+machine clients in the <code>Authorization</code> header. Both errors name the cookie, never its value,
+and surface as a 500 on the first login rather than as anonymous requests after it.</p>
 <p>Point the inbound <code>CookieTokenAuthn</code>'s <code>cookie_name</code> at the same
 <code>access_cookie</code>, and list the login, refresh and logout paths (and <code>/mfa/challenge</code> and
 <code>/mfa/verify</code> with a multi-factor policy) in the security
