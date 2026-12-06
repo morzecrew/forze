@@ -61,6 +61,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **A `*_pepper` field of `AuthnKernelConfig` and a token, API-key or recovery-code service's `pepper` hold a `PepperRing`.** **Breaking:** read `.active.secret` for the bytes; a pepper under 32 bytes raises `configuration` instead of `ValueError`.
 
+- **The `s3`, `sqs`, `kms-aws` and `inference-sagemaker` extras need `aiohttp` 3.13.3 or later.** **Breaking** for an app that pins `aiohttp` below 3.13.3: raise the pin.
+
 ### Fixed
 
 - **A keyring's remembered key lookups follow the directory.** It reads the current key again before refusing an envelope's key id, and a slow lookup never replaces one that started later, so a cached or late answer does not undo a rotation or repoint.

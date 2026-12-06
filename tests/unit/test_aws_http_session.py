@@ -17,6 +17,7 @@ from typing import Any
 
 import pytest
 from aiobotocore.httpsession import AIOHTTPSession
+from aiohttp import connector as aiohttp_connector
 from aiohttp import web
 from botocore.awsrequest import AWSRequest
 from botocore.exceptions import SSLError
@@ -27,6 +28,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 from pydantic import SecretStr
 
+from forze.base.exceptions import CoreException, ExceptionKind
 from forze_inference.sagemaker.kernel import http_session as sagemaker_http_session
 from forze_inference.sagemaker.kernel.client import SageMakerRuntimeClient
 from forze_kms.aws.kernel.client import AwsKmsClient, AwsKmsConfig
@@ -441,6 +443,20 @@ async def test_an_https_proxy_is_shown_proxy_client_cert_not_client_cert(
     assert status == 200
     [presented] = proxy.client_certs
     assert presented["subject"] == ((("commonName", "proxy-client"),),)
+
+
+def test_the_session_refuses_an_aiohttp_without_its_proxy_hook(
+    module: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delattr(
+        aiohttp_connector.BaseConnector, "_update_proxy_auth_header_and_build_proxy_req"
+    )
+
+    with pytest.raises(CoreException) as caught:
+        module.VerifyingAIOHTTPSession(verify=True)
+
+    assert caught.value.kind is ExceptionKind.CONFIGURATION
+    assert "aiohttp 3.13.3" in caught.value.summary
 
 
 @pytest.mark.parametrize(

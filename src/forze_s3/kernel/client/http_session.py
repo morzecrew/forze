@@ -19,6 +19,8 @@ from botocore.httpsession import (
     get_cert_path,
 )
 
+from forze.base.exceptions import exc
+
 # ----------------------- #
 
 _STOCK_SESSION_FROM = (3, 9)
@@ -27,6 +29,9 @@ _STOCK_SESSION_FROM = (3, 9)
 :class:`VerifyingAIOHTTPSession` is written against the synchronous ``_create_connector``
 of ``aiobotocore`` 2.13 through 3.7.
 """
+
+_PROXY_HOOK = "_update_proxy_auth_header_and_build_proxy_req"
+"""The aiohttp connector method :class:`_ProxyTLSConnector` overrides, present from aiohttp 3.13.3."""
 
 # ....................... #
 
@@ -67,6 +72,23 @@ class VerifyingAIOHTTPSession(AIOHTTPSession):
     _max_pool_connections: int
     _connector_args: dict[str, Any]
     _proxy_config: ProxyConfiguration
+
+    # ....................... #
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        """Build the session as ``AIOHTTPSession`` does.
+
+        :raises CoreException: ``configuration`` when the installed aiohttp is older than
+            3.13.3, whose connector lacks the method an HTTPS proxy's own context needs.
+        """
+
+        if not hasattr(TCPConnector, _PROXY_HOOK):
+            raise exc.configuration(
+                "The AWS clients' HTTP session needs aiohttp 3.13.3 or later",
+                code="aws_http_session_unsupported",
+            )
+
+        super().__init__(*args, **kwargs)
 
     # ....................... #
 
