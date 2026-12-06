@@ -65,6 +65,9 @@ lifecycle = LifecyclePlan.from_steps(
 
 ## Notes
 
+- **An `https` endpoint is verified.** Its certificate must name the endpoint's host
+  and chain to botocore's CA bundle, or to the file `AWS_CA_BUNDLE` names, directly
+  and through an `HTTPS_PROXY` alike.
 - **At-least-once, unordered** on standard queues — duplicates and reordering
   happen, so consumers must be idempotent and delete (ack) before the visibility
   timeout expires.
