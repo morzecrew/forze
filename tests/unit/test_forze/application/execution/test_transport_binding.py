@@ -142,6 +142,16 @@ class _Judged(_Routed):
         )
 
 
+@attrs.define(slots=True, kw_only=True)
+class _FailsOneClose(_Judged):
+    failures: int = 1
+
+    async def _dispose_client(self, client: _Client) -> None:
+        if self.failures:
+            self.failures -= 1
+            raise RuntimeError("close failed")
+
+
 def _routed(cls: type[_Routed], tenant: list[UUID], **kwargs: Any) -> _Routed:
     return cls(
         secrets=MagicMock(),
@@ -247,6 +257,29 @@ class TestRoutedClients:
             await routed._get_client()
 
         assert caught.value.details["rules"] == [PLAINTEXT]
+
+    async def test_a_retry_finishes_a_change_of_guard_an_eviction_cut_short(self) -> None:
+        first, second = uuid4(), uuid4()
+        tenant = [first]
+        routed = _routed(_FailsOneClose, tenant, transport_target=f"t:{uuid4().hex[:6]}")
+        routed.endpoints |= {first: "http://a.tenant.example", second: "http://b.tenant.example"}
+        await routed.startup()
+        await routed._get_client()
+        tenant[0] = second
+        await routed._get_client()
+
+        with pytest.raises(RuntimeError):
+            await routed.startup(transport_guard=_ENFORCING)
+
+        await routed.startup(transport_guard=_ENFORCING)
+
+        for each in (first, second):
+            tenant[0] = each
+
+            with pytest.raises(CoreException) as caught:
+                await routed._get_client()
+
+            assert caught.value.details["rules"] == [PLAINTEXT]
 
     async def test_the_same_guard_again_keeps_them(self) -> None:
         tenant = [uuid4()]
