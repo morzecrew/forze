@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import ssl
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -194,3 +194,21 @@ class TestWhereItIsAdmitted:
         assert derived.target == "forze_redis:RoutedRedisClient"
         assert derived.min_tls is TlsFloor.TLS1_3
         assert TransportGuard().findings(routed.transport_leg(_PLAINTEXT)) == (PLAINTEXT,)
+
+
+# ....................... #
+
+
+async def test_a_later_guard_judges_an_open_client_s_leg(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(client_module.ConnectionPool, "from_url", MagicMock())
+    redis = MagicMock()
+    redis.return_value.ping = AsyncMock()
+    monkeypatch.setattr(client_module, "Redis", redis)
+    client = RedisClient()
+    await client.initialize(_PLAINTEXT)
+
+    with pytest.raises(CoreException) as caught:
+        await client.initialize(_PLAINTEXT, transport_guard=_ENFORCING, transport_target="forze_redis:r")
+
+    assert caught.value.details == {"target": "forze_redis:r", "rules": [PLAINTEXT]}
+    assert redis.call_count == 1

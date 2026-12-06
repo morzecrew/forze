@@ -28,7 +28,11 @@ from yandex.cloud.kms.v1.symmetric_key_service_pb2 import (
 )
 from yandex.cloud.kms.v1.symmetric_key_service_pb2_grpc import SymmetricKeyServiceStub
 
-from forze.application.contracts.transport import DEFAULT_TRANSPORT_GUARD, TransportGuard
+from forze.application.contracts.transport import (
+    DEFAULT_TRANSPORT_GUARD,
+    TransportGuard,
+    TransportLeg,
+)
 from forze.base.exceptions import exc
 
 from .. import transport
@@ -55,6 +59,8 @@ class YcKmsClient(YcKmsClientPort):
     """The SDK itself, kept to await the long-running operations key admin returns."""
 
     __stub: Any | None = attrs.field(default=None, init=False)
+    __leg: TransportLeg | None = attrs.field(default=None, init=False)
+    """The leg admitted when the client opened; a guard a later call brings judges it again."""
     """``SymmetricCryptoService`` — the data-plane (encrypt / decrypt / data keys)."""
 
     __key_stub: Any | None = attrs.field(default=None, init=False)
@@ -78,14 +84,15 @@ class YcKmsClient(YcKmsClientPort):
     ) -> None:
         """Build the long-lived Yandex Cloud KMS stub.
 
-        No-ops if already initialized. Exactly one credential form is normally
+        Opens nothing if already initialized. Exactly one credential form is normally
         given: a short-lived *iam_token*, a long-lived *oauth_token*, or a
         *service_account_key* (the authorized-key JSON, whose IAM tokens the SDK
         refreshes). With none of them the SDK falls back to the instance metadata
         service (a Yandex Cloud VM / serverless runtime).
 
         :param transport_guard: The guard the leg is admitted with before anything connects;
-            ``None`` reports and never refuses.
+            ``None`` reports and never refuses. On an open client it judges the
+            leg the client opened, and the call raises where it refuses that leg.
         :param transport_target: The target the leg is judged under.
         :raises CoreException: ``configuration``, code ``core.transport.refused``, when the
             guard refuses the leg.
@@ -93,11 +100,17 @@ class YcKmsClient(YcKmsClientPort):
 
         async with self.__init_lock:
             if self.__stub is not None:
+                # Opened by an earlier call: a guard this one brings judges the open leg too.
+                if transport_guard is not None and self.__leg is not None:
+                    transport_guard.admit(attrs.evolve(self.__leg, target=transport_target))
+
                 return
 
             cfg = config if config is not None else YcKmsConfig()
             guard = transport_guard or DEFAULT_TRANSPORT_GUARD
-            guard.admit(transport.leg(cfg.endpoint, target=transport_target))
+            leg = transport.leg(cfg.endpoint, target=transport_target)
+            guard.admit(leg)
+            self.__leg = leg
             self.__request_timeout = cfg.request_timeout
 
             def _build() -> tuple[Any, Any, Any]:

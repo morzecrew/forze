@@ -173,3 +173,20 @@ async def test_the_policy_ca_verifies_a_real_peer(tmp_path: Any) -> None:
             await untrusted.close()
 
     assert bytes(peer.received) == b""
+
+
+
+async def test_a_later_guard_judges_an_open_client_s_leg() -> None:
+    client = InferenceHttpClient()
+    await client.initialize("http://models.example")
+
+    try:
+        with pytest.raises(CoreException) as caught:
+            await client.initialize(
+                "http://models.example", transport_guard=_enforcing(), transport_target="forze_inference:m"
+            )
+
+    finally:
+        await client.close()
+
+    assert caught.value.details == {"target": "forze_inference:m", "rules": [PLAINTEXT]}

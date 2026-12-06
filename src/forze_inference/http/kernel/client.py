@@ -121,6 +121,8 @@ class InferenceHttpClient(InferenceHttpClientPort):
     __client: httpx.AsyncClient | None = attrs.field(default=None, init=False)
     __transport: httpx.AsyncBaseTransport | None = attrs.field(default=None, init=False)
     __lifecycle: GuardedLifecycle = attrs.field(factory=GuardedLifecycle, init=False)
+    __leg: TransportLeg | None = attrs.field(default=None, init=False)
+    """The leg admitted when the client opened; a guard a later call brings judges it again."""
 
     # ....................... #
 
@@ -135,7 +137,7 @@ class InferenceHttpClient(InferenceHttpClientPort):
         transport_guard: TransportGuard | None = None,
         transport_target: str = "forze_inference:InferenceHttpClient",
     ) -> None:
-        """Open the client, once; a call on an open client does nothing but close *transport*.
+        """Open the client, once; a call on an open client opens nothing and closes *transport*.
 
         The leg to *base_url* is admitted before anything is built.
 
@@ -145,7 +147,8 @@ class InferenceHttpClient(InferenceHttpClientPort):
         :param transport_factory: Builds the transport, only when the client opens, so a
             repeated call builds none. Not with *transport*.
         :param transport_guard: The guard the leg is admitted with; ``None`` reports and never
-            refuses.
+            refuses. On an open client it judges the
+            leg the client opened, and the call raises where it refuses that leg.
         :param transport_target: The target the leg is judged under.
         :raises CoreException: ``configuration`` when both are given, or with code
             ``core.transport.refused`` when the guard refuses the leg.
@@ -162,9 +165,9 @@ class InferenceHttpClient(InferenceHttpClientPort):
             nonlocal taken
             guard = transport_guard or DEFAULT_TRANSPORT_GUARD
             injected = transport is not None or transport_factory is not None
-            guard.admit(
-                endpoint_leg(base_url, target=transport_target, guard=guard, injected=injected)
-            )
+            leg = endpoint_leg(base_url, target=transport_target, guard=guard, injected=injected)
+            guard.admit(leg)
+            self.__leg = leg
             client_kwargs: dict[str, Any] = {
                 "base_url": base_url,
                 "timeout": httpx.Timeout(timeout_s),
@@ -206,6 +209,10 @@ class InferenceHttpClient(InferenceHttpClientPort):
             # no owner.
             if transport is not None and not taken and transport is not self.__transport:
                 await transport.aclose()
+
+        # Opened by an earlier call: a guard this one brings judges the open leg too.
+        if not taken and transport_guard is not None and self.__leg is not None:
+            transport_guard.admit(attrs.evolve(self.__leg, target=transport_target))
 
     # ....................... #
 

@@ -320,6 +320,9 @@ class HttpClient(HttpClientPort):
     __lifecycle: GuardedLifecycle = attrs.field(factory=GuardedLifecycle, init=False)
     __in_flight: int = attrs.field(default=0, init=False)
     __guard: TransportGuard = attrs.field(default=DEFAULT_TRANSPORT_GUARD, init=False)
+    """The guard each leg is admitted with: the opening call's, or a later call's."""
+    __built_with: TransportGuard = attrs.field(default=DEFAULT_TRANSPORT_GUARD, init=False)
+    """The guard whose policy the open client was built on, which a leg's facts follow."""
     __target: str = attrs.field(default="forze_http:HttpClient", init=False)
     __injected: bool = attrs.field(default=False, init=False)
     __admitted: list[str] = attrs.field(factory=list, init=False)
@@ -383,7 +386,7 @@ class HttpClient(HttpClientPort):
         transport_guard: TransportGuard | None = None,
         transport_target: str = "forze_http:HttpClient",
     ) -> None:
-        """Open the client, once; a call on an open client does nothing but close *transport*.
+        """Open the client, once; a call on an open client opens nothing and closes *transport*.
 
         The leg to *base_url* and to each declared service is admitted before the client is
         built, and every other destination before its hop connects, redirects included.
@@ -392,18 +395,22 @@ class HttpClient(HttpClientPort):
             one that cannot be built, closes it unused. A leg over it is judged undetermined,
             since forze cannot see how it verifies.
         :param transport_guard: The guard legs are admitted with; ``None`` reports and never
-            refuses.
+            refuses. On an open client it judges the legs the client opened, then every
+            destination after, and the call raises where it refuses one.
         :param transport_target: The target this client's own legs are judged under.
         :raises CoreException: ``configuration``, code ``core.transport.refused``, when the
             guard refuses a leg; nothing is opened.
         """
 
         owned = False
+        opened = False
 
         async def setup() -> None:
-            nonlocal owned
+            nonlocal owned, opened
+            opened = True
             guard = transport_guard or DEFAULT_TRANSPORT_GUARD
             self.__guard = guard
+            self.__built_with = guard
             self.__target = transport_target
             self.__injected = transport is not None
             self.__admitted = []
@@ -464,11 +471,29 @@ class HttpClient(HttpClientPort):
             if transport is not None and not owned and transport is not self.__transport:
                 await transport.aclose()
 
+        # Opened by an earlier call: a guard this one brings judges the open legs too, and every
+        # destination from then on.
+        if not opened and transport_guard is not None:
+            legs = list(self.__services)
+
+            if self.__base_url is not None:
+                legs.insert(0, (self.__base_url, transport_target))
+
+            for url, target in legs:
+                transport_guard.admit(
+                    transport_leg(
+                        url, target=target, guard=self.__built_with, injected=self.__injected
+                    )
+                )
+
+            self.__guard = transport_guard
+            self.__target = transport_target
+
     # ....................... #
 
     def __admit(self, url: str, target: str) -> None:
         self.__guard.admit(
-            transport_leg(url, target=target, guard=self.__guard, injected=self.__injected)
+            transport_leg(url, target=target, guard=self.__built_with, injected=self.__injected)
         )
         self.__admitted.append(url)
 
@@ -480,7 +505,9 @@ class HttpClient(HttpClientPort):
 
         # A destination of its own, judged under the client's target; not admitted for later.
         self.__guard.admit(
-            transport_leg(url, target=self.__target, guard=self.__guard, injected=self.__injected)
+            transport_leg(
+                url, target=self.__target, guard=self.__built_with, injected=self.__injected
+            )
         )
 
     def admit_service(self, base_url: str, *, target: str) -> None:

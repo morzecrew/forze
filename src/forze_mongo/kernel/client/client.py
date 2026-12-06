@@ -38,7 +38,11 @@ from pymongo.asynchronous.database import AsyncDatabase
 from pymongo.asynchronous.mongo_client import AsyncMongoClient
 
 from forze.application.contracts.pools import ConnectionPoolStats
-from forze.application.contracts.transport import DEFAULT_TRANSPORT_GUARD, TransportGuard
+from forze.application.contracts.transport import (
+    DEFAULT_TRANSPORT_GUARD,
+    TransportGuard,
+    TransportLeg,
+)
 from forze.base.exceptions import exc
 from forze.base.primitives import JsonDict, driver_deadline_budget, monotonic
 
@@ -274,6 +278,8 @@ class MongoClient(MongoClientPort):
     """
 
     __client: AsyncMongoClient[JsonDict] | None = attrs.field(default=None, init=False)
+    __leg: TransportLeg | None = attrs.field(default=None, init=False)
+    """The leg admitted when the client opened; a guard a later call brings judges it again."""
     __pool_events: _PoolEvents | None = attrs.field(default=None, init=False, repr=False)
 
     __ctx_session: ContextVar[AsyncClientSession | None] = attrs.field(
@@ -323,7 +329,7 @@ class MongoClient(MongoClientPort):
         transport_guard: TransportGuard | None = None,
         transport_target: str = "forze_mongo:MongoClient",
     ) -> None:
-        """Create the client. Idempotent; later calls are no-ops. Concurrent
+        """Create the client. Idempotent; a later call opens nothing. Concurrent
         calls serialize on an internal lock so only one coroutine performs the
         setup. The leg is admitted before the client exists.
 
@@ -331,7 +337,8 @@ class MongoClient(MongoClientPort):
         :param db_name: Default database name used by :meth:`db`.
         :param config: Client configuration.
         :param transport_guard: The guard the leg is admitted with; ``None`` reports and never
-            refuses.
+            refuses. On an open client it judges the
+            leg the client opened, and the call raises where it refuses that leg.
         :param transport_target: The target the leg is judged under.
         :raises CoreException: ``configuration``, code ``core.transport.refused``, when the
             guard refuses the leg; or when *uri* does not parse, without its text.
@@ -339,13 +346,20 @@ class MongoClient(MongoClientPort):
 
         async with self.__init_lock:
             if self.__client is not None:
+                # Opened by an earlier call: a guard this one brings judges the open leg too.
+                if transport_guard is not None and self.__leg is not None:
+                    transport_guard.admit(attrs.evolve(self.__leg, target=transport_target))
+                    self.__guard = transport_guard
+
                 return
 
             if isinstance(uri, SecretStr):
                 uri = uri.get_secret_value()
 
             guard = transport_guard or DEFAULT_TRANSPORT_GUARD
-            guard.admit(transport.leg(uri, target=transport_target))
+            leg = transport.leg(uri, target=transport_target)
+            guard.admit(leg)
+            self.__leg = leg
             self.__guard = guard
 
             self.__db_name = db_name

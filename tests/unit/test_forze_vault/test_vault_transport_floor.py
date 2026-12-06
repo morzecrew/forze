@@ -86,3 +86,22 @@ async def test_a_refused_client_is_never_built(monkeypatch: pytest.MonkeyPatch) 
         "rules": [CHAIN_OFF, HOSTNAME_OFF],
     }
     built.assert_not_called()
+
+
+
+async def test_a_later_guard_judges_an_open_client_s_leg(monkeypatch: pytest.MonkeyPatch) -> None:
+    built = MagicMock()
+    built.return_value.is_authenticated.return_value = True
+    monkeypatch.setattr(client_module.hvac, "Client", built)
+    config = VaultConfig(
+        url="https://vault.example:8200", token="t-31", verify=False, renew_token=False
+    )
+    client = VaultClient(config=config)
+    await client.initialize()
+    guard = TransportGuard(policy=TransportPolicy(enforce=True), production=True)
+
+    with pytest.raises(CoreException) as caught:
+        await client.initialize(transport_guard=guard, transport_target="forze_vault:v")
+
+    assert caught.value.details == {"target": "forze_vault:v", "rules": [CHAIN_OFF, HOSTNAME_OFF]}
+    assert built.call_count == 1

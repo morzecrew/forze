@@ -468,3 +468,42 @@ class TestRoutedTenants:
         assert isinstance(routed, RoutedHttpClient)
         assert routed.transport_guard is guard
         assert routed.leg_target == "http_service:ledger"
+
+
+
+# ....................... #
+
+
+class TestAnOpenClient:
+    async def test_a_later_guard_judges_the_open_legs(self) -> None:
+        client = HttpClient()
+        client.admit_service("http://billing.example", target="http_service:billing")
+        await client.initialize("https://api.example")
+
+        try:
+            with pytest.raises(CoreException) as caught:
+                await client.initialize(
+                    "https://api.example", transport_guard=_enforcing(), transport_target="forze_http:h"
+                )
+
+        finally:
+            await client.close()
+
+        assert caught.value.details == {"target": "http_service:billing", "rules": [PLAINTEXT]}
+
+    async def test_a_later_guard_judges_every_destination_from_then_on(self) -> None:
+        client = HttpClient()
+        await client.initialize("https://api.example")
+
+        try:
+            await client.initialize(
+                "https://api.example", transport_guard=_enforcing(), transport_target="forze_http:h"
+            )
+
+            with pytest.raises(CoreException) as caught:
+                await client.request("GET", "http://elsewhere.example/x")
+
+        finally:
+            await client.close()
+
+        assert caught.value.details == {"target": "forze_http:h", "rules": [PLAINTEXT]}

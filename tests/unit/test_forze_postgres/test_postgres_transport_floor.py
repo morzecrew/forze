@@ -381,3 +381,36 @@ class TestWhereItIsAdmitted:
 
         assert len(bound) == 1
         assert isinstance(bound[0], TransportGuard)
+
+
+# ....................... #
+
+
+class TestAnOpenClient:
+    async def test_a_later_guard_judges_the_open_leg(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        built = MagicMock()
+        built.return_value.open = AsyncMock()
+        monkeypatch.setattr(client_module, "AsyncConnectionPool", built)
+        client = PostgresClient()
+        await client.initialize(_PLAINTEXT)
+
+        with pytest.raises(CoreException) as caught:
+            await client.initialize(
+                _PLAINTEXT, transport_guard=_ENFORCING, transport_target="forze_postgres:pg"
+            )
+
+        assert caught.value.details == {"target": "forze_postgres:pg", "rules": [PLAINTEXT]}
+        assert built.call_count == 1
+
+    async def test_an_admitted_later_guard_is_the_one_the_client_carries(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        built = MagicMock()
+        built.return_value.open = AsyncMock()
+        monkeypatch.setattr(client_module, "AsyncConnectionPool", built)
+        client = PostgresClient()
+        await client.initialize("host=db.example sslmode=verify-full")
+
+        await client.initialize("host=db.example sslmode=verify-full", transport_guard=_ENFORCING)
+
+        assert client.transport_guard is _ENFORCING

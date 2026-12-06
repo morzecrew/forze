@@ -25,7 +25,11 @@ from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import TimeoutError as RedisTimeoutError
 
 from forze.application.contracts.pools import ConnectionPoolStats
-from forze.application.contracts.transport import DEFAULT_TRANSPORT_GUARD, TransportGuard
+from forze.application.contracts.transport import (
+    DEFAULT_TRANSPORT_GUARD,
+    TransportGuard,
+    TransportLeg,
+)
 from forze.application.execution.resilience.read_retry import retry_read
 from forze.base.exceptions import exc
 from forze.base.primitives import JsonDict
@@ -94,6 +98,8 @@ class RedisClient(RedisClientPort):
 
     __pool: ConnectionPool | None = attrs.field(default=None, init=False)
     __client: Redis | None = attrs.field(default=None, init=False)
+    __leg: TransportLeg | None = attrs.field(default=None, init=False)
+    """The leg admitted when the client opened; a guard a later call brings judges it again."""
 
     __ctx_pipe: ContextVar[Pipeline | None] = attrs.field(
         factory=lambda: ContextVar("redis_pipe", default=None),
@@ -131,7 +137,8 @@ class RedisClient(RedisClientPort):
         :param dsn: A ``redis://``, ``rediss://`` or ``unix://`` URL.
         :param config: Pool configuration.
         :param transport_guard: The guard the leg is admitted with; ``None`` reports and never
-            refuses.
+            refuses. On an open client it judges the
+            leg the client opened, and the call raises where it refuses that leg.
         :param transport_target: The target the leg is judged under.
         :raises CoreException: ``configuration``, code ``core.transport.refused``, when the
             guard refuses the leg; or when *dsn* does not parse, without its text.
@@ -139,6 +146,10 @@ class RedisClient(RedisClientPort):
 
         async with self.__init_lock:
             if self.__client is not None:
+                # Opened by an earlier call: a guard this one brings judges the open leg too.
+                if transport_guard is not None and self.__leg is not None:
+                    transport_guard.admit(attrs.evolve(self.__leg, target=transport_target))
+
                 logger.trace("Client already initialized, skipping")
                 return
 
@@ -159,7 +170,9 @@ class RedisClient(RedisClientPort):
 
             guard = transport_guard or DEFAULT_TRANSPORT_GUARD
             fills = transport.client_options(dsn, guard.policy)
-            guard.admit(transport.leg(dsn, target=transport_target, options=fills))
+            leg = transport.leg(dsn, target=transport_target, options=fills)
+            guard.admit(leg)
+            self.__leg = leg
 
             # A blocking pool waits up to its timeout for a released connection; the plain
             # one refuses the moment `max_connections` are in use.

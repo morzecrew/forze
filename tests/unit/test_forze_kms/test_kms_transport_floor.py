@@ -211,3 +211,56 @@ class TestYc:
 
         assert caught.value.details == {"target": "forze_kms:YcKmsClient", "rules": [FLOOR_BELOW]}
         sdk.assert_not_called()
+
+
+# ....................... #
+
+
+class TestAnOpenClient:
+    async def test_aws(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        session = MagicMock()
+        monkeypatch.setattr(aws_client_module.aioboto3, "Session", session)
+        client = AwsKmsClient()
+        await client.initialize(endpoint="http://kms.internal:4566")
+
+        with pytest.raises(CoreException) as caught:
+            await client.initialize(
+                endpoint="http://kms.internal:4566",
+                transport_guard=_ENFORCING,
+                transport_target="forze_kms:aws",
+            )
+
+        assert caught.value.details == {"target": "forze_kms:aws", "rules": [PLAINTEXT]}
+        assert session.call_count == 1
+
+    async def test_gcp(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        channel = MagicMock()
+        monkeypatch.setattr(gcp_client_module.grpc.aio, "insecure_channel", channel)
+        monkeypatch.setattr(gcp_client_module, "KeyManagementServiceAsyncClient", MagicMock())
+        client = GcpKmsClient()
+        await client.initialize(endpoint="127.0.0.1:8080")
+
+        with pytest.raises(CoreException) as caught:
+            await client.initialize(
+                endpoint="127.0.0.1:8080", transport_guard=_ENFORCING, transport_target="forze_kms:gcp"
+            )
+
+        assert caught.value.details == {"target": "forze_kms:gcp", "rules": [LOCAL_UNDECLARED]}
+        assert channel.call_count == 1
+
+    async def test_yc(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        sdk = MagicMock()
+        monkeypatch.setattr(yc_client_module.yandexcloud, "SDK", sdk)
+        guard = TransportGuard(
+            policy=TransportPolicy(enforce=True, min_tls=TlsFloor.TLS1_3), production=True
+        )
+        client = YcKmsClient()
+        await client.initialize(config=YcKmsConfig())
+
+        with pytest.raises(CoreException) as caught:
+            await client.initialize(
+                config=YcKmsConfig(), transport_guard=guard, transport_target="forze_kms:yc"
+            )
+
+        assert caught.value.details == {"target": "forze_kms:yc", "rules": [FLOOR_BELOW]}
+        assert sdk.call_count == 1

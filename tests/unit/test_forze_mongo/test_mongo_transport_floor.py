@@ -283,3 +283,35 @@ class TestWhereItIsAdmitted:
 
         assert caught.value.details["target"] == "forze_mongo:rotation_verify"
         built.assert_not_called()
+
+
+# ....................... #
+
+
+class TestAnOpenClient:
+    async def test_a_later_guard_judges_the_open_leg(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        built = MagicMock()
+        monkeypatch.setattr(client_module, "AsyncMongoClient", built)
+        client = MongoClient()
+        await client.initialize(_PLAINTEXT, db_name="app")
+
+        with pytest.raises(CoreException) as caught:
+            await client.initialize(
+                _PLAINTEXT, db_name="app", transport_guard=_ENFORCING, transport_target="forze_mongo:m"
+            )
+
+        assert caught.value.details == {"target": "forze_mongo:m", "rules": [PLAINTEXT]}
+        assert built.call_count == 1
+
+    async def test_an_admitted_later_guard_is_the_one_the_client_carries(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(client_module, "AsyncMongoClient", MagicMock())
+        client = MongoClient()
+        await client.initialize("mongodb+srv://u:pw@cluster.example/app", db_name="app")
+
+        await client.initialize(
+            "mongodb+srv://u:pw@cluster.example/app", db_name="app", transport_guard=_ENFORCING
+        )
+
+        assert client.transport_guard is _ENFORCING

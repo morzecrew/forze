@@ -24,6 +24,9 @@ leg is read from, the settings it treats as verification off, and how to make it
 A tenant-routed client in any other package reports `transport not judged`. A static client in
 another package is not judged yet, so `enforce` covers the packages above only.
 
+A client that is already open, such as one a test or an earlier step opened, is judged again by
+the guard each later `initialize` brings: the call raises where that guard refuses the open leg.
+
 ## Postgres
 
 - **Read from:** the connection string, then the `PGHOST`, `PGHOSTADDR`, `PGSSLMODE`,
