@@ -279,6 +279,17 @@ class TestTheParseRefuses:
 
         await _refused(_hs256_service(), _hs256({"alg": "HS256"}, body))
 
+    @pytest.mark.parametrize("number", ["1e999", "-1e999", '{"n": [1e400]}'])
+    async def test_a_number_that_overflows_to_infinity(self, number: str) -> None:
+        body = json.dumps(_claims())[:-1] + f', "pep": {number}}}'
+
+        await _refused(_hs256_service(), _hs256({"alg": "HS256"}, body))
+
+    async def test_a_finite_fraction_still_passes(self) -> None:
+        token = _hs256({"alg": "HS256"}, json.dumps(_claims())[:-1] + ', "pep": 1.5e3}')
+
+        assert (await _hs256_service().verify_token(token))["pep"] == 1500.0
+
     async def test_a_segment_that_is_not_utf8(self) -> None:
         header = b'{"alg":"HS256","x":"\xff"}'
         signing_input = f"{_b64(header)}.{_b64(_json(_claims()))}"

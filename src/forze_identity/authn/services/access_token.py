@@ -64,8 +64,9 @@ def _check_size(token: str, max_bytes: int) -> None:
 
 
 def _json_object(raw: bytes) -> dict[str, Any]:
-    """*raw* as a JSON object in UTF-8, refusing a repeated member and the non-standard
-    ``NaN`` and ``Infinity``, which :mod:`json` reads by default.
+    """*raw* as a JSON object in UTF-8, refusing a repeated member, the non-standard ``NaN``
+    and ``Infinity``, which :mod:`json` reads by default, and a number such as ``1e999`` that
+    overflows to infinity.
 
     :raises jwt.DecodeError: *raw* is anything else.
     """
@@ -81,11 +82,20 @@ def _json_object(raw: bytes) -> dict[str, Any]:
     def _refuse_constant(name: str) -> Any:
         raise ValueError(f"{name} is not JSON")
 
+    def _finite(literal: str) -> float:
+        number = float(literal)
+
+        if not isfinite(number):
+            raise ValueError("a number overflows to infinity")
+
+        return number
+
     try:
         value = json.loads(
             raw.decode("utf-8"),
             object_pairs_hook=_unique,
             parse_constant=_refuse_constant,
+            parse_float=_finite,
         )
 
     except (ValueError, RecursionError) as error:  # UnicodeDecodeError is a ValueError
