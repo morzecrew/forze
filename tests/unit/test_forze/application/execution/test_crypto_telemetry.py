@@ -7,7 +7,13 @@ from typing import Any
 from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.metrics.export import InMemoryMetricReader
 
-from forze.application.contracts.crypto import AesGcmAead, KeyRef, StaticKeyDirectory
+from forze.application.contracts.crypto import (
+    CRYPTO_METRIC_LABELS,
+    AesGcmAead,
+    KeyRef,
+    StaticKeyDirectory,
+)
+from forze.application.execution import observability
 from forze.application.execution.observability import (
     CRYPTO_BUDGET_ROTATIONS_COUNTER,
     CRYPTO_CACHE_HITS_COUNTER,
@@ -147,3 +153,46 @@ async def test_instrument_crypto_reports_rotations_unscoped_decrypts_and_revocat
         CRYPTO_UNSCOPED_DECRYPTS_COUNTER: [({"forze.keyring": "ring"}, 1)],
         CRYPTO_REVOCATIONS_COUNTER: [({"forze.keyring": "ring"}, 1)],
     }
+
+
+# ....................... #
+
+
+_GRANDFATHERED = frozenset({"forze.keyring", "forze.crypto.path"})
+"""Labels the keyring counters carried before the vocabulary, kept so dashboards keep working."""
+
+
+def test_every_crypto_instrument_stays_within_the_label_vocabulary() -> None:
+    assert CRYPTO_METRIC_LABELS == {
+        "purpose",
+        "suite",
+        "provider_namespace",
+        "operation",
+        "outcome",
+        "plane",
+    }
+
+    meter, reader = _meter()
+    instrument_crypto({"ring": _ring()}, meter=meter)
+    data = reader.get_metrics_data()
+
+    assert data is not None
+
+    labels: dict[str, set[str]] = {}
+
+    for rm in data.resource_metrics:
+        for sm in rm.scope_metrics:
+            for metric in sm.metrics:
+                for dp in metric.data.data_points:
+                    labels.setdefault(metric.name, set()).update(dp.attributes)
+
+    # Every crypto counter the module names was observed, so none escapes the check.
+    counters = {
+        value
+        for name, value in vars(observability).items()
+        if name.startswith("CRYPTO_") and name.endswith("_COUNTER")
+    }
+    assert set(labels) == counters
+
+    allowed = {f"forze.crypto.{key}" for key in CRYPTO_METRIC_LABELS} | _GRANDFATHERED
+    assert {name: keys - allowed for name, keys in labels.items() if keys - allowed} == {}

@@ -10,7 +10,7 @@ from __future__ import annotations
 import typer
 
 from forze_cli._compat import require_mock_server
-from forze_cli.loader import load_object
+from forze_cli.loader import load_object, loading
 
 # ----------------------- #
 
@@ -65,15 +65,19 @@ def serve(
     from forze_mock.server import MockApp
     from forze_mock.server import serve as serve_mock
 
-    target = load_object(ref)
+    # 1, as for every target this command refuses.
+    with loading(f"Cannot load {ref!r}", 1, ref=ref):
+        target = load_object(ref)
 
     if callable(target) and not isinstance(target, MockApp):  # pyright: ignore[reportUnnecessaryIsInstance]
         # The signature is checked *before* the call, not by catching TypeError around it:
         # the `MockApp` class itself and a factory needing arguments are both callable and
         # both are the same user mistake, but a factory that raises TypeError internally is
-        # a real bug and has to keep its traceback.
+        # a real bug, reported as one.
         _refuse_unless_callable_bare(target, ref)
-        target = target()
+
+        with loading(f"Cannot load {ref!r}", 1, ref=ref):
+            target = target()
 
     if not isinstance(target, MockApp):
         typer.echo(

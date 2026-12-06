@@ -194,12 +194,24 @@ class TestRedirects:
 
         assert active.hits == [(LOOKUP, TOKEN)]
 
-    async def test_an_http_address_still_follows_redirects(
-        self, serve: Callable[..., Stub]
+    @pytest.mark.parametrize("host", ["127.0.0.1", "localhost"])
+    async def test_a_redirect_from_http_to_another_loopback_address_carries_the_token(
+        self, serve: Callable[..., Stub], host: str
     ) -> None:
         target = serve(tls=False)
-        vault = serve(tls=False, redirect_to=target.url)
+        vault = serve(tls=False, redirect_to=target.url.replace("127.0.0.1", host))
 
         await connect(vault.url, verify=True)
 
         assert target.hits == [(LOOKUP, TOKEN)]
+
+    async def test_a_redirect_from_http_to_http_off_this_host_is_refused(
+        self, serve: Callable[..., Stub]
+    ) -> None:
+        vault = serve(tls=False, redirect_to="http://vault-active.invalid:8200")
+
+        with pytest.raises(CoreException, match="off this host") as caught:
+            await connect(vault.url, verify=True)
+
+        assert caught.value.kind is ExceptionKind.INFRASTRUCTURE
+        assert vault.hits == [(LOOKUP, TOKEN)]

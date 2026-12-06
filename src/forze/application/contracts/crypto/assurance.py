@@ -126,6 +126,17 @@ because no framework component uses it yet."""
 
 # ....................... #
 
+CRYPTO_METRIC_LABELS: Final[frozenset[str]] = frozenset(
+    {"purpose", "suite", "provider_namespace", "operation", "outcome", "plane"}
+)
+"""The only label keys a crypto metric may carry, each emitted as ``forze.crypto.<key>``.
+
+Closed, so a tenant id, key id or route name never becomes a label. The keyring counters'
+``forze.keyring`` and ``forze.crypto.path`` predate the set and keep their names, since
+renaming them would break dashboards; every new crypto instrument uses the set."""
+
+# ....................... #
+
 CryptoOperation = Literal["issue", "read", "verify", "recovery"]
 """What a suite is used for. ``recovery`` is an explicit workflow only."""
 

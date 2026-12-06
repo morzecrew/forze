@@ -46,6 +46,10 @@ async def _exits(_call: Call) -> httpx.Response:
     sys.exit(1)
 
 
+async def _exits_with_a_message(_call: Call) -> httpx.Response:
+    sys.exit("postgres://app:planted-plan-password@db/prod")
+
+
 async def _grouped_refusal(_call: Call) -> httpx.Response:
     # As a scenario's task group surfaces a framework refusal: inside an ExceptionGroup.
     raise ExceptionGroup("calls", [exc.configuration("refused inside", code="load_test")])
@@ -60,6 +64,7 @@ def _with(scenario: Scenario) -> LoadPlan:
 
 
 exiting_plan = _with(Scenario("read", _exits, writes=False))
+message_exiting_plan = _with(Scenario("read", _exits_with_a_message, writes=False))
 grouped_refusal_plan = _with(Scenario("read", _grouped_refusal, writes=False))
 
 

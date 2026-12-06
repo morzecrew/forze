@@ -116,13 +116,14 @@ class TestSql:
         assert "Cannot load --deps" in result.stderr
         assert "No such tenant schema" in result.stderr
 
-    def test_a_bug_in_a_factory_keeps_its_traceback(self) -> None:
+    def test_a_bug_in_a_factory_prints_its_type_only(self) -> None:
         result = runner.invoke(
             app, ["schema", "sql", "--deps", "tests.support.schema_cli:crashing_factory"]
         )
 
-        assert result.exit_code == 1
-        assert isinstance(result.exception, RuntimeError)
+        assert result.exit_code == schema_cli.EXIT_CONFIG
+        assert result.stderr.strip().endswith(": RuntimeError")
+        assert "Traceback" not in result.output
 
     def test_a_sequence_holding_one_deps_module_is_accepted(self) -> None:
         result = runner.invoke(
@@ -479,10 +480,8 @@ def test_the_diff_runs_on_a_loop_psycopg_accepts(
     assert (seen.get("loop_factory") is asyncio.SelectorEventLoop) is selector
 
 
-def test_a_bug_in_the_deps_module_keeps_its_traceback() -> None:
-    from forze.base.exceptions import CoreException
-
+def test_a_bug_in_the_deps_module_prints_its_type_only() -> None:
     result = runner.invoke(app, ["schema", "sql", "--deps", "tests.support.schema_cli_crash:deps"])
 
-    assert result.exit_code == 1
-    assert isinstance(result.exception, CoreException)
+    assert result.exit_code == schema_cli.EXIT_CONFIG
+    assert result.stderr.strip().endswith(": CoreException")

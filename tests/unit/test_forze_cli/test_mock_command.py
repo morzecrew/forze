@@ -55,7 +55,7 @@ class TestMockServe:
         assert result.exception is None or isinstance(result.exception, SystemExit)
         assert "zero-argument callable" in result.output
 
-    def test_a_factory_that_fails_on_the_inside_keeps_its_traceback(self, monkeypatch) -> None:
+    def test_a_factory_that_fails_on_the_inside_is_named_by_its_type(self, monkeypatch) -> None:
         # The signature is checked before the call precisely so this stays a real error: a
         # factory raising TypeError internally is a bug, not "expose a MockApp".
         import forze_cli.mock as mock_command
@@ -68,8 +68,9 @@ class TestMockServe:
 
         result = runner.invoke(app, ["mock", "serve", "anything:at_all"])
 
-        assert isinstance(result.exception, TypeError)
-        assert "the factory itself is broken" in str(result.exception)
+        assert result.exit_code == 1
+        assert "TypeError" in result.output
+        assert "the factory itself is broken" not in result.output
         assert "zero-argument callable" not in result.output
 
     def test_an_unusable_signature_object_does_not_become_argument_guidance(
@@ -97,7 +98,7 @@ class TestMockServe:
         result = runner.invoke(app, ["mock", "serve", "anything:at_all"])
 
         assert "cannot be called without arguments" not in result.output
-        assert isinstance(result.exception, RuntimeError), result.output
+        assert "RuntimeError" in result.output
 
     def test_a_target_with_no_introspectable_signature_is_still_called(self, monkeypatch) -> None:
         # Some builtins have no signature to bind against. The check cannot conclude anything
@@ -112,7 +113,7 @@ class TestMockServe:
         result = runner.invoke(app, ["mock", "serve", "anything:at_all"])
 
         assert "cannot be called without arguments" not in result.output
-        assert isinstance(result.exception, TypeError), result.output
+        assert "TypeError" in result.output
 
     def test_serving_does_not_require_the_seed_generator(self, monkeypatch) -> None:
         # A MockApp with no seed plan never imports `forze_mock.seeding`, so gating every
@@ -121,7 +122,9 @@ class TestMockServe:
 
         seen: list[str] = []
         monkeypatch.setattr(
-            compat, "find_spec", lambda name: seen.append(name) or object()  # type: ignore[func-returns-value]
+            compat,
+            "find_spec",
+            lambda name: seen.append(name) or object(),  # type: ignore[func-returns-value]
         )
 
         compat.require_mock_server()
