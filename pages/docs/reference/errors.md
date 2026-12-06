@@ -63,10 +63,10 @@ native self-test raise these codes:
 |------|------|-------------|
 | `core.crypto.native_unsupported` | `configuration` | a key is built for a primitive the installed `cryptography` build did not pass the self-test for |
 | `core.crypto.signature_invalid` | `authentication` | an ML-DSA signature does not verify, a signature, context or mu of the wrong length included |
-| `core.crypto.key_invalid` | `validation` | a public key or seed has the wrong length, the backend refuses it, or the parameter set is unknown |
-| `core.crypto.pq_argument_invalid` | `validation` | a context over 255 bytes, or a mu that is not 64 bytes, is passed for signing |
+| `core.crypto.key_invalid` | `validation` | a public key or seed has the wrong length, the backend refuses it, the parameter set is unknown, or a key is wrapped under another parameter set |
+| `core.crypto.pq_argument_invalid` | `validation` | a context over 255 bytes is passed for signing or to `mu_hasher()`, or a mu that is not 64 bytes is passed for signing |
 
-A message names the parameter set and the expected size, never key or signature bytes.
+A length refusal names the expected size; no message carries key or signature bytes.
 `core.crypto.key_invalid` is not the AEAD's `core.crypto.aead_key_invalid`.
 
 ## Outcomes
