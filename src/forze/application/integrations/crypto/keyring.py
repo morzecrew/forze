@@ -54,6 +54,7 @@ from forze.application.contracts.crypto import (
     key_backend_evidence,
 )
 from forze.application.contracts.crypto.cipher import aead_storage_evidence
+from forze.application.contracts.crypto.value_objects import _expiring_at_once
 from forze.application.contracts.tenancy import TenantIdentity
 from forze.base.crypto import (
     DEFAULT_CHUNK_SIZE,
@@ -173,25 +174,25 @@ def _alias_budget(max_dek_messages: int | None, dek_ttl_seconds: float | None) -
     """The budget ``max_dek_messages`` and ``dek_ttl_seconds`` describe, for any value they took.
 
     The aliases refuse nothing they accepted before the budget existed. A use bound under one
-    already sealed each value under a fresh key, as one does. A TTL at or under zero already
-    expired a key at once, and the shortest TTL a budget holds is one microsecond. A TTL that
-    is not a number, or too long for a ``timedelta``, never expired a key.
+    already sealed each value under a fresh key, as one does. A TTL at or under zero expires a
+    key the moment it is cached, as it always did. A positive TTL under one microsecond, the
+    shortest a ``timedelta`` holds, becomes one microsecond. A TTL that is not a number, or too
+    long for a ``timedelta``, never expired a key.
     """
+
+    uses = (
+        DataKeyBudget().encrypt_max_uses if max_dek_messages is None else max(max_dek_messages, 1)
+    )
+
+    if dek_ttl_seconds is not None and dek_ttl_seconds <= 0:
+        return _expiring_at_once(uses)
 
     ttl: timedelta | None = None
 
     if dek_ttl_seconds is not None and dek_ttl_seconds < _ALIAS_TTL_CEILING:
-        ttl = max(timedelta(seconds=max(dek_ttl_seconds, 0.0)), timedelta.resolution)
+        ttl = max(timedelta(seconds=dek_ttl_seconds), timedelta.resolution)
 
-    return DataKeyBudget(
-        encrypt_max_uses=(
-            DataKeyBudget().encrypt_max_uses
-            if max_dek_messages is None
-            else max(max_dek_messages, 1)
-        ),
-        encrypt_ttl=ttl,
-        decrypt_ttl=ttl,
-    )
+    return DataKeyBudget(encrypt_max_uses=uses, encrypt_ttl=ttl, decrypt_ttl=ttl)
 
 
 # ....................... #

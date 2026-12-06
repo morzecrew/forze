@@ -262,14 +262,46 @@ async def test_a_use_alias_under_one_seals_each_value_under_a_fresh_key(uses: in
     assert len({unpack_envelope(blob).wrapped_dek for blob in sealed}) == 2
 
 
-@pytest.mark.parametrize("seconds", [0.0, -1.0, -1e30])
-def test_a_ttl_alias_at_or_under_zero_expires_a_key_once_the_clock_moves(seconds: float) -> None:
+@pytest.mark.parametrize("seconds", [0.0, -1.0, -1e30, float("-inf")])
+def test_a_ttl_alias_at_or_under_zero_expires_a_key_at_once(seconds: float) -> None:
     async def scenario() -> None:
         ring = _ring(dek_ttl_seconds=seconds)
+        blob = await ring.encrypt(b"a", tenant=None)
+        await ring.encrypt(b"b", tenant=None)
+        await ring.decrypt(blob)
+        await ring.decrypt(blob)
+
+        stats = ring.stats()
+        assert (stats.data_keys_generated, stats.data_keys_unwrapped) == (2, 2)  # no clock move
+
+        with pytest.raises(CoreException) as purged:
+            await ring.warm(None)  # each key it fills has expired by its check
+
+        assert purged.value.code == "core.crypto.cache_purged"
+        assert ring.budget.encrypt_ttl == ring.budget.decrypt_ttl == timedelta(0)
+
+    run_simulation(scenario)
+
+
+def test_only_the_alias_builds_a_zero_ttl() -> None:
+    _ring(dek_ttl_seconds=0.0)
+
+    with pytest.raises(CoreException) as refused:
+        DataKeyBudget(encrypt_ttl=timedelta(0))
+
+    assert refused.value.code == "core.crypto.bad_data_key_budget"
+
+
+def test_a_positive_ttl_alias_under_a_microsecond_keeps_a_key_until_the_clock_moves() -> None:
+    async def scenario() -> None:
+        ring = _ring(dek_ttl_seconds=1e-7)
         await ring.encrypt(b"a", tenant=None)
+        await ring.encrypt(b"b", tenant=None)
+        assert ring.stats().data_keys_generated == 1
+        assert ring.budget.encrypt_ttl == timedelta.resolution
 
         await asyncio.sleep(0.001)
-        await ring.encrypt(b"b", tenant=None)
+        await ring.encrypt(b"c", tenant=None)
         assert ring.stats().data_keys_generated == 2
 
     run_simulation(scenario)

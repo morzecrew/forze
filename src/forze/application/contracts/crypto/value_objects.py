@@ -1,7 +1,8 @@
 """Crypto contract value objects: key references, key identities, data keys and their budget."""
 
+from contextvars import ContextVar
 from datetime import timedelta
-from typing import final
+from typing import Final, final
 
 import attrs
 
@@ -154,11 +155,38 @@ class DataKeyBudget:
                 )
 
         for name, ttl in (("encrypt_ttl", self.encrypt_ttl), ("decrypt_ttl", self.decrypt_ttl)):
-            if ttl is not None and ttl <= timedelta(0):
+            if ttl is None or ttl > timedelta(0):
+                continue
+
+            if ttl < timedelta(0) or not _ZERO_TTL_ALLOWED.get():
                 raise exc.configuration(
                     f"DataKeyBudget {name} must be above zero, got {ttl}",
                     code="core.crypto.bad_data_key_budget",
                 )
+
+
+_ZERO_TTL_ALLOWED: Final[ContextVar[bool]] = ContextVar("_ZERO_TTL_ALLOWED", default=False)
+"""Set only while :func:`_expiring_at_once` builds its budget."""
+
+
+def _expiring_at_once(encrypt_max_uses: int) -> DataKeyBudget:
+    """A budget whose data keys expire the moment they are cached, sealing and opening alike.
+
+    What a keyring's ``dek_ttl_seconds`` at or under zero has always meant, and the only budget
+    with a zero TTL: :class:`DataKeyBudget` refuses one.
+    """
+
+    allowed = _ZERO_TTL_ALLOWED.set(True)
+
+    try:
+        return DataKeyBudget(
+            encrypt_max_uses=encrypt_max_uses,
+            encrypt_ttl=timedelta(0),
+            decrypt_ttl=timedelta(0),
+        )
+
+    finally:
+        _ZERO_TTL_ALLOWED.reset(allowed)
 
 
 # ....................... #
