@@ -17,7 +17,6 @@ from typing import Any, cast, final
 from urllib.parse import urlsplit
 
 import attrs
-import certifi
 import httpx
 
 from forze.application.contracts.transport import TransportGuard
@@ -190,7 +189,7 @@ async def fetch_oidc_configuration(
         target="forze_identity:oidc_discovery",
         guard=transport_guard,
         injected=transport is not None,
-        cafile=certifi.where(),
+        driver_default=httpx.create_ssl_context,
     )
 
     try:

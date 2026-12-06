@@ -281,6 +281,16 @@ class TestRealPeers:
 
         assert bytes(peer.received) == b""
 
+    async def test_a_floor_alone_keeps_the_anchors_httpx_reads_from_the_environment(
+        self, pki: Pki, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("SSL_CERT_FILE", pki.ca_file)
+
+        with TlsPeer(mode="good", pki=pki) as peer:
+            response = await self._get(peer.url, _enforcing(min_tls=TlsFloor.TLS1_3))
+
+        assert response.status_code == 200
+
     @pytest.mark.parametrize("mode", ["wrong_hostname", "untrusted"])
     async def test_a_bad_certificate_is_refused_before_any_byte(self, pki: Pki, mode: Any) -> None:
         with TlsPeer(mode=mode, pki=pki) as peer:

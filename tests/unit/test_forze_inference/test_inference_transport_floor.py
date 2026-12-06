@@ -12,6 +12,7 @@ from forze.application.contracts.transport import (
     PLAINTEXT,
     TRANSPORT_REFUSED,
     UNDETERMINED,
+    TlsFloor,
     TransportGuard,
     TransportGuardDepKey,
     TransportPolicy,
@@ -111,6 +112,23 @@ def test_a_tenant_endpoint_leg() -> None:
 
     assert guard.findings(factory_built.transport_leg(https)) == (UNDETERMINED,)
     assert guard.findings(routed().transport_leg(https)) == ()
+
+
+async def test_a_floor_alone_keeps_the_anchors_httpx_reads_from_the_environment(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pki: Pki = make_pki(tmp_path)
+    monkeypatch.setenv("SSL_CERT_FILE", pki.ca_file)
+    client = InferenceHttpClient()
+
+    with TlsPeer(mode="good", pki=pki) as peer:
+        await client.initialize(peer.url, transport_guard=_enforcing(min_tls=TlsFloor.TLS1_3))
+
+        try:
+            assert await client.post_json("/v1/score", {"x": 1}) == {}
+
+        finally:
+            await client.close()
 
 
 async def test_the_policy_ca_verifies_a_real_peer(tmp_path: Any) -> None:

@@ -7,7 +7,6 @@ centralizes the transport and the failure mapping shared across presets.
 
 from typing import cast
 
-import certifi
 import httpx
 
 from forze.application.contracts.transport import TransportGuard
@@ -48,7 +47,7 @@ async def oidc_code_exchange(
         target="forze_identity:code_exchange",
         guard=transport_guard,
         injected=False,
-        cafile=certifi.where(),
+        driver_default=httpx.create_ssl_context,
     )
 
     try:

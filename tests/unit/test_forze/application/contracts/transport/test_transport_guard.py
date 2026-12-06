@@ -154,23 +154,21 @@ class TestDeclarations:
 
 class TestTheClientContext:
     def test_it_verifies_and_keeps_the_default_floor(self) -> None:
-        context = TransportPolicy().client_context(driver_cafile=None)
+        context = TransportPolicy().client_context()
 
         assert context.verify_mode is ssl.CERT_REQUIRED
         assert context.check_hostname is True
         assert context.minimum_version >= ssl.TLSVersion.TLSv1_2
 
     def test_a_tls13_floor_raises_the_minimum(self) -> None:
-        context = TransportPolicy(min_tls=TlsFloor.TLS1_3).client_context(driver_cafile=None)
+        context = TransportPolicy(min_tls=TlsFloor.TLS1_3).client_context()
 
         assert context.minimum_version is ssl.TLSVersion.TLSv1_3
 
     def test_each_call_builds_a_new_context(self) -> None:
         policy = TransportPolicy()
 
-        assert policy.client_context(driver_cafile=None) is not policy.client_context(
-            driver_cafile=None
-        )
+        assert policy.client_context() is not policy.client_context()
 
     def test_the_policy_ca_replaces_the_driver_s(self, tmp_path: Path) -> None:
         pki = make_pki(tmp_path)
@@ -179,7 +177,9 @@ class TestTheClientContext:
         driver_ca = Path(other.ca_file)
         driver_ca.write_bytes(driver_ca.read_bytes() + Path(pki.ca_file).read_bytes())
 
-        context = TransportPolicy(ca_file=pki.ca_file).client_context(driver_cafile=other.ca_file)
+        context = TransportPolicy(ca_file=pki.ca_file).client_context(
+            driver_default=lambda: ssl.create_default_context(cafile=other.ca_file)
+        )
 
         # The driver's bundle holds two CAs; only the policy's one is loaded.
         assert len(context.get_ca_certs()) == 1
@@ -187,9 +187,26 @@ class TestTheClientContext:
     def test_without_a_policy_ca_the_driver_s_is_used(self, tmp_path: Path) -> None:
         pki = make_pki(tmp_path)
 
-        context = TransportPolicy().client_context(driver_cafile=pki.ca_file)
+        context = TransportPolicy().client_context(
+            driver_default=lambda: ssl.create_default_context(cafile=pki.ca_file)
+        )
 
         assert len(context.get_ca_certs()) == 1
+
+    def test_the_driver_s_default_is_tightened_never_loosened(self) -> None:
+        def loose() -> ssl.SSLContext:
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+            context.check_hostname = False
+            context.verify_mode = ssl.CERT_NONE
+            context.minimum_version = ssl.TLSVersion.TLSv1
+
+            return context
+
+        context = TransportPolicy().client_context(driver_default=loose)
+
+        assert context.verify_mode is ssl.CERT_REQUIRED
+        assert context.check_hostname is True
+        assert context.minimum_version is ssl.TLSVersion.TLSv1_2
 
 
 class TestLocality:

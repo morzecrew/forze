@@ -205,6 +205,24 @@ class TestRealPeers:
         assert payload == {}
         assert CANARY.encode() in peer.received
 
+    async def test_a_floor_alone_keeps_the_anchors_httpx_reads_from_the_environment(
+        self, pki: Pki, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("SSL_CERT_FILE", pki.ca_file)
+
+        with TlsPeer(mode="good", pki=pki) as peer:
+            payload = await oidc_code_exchange(
+                token_endpoint=f"{peer.url}/token",
+                data={"code": CANARY},
+                headers={},
+                provider="Test",
+                error_code="test_exchange_failed",
+                timeout=5,
+                transport_guard=_enforcing(min_tls=TlsFloor.TLS1_3),
+            )
+
+        assert payload == {}
+
     @pytest.mark.parametrize("mode", ["wrong_hostname", "untrusted"])
     async def test_the_code_exchange_sends_nothing_to_a_bad_peer(self, pki: Pki, mode: Any) -> None:
         with TlsPeer(mode=mode, pki=pki) as peer:

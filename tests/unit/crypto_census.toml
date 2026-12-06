@@ -197,7 +197,7 @@ path = "src/forze/application/contracts/transport/policy.py"
 function = "TransportPolicy.client_context"
 primitives = ["ssl.CERT_REQUIRED", "ssl.create_default_context"]
 purpose = "transport"
-algorithm = "ssl.create_default_context(cafile=...), then only tightened: CERT_REQUIRED, check_hostname, minimum_version raised to the policy floor"
+algorithm = "ssl.create_default_context(cafile=ca_file), else the driver's own default context (the system store unless given), then only tightened: CERT_REQUIRED, check_hostname, minimum_version raised to the policy floor"
 strength = "TLS 1.2 minimum by default, 1.3 under min_tls=TLS1_3; certificate and hostname verification"
 protocol_fixed = false
 owner = "forze"
@@ -1465,6 +1465,16 @@ algorithm = "PyJWKClient key lookup by the token's kid"
 strength = "the issuer's published keys"
 protocol_fixed = true
 protocol = "RFC 7517"
+owner = "forze_identity"
+
+[[site]]
+path = "src/forze_identity/oidc/keys.py"
+function = "JwksKeyProvider._require_client"
+primitives = ["ssl.create_default_context"]
+purpose = "transport"
+algorithm = "names the system-store default context, which urllib uses for PyJWKClient, as the base a policy-built JWKS context tightens"
+strength = "the system trust store; certificate and hostname verification"
+protocol_fixed = false
 owner = "forze_identity"
 
 [[site]]

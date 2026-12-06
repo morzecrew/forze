@@ -4,6 +4,7 @@ require_oidc()
 
 # ....................... #
 
+import ssl
 import warnings
 from datetime import timedelta
 from typing import Any, Final, Protocol, final
@@ -158,7 +159,7 @@ class JwksKeyProvider(SigningKeyProviderPort):
             target="forze_identity:jwks",
             guard=self.transport_guard,
             injected=False,
-            cafile=None,
+            driver_default=ssl.create_default_context,
         )
         self._client = _JwksClient(
             ssl_context=context,

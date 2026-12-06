@@ -14,7 +14,6 @@ from typing import Any, Final, cast, final
 from urllib.parse import quote_plus
 
 import attrs
-import certifi
 import httpx
 import jwt
 from pydantic import SecretStr
@@ -359,7 +358,7 @@ class IntrospectionTokenVerifier(TokenVerifierPort):
             target="forze_identity:introspection",
             guard=self.transport_guard or self._bound_guard.peek(),
             injected=self.transport is not None,
-            cafile=certifi.where(),
+            driver_default=httpx.create_ssl_context,
         )
         form, headers = self.config.client_auth.request_parts()
         form["token"] = token

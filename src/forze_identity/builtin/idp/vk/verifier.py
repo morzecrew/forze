@@ -3,7 +3,6 @@
 from typing import cast, final
 
 import attrs
-import certifi
 import httpx
 
 from forze.application.contracts.authn import (
@@ -91,7 +90,7 @@ class VkPublicInfoTokenVerifier(TokenVerifierPort):
             target="forze_identity:vk_public_info",
             guard=self.transport_guard,
             injected=self.transport is not None,
-            cafile=certifi.where(),
+            driver_default=httpx.create_ssl_context,
         )
 
         try:

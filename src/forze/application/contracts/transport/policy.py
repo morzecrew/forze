@@ -1,7 +1,7 @@
 """A deployment's transport floor, and the facts one network leg reports against it."""
 
 import ssl
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from enum import StrEnum
 from ipaddress import ip_address
 from typing import Final, Literal, final
@@ -220,19 +220,26 @@ class TransportPolicy:
 
         return next((leg for leg in self.local if leg.target == target), None)
 
-    def client_context(self, *, driver_cafile: str | None) -> ssl.SSLContext:
+    def client_context(
+        self, *, driver_default: Callable[[], ssl.SSLContext] = ssl.create_default_context
+    ) -> ssl.SSLContext:
         """A new client context, built for one leg and never shared across legs.
 
-        Starts from :func:`ssl.create_default_context` and only tightens it: the chain and the
-        hostname are verified, and the minimum version is raised to :attr:`min_tls` when the
-        default is lower. No module default is changed.
+        Starts from :attr:`ca_file` alone when it is set, else from the driver's own default, and
+        only tightens it: the chain and the hostname are verified, and the minimum version is
+        raised to :attr:`min_tls` when the default is lower. No module default is changed.
 
-        :param driver_cafile: The trust anchors the leg's driver uses by default, so adopting the
-            policy changes none unless :attr:`ca_file` is set. ``None`` uses the system store.
+        :param driver_default: Builds a new context trusting what the leg's driver trusts by
+            default, so adopting the policy changes no anchor unless :attr:`ca_file` is set. The
+            default, :func:`ssl.create_default_context`, is the system store.
         :returns: The context.
         """
 
-        context = ssl.create_default_context(cafile=self.ca_file or driver_cafile)
+        context = (
+            ssl.create_default_context(cafile=self.ca_file)
+            if self.ca_file is not None
+            else driver_default()
+        )
         context.verify_mode = ssl.CERT_REQUIRED
         context.check_hostname = True
         floor = _FLOOR_VERSION[self.min_tls]

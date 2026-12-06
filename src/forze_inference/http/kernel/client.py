@@ -10,7 +10,6 @@ require_inference_http()
 # ....................... #
 
 import attrs
-import certifi
 import httpx
 
 from forze.application.contracts.transport import (
@@ -174,7 +173,9 @@ class InferenceHttpClient(InferenceHttpClientPort):
 
             # On the client rather than a transport, so httpx keeps the environment proxy.
             if not injected and guard.policy.asks_for_context:
-                client_kwargs["verify"] = guard.policy.client_context(driver_cafile=certifi.where())
+                client_kwargs["verify"] = guard.policy.client_context(
+                    driver_default=httpx.create_ssl_context
+                )
 
             used = transport_factory() if transport_factory is not None else transport
             taken = True

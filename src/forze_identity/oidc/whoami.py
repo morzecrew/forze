@@ -11,7 +11,6 @@ from datetime import datetime, timedelta
 from typing import Any, Final, Literal, cast, final
 
 import attrs
-import certifi
 import httpx
 
 from forze.application.contracts.authn import (
@@ -253,7 +252,7 @@ class WhoamiSessionVerifier(TokenVerifierPort):
                     target="forze_identity:whoami",
                     guard=self.transport_guard or self._bound_guard.peek(),
                     injected=self.transport is not None,
-                    cafile=certifi.where(),
+                    driver_default=httpx.create_ssl_context,
                 )
                 or True,
             ) as client:

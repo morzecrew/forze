@@ -77,7 +77,9 @@ another package is not judged yet, so `enforce` covers the packages above only.
   carries it. A request or redirect that leaves an admitted base URL is judged as its own leg.
 - **Undetermined:** an `https` leg over an httpx transport you injected, which forze did not build.
 - **Passes with:** `https://`.
-- **Trust roots:** certifi's bundle for httpx legs; the system's store for JWKS fetches.
+- **Trust roots:** what httpx trusts, `SSL_CERT_FILE` or `SSL_CERT_DIR` and then certifi's
+  bundle, for httpx legs; the system's store for JWKS fetches. A policy-built context keeps
+  them unless the policy names a `ca_file`.
 - **Policy fills:** `ca_file` or a TLS 1.3 floor builds the verifying context for each client
   forze builds. Environment proxies still apply.
 
