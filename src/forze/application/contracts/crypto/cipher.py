@@ -40,17 +40,20 @@ if TYPE_CHECKING:
 def key_backend_evidence(kms: KeyManagementPort) -> tuple[CryptoEvidence, ...]:
     """The crypto evidence *kms* reports, for a component that holds it to pass on.
 
-    A backend that reports nothing gets a **presence** record instead: ``crypto.kms``,
-    ``key_wrap``, its class name and the ``unobservable`` limitation, so it reads ``unknown``
-    under every requirement it matches, never ``pass`` or ``not_applicable``.
+    A backend that reports no ``key_wrap`` record, nothing at all included, also gets a
+    **presence** record: ``crypto.kms``, ``key_wrap``, its class name and the ``unobservable``
+    limitation, so it reads ``unknown`` under every requirement it matches, never ``pass`` or
+    ``not_applicable``.
     """
 
     report = getattr(kms, "crypto_evidence", None)
+    records = tuple(report()) if inspect.ismethod(report) else ()
 
-    if inspect.ismethod(report):
-        return tuple(report())
+    if any(record.purpose == CryptoPurpose.KEY_WRAP for record in records):
+        return records
 
     return (
+        *records,
         CryptoEvidence(
             component=KeyManagementDepKey.name,
             purpose=CryptoPurpose.KEY_WRAP,

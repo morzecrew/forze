@@ -54,6 +54,27 @@ class _CallableField(_SilentBackend):
         self.crypto_evidence = lambda: ()
 
 
+class _ReportsNoRecord(_SilentBackend):
+    """A backend whose ``crypto_evidence`` is a method that returns no record."""
+
+    def crypto_evidence(self) -> tuple[CryptoEvidence, ...]:
+        return ()
+
+
+class _OnlySigns(_SilentBackend):
+    """A backend that reports a signing key and nothing about key wrapping."""
+
+    def crypto_evidence(self) -> tuple[CryptoEvidence, ...]:
+        return (
+            CryptoEvidence(
+                component="crypto.kms/sign",
+                purpose=CryptoPurpose.SIGNATURE,
+                implementation="app",
+                parameters={"key": 64},
+            ),
+        )
+
+
 class _AlsoSigns(_SilentBackend):
     """A backend that reports a signing key beside its key wrapping, each with a size."""
 
@@ -140,7 +161,11 @@ def test_the_backend_s_records_follow_the_keyring_s_own() -> None:
     assert dict(records[0].parameters) == {"key": 32}
 
 
-@pytest.mark.parametrize("backend", [_SilentBackend, _CallableField], ids=["silent", "field"])
+@pytest.mark.parametrize(
+    "backend",
+    [_SilentBackend, _CallableField, _ReportsNoRecord],
+    ids=["silent", "field", "no-record"],
+)
 def test_a_backend_that_reports_nothing_is_reported_present_and_unobservable(
     backend: type[_SilentBackend],
 ) -> None:
@@ -169,3 +194,16 @@ def test_data_key_sizes_come_from_the_backend_s_key_wrap_records_only() -> None:
         for r in records
         if r.purpose is CryptoPurpose.AEAD_STORAGE
     ] == [("crypto.keyring/fzev1", {"key": 32}), ("crypto.keyring/fzec1", {"key": 32})]
+
+
+def test_a_backend_reporting_no_key_wrap_record_is_reported_present_beside_its_records() -> None:
+    *own, signing, presence = _keyring(_OnlySigns()).crypto_evidence()
+
+    assert (signing.component, signing.purpose) == ("crypto.kms/sign", CryptoPurpose.SIGNATURE)
+    assert (presence.component, presence.purpose, presence.limitations) == (
+        "crypto.kms",
+        CryptoPurpose.KEY_WRAP,
+        frozenset({"unobservable"}),
+    )
+    # A size of another purpose is no data-key size.
+    assert [dict(r.parameters) for r in own] == [{}, {}]
