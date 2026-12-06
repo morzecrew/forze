@@ -31,7 +31,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **`Keyring.decrypt_unscoped` opens an envelope for a decoder with no scope to name,** such as the Temporal payload codec, which now uses it. Four keyring counters join the metrics: `forze.crypto.budget_rotations`, `fenced_fills`, `unscoped_decrypts` and `revocations`.
 
-- **`DataKeyBudget` bounds a keyring's sealing and opening apart.** Pass it as `CryptoDepsModule(budget=...)`: `encrypt_max_uses` and `encrypt_ttl` retire an active data key; `decrypt_ttl` bounds opened keys. Defaults are unchanged; `max_dek_messages` and `dek_ttl_seconds` stay as aliases, refused beside `budget`.
+- **`DataKeyBudget` bounds a keyring's sealing and opening apart.** Pass it as `CryptoDepsModule(budget=...)`: `encrypt_max_uses` and `encrypt_ttl` retire an active key; `decrypt_ttl` bounds opened keys. Defaults stay; so do the `max_dek_messages` and `dek_ttl_seconds` aliases, refused beside `budget` unless default.
 
 - **`DataKeyBudget(encrypt_max_bytes=...)` bounds the plaintext one data key seals.** A seal that would pass the bound takes a fresh key, readied by the write's warm, and a single value longer than it is refused with `core.crypto.value_over_budget` before any KMS call. No bound by default.
 

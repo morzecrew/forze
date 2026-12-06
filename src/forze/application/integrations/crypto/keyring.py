@@ -154,6 +154,14 @@ def _stream_over_budget(limit: int) -> Exception:
     )
 
 
+def _budget_and_alias() -> Exception:
+    return exc.configuration(
+        "Keyring takes a budget or its aliases (max_dek_messages, dek_ttl_seconds), "
+        "not both: set the values on the DataKeyBudget",
+        code="core.crypto.budget_and_alias",
+    )
+
+
 def _purged() -> Exception:
     return exc.unavailable(
         "The keyring's cache lost this pre-pass's keys again (a purge, a revoke or a TTL) "
@@ -589,11 +597,7 @@ class Keyring:
             self._budget = _alias_budget(self._max_dek_messages, self._dek_ttl_seconds)
 
         elif self._max_dek_messages is not None or self._dek_ttl_seconds is not None:
-            raise exc.configuration(
-                "Keyring takes a budget or its aliases (max_dek_messages, dek_ttl_seconds), "
-                "not both: set the values on the DataKeyBudget",
-                code="core.crypto.budget_and_alias",
-            )
+            raise _budget_and_alias()
 
         else:
             self._budget = self._budget_given
@@ -629,20 +633,39 @@ class Keyring:
 
     @property
     def max_dek_messages(self) -> int:
-        """Seals per active data key: :attr:`DataKeyBudget.encrypt_max_uses`."""
+        """Seals per active data key: :attr:`DataKeyBudget.encrypt_max_uses`. Setting it
+        rebuilds the budget the aliases describe, and refuses on a keyring given a budget."""
 
         return self._budget.encrypt_max_uses
+
+    @max_dek_messages.setter
+    def max_dek_messages(self, value: int) -> None:
+        self._set_aliases(value, self._dek_ttl_seconds)
 
     # ....................... #
 
     @property
     def dek_ttl_seconds(self) -> float | None:
         """The longest a cached data key stays live, in seconds: the longer of the budget's two
-        TTLs, or ``None`` when either path has none."""
+        TTLs, or ``None`` when either path has none. Setting it sets both TTLs, as
+        :attr:`max_dek_messages` sets the use bound."""
 
         longest = self._longest_ttl()
 
         return None if longest is None else longest.total_seconds()
+
+    @dek_ttl_seconds.setter
+    def dek_ttl_seconds(self, value: float | None) -> None:
+        self._set_aliases(self._max_dek_messages, value)
+
+    # ....................... #
+
+    def _set_aliases(self, max_dek_messages: int | None, dek_ttl_seconds: float | None) -> None:
+        if self._budget_given is not None:
+            raise _budget_and_alias()
+
+        self._max_dek_messages, self._dek_ttl_seconds = max_dek_messages, dek_ttl_seconds
+        self._budget = _alias_budget(max_dek_messages, dek_ttl_seconds)
 
     # ....................... #
 

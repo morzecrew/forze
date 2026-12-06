@@ -113,3 +113,27 @@ def test_a_budget_and_an_alias_together_are_refused_when_the_deps_are_built() ->
         module()
 
     assert refused.value.code == "core.crypto.budget_and_alias"
+
+
+def test_the_use_alias_reads_its_default_and_only_another_value_conflicts_with_a_budget() -> None:
+    budget = DataKeyBudget(encrypt_max_uses=9)
+    beside = CryptoDepsModule(
+        kms=MockKeyManagement(),
+        directory=StaticKeyDirectory(KeyRef(key_id="cmk")),
+        budget=budget,
+        max_dek_messages=1 << 20,  # the default, which cannot be told from unset
+    )
+    conflicting = CryptoDepsModule(
+        kms=MockKeyManagement(),
+        directory=StaticKeyDirectory(KeyRef(key_id="cmk")),
+        budget=budget,
+        max_dek_messages=5,
+    )
+
+    assert _module().max_dek_messages == 1 << 20
+    assert context_from_modules(beside).deps.provide(KeyringDepKey).budget is budget
+
+    with pytest.raises(CoreException) as refused:
+        conflicting()
+
+    assert refused.value.code == "core.crypto.budget_and_alias"

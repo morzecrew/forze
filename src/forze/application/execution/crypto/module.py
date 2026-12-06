@@ -56,10 +56,12 @@ class CryptoDepsModule:
     """How far the keyring may use one data key, sealing and opening apart (see
     :class:`DataKeyBudget`). ``None`` keeps the keyring's defaults: ``2**20`` seals per
     active data key and no TTL, so a KEK rotation or revocation reaches cached keys only
-    at their use bound, eviction or a restart. Refused together with either alias below."""
+    at their use bound, eviction or a restart. Refused together with either alias below set
+    to anything but its default."""
 
-    max_dek_messages: int | None = None
-    """Alias forwarded to the keyring: sets :attr:`DataKeyBudget.encrypt_max_uses`."""
+    max_dek_messages: int = 1 << 20
+    """Alias forwarded to the keyring: sets :attr:`DataKeyBudget.encrypt_max_uses`. Its
+    default is the budget's own and is not forwarded, so it stands beside a budget."""
 
     dek_ttl_seconds: float | None = None
     """Alias forwarded to the keyring: sets both TTLs of the budget, in seconds."""
@@ -118,7 +120,11 @@ class CryptoDepsModule:
             aead=self.aead,
             directory=self.directory,
             budget=self.budget,
-            max_dek_messages=self.max_dek_messages,
+            max_dek_messages=(
+                None
+                if self.max_dek_messages == DataKeyBudget().encrypt_max_uses
+                else self.max_dek_messages
+            ),
             decrypt_cache_max=self.decrypt_cache_max,
             enc_cache_max=self.enc_cache_max,
             dek_ttl_seconds=self.dek_ttl_seconds,

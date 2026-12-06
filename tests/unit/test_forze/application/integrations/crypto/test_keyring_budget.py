@@ -244,6 +244,33 @@ def test_the_aliases_read_back_from_the_budget() -> None:
     assert _ring(max_dek_messages=3).budget == _budget(encrypt_max_uses=3)
 
 
+async def test_the_aliases_set_after_construction_rebuild_the_budget() -> None:
+    ring = _ring()
+
+    ring.max_dek_messages = 2
+    ring.dek_ttl_seconds = 30.0
+    assert ring.budget == _budget(encrypt_max_uses=2, encrypt_ttl=30, decrypt_ttl=30)
+    assert (ring.max_dek_messages, ring.dek_ttl_seconds) == (2, 30.0)
+
+    sealed = [await ring.encrypt(b"v", tenant=None) for _ in range(3)]
+    assert len({unpack_envelope(blob).wrapped_dek for blob in sealed}) == 2
+
+    ring.dek_ttl_seconds = None
+    assert ring.budget == _budget(encrypt_max_uses=2)
+
+
+@pytest.mark.parametrize("alias", [("max_dek_messages", 5), ("dek_ttl_seconds", 5.0)], ids=["uses", "ttl"])
+def test_an_alias_set_on_a_keyring_given_a_budget_is_refused(alias: tuple[str, Any]) -> None:
+    given = DataKeyBudget(encrypt_max_bytes=64)
+    ring = _ring(budget=given)
+
+    with pytest.raises(CoreException) as refused:
+        setattr(ring, *alias)
+
+    assert refused.value.code == "core.crypto.budget_and_alias"
+    assert ring.budget is given
+
+
 @pytest.mark.parametrize("alias", [{"max_dek_messages": 5}, {"dek_ttl_seconds": 5.0}], ids=["uses", "ttl"])
 def test_a_budget_and_an_alias_together_are_refused(alias: dict[str, Any]) -> None:
     with pytest.raises(CoreException) as refused:

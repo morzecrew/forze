@@ -36,8 +36,8 @@ values together fit one DEK never fails at the rotation; the backend is asked fo
 DEK a write or more early. A stream takes a DEK of its own, and
 `stream_max_chunks` refuses one at the chunk past it with the same code. `decrypt_ttl`
 bounds how long an unwrapped DEK, and each scope's resolved key, stays cached. Pass it as `CryptoDepsModule(budget=DataKeyBudget(...))`.
-`max_dek_messages` and `dek_ttl_seconds` remain as shorthands, and either one beside
-`budget` is refused.
+`max_dek_messages` and `dek_ttl_seconds` remain as shorthands, and either one set to
+anything but its default beside `budget` is refused.
 
 A cached key answers only to what it was resolved under. Sealing reuses a key for
 the same key id and version, so a directory that repoints the version takes effect
