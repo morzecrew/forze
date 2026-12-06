@@ -30,6 +30,9 @@ _STOCK_SESSION_FROM = (3, 9)
 of ``aiobotocore`` 2.13 through 3.7.
 """
 
+_UNSUPPORTED = (3, 8)
+"""The ``aiobotocore`` release line neither session serves."""
+
 _PROXY_HOOK = "_update_proxy_auth_header_and_build_proxy_req"
 """The aiohttp connector method :class:`_ProxyTLSConnector` overrides, present from aiohttp 3.13.3."""
 
@@ -190,11 +193,18 @@ def http_session_cls() -> type[AIOHTTPSession]:
 
     :returns: :class:`VerifyingAIOHTTPSession`, or the stock ``AIOHTTPSession`` from the
         release :data:`_STOCK_SESSION_FROM` names.
+    :raises CoreException: ``configuration`` on ``aiobotocore`` 3.8.
     """
 
     installed = tuple(int(part) for part in aiobotocore.__version__.split(".")[:2])
 
     if installed >= _STOCK_SESSION_FROM:
         return AIOHTTPSession
+
+    if installed == _UNSUPPORTED:
+        raise exc.configuration(
+            "The AWS clients do not support aiobotocore 3.8; install 3.9 or later",
+            code="aws_http_session_unsupported",
+        )
 
     return VerifyingAIOHTTPSession

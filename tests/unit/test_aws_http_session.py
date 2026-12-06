@@ -472,6 +472,19 @@ def test_the_stock_session_takes_over_from_aiobotocore_3_9(
     assert module.http_session_cls() is expected
 
 
+@pytest.mark.parametrize("version", ["3.8.0", "3.8.2"])
+def test_aiobotocore_3_8_is_refused(
+    module: ModuleType, monkeypatch: pytest.MonkeyPatch, version: str
+) -> None:
+    monkeypatch.setattr(module.aiobotocore, "__version__", version)
+
+    with pytest.raises(CoreException) as caught:
+        module.http_session_cls()
+
+    assert caught.value.kind is ExceptionKind.CONFIGURATION
+    assert "aiobotocore 3.8" in caught.value.summary
+
+
 @pytest.mark.parametrize(
     ("config", "session_module"),
     [
