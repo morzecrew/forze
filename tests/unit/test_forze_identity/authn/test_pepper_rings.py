@@ -337,6 +337,15 @@ def test_a_digest_moved_to_another_tag_does_not_verify() -> None:
         assert not verify(f"p1:{digest}")
 
 
+@pytest.mark.parametrize("stored", ["p1:\u00e9", "\u00e9", "p2:\ud800", "p1:"])
+def test_a_malformed_stored_digest_does_not_verify(stored: str) -> None:
+    # A stored value that is not hex under a configured tag reads as a mismatch, never raises.
+    ring = _rotating()
+
+    for verify in _verifiers(ring):
+        assert not verify(stored)
+
+
 def test_a_digest_moves_between_bare_and_tagged_only_where_one_secret_made_both() -> None:
     # Naming the secret in use: the unnamed pepper and "p1" share it, so one HMAC made both
     # forms, and a digest moved between them still verifies. Distinct secrets never do.

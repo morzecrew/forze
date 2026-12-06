@@ -163,7 +163,13 @@ class PepperRing:
 
         pepper = self.pepper_for(digest)
 
-        return pepper is not None and hmac.compare_digest(pepper.stored(mac(pepper.secret)), digest)
+        if pepper is None:
+            return False
+
+        # Compared as bytes: a stored value that is not ASCII is a mismatch, not a TypeError.
+        expected = pepper.stored(mac(pepper.secret)).encode()
+
+        return hmac.compare_digest(expected, digest.encode("utf-8", "surrogatepass"))
 
 
 def match_digests(digests: Sequence[str]) -> str | list[str]:

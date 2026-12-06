@@ -14566,7 +14566,7 @@ vectors captured by running that code, and every lookup with one candidate queri
 it did. Rows written the old way are read back through the new code on mock documents and on
 Postgres.
 
-**Drift count: 1.** Ten entries, D-770 to D-779: six `spec-gap`, three `discovery`, one `drift`.
+**Drift count: 1.** Twelve entries, D-770 to D-781: eight `spec-gap`, three `discovery`, one `drift`; D-780 and D-781 came from a review of the PR.
 The drift is row 7's two session candidates per pepper: the unbound digest is tried only under
 the unnamed pepper, because no release wrote one under a named pepper (D-770). D-774 records the
 break the feature commit is marked for: a `*_pepper` field reads back as a ring, and a short
@@ -14757,6 +14757,33 @@ staged ring of D-778.
 - **Class:** `discovery`; departs row 8 for refresh tokens only.
 - **Proposed row:** amend row 8: for refresh tokens, the safe time is `expires_in` plus the
   session purge retention.
+
+## D-780 — A stored digest that is not ASCII is a mismatch
+
+- **Touches:** row 7 (`ASSUMED`): "comparison picks the pepper by tag"; D-776's one constant-time
+  comparison.
+- **Built:** `PepperRing.verify` compares the expected and stored digests as bytes, the stored one
+  encoded with `surrogatepass`. `hmac.compare_digest` refuses `str` operands that are not ASCII
+  with `TypeError`, so a malformed stored value under a configured tag stopped a recovery-code
+  consume instead of reading as a mismatch.
+- **Evidence:** `test_pepper_rings.py::test_a_malformed_stored_digest_does_not_verify` (`p1:é`,
+  `é`, a lone surrogate under `p2`, an empty hex part), red before the change.
+  `test_second_factor_mock_store.py::test_a_found_challenge_is_compared_in_constant_time` now
+  spies on the bytes it compares. Raised by a review of the PR.
+- **Class:** `spec-gap`.
+- **Proposed row:** none.
+
+## D-781 — The session count runs until the purge, not until expiry
+
+- **Touches:** row 8 and D-779; §5.2's countable tags.
+- **Built:** the authn page's Postgres count of sessions under a pepper counts every row under its
+  tag. It filtered to live rows (`revoked_at IS NULL AND expires_at > now()`), so it reached zero
+  while rotated and expired rows that reuse detection still reads were stored, which is the
+  window D-779 keeps the pepper for.
+- **Evidence:** the docs; `test_pg_pepper_rings.py` already counts by tag alone. Raised by a
+  review of the PR.
+- **Class:** `spec-gap`.
+- **Proposed row:** folds into D-779's amendment of row 8.
 
 ## Close-out: `LOCKED` rows
 
