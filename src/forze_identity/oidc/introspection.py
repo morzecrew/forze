@@ -14,6 +14,7 @@ from typing import Any, Final, cast, final
 from urllib.parse import quote_plus
 
 import attrs
+import certifi
 import httpx
 import jwt
 from pydantic import SecretStr
@@ -24,11 +25,13 @@ from forze.application.contracts.authn import (
     TokenVerifierPort,
     VerifiedAssertion,
 )
+from forze.application.contracts.transport import TransportGuard, transport_guard_of
 from forze.application.execution import ExecutionContext
 from forze.base.exceptions import exc
-from forze.base.primitives import secure_token_urlsafe, utcnow
+from forze.base.primitives import OnceCell, secure_token_urlsafe, utcnow
 from forze.base.validators import require_bool_flags
 
+from .._transport import admit_url
 from ._cache import TokenCache
 from .claims import OidcClaimMapper
 from .discovery import require_https, require_timeout
@@ -295,6 +298,14 @@ class IntrospectionTokenVerifier(TokenVerifierPort):
     transport: httpx.AsyncBaseTransport | None = attrs.field(default=None, eq=False)
     """Optional httpx transport override (inject :class:`httpx.MockTransport` in tests)."""
 
+    transport_guard: TransportGuard | None = attrs.field(default=None, eq=False)
+    """The guard the leg is admitted with. ``None`` takes the one a factory binds with
+    :meth:`bind_transport_guard`, else reports and never refuses."""
+
+    _bound_guard: OnceCell[TransportGuard] = attrs.field(
+        factory=OnceCell, init=False, eq=False, repr=False
+    )
+
     cache: TokenCache = attrs.field(
         eq=False,
         repr=False,
@@ -335,7 +346,21 @@ class IntrospectionTokenVerifier(TokenVerifierPort):
 
     # ....................... #
 
+    def bind_transport_guard(self, guard: TransportGuard) -> None:
+        """Admit legs with *guard* unless one was given at construction."""
+
+        self._bound_guard.set(guard)
+
+    # ....................... #
+
     async def _introspect(self, token: str) -> dict[str, Any]:
+        verify = admit_url(
+            self.config.endpoint,
+            target="forze_identity:introspection",
+            guard=self.transport_guard or self._bound_guard.peek(),
+            injected=self.transport is not None,
+            cafile=certifi.where(),
+        )
         form, headers = self.config.client_auth.request_parts()
         form["token"] = token
         headers["Accept"] = "application/json"
@@ -346,6 +371,7 @@ class IntrospectionTokenVerifier(TokenVerifierPort):
             async with httpx.AsyncClient(
                 timeout=self.config.timeout,
                 transport=self.transport,
+                verify=verify or True,
             ) as client:
                 response = await client.post(self.config.endpoint, data=form, headers=headers)
 
@@ -481,5 +507,7 @@ class ConfigurableIntrospectionVerifier:
         ctx: ExecutionContext,
         spec: AuthnSpec,
     ) -> TokenVerifierPort:
-        _ = ctx, spec
+        _ = spec
+        self._verifier.bind_transport_guard(transport_guard_of(ctx.deps))
+
         return self._verifier

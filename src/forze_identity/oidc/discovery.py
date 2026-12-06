@@ -17,9 +17,13 @@ from typing import Any, cast, final
 from urllib.parse import urlsplit
 
 import attrs
+import certifi
 import httpx
 
+from forze.application.contracts.transport import TransportGuard
 from forze.base.exceptions import exc
+
+from .._transport import admit_url
 
 # ----------------------- #
 
@@ -145,6 +149,7 @@ async def fetch_oidc_configuration(
     *,
     timeout: float = 10.0,
     transport: httpx.AsyncBaseTransport | None = None,
+    transport_guard: TransportGuard | None = None,
 ) -> OidcProviderMetadata:
     """Fetch and validate ``{issuer}/.well-known/openid-configuration``.
 
@@ -159,6 +164,8 @@ async def fetch_oidc_configuration(
     :param issuer: The issuer URL exactly as tokens carry it in ``iss``.
     :param timeout: Request timeout in seconds.
     :param transport: Optional httpx transport (inject :class:`httpx.MockTransport` in tests).
+    :param transport_guard: The guard the leg is admitted with, under
+        ``forze_identity:oidc_discovery``, before anything connects; ``None`` reports.
     :returns: The validated metadata.
     :raises CoreException: ``infrastructure`` (``oidc_discovery_unavailable``) when the
         request fails in transport; ``configuration`` when the issuer is not https, the
@@ -178,8 +185,18 @@ async def fetch_oidc_configuration(
     # OIDC Discovery §4: a terminating "/" is removed before appending the well-known path.
     url = issuer.rstrip("/") + "/.well-known/openid-configuration"
 
+    verify = admit_url(
+        url,
+        target="forze_identity:oidc_discovery",
+        guard=transport_guard,
+        injected=transport is not None,
+        cafile=certifi.where(),
+    )
+
     try:
-        async with httpx.AsyncClient(timeout=timeout, transport=transport) as client:
+        async with httpx.AsyncClient(
+            timeout=timeout, transport=transport, verify=verify or True
+        ) as client:
             response = await client.get(url, headers={"Accept": "application/json"})
 
     except httpx.HTTPError as e:

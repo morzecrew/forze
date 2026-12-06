@@ -4,6 +4,7 @@ from typing import final
 
 import attrs
 
+from forze.application.contracts.transport import TransportGuard
 from forze.base.exceptions import exc
 from forze.base.primitives import JsonDict
 from forze_identity.oidc import verify_id_token_nonce
@@ -74,6 +75,7 @@ async def exchange_authorization_code(
     redirect_uri: str | None = None,
     expected_nonce: str | None = None,
     timeout: float = 10.0,
+    transport_guard: TransportGuard | None = None,
 ) -> TelegramTokenResponse:
     """Exchange an authorization code for tokens (PKCE + Basic client auth).
 
@@ -101,6 +103,7 @@ async def exchange_authorization_code(
         provider="Telegram",
         error_code="telegram_token_exchange_failed",
         timeout=timeout,
+        transport_guard=transport_guard,
     )
 
     response = _parse_token_response(payload)

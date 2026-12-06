@@ -30,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`Keyring.revoke()` drops every cached key and stops work in flight.** A stream, ranged read or decrypt snapshot raises `core.crypto.key_revoked` at its next chunk or open; `purge()` lets it finish. Register it with `kms.on_lock(keyring.revoke)`; a forked child starts revoked.
 
 - **A transport floor judges each outbound leg where its client is created, in report mode.** `ProductionPosture(transport=TransportPolicy(...))` declares it; a finding warns once per target. `enforce=True` refuses in production with `core.transport.refused`; `Exempt` a target or declare a sidecar with `LocalLeg`.
+- **HTTP, identity provider and served-model legs meet the transport floor.** Each httpx and JWKS leg is admitted before it connects, as is a request or redirect leaving an admitted base URL. A policy `ca_file` or TLS 1.3 floor builds the verifying context; environment proxies still apply.
 
 - **`Keyring.decrypt_unscoped` opens an envelope for a decoder with no scope to name,** such as the Temporal payload codec, which now uses it. Four keyring counters join the metrics: `forze.crypto.budget_rotations`, `fenced_fills`, `unscoped_decrypts` and `revocations`.
 

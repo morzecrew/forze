@@ -9,6 +9,7 @@ import attrs
 import httpx
 
 from forze.application.contracts.authn import AuthnSpec, TokenVerifierPort
+from forze.application.contracts.transport import TransportGuard, transport_guard_of
 from forze.application.execution import ExecutionContext
 from forze.base.exceptions import exc
 from forze.base.validators import require_bool_flags
@@ -144,6 +145,7 @@ class OidcIdpPreset:
         audience: str | Sequence[str],
         timeout: float = 10.0,
         transport: httpx.AsyncBaseTransport | None = None,
+        transport_guard: TransportGuard | None = None,
         **overrides: Any,
     ) -> Self:
         """Build a preset from the issuer's discovery document.
@@ -157,12 +159,15 @@ class OidcIdpPreset:
         :param audience: Required ``aud`` value(s).
         :param timeout: Discovery request timeout in seconds.
         :param transport: Optional httpx transport (inject a mock in tests).
+        :param transport_guard: The guard the discovery leg is admitted with; ``None`` reports.
         :param overrides: Further preset fields.
         :returns: The preset.
         :raises CoreException: When discovery fails or the document is refused.
         """
 
-        metadata = await fetch_oidc_configuration(issuer, timeout=timeout, transport=transport)
+        metadata = await fetch_oidc_configuration(
+            issuer, timeout=timeout, transport=transport, transport_guard=transport_guard
+        )
 
         return cls(
             issuer=metadata.issuer,
@@ -227,5 +232,10 @@ class ConfigurableOidcIdpVerifier:
         ctx: ExecutionContext,
         spec: AuthnSpec,
     ) -> TokenVerifierPort:
-        _ = ctx, spec
+        _ = spec
+        provider = self._verifier.key_provider
+
+        if isinstance(provider, JwksKeyProvider) and provider.transport_guard is None:
+            provider.transport_guard = transport_guard_of(ctx.deps)
+
         return self._verifier
