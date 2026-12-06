@@ -17328,7 +17328,11 @@ default but not the same object put its empty policy first; a test was added, it
 the branch for a host a service file may set left only a DSN with an explicitly empty `hostaddr`
 to tell it apart; a test was added (`test(postgres): pin an empty address under a service as
 undetermined`) and the break then failed it. Judging a repeated guard twice is equivalent: the
-same guard refuses the same leg, and logs each finding once per target and rule (D-902).
+same guard refuses the same leg, and logs each finding once per target and rule (D-902). With
+guards compared by value, the two breaks that admit with the first guard alone survived a rerun of
+all 27: the tests' client guard equalled the default and was dropped, leaving the scope's first. A
+reporting client guard was added (`test: pin both guards on a pending credential the client also
+guards`), and both breaks then failed it.
 
 ## D-900 — The runtime binds the guard only from its posture
 
@@ -17990,7 +17994,9 @@ same guard refuses the same leg, and logs each finding once per target and rule 
   `test_a_client_opened_without_a_guard_leaves_the_rotation_check_the_bound_one` in the MongoDB and
   Postgres floor suites (both failed before the fix),
   `test_postgres_transport_floor.py::TestWhereItIsAdmitted::test_the_verify_connection_takes_the_scope_s_policy_over_a_default_guard`
-  (failed before the second commit).
+  (failed before the second commit), and the `reporting` case of
+  `test_apply_judges_the_pending_leg_before_the_password_changes` in both suites, where the
+  client's own guard is not the default.
 - **Class:** `drift`.
 - **Proposed row:** none.
 
