@@ -17268,24 +17268,23 @@ four builds departed from them and were fixed on the branch to match (D-904, D-9
 and no row was changed. Of the `OPEN` rows, row 24 is settled here (D-925); rows 8, 18
 and 19 are left open, each with an entry saying why (D-926 to D-928).
 
-**Drift count: 5.** Thirty-three entries, D-900 to D-928 and D-947 to D-950 (D-930 to D-946 are
-Unit 77's): twenty-two `spec-gap`, six `discovery`, five `drift`. The first drift is the undetermined rule skipping every loopback and Unix leg, so a
-local leg that is TLS with an unknown chain, hostname check or floor met the floor, against rows 1
-and 12; it was found in a pass over the guard while writing this log and fixed on the branch
-(D-904). The other four were raised by a review of the branch and fixed on it. The MongoDB reader
-split a connection string on the first `/` where pymongo splits on the first `?`, so an SRV
-string's `tls=false` or `tlsInsecure=true` went unread and was admitted (D-947), and a host with
-a port and a query failed to parse in report mode (D-948). The libpq reader folded a host list
-into one channel, so a loopback first address hid a remote host and a socket beside a remote host
-read as encrypted (D-949). A policy-built httpx context dropped the `SSL_CERT_FILE` or
-`SSL_CERT_DIR` httpx trusts (D-950).
-The discoveries are libraries that do not behave as §5.4 assumed: httpx keeps the environment's
-proxies when the context goes on the client (D-909), pymongo opens a CA file when it validates
-options (D-919), redis-py adds a CA file to the system's roots (D-921), and aiobotocore refuses
-the `ssl_context` connector argument §5.4 names (D-922), plus a deptry gate (D-912) and the
-inference endpoint shape (D-924). One behaviour change ships with P1: a Postgres connection
-string that does not parse is refused when the client initializes, with `postgres_dsn_invalid`
-and without its text (D-915).
+**Drift count: 5.** Thirty-three entries, D-900 to D-928 and D-947 to D-950 (D-930 to D-946 are Unit
+77's): twenty-two `spec-gap`, six `discovery`, five `drift`. The first drift is the undetermined
+rule skipping every loopback and Unix leg, so a local leg that is TLS with an unknown chain,
+hostname check or floor met the floor, against rows 1 and 12; it was found in a pass over the guard
+while writing this log and fixed on the branch (D-904). The other four were raised by a review of
+the branch and fixed on it. The MongoDB reader split a connection string on the first `/` where
+pymongo splits on the first `?`, so an SRV string's `tls=false` or `tlsInsecure=true` went unread
+and was admitted (D-947), and a host with a port and a query failed to parse in report mode (D-948).
+The libpq reader folded a host list into one channel, so a loopback first address hid a remote host
+and a socket beside a remote host read as encrypted (D-949). A policy-built httpx context dropped
+the `SSL_CERT_FILE` or `SSL_CERT_DIR` httpx trusts (D-950). The discoveries are libraries that do
+not behave as §5.4 assumed: httpx keeps the environment's proxies when the context goes on the
+client (D-909), pymongo opens a CA file when it validates options (D-919), redis-py adds a CA file
+to the system's roots (D-921), and aiobotocore refuses the `ssl_context` connector argument §5.4
+names (D-922), plus a deptry gate (D-912) and the inference endpoint shape (D-924). One behaviour
+change ships with P1: a Postgres connection string that does not parse is refused when the client
+initializes, with `postgres_dsn_invalid` and without its text (D-915).
 
 110 deliberate breaks ran against the committed branch, one per check. 106 failed a test. Four
 survived. Three were branches of `HttpDepsModule` and `HttpClient` with no test (a custom
@@ -17295,11 +17294,13 @@ redis-py's `parse_url`, which raises for any other scheme, so the check was remo
 D-904 added one more break, which failed its test.
 
 The review fixes added twenty breaks. Eleven failed a test at once. Nine survived: a loopback host
-whose `hostaddr` a service file may set, and eight sites where a policy context could start from
-the system store instead of httpx's default. Tests were added (`32d4320bc`, `6ae5da0a2`) and each
-of the nine then failed one. The 54 earlier breaks of the HTTP, identity, Postgres and MongoDB
-adapters ran again after the fixes: 51 failed a test, and three no longer apply, since the code
-they broke was replaced by the per-host reading, whose own breaks are among the twenty.
+whose `hostaddr` a service file may set, and eight sites where a policy context could start from the
+system store instead of httpx's default. Tests were added (`test(postgres): pin a service file's
+hostaddr behind a loopback host`, `test(http): pin httpx's default as the base of each policy
+context`) and each of the nine then failed one. The 54 earlier breaks of the HTTP, identity,
+Postgres and MongoDB adapters ran again after the fixes: 51 failed a test, and three no longer
+apply, since the code they broke was replaced by the per-host reading, whose own breaks are among
+the twenty.
 
 ## D-900 — The runtime binds the guard only from its posture
 
@@ -17359,9 +17360,10 @@ they broke was replaced by the per-host reading, whose own breaks are among the 
   fact is never a pass.
 - **Built:** the first build applied `transport security undetermined` to tcp legs only, so a
   loopback `rediss` leg with a verify flag (chain unknown) had no finding at all. Fixed in
-  `b8bcbd50a`: a local leg that is TLS is held to the same facts as any other, and only one that
-  may be plaintext is left to the declaration (D-903). The Postgres integration leg on loopback
-  now expects `sslmode=require` to report both its rules.
+  `fix(core): find a local TLS leg with an unknown fact undetermined`: a local leg that is TLS is
+  held to the same facts as any other, and only one that may be plaintext is left to the declaration
+  (D-903). The Postgres integration leg on loopback now expects `sslmode=require` to report both its
+  rules.
 - **Evidence:** `test_transport_guard.py::TestFindings::test_a_local_tls_leg_with_an_unknown_fact_is_undetermined`
   (six cases, all failing before the fix);
   `tests/integration/test_forze_postgres/test_postgres_tls_floor.py::test_require_is_reported_and_still_connects`;
@@ -17559,9 +17561,10 @@ they broke was replaced by the per-host reading, whose own breaks are among the 
 ## D-920 — A TLS option turns pymongo's TLS on
 
 - **Touches:** §5.4's pymongo row (`tls`/`ssl`, `mongodb+srv`).
-- **Built:** without `tls`, pymongo turns TLS on when a TLS file option is set or a TLS flag is
-  set to false. The first build read such a string as plaintext and skipped its CA fill; found
-  while writing the transport page and fixed in `4c8cba522`.
+- **Built:** without `tls`, pymongo turns TLS on when a TLS file option is set or a TLS flag is set
+  to false. The first build read such a string as plaintext and skipped its CA fill; found while
+  writing the transport page and fixed in `fix(mongo): read the TLS a connection string implies from
+  its options`.
 - **Evidence:** `test_mongo_transport_floor.py::TestTheLeg::test_facts_and_findings` (the
   `tlsCAFile`, `tlsAllowInvalidHostnames=false` and `tlsInsecure=false` cases),
   `::TestTheFill::test_a_tls_option_alone_is_a_tls_leg_to_fill`; both breaks of the implication
@@ -17673,13 +17676,14 @@ they broke was replaced by the per-host reading, whose own breaks are among the 
 
 - **Touches:** row 1 (`LOCKED`); row 2 (`LOCKED`): a leg is judged from its effective settings;
   §5.4's pymongo row.
-- **Built:** the first build split on the first `/` and read the options after it. pymongo splits
-  on the first `?`, and takes a query straight after the host. So
+- **Built:** the first build split on the first `/` and read the options after it. pymongo splits on
+  the first `?`, and takes a query straight after the host. So
   `mongodb+srv://…@cluster.example?tls=false` or `?tlsInsecure=true` was read with no options, as
-  verified TLS, and admitted under enforce in production while pymongo's pool had no TLS or
-  skipped verification. Raised by a review of the branch. Fixed in `1d57ef8f4`: the leg now
-  comes from pymongo's own splitter, `uri_parser_shared._validate_uri(validate=False)`, which
-  neither resolves an SRV name nor opens a CA file.
+  verified TLS, and admitted under enforce in production while pymongo's pool had no TLS or skipped
+  verification. Raised by a review of the branch. Fixed in `fix(mongo): split a connection string
+  where pymongo splits it`: the leg now comes from pymongo's own splitter,
+  `uri_parser_shared._validate_uri(validate=False)`, which neither resolves an SRV name nor opens a
+  CA file.
 - **Evidence:** `src/forze_mongo/kernel/transport.py:43`;
   `test_mongo_transport_floor.py::TestTheLeg::test_the_options_are_read_wherever_the_query_starts`
   (`host?q`, `host:port?q`, `host/?q`, `host/db?q`, and SRV with and without the slash; the four
@@ -17709,10 +17713,11 @@ they broke was replaced by the per-host reading, whose own breaks are among the 
   values. With `host=sidecar,db.remote hostaddr=127.0.0.1,` libpq goes on to the second host by
   name, but the leg read loopback; an explicit `hostaddr=''` stops libpq reading `PGHOSTADDR`, but
   the leg read it; `host=/tmp,db.remote sslmode=verify-full` read as encrypted TCP and hid the
-  plaintext socket hop. Raised by a review of the branch. Fixed in `84c822292`: each host is
-  judged with its own `hostaddr` entry and the worst channel kept, an empty value counts as set,
-  and a list mixing a socket with a network host is plaintext on TCP, which no one `LocalLeg`
-  covers. A host whose address a service file may set stays undetermined.
+  plaintext socket hop. Raised by a review of the branch. Fixed in `fix(postgres): judge each host
+  in a list with its own address`: each host is judged with its own `hostaddr` entry and the worst
+  channel kept, an empty value counts as set, and a list mixing a socket with a network host is
+  plaintext on TCP, which no one `LocalLeg` covers. A host whose address a service file may set
+  stays undetermined.
 - **Evidence:** `src/forze_postgres/kernel/transport.py:85`;
   `test_postgres_transport_floor.py::TestTheLeg::test_each_host_is_judged_with_its_own_address`
   (six of seven cases failed before the fix; the eighth, `service-address`, was added when a break
@@ -17725,13 +17730,13 @@ they broke was replaced by the per-host reading, whose own breaks are among the 
 
 - **Touches:** row 14 (`ASSUMED`): a fill changes only what the policy asks for; D-912.
 - **Built:** a TLS 1.3 floor with no CA file built its context on certifi's bundle alone. httpx
-  reads `SSL_CERT_FILE` and `SSL_CERT_DIR` first, so a deployment trusting its own CA that way
-  lost it once the policy asked for a floor, in report mode too. Raised by a review of the branch.
-  Fixed in `243a8c0cf`: `TransportPolicy.client_context(driver_default=...)` starts from the
-  driver's own default context when `ca_file` is unset and only tightens it. The HTTP, inference
-  and identity httpx legs pass `httpx.create_ssl_context`, httpx's public builder; JWKS keeps the
-  system store. This supersedes D-912: `certifi` is no longer imported and its deptry entry is
-  gone.
+  reads `SSL_CERT_FILE` and `SSL_CERT_DIR` first, so a deployment trusting its own CA that way lost
+  it once the policy asked for a floor, in report mode too. Raised by a review of the branch. Fixed
+  in `fix(http): keep the roots httpx trusts in a policy-built context`:
+  `TransportPolicy.client_context(driver_default=...)` starts from the driver's own default context
+  when `ca_file` is unset and only tightens it. The HTTP, inference and identity httpx legs pass
+  `httpx.create_ssl_context`, httpx's public builder; JWKS keeps the system store. This supersedes
+  D-912: `certifi` is no longer imported and its deptry entry is gone.
 - **Evidence:** `src/forze/application/contracts/transport/policy.py:241`;
   `test_http_transport_floor.py::TestRealPeers::test_a_floor_alone_keeps_the_anchors_httpx_reads_from_the_environment`
   and its twins in `test_inference_transport_floor.py` and `test_identity_transport_floor.py`
