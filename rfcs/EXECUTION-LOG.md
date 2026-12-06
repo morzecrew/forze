@@ -17253,9 +17253,9 @@ the proxy case of D-940 and the module-only shape of D-941. D-946's test pins a 
 
 ---
 
-# Unit 76 · RFC 0111 P1 — TLS on every outbound leg in the production posture
+# Unit 76 · RFC 0111 P1 — TLS on every outbound leg in the production posture (#1120)
 
-Branch `feat/outbound-tls-floor`, no PR yet. §12's P1: `forze.application.contracts.transport`
+Branch `feat/outbound-tls-floor`, PR #1120. §12's P1: `forze.application.contracts.transport`
 (`TlsFloor`, `TransportPolicy`, `LocalLeg`, `TransportLeg`, `TransportGuard`),
 `ProductionPosture.transport`, the runtime binding the guard under `TransportGuardDepKey`, report
 mode, and the routed base's `transport_leg` hook defaulting to `transport not judged`. Adapters for
