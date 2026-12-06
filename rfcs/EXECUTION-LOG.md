@@ -13819,3 +13819,214 @@ waits is taken again, and a record whose blob is gone reads as a damaged store.
   those names without changing them.
 - **Row 24, honored.** P3 was built after P2 (#1070) shipped.
 - **Rows 1 and 13** are not touched: a directory store has no credentials and no endpoint.
+
+# Unit 69 · RFC 0102 P1 — keyring cache scoping (#TBD)
+
+Branch `feat/keyring-cache-scoping`, PR #TBD. §12's P1: cache identity (§5.1), scope rules S1–S4
+and the call-site census (§5.2), generations, `revoke()` and the fork hook (§5.4), the
+tenant-to-key map's expiry (§5.5) and the four counters (§5.6), in one PR that carries S2's
+behaviour change. P2's `DataKeyBudget` and P3 are not built, and every default is unchanged. Row
+16 was the one `OPEN` row in P1's reach and is settled in D-701; row 8 is P2's. The one `LOCKED`
+row, row 1, was honored.
+
+**Drift count: 0.** Eleven entries, D-700 to D-710: eight `spec-gap`, three `discovery`. The
+discoveries are row 16's answer, which the codec's call order decides (D-701), a series store
+that would have set rows aside on S2's new refusal (D-707), and a `Keyring` that attrs left
+unhashable, which the fork hook's `WeakSet` needs (D-708). The gap with the widest reach is S2's
+claim that a static directory sees no change: a replaced key it no longer names now needs
+declaring as the previous key (D-700). Most of the others are things P1 needed named that the RFC
+left to the code: where the sync open's authorization comes from, a cache scope for unscoped
+decrypts, and how the census tells a keyring decrypt from another `decrypt`. The self-audit of
+the branch found D-710: a warm or unwrap pre-pass that a purge straddled left the sync call after
+it to fail. Forty-three deliberate breaks, each failing at least one test; sixty-six distinct
+tests were seen red, every new test among them and every existing test whose assertion changed. Two integration
+tests read the old behaviour and were updated: a Vault test that decrypted a tenant's value with
+no tenant, and a portability test matching the old refusal message.
+
+## D-700 — A replaced static key needs declaring for reads that name no tenant
+
+- **Touches:** row 1 (`LOCKED`, honored); §5.2 S2 ("Under `StaticKeyDirectory` nothing
+  changes").
+- **Built:** S2 as row 1 states it: a `tenant=None` decrypt accepts the key the directory resolves
+  for no tenant, or its previous key, and refuses any other with
+  `core.crypto.key_id_unauthorized` before a KMS call. Under a `StaticKeyDirectory` whose key was
+  replaced without `previous_key_ref`, a `tenant=None` read of a value sealed under the old key
+  now refuses this way, whether or not the KMS still holds that key. The changelog's
+  **Breaking** entry says to declare the replaced key as the previous one.
+- **Evidence:** `tests/unit/test_forze_kms/local/test_key_management.py::test_dropping_the_previous_key_closes_the_overlap`
+  (a directory naming only v2 refuses a v1 envelope with `key_id_unauthorized`; declaring v1 as
+  previous reaches the KMS, which refuses with `master_key_unknown` once v1 leaves its map), and
+  `test_key_file.py::test_add_and_remove_keys_compose_with_a_rotation_overlap`, which now declares
+  its previous key. Sabotage: `None` skipping the sync check failed the first.
+- **Class:** `spec-gap`: the KMS rotation tests that read a replaced key with no tenant and no
+  declared previous key existed when the RFC was written.
+- **Proposed row:** new, `ASSUMED` — S2's "nothing changes" holds for values under the static
+  directory's current key; values under a replaced key need it declared as the previous key,
+  and the release notes say so.
+
+## D-701 — A frozen snapshot inherits the pre-pass's authorization
+
+- **Touches:** row 16 (`OPEN`), §10, row 2 (`ASSUMED`).
+- **Built:** `freeze_decryptor(envelopes, *, tenant=None)` copies only the entries cached under
+  the named scope and records the fence. A snapshot open looks up `(scope, key id, version,
+  suite, wrapped key)` and raises `cipher_not_warm` on a miss; it does not run the key-id check
+  again. Every entry it can find was put there by a fill that authorized that scope.
+- **Evidence:** the codec's call order: `_adecode_rows` in
+  `forze/application/integrations/persistence/gateway_mixins.py` awaits `_prepare_decode` (the
+  async pre-pass, with the tenant) immediately before freezing. A synchronous re-check would
+  raise `cipher_not_warm` for overlap envelopes under a directory whose previous-key lookup is
+  async only (`YcKmsKeyDirectory.resolve_previous`), so a batch read during a KEK migration would
+  fail where a single-row read passes. Tests:
+  `test_keyring_scope.py::test_a_snapshot_frozen_under_tenant_a_never_answers_tenant_b` and
+  `::test_a_snapshot_reads_only_the_keys_warmed_under_its_scope`; collapsing every scope to one
+  failed both.
+- **Class:** `discovery`: row 16 left this to execution, and both deciding facts are in the code.
+- **Proposed row:** settles row 16, `ASSUMED` — the snapshot inherits the pre-pass's authorization
+  through its scope-keyed lookup, and records the fence it was frozen under.
+
+## D-702 — A synchronous open finds only its own scope's keys and does not re-check
+
+- **Touches:** row 2 (`ASSUMED`), row 5 (`ASSUMED`), §5.2 S1–S2.
+- **Built:** `decrypt_sync` and `decrypt_envelope_sync` take `tenant=None` and look up the scoped
+  entry, raising `cipher_not_warm` on a miss, without a key-id check of their own. The async
+  `decrypt` still authorizes before its lookup, as before. A sync open must therefore name the
+  tenant its `ensure_unwrapped` warmed; one that names none after a tenant's pre-pass now misses.
+  That is the second **Breaking** note in the changelog.
+- **Evidence:** `test_keyring_scope.py::test_a_tenant_a_entry_never_answers_a_tenant_b_sync_open`
+  (red with scopes collapsed); `test_keyring.py::test_sync_guard_fails_closed_under_an_async_only_directory`
+  (red with `None` skipping the sync check).
+- **Class:** `spec-gap`: row 2 says a hit carries the filling call's authorization, and the RFC
+  does not say whether the sync open relies on that or checks again.
+- **Proposed row:** fold into row 2: on the sync paths the scope-keyed hit is the authorization.
+
+## D-703 — The scope capability is public and probed by signature
+
+- **Touches:** row 5 (`ASSUMED`): "a `_SupportsScopedDecrypt` capability the codec probes".
+- **Built:** `SupportsScopedDecrypt` (a `Protocol` with `decrypt_envelope_sync(..., tenant)` and
+  `freeze_decryptor(..., tenant)`) and `takes_decrypt_scope(cipher)`, a `TypeGuard` that reads
+  `inspect.signature` for a `tenant` parameter, both in `forze/application/integrations/crypto/codec.py`
+  and not re-exported. The codec decides once per instance; the search snapshot imports the same
+  probe. `FieldCipherPort` is unchanged.
+- **Evidence:** a runtime-checkable protocol's `isinstance` sees method names, not keywords, so
+  every cipher with `decrypt_envelope_sync` would pass it. The search snapshot needs the probe
+  from another module, and the repo has no import of a private name across modules. Sabotage: the
+  codec never taking the scoped path failed three document and codec tests; the snapshot never
+  taking it failed `test_snapshot_encryption.py::test_a_tenant_bound_snapshot_opens_under_its_tenant_scope`.
+- **Class:** `spec-gap`.
+- **Proposed row:** amend row 5's name: a public `SupportsScopedDecrypt` with a signature probe,
+  `takes_decrypt_scope`.
+
+## D-704 — Unscoped decrypts cache under a scope of their own
+
+- **Touches:** row 1 (`LOCKED`, honored), row 2 (`ASSUMED`), §5.2 S4.
+- **Built:** `decrypt_unscoped` counts the call on entry, checks the suite and AAD as every
+  decrypt does, and caches under the sentinel scope `"\x00unscoped"`, which no tenant id can
+  equal. An unscoped fill never answers a scoped call, and no scoped entry answers it.
+- **Evidence:** `test_keyring_scope.py::test_unscoped_and_scoped_entries_never_serve_each_other`
+  (red with the unscoped call cached under the deployment's scope);
+  `::test_an_unscoped_decrypt_still_checks_the_aad_and_the_suite` (red with its suite check
+  removed).
+- **Class:** `spec-gap`: S4 says the method is counted and on no port, and is silent on its cache.
+- **Proposed row:** new, `ASSUMED` — `decrypt_unscoped` caches under its own scope, so it shares
+  no entry with a scoped call.
+
+## D-705 — The tenant-to-key map keeps out of date answers by not publishing them
+
+- **Touches:** row 14 (`ASSUMED`), §5.5 ("carry the decrypt-side TTL expiry … and the generation
+  they were filled in").
+- **Built:** an entry carries its expiry only. A resolution is published only when no purge or
+  revoke ran while the directory answered, and purge empties the map, so no entry from an earlier
+  generation can exist to be compared. A stale entry is a miss and the directory is read again.
+- **Evidence:** `test_keyring_lifecycle.py::test_a_resolution_that_straddles_a_purge_is_not_remembered`
+  (red with the publish unconditional); `::test_a_tenant_to_key_resolution_expires_with_the_decrypt_ttl`
+  (red with expiry ignored).
+- **Class:** `spec-gap`: the same guarantee by another mechanism; nothing reads a stored generation.
+- **Proposed row:** fold into row 14: resolutions are not published across a generation change.
+
+## D-706 — What each counter counts
+
+- **Touches:** row 15 (`ASSUMED`), §5.6.
+- **Built:** `budget_rotations` counts an active key retired by its use bound or TTL, on the async
+  and sync seal paths; a warm does not spend a use. `fenced_fills` counts every fill kept out of
+  the cache, after a purge and after a revoke. `unscoped_decrypts` counts each call on entry,
+  whether or not it opens. `revocations` counts `revoke()` calls, a forked child's included.
+  `instrument_crypto` exports all four as observable counters labelled `forze.keyring` only.
+  Row 15's "exposes its budget" is P2's `DataKeyBudget` and is not built.
+- **Evidence:** `test_crypto_telemetry.py::test_instrument_crypto_reports_rotations_unscoped_decrypts_and_revocations`
+  (red with one counter reading another field); `test_keyring_lifecycle.py::test_warming_spends_no_use_and_each_retired_key_counts_one_rotation`
+  (red with either rotation increment removed, and with warm consuming).
+- **Class:** `spec-gap`: §5.6 names the counters, not their events.
+- **Proposed row:** fold into row 15, with these definitions.
+
+## D-707 — A series store moves nothing aside on a key-id refusal
+
+- **Touches:** §5.2 S2; RFC 0098 §5.2 (a series sets aside what it cannot open).
+- **Built:** the series codec's `unopenable` returns `False` for `core.crypto.key_id_unauthorized`,
+  so the error reaches the caller and no row or store is set aside. A row naming a key id the
+  directory does not declare now blocks reads until the key is declared, where a lost key or a
+  damaged row is still set aside.
+- **Evidence:** `tests/unit/test_forze/application/integrations/test_series_codec.py::test_only_a_lost_key_or_a_bad_row_counts_as_unopenable`
+  (red with the exclusion removed).
+- **Class:** `discovery`: before S2 a series decrypt named no scope and was never refused this way.
+  S2 makes a directory misconfiguration look like a lost key to the series' quarantine rule.
+- **Proposed row:** new, `ASSUMED` — a key-id refusal is a configuration fault, not an unopenable
+  row; a series reports it and moves nothing.
+
+## D-708 — A keyring compares by identity
+
+- **Touches:** row 11 (`ASSUMED`): the fork hook walks a `WeakSet` of keyrings.
+- **Built:** `Keyring` is `attrs.define(eq=False)`: equality is identity and the class is
+  hashable. attrs' generated `__eq__` made it unhashable, and a `WeakSet` refused it. Two keyrings
+  never compared equal before either, since each holds its own lock objects.
+- **Evidence:** `test_keyring_fork.py` (all three tests construct and fork with keyrings in the
+  set); the first construction raised `TypeError: cannot use weakref as set element` before the
+  change.
+- **Class:** `discovery`.
+- **Proposed row:** fold into row 11.
+
+## D-709 — The census finds keyring decrypts by name and keyword
+
+- **Touches:** §5.2 S3, §6 "Census".
+- **Built:** `tests/unit/test_forze/application/integrations/crypto/test_decrypt_scope_census.py`
+  walks `src/` and treats a call as a keyring decrypt when its method is `ensure_unwrapped`,
+  `decrypt_stream` or `open_chunked_stream`, or `decrypt` with an `aad=` keyword (a field cipher's
+  `decrypt` takes none). Each must pass `tenant=`. A literal `None` is allowed in five modules (the
+  series codec, three SQLite files, TOTP), and a call with no scope or a `decrypt_unscoped` only in
+  the Temporal codec. A minimum set of modules must be found, so a walk that finds nothing fails.
+- **Evidence:** red with `payload.py` dropping its scope, red with the idempotency store passing a
+  literal `None`, and red with the source root misplaced (the expected modules went missing).
+- **Class:** `spec-gap`: the AST carries no receiver types, so the rule needed a shape the RFC
+  does not give.
+- **Proposed row:** none; a test detail.
+
+## D-710 — A pre-pass that a purge straddles runs again
+
+- **Touches:** row 9 (`ASSUMED`): a fill that straddles `purge()` "serves its own call and is not
+  cached"; row 10 (`ASSUMED`): `purge()` lets in-flight work finish.
+- **Built:** `warm` and `ensure_unwrapped` exist to fill the cache for the sync call that follows
+  them. Each reads the generation before it starts and, if a purge or revoke ran meanwhile, runs
+  once more in full, so what it filled is cached in the current generation. A lock that refuses
+  the KMS then surfaces from the pre-pass as `core.crypto.locked`, not from the sync call after
+  it as `cipher_not_warm`. After a second straddle the sync call raises `cipher_not_warm`.
+- **Evidence:** `test_keyring_lifecycle.py::test_a_pre_pass_that_straddles_a_purge_runs_again_so_sync_calls_hit`
+  (a two-envelope batch whose purge lands after the first key is cached, then a warm) and
+  `::test_a_pre_pass_that_straddles_a_lock_meets_the_locked_backend`; removing either rerun failed
+  them. Found by the self-audit: as first built, a batch read whose pre-pass a purge straddled
+  failed with `cipher_not_warm`, an `internal` error, where purge promises in-flight work
+  finishes.
+- **Class:** `spec-gap`: row 9 says the straddling result serves its call, and a pre-pass's call
+  is the cache fill.
+- **Proposed row:** fold into row 9: a pre-pass serves its call by running again in the new
+  generation.
+
+## Close-out: `LOCKED` rows
+
+- **Row 1, honored.** `tenant=None` is authorized against `directory.resolve(None)` and its
+  previous key on the async, sync, stream and opener paths:
+  `test_keyring_scope.py::test_the_deployment_scope_refuses_a_tenant_key_on_every_async_path`
+  (no KMS call is made), `::test_the_deployment_scope_refuses_a_tenant_key_on_the_sync_fill` and
+  `::test_the_deployment_scope_opens_the_default_key_and_its_previous_one`, each red with the
+  check skipped for `None`. `decrypt_unscoped` is on the concrete `Keyring` only, counted, and
+  called only from the Temporal codec, which the census enforces. A cipher without it is decoded
+  through the port's `decrypt`
+  (`test_payload_encryption.py::test_decode_falls_back_to_the_port_decrypt_for_a_cipher_without_an_unscoped_one`).
