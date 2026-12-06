@@ -73,7 +73,7 @@ async def test_provisioned_tenant_key_encrypts_via_keyring(vault_client) -> None
     )
 
     blob = await keyring.encrypt(b"tenant secret", tenant=tenant, aad=b"ctx")
-    assert await keyring.decrypt(blob, aad=b"ctx") == b"tenant secret"
+    assert await keyring.decrypt(blob, aad=b"ctx", tenant=tenant) == b"tenant secret"
 
 
 @pytest.mark.integration

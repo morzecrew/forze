@@ -316,8 +316,9 @@ async def test_keyring_overlap_rotation_across_epochs() -> None:
 
 
 def test_dropping_the_previous_key_closes_the_overlap() -> None:
-    """Once v1 leaves the map, its envelopes refuse with the rotated-away message —
-    the fail-closed end state the docs' rotation procedure leads to."""
+    """Once v1 leaves the directory its envelopes refuse before any unwrap, and once it
+    leaves the map they refuse with the rotated-away message — the fail-closed end states
+    the docs' rotation procedure leads to."""
 
     writer = _keyring(
         LocalKeyManagement({"local-v1": MASTER}),
@@ -327,12 +328,22 @@ def test_dropping_the_previous_key_closes_the_overlap() -> None:
     envelope = unpack_envelope(blob)
 
     closed = _keyring(
-        LocalKeyManagement({"local-v2": MASTER_V2}),
+        LocalKeyManagement({"local-v1": MASTER, "local-v2": MASTER_V2}),
         StaticKeyDirectory(KEY_REF_V2),
     )
 
     with pytest.raises(CoreException) as excinfo:
         closed.ensure_unwrapped_sync([envelope])
+
+    assert excinfo.value.code == "core.crypto.key_id_unauthorized"
+
+    unmapped = _keyring(
+        LocalKeyManagement({"local-v2": MASTER_V2}),
+        StaticKeyDirectory(KEY_REF_V2, previous_key_ref=KEY_REF),
+    )
+
+    with pytest.raises(CoreException) as excinfo:
+        unmapped.ensure_unwrapped_sync([envelope])
 
     assert excinfo.value.code == "core.crypto.master_key_unknown"
 

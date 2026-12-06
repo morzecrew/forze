@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from typing import Any
+from uuid import uuid4
 
 import attrs
 import pytest
@@ -15,6 +16,7 @@ from forze.application.contracts.crypto import (
     StaticKeyDirectory,
 )
 from forze.application.contracts.search import SearchResultSnapshotSpec
+from forze.application.contracts.tenancy import TenantIdentity
 from forze.application.integrations.crypto import Keyring
 from forze.application.integrations.search import (
     SearchResultSnapshot,
@@ -79,9 +81,9 @@ class _CountingKeyring:
         self.warm_calls += 1
         await self.inner.warm(tenant)
 
-    async def ensure_unwrapped(self, envelopes: Any) -> None:
+    async def ensure_unwrapped(self, envelopes: Any, *, tenant: Any = None) -> None:
         self.unwrap_calls += 1
-        await self.inner.ensure_unwrapped(envelopes)
+        await self.inner.ensure_unwrapped(envelopes, tenant=tenant)
 
     def encrypt_sync(self, plaintext: bytes, *, tenant: Any, aad: bytes = b"") -> bytes:
         return self.inner.encrypt_sync(plaintext, tenant=tenant, aad=aad)
@@ -197,3 +199,18 @@ async def test_aad_binds_run_id() -> None:
     # The same sealed token cannot be opened under a different run id (AAD mismatch).
     with pytest.raises(CoreException):
         await snap._open_ids(sealed, run_id="run-B")
+
+
+@pytest.mark.asyncio
+async def test_a_tenant_bound_snapshot_opens_under_its_tenant_scope() -> None:
+    tenant = TenantIdentity(tenant_id=uuid4())
+    keyring = _keyring()
+    snap = SearchResultSnapshot(
+        store=object(),  # type: ignore[arg-type]
+        cipher=keyring,
+        cipher_tenant=lambda: tenant,
+    )
+    sealed = await snap._seal_ids(['{"id":"1"}'], run_id="run-1")
+    keyring.purge()  # replay starts cold, as in another process
+
+    assert await snap._open_ids(sealed, run_id="run-1") == ['{"id":"1"}']

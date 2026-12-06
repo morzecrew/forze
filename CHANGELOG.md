@@ -11,6 +11,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Crypto suite and assurance types.** A fixed catalogue gives each forze construction and TLS group a suite id and a wire code; `KeyIdentity` names one resolved key version; `CryptoPolicy`, the report-mode `COMPATIBLE` preset and `assess()` judge evidence against requirements. Nothing is wired into a runtime yet.
 
+- **`CryptoDepsModule(required_crypto=...)` judges crypto evidence at boot.** Key backends and `CryptoDepsModule` report suite, custody and data-key size, kept as `crypto_assessment`. In `enforce` mode each finding that does not pass is a posture finding; `COMPATIBLE` only logs.
+
+- **A ledger for crypto evidence observed at runtime.** With a policy, `CryptoDepsModule` registers `InMemoryCryptoEvidenceLedger` under `CryptoEvidenceDepKey`, expiring records after `evidence_ttl`; in enforce mode `ensure_evidence()` refuses an operation whose record is absent, expired, unknown or failing.
+
+- **`WiringFinding(exemptable=False)` marks a finding no `Exempt` lifts.** A production posture refuses it even when an exemption names it, and logs that the exemption had no effect. Existing findings stay exemptable.
+
 - **`OidcIdpPreset(allowed_endpoint_hosts=...)` pins where an IdP's endpoints may sit.** When set, the JWKS URI and every endpoint in the discovery document must be on a listed host, or the preset raises `configuration`. The default allows any host.
 
 - **`AuthnCookieCarrier` refuses a cookie a browser would drop.** A name and value over 4,096 bytes raise `configuration` (`authn_cookie_too_large`), and an access token whose header names an ML-DSA algorithm, or cannot be read, raises `authn_cookie_suite_refused`, before either cookie is set.
@@ -21,7 +27,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **`Hs256Signer(kid=...)` lets an HS256 secret rotate with an overlap.** The `kid` goes in the token header and selects the secret on verify. Issue under a new `kid` and keep the old signer, without one, in `access_token_verifiers` until its tokens expire.
 
+- **`Keyring.revoke()` drops every cached key and stops work in flight.** A stream, ranged read or decrypt snapshot raises `core.crypto.key_revoked` at its next chunk or open; `purge()` lets it finish. Register it with `kms.on_lock(keyring.revoke)`; a forked child starts revoked.
+
+- **`Keyring.decrypt_unscoped` opens an envelope for a decoder with no scope to name,** such as the Temporal payload codec, which now uses it. Four keyring counters join the metrics: `forze.crypto.budget_rotations`, `fenced_fills`, `unscoped_decrypts` and `revocations`.
+
 ### Changed
+
+- **A production posture refuses crypto test doubles as `crypto:synthetic:<component>`, and custom or seeded entropy at boot.** **Breaking:** exempt `crypto:synthetic:crypto.kms` and `crypto:synthetic:crypto.deterministic` in place of `key_management:mock` and `deterministic_cipher:mock`.
 
 - **Every access token is parsed strictly before its signature is checked.** A token that is not ASCII is refused, as is one over `AccessTokenConfig.max_token_bytes` (8,192), with a padded segment, a repeated JSON member or a header member besides `alg`, `typ` and `kid`. **Breaking** for such tokens minted outside forze.
 
@@ -35,9 +47,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **`PasswordConfig` checks its costs at construction,** raising `configuration` for a non-integer, a `time_cost`, `parallelism` or `hashing_concurrency` under 1, a `memory_cost` under 8 KiB per lane, or a `hash_length` or `salt_length` under 16. **Breaking** for lengths under 16: raise them; stored hashes still verify.
 
+- **A keyring call with no tenant opens only the deployment's key or its previous one.** **Breaking:** any other raises `core.crypto.key_id_unauthorized`, and a `YcKmsKeyDirectory` needs a `default_key_id`; pass the tenant, declare a replaced key as previous, or call `Keyring.decrypt_unscoped`.
+
+- **A keyring opens a cached data key only in the scope that cached it, and caches by key version and suite:** a repoint applies from the next seal, or a sync seal's next `warm`. **Breaking:** sync opens and `freeze_decryptor` take the `tenant` their `ensure_unwrapped` ran under, or raise `cipher_not_warm`.
+
+- **A keyring's `warm` or `ensure_unwrapped` returns once the sync call after it would find its keys.** It runs once more if a purge, revoke or TTL took them meanwhile, and raises `core.crypto.cache_purged` (kind `unavailable`) if that run leaves them uncached too; retry the call.
+
 ### Fixed
 
-- ...
+- **A keyring's remembered key lookups follow the directory.** It reads the current key again before refusing an envelope's key id, and a slow lookup never replaces one that started later, so a cached or late answer does not undo a rotation or repoint.
+
+- **A TOTP check whose key is locked, revoked or unreachable raises that error,** not `totp_secret_unreadable`, which now means only a stored secret that does not open.
 
 ### Security
 

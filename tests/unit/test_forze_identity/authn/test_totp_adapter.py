@@ -193,6 +193,41 @@ class TestSealing:
                 "totp_secret_unreadable",
             )
 
+    @pytest.mark.parametrize(
+        "error",
+        [
+            exc.unavailable("revoked", code="core.crypto.key_revoked"),
+            exc.unavailable("locked", code="core.crypto.kms_locked"),
+            exc.infrastructure("unreachable", code="core.crypto.kms_unreachable"),
+        ],
+        ids=["revoked", "locked", "unreachable"],
+    )
+    async def test_a_key_that_cannot_be_reached_propagates_its_error(
+        self, error: CoreException
+    ) -> None:
+        # Only a secret that does not open is unreadable; a key that is out keeps its error.
+        ctx, principal = _context(), uuid4()
+        cipher = keyring()
+
+        @attrs.define
+        class _KeyOut:
+            async def encrypt(self, data: bytes, **kwargs: Any) -> bytes:
+                return await cipher.encrypt(data, **kwargs)
+
+            async def decrypt(self, blob: bytes, **kwargs: Any) -> bytes:
+                raise error
+
+        with frozen_clock() as clock:
+            enrolment = await enrol(totp_adapter(ctx, cipher=cipher), principal, clock.instant)
+            clock.instant += _STEP
+            adapter = totp_adapter(ctx, cipher=_KeyOut())
+
+            caught = await _refused(
+                adapter.verify_totp(principal, code_for(enrolment, clock.instant)), error.code
+            )
+
+        assert caught.kind is error.kind
+
     async def test_a_sealed_adapter_refuses_a_plain_row_and_the_reverse(self) -> None:
         ctx, principal = _context(), uuid4()
         plain = totp_adapter(
