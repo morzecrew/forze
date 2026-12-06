@@ -14566,7 +14566,7 @@ vectors captured by running that code, and every lookup with one candidate queri
 it did. Rows written the old way are read back through the new code on mock documents and on
 Postgres.
 
-**Drift count: 1.** Fourteen entries, D-770 to D-783: ten `spec-gap`, three `discovery`, one `drift`; D-780 to D-783 came from reviews of the PR.
+**Drift count: 1.** Fifteen entries, D-770 to D-784: eleven `spec-gap`, three `discovery`, one `drift`; D-780 to D-784 came from reviews of the PR.
 The drift is row 7's two session candidates per pepper: the unbound digest is tried only under
 the unnamed pepper, because no release wrote one under a named pepper (D-770). D-774 records the
 break the feature commit is marked for: a `*_pepper` field reads back as a ring, and a short
@@ -14811,6 +14811,23 @@ staged ring of D-778.
 - **Evidence:** `test_webauthn_adapter.py::test_a_ceremony_begun_under_another_handle_key_does_not_store_a_second_handle`
   (`revoked` false and true), red before the change; the Postgres WebAuthn integration tests pass.
   Raised by a review of the PR.
+- **Class:** `spec-gap`.
+- **Proposed row:** none.
+
+## D-784 — Correction to D-783: any stored handle passes, so mixed rows do not lock a principal out
+
+- **Touches:** D-783, whose refusal of "a handle that differs from a stored one" is not edited.
+- **Built:** on a backend without a row lock, two first ceremonies racing across a handle-key
+  change can both read no passkeys and both store, leaving two handles. D-783's rule then refused
+  every later registration, since `begin_registration` reuses one stored handle and another row
+  always differs, and revoking did not help because revoked rows count. `_store` now refuses only a
+  handle that matches none of the principal's stored ones at the relying party, so the handle a new
+  ceremony reuses always passes. The refusal D-783 added still holds: a ceremony that minted its
+  own handle while another passkey was stored has a handle no row has. The race can still leave
+  two handles; making the first handle's choice atomic with the insert is not built.
+- **Evidence:** `test_webauthn_adapter.py::test_handles_already_mixed_do_not_block_a_later_registration`
+  (`active`, `revoked`), red before the change; D-783's test still passes. Raised by a review of
+  the PR.
 - **Class:** `spec-gap`.
 - **Proposed row:** none.
 

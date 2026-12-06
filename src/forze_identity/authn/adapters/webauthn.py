@@ -733,10 +733,11 @@ class WebAuthnAdapter(WebAuthnVerifierPort, WebAuthnCeremonyPort):
         if sum(row.is_active for row in rows) >= self.config.max_credentials:
             raise _Refused("max_credentials")
 
-        # One handle per principal at a relying party, revoked passkeys included: a ceremony
-        # begun before another passkey was stored under a different key would name a second
-        # account on the authenticator.
-        if any(row.user_handle != create.user_handle for row in rows):
+        # A handle the principal already has at the relying party, revoked passkeys included: a
+        # ceremony begun before another passkey was stored under a different key would name a
+        # second account on the authenticator. Any stored handle passes, not only the first, so
+        # rows a lock-free race left with two handles still take the one a new ceremony reuses.
+        if rows and all(row.user_handle != create.user_handle for row in rows):
             raise _Refused("user_handle")
 
         if await find_credential(self.qry, create.credential_id) is not None:

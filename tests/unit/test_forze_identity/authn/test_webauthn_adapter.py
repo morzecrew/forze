@@ -567,6 +567,35 @@ class TestUserHandle:
         rows = await principal_credentials(ctx.doc.query(webauthn_credential_spec), me.principal_id)
         assert len({row.user_handle for row in rows}) == 1
 
+    @pytest.mark.parametrize("revoked", [False, True], ids=["active", "revoked"])
+    async def test_handles_already_mixed_do_not_block_a_later_registration(
+        self, revoked: bool
+    ) -> None:
+        # Two first ceremonies racing across a handle-key change on a backend without a row
+        # lock can both store their handle; a later registration still succeeds.
+        ctx = _context()
+        me = AuthnIdentity(principal_id=uuid4())
+        adapter = webauthn_adapter(ctx)
+        info = await register(adapter, authenticator(), me.principal_id)
+        qry, cmd = ctx.doc.query(webauthn_credential_spec), ctx.doc.command(webauthn_credential_spec)
+        row = await qry.find(filters={"$values": {"principal_id": me.principal_id}})
+        assert row is not None
+        template = row.model_dump(include=set(CreateWebAuthnCredentialCmd.model_fields))
+        await cmd.create(
+            CreateWebAuthnCredentialCmd(
+                **template | {"credential_id": "raced-in", "user_handle": "b3RoZXItaGFuZGxl"}
+            )
+        )
+
+        if revoked:
+            await lifecycle_adapter(ctx).revoke(me, info.credential_id)
+            await lifecycle_adapter(ctx).revoke(me, "raced-in")
+
+        await register(adapter, authenticator(), me.principal_id)
+
+        rows = await principal_credentials(qry, me.principal_id)
+        assert len(rows) == 3
+
 
 # ....................... #
 
