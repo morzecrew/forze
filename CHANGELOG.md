@@ -101,6 +101,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **The Vault client follows a redirect from an `https` address only to another `https` address,** and refuses any other with `infrastructure`. **Breaking** for a Vault that redirects to `http`: serve the redirect target over `https`.
 
+- **The Vault client follows a redirect to a plain `http` address only on a loopback host,** and refuses any other with `infrastructure`. **Breaking** for a loopback Vault that redirects to `http` on another host: serve the redirect target over `https`, or on this host.
+
 - **The `authn` and `oidc` extras need PyJWT 2.15 or later,** whose key-set client does not follow a redirect away from the JWKS URI. **Breaking** for an app that pins `pyjwt` below 2.15: raise the pin to 2.15 or later.
 
 - **AWS clients (S3, SQS, KMS, SageMaker) verify the endpoint's certificate and hostname on every connection, including through an HTTPS proxy.** **Breaking:** address an endpoint by a name its certificate carries, and name a private CA in `AWS_CA_BUNDLE`.
