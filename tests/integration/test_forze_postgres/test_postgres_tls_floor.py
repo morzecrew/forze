@@ -18,6 +18,7 @@ from testcontainers.core.container import DockerContainer
 from forze.application.contracts.transport import (
     HOSTNAME_OFF,
     TRANSPORT_REFUSED,
+    UNDETERMINED,
     TlsFloor,
     TransportGuard,
     TransportPolicy,
@@ -140,8 +141,8 @@ async def test_require_is_reported_and_still_connects(
         for call in spy.warning.call_args_list
         if call.kwargs["target"] == "forze_postgres:tls_floor_require"
     }
-    # A loopback leg: undetermined facts are a finding on a tcp leg only.
-    assert rules == {HOSTNAME_OFF}
+    # Whether libpq verifies the chain under `require` depends on a root certificate file.
+    assert rules == {HOSTNAME_OFF, UNDETERMINED}
 
 
 async def test_require_under_enforce_is_refused_before_a_connection(server: str) -> None:

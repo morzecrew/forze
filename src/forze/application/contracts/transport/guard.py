@@ -97,8 +97,10 @@ class TransportGuard:
         if leg.min_tls is not None and floor_below(leg.min_tls, policy.min_tls):
             rules.append(FLOOR_BELOW)
 
+        # A local leg that may be plaintext is the declaration's to decide; one that is TLS is
+        # held to the same facts as any other.
         if (
-            not local
+            (leg.encrypted is True or not local)
             and leg.encrypted is not False
             and None in (leg.encrypted, leg.verifies_chain, leg.verifies_hostname, leg.min_tls)
         ):

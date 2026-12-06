@@ -285,6 +285,15 @@ class TestFindings:
 
         assert TransportGuard(production=True).findings(leg) == (LOCAL_UNDECLARED,)
 
+    @pytest.mark.parametrize(
+        "unknown", ["verifies_chain", "verifies_hostname", "min_tls"], ids=["chain", "hostname", "floor"]
+    )
+    @pytest.mark.parametrize("production", [False, True], ids=["development", "production"])
+    def test_a_local_tls_leg_with_an_unknown_fact_is_undetermined(self, unknown: str, production: bool) -> None:
+        leg = _leg(channel="loopback", **{unknown: None})
+
+        assert TransportGuard(production=production).findings(leg) == (UNDETERMINED,)
+
     def test_a_declared_local_leg_on_a_tcp_host_does_not_match(self) -> None:
         leg = _leg(encrypted=False, verifies_chain=None, verifies_hostname=None, min_tls=None)
         declared = LocalLeg(target=leg.target, channel="loopback", reachable_by="a", attested_by="b")
