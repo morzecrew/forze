@@ -1352,7 +1352,9 @@ measure:
 
 The default cap leaves room for a post-quantum signature: an ML-DSA-87 token with the same
 claims measures about 6,630 bytes. A deployment issuing these classical suites can lower it, for
-example to 2,048.
+example to 2,048. Uvicorn admits a header of the full cap, with h11 or httptools; a proxy in front
+may not. nginx's default `large_client_header_buffers 4 8k` refuses a header line over 8 KB, so
+raise it before tokens near the cap pass through.
 
 **Rotate an HS256 secret** by issuing under a new `kid` while the old secret, still without one,
 verifies the tokens it issued:
