@@ -17253,9 +17253,9 @@ the proxy case of D-940 and the module-only shape of D-941. D-946's test pins a 
 
 ---
 
-# Unit 79 · RFC 0099 P2 — the crypto inventory
+# Unit 79 · RFC 0099 P2 — the crypto inventory (#1122)
 
-Branch `feat/crypto-inventory`. §9's P2: `forze crypto inventory --json`, `CRYPTO_METRIC_LABELS`
+Branch `feat/crypto-inventory`, PR #1122. §9's P2: `forze crypto inventory --json`, `CRYPTO_METRIC_LABELS`
 and its test, the secrecy and layering tests, and the CLI reference page. The inventory reads
 what the deps registry's freeze kept, `crypto_assessment` and the crypto posture findings, and
 calls no reporter itself (D-1001), so a composition wired as modules and as the `Deps` they build

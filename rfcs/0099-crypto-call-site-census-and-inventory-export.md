@@ -1,9 +1,10 @@
 # RFC 0099 — Crypto call-site census and inventory export
 
-- **Status:** 🚧 In progress — P1 shipped (#1102). P2 (`forze crypto inventory`) waits for
-  [RFC 0100](0100-purpose-scoped-suites-key-identities-and-crypto-assurance-in-the-production-posture.md)'s
-  evidence types. P3 (a CycloneDX CBOM and `forze crypto doctor`) comes after P2 and is
-  demand-gated.
+- **Status:** 🚧 In progress — P1 shipped (#1102). **P2 shipped 2026-12-06** (#1122):
+  `forze crypto inventory --json` over what the deps registry's freeze keeps, and
+  `CRYPTO_METRIC_LABELS` with its test. Its decisions are D-1000 to D-1024 in
+  [`EXECUTION-LOG.md`](EXECUTION-LOG.md) (Unit 79). P3 (a CycloneDX CBOM and
+  `forze crypto doctor`) remains, demand-gated.
 - **Scope:** Two inventories, kept apart on purpose.
   - **The source census** classifies every direct crypto call site in `src/` by purpose,
     algorithm, strength and whether a protocol fixes it. It lives in a checked-in file that a
