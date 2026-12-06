@@ -274,6 +274,12 @@ class TestTheLeg:
                 "ssl_min_protocol_version=TLSv1.2 gssencmode=disable",
                 (UNDETERMINED,),
             ),
+            # An empty address is unset, so the service's host decides.
+            (
+                "service=app hostaddr='' sslmode=verify-full "
+                "ssl_min_protocol_version=TLSv1.2 gssencmode=disable",
+                (UNDETERMINED,),
+            ),
             # TCP whatever the service sets: an address for every host, or a network host.
             (
                 "service=app hostaddr=10.0.0.5 sslmode=verify-full "
@@ -286,7 +292,7 @@ class TestTheLeg:
                 (),
             ),
         ],
-        ids=["no-host", "socket-host", "every-address", "network-host"],
+        ids=["no-host", "socket-host", "empty-address", "every-address", "network-host"],
     )
     def test_a_channel_a_service_may_decide_stays_undetermined(
         self, dsn: str, rules: tuple[str, ...]
