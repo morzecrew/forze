@@ -12179,6 +12179,9 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 <p><strong>The Vault client follows a redirect from an <code>https</code> address only to another <code>https</code> address,</strong> and refuses any other with <code>infrastructure</code>. <strong>Breaking</strong> for a Vault that redirects to <code>http</code>: serve the redirect target over <code>https</code>.</p>
 </li>
 <li>
+<p><strong>The Vault client follows a redirect to a plain <code>http</code> address only on a loopback host,</strong> and refuses any other with <code>infrastructure</code>. <strong>Breaking</strong> for a loopback Vault that redirects to <code>http</code> on another host: serve the redirect target over <code>https</code>, or on this host.</p>
+</li>
+<li>
 <p><strong>The <code>authn</code> and <code>oidc</code> extras need PyJWT 2.15 or later,</strong> whose key-set client does not follow a redirect away from the <abbr title="JSON Web Key Set">JWKS</abbr> URI. <strong>Breaking</strong> for an app that pins <code>pyjwt</code> below 2.15: raise the pin to 2.15 or later.</p>
 </li>
 <li>
