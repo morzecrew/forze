@@ -37,7 +37,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **`DataKeyBudget(stream_max_chunks=...)` bounds the chunks one stream seals.** `encrypt_stream` raises `core.crypto.value_over_budget` at the chunk past the bound, after the chunks before it went out. No bound by default.
 
-- **A keyring or `EnvelopeCipher` under a crypto policy reads both framework AEADs.** Each read maps the envelope's AEAD name to one suite and opens with that suite's AEAD alone; `Keyring(policy=...)` and `EnvelopeCipher(policy=...)` take the policy, and `CryptoDepsModule` passes `required_crypto`. Its own AEAD's suites always open, and another suite only when the policy's `read` set lists it, else `core.crypto.policy_denied` before any KMS call; with no policy a reader opens its own AEAD's suites only, as before. `parse_envelope` returns a `ParsedEnvelope` naming the suite. Written bytes do not change.
+- **A keyring or `EnvelopeCipher` under a crypto policy reads both framework AEADs,** each value with the one suite its header names. `Keyring(policy=...)` and `EnvelopeCipher(policy=...)` take the policy, and `CryptoDepsModule` passes `required_crypto`. Its own AEAD's values always open, the other AEAD's only when the policy's `read` set lists that suite, else `core.crypto.policy_denied`; with no policy, a reader opens only its own, as before. `parse_envelope` returns a `ParsedEnvelope` naming the suite.
 
 - **Every authn pepper can rotate as a `PepperRing`:** one active `Pepper` and up to two previous ones. A named pepper stores digests as `<id>:<hex>`; a bare `bytes` pepper keeps the bare hex. Lookups try every configured pepper, so stored rows keep working.
 
@@ -70,6 +70,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A `*_pepper` field of `AuthnKernelConfig` and a token, API-key or recovery-code service's `pepper` hold a `PepperRing`.** **Breaking:** read `.active.secret` for the bytes; a pepper under 32 bytes raises `configuration` instead of `ValueError`.
 
 - **An envelope whose AEAD name is outside the suite table raises `core.crypto.unknown_suite`** instead of `algorithm_mismatch`, for a reader wired with a framework AEAD.
+
+- **A `Keyring`'s `aead` and `policy` are fixed once it is built;** assigning either raises.
 
 ### Deprecated
 
