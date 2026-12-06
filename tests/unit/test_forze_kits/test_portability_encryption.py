@@ -25,8 +25,9 @@ from uuid import UUID, uuid4
 
 import pytest
 
-from forze.application.contracts.crypto import KeyRef
-from forze.application.execution import ExecutionRuntime
+from forze.application.contracts.crypto import CryptoPurpose, KeyRef
+from forze.application.contracts.deps import DepKey, Deps
+from forze.application.execution import DepsRegistry, ExecutionRuntime
 from forze.base.crypto import DEFAULT_MAX_CHUNK_SIZE, MAX_CHUNK_SIZE
 from forze.base.exceptions import CoreException, ExceptionKind
 from forze_kits.integrations.portability import (
@@ -574,3 +575,33 @@ async def test_migrate_carries_no_artifact_and_no_sealer(tmp_path: Path) -> None
     assert not any(tmp_path.iterdir())  # migrate created no files whatsoever
 
     assert_orders_faithful(await _read(target, tenant, list(seeded)), seeded)
+
+
+# ....................... #
+
+
+def test_a_sealer_reports_its_aead_and_its_key_backend() -> None:
+    own, backend = _sealer().crypto_evidence()
+
+    assert (own.component, own.purpose, own.configured_suite) == (
+        "crypto.archive/fzec1",
+        CryptoPurpose.AEAD_STORAGE,
+        "fzec1/aes-256-gcm",
+    )
+    assert (backend.component, backend.purpose, backend.synthetic) == (
+        "crypto.kms",
+        CryptoPurpose.KEY_WRAP,
+        True,
+    )
+    assert [f.target for f in _sealer().posture_findings()] == ["crypto:synthetic:crypto.kms"]
+
+
+def test_a_sealer_registered_in_deps_is_judged() -> None:
+    frozen = DepsRegistry.from_deps(Deps.plain({DepKey[object]("app.archive"): _sealer()})).freeze()
+
+    assert frozen.crypto_assessment is not None
+    assert [(r.component, r.synthetic) for r in frozen.crypto_assessment.evidence] == [
+        ("crypto.archive/fzec1", False),
+        ("crypto.kms", True),
+    ]
+    assert [f.target for f in frozen.posture_findings] == ["crypto:synthetic:crypto.kms"]

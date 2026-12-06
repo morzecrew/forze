@@ -197,7 +197,8 @@ archive whose manifest carries no encryption record is refused; import a
 plaintext archive with no sealer. The sealer writes chunks of at most 64 MiB
 (`chunk_size`, 1 MiB by default), and import refuses an archive whose manifest
 records a larger one; pass `ArchiveImporter(max_chunk_size=…)` to import an
-archive sealed with a larger chunk. An **unsealed** export whose payload is credential-adjacent — identity
+archive sealed with a larger chunk. Registered in `Deps`, a sealer reports its AEAD and passes on
+its key backend's [crypto evidence](production-posture.md#crypto-assurance). An **unsealed** export whose payload is credential-adjacent — identity
 specs included, or specs declaring field encryption — is refused outright unless
 `acknowledge_plaintext=True` states that a plaintext artifact is the intent.
 
