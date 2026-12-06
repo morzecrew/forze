@@ -440,6 +440,23 @@ async def test_a_key_moved_to_current_between_the_reads_of_one_check_opens(path:
     assert await _open(ring, blob, path) == b"value"
 
 
+async def test_a_sync_check_that_cannot_reread_an_async_directory_asks_for_the_pre_pass() -> None:
+    directory = _RepointableDirectory(KeyRef(key_id="k1"))  # answers only asynchronously
+    ring = _ring(directory, MockKeyManagement())
+    old, new = await _sealed_under("k1", b"k1"), await _sealed_under("k2", b"k2")
+
+    assert await ring.decrypt(old) == b"k1"  # remembers k1
+    directory.key_ref = KeyRef(key_id="k2")
+
+    with pytest.raises(CoreException) as cold:
+        ring.ensure_unwrapped_sync([unpack_envelope(new)])
+
+    assert _code(cold) == "core.crypto.cipher_not_warm"
+
+    await ring.ensure_unwrapped([unpack_envelope(new)])  # the async pre-pass reads it again
+    assert ring.decrypt_sync(new) == b"k2"
+
+
 async def test_a_previous_key_opens_during_an_overlap_and_never_seals() -> None:
     tenant = _tenant()
     old = _ring(StaticKeyDirectory(KeyRef(key_id="old-cmk")))

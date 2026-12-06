@@ -14425,7 +14425,7 @@ behaviour change. P2's `DataKeyBudget` and P3 are not built, and every default i
 16 was the one `OPEN` row in P1's reach and is settled in D-701; row 8 is P2's. The one `LOCKED`
 row, row 1, was honored.
 
-**Drift count: 0.** Twenty-seven entries, D-700 to D-726: twenty-two `spec-gap`, five `discovery`; D-711 to D-726 came from reviews of the PR. The
+**Drift count: 0.** Twenty-eight entries, D-700 to D-727: twenty-three `spec-gap`, five `discovery`; D-711 to D-727 came from reviews of the PR. The
 discoveries are row 16's answer, which the codec's call order decides (D-701), a series store
 that would have set rows aside on S2's new refusal (D-707), and a `Keyring` that attrs left
 unhashable, which the fork hook's `WeakSet` needs (D-708). The gap with the widest reach is S2's
@@ -14894,6 +14894,23 @@ no tenant, and a portability test matching the old refusal message.
   Raised by a review of the PR.
 - **Class:** `spec-gap`: row 9 names the answer that straddles, not the failure.
 - **Proposed row:** fold into row 9: a KMS call that answers or fails across a revoke is fenced.
+
+## D-727 — A sync key check that cannot read the directory asks for the pre-pass
+
+- **Touches:** D-719, whose "an async-only one refuses as before" this replaces, and the sync
+  check's own contract: never refuse on a half-known state.
+- **Built:** with a synchronous KMS and an async-only directory, a remembered key from before a
+  repoint missed a valid envelope's key id. The sync check could not read the directory again,
+  yet refused with `key_id_unauthorized`. It now raises `cipher_not_warm` there, so the async
+  pre-pass reads the directory and decides. `key_id_unauthorized` stays for a synchronous
+  directory that confirms the mismatch. Nothing is accepted that the directory does not name.
+- **Evidence:** `test_keyring_scope.py::test_a_sync_check_that_cannot_reread_an_async_directory_asks_for_the_pre_pass`
+  (k1 remembered, repoint to k2, a sync pre-pass for a k2 envelope), red before the change with
+  `key_id_unauthorized`. The async pre-pass then opens it. `::test_a_rotation_reaches_a_scope_whose_current_key_is_cached[sync]`
+  and `::test_the_deployment_scope_refuses_a_tenant_key_on_the_sync_fill` pin the confirmed
+  refusal. Raised by a review of the PR.
+- **Class:** `spec-gap`.
+- **Proposed row:** none.
 
 ## Close-out: `LOCKED` rows
 

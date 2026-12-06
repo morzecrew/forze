@@ -1368,15 +1368,19 @@ class Keyring:
         if key_id == self._previous_key_id_sync(tenant):
             return
 
-        # As on the async path, read the current key once more before refusing.
+        # As on the async path, read the current key once more before refusing. A directory
+        # that cannot answer without awaiting cannot confirm the refusal: ask for the async
+        # pre-pass, which reads it again.
         directory = self.directory
 
-        if isinstance(directory, SyncKeyDirectoryPort):
-            expected = directory.resolve_sync(tenant)
-            self._remember_key_ref(scope, expected)
+        if not isinstance(directory, SyncKeyDirectoryPort):
+            raise _not_warm("decrypt")
 
-            if key_id == expected.key_id:
-                return
+        expected = directory.resolve_sync(tenant)
+        self._remember_key_ref(scope, expected)
+
+        if key_id == expected.key_id:
+            return
 
         raise _unauthorized()
 
