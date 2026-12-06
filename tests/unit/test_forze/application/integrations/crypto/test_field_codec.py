@@ -13,6 +13,7 @@ from pydantic import BaseModel
 
 from forze.application.contracts.crypto import (
     AesGcmAead,
+    DataKeyBudget,
     KeyRef,
     StaticKeyDirectory,
     TenantTemplateKeyDirectory,
@@ -111,6 +112,31 @@ async def test_persistence_round_trip() -> None:
     restored = codec.decode_mapping(mapping)
 
     assert restored == _PROFILE  # email + dict prefs decrypted and re-typed
+
+
+# ....................... #
+
+
+async def test_writes_cross_byte_rotations_without_failing() -> None:
+    ring = Keyring(
+        kms=_AsyncOnlyKms(),
+        aead=AesGcmAead(),
+        directory=StaticKeyDirectory(KeyRef(key_id="cmk")),
+        budget=DataKeyBudget(encrypt_max_bytes=50),
+    )
+    codec = _codec(ring, fields=frozenset({"email"}))
+    profiles = [
+        _PROFILE.model_copy(update={"email": f"user{'x' * (i % 5)}@example.com"}) for i in range(10)
+    ]
+    mappings = []
+
+    for profile in profiles:  # each email seals as 18 to 22 bytes: two writes fill a key
+        await codec.prepare_encrypt()
+        mappings.append(codec.encode_persistence_mapping(profile))
+
+    assert ring.stats().budget_rotations == 4
+    await codec.prepare_decrypt(mappings)
+    assert [codec.decode_mapping(mapping) for mapping in mappings] == profiles
 
 
 # ....................... #
