@@ -522,6 +522,26 @@ def test_ttls_run_on_the_virtual_monotonic_clock() -> None:
     run_simulation(scenario)
 
 
+def test_a_scope_seeded_from_a_cached_key_loses_the_entry_when_the_key_expires() -> None:
+    async def scenario() -> None:
+        ring = _ring(dek_ttl_seconds=10)
+        tenant_a, tenant_b = TenantIdentity(tenant_id=uuid4()), TenantIdentity(tenant_id=uuid4())
+
+        await ring.encrypt(b"a", tenant=tenant_a)  # the key arrives at 1 and expires at 11
+        await asyncio.sleep(5)
+        blob = await ring.encrypt(b"b", tenant=tenant_b)  # at 6, a cached hit
+        assert ring.decrypt_sync(blob, tenant=tenant_b) == b"b"
+
+        await asyncio.sleep(6)  # 12: past the key's expiry, not past 6 + 10
+
+        with pytest.raises(CoreException) as cold:
+            ring.decrypt_sync(blob, tenant=tenant_b)
+
+        assert cold.value.code == "core.crypto.cipher_not_warm"
+
+    run_simulation(scenario)
+
+
 def test_a_tenant_to_key_resolution_expires_with_the_decrypt_ttl() -> None:
     async def scenario(ttl: float | None) -> int:
         directory = _Directory()

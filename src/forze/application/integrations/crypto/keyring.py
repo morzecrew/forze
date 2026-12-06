@@ -1261,13 +1261,15 @@ class Keyring:
         """Cache *active*'s cipher for opens in *scope*, the sealing call's, if it is not yet.
 
         Run on every seal, fresh key or cached, so each scope sealing under a shared key reads
-        its own writes back. The scope resolved the key itself, which authorizes it.
+        its own writes back. The scope resolved the key itself, which authorizes it. The entry
+        expires with *active*, never later, however late in its life the scope sealed.
         """
 
         key = (scope, active.key_id, active.key_version, self.aead.algorithm, active.wrapped)
 
         if self._cached_dek(key) is None:
-            self._store_dek(key, active.cipher)
+            entry = _CachedDek(active.cipher, active.expires_at)
+            _lru_put(self._dec_cache, key, entry, cap=self.decrypt_cache_max)
 
     # ....................... #
 

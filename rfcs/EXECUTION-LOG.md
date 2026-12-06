@@ -14156,7 +14156,7 @@ behaviour change. P2's `DataKeyBudget` and P3 are not built, and every default i
 16 was the one `OPEN` row in P1's reach and is settled in D-701; row 8 is P2's. The one `LOCKED`
 row, row 1, was honored.
 
-**Drift count: 0.** Eighteen entries, D-700 to D-717: fifteen `spec-gap`, three `discovery`; D-711 to D-717 came from reviews of the PR. The
+**Drift count: 0.** Nineteen entries, D-700 to D-718: sixteen `spec-gap`, three `discovery`; D-711 to D-718 came from reviews of the PR. The
 discoveries are row 16's answer, which the codec's call order decides (D-701), a series store
 that would have set rows aside on S2's new refusal (D-707), and a `Keyring` that attrs left
 unhashable, which the fork hook's `WeakSet` needs (D-708). The gap with the widest reach is S2's
@@ -14460,6 +14460,20 @@ no tenant, and a portability test matching the old refusal message.
   review of the PR.
 - **Class:** `spec-gap`: "taken under" did not say when.
 - **Proposed row:** fold into row 10: the snapshot's fence is read before its envelopes.
+
+## D-718 — A seeded decrypt entry expires with the active key
+
+- **Touches:** D-715 and §5.5's TTLs.
+- **Built:** D-715 seeded each sealing scope with a fresh decrypt TTL, so a scope that sealed late
+  in an active key's life kept its entry past the key's expiry. The seed now carries the active
+  key's own deadline, on fills and cached hits alike. A scope's entry never outlives the key that
+  filled it, and a present entry is still left as it is.
+- **Evidence:** `test_keyring_lifecycle.py::test_a_scope_seeded_from_a_cached_key_loses_the_entry_when_the_key_expires`
+  (a TTL of 10, tenant B sealing on a hit at 6: its sync open refuses at 12), red before the
+  change. Raised by a review of the PR.
+- **Class:** `spec-gap`.
+- **Proposed row:** none; §5.1's seeding sentence, amended as D-715 proposes, adds "expiring with
+  the active key".
 
 ## Close-out: `LOCKED` rows
 
