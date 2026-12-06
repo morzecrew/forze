@@ -17264,12 +17264,13 @@ the httpx legs (`forze_http`, `forze_inference/http`, `forze_identity`), `PyJWKC
 redis-py, aiobotocore (AWS KMS), gRPC (GCP and Yandex Cloud KMS) and hvac (Vault). §6's TLS peer
 harness in `tests/support/tls_peer.py`, the Postgres, MongoDB and Redis integration legs, §7's
 posture section and the new `transport-security.md` page. Rows 1 and 2 (`LOCKED`) are honored;
-ten builds departed from them and were fixed on the branch to match (D-904, D-947 to D-949,
-D-951 to D-956), and no row was changed. Of the `OPEN` rows, row 24 is settled here (D-925);
-rows 8, 18 and 19 are left open, each with an entry saying why (D-926 to D-928).
+seventeen builds departed from them and were fixed on the branch to match (D-904, D-947 to D-949,
+D-951 to D-956, D-978 to D-981, D-983 to D-985), and no row was changed. Of the `OPEN` rows, row 24
+is settled here (D-925); rows 8, 18 and 19 are left open, each with an entry saying why (D-926 to D-928).
 
-**Drift count: 12.** Forty-two entries, D-900 to D-928 and D-947 to D-959 (D-930 to D-946 are Unit
-77's): twenty-four `spec-gap`, six `discovery`, twelve `drift`. The first drift is the undetermined
+**Drift count: 19.** Fifty-one entries, D-900 to D-928, D-947 to D-959 and D-978 to D-986 (D-930 to
+D-946 are Unit 77's, D-960 to D-977 Unit 78's): twenty-five `spec-gap`, seven `discovery`, nineteen
+`drift`. The first drift is the undetermined
 rule skipping every loopback and Unix leg, so a local leg that is TLS with an unknown chain,
 hostname check or floor met the floor, against rows 1 and 12; it was found in a pass over the guard
 while writing this log and fixed on the branch (D-904). The other four were raised by a review of
@@ -17278,17 +17279,24 @@ pymongo splits on the first `?`, so an SRV string's `tls=false` or `tlsInsecure=
 and was admitted (D-947), and a host with a port and a query failed to parse in report mode (D-948).
 The libpq reader folded a host list into one channel, so a loopback first address hid a remote host
 and a socket beside a remote host read as encrypted (D-949). A policy-built httpx context dropped
-the `SSL_CERT_FILE` or `SSL_CERT_DIR` httpx trusts (D-950). Seven more came after the PR opened.
+the `SSL_CERT_FILE` or `SSL_CERT_DIR` httpx trusts (D-950). Fourteen more came after the PR opened.
 A review of the PR found four: a client already open escaped a later step's guard (D-951), a
 served-model path given as a full URL went anywhere (D-955), a rotation check behind a wrapping
 client took the default guard (D-956), and Vault ignored the policy's CA file (D-957). A second
 review of the branch found three: pymongo takes only exactly `true` or `false` (D-952), a MongoDB
 seed that is not direct reaches the members it names (D-953), and `sslrootcert=system` makes
-libpq's unset `sslmode` `verify-full` (D-954). The discoveries are libraries that do
+libpq's unset `sslmode` `verify-full` (D-954). A second review of the PR found seven: a destination
+read the proxy environment at request time where httpx keeps the one it was built with (D-978), a
+client opened before the runtime kept the default guard (D-979), a routed client kept tenant
+clients built under a replaced guard (D-980), a rotation check let the client's default guard
+outrank the scope's (D-981), a factory two scopes share kept one scope's guard (D-983), the AWS
+reader skipped the profile's endpoint (D-984), and a host a service file may set read as TCP
+(D-985). The discoveries are libraries that do
 not behave as §5.4 assumed: httpx keeps the environment's proxies when the context goes on the
 client (D-909), pymongo opens a CA file when it validates options (D-919), redis-py adds a CA file
-to the system's roots (D-921), and aiobotocore refuses the `ssl_context` connector argument §5.4
-names (D-922), plus a deptry gate (D-912) and the inference endpoint shape (D-924). One behaviour
+to the system's roots (D-921), aiobotocore refuses the `ssl_context` connector argument §5.4
+names (D-922), and libpq prefers GSSAPI encryption to TLS whatever `sslmode` says (D-986), plus a
+deptry gate (D-912) and the inference endpoint shape (D-924). One behaviour
 change ships with P1: a Postgres connection string that does not parse is refused when the client
 initializes, with `postgres_dsn_invalid` and without its text (D-915).
 
@@ -17312,6 +17320,15 @@ The fixes after the PR opened added 34 breaks: twelve for D-951, seven for D-952
 fifteen for D-955 to D-958. 33 failed a test. The one that survived passed the configured `verify`
 to hvac in place of the filled one; hvac takes a session's `verify` over its own argument whenever
 the session's is truthy, so with a CA file filled in the argument is never read.
+
+The second review's fixes added 27 breaks. 24 failed a test at once. Three survived. Including the
+default guard among the judging guards, which never refuses, showed that a guard equal to the
+default but not the same object put its empty policy first; a test was added, it failed, and
+`fix: let a guard equal to the default not outrank the scope's` compares guards by value. Dropping
+the branch for a host a service file may set left only a DSN with an explicitly empty `hostaddr`
+to tell it apart; a test was added (`test(postgres): pin an empty address under a service as
+undetermined`) and the break then failed it. Judging a repeated guard twice is equivalent: the
+same guard refuses the same leg, and logs each finding once per target and rule (D-902).
 
 ## D-900 — The runtime binds the guard only from its posture
 
@@ -17904,6 +17921,165 @@ the session's is truthy, so with a CA file filled in the argument is never read.
 - **Class:** `spec-gap`.
 - **Proposed row:** none.
 
+## D-978 — A destination is judged by the proxy its client was built with
+
+- **Touches:** row 2 (`LOCKED`); D-909; row 25's destination hook.
+- **Built:** the HTTP and served-model clients judged a later destination from the proxy
+  environment as it stood at request time. httpx reads that environment once, when the client is
+  built, and keeps its mounts, so a proxy unset after the client opened made a proxied loopback
+  request read as local, and a matching `LocalLeg` admitted it. Raised by a second review of the
+  PR. Fixed in `fix: judge a destination by the proxy its client was built with`: each client
+  keeps the schemes a proxy carried at construction, and `url_leg` takes them in place of the
+  environment.
+- **Evidence:** `src/forze/application/contracts/transport/policy.py:327`,
+  `src/forze_http/kernel/client/client.py:517`, `src/forze_inference/http/kernel/client.py:250`;
+  `test_http_transport_floor.py::TestDestinations::test_a_destination_keeps_the_proxy_the_client_was_built_with`,
+  `test_inference_transport_floor.py::test_a_destination_keeps_the_proxy_the_client_was_built_with`
+  (both failed before the fix).
+- **Class:** `drift`: the leg was not read from the settings httpx uses.
+- **Proposed row:** none.
+
+## D-979 — A client opened before the runtime takes the runtime's guard
+
+- **Touches:** row 1 (`LOCKED`); D-951; D-910.
+- **Built:** an `HttpClient` opened before the runtime, with no HTTP lifecycle step to open it,
+  kept the report-only guard it opened with, so the static-service step admitted a plaintext
+  service under it under enforce. Raised by a second review of the PR. Fixed in `fix(http): judge
+  a client opened before the runtime with its guard`: the step passes the runtime's guard to
+  `admit_service`, and an open client holding another judges every open leg with it and admits
+  every destination with it from then on.
+- **Evidence:** `src/forze_http/kernel/client/client.py:498`, `:526`,
+  `src/forze_http/execution/deps/module.py:39`;
+  `test_http_transport_floor.py::TestStaticServices::test_a_client_opened_before_the_runtime_takes_the_runtime_s_guard`,
+  `::test_it_admits_every_destination_with_it_from_then_on` (both failed before the fix).
+- **Class:** `drift`.
+- **Proposed row:** none.
+
+## D-980 — A routed client drops tenant clients built under a replaced guard
+
+- **Touches:** row 1 (`LOCKED`); D-951.
+- **Built:** a routed client started without a guard cached each tenant client it built under the
+  default, and a later startup that brought an enforcing guard kept serving them unjudged. Raised
+  by a second review of the PR. Fixed in `fix(tenancy): drop tenant clients built under a guard
+  since replaced`: a startup with another guard evicts every cached tenant client, one in use when
+  its last use ends, so its next access builds it under the new guard. The eviction walks the
+  registry's own keys, which reach a tenant whose fingerprint aged out of the fingerprint cache.
+- **Evidence:** `src/forze/application/contracts/tenancy/routed_client_base.py:133`,
+  `src/forze/application/contracts/tenancy/registry.py:168`;
+  `test_transport_binding.py::TestRoutedClients::test_a_later_guard_drops_the_clients_built_before_it`,
+  `test_registry.py::test_evict_all_reaches_a_tenant_whose_fingerprint_aged_out` (all three failed
+  before the fix), `test_transport_binding.py::TestRoutedClients::test_the_same_guard_again_keeps_them`.
+- **Class:** `drift`.
+- **Proposed row:** none.
+
+## D-981 — A pending credential passes the client's guard and the scope's
+
+- **Touches:** row 1 (`LOCKED`); supersedes D-956's order.
+- **Built:** D-956 took the client's guard first and the scope's only without one. A client opened
+  without a guard exposes the default, which then came first, so the scope's enforcing guard never
+  judged the pending connection. Raised by a second review of the PR. Fixed in `fix: judge a
+  pending credential with both guards before applying it`: `judging_guards` returns every distinct
+  guard among the client's and the scope's, without one equal to the default where another is
+  found, and each must admit the leg; the first one's policy builds the connection. A guard
+  equal to the default but not the same object still came first; `fix: let a guard equal to the
+  default not outrank the scope's` compares them by value. Kept: the rotator binds the scope's
+  guard on the target just before each use, as D-956 built it.
+- **Evidence:** `src/forze/application/contracts/transport/guard.py:172`,
+  `src/forze_mongo/adapters/rotation_target.py:240`,
+  `src/forze_postgres/adapters/rotation_target.py:271`;
+  `test_a_client_opened_without_a_guard_leaves_the_rotation_check_the_bound_one` in the MongoDB and
+  Postgres floor suites (both failed before the fix),
+  `test_postgres_transport_floor.py::TestWhereItIsAdmitted::test_the_verify_connection_takes_the_scope_s_policy_over_a_default_guard`
+  (failed before the second commit).
+- **Class:** `drift`.
+- **Proposed row:** none.
+
+## D-982 — A pending credential is judged before it is applied
+
+- **Touches:** D-956; D-916.
+- **Built:** `apply` set the pending password before `verify` judged the pending connection, so a
+  refusal at `verify` left a single-role deployment's primary secret on the old password. Raised
+  by a second review of the PR. Fixed in the same commit as D-981: the MongoDB and Postgres
+  targets judge the pending leg, with the same guards and target, before `updateUser` or
+  `ALTER ROLE` runs.
+- **Evidence:** `src/forze_mongo/adapters/rotation_target.py:212`,
+  `src/forze_postgres/adapters/rotation_target.py:228`;
+  `test_apply_judges_the_pending_leg_before_the_password_changes` in the MongoDB and Postgres floor
+  suites (both failed before the fix).
+- **Class:** `spec-gap`: the RFC places the check at the verify connection only.
+- **Proposed row:** none.
+
+## D-983 — A factory two scopes share hands each its own guard
+
+- **Touches:** row 1 (`LOCKED`); D-905; D-951.
+- **Built:** the introspection, whoami and OIDC preset factories, and the HTTP service factory's
+  tenant-routed client, kept one object for every scope that resolved them and bound a guard to
+  it: the last scope's for introspection and whoami, the first scope's for the others. Raised by a
+  second review of the PR for the three identity factories; the HTTP service factory was found
+  with them. Fixed in `fix: hand each scope a verifier or client under its own guard`:
+  introspection and whoami hand each call a copy carrying its scope's guard over the one verdict
+  cache, and the preset and the HTTP service factory keep one verifier or routed client per scope
+  guard, each with its own key-set client or tenant pool.
+- **Evidence:** `src/forze_identity/oidc/introspection.py:493`,
+  `src/forze_identity/oidc/whoami.py:363`, `src/forze_identity/oidc/preset.py:239`,
+  `src/forze_http/execution/deps/factories.py:55`;
+  `test_identity_transport_floor.py::TestAFactorySharedByTwoScopes` (all three failed before the
+  fix), `test_http_transport_floor.py::TestRoutedTenants::test_a_later_scope_does_not_lend_an_earlier_one_its_guard`
+  (failed before the fix).
+- **Class:** `drift`.
+- **Proposed row:** none.
+
+## D-984 — The AWS endpoint is the one botocore resolves
+
+- **Touches:** row 2 (`LOCKED`); D-922.
+- **Built:** the AWS KMS reader took an endpoint from the argument or `AWS_ENDPOINT_URL_KMS` and
+  `AWS_ENDPOINT_URL` only, so a profile whose shared config sets `endpoint_url`, directly or in a
+  `services` section, read as regional `https` while aiobotocore sent to the profile's endpoint.
+  Raised by a second review of the PR. Fixed in `fix(kms): read the AWS endpoint the profile
+  configures`: the reader asks botocore's `ConfiguredEndpointProvider`, honouring
+  `ignore_configured_endpoint_urls`, and a config file it cannot read leaves the leg
+  undetermined. The session code is unchanged.
+- **Evidence:** `src/forze_kms/aws/kernel/transport.py:21`;
+  `test_kms_transport_floor.py::TestAws::test_the_endpoint_is_the_one_botocore_resolves`, which
+  compares the reader with the `endpoint_url` a botocore client resolves for seven configurations
+  (three failed before the fix), `::test_a_config_file_that_cannot_be_read_leaves_the_leg_undetermined`
+  (failed before the fix).
+- **Class:** `drift`.
+- **Proposed row:** none.
+
+## D-985 — A host a service file may set keeps the leg undetermined
+
+- **Touches:** row 2 (`LOCKED`); D-915; D-949.
+- **Built:** under a service, a host or address only the service file could supply read as a TCP
+  host, so `service=app sslmode=verify-full ssl_min_protocol_version=TLSv1.2` read as verified TLS.
+  The file may name a socket directory, over which libpq ignores `sslmode`. Raised by a second
+  review of the PR. Fixed in `fix(postgres): leave a socket or GSSAPI leg's TLS facts
+  undetermined`: the channel is undetermined unless it is TCP whatever the file sets, an address
+  for every host or a network host, and an undetermined channel leaves the TLS facts undetermined.
+- **Evidence:** `src/forze_postgres/kernel/transport.py:93`;
+  `test_postgres_transport_floor.py::TestTheLeg::test_a_channel_a_service_may_decide_stays_undetermined`
+  (`no-host` and `socket-host` failed before the fix),
+  `::test_libpq_takes_the_socket_a_service_names`, which reads the host libpq takes from a service
+  file (failed before the fix).
+- **Class:** `drift`.
+- **Proposed row:** none.
+
+## D-986 — libpq prefers GSSAPI encryption to TLS
+
+- **Touches:** row 2 (`LOCKED`); row 12 (`ASSUMED`); D-915.
+- **Built:** the reader took TLS facts from `sslmode` alone. libpq uses GSSAPI encryption in
+  preference to TLS, whatever `sslmode` says, unless `gssencmode` is `disable`, as its docs state.
+  Its default is `prefer` in a build with GSSAPI, and `disable` in psycopg's binary build, which
+  still has GSSAPI. Raised by a second review of the PR. Fixed in the same commit as D-985: the
+  reader takes `gssencmode` from the string, `PGGSSENCMODE`, a service file (unknown) or libpq's
+  own default, and leaves the TLS facts undetermined where it is not `disable`. A deployment that
+  relies on TLS sets `gssencmode=disable`.
+- **Evidence:** `src/forze_postgres/kernel/transport.py:150`;
+  `test_postgres_transport_floor.py::TestTheLeg::test_a_leg_gssapi_may_carry_has_no_tls_facts`
+  (four cases failed before the fix), `::test_the_gssapi_default_is_the_one_libpq_reports`.
+- **Class:** `discovery`.
+- **Proposed row:** none.
+
 ## Close-out: `LOCKED` rows
 
 - **Row 1, honored.** In production under enforce, a leg is refused unless it is TLS with chain
@@ -17921,10 +18097,18 @@ the session's is truthy, so with a CA file filled in the argument is never read.
   D-953, D-955, D-956): `TestAnOpenClient` in each floor suite,
   `test_inference_transport_floor.py::test_a_request_to_another_origin_is_judged_before_it_is_sent`,
   `test_mongo_transport_floor.py::TestTheLeg::test_a_seed_that_is_not_direct_reaches_the_members_it_names`.
+  Nor are a destination a proxy carries, a client opened before the runtime, a tenant client built
+  under a replaced guard, a pending credential under the client's default guard, or a leg under a
+  guard another scope bound (D-978 to D-981, D-983). Two legs stay outside the runtime's posture by
+  design and are reported, never refused: a VK or Telegram code exchange called without
+  `transport_guard` (D-959), and `forze schema`, which runs without a runtime (D-918).
 - **Row 2, honored.** Every leg is derived by its package's adapter from the effective settings
   (string, environment, client options), never from a scheme rule in the posture;
   `RequireHttps` is untouched: the `leg` functions in each `kernel/transport.py` and their
   `test_*_transport_floor.py` suites, and no diff to `RequireHttps` in `posture.py`. The MongoDB
   reader splits a string with pymongo's own parser and reads a boolean as pymongo does, and the
   libpq reader pairs each host with its own `hostaddr`, keeps an empty value as set, and takes
-  libpq's `verify-full` default for `sslrootcert=system` (D-947 to D-949, D-952, D-954).
+  libpq's `verify-full` default for `sslrootcert=system` (D-947 to D-949, D-952, D-954). The HTTP
+  readers take the proxy a client was built with, the AWS reader takes botocore's configured
+  endpoint, and the libpq reader leaves undetermined a host a service file may set and a leg
+  GSSAPI may carry (D-978, D-984 to D-986).
