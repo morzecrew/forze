@@ -107,9 +107,11 @@ class DataKeyBudget:
     """How far a keyring may use one data key, sealing and opening bounded apart.
 
     The defaults are a keyring's own: ``2**20`` seals per active data key, no byte bound, no
-    TTL on either path and no chunk bound on a stream. Each bound retires a key, never refuses a seal: the seal takes a fresh data
-    key from the key backend instead. A short :attr:`decrypt_ttl` beside a long
-    :attr:`encrypt_ttl` keeps unwrapped keys briefly while one active key seals many values.
+    TTL on either path and no chunk bound on a stream. A use, byte or TTL bound retires a key
+    rather than refuse a seal, which takes a fresh data key from the key backend instead; only
+    a single value longer than the byte bound, and a stream's chunk past its bound, are
+    refused. A short :attr:`decrypt_ttl` beside a long :attr:`encrypt_ttl` keeps unwrapped
+    keys briefly while one active key seals many values.
     """
 
     encrypt_max_uses: int = 1 << 20
