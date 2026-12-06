@@ -216,6 +216,8 @@ class VaultClient(VaultClientPort):
             raise_on_status=False,
         )
         session = build_session(self.config.url, retry=retry)
+        # hvac takes `verify` from a session it is given over its own argument.
+        session.verify = self.config.verify
 
         client = hvac.Client(
             url=self.config.url,

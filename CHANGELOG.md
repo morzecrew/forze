@@ -71,6 +71,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **A passkey registration begun under a different user handle is refused,** with `webauthn_registration_failed`, once another passkey of the principal at that relying party is stored, revoked or not; begin it again to reuse the stored handle.
 
+- **The Vault client honours `VaultConfig.verify`,** verifying against a CA bundle path when given one and skipping verification for `False`.
+
 ### Security
 
 - **`LocalAsymmetricSigner` refuses an RSA key under 2048 bits,** raising `configuration` when it is built.
