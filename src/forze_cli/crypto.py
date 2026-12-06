@@ -124,7 +124,7 @@ def _frozen(ref: str) -> tuple[FrozenDepsRegistry, CryptoAssessment]:
         # Freezing builds the modules and asks providers for their evidence: the application's
         # code, reported as a load failure is.
         if isinstance(obj, DepsRegistry):
-            with loading(f"Cannot freeze --deps {ref!r}", EXIT_CONFIG):
+            with loading(f"Cannot freeze --deps {ref!r}", EXIT_CONFIG, ref=ref):
                 obj = obj.freeze()
 
     if not isinstance(obj, FrozenDepsRegistry):

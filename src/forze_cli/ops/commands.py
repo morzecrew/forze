@@ -60,7 +60,7 @@ def _load(ref: str | None) -> OpsApp:
 
     from forze_cli.loader import load_object, loading
 
-    with loading(f"Cannot load the OpsApp {module}:{attr}", EXIT_CONFIG):
+    with loading(f"Cannot load the OpsApp {module}:{attr}", EXIT_CONFIG, ref=ref):
         target = load_object(f"{module}:{attr}")
 
         if callable(target) and not isinstance(target, OpsApp):

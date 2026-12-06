@@ -46,6 +46,15 @@ _FAILING_SOURCES = {
         f"import sys\ndef registry():\n    sys.exit({_PLANTED!r})\n",
         "SystemExit",
     ),
+    # A name the application's own code looks up is its data, not the reference the user gave.
+    "attribute-looked-up": (
+        f"class Settings:\n    pass\ngetattr(Settings(), {_PLANTED!r})\n",
+        "AttributeError",
+    ),
+    "module-looked-up": (
+        "import importlib\nimportlib.import_module('planted-db-password')\n",
+        "ModuleNotFoundError",
+    ),
 }
 
 # The command line with ``{ref}`` for the target, and the exit code of a failed load.

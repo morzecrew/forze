@@ -57,15 +57,34 @@ def configuration_refusal(error: BaseException) -> str | None:
     return None
 
 
-def describe_load_failure(error: BaseException) -> str:
+def _reference_names(ref: str | None) -> frozenset[str]:
+    """The names a ``module:attr`` or bare-module *ref* spells: each leading run of its module
+    path, and each part of its attribute path."""
+
+    if not ref:
+        return frozenset()
+
+    module, _, attr = ref.partition(":")
+    parts = module.split(".")
+
+    return frozenset(".".join(parts[: i + 1]) for i in range(len(parts))) | frozenset(
+        attr.split(".") if attr else ()
+    )
+
+
+def describe_load_failure(error: BaseException, ref: str | None = None) -> str:
     """What a command may print about *error*, raised while importing or building the target a
     user pointed it at: a configuration refusal's summary, the loader's own refusal, or else the
-    error's type alone, with the missing name for a :class:`ModuleNotFoundError` or an
-    :class:`AttributeError`.
+    error's type alone. A :class:`ModuleNotFoundError` or an :class:`AttributeError` adds the
+    missing name only when *ref*, the reference the user gave, spells it.
 
     Never the message or the traceback of anything else: a validation error at import carries
     its input value, and a syntax error's traceback shows its source line, so either can echo a
-    secret from the application's configuration.
+    secret from the application's configuration. A missing name the application's own code
+    looked up, such as ``getattr(settings, value)``, is held back for the same reason.
+
+    :param error: What the application's code raised.
+    :param ref: The reference the command was pointed at, or ``None`` to name nothing.
     """
 
     if (summary := configuration_refusal(error)) is not None:
@@ -75,11 +94,12 @@ def describe_load_failure(error: BaseException) -> str:
         return str(error)
 
     what = type(error).__name__
+    spelled = _reference_names(ref)
 
-    if isinstance(error, ModuleNotFoundError) and error.name:
+    if isinstance(error, ModuleNotFoundError) and error.name in spelled:
         return f"{what} (no module named {error.name!r})"
 
-    if isinstance(error, AttributeError) and error.name:
+    if isinstance(error, AttributeError) and error.name in spelled:
         return f"{what} (no attribute {error.name!r})"
 
     return what
@@ -92,18 +112,20 @@ left out, so it stays one."""
 
 
 @contextmanager
-def loading(what: str, code: int) -> Iterator[None]:
+def loading(what: str, code: int, *, ref: str | None = None) -> Iterator[None]:
     """Run the application's code that loads, builds or freezes a target. On any failure, print
     *what* and :func:`describe_load_failure`'s wording of the failure on stderr, and exit *code*.
 
     Keep the CLI's own exits out of the block: a ``typer.Exit`` is an :class:`Exception` too.
+
+    :param ref: The reference the user gave, whose own names a failure may repeat.
     """
 
     try:
         yield
 
     except APP_FAILURES as error:
-        typer.echo(f"{what}: {describe_load_failure(error)}", err=True)
+        typer.echo(f"{what}: {describe_load_failure(error, ref)}", err=True)
         raise typer.Exit(code) from None
 
 

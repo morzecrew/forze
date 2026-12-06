@@ -66,7 +66,7 @@ def serve(
     from forze_mock.server import serve as serve_mock
 
     # 1, as for every target this command refuses.
-    with loading(f"Cannot load {ref!r}", 1):
+    with loading(f"Cannot load {ref!r}", 1, ref=ref):
         target = load_object(ref)
 
     if callable(target) and not isinstance(target, MockApp):  # pyright: ignore[reportUnnecessaryIsInstance]
@@ -76,7 +76,7 @@ def serve(
         # a real bug, reported as one.
         _refuse_unless_callable_bare(target, ref)
 
-        with loading(f"Cannot load {ref!r}", 1):
+        with loading(f"Cannot load {ref!r}", 1, ref=ref):
             target = target()
 
     if not isinstance(target, MockApp):

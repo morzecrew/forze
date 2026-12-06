@@ -75,7 +75,7 @@ def _loaded[T](load: Callable[[str], T], target: str) -> T:
     unless the loader or a configuration refused it, since a message can echo the app's
     configuration."""
 
-    with loading(f"Cannot load {target!r}", 78):
+    with loading(f"Cannot load {target!r}", 78, ref=target):
         return load(target)
 
 
@@ -538,7 +538,7 @@ def replay(
             errors += len(group)
             checked += len(group)
             typer.echo(
-                f"✗ target {app!r} could not be loaded ({describe_load_failure(e)}); "
+                f"✗ target {app!r} could not be loaded ({describe_load_failure(e, app)}); "
                 f"{len(group)} seed(s) skipped"
             )
             continue

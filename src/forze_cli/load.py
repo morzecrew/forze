@@ -153,7 +153,7 @@ def run_command(
             typer.echo(f"refused: {summary}", err=True)
 
         else:
-            typer.echo(f"cannot load {ref!r}: {describe_load_failure(error)}", err=True)
+            typer.echo(f"cannot load {ref!r}: {describe_load_failure(error, ref)}", err=True)
 
         raise typer.Exit(code=2) from None
 

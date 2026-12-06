@@ -112,7 +112,7 @@ def _load(ref: str, flag: str, accepted: Callable[[object], bool]) -> object:
     summary, anything else by its type alone.
     """
 
-    with loading(f"Cannot load {flag} {ref!r}", EXIT_CONFIG):
+    with loading(f"Cannot load {flag} {ref!r}", EXIT_CONFIG, ref=ref):
         obj = load_object(ref)
 
     if not callable(obj) or accepted(obj):
@@ -127,7 +127,7 @@ def _load(ref: str, flag: str, accepted: Callable[[object], bool]) -> object:
             EXIT_CONFIG,
         )
 
-    with loading(f"Cannot load {flag} {ref!r}", EXIT_CONFIG):
+    with loading(f"Cannot load {flag} {ref!r}", EXIT_CONFIG, ref=ref):
         return obj()
 
 
