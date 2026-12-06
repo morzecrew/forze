@@ -19307,3 +19307,35 @@ D-1025 closes what D-1024 left: an exit, and the freeze.
 - **Proposed row:** none.
 
 **Drift count: 13.** Twenty-eight entries, D-1000 to D-1027: fifteen `spec-gap`, thirteen `drift`.
+
+## D-1028 — Correction: a load error could print a name the application's code supplied
+
+- **Corrects:** the revised close-out's Row 2, which says "No path of the command prints
+  ciphertext, a secret or a credential: not a finding's log line, a load error or a retention
+  error". It also corrects D-1024's wording, "with the missing name for a `ModuleNotFoundError` or
+  an `AttributeError`".
+  - Both held only for names the user's reference spells.
+  - `describe_load_failure` printed the name of any `AttributeError` or `ModuleNotFoundError`.
+    Python sets that name for a lookup the application's own code makes, such as
+    `getattr(settings, value)` or `importlib.import_module(value)`. So a credential-like value
+    used as a name could reach stderr through every command that loads a target.
+  - Do not rely on the original claim for those names.
+- **Built:**
+  - `describe_load_failure(error, ref)` names a missing module or attribute only when `ref`, the
+    reference the command was given, spells it: a leading run of its module path, or a part of
+    its attribute path.
+  - Any other missing name is printed as the error's type alone.
+  - `loading(..., ref=...)` passes the reference from every command. So do `forze load run` and
+    `forze dst replay`, which word their own lines.
+  - Fixed in `638d87500`, raised in PR review.
+- **Evidence:**
+  - Two new failing sources run in every command case and in the replay case:
+    `test_load_failures.py::test_a_target_that_fails_to_load_prints_its_error_type_not_its_message[*-attribute-looked-up]`
+    and `[*-module-looked-up]`. All 18 failed on the previous source.
+  - `::test_a_missing_module_or_attribute_is_named` still passes for a name the reference spells.
+  - Two breaks each failed 9 cases: printing an `AttributeError`'s name whatever the reference,
+    and the same for a `ModuleNotFoundError`.
+- **Class:** `drift`: Row 2 promises no secret in a load error, and this path broke it.
+- **Proposed row:** none.
+
+**Drift count: 14.** Twenty-nine entries, D-1000 to D-1028: fifteen `spec-gap`, fourteen `drift`.
