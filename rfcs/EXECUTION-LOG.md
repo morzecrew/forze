@@ -17707,7 +17707,7 @@ with its break. Every new test function failed before its change or under a brea
   or one beside an alias that is not at its default. The aliases refuse nothing they took, do what
   they did (D-960, D-973, D-977), and can be set after construction (D-975). No stored shape changes.
 
-# Unit 80 · RFC 0104 P1 — the v1 golden fixtures and dispatch by suite
+# Unit 80 · RFC 0104 P1 — the v1 golden fixtures and dispatch by suite (#1125)
 
 Branch `feat/envelope-dispatch`, after #1116 (Unit 75) and #1119 (Unit 78). This is §12's P1:
 
