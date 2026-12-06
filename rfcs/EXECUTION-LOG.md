@@ -14156,7 +14156,7 @@ behaviour change. P2's `DataKeyBudget` and P3 are not built, and every default i
 16 was the one `OPEN` row in P1's reach and is settled in D-701; row 8 is P2's. The one `LOCKED`
 row, row 1, was honored.
 
-**Drift count: 0.** Eleven entries, D-700 to D-710: eight `spec-gap`, three `discovery`. The
+**Drift count: 0.** Twelve entries, D-700 to D-711: nine `spec-gap`, three `discovery`; D-711 came from a review of the PR. The
 discoveries are row 16's answer, which the codec's call order decides (D-701), a series store
 that would have set rows aside on S2's new refusal (D-707), and a `Keyring` that attrs left
 unhashable, which the fork hook's `WeakSet` needs (D-708). The gap with the widest reach is S2's
@@ -14345,6 +14345,18 @@ no tenant, and a portability test matching the old refusal message.
   is the cache fill.
 - **Proposed row:** fold into row 9: a pre-pass serves its call by running again in the new
   generation.
+
+## D-711 — A key that is out keeps its error through the TOTP adapter
+
+- **Touches:** §5.5 (`core.crypto.key_revoked`, kind `unavailable`, reaching callers).
+- **Built:** the TOTP adapter turned every `CoreException` from `decrypt` into `internal`
+  `totp_secret_unreadable`, so a revoked, locked or unreachable key read as a corrupt secret. It
+  now applies the rule the SQLite adapters already use (`unopenable`): only a secret that does
+  not open is unreadable, and any other error propagates.
+- **Evidence:** `test_totp_adapter.py::TestSealing::test_a_key_that_cannot_be_reached_propagates_its_error`
+  (revoked, locked, unreachable), all three red before the change. Raised by a review of the PR.
+- **Class:** `spec-gap`.
+- **Proposed row:** none.
 
 ## Close-out: `LOCKED` rows
 
