@@ -18,6 +18,7 @@ import httpx
 from forze.application.contracts.transport import (
     DEFAULT_TRANSPORT_GUARD,
     TransportGuard,
+    TransportLeg,
     env_proxied_schemes,
 )
 from forze.base.exceptions import exc
@@ -479,37 +480,38 @@ class HttpClient(HttpClientPort):
         # Opened by an earlier call: a guard this one brings judges the open legs too, and every
         # destination from then on.
         if not opened and transport_guard is not None:
-            legs = list(self.__services)
-
-            if self.__base_url is not None:
-                legs.insert(0, (self.__base_url, transport_target))
-
-            for url, target in legs:
-                transport_guard.admit(
-                    transport_leg(
-                        url,
-                        target=target,
-                        guard=self.__built_with,
-                        injected=self.__injected,
-                        proxied_schemes=self.__proxied,
-                    )
-                )
-
-            self.__guard = transport_guard
-            self.__target = transport_target
+            self.__adopt(transport_guard, transport_target)
 
     # ....................... #
 
-    def __admit(self, url: str, target: str) -> None:
-        self.__guard.admit(
-            transport_leg(
-                url,
-                target=target,
-                guard=self.__built_with,
-                injected=self.__injected,
-                proxied_schemes=self.__proxied,
-            )
+    def __leg(self, url: str, target: str) -> TransportLeg:
+        """The leg to *url* from the open client, with the facts it was built with."""
+
+        return transport_leg(
+            url,
+            target=target,
+            guard=self.__built_with,
+            injected=self.__injected,
+            proxied_schemes=self.__proxied,
         )
+
+    def __adopt(self, guard: TransportGuard, target: str) -> None:
+        """Judge the open legs with *guard*, the client's own under *target*, then admit every
+        destination with it from then on. Nothing changes where it refuses one."""
+
+        legs = list(self.__services)
+
+        if self.__base_url is not None:
+            legs.insert(0, (self.__base_url, target))
+
+        for url, leg_target in legs:
+            guard.admit(self.__leg(url, leg_target))
+
+        self.__guard = guard
+        self.__target = target
+
+    def __admit(self, url: str, target: str) -> None:
+        self.__guard.admit(self.__leg(url, target))
         self.__admitted.append(url)
 
     async def __judge_destination(self, request: httpx.Request) -> None:
@@ -519,32 +521,37 @@ class HttpClient(HttpClientPort):
             return
 
         # A destination of its own, judged under the client's target; not admitted for later.
-        self.__guard.admit(
-            transport_leg(
-                url,
-                target=self.__target,
-                guard=self.__built_with,
-                injected=self.__injected,
-                proxied_schemes=self.__proxied,
-            )
-        )
+        self.__guard.admit(self.__leg(url, self.__target))
 
-    def admit_service(self, base_url: str, *, target: str) -> None:
+    def admit_service(
+        self, base_url: str, *, target: str, transport_guard: TransportGuard | None = None
+    ) -> None:
         """Judge a declared service's leg, now if the client is open, else when it opens.
 
         A request under *base_url* is then not judged again.
 
         :param base_url: The service's base URL.
         :param target: Its target, ``http_service:<name>``.
+        :param transport_guard: The runtime's guard. An open client holding another, as one
+            opened before the runtime started, judges every open leg with it and admits every
+            destination with it from then on.
         :raises CoreException: ``configuration``, code ``core.transport.refused``, when the
-            client is open and the guard refuses the leg.
+            client is open and the guard refuses a leg.
         """
 
         # A runtime entered again runs its startup step again.
         if (base_url, target) not in self.__services:
             self.__services.append((base_url, target))
 
-        if self.__client is not None:
+        if self.__client is None:
+            return
+
+        if transport_guard is not None and transport_guard is not self.__guard:
+            # The service is among the open legs it judges.
+            self.__adopt(transport_guard, self.__target)
+            self.__admitted.append(base_url)
+
+        else:
             self.__admit(base_url, target)
 
     # ....................... #

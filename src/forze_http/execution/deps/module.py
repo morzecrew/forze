@@ -36,16 +36,18 @@ class _ServiceTransportHook(LifecycleHook):
     """Each static service's name and base URL."""
 
     async def __call__(self, ctx: ExecutionContext) -> None:
+        guard = transport_guard_of(ctx.deps)
+
         for name, base_url in self.services:
             target = f"http_service:{name}"
 
             if isinstance(self.client, HttpClient):
-                # Judged with the client's own transport facts, now or when it opens.
-                self.client.admit_service(base_url, target=target)
+                # Judged with the client's own transport facts, now or when it opens, under the
+                # runtime's guard even where the client opened before the runtime did.
+                self.client.admit_service(base_url, target=target, transport_guard=guard)
 
             elif not isinstance(self.client, RoutedHttpClient):
                 # A client forze did not build: whatever carries the leg is unknown to it.
-                guard = transport_guard_of(ctx.deps)
                 guard.admit(leg(base_url, target=target, guard=guard, injected=True))
 
             # A routed client's tenants judge such a URL as a destination of their own.

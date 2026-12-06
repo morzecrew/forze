@@ -447,6 +447,47 @@ class TestStaticServices:
 
         assert caught.value.details == {"target": "http_service:ledger", "rules": [UNDETERMINED]}
 
+    async def _opened_before(self, base_url: str) -> tuple[HttpClient, Any]:
+        client = HttpClient()
+        await client.initialize()
+        module = HttpDepsModule(
+            client=client, services={"ledger": HttpServiceConfig(base_url=base_url)}
+        )
+        runtime = build_runtime(
+            module,
+            posture=ProductionPosture(
+                settings=_Settings(), transport=TransportPolicy(enforce=True)
+            ),
+        )
+
+        return client, runtime
+
+    async def test_a_client_opened_before_the_runtime_takes_the_runtime_s_guard(self) -> None:
+        client, runtime = await self._opened_before("http://ledger.internal")
+
+        try:
+            with pytest.raises(CoreException) as caught:
+                async with runtime.scope():
+                    pass
+
+        finally:
+            await client.close()
+
+        assert caught.value.details == {"target": "http_service:ledger", "rules": [PLAINTEXT]}
+
+    async def test_it_admits_every_destination_with_it_from_then_on(self) -> None:
+        client, runtime = await self._opened_before("https://ledger.example")
+
+        try:
+            async with runtime.scope():
+                with pytest.raises(CoreException) as caught:
+                    await client.request("GET", "http://other.internal/x")
+
+        finally:
+            await client.close()
+
+        assert caught.value.details["rules"] == [PLAINTEXT]
+
     async def test_a_service_declared_again_is_judged_once_when_the_client_opens(self) -> None:
         guard = MagicMock(spec=TransportGuard)
         guard.policy = TransportPolicy()
