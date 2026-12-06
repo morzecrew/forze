@@ -19270,3 +19270,40 @@ D-1024 extends D-1018 to the other four commands that load an app target.
 
 **Drift count: 11.** Twenty-six entries, D-1000 to D-1025: fifteen `spec-gap`, eleven `drift`.
 D-1025 closes what D-1024 left: an exit, and the freeze.
+
+## D-1026 — A graph's node and edge kinds are separate surfaces
+
+- **Touches:** §5's surface naming for a graph's sealed kinds.
+- **Built:**
+  - A graph module may name a node kind and an edge kind alike. Both were listed as
+    `graph:<module>/<kind>`, so two sealed kinds of one name shared a surface. Their records
+    collapsed when their policies matched, and a retention file could not tell them apart.
+  - They are now `graph:<module>/node/<kind>` and `graph:<module>/edge/<kind>`
+    (`src/forze_cli/crypto.py::_sealed_sets`). The reference page says so.
+  - Fixed in `5035b51cf`, raised in PR review.
+- **Evidence:** `test_crypto_inventory.py::test_a_node_kind_and_an_edge_kind_of_one_name_are_two_surfaces`
+  and `::test_a_graph_reports_each_sealed_kind` fail on the previous naming.
+- **Class:** `drift`: §5 asks for one identifiable record per sealed surface.
+- **Proposed row:** none.
+
+## D-1027 — A sealed search spec is served only by a port that takes its type
+
+- **Touches:** D-1023's rule that a sealed set takes its sealer's evidence only where its spec is
+  served.
+- **Built:**
+  - `_served` asked whether any port of the spec's plane resolved under its name. The search
+    plane includes the result-snapshot store, which keeps a search's ordered ids and serves no
+    field set. So a snapshot registration alone lent a sealed `SearchSpec` the keyring's
+    evidence.
+  - `_serving_keys` narrows the search plane to the ports of the spec's own type:
+    - query, command and management for a `SearchSpec`;
+    - the hub query port for a `HubSearchSpec`;
+    - the federated query port for a `FederatedSearchSpec`.
+  - Every other plane keeps its ports as they are.
+  - Fixed in `5035b51cf`, raised in PR review.
+- **Evidence:** `test_crypto_inventory.py::test_a_sealed_set_takes_the_sealer_s_evidence_only_where_its_spec_is_served[snapshot-only-*]`
+  (three wirings). Each failed before the fix.
+- **Class:** `drift`.
+- **Proposed row:** none.
+
+**Drift count: 13.** Twenty-eight entries, D-1000 to D-1027: fifteen `spec-gap`, thirteen `drift`.
