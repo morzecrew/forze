@@ -19110,3 +19110,27 @@ suite that was already checked; that would undo D-1058's ordering for the open.
     - a miss binding the wired AEAD instead of the suite's.
 - **Class:** `drift`: D-1059's mechanism cost every keyring instance a slower attribute write, and
   the close-out misread the cost as noise. The drift count is now 3.
+
+## D-1061 — Correction: D-1051 departs from `LOCKED` row 2
+
+- **Corrects:** D-1051's **Action**, which says "Not a `LOCKED` conflict: row 2 guarantees
+  readability while policy permits". That paraphrase leaves out row 2's sentence "Whether a
+  deployment may read v1 is policy". D-1051 takes that authority away for the wired AEAD's own
+  v1 suites: a policy whose read set leaves them out cannot refuse them in P1. That is a departure
+  from a `LOCKED` row, not a reading of it. Do not rely on D-1051's classification.
+- **Release A requirement relied on:** RFC 0098 §12, "Release A, compatible. Nothing a deployment
+  stores changes, and every default stays", with its row 12: "No default changes silently".
+  - Before this branch, a read set had no runtime effect (D-1051, `registry.py:267`), and a
+    keyring always read its own AEAD's values.
+  - Applying a read set to the wired suites in P1 would refuse reads that work today, under any
+    policy that already declares `suites`, a report-mode one included. It would also refuse the
+    keyring's own new writes, since the write side issues the wired pair whatever the policy says
+    (D-1054).
+  - Keeping those reads is what release A's "every default stays" asks of P1.
+- **Built:** unchanged from D-1051 (`cipher.py::_read_table`). The read set governs only the other
+  framework AEAD's suites.
+- **Status:** a `LOCKED` row's author decides. This entry records the departure and the requirement
+  it rests on. It is surfaced to the author for acceptance or reversal, and no row is changed.
+  D-1051's proposed row stays the way out: from P2, an issue suite outside the read set is refused
+  at wiring, and the read set applies to every suite.
+- **Class:** `drift` in the log's own reasoning, not in the code: D-1051's build is unchanged.
