@@ -1565,7 +1565,7 @@ requires-dist = [
     { name = "botocore", marker = "extra == 'sqs'", specifier = ">=1.40.61" },
     { name = "clickhouse-connect", extras = ["async"], marker = "extra == 'clickhouse'", specifier = ">=1.0.0" },
     { name = "croniter", specifier = ">=6.0.0" },
-    { name = "cryptography", specifier = ">=44.0.1" },
+    { name = "cryptography", specifier = ">=50" },
     { name = "duckdb", marker = "extra == 'duckdb'", specifier = ">=1.5.6,<3" },
     { name = "email-validator", marker = "extra == 'authn'", specifier = ">=2.3.0" },
     { name = "fastapi", marker = "extra == 'fastapi'", specifier = ">=0.138.0" },
