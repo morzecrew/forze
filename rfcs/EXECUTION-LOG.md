@@ -17250,3 +17250,419 @@ the proxy case of D-940 and the module-only shape of D-941. D-946's test pins a 
   `test_crypto_evidence.py::test_the_freeze_keeps_the_records_and_refuses_nothing_by_default`.
 - **RFC 0100 row 37, honored.** Only `unobservable` is used, and no free-text limitation is
   written (D-931, D-932).
+
+---
+
+# Unit 76 · RFC 0111 P1 — TLS on every outbound leg in the production posture
+
+Branch `feat/outbound-tls-floor`, no PR yet. §12's P1: `forze.application.contracts.transport`
+(`TlsFloor`, `TransportPolicy`, `LocalLeg`, `TransportLeg`, `TransportGuard`),
+`ProductionPosture.transport`, the runtime binding the guard under `TransportGuardDepKey`, report
+mode, and the routed base's `transport_leg` hook defaulting to `transport not judged`. Adapters for
+the httpx legs (`forze_http`, `forze_inference/http`, `forze_identity`), `PyJWKClient`, libpq
+(`forze_postgres`, the rotation check, the durable wake listener, `forze schema`), pymongo,
+redis-py, aiobotocore (AWS KMS), gRPC (GCP and Yandex Cloud KMS) and hvac (Vault). §6's TLS peer
+harness in `tests/support/tls_peer.py`, the Postgres, MongoDB and Redis integration legs, §7's
+posture section and the new `transport-security.md` page. Rows 1 and 2 (`LOCKED`) are honored;
+no `LOCKED` row was departed from. Of the `OPEN` rows, row 24 is settled here (D-925); rows 8, 18
+and 19 are left open, each with an entry saying why (D-926 to D-928).
+
+**Drift count: 1.** Twenty-nine entries, D-900 to D-928: twenty-two `spec-gap`, six `discovery`,
+one `drift`. The drift is the undetermined rule skipping every loopback and Unix leg, so a local
+leg that is TLS with an unknown chain, hostname check or floor met the floor, against rows 1 and
+12; it was found in a pass over the guard while writing this log and fixed on the branch (D-904).
+The discoveries are libraries that do not behave as §5.4 assumed: httpx keeps the environment's
+proxies when the context goes on the client (D-909), pymongo opens a CA file when it validates
+options (D-919), redis-py adds a CA file to the system's roots (D-921), and aiobotocore refuses
+the `ssl_context` connector argument §5.4 names (D-922), plus a deptry gate (D-912) and the
+inference endpoint shape (D-924). One behaviour change ships with P1: a Postgres connection
+string that does not parse is refused when the client initializes, with `postgres_dsn_invalid`
+and without its text (D-915).
+
+110 deliberate breaks ran against the committed branch, one per check. 106 failed a test. Four
+survived. Three were branches of `HttpDepsModule` and `HttpClient` with no test (a custom
+`HttpClientPort`, a service declared twice, the HTTP step's target); tests were added and each
+break then failed one. The fourth, the Redis adapter's own scheme check, was redundant with
+redis-py's `parse_url`, which raises for any other scheme, so the check was removed. The fix in
+D-904 added one more break, which failed its test.
+
+## D-900 — The runtime binds the guard only from its posture
+
+- **Touches:** row 5 (`ASSUMED`): the guard runs at every connect site; row 21 (`ASSUMED`): the
+  floor lives on `ProductionPosture.transport`.
+- **Built:** `ExecutionRuntime._with_transport_guard` binds one `TransportGuard` under
+  `TransportGuardDepKey` from the posture's policy, `is_production` and exempt targets. Without a
+  posture nothing is bound and `transport_guard_of` returns `DEFAULT_TRANSPORT_GUARD`, which
+  reports and never refuses. A guard the application registers itself is refused, so the posture
+  is the one source of the floor.
+- **Evidence:** `src/forze/application/execution/runtime.py:402`;
+  `test_transport_binding.py::TestTheRuntimeBinding::test_a_guard_the_application_registers_is_refused`,
+  `::test_without_a_posture_nothing_is_bound`,
+  `::test_the_guard_carries_the_posture_s_policy_production_and_exemptions`.
+- **Class:** `spec-gap`: the RFC says the runtime binds it, not what happens to a key bound by
+  someone else.
+- **Proposed row:** new, `ASSUMED` — `TransportGuardDepKey` is bound by the runtime alone; a
+  registered guard is a configuration error.
+
+## D-901 — `admit_unjudged` names the leg no adapter describes
+
+- **Touches:** row 12 (`ASSUMED`): a routed client with no adapter is `transport not judged`.
+- **Built:** `TransportGuard.admit_unjudged(target)` decides the rule `transport not judged` the
+  way `admit` decides a leg's findings. `RoutedTenantClientBase._create_client` calls it when
+  `transport_leg` returns `None`.
+- **Evidence:** `test_transport_binding.py::TestRoutedClients::test_a_client_without_an_adapter_is_not_judged`,
+  `::test_without_an_adapter_enforce_refuses_and_an_exemption_admits`.
+- **Class:** `spec-gap`: the row names the rule, not how a leg with no facts reaches the guard.
+- **Proposed row:** none.
+
+## D-902 — A finding is logged once per target and rule, exempt ones included
+
+- **Touches:** row 7 (`ASSUMED`): "findings are warnings, logged once per target".
+- **Built:** the guard logs `transport.leg.below_floor` once per `(target, rule)` in the process,
+  with `exempt`, `enforce` and `production` beside it. An exempt target is logged too, since the
+  exemption stops the refusal, not the finding.
+- **Evidence:** `src/forze/application/contracts/transport/guard.py:28`;
+  `test_transport_guard.py::TestTheDecision::test_only_enforce_in_production_without_an_exemption_refuses`;
+  the break that skipped the de-duplication failed a test in `test_transport_guard.py`.
+- **Class:** `spec-gap`: once per target would hide a second rule on the same target.
+- **Proposed row:** amends row 7 — logged once per target and rule.
+
+## D-903 — A local leg that may be plaintext needs a declaration in production
+
+- **Touches:** row 10 (`ASSUMED`): a plaintext loopback or Unix leg needs a `LocalLeg`.
+- **Built:** a loopback or Unix leg whose `encrypted` is not `True` is `local leg undeclared` in
+  production without a matching `LocalLeg`, so `prefer` on a socket, whose encryption is unknown,
+  is held to the declaration as plaintext is.
+- **Evidence:** `test_transport_guard.py::TestFindings::test_a_local_leg_of_unknown_encryption_needs_a_declaration_too`.
+- **Class:** `spec-gap`.
+- **Proposed row:** none.
+
+## D-904 — The undetermined rule skipped every local leg
+
+- **Touches:** row 1 (`LOCKED`): every leg in production is TLS with chain and hostname
+  verified, save an exemption or a declared plaintext local leg; row 12 (`ASSUMED`): an unknown
+  fact is never a pass.
+- **Built:** the first build applied `transport security undetermined` to tcp legs only, so a
+  loopback `rediss` leg with a verify flag (chain unknown) had no finding at all. Fixed in
+  `b8bcbd50a`: a local leg that is TLS is held to the same facts as any other, and only one that
+  may be plaintext is left to the declaration (D-903). The Postgres integration leg on loopback
+  now expects `sslmode=require` to report both its rules.
+- **Evidence:** `test_transport_guard.py::TestFindings::test_a_local_tls_leg_with_an_unknown_fact_is_undetermined`
+  (six cases, all failing before the fix);
+  `tests/integration/test_forze_postgres/test_postgres_tls_floor.py::test_require_is_reported_and_still_connects`;
+  restoring the tcp-only condition failed the unit test.
+- **Class:** `drift`: rows 1 and 12 covered it and it was built otherwise.
+- **Proposed row:** none; the code now matches the rows.
+
+## D-905 — Targets for legs that are neither a step nor a routed client
+
+- **Touches:** row 11 (`ASSUMED`): `<package>:<lifecycle step id or routed client name>`.
+- **Built:** a client initialized outside a step is judged under `<package>:<ClassName>`
+  (`forze_postgres:PostgresClient`, `forze_mongo:MongoClient`, `forze_redis:RedisClient`,
+  `forze_http:HttpClient`, `forze_inference:InferenceHttpClient`, `forze_kms:AwsKmsClient`,
+  `forze_kms:GcpKmsClient`, `forze_kms:YcKmsClient`, `forze_vault:VaultClient`). Each other
+  connect site has a fixed name: `forze_postgres:rotation_verify`, `forze_postgres:durable_wakes`,
+  `forze_mongo:rotation_verify`, `forze_cli:schema`, and `forze_identity:<component>` for
+  `oidc_discovery`, `jwks`, `introspection`, `whoami`, `code_exchange` and `vk_public_info`. A
+  routed client's target is `<package>:<ClassName>` unless `transport_target` names one.
+- **Evidence:** `test_transport_binding.py::TestRoutedClients::test_without_a_target_the_class_names_one`;
+  `test_kms_transport_floor.py::TestAws::test_a_refused_client_opens_no_session`;
+  `test_vault_transport_floor.py::test_a_refused_client_is_never_built`;
+  `test_schema_command.py::TestDiff::test_the_probe_judges_its_leg_before_it_connects`.
+- **Class:** `spec-gap`.
+- **Proposed row:** amends row 11 — a client outside a step is `<package>:<ClassName>`; a fixed
+  connect site has a fixed name under its package.
+
+## D-906 — Public names beside the five the RFC lists
+
+- **Touches:** row 4 (`ASSUMED`): the five types live in `forze.application.contracts.transport`.
+- **Built:** the module also exports `TransportGuardDepKey`, `DEFAULT_TRANSPORT_GUARD`,
+  `transport_guard_of`, `TRANSPORT_REFUSED`, the eight rule names, `Channel`, `channel_of`,
+  `is_loopback_host`, `env_proxy_set` and `url_leg`. Adapters in five packages read them.
+- **Evidence:** `src/forze/application/contracts/transport/__init__.py`.
+- **Class:** `spec-gap`.
+- **Proposed row:** none.
+
+## D-907 — One `LocalLeg` per target
+
+- **Touches:** row 10 (`ASSUMED`).
+- **Built:** a `TransportPolicy` declaring two local legs for one target is refused, so which one
+  matches never depends on order.
+- **Evidence:** `test_transport_guard.py::TestDeclarations::test_a_policy_declaring_a_target_twice_is_refused`.
+- **Class:** `spec-gap`.
+- **Proposed row:** none.
+
+## D-908 — A posture reports by default
+
+- **Touches:** row 7 (`ASSUMED`); row 21 (`ASSUMED`).
+- **Built:** `ProductionPosture.transport` defaults to `TransportPolicy()`, so every posture
+  judges its legs in report mode at TLS 1.2 without being asked, and a value that is not a
+  `TransportPolicy` is refused.
+- **Evidence:** `src/forze/application/execution/posture.py:315`;
+  `test_transport_binding.py::TestThePosture::test_the_floor_reports_by_default`,
+  `::test_a_transport_that_is_not_a_policy_is_refused`.
+- **Class:** `spec-gap`.
+- **Proposed row:** none.
+
+## D-909 — The httpx context goes on the client, not on a transport with proxy mounts
+
+- **Touches:** row 14 (`ASSUMED`): "Where forze builds an httpx transport, it carries the
+  environment's proxies into it"; §5.4's httpx row; §9's proxy risk.
+- **Built:** when the policy asks for a context and nothing is injected, `HttpClient`,
+  `InferenceHttpClient` and the identity clients pass it as `httpx.AsyncClient(verify=…)`. httpx
+  0.28.1 builds its own transport and its environment proxy mounts from that, so forze builds no
+  transport and copies no mounts. Row 14's outcome holds: a leg's route never changes.
+- **Evidence:** `test_http_transport_floor.py::TestRealPeers::test_a_policy_built_client_still_routes_through_the_environment_proxy`,
+  `::test_the_policy_ca_verifies_a_good_peer`; the break that dropped `verify=` failed a test.
+- **Class:** `discovery`.
+- **Proposed row:** amends row 14 — the policy context is the client's `verify`, which keeps the
+  environment's proxies.
+
+## D-910 — What `HttpDepsModule`'s step does per kind of client
+
+- **Touches:** row 5 (`ASSUMED`); row 11; row 12.
+- **Built:** for an `HttpClient`, each static service is handed over with `admit_service`, judged
+  now if the client is open and when it opens otherwise, and recorded once however often the
+  runtime is entered. For a `RoutedHttpClient` nothing is judged at startup; each tenant's client
+  judges the URL as a destination. For any other `HttpClientPort` the leg is judged as injected,
+  so an `https` service is undetermined. A module with no static service adds no step.
+- **Evidence:** `test_http_transport_floor.py::TestStaticServices::test_a_plaintext_service_refuses_the_boot`,
+  `::test_a_client_forze_did_not_build_leaves_the_service_undetermined`,
+  `::test_a_service_declared_again_is_judged_once_when_the_client_opens`,
+  `::test_a_module_without_a_static_service_adds_no_step`.
+- **Class:** `spec-gap`.
+- **Proposed row:** none.
+
+## D-911 — Where the adapters live
+
+- **Touches:** §5.4: "Each package gets `kernel/transport.py` (proposal)".
+- **Built:** the HTTP adapter is `forze_http/kernel/client/transport.py`, beside the client it
+  serves. The identity legs share `forze_identity/_transport.py` (`admit_url`), since identity
+  has no `kernel/`. The inference leg is `endpoint_leg` in `forze_inference/http/kernel/client.py`.
+  Every other package has `kernel/transport.py`; the KMS ones are per backend.
+- **Evidence:** the paths above.
+- **Class:** `spec-gap`.
+- **Proposed row:** none.
+
+## D-912 — `certifi` is imported directly
+
+- **Touches:** row 14 (`ASSUMED`): "Trust anchors change only when `ca_file` is set".
+- **Built:** a policy-built context for an httpx leg is given certifi's bundle as the driver's
+  anchors, so adopting the policy keeps httpx's roots. `certifi` comes with httpx and is added to
+  deptry's transitive-import list rather than declared.
+- **Evidence:** `pyproject.toml:1326`;
+  `test_transport_guard.py::TestTheClientContext::test_without_a_policy_ca_the_driver_s_is_used`.
+- **Class:** `discovery`: the deptry gate refused the import.
+- **Proposed row:** none.
+
+## D-913 — The URL leg and the proxy check live in core
+
+- **Touches:** row 4 (`ASSUMED`): `is_loopback_host` moves to the transport module.
+- **Built:** `url_leg` and `env_proxy_set` moved there too, because urllib (`PyJWKClient`) and
+  httpx read the same proxy environment. A leg an environment proxy carries records `proxied`
+  and is a tcp leg, so a loopback URL behind a proxy is not local.
+- **Evidence:** `test_http_transport_floor.py::TestTheLeg::test_an_environment_proxy_is_recorded_and_makes_loopback_remote`;
+  `test_transport_guard.py::TestLocality::test_forze_http_keeps_exporting_the_same_predicate`.
+- **Class:** `spec-gap`.
+- **Proposed row:** none.
+
+## D-914 — `TlsFloor` names TLS 1.0 and 1.1 for legs
+
+- **Touches:** §5.1 (`TLS1_2`, `TLS1_3`); row 3 (`ASSUMED`).
+- **Built:** `TlsFloor.TLS1_0` and `TLS1_1` exist so a leg can say its driver was told to allow
+  them (libpq's `ssl_min_protocol_version=TLSv1`, redis-py's `ssl_min_version`), which is then
+  `TLS floor below policy`. Otherwise the floor would be unknown and the finding undetermined. A
+  `TransportPolicy` refuses either.
+- **Evidence:** `test_transport_guard.py::TestDeclarations::test_a_policy_cannot_ask_for_a_legacy_floor`,
+  `::TestFindings::test_a_legacy_floor_a_leg_allows_is_below_the_default`.
+- **Class:** `spec-gap`.
+- **Proposed row:** none.
+
+## D-915 — Three libpq facts the RFC states otherwise or leaves out
+
+- **Touches:** §6: "`require` is reported as `certificate verification off`"; row 14
+  (`ASSUMED`); row 16 (`ASSUMED`).
+- **Built:**
+  - **`require`.** libpq verifies the chain under `require` when a root certificate file is
+    present, which a leg read without I/O cannot know, so the chain is undetermined and the
+    hostname check off. `require` is never a pass either way.
+  - **A service file.** A `service` in the string or `PGSERVICE` can set any setting from a file
+    forze does not read, so a setting the string does not give is unknown.
+  - **A string that does not parse.** `leg` and `apply` refuse it with `postgres_dsn_invalid`,
+    without its text and without psycopg's message as a cause, so `PostgresClient.initialize`
+    now refuses it before a pool exists. This is in the changelog under Changed.
+- **Evidence:** `test_postgres_transport_floor.py::TestTheLeg::test_facts_and_findings`,
+  `::test_a_string_that_does_not_parse_is_refused_without_its_text`; the breaks that verified
+  the chain under `require`, ignored the service file and dropped `from None` each failed a test.
+- **Class:** `spec-gap`.
+- **Proposed row:** amends §6 — `require` is reported as hostname verification off and
+  undetermined.
+
+## D-916 — Rotation checks take the guard of the client they rotate for
+
+- **Touches:** row 5 (`ASSUMED`): rotation-target verification is a connect site.
+- **Built:** `PostgresRotationTarget` and `MongoRotationTarget` judge their verification
+  connection with the guard of a `PostgresClient`/`RoutedPostgresClient` or
+  `MongoClient`/`RoutedMongoClient`, and with the default guard otherwise.
+- **Evidence:** `test_postgres_transport_floor.py::TestWhereItIsAdmitted::test_the_rotation_verify_connection_is_judged_with_the_client_s_guard`;
+  `test_mongo_transport_floor.py::TestWhereItIsAdmitted::test_the_rotation_verify_client_is_judged_with_the_client_s_guard`.
+- **Class:** `spec-gap`.
+- **Proposed row:** none.
+
+## D-917 — The wake listener's guard comes from the recovery step
+
+- **Touches:** row 5 (`ASSUMED`): the durable wake listener is a connect site.
+- **Built:** `PostgresDurableRunWakes.bind_transport_guard` is called by the durable recovery
+  startup step in `forze_kits`, found with `getattr`, since the step holds the wake source as a
+  port that has no such method. `listen` admits its leg before it connects.
+- **Evidence:** `src/forze_kits/integrations/durable/lifecycle.py:304`;
+  `test_postgres_transport_floor.py::TestWhereItIsAdmitted::test_the_recovery_step_binds_the_runtime_s_guard_to_its_wake_source`,
+  `::test_the_wake_listener_is_judged_before_it_connects`.
+- **Class:** `spec-gap`.
+- **Proposed row:** none.
+
+## D-918 — `forze schema` judges with the default guard
+
+- **Touches:** row 5 (`ASSUMED`).
+- **Built:** the command builds no runtime and has no posture, so its probe and its client are
+  judged with `DEFAULT_TRANSPORT_GUARD` under `forze_cli:schema`: reported, never refused.
+- **Evidence:** `test_schema_command.py::TestDiff::test_the_probe_judges_its_leg_before_it_connects`.
+- **Class:** `spec-gap`.
+- **Proposed row:** none.
+
+## D-919 — pymongo's options are read unvalidated
+
+- **Touches:** §5.4's pymongo row; row 3 (`ASSUMED`).
+- **Built:** `split_options(validate=False)`, with the booleans read by the adapter, because
+  pymongo's validation opens `tlsCAFile` and a leg is read without I/O. pymongo has no option
+  that raises the TLS floor, so a TLS 1.3 policy floor is `TLS floor below policy`.
+- **Evidence:** `test_mongo_transport_floor.py::TestTheLeg::test_facts_and_findings`,
+  `::test_a_tls13_floor_is_below_what_pymongo_can_be_told`.
+- **Class:** `discovery`.
+- **Proposed row:** none.
+
+## D-920 — A TLS option turns pymongo's TLS on
+
+- **Touches:** §5.4's pymongo row (`tls`/`ssl`, `mongodb+srv`).
+- **Built:** without `tls`, pymongo turns TLS on when a TLS file option is set or a TLS flag is
+  set to false. The first build read such a string as plaintext and skipped its CA fill; found
+  while writing the transport page and fixed in `4c8cba522`.
+- **Evidence:** `test_mongo_transport_floor.py::TestTheLeg::test_facts_and_findings` (the
+  `tlsCAFile`, `tlsAllowInvalidHostnames=false` and `tlsInsecure=false` cases),
+  `::TestTheFill::test_a_tls_option_alone_is_a_tls_leg_to_fill`; both breaks of the implication
+  failed a test.
+- **Class:** `spec-gap`.
+- **Proposed row:** none.
+
+## D-921 — redis-py adds a CA file to the system's roots
+
+- **Touches:** row 14 (`ASSUMED`): "Trust anchors change only when `ca_file` is set".
+- **Built:** redis-py loads `ssl_ca_certs` into a default context, so the policy's `ca_file`
+  adds a root where libpq's `sslrootcert` and pymongo's `tlsCAFile` replace them. Row 14 holds;
+  what a CA file means differs by driver, and the transport page says so.
+- **Evidence:** `tests/integration/test_forze_redis/test_redis_tls_floor.py::test_a_verified_leg_with_the_policy_ca_is_admitted`;
+  `test_redis_transport_floor.py::TestTheFill::test_a_ca_file_and_a_tls13_floor_fill_a_tls_url`.
+- **Class:** `discovery`.
+- **Proposed row:** none.
+
+## D-922 — The AWS KMS leg takes no policy context
+
+- **Touches:** §5.4's aiobotocore row: "yes: `AioConfig(connector_args={"ssl_context": …})`";
+  row 12 (`ASSUMED`); row 13 (`ASSUMED`).
+- **Built:** under aiobotocore 2.25.1 and aiohttp 3.14, a `connector_args` `ssl_context` raises
+  `ValueError` when the connector is built, because aiobotocore also passes `ssl=`. The leg
+  therefore says `policy_context=False`, and a TLS 1.3 policy floor is `TLS floor below policy`.
+  Whether the hostname is checked is not shown by aiobotocore's settings, so it is undetermined,
+  as is the chain when an environment proxy carries the leg. Under enforce, an AWS KMS leg in
+  production is refused unless its target is exempt. The endpoint is read from the argument,
+  then `AWS_ENDPOINT_URL_KMS` and `AWS_ENDPOINT_URL` unless
+  `AWS_IGNORE_CONFIGURED_ENDPOINT_URLS` is true, then the regional `https` default.
+- **Evidence:** building the connector inside a running loop,
+  `AIOHTTPSession(connector_args={"ssl_context": ssl.create_default_context()})._create_connector(None)`,
+  raises `ValueError: verify_ssl, ssl_context, fingerprint and ssl parameters are mutually exclusive`
+  (`aiobotocore/httpsession.py`, `_create_connector`, passes `ssl=ssl_context or False` beside
+  `**self._connector_args`); `test_kms_transport_floor.py::TestAws`.
+- **Class:** `discovery`.
+- **Proposed row:** amends §5.4's aiobotocore row — no policy context until a mechanism is
+  established by a real handshake; the P2 aiobotocore packages inherit the question.
+
+## D-923 — GCP, Yandex Cloud and Vault take no policy context
+
+- **Touches:** §5.4's gRPC and hvac rows; §10's "context reachability for hvac"; row 16
+  (`ASSUMED`): an emulator leg is a development leg.
+- **Built:**
+  - **gRPC.** GCP and Yandex Cloud KMS legs are gRPC core's TLS, chain and hostname verified, at
+    TLS 1.2; a TLS 1.3 policy floor is `TLS floor below policy`.
+  - **The emulator.** A GCP emulator endpoint is plaintext. On loopback or a `unix:` socket it is
+    a local leg, so in production it needs a `LocalLeg` or an exemption; elsewhere it is
+    `plaintext transport`.
+  - **Vault.** `verify=False` turns off the chain and the hostname check. As §10 says, a leg that
+    would need a policy-built context is undetermined until a handshake settles hvac, so under a
+    TLS 1.3 policy floor the Vault leg's floor is unknown.
+- **Evidence:** `test_kms_transport_floor.py::TestGcp`, `::TestYc`;
+  `test_vault_transport_floor.py::test_under_a_tls13_floor_the_leg_s_floor_is_undetermined`.
+- **Class:** `spec-gap`.
+- **Proposed row:** none.
+
+## D-924 — An inference endpoint is admitted before its transport exists
+
+- **Touches:** §5.4's httpx row (`InferenceHttpClient.initialize`, per endpoint); row 12.
+- **Built:** `InferenceHttpClient.initialize` admits the endpoint leg before a transport or a
+  transport factory is used; a factory counts as injected, so an `https` endpoint over it is
+  undetermined. The routed client judges each tenant's endpoint.
+- **Evidence:** `test_inference_transport_floor.py::test_a_refused_endpoint_builds_no_transport`,
+  `::test_a_transport_forze_did_not_build_is_undetermined`, `::test_a_tenant_endpoint_leg`.
+- **Class:** `discovery`: the factory runs inside `initialize`, so the leg has to be judged
+  before it.
+- **Proposed row:** none.
+
+## D-925 — `TransportPolicy` stays a posture field
+
+- **Touches:** row 24 (`OPEN`); row 21 (`ASSUMED`).
+- **Built:** the floor stays on `ProductionPosture.transport`. RFC 0100's `CryptoPolicy` is now
+  built and is wired through `CryptoDepsModule(required_crypto=…)`, which defaults to `None`. The
+  two share no field, so folding the floor in removes no second source of truth, and it would
+  make the floor depend on a crypto policy being wired, which row 24 rules out.
+- **Evidence:** `src/forze/application/execution/crypto/module.py:108`;
+  `src/forze/application/execution/posture.py:315`.
+- **Class:** `spec-gap` (an `OPEN` row decided for P1).
+- **Proposed row:** settles row 24, `ASSUMED` — `TransportPolicy` stays on the posture; RFC 0112
+  maps transport into `CryptoEvidence` without moving the floor.
+
+## D-926 — Row 8 stays open
+
+- **Touches:** row 8 (`OPEN`): when `enforce` becomes the default.
+- **Built:** nothing. `enforce` defaults to `False` (row 7). The row is a release decision for the
+  maintainers, to be made from the warnings report mode produces in deployments.
+- **Evidence:** `src/forze/application/contracts/transport/policy.py:170`.
+- **Class:** `spec-gap` (an `OPEN` row left open).
+- **Proposed row:** none.
+
+## D-927 — Row 18 stays open
+
+- **Touches:** row 18 (`OPEN`): how the inbound guard learns the deployment is production.
+- **Built:** nothing; the inbound guard is P4.
+- **Evidence:** no diff under `src/forze_fastapi`, `src/forze_socketio` or `src/forze_mcp`.
+- **Class:** `spec-gap` (an `OPEN` row left open).
+- **Proposed row:** none.
+
+## D-928 — Row 19 stays open
+
+- **Touches:** row 19 (`OPEN`): the default `max_credential_bytes`.
+- **Built:** nothing; the credential cap is P4 and settles with RFC 0109.
+- **Evidence:** as D-927.
+- **Class:** `spec-gap` (an `OPEN` row left open).
+- **Proposed row:** none.
+
+## Close-out: `LOCKED` rows
+
+- **Row 1, honored.** In production under enforce, a leg is refused unless it is TLS with chain
+  and hostname verified at the floor, its target is exempt, or it is a declared local leg; an
+  unknown fact is a finding on every leg that may be TLS (D-904):
+  `test_transport_guard.py::TestTheDecision::test_only_enforce_in_production_without_an_exemption_refuses`,
+  `::TestFindings::test_a_local_tls_leg_with_an_unknown_fact_is_undetermined`,
+  `::TestFindings::test_a_local_plaintext_leg_needs_a_declaration_in_production`.
+- **Row 2, honored.** Every leg is derived by its package's adapter from the effective settings
+  (string, environment, client options), never from a scheme rule in the posture;
+  `RequireHttps` is untouched: the `leg` functions in each `kernel/transport.py` and their
+  `test_*_transport_floor.py` suites, and no diff to `RequireHttps` in `posture.py`.
