@@ -122,7 +122,9 @@ class OidcIdpPreset:
                 continue
 
             try:
-                host = urlsplit(url).hostname
+                parts = urlsplit(url)
+                host = parts.hostname
+                _ = parts.port  # read lazily: a malformed port raises only here
 
             except ValueError as error:
                 raise exc.configuration(f"The OIDC {name} is not a parseable URL") from error

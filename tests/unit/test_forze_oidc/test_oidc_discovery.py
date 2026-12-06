@@ -355,3 +355,24 @@ def test_an_endpoint_that_does_not_parse_is_refused_as_configuration() -> None:
 
     assert caught.value.kind is ExceptionKind.CONFIGURATION
     assert "introspection_endpoint" in caught.value.summary
+
+
+@pytest.mark.parametrize("port", ["bad", "99999"])
+def test_an_endpoint_with_a_malformed_port_is_refused_as_configuration(port: str) -> None:
+    metadata = OidcProviderMetadata(
+        issuer=ISSUER,
+        jwks_uri=f"{ISSUER}/certs",
+        token_endpoint=f"https://idp.example:{port}/token",
+    )
+
+    with pytest.raises(CoreException) as caught:
+        OidcIdpPreset(
+            issuer=ISSUER,
+            jwks_uri=f"{ISSUER}/certs",
+            audience="a",
+            metadata=metadata,
+            allowed_endpoint_hosts={"idp.example"},
+        )
+
+    assert caught.value.kind is ExceptionKind.CONFIGURATION
+    assert "token_endpoint" in caught.value.summary
