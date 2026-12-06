@@ -402,6 +402,64 @@ Dropping it early fails closed with an error saying exactly that. See
 [Self-hosted keys](../integrations/kms.md#self-hosted-keys-no-cloud) for the full
 procedure.
 
+## Post-quantum primitives
+
+Forze implements no primitive itself. ML-KEM (FIPS 203) and ML-DSA (FIPS 204) come from
+`cryptography`, built on OpenSSL, and nothing here is a claim of FIPS validation. What
+forze adds is a typed surface for ML-DSA signatures and a check of what the installed build
+actually runs.
+
+`MlDsaSigningKey` and `MlDsaVerifyingKey` cover ML-DSA-44, 65 and 87:
+
+```python
+from forze.base.crypto.mldsa import MlDsaSigningKey
+
+key = MlDsaSigningKey.generate("ml-dsa-65")
+signature = key.sign(b"payload", context=b"orders/v1")
+key.verifying_key().verify(signature, b"payload", context=b"orders/v1")
+seed = key.seed()  # 32 bytes, the only private export: seal it before you store it
+```
+
+- Every length is checked before the backend sees it. Any verification failure, a wrong length
+  included, is `authentication`/`core.crypto.signature_invalid`.
+- Signing a message, signing with a context and signing an external mu are separate methods:
+  `sign_mu` takes the 64 bytes from the verifying key's `mu_hasher()`, which reads the message
+  in parts. The context defaults to empty, as JOSE requires, and is at most 255 bytes.
+- `generate()` draws its seed through the secret-entropy seam. A signing key shows no key bytes
+  in its `repr` and refuses to be pickled, so it never crosses `run_cpu(isolated=True)`.
+- Signing is hedged: two signatures of one message differ. The keys are synchronous; offload
+  them through [`run_cpu`](../recipes/offload-cpu-work.md) where a profile shows the need.
+
+Forze offers no raw ML-KEM API (nothing returns a shared secret), no HashML-DSA or
+deterministic signing, and no SLH-DSA in the core.
+
+### Checking the backend
+
+A version is not a capability: a `cryptography` built against an OpenSSL older than 3.5
+refuses these operations. `native_self_test()` runs real operations, once per process: key
+generation checked against a NIST ACVP known answer, a round trip, a tamper check and, for
+ML-DSA, a signature over an external mu. It reports each primitive:
+
+| Status | Meaning |
+|--------|---------|
+| `passed` | every check gave the expected answer |
+| `unsupported` | the build lacks the primitive or refuses to run it |
+| `failed` | the build runs the primitive and gets a check wrong |
+
+```python
+from forze.base.crypto.selftest import ensure_native, native_self_test
+
+report = native_self_test()
+print(report.cryptography_version, report.openssl_version, dict(report.results))
+ensure_native("ml-dsa-65")  # raises unless ml-dsa-65 passed
+```
+
+The typed keys call `ensure_native()` when they are built and raise
+`configuration`/`core.crypto.native_unsupported` on anything but `passed`, naming the primitive
+and both versions. Nothing runs at import, so a deployment that never builds a post-quantum
+key never pays for the checks. The self-test is a smoke test of the installed backend, not a
+validation of it.
+
 ## Observability
 
 The keyring exports the same pull-based metrics as the rest of the engine. Pass

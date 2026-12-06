@@ -18,6 +18,7 @@ from forze.base.primitives.owned_temp_path import OwnedTempPath
 from forze_bigquery import BigQueryDepsModule
 from forze_bigquery.kernel.client import RoutedBigQueryClient
 from forze_bigquery.kernel.client.client import BigQueryClient, BigQueryConfig
+from forze_dst.runtime import run_simulation
 
 # ----------------------- #
 
@@ -256,59 +257,66 @@ async def test_poll_job_done_returns_on_done_status() -> None:
     fake_job.get_job.assert_awaited_once()
 
 
-@pytest.mark.asyncio
-async def test_polling_stops_at_the_deadline_however_slow_each_poll_is() -> None:
+def test_polling_stops_at_the_deadline_however_slow_each_poll_is() -> None:
     # Each poll is an RPC that takes 0.4 s. Counting polls (1 s / 50 ms = 20) would wait
-    # about 9 s; the wall-time deadline stops it at 1 s.
-    client = BigQueryClient()
-    fake_job = MagicMock()
+    # about 9 s; the deadline stops it at 1 s. Virtual time, so a loaded runner cannot stretch it.
+    async def scenario() -> float:
+        client = BigQueryClient()
+        fake_job = MagicMock()
 
-    async def _slow_rpc(**_kwargs: object) -> dict[str, object]:
-        await asyncio.sleep(0.4)
-        return {"status": {"state": "RUNNING"}}
+        async def _slow_rpc(**_kwargs: object) -> dict[str, object]:
+            await asyncio.sleep(0.4)
+            return {"status": {"state": "RUNNING"}}
 
-    fake_job.get_job = _slow_rpc
-    config = BigQueryConfig(poll_interval=timedelta(milliseconds=50))
-    loop = asyncio.get_running_loop()
-    started = loop.time()
+        fake_job.get_job = _slow_rpc
+        config = BigQueryConfig(poll_interval=timedelta(milliseconds=50))
+        loop = asyncio.get_running_loop()
+        started = loop.time()
 
-    with (
-        patch.object(BigQueryClient, "job", return_value=fake_job),
-        patch.object(BigQueryClient, "_BigQueryClient__require_config", return_value=config),
-        pytest.raises(CoreException, match="polling timed out"),
-    ):
-        await client._BigQueryClient__poll_job_done("job-1", deadline=started + 1.0)  # type: ignore[attr-defined]
+        with (
+            patch.object(BigQueryClient, "job", return_value=fake_job),
+            patch.object(BigQueryClient, "_BigQueryClient__require_config", return_value=config),
+            pytest.raises(CoreException, match="polling timed out"),
+        ):
+            await client._BigQueryClient__poll_job_done("job-1", deadline=started + 1.0)  # type: ignore[attr-defined]
 
-    assert 0.9 < loop.time() - started < 1.3
+        return loop.time() - started
+
+    assert run_simulation(scenario) == pytest.approx(1.0)
 
 
-@pytest.mark.asyncio
-async def test_the_results_fetch_counts_against_the_query_timeout() -> None:
+def test_the_results_fetch_counts_against_the_query_timeout() -> None:
     # The query and the polling finish at once; the results call then hangs. The whole wait is
-    # one clock, so the 1 s route ends at 1 s, not 1 s after the results call starts.
-    client = BigQueryClient()
-    fake_job = MagicMock()
-    fake_job.query = AsyncMock(return_value={"jobComplete": False, "jobReference": {"jobId": "j"}})
-    fake_job.get_job = AsyncMock(return_value={"status": {"state": "DONE"}})
+    # one clock, so the 1 s route ends at 1 s, not 1 s after the results call starts. Virtual
+    # time, so a loaded runner cannot stretch it.
+    async def scenario() -> float:
+        client = BigQueryClient()
+        fake_job = MagicMock()
+        fake_job.query = AsyncMock(
+            return_value={"jobComplete": False, "jobReference": {"jobId": "j"}}
+        )
+        fake_job.get_job = AsyncMock(return_value={"status": {"state": "DONE"}})
 
-    async def _hanging_results(**_kwargs: object) -> dict[str, object]:
-        await asyncio.sleep(5)
-        return {}
+        async def _hanging_results(**_kwargs: object) -> dict[str, object]:
+            await asyncio.sleep(5)
+            return {}
 
-    fake_job.get_query_results = _hanging_results
-    loop = asyncio.get_running_loop()
-    started = loop.time()
+        fake_job.get_query_results = _hanging_results
+        loop = asyncio.get_running_loop()
+        started = loop.time()
 
-    with (
-        patch.object(BigQueryClient, "job", return_value=fake_job),
-        patch.object(
-            BigQueryClient, "_BigQueryClient__require_config", return_value=BigQueryConfig()
-        ),
-        pytest.raises(CoreException, match="timed out"),
-    ):
-        await client.run_query("SELECT 1", timeout=timedelta(seconds=1))
+        with (
+            patch.object(BigQueryClient, "job", return_value=fake_job),
+            patch.object(
+                BigQueryClient, "_BigQueryClient__require_config", return_value=BigQueryConfig()
+            ),
+            pytest.raises(CoreException, match="timed out"),
+        ):
+            await client.run_query("SELECT 1", timeout=timedelta(seconds=1))
 
-    assert 0.9 < loop.time() - started < 1.5
+        return loop.time() - started
+
+    assert run_simulation(scenario) == pytest.approx(1.0)
 
 
 def _job_client(fake_job: MagicMock) -> tuple[BigQueryClient, Any]:
