@@ -570,8 +570,8 @@ class Keyring:
         The emergency path. A stream being sealed or opened, a random-access opener and a
         decrypt snapshot raise ``core.crypto.key_revoked`` (kind ``unavailable``) at their
         next frame or open. A fill whose KMS call was out when this ran is dropped and
-        resolved once more against the KMS as it now is. Plaintext a stream already
-        yielded was authenticated chunk by chunk.
+        resolved once more against the KMS as it now is, whether it answered or failed.
+        Plaintext a stream already yielded was authenticated chunk by chunk.
 
         This process only: other processes keep their caches until their TTLs run out or
         their own revocation. It drops references; it does not erase memory. Register it
@@ -867,7 +867,8 @@ class Keyring:
             (``chunked_bad_chunk_size`` outside it), so every reader at its default
             ceiling can open the stream.
         :raises CoreException: ``unavailable`` ``core.crypto.key_revoked`` at the next
-            chunk once :meth:`revoke` runs, the data key's arrival included.
+            chunk once :meth:`revoke` runs, the data key's arrival included, and in place
+            of the KMS call's own error when that call fails across a revoke.
         """
 
         fence = self._fence
@@ -879,7 +880,14 @@ class Keyring:
             )
 
         key_ref = await self._resolve_key_ref(tenant)
-        data_key = await self.kms.generate_data_key(key_ref)
+
+        try:
+            data_key = await self.kms.generate_data_key(key_ref)
+
+        except Exception:
+            self._check_fence(fence)  # a revoke during the call outranks its failure
+            raise
+
         self._n_generated += 1
         self._check_fence(fence)
 
@@ -949,10 +957,17 @@ class Keyring:
                     )
 
                 await self._authorize_key_id_value(header.key_id, tenant)
-                dek = await self.kms.unwrap_data_key(
-                    wrapped=header.wrapped_dek,
-                    key_ref=KeyRef(key_id=header.key_id, version=header.key_version),
-                )
+
+                try:
+                    dek = await self.kms.unwrap_data_key(
+                        wrapped=header.wrapped_dek,
+                        key_ref=KeyRef(key_id=header.key_id, version=header.key_version),
+                    )
+
+                except Exception:
+                    self._check_fence(fence)  # a revoke during the call outranks its failure
+                    raise
+
                 self._n_unwrapped += 1
                 self._check_fence(fence)
 
@@ -1022,10 +1037,15 @@ class Keyring:
 
         await self._authorize_key_id_value(header.key_id, tenant)
 
-        dek = await self.kms.unwrap_data_key(
-            wrapped=header.wrapped_dek,
-            key_ref=KeyRef(key_id=header.key_id, version=header.key_version),
-        )
+        try:
+            dek = await self.kms.unwrap_data_key(
+                wrapped=header.wrapped_dek,
+                key_ref=KeyRef(key_id=header.key_id, version=header.key_version),
+            )
+
+        except Exception:
+            self._check_fence(fence)  # a revoke during the call outranks its failure
+            raise
 
         self._n_unwrapped += 1
         self._check_fence(fence)
@@ -1463,7 +1483,16 @@ class Keyring:
                 del self._enc_cache[enc_key]
 
             generation = self._generation
-            data_key = await self.kms.generate_data_key(key_ref)
+
+            try:
+                data_key = await self.kms.generate_data_key(key_ref)
+
+            except Exception:
+                if fence == self._fence:
+                    raise
+
+                self._n_fenced += 1
+                return None  # a revoke during the call: resolve once more
 
             # count only an actual KMS round-trip, not a failed one
             self._n_generated += 1
@@ -1566,10 +1595,19 @@ class Keyring:
                 return cached
 
             generation = self._generation
-            dek = await self.kms.unwrap_data_key(
-                wrapped=envelope.wrapped_dek,
-                key_ref=KeyRef(key_id=envelope.key_id, version=envelope.key_version),
-            )
+
+            try:
+                dek = await self.kms.unwrap_data_key(
+                    wrapped=envelope.wrapped_dek,
+                    key_ref=KeyRef(key_id=envelope.key_id, version=envelope.key_version),
+                )
+
+            except Exception:
+                if fence == self._fence:
+                    raise
+
+                self._n_fenced += 1
+                return None  # a revoke during the call: check and unwrap once more
 
             # count only an actual KMS round-trip, not a failed one
             self._n_unwrapped += 1

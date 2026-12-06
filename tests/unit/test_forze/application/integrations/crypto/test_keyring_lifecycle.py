@@ -77,6 +77,29 @@ class _Directory:
         return key_ref
 
 
+@attrs.define(slots=True)
+class _DroppingKms:
+    """A backend whose first *drops* calls fail after :data:`_DELAY`, like a dropped link."""
+
+    inner: Any = attrs.field(factory=lambda: LocalKeyManagement(dict(_MASTER)))
+    drops: int = 1
+
+    async def _answer(self) -> None:
+        await asyncio.sleep(_DELAY)
+
+        if self.drops:
+            self.drops -= 1
+            raise RuntimeError("connection dropped")
+
+    async def generate_data_key(self, key_ref: KeyRef) -> DataKey:
+        await self._answer()
+        return await self.inner.generate_data_key(key_ref)
+
+    async def unwrap_data_key(self, *, wrapped: bytes, key_ref: KeyRef) -> bytes:
+        await self._answer()
+        return await self.inner.unwrap_data_key(wrapped=wrapped, key_ref=key_ref)
+
+
 def _unlocked() -> _AwaitingKms:
     inner = LockableKeyManagement()
     inner.unlock(dict(_MASTER))
@@ -488,6 +511,33 @@ def test_a_second_revoke_during_the_second_key_check_is_key_revoked() -> None:
     run_simulation(scenario)
 
 
+@pytest.mark.parametrize("path", ["decrypt", "decrypt_unscoped", "encrypt"])
+def test_a_kms_call_that_fails_across_a_revoke_resolves_once_more(path: str) -> None:
+    async def scenario() -> None:
+        ring = _ring(_DroppingKms())
+        blob = await _sealed()
+
+        task = asyncio.create_task(_call(ring, path, blob))
+        await asyncio.sleep(_DELAY / 2)
+        ring.revoke()  # the call then fails, at 1.0
+
+        assert await task  # the second call meets the backend as it now is
+        assert ring.stats().fenced_fills == 1
+
+    run_simulation(scenario)
+
+
+@pytest.mark.parametrize("path", ["decrypt", "encrypt"])
+def test_a_kms_call_that_fails_with_no_revoke_raises_its_error(path: str) -> None:
+    async def scenario() -> None:
+        ring = _ring(_DroppingKms())
+
+        with pytest.raises(RuntimeError, match="connection dropped"):
+            await _call(ring, path, await _sealed())
+
+    run_simulation(scenario)
+
+
 # ....................... #
 # cancellation
 
@@ -756,6 +806,32 @@ def test_a_revoke_while_a_stream_awaits_its_key_refuses_once_the_call_returns() 
 
             with pytest.raises(CoreException) as refused:
                 await task  # nothing returned: no header, no chunk, no opener
+
+            assert _refusal(refused) == _REVOKED
+
+    run_simulation(scenario)
+
+
+def test_a_stream_whose_kms_call_fails_across_a_revoke_is_key_revoked() -> None:
+    async def scenario() -> None:
+        writer = _ring(LocalKeyManagement(dict(_MASTER)))
+        pieces = await _chunked(writer)
+        whole = b"".join(pieces)
+        ring = _ring(_DroppingKms(drops=3))
+
+        async def _sealing() -> bytes:
+            return await anext(ring.encrypt_stream(_source(b"x"), tenant=None))
+
+        async def _opening() -> bytes:
+            return await anext(ring.decrypt_stream(_source(*pieces)))
+
+        for call in (_sealing(), _opening(), ring.open_chunked_stream(whole)):
+            task = asyncio.create_task(call)
+            await asyncio.sleep(_DELAY / 2)
+            ring.revoke()  # the call then fails
+
+            with pytest.raises(CoreException) as refused:
+                await task
 
             assert _refusal(refused) == _REVOKED
 

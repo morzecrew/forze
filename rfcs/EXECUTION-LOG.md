@@ -14425,7 +14425,7 @@ behaviour change. P2's `DataKeyBudget` and P3 are not built, and every default i
 16 was the one `OPEN` row in P1's reach and is settled in D-701; row 8 is P2's. The one `LOCKED`
 row, row 1, was honored.
 
-**Drift count: 0.** Twenty-six entries, D-700 to D-725: twenty-one `spec-gap`, five `discovery`; D-711 to D-725 came from reviews of the PR. The
+**Drift count: 0.** Twenty-seven entries, D-700 to D-726: twenty-two `spec-gap`, five `discovery`; D-711 to D-726 came from reviews of the PR. The
 discoveries are row 16's answer, which the codec's call order decides (D-701), a series store
 that would have set rows aside on S2's new refusal (D-707), and a `Keyring` that attrs left
 unhashable, which the fork hook's `WeakSet` needs (D-708). The gap with the widest reach is S2's
@@ -14868,6 +14868,32 @@ no tenant, and a portability test matching the old refusal message.
   arguments: 'tenant'`. Raised by a review of the PR.
 - **Class:** `spec-gap`.
 - **Proposed row:** amend row 5: the probe reads a `tenant` the call can pass by keyword.
+
+## D-726 — A KMS call that fails across a revoke is fenced like one that answers
+
+- **Touches:** row 9 (`ASSUMED`) and §5.4: a revoke during the KMS call drops the fill, and the
+  streams raise `core.crypto.key_revoked`.
+- **Built:** each of the five async KMS call sites compared the fence only after a successful
+  return, so a call that failed across a revoke surfaced the backend's own error. They now
+  compare it on failure too:
+  - `_active_data_key` and `_fill_dek` treat the failed call as a fenced fill (counted in
+    `fenced_fills`) and resolve once more, so `encrypt`, `warm`, `decrypt`, `ensure_unwrapped` and
+    `decrypt_unscoped` meet the KMS as it now is;
+  - `encrypt_stream`, `decrypt_stream` and `open_chunked_stream` raise `key_revoked` in place of
+    the error.
+
+  With no revoke the error propagates as before. The synchronous KMS calls cannot straddle a
+  revoke. A directory or key-check failure keeps its own error: it carries no key material.
+- **Evidence:** in `test_keyring_lifecycle.py`, with a backend whose call fails after a delay:
+  - `::test_a_kms_call_that_fails_across_a_revoke_resolves_once_more` (`decrypt`,
+    `decrypt_unscoped`, `encrypt`) and `::test_a_stream_whose_kms_call_fails_across_a_revoke_is_key_revoked`
+    (all three streams) were red before the change with `RuntimeError: connection dropped`;
+  - `::test_a_kms_call_that_fails_with_no_revoke_raises_its_error` pins that the error still
+    surfaces with no revoke.
+
+  Raised by a review of the PR.
+- **Class:** `spec-gap`: row 9 names the answer that straddles, not the failure.
+- **Proposed row:** fold into row 9: a KMS call that answers or fails across a revoke is fenced.
 
 ## Close-out: `LOCKED` rows
 
