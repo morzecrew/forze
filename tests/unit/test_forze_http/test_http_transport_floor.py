@@ -28,6 +28,7 @@ from forze_http.execution.deps.configs import HttpServiceConfig
 from forze_http.execution.deps.factories import ConfigurableHttpService
 from forze_http.execution.deps.module import HttpDepsModule
 from forze_http.kernel.client import HttpClient, HttpRoutingCredentials, RoutedHttpClient
+from forze_http.kernel.client.port import HttpClientPort
 from forze_http.kernel.client.transport import leg
 from tests.support.tls_peer import Pki, TlsPeer, make_pki
 
@@ -363,6 +364,53 @@ class TestStaticServices:
     async def test_a_verified_service_boots(self) -> None:
         async with self._runtime("https://ledger.example").scope():
             pass
+
+    async def test_a_client_forze_did_not_build_leaves_the_service_undetermined(self) -> None:
+        module = HttpDepsModule(
+            client=MagicMock(spec=HttpClientPort),
+            services={"ledger": HttpServiceConfig(base_url="https://ledger.example")},
+        )
+        runtime = build_runtime(
+            module,
+            posture=ProductionPosture(
+                settings=_Settings(), transport=TransportPolicy(enforce=True)
+            ),
+        )
+
+        with pytest.raises(CoreException) as caught:
+            async with runtime.scope():
+                pass
+
+        assert caught.value.details == {"target": "http_service:ledger", "rules": [UNDETERMINED]}
+
+    async def test_a_service_declared_again_is_judged_once_when_the_client_opens(self) -> None:
+        guard = MagicMock(spec=TransportGuard)
+        guard.policy = TransportPolicy()
+        client = HttpClient()
+        client.admit_service("https://ledger.example", target="http_service:ledger")
+        client.admit_service("https://ledger.example", target="http_service:ledger")
+
+        await client.initialize("https://api.example", transport_guard=guard)
+        await client.close()
+
+        targets = [call.args[0].target for call in guard.admit.call_args_list]
+        assert targets.count("http_service:ledger") == 1
+
+    async def test_the_client_s_own_leg_is_judged_under_its_step(self) -> None:
+        module = HttpDepsModule(client=HttpClient())
+        runtime = build_runtime(
+            module,
+            lifecycle_steps=http_lifecycle_step("payments", base_url="http://payments.internal"),
+            posture=ProductionPosture(
+                settings=_Settings(), transport=TransportPolicy(enforce=True)
+            ),
+        )
+
+        with pytest.raises(CoreException) as caught:
+            async with runtime.scope():
+                pass
+
+        assert caught.value.details == {"target": "forze_http:payments", "rules": [PLAINTEXT]}
 
     def test_a_module_without_a_static_service_adds_no_step(self) -> None:
         module = HttpDepsModule(client=HttpClient())
