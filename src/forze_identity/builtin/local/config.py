@@ -12,6 +12,21 @@ from forze.base.primitives import JsonDict
 # ----------------------- #
 
 
+def _is_utf8(key: str) -> bool:
+    """Whether *key* encodes as UTF-8: a lone surrogate does not, so it can never be a key."""
+
+    try:
+        key.encode("utf-8")
+
+    except UnicodeEncodeError:
+        return False
+
+    return True
+
+
+# ....................... #
+
+
 @final
 @attrs.define(slots=True, kw_only=True, frozen=True)
 class LocalApiKeyEntry:
@@ -110,6 +125,9 @@ class LocalIdentityConfig:
                 raise exc.configuration("api_keys keys must be non-empty strings")
 
             # Never echo the raw key: it is secret material. Report by position.
+            if not _is_utf8(key):
+                raise exc.configuration(f"api_keys entry at position {index} is not valid UTF-8")
+
             if key in api_keys:
                 raise exc.configuration(f"duplicate api_keys entry at position {index}")
 
