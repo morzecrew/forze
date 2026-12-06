@@ -156,6 +156,53 @@ class TestTheLeg:
         assert _facts(dsn) == facts
         assert TransportGuard().findings(transport.leg(dsn, target="forze_postgres:t")) == rules
 
+    @pytest.mark.parametrize(
+        ("dsn", "env", "facts", "rules"),
+        [
+            (
+                "host=sidecar,db.example hostaddr=127.0.0.1, sslmode=disable",
+                {},
+                ("tcp", False, None, None, None),
+                (PLAINTEXT,),
+            ),
+            (
+                "host=db.example hostaddr='' sslmode=disable",
+                {"PGHOSTADDR": "127.0.0.1"},
+                ("tcp", False, None, None, None),
+                (PLAINTEXT,),
+            ),
+            ("host='' sslmode=disable", {"PGHOST": "db.example"}, ("unix", False, None, None, None), ()),
+            ("host=/tmp,db.example sslmode=verify-full", {}, ("tcp", False, None, None, None), (PLAINTEXT,)),
+            ("host=,db.example sslmode=verify-full", {}, ("tcp", False, None, None, None), (PLAINTEXT,)),
+            (
+                "host=db.example,db2.example hostaddr=10.0.0.1,127.0.0.1 sslmode=verify-full",
+                {},
+                ("tcp", True, True, True, TlsFloor.TLS1_2),
+                (),
+            ),
+            (
+                "postgresql://db.example,%2Ftmp/app?sslmode=verify-full",
+                {},
+                ("tcp", False, None, None, None),
+                (PLAINTEXT,),
+            ),
+        ],
+        ids=["hostaddr-list", "explicit-empty-hostaddr", "explicit-empty-host", "socket-and-host", "default-and-host", "two-addresses", "uri-socket-and-host"],
+    )
+    def test_each_host_is_judged_with_its_own_address(
+        self,
+        dsn: str,
+        env: dict[str, str],
+        facts: tuple[Any, ...],
+        rules: tuple[str, ...],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        for name, value in env.items():
+            monkeypatch.setenv(name, value)
+
+        assert _facts(dsn) == facts
+        assert TransportGuard().findings(transport.leg(dsn, target="forze_postgres:t")) == rules
+
     def test_the_leg_carries_the_host_and_never_the_password(self) -> None:
         derived = transport.leg(_PLAINTEXT, target="forze_postgres:t")
 

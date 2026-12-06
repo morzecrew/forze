@@ -63,10 +63,11 @@ def _settings(dsn: str) -> tuple[dict[str, str], bool]:
             code="postgres_dsn_invalid",
         ) from None
 
-    params = {key: value for key, value in parsed.items() if value}
+    # An explicitly empty value is kept: it is set, so libpq does not read the variable.
+    params = {key: str(value) for key, value in parsed.items() if value is not None}
     service = bool(params.get("service") or os.environ.get("PGSERVICE"))
 
-    return {key: str(value) for key, value in params.items()}, service
+    return params, service
 
 
 def _setting(params: dict[str, str], service: bool, name: str) -> object:
@@ -81,20 +82,39 @@ def _setting(params: dict[str, str], service: bool, name: str) -> object:
     return os.environ.get(_ENV[name]) or None
 
 
-def _channel(hosts: object) -> tuple[str | None, Channel]:
-    # libpq's default host on this platform is a Unix socket directory.
-    if hosts is None:
-        return None, "unix"
+def _channel(hosts: object, addresses: object) -> tuple[str | None, Channel, bool]:
+    """``(host, channel, mixed)`` for the hosts libpq tries in turn.
 
-    if not isinstance(hosts, str):
-        return None, "tcp"
+    Each host is judged with its own ``hostaddr`` entry: a set address is a TCP connection to
+    it, else an empty host is libpq's default Unix socket directory, a path or ``@name`` is a
+    Unix socket, and a name is a network host. ``mixed`` is a list holding a Unix socket and a
+    network host, which no single local-leg declaration covers.
+    """
 
-    # "@name" is an abstract Unix socket.
-    channels = {
-        "unix" if host.startswith("@") else channel_of(host) for host in hosts.split(",") if host
-    } or {"unix"}
+    if hosts is _UNKNOWN or addresses is _UNKNOWN:
+        return (hosts if isinstance(hosts, str) else None), "tcp", False
 
-    return hosts, channels.pop() if len(channels) == 1 else "tcp"
+    shown = next((value for value in (hosts, addresses) if isinstance(value, str) and value), None)
+
+    names = hosts.split(",") if isinstance(hosts, str) else [""]
+    addrs = addresses.split(",") if isinstance(addresses, str) and addresses else []
+    channels: set[Channel] = set()
+
+    # With addresses, libpq tries one host per address and refuses a list of another length.
+    for index in range(len(addrs) or len(names)):
+        address = addrs[index] if index < len(addrs) else ""
+        name = names[index] if index < len(names) else ""
+
+        if address:
+            channels.add(channel_of(address))
+
+        else:
+            channels.add("unix" if not name or name.startswith("@") else channel_of(name))
+
+    if "unix" in channels and len(channels) > 1:
+        return shown, "tcp", True
+
+    return shown, channels.pop() if len(channels) == 1 else "tcp", False
 
 
 def leg(dsn: str, *, target: str) -> TransportLeg:
@@ -107,14 +127,16 @@ def leg(dsn: str, *, target: str) -> TransportLeg:
     """
 
     params, service = _settings(dsn)
-    address = _setting(params, service, "hostaddr")
-    host, channel = _channel(address if address is not None else _setting(params, service, "host"))
+    host, channel, mixed = _channel(
+        _setting(params, service, "host"), _setting(params, service, "hostaddr")
+    )
     encrypted: bool | None = False
     chain: bool | None = None
     hostname: bool | None = None
     min_tls: TlsFloor | None = None
 
-    if channel != "unix":
+    # A list with a Unix socket in it may connect in plaintext, and no declaration covers it.
+    if channel != "unix" and not mixed:
         mode = _setting(params, service, "sslmode")
         encrypted, chain, hostname = _MODES.get(
             "prefer" if mode is None else mode if isinstance(mode, str) else "",

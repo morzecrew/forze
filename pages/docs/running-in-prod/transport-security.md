@@ -40,8 +40,11 @@ another package is not judged yet, so `enforce` covers the packages above only.
 - **TLS floor:** `ssl_min_protocol_version`, TLS 1.2 by default on libpq 14 and later.
 - **Policy fills:** `ca_file` sets `sslrootcert`, and a TLS 1.3 floor sets
   `ssl_min_protocol_version=TLSv1.3`, each only where the string and environment leave it unset.
-- A Unix socket path, an abstract socket (`@`), or no host at all is a local leg. A connection
-  string that does not parse is refused with `postgres_dsn_invalid`, without its text.
+- A Unix socket path, an abstract socket (`@`), or no host at all is a local leg. In a host
+  list, each host is read with its own `hostaddr` entry, and a list that mixes a Unix socket
+  with a network host is judged as plaintext, since no one `LocalLeg` covers both. An empty
+  value in the string counts as set, so libpq does not read its variable. A connection string
+  that does not parse is refused with `postgres_dsn_invalid`, without its text.
 
 ## MongoDB
 
