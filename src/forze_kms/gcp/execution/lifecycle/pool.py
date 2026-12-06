@@ -7,6 +7,7 @@ from google.auth.credentials import Credentials
 
 from forze.application.contracts.deps import DepKey
 from forze.application.contracts.execution import LifecycleHook, LifecycleStep
+from forze.application.contracts.transport import transport_guard_of
 from forze.application.execution.context import ExecutionContext
 from forze.application.execution.lifecycle.builtin import ClientShutdownHook
 
@@ -31,6 +32,9 @@ class GcpKmsStartupHook(LifecycleHook):
     config: GcpKmsConfig | None = attrs.field(default=None, repr=False)
     """Optional client config (e.g. request timeout)."""
 
+    step_id: str = "gcpkms_lifecycle"
+    """The step's id; the leg is judged under ``forze_kms:<step_id>``."""
+
     # ....................... #
 
     async def __call__(self, ctx: ExecutionContext) -> None:
@@ -40,6 +44,8 @@ class GcpKmsStartupHook(LifecycleHook):
             endpoint=self.endpoint,
             credentials=self.credentials,
             config=self.config,
+            transport_guard=transport_guard_of(ctx.deps),
+            transport_target=f"forze_kms:{self.step_id}",
         )
 
 
@@ -77,6 +83,7 @@ def gcpkms_lifecycle_step(
     return LifecycleStep(
         id=name,
         startup=GcpKmsStartupHook(
+            step_id=name,
             endpoint=endpoint,
             credentials=credentials,
             config=config,

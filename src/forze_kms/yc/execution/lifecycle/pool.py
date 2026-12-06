@@ -8,6 +8,7 @@ from pydantic import SecretStr
 
 from forze.application.contracts.deps import DepKey
 from forze.application.contracts.execution import LifecycleHook, LifecycleStep
+from forze.application.contracts.transport import transport_guard_of
 from forze.application.execution.context import ExecutionContext
 from forze.application.execution.lifecycle.builtin import ClientShutdownHook
 
@@ -34,6 +35,9 @@ class YcKmsStartupHook(LifecycleHook):
     config: YcKmsConfig | None = attrs.field(default=None, repr=False)
     """Optional client config (endpoint, request timeout)."""
 
+    step_id: str = "yckms_lifecycle"
+    """The step's id; the leg is judged under ``forze_kms:<step_id>``."""
+
     # ....................... #
 
     async def __call__(self, ctx: ExecutionContext) -> None:
@@ -44,6 +48,8 @@ class YcKmsStartupHook(LifecycleHook):
             oauth_token=self.oauth_token,
             service_account_key=self.service_account_key,
             config=self.config,
+            transport_guard=transport_guard_of(ctx.deps),
+            transport_target=f"forze_kms:{self.step_id}",
         )
 
 
@@ -93,6 +99,7 @@ def yckms_lifecycle_step(
     return LifecycleStep(
         id=name,
         startup=YcKmsStartupHook(
+            step_id=name,
             iam_token=_plain(iam_token),
             oauth_token=_plain(oauth_token),
             service_account_key=service_account_key,
