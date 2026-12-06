@@ -17264,17 +17264,25 @@ itself says execution does not choose its numbers (D-969). Row 1, the one `LOCKE
 touched. Release A holds: no default changes and no boot that worked before is refused
 (D-960, D-962). Nothing a deployment stores changes.
 
-**Drift count: 2.** Eleven entries, D-960 to D-970: eight `spec-gap`, two `drift`, one
-`irreducible`. Both drifts are defects of this branch's first build, found by
-tests written while building and fixed on the branch: a seal's read-back copy expired at the
+**Drift count: 7.** Sixteen entries, D-960 to D-975: eight `spec-gap`, seven `drift`, one
+`irreducible`. All seven drifts are defects of this branch, fixed on it. Two were found by tests
+written while building: a seal's read-back copy expired at the
 decrypt TTL from the key's fill, so a late seal under a decrypt TTL shorter than the encrypt TTL
 could not read its own write back (D-963); and the inline fill of a synchronous backend generated
 a fresh key whenever a scope's lookup had expired, so the decrypt TTL capped encrypt reuse there
-(D-965). The departures are D-960 (the aliases are not validated as a budget is, so they refuse
-nothing they took) and D-962 (`stream_max_chunks` has no default bound). Twenty-eight deliberate
-breaks, one per new check, were each committed first, applied with an asserted replacement, run,
-and restored with `git checkout --`; each failed at least one test. Every new test function failed
-before its change or under a break.
+(D-965). Five were raised by a review of the branch, which also ran 300 concurrency and
+cancellation trials over 25,599 seals and found no budget overrun: a warm passed a key whose bytes
+were spent, so a write failed at every byte rotation (D-971); a later seal in the same scope did
+not extend its read-back copy (D-972); a TTL alias at or under zero no longer expired a key at once
+(D-973); D-965's fix changed the key backend's calls under defaults (D-974); and the aliases
+stopped being settable (D-975). The departures are D-960 (the aliases are not validated as a budget
+is, so they refuse nothing they took; its zero-TTL mapping is replaced by D-973) and D-962
+(`stream_max_chunks` has no default bound). Twenty-eight deliberate breaks of the first build's
+checks and twenty-six of the review fixes', one per new check, were each committed first, applied
+with an asserted replacement, run, and restored with `git checkout --`; each failed at least one
+test. A first run of twenty-seven left eight unseen: one break changed nothing and was rewritten,
+tests for six landed in `3b440d13f`, and one clause no input reaches was dropped in `2872a52aa`
+with its break. Every new test function failed before its change or under a break.
 
 ## D-960 — The aliases refuse nothing they accepted before
 
@@ -17487,17 +17495,148 @@ before its change or under a break.
   head-only, so the A/B was run here: three interleaved rounds of the hot path and the batch
   decrypt over this branch's source and `origin/main`'s, compared by `tests/perf/gate_compare.py`
   (median of per-round minimums): seal +2.0%, open +0.7%, 1,000 rows +0.7%, 10,000 rows +2.1%,
-  all under the 15% bar.
+  all under the 15% bar. After the review fixes (D-971 to D-975), which touch the seal path, the
+  same run read seal +2.7%, open +0.1%, 1,000 rows +1.8%, 10,000 rows -4.2%.
 - **Evidence:** `tests/perf/test_forze_keyring_perf.py`; the comparator's output above.
 - **Class:** `spec-gap`: the gate compares files the merge-base has.
 - **Proposed row:** none.
 
+## D-971 — A warm readies the next key under a byte bound, so no write fails at the rotation
+
+- **Touches:** §5.3: the byte bound and "`warm()` still does not consume"; D-966; D-721 (a
+  pre-pass returns once the sync call after it would hit).
+- **Built:** `warm` checked `_fits(active, 0)`, so it passed a key whose bytes were spent. Under a
+  byte bound and a key backend that cannot fill inline, the first sync seal after it raised
+  `cipher_not_warm`, and the field codec warms once per write without retrying, so one write
+  failed at every byte rotation. Now, once the active key has sealed anything under a byte bound,
+  `warm` also generates the next key and keeps it on the active key as its spare
+  (`_ActiveDataKey.spare`). A sync or async seal the active key cannot fit takes the spare in its
+  place, counted as a rotation; a spare past its encrypt TTL is dropped instead. So a write whose
+  values together fit one key never fails at the rotation, whichever path wrote it: the write
+  gateways' encodes, an update's late seal, a procedure, a search index, an analytics ingest, a
+  graph property. The spare is generated in the fill under the same stripe lock as a fill, so
+  concurrent warms ask the key backend once, and a purge or revoke during that call attaches
+  nothing. Purge, revoke, fork and eviction drop it with its key. With no byte bound, or where a
+  sync seal fills inline (a sync KMS and a sync directory), no spare is made and nothing changes.
+  Fixed in `0af524cf1`. Raised by a review of the branch.
+- **Rejected:** a re-warm on `cipher_not_warm` at each caller, as the search snapshot does. The
+  sync seals run inside about ten callers across the core and four backends, an update's late
+  seal among them, and the retry would also turn into successes the writes that fail today when
+  a use bound or a TTL rotates mid-write, a change to default behaviour. A warm that leaves
+  headroom without a second key would need an empty key, one key per write.
+- **Cost:** each key is generated a write or more before it is needed. With an encrypt TTL as
+  well, a spare filled just after its key expires just after it, so a keyring whose bytes never
+  run out generates about twice the keys per TTL period. Under defaults nothing changes.
+- **Limits:** a write whose values together pass one key's bytes still meets a cold cache once
+  the spare is spent, as a batch past the use bound does (D-966, still for P3). A write whose
+  warm and seal are separated by awaits, an update's, can find its spare taken by another task's
+  rotation, as it can find a TTL or a purge in between today.
+- **Evidence:** `test_keyring_budget.py::test_a_warm_readies_the_next_key_so_no_sync_seal_within_the_byte_bound_fails`
+  and `test_field_codec.py::test_writes_cross_byte_rotations_without_failing` (ten writes through
+  the codec across four byte rotations), both red before the change;
+  `::test_a_warm_with_no_byte_bound_readies_no_second_key`,
+  `::test_a_warm_readies_no_second_key_where_a_sync_seal_generates_its_own`,
+  `::test_a_spare_past_its_encrypt_ttl_is_not_taken`,
+  `::test_a_warm_readies_the_key_its_scope_names_when_a_later_lookup_answered_first`. The review's
+  `t5_readback_warm.py` case B: `['ok', 'cipher_not_warm', 'ok']` before, `['ok', 'ok', 'ok']`
+  after.
+- **Class:** `drift`: §5.3 has a bound retire a key, and this one refused the write.
+- **Proposed row:** none; amend §5.3: "under a byte bound, `warm` also readies the next key".
+
+## D-972 — A later seal in the same scope extends its read-back copy
+
+- **Touches:** D-964 ("A present copy is left as it is").
+- **Built:** a seal skipped a scope whose copy was already cached, so a second seal in the same
+  scope did not extend it: with an encrypt TTL of 100 and a decrypt TTL of 10, a write sealed at
+  9 could not be read back at 11, against D-964's "the decrypt TTL from its seal". Each seal now
+  writes the copy with the earlier of its own seal plus the decrypt TTL and the cap from the fill.
+  A cached copy that already lives longer is kept: an unwrap's copy is the decrypt TTL from the
+  unwrap, which asked the key backend, so the cap from the fill does not bind it. The review asked
+  for the copy to be written always; keeping the longer one differs only there, where writing it
+  would shorten a copy the key backend vouched for and cost an unwrap. Fixed in `1a2106e69`.
+  Raised by a review of the branch.
+- **Evidence:** `test_keyring_budget.py::test_a_later_seal_in_the_same_scope_reads_back_for_the_decrypt_ttl_from_it`
+  (both paths, red before the change), `::test_a_seal_keeps_the_longer_lived_copy_an_unwrap_left`,
+  `::test_a_seal_keeps_a_copy_cached_before_any_ttl_was_set`. `t5_readback_warm.py` case A:
+  `cipher_not_warm` on both paths before, `ok` after.
+- **Class:** `drift`: D-964 states the rule, and the build kept D-715's skip.
+- **Proposed row:** none; D-964's §5.1 sentence stands without "a present copy is left as it is".
+
+## D-973 — A TTL alias at or under zero expires a key at once, as it did
+
+- **Touches:** D-960 (a TTL alias at or under zero became one microsecond); row 6; Release A.
+- **Built:** under that mapping a key stayed cached until the clock moved, where before the budget
+  it expired the moment it was cached: under virtual time `main` generated two keys for two seals,
+  unwrapped twice for two opens, and its `warm` raised `cache_purged`; the branch made one key, no
+  unwrap, and warmed. The budget the alias builds now holds `timedelta(0)` on both paths, so
+  `_is_expired`'s `>=` expires each key at once again. A `DataKeyBudget` given a zero TTL is still
+  refused: only the alias path builds one, through a context flag that `__attrs_post_init__`
+  reads, set and reset around that one construction (a pre-commit hook bans
+  `object.__setattr__` in `src`). A positive TTL under one microsecond still becomes one
+  microsecond, the shortest a `timedelta` holds, so `1e-7` keeps a key until the clock moves a
+  microsecond where it used to keep it a tenth of one. `dek_ttl_seconds` reads `0.0` for any alias
+  at or under zero. Fixed in `4bd704be3`; the refusal of a negative TTL under the flag, which
+  nothing reaches, dropped in `2872a52aa`. Raised by a review of the branch.
+- **Evidence:** `test_keyring_budget.py::test_a_ttl_alias_at_or_under_zero_expires_a_key_at_once`
+  (0, -1, -1e30 and -inf, under virtual time with no clock move, red before the change),
+  `::test_only_the_alias_builds_a_zero_ttl`,
+  `::test_a_positive_ttl_alias_under_a_microsecond_keeps_a_key_until_the_clock_moves`. The review's
+  `t2_ttl0.py`: `main` and the branch now both print `(2, 2, 'core.crypto.cache_purged')`.
+- **Class:** `drift`: D-960 kept every value accepted but changed what zero did.
+- **Proposed row:** amend D-960's proposed row 6: a TTL alias at or under zero expires a key at
+  once; one under a microsecond becomes a microsecond.
+
+## D-974 — The sync fill reuses a cached key only once the scope's lookup expired
+
+- **Touches:** D-965; Release A (no default changes); row 1 (`LOCKED`, scoping) as a check only.
+- **Built:** D-965's fix let the inline fill take any cached key the seal fit. Under defaults that
+  changed the key backend's calls: with a local backend, a static directory, `enc_cache_max=1` and
+  two tenants alternating, five sync seals made one key where `main` made five. The reused key
+  was looked up under the caller's own fresh directory answer, by key id, version and suite, the
+  encrypt cache's key on `main` too: `main`'s async seals and its sync hits already share an active
+  key across the scopes one key-encryption key serves (checked with a script on both trees), and
+  each scope seeds its own decrypt copy. So no scope reached a key another scope's directory answer
+  named; there is no scoping regression. The fill now reuses a cached key only when the scope's
+  lookup was remembered and its TTL dropped it, the case a decrypt TTL shorter than the encrypt
+  TTL creates and D-965 was about. A first seal, an evicted lookup and a repointed key generate a
+  key as on `main`. Fixed in `059df8b44`. Raised by a review of the branch.
+- **Evidence:** `test_keyring_budget.py::test_a_sync_seal_whose_lookup_was_evicted_generates_a_key_as_it_always_did`
+  (five keys, red before the change), `::test_a_sync_seal_whose_key_was_repointed_generates_one_for_the_new_key`,
+  and D-965's `[sync]` cases, unchanged. Two two-scope tests now warm the second scope first, since
+  its first sync seal generates a key again. The review's `t1_defaults.py`: `sync_lru_evict`
+  `((1, 0, 0, 4), 1)` before, `((5, 0, 0, 0), 5)` after, as on `main`.
+- **Class:** `drift`: Release A keeps every default, and D-965's fix moved one.
+- **Proposed row:** none; D-965's built line narrows to the lapsed lookup.
+
+## D-975 — The aliases can be set after construction again, and the module's reads its default
+
+- **Touches:** D-961; row 6 (`ASSUMED`): the aliases remain; Release A.
+- **Built:** D-961 made `Keyring.max_dek_messages` and `dek_ttl_seconds` read-only properties, so
+  `ring.max_dek_messages = 5` and `ring.dek_ttl_seconds = 30.0`, which worked on `main`, raised
+  `AttributeError`. Each now has a setter that rebuilds the budget through the alias mapping,
+  keeping the other alias. On a keyring given a budget it refuses with `configuration`
+  `core.crypto.budget_and_alias`, as construction does; no keyring had a budget on `main`.
+  `CryptoDepsModule.max_dek_messages` is `int = 2**20` again. An explicit `2**20` cannot be told
+  from unset, so only another value beside `budget` is refused, and the default is not forwarded
+  to the keyring: `CryptoDepsModule(budget=b, max_dek_messages=2**20)` builds. Fixed in
+  `2b2071a9f`. Raised by a review of the branch.
+- **Evidence:** `test_keyring_budget.py::test_the_aliases_set_after_construction_rebuild_the_budget`,
+  `::test_an_alias_set_on_a_keyring_given_a_budget_is_refused` and
+  `test_crypto_module.py::test_the_use_alias_reads_its_default_and_only_another_value_conflicts_with_a_budget`,
+  all red before the change. The review's `t8_setattr.py`: `AttributeError` for both before,
+  `('set', 5)` and `('set', 30.0)` after, as on `main`.
+- **Class:** `drift`: row 6 keeps the aliases, and they stopped being settable.
+- **Proposed row:** fold into row 6: a module alias at its default stands beside a budget.
+
 ## Close-out: `LOCKED` rows
 
 - **Row 1, honored.** P2 changes no scope rule: the budget bounds lifetimes and counts, and every
-  key-id check runs as #1108 left it. The scope battery passes unchanged:
+  key-id check runs as #1108 left it. A spare hangs on the encrypt-cache entry of its key and is
+  dropped with it (D-971); the sync fill reuses only a key the caller's own directory answer names
+  (D-974). The scope battery passes unchanged:
   `test_keyring_scope.py`, `test_decrypt_scope_census.py`.
 - **Release A, honored.** Every default is today's (`test_data_key_budget.py::test_the_defaults_are_the_keyring_s_own`,
-  `test_keyring_budget.py::test_a_keyring_with_no_budget_keeps_today_s_bounds`). The new
-  refusals need a new argument: a `DataKeyBudget`, or one beside an alias. The aliases refuse
-  nothing they took (D-960). No stored shape changes.
+  `test_keyring_budget.py::test_a_keyring_with_no_budget_keeps_today_s_bounds`), and so are the key
+  backend's calls under defaults (D-974). The new refusals need a new argument: a `DataKeyBudget`,
+  or one beside an alias that is not at its default. The aliases refuse nothing they took, do what
+  they did (D-960, D-973), and can be set after construction (D-975). No stored shape changes.
