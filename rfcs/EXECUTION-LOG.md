@@ -14156,7 +14156,7 @@ behaviour change. P2's `DataKeyBudget` and P3 are not built, and every default i
 16 was the one `OPEN` row in P1's reach and is settled in D-701; row 8 is P2's. The one `LOCKED`
 row, row 1, was honored.
 
-**Drift count: 0.** Seventeen entries, D-700 to D-716: fourteen `spec-gap`, three `discovery`; D-711 to D-716 came from reviews of the PR. The
+**Drift count: 0.** Eighteen entries, D-700 to D-717: fifteen `spec-gap`, three `discovery`; D-711 to D-717 came from reviews of the PR. The
 discoveries are row 16's answer, which the codec's call order decides (D-701), a series store
 that would have set rows aside on S2's new refusal (D-707), and a `Keyring` that attrs left
 unhashable, which the fork hook's `WeakSet` needs (D-708). The gap with the widest reach is S2's
@@ -14446,6 +14446,18 @@ no tenant, and a portability test matching the old refusal message.
   change with two unwraps, one after. Raised by a review of the PR.
 - **Class:** `spec-gap`.
 - **Proposed row:** fold into row 9 with D-713.
+
+## D-717 — A snapshot records the fence read before its envelopes
+
+- **Touches:** §5.4: the frozen snapshot "records its scope and the fence it was taken under".
+- **Built:** `freeze_decryptor` reads the fence before it iterates `envelopes` and gives the
+  snapshot that value. A revoke while a lazy iterable runs therefore stops the snapshot at its
+  first open with `core.crypto.key_revoked`. A purge still lets it finish.
+- **Evidence:** `test_keyring_lifecycle.py::test_a_snapshot_whose_envelopes_are_read_through_a_revoke_opens_nothing`
+  (a generator that revokes between its two envelopes), red before the change. Raised by a
+  review of the PR.
+- **Class:** `spec-gap`: "taken under" did not say when.
+- **Proposed row:** fold into row 10: the snapshot's fence is read before its envelopes.
 
 ## Close-out: `LOCKED` rows
 

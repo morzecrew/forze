@@ -10,7 +10,7 @@ is stepped by hand.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import uuid4
@@ -26,7 +26,7 @@ from forze.application.contracts.crypto import (
 )
 from forze.application.contracts.tenancy import TenantIdentity
 from forze.application.integrations.crypto import Keyring
-from forze.base.crypto import ChunkedStreamReader, unpack_envelope
+from forze.base.crypto import ChunkedStreamReader, EncryptedEnvelope, unpack_envelope
 from forze.base.exceptions import CoreException, ExceptionKind
 from forze.base.primitives import bind_time_source
 from forze_dst.runtime import run_simulation
@@ -645,6 +645,25 @@ async def test_a_decrypt_snapshot_in_flight(stop: str) -> None:
 
     with pytest.raises(CoreException) as refused:
         frozen.decrypt_sync(blobs[1])
+
+    assert _refusal(refused) == _REVOKED
+
+
+async def test_a_snapshot_whose_envelopes_are_read_through_a_revoke_opens_nothing() -> None:
+    ring = _ring(LocalKeyManagement(dict(_MASTER)))
+    blobs = [await ring.encrypt(b"v%d" % i, tenant=None) for i in range(2)]
+    envelopes = [unpack_envelope(blob) for blob in blobs]
+    await ring.ensure_unwrapped(envelopes)
+
+    def _lazy() -> Iterator[EncryptedEnvelope]:
+        yield envelopes[0]
+        ring.revoke()  # after the first key is copied, before the iterable ends
+        yield envelopes[1]
+
+    frozen = ring.freeze_decryptor(_lazy())
+
+    with pytest.raises(CoreException) as refused:
+        frozen.decrypt_sync(blobs[0])
 
     assert _refusal(refused) == _REVOKED
 

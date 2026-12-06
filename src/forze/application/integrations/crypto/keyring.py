@@ -1341,6 +1341,8 @@ class Keyring:
         only calls naming its own scope, and stops with ``core.crypto.key_revoked`` once
         :meth:`revoke` runs; :meth:`purge` lets it finish."""
 
+        # Read before the envelopes: a revoke while a lazy iterable runs stops the snapshot too.
+        fence = self._fence
         scope = _scope(tenant)
         ciphers: dict[_DecKey, KeyedAead] = {}
 
@@ -1353,7 +1355,7 @@ class Keyring:
                 if cipher is not None:
                     ciphers[key] = cipher
 
-        return _FrozenFieldCipher(aead=self.aead, ciphers=ciphers, ring=self, fence=self._fence)
+        return _FrozenFieldCipher(aead=self.aead, ciphers=ciphers, ring=self, fence=fence)
 
     # ....................... #
 
