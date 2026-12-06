@@ -18086,3 +18086,38 @@ itself measures 0.12 µs a check with `timeit`. A sync codec read checks twice p
 the row's pre-pass and once in the open. The batch decrypt sits closest to the gate. If it ever
 trips, the open's check could be dropped on a cache hit, since a cached key exists only for a
 suite that was already checked; that would undo D-1058's ordering for the open.
+
+## D-1060 — The keyring's fixed fields stay off a generated `__setattr__`
+
+- **Touches:** D-1059; the close-out's **Perf** paragraph, which read the rise across the seal-side
+  benchmarks as drift across the run.
+- **Built:**
+  - The PR's perf gate failed field batch decrypt at +17.01% (1,000 rows) and +16.27% (10,000
+    rows), and again on its re-run. The open hot path was +15.75%, below the gate's floor.
+  - The cause was D-1059's fix, not dispatch. `on_setattr=attrs.setters.frozen` on two fields makes
+    attrs generate a Python `__setattr__` for the whole class. So every counter write on the read
+    and seal paths (`_n_dec_hits`, `_n_enc_hits` and the rest) went through it. A per-call count
+    of the benchmark found 2,000 `__setattr__` calls per 1,000 rows, and no other new call. The
+    seal-side rise in the close-out's run had the same cause.
+  - `aead` and `policy` are now read-only properties over private fields `_aead` and `_policy`,
+    whose init names stay `aead` and `policy`. Assignment raises `AttributeError`, and no field
+    carries an `on_setattr` hook.
+  - The sync pre-pass checks each envelope's label against `SuiteDispatch.whole_labels`, a set of
+    the whole-value labels the reader opens. It calls `aead_for` only for a label outside that
+    set, where `aead_for` always raises, and resolves an AEAD only on a cache miss. The open does
+    the same. The read table is keyed by label for each framing.
+  - Fixed in `9536a01c0`.
+- **Evidence:**
+  - The repo's gate, run locally against `main` (`gate_compare.py`, five interleaved rounds):
+    - batch decrypt: +0.13% at 1,000 rows and −0.42% at 10,000 rows;
+    - open hot path: −0.79%;
+    - seal hot path: +0.20%.
+  - `test_suite_dispatch.py::TestAKeyringUnderAPolicy::test_its_aead_and_policy_are_fixed_once_built`
+    now expects `AttributeError`.
+  - Four breaks, each failing at least one test in the crypto suites:
+    - `whole_labels` admitting both framework labels;
+    - the pre-pass skipping its check;
+    - the open skipping its check;
+    - a miss binding the wired AEAD instead of the suite's.
+- **Class:** `drift`: D-1059's mechanism cost every keyring instance a slower attribute write, and
+  the close-out misread the cost as noise. The drift count is now 3.
