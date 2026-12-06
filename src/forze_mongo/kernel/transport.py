@@ -54,14 +54,15 @@ def _parse(uri: str) -> tuple[bool, list[str], Any]:
 
 
 def _flag(options: Any, name: str, default: bool | None) -> bool | None:
-    """A boolean option as pymongo reads it; a value it would refuse is unknown."""
+    """A boolean option as pymongo reads it: exactly ``true`` or ``false``. pymongo drops any
+    other spelling, ``TRUE`` included, with a warning, so such a value is unknown."""
 
     value = options.get(name)
 
     if value is None:
         return default
 
-    return {"true": True, "false": False}.get(str(value).lower())
+    return {"true": True, "false": False}.get(str(value))
 
 
 def _tls(options: Any, srv: bool) -> bool | None:

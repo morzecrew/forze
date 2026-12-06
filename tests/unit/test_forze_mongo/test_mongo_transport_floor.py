@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 import socket
+import ssl
+import warnings
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from pymongo import AsyncMongoClient
+from pymongo.errors import ConfigurationError
 
 from forze.application.contracts.secrets import PendingCredential, SecretRef, SecretVersion
 from forze.application.contracts.transport import (
@@ -31,6 +35,29 @@ from forze_mongo.kernel.client import client as client_module
 
 _ENFORCING = TransportGuard(policy=TransportPolicy(enforce=True), production=True)
 _PLAINTEXT = "mongodb://app:pw-a41f@mongo-9921.example:27017/app"
+
+
+def _driver(uri: str) -> tuple[bool, bool | None, bool | None] | None:
+    """What the async client configures for *uri*: ``(encrypted, chain, hostname)``, or ``None``
+    where it refuses the string."""
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+
+        try:
+            options = AsyncMongoClient(uri, connect=False).options.pool_options
+
+        except (ConfigurationError, ValueError):
+            return None
+
+    context = options._ssl_context  # pyright: ignore[reportPrivateUsage]
+
+    if context is None:
+        return (False, None, None)
+
+    chain = context.verify_mode == ssl.CERT_REQUIRED
+
+    return (True, chain, chain and (context.check_hostname or not options.tls_allow_invalid_hostnames))
 
 
 def _facts(uri: str) -> tuple[Any, ...]:
@@ -82,7 +109,7 @@ class TestTheLeg:
             ("mongodb://%2Ftmp%2Fmongodb-27017.sock/app", ("unix", False, None, None, None), ()),
             ("mongodb://%2Ftmp%2Fmongodb-27017.sock/app?tls=true", ("unix", None, True, True, TlsFloor.TLS1_2), ()),
             ("mongodb://localhost,db.example/app", ("tcp", False, None, None, None), (PLAINTEXT,)),
-            ("mongodb://db.example/app?tls=TRUE", ("tcp", True, True, True, TlsFloor.TLS1_2), ()),
+            ("mongodb://db.example/app?tls=TRUE", ("tcp", None, None, None, None), (UNDETERMINED,)),
             ("mongodb://db.example/?tlsCAFile=/ca.pem", ("tcp", True, True, True, TlsFloor.TLS1_2), ()),
             (
                 "mongodb://db.example/?tlsAllowInvalidHostnames=false",
@@ -142,11 +169,40 @@ class TestTheLeg:
         ],
     )
     def test_a_string_pymongo_accepts_is_never_refused_by_the_reader(self, uri: str) -> None:
-        from pymongo import AsyncMongoClient
-
         AsyncMongoClient(uri, connect=False)
 
         transport.leg(uri, target="forze_mongo:t")
+
+    @pytest.mark.parametrize("value", ["true", "false", "TRUE", "True", "FALSE", "False", "1", "0", "yes", ""])
+    @pytest.mark.parametrize(
+        "query",
+        [
+            "tls={}",
+            "ssl={}",
+            "tls=true&tls={}",
+            "tls=true&tlsInsecure={}",
+            "tls=true&tlsAllowInvalidCertificates={}",
+            "tls=true&tlsAllowInvalidHostnames={}",
+            "tls=true&tlsDisableOCSPEndpointCheck={}",
+            "tlsInsecure={}",
+            "tlsAllowInvalidCertificates={}",
+            "tlsAllowInvalidHostnames={}",
+            "tlsDisableOCSPEndpointCheck={}",
+        ],
+    )
+    def test_the_reader_states_no_fact_the_driver_contradicts(self, query: str, value: str) -> None:
+        uri = "mongodb://db.example/?" + query.format(value)
+        driver = _driver(uri)
+        derived = transport.leg(uri, target="forze_mongo:t")
+        read = (derived.encrypted, derived.verifies_chain, derived.verifies_hostname)
+
+        if driver is None:
+            return
+
+        assert all(fact is None or fact == seen for fact, seen in zip(read, driver, strict=True))
+
+        if not TransportGuard().findings(derived):
+            assert driver == (True, True, True)
 
     def test_a_local_plaintext_leg_needs_a_declaration_in_production(self) -> None:
         derived = transport.leg("mongodb://127.0.0.1/app", target="forze_mongo:t")

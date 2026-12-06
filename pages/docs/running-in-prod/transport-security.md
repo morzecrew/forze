@@ -53,7 +53,9 @@ the guard each later `initialize` brings: the call raises where that guard refus
 
 - **Read from:** the connection string. `tls` (or `ssl`) is on by default for `mongodb+srv` and off
   otherwise. Without `tls`, a TLS file option such as `tlsCAFile`, or a TLS flag set to `false`,
-  turns it on, as pymongo reads it. An SRV name is never resolved.
+  turns it on, as pymongo reads it. A boolean counts only as exactly `true` or `false`: pymongo
+  drops any other spelling, `TRUE` included, so the leg is undetermined. An SRV name is never
+  resolved.
 - **Verification off:** `tlsInsecure`, `tlsAllowInvalidCertificates`, `tlsAllowInvalidHostnames`.
 - **Passes with:** `tls=true`, or a `mongodb+srv` string.
 - **Trust roots:** the system's store, or only `tlsCAFile` when it is set.
