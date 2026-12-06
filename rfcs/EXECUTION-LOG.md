@@ -14156,7 +14156,7 @@ behaviour change. P2's `DataKeyBudget` and P3 are not built, and every default i
 16 was the one `OPEN` row in P1's reach and is settled in D-701; row 8 is P2's. The one `LOCKED`
 row, row 1, was honored.
 
-**Drift count: 0.** Twenty entries, D-700 to D-719: sixteen `spec-gap`, four `discovery`; D-711 to D-719 came from reviews of the PR. The
+**Drift count: 0.** Twenty-one entries, D-700 to D-720: sixteen `spec-gap`, five `discovery`; D-711 to D-720 came from reviews of the PR. The
 discoveries are row 16's answer, which the codec's call order decides (D-701), a series store
 that would have set rows aside on S2's new refusal (D-707), and a `Keyring` that attrs left
 unhashable, which the fork hook's `WeakSet` needs (D-708). The gap with the widest reach is S2's
@@ -14492,6 +14492,23 @@ no tenant, and a portability test matching the old refusal message.
   also pins that a never-named key is refused. Raised by a review of the PR.
 - **Class:** `discovery`: the stale cached current key was there before this branch.
 - **Proposed row:** none.
+
+## D-720 — A slow key lookup never replaces one that started later
+
+- **Touches:** §5.5 (the tenant-to-key map) and D-705. The overwrite predates this RFC.
+- **Built:** the map kept whichever answer arrived last. A repoint moves no generation, so a slow
+  lookup that read the old key could replace a later lookup's answer, and `encrypt_sync` sealed
+  under it until the entry expired. Each lookup now takes a number from a per-keyring counter as
+  it starts, the entry records it, and only a lookup that started later replaces an entry. A
+  synchronous lookup takes its number when it remembers. The directory port carries no version,
+  so start order stands in for read order. That is exact for a directory that reads as it is
+  called, as the shipped ones do. A directory that reorders its own reads would need a versioned
+  answer, which is a port change and not in this PR (a candidate for P2's directory work).
+- **Evidence:** `test_keyring_lifecycle.py::test_a_slow_key_lookup_from_before_a_repoint_does_not_replace_a_later_one`
+  (a lookup that reads v1 and answers at 2, then a repoint and a lookup that reads v2 at once: a
+  sync seal afterwards uses v2), red before the change. Raised by a review of the PR.
+- **Class:** `discovery`.
+- **Proposed row:** none; §5.5 gains "a later-started lookup's answer wins".
 
 ## Close-out: `LOCKED` rows
 

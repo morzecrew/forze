@@ -356,6 +356,9 @@ class _ResolvedKey:
     expires_at: float | None = None
     """Monotonic deadline after which the directory is read again."""
 
+    started: int = 0
+    """The number the lookup that read this answer took when it started."""
+
 
 # ....................... #
 
@@ -487,6 +490,10 @@ class Keyring:
     _fence: int = attrs.field(default=0, init=False)
     """Bumped by :meth:`revoke` only: streams, openers and snapshots check it per frame or
     open."""
+
+    _lookups: int = attrs.field(default=0, init=False)
+    """Numbers each directory lookup as it starts, so a slow answer that read the directory
+    first never replaces one that read it later."""
 
     # Cumulative observability counters (sampled by ``instrument_crypto``). Plain ints:
     # increments happen on the event loop thread / sync codec path, never concurrently.
@@ -689,23 +696,47 @@ class Keyring:
 
     # ....................... #
 
-    def _remember_key_ref(self, scope: str | None, key_ref: KeyRef) -> None:
+    def _start_lookup(self) -> int:
+        self._lookups += 1
+        return self._lookups
+
+    # ....................... #
+
+    def _remember_key_ref(
+        self,
+        scope: str | None,
+        key_ref: KeyRef,
+        *,
+        started: int | None = None,
+    ) -> None:
+        """Remember *scope*'s answer unless a lookup that started later already answered.
+
+        *started* is the number :meth:`_start_lookup` gave the lookup; a synchronous lookup
+        passes none and takes one now, since nothing ran between its read and this call.
+        """
+
+        started = self._start_lookup() if started is None else started
+        entry = self._tenant_key.get(scope)
+
+        if entry is not None and entry.started > started:
+            return
+
         _lru_put(
             self._tenant_key,
             scope,
-            _ResolvedKey(key_ref, self._expiry()),
+            _ResolvedKey(key_ref, self._expiry(), started),
             cap=self.enc_cache_max,
         )
 
     # ....................... #
 
     async def _resolve_key_ref(self, tenant: TenantIdentity | None) -> KeyRef:
-        generation = self._generation
+        generation, started = self._generation, self._start_lookup()
         key_ref = await self.directory.resolve(tenant)
 
         # A purge while the directory answered: serve this call, remember nothing.
         if generation == self._generation:
-            self._remember_key_ref(_scope(tenant), key_ref)
+            self._remember_key_ref(_scope(tenant), key_ref, started=started)
 
         return key_ref
 

@@ -757,6 +757,23 @@ def test_a_repoint_during_concurrent_fills_seals_nothing_under_the_old_version()
     run_simulation(scenario)
 
 
+def test_a_slow_key_lookup_from_before_a_repoint_does_not_replace_a_later_one() -> None:
+    async def scenario() -> None:
+        directory = _Directory(key_ref=KeyRef(key_id="cmk", version="v1"), delay=2 * _DELAY)
+        ring = _ring(directory=directory)
+
+        slow = asyncio.create_task(ring.encrypt(b"a", tenant=None))  # reads v1, answers at 2
+        await asyncio.sleep(_DELAY / 2)
+        directory.key_ref, directory.delay = KeyRef(key_id="cmk", version="v2"), 0.0
+        fast = asyncio.create_task(ring.encrypt(b"b", tenant=None))  # reads v2 at once
+
+        sealed = await asyncio.gather(slow, fast)
+        assert [unpack_envelope(blob).key_version for blob in sealed] == ["v1", "v2"]
+        assert unpack_envelope(ring.encrypt_sync(b"c", tenant=None)).key_version == "v2"
+
+    run_simulation(scenario)
+
+
 # ....................... #
 # use budgets
 
