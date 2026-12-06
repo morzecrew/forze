@@ -1,7 +1,8 @@
 # RFC 0110 — Token secrets: an entropy floor, versioned peppers and HS256 rotation
 
-- **Status:** 🚧 In progress — P1 shipped (#1106). P2 (versioned peppers) shipped (#1110). P3 is
-  gated on RFC 0100. Whether the default token floor moves from 16 to 32 bytes is a release
+- **Status:** 🚧 In progress — P1 shipped (#1106). P2 (versioned peppers) shipped (#1110). P3
+  shipped in part (#1117): §5.8's evidence in report mode; the strict-preset floor and three of
+  row 2's refusals wait for RFC 0100 P2 (EXECUTION-LOG D-934). Whether the default token floor moves from 16 to 32 bytes is a release
   decision (row 1).
 - **Scope:** The symmetric secrets behind `forze_identity`'s credentials:
   - the random length of minted tokens and API keys;
