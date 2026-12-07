@@ -72,14 +72,18 @@ _SourceKey = tuple[Hashable, str, Origin]
 def probe_handshake(
     host: str, port: int, context: ssl.SSLContext, timeout: float
 ) -> KexObservation:
-    """Open TCP to *host*:*port*, complete a handshake on *context*, and close. Nothing is
-    written but the handshake: no request, no credential.
+    """Open TCP to *host*:*port*, complete a TLS 1.3 handshake on *context*, and close. Nothing
+    is written but the handshake: no request, no credential.
 
+    :param context: The probe's own context. Its minimum version is set to TLS 1.3, which a
+        context from ``client_context(groups=...)`` already holds.
     :returns: What the handshake showed; ``failed`` where the peer refused it, and
         ``not_run`` with ``not_verified`` where it timed out, could not connect, or did not
         verify.
     """
 
+    # Key exchange is only measured on TLS 1.3; stated here, where the socket is wrapped.
+    context.minimum_version = ssl.TLSVersion.TLSv1_3
     deadline = monotonic() + timeout
 
     try:

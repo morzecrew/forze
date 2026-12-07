@@ -258,9 +258,9 @@ owner = "forze"
 [[site]]
 path = "src/forze/application/contracts/transport/evidence.py"
 function = "probe_handshake"
-primitives = ["ssl.SSLCertVerificationError", "ssl.SSLError"]
+primitives = ["ssl.SSLCertVerificationError", "ssl.SSLError", "ssl.TLSVersion.TLSv1_3"]
 purpose = "transport"
-algorithm = "TCP connect, then a TLS handshake on a context held to hybrid groups with server_hostname set, then close; no application bytes are written"
+algorithm = "TCP connect, then a TLS 1.3 handshake (the context's minimum version set to TLS 1.3, as client_context(groups=...) already holds it) on a context held to hybrid groups with server_hostname set, then close; no application bytes are written"
 strength = "TLS 1.3 with a hybrid ML-KEM group, chain and hostname verified"
 protocol_fixed = false
 owner = "forze"
