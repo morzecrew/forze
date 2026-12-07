@@ -91,8 +91,21 @@ class _TenantServiceShutdownHook(LifecycleHook):
     """Each service with its own ``secret_ref_for_tenant``."""
 
     async def __call__(self, ctx: ExecutionContext) -> None:
+        errors: list[Exception] = []
+
+        # One client failing to close must not leave the others' pools open.
         for _, factory in _tenant_services(ctx, self.services):
-            await factory.close(ctx)
+            try:
+                await factory.close(ctx)
+
+            except Exception as e:
+                errors.append(e)
+
+        if len(errors) == 1:
+            raise errors[0]
+
+        if errors:
+            raise ExceptionGroup("HTTP tenant client close failed", errors) from errors[0]
 
 
 @final

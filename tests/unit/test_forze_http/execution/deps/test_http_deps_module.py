@@ -95,14 +95,15 @@ def served(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     return seen
 
 
-def _runtime() -> ExecutionRuntime:
+def _runtime(*names: str) -> ExecutionRuntime:
     module = HttpDepsModule(
         client=HttpClient(),
         services={
-            "ping": HttpServiceConfig(
+            name: HttpServiceConfig(
                 tenant_aware=True,
-                secret_ref_for_tenant={TENANT_ID: SecretRef(path="tenants/ping")},
-            ),
+                secret_ref_for_tenant={TENANT_ID: SecretRef(path=f"tenants/{name}")},
+            )
+            for name in names or ("ping",)
         },
     )
 
@@ -130,6 +131,12 @@ async def _ping(runtime: ExecutionRuntime) -> RoutedHttpClient:
 
     return service.client
 
+
+def _client(runtime: ExecutionRuntime, spec: Any) -> RoutedHttpClient:
+    client = runtime.get_context().http.service(spec).client
+    assert isinstance(client, RoutedHttpClient)
+
+    return client
 
 
 class TestTenantServiceLifecycle:
@@ -206,3 +213,24 @@ class TestTenantServiceLifecycle:
 
         assert second_client is not first_client
         assert served == ["https://tenant.example/ping"] * 3
+
+    async def test_a_client_that_fails_to_close_leaves_no_other_open(
+        self, served: list[str], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        runtime = _runtime("a", "ping")
+        close = RoutedHttpClient.close
+        failing: list[RoutedHttpClient] = []
+
+        async def close_or_fail(self: RoutedHttpClient) -> None:
+            await close(self)
+
+            if self in failing:
+                raise RuntimeError("close failed")
+
+        monkeypatch.setattr(RoutedHttpClient, "close", close_or_fail)
+
+        async with runtime.scope():
+            failing.append(_client(runtime, build_http_service_spec(_Ping, name="a")))
+            client = await _ping(runtime)
+
+        assert client.pool_stats().disposed == 1
