@@ -1,12 +1,10 @@
 # RFC 0098 — Cryptographic resilience program
 
-- **Status:** 📝 Draft — a program, not a design fork. It ships no code. Its phases
+- **Status:** 🚧 In progress — a program, not a design fork. It ships no code. Its phases
   close when the RFC phases they name land, and decision rows 1–10 are the shared invariants that
-  RFCs 0099–0116 cite by number. Nothing in the program is scheduled yet. The first phases of
-  [RFC 0099](0099-crypto-call-site-census-and-inventory-export.md),
-  [0102](0102-keyring-cache-scoping-separate-budgets-and-revocation-fencing.md) and
-  [0110](0110-token-secrets-an-entropy-floor-versioned-peppers-and-hs256-rotation.md) need no
-  post-quantum primitive and can start first.
+  RFCs 0099–0116 cite by number. Release A (§5.6) is mostly built: RFC 0099 P1–P2, 0100 P1,
+  0101 P1, 0102 P1–P2, 0104 P1, 0110 P1–P2 and 0111 P1 shipped, and 0109 P1 and 0110 P3 shipped
+  in part. RFC 0105 P1 and RFC 0112 P1 have not started.
 - **Scope:** How forze moves from "every primitive is classical and nothing records which one is
   where" to purpose-scoped crypto policy, verified evidence and post-quantum options, without a
   big-bang rewrite. This RFC owns:
