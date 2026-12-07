@@ -11,7 +11,8 @@ from uuid import UUID
 
 import pytest
 
-from forze.application.contracts.crypto import KeyRef, StaticKeyDirectory
+from forze.application.contracts.crypto import DataKeyBudget, KeyRef, StaticKeyDirectory
+from forze.application.contracts.storage import StorageSpec
 from forze.application.contracts.storage.value_objects import UploadedObject
 from forze.application.execution import CryptoDepsModule
 from forze.application.integrations.crypto import (
@@ -24,9 +25,12 @@ from forze.application.integrations.crypto import (
     verify_objects,
 )
 from forze.application.integrations.storage.client import read_precondition_failed
+from forze.base.crypto import DEFAULT_CHUNK_SIZE
 from forze.base.exceptions import CoreException, ExceptionKind, exc
+from forze.testing import context_from_modules
 from forze_kms.local import LockableKeyManagement
-from forze_mock import MockState
+from forze_localfs import LocalFsClient, LocalFsDepsModule, LocalFsStorageConfig
+from forze_mock import MockKeyManagement, MockState
 from forze_mock.adapters import MockStorageAdapter
 from tests.support.crypto_migration_conformance import (
     CHUNK,
@@ -656,3 +660,38 @@ async def test_a_negative_retry_budget_is_refused_before_anything_is_read(surfac
 
     assert refused.value.kind is ExceptionKind.CONFIGURATION
     assert refused.value.code == "core.crypto.negative_retry_budget"
+
+
+async def test_an_object_that_opens_but_cannot_be_sealed_again_stops_the_sweep(
+    tmp_path: Path,
+) -> None:
+    """Only an object that does not open is set aside: one the write refuses (here, longer than
+    one data key may seal) stops the pass, even when the sweep isolates."""
+
+    client = LocalFsClient(root=tmp_path)
+    await client.create_bucket("files")
+
+    def ports(budget: DataKeyBudget | None) -> tuple[Any, Any]:
+        ctx = context_from_modules(
+            CryptoDepsModule(
+                kms=MockKeyManagement(),
+                directory=StaticKeyDirectory(KeyRef(key_id="cmk")),
+                budget=budget,
+            ),
+            LocalFsDepsModule(
+                client=client,
+                storages={"files": LocalFsStorageConfig(bucket="files", encrypt=True)},
+            ),
+        )
+        spec = StorageSpec(name="files")
+
+        return ctx.storage.query(spec), ctx.storage.command(spec)
+
+    _, writer = ports(None)
+    await writer.upload_stream(_one(bytes(DEFAULT_CHUNK_SIZE + 1)), filename="two-chunks.bin")
+    query, command = ports(DataKeyBudget(stream_max_chunks=1))
+
+    with pytest.raises(CoreException) as stopped:
+        await reencrypt_objects(query, command, isolate=True)
+
+    assert stopped.value.code == "core.crypto.value_over_budget"

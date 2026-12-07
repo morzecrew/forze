@@ -2,7 +2,7 @@
 
 from bisect import bisect_right
 from collections import Counter
-from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Mapping, Sequence
 from itertools import batched
 from types import MappingProxyType
 from typing import Any, Final, Literal, final
@@ -543,6 +543,7 @@ async def _rewrite_object_in_place(
     query: StorageQueryPort,
     command: StorageCommandPort,
     key: str,
+    failed_reads: list[CoreException],
 ) -> ObjectHead:
     """Stream one object down and conditionally back to the same key; return the head read.
 
@@ -551,14 +552,31 @@ async def _rewrite_object_in_place(
     the write-back refuse — instead of resurrecting or clobbering — when the object is
     deleted or replaced between this read and the write's visibility point. A backend
     that reports no ETag falls back to the unconditional overwrite (no token to match).
+
+    An error the read raises, on the head, the download or a chunk the write pulls, is put in
+    *failed_reads* before it propagates, so the caller can tell it from one the write raises.
     """
 
-    head = await query.head(key, include_tags=True)
-    streamed = await query.download_stream(key)
+    try:
+        head = await query.head(key, include_tags=True)
+        streamed = await query.download_stream(key)
+
+    except CoreException as error:
+        failed_reads.append(error)
+        raise
+
+    async def read() -> AsyncIterator[bytes]:
+        try:
+            async for chunk in streamed.chunks:
+                yield chunk
+
+        except CoreException as error:
+            failed_reads.append(error)
+            raise
 
     await command.overwrite_stream(
         key,
-        streamed.chunks,
+        read(),
         content_type=head.content_type,
         metadata=head.metadata,
         tags=head.tags,
@@ -634,11 +652,12 @@ async def _rewrite_object(
     superseded."""
 
     attempts = 0
+    failed_reads: list[CoreException] = []
 
     try:
         while True:
             try:
-                before = await _rewrite_object_in_place(query, command, key)
+                before = await _rewrite_object_in_place(query, command, key, failed_reads)
                 break
 
             except CoreException as error:
@@ -665,7 +684,10 @@ async def _rewrite_object(
             await _gone(query, prefix, error)
             return "skipped"
 
-        if not (isolate and _is_data_error(error)):
+        # Only an object that does not open is set aside: one its write refuses stops the pass.
+        read_failed = any(error is failed for failed in failed_reads)
+
+        if not (isolate and read_failed and _is_data_error(error)):
             raise
 
         unreadable.append(UnreadableItem(id=key, code=error.code))
