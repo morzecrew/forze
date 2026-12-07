@@ -8,9 +8,11 @@ tenant key-scoping.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import hashlib
 from collections.abc import AsyncIterator
+from typing import Any
 from uuid import uuid4
 
 import attrs
@@ -23,7 +25,7 @@ from forze.application.contracts.crypto import (
 )
 from forze.application.contracts.storage import READ_PRECONDITION_FAILED_CODE
 from forze.application.contracts.tenancy import TenantIdentity
-from forze.application.integrations.crypto import Keyring
+from forze.application.integrations.crypto import Keyring, observe_envelopes
 from forze.application.integrations.storage.adapter import ObjectStorageAdapter
 from forze.application.integrations.storage.client import (
     ObjectBody,
@@ -31,7 +33,7 @@ from forze.application.integrations.storage.client import (
     ObjectStoragePartInfo,
     read_precondition_failed,
 )
-from forze.base.crypto import is_chunked_envelope, is_envelope
+from forze.base.crypto import is_chunked_envelope, is_envelope, v1_suite
 from forze.base.exceptions import CoreException
 from forze_mock import MockKeyManagement
 
@@ -863,3 +865,50 @@ async def test_encrypted_ranged_read_serves_every_range_of_an_honest_object() ->
     exact = bytes(range(256))
     stored = await adapter.upload_stream(_aiter(exact), filename="f.bin", chunk_size=64)
     assert (await adapter.download_range(stored.key, start=190, end=255)).data == exact[190:]
+
+
+@pytest.mark.parametrize("part", [8, 1 << 20])
+async def test_a_census_counts_a_chunked_header_split_across_parts(part: int) -> None:
+    """A part smaller than the chunked header splits it across ranged reads; the census still
+    counts the object's envelope once, and the decryptor gets the same bytes."""
+
+    client = _FakeClient()
+    adapter = _adapter(client, cipher=_keyring(), stream_part_size=part)
+    stored = await adapter.upload_stream(_aiter(b"z" * 100), filename="f.bin", chunk_size=32)
+
+    with observe_envelopes() as census:
+        streamed = await adapter.download_stream(stored.key)
+        assert await _collect(streamed.chunks) == b"z" * 100
+
+    assert [(entry.suite, n) for entry, n in census.envelopes.items()] == [
+        (v1_suite("AES-256-GCM", chunked=True).id, 1)
+    ]
+    assert not census.plaintext
+
+
+async def test_a_read_resumed_after_its_census_closed_adds_nothing() -> None:
+    """A streamed read takes the census when it starts. One still awaiting its bytes when the
+    block exits finishes its read, and the closed census's tally does not change."""
+
+    client = _FakeClient()
+    adapter = _adapter(client, cipher=_keyring())
+    stored = await adapter.upload_stream(_aiter(b"z" * 100), filename="f.bin", chunk_size=32)
+    waiting, release = asyncio.Event(), asyncio.Event()
+    fetch = client.download_range_bytes
+
+    async def held(*args: Any, **kwargs: Any) -> Any:
+        waiting.set()
+        await release.wait()
+        return await fetch(*args, **kwargs)
+
+    client.download_range_bytes = held  # type: ignore[method-assign]
+
+    with observe_envelopes() as census:
+        streamed = await adapter.download_stream(stored.key)
+        read = asyncio.create_task(_collect(streamed.chunks))
+        await waiting.wait()
+
+    release.set()
+
+    assert await read == b"z" * 100
+    assert not census.envelopes and not census.plaintext

@@ -35,6 +35,7 @@ from forze.application.contracts.querying import (
     normalize_sorts_for_keyset,
     resolved_cursor_limit,
 )
+from forze.application.integrations.crypto.census import decode_cursor_page
 from forze.application.integrations.persistence import (
     ReadValidationCodecMixin,
     document_cursor_binding,
@@ -523,14 +524,17 @@ class FirestoreReadGateway[M: BaseModel](
 
         raw_normalized = [self._from_storage_doc(row) for row in rows]
 
-        if return_model is not None:
-            return await self._adecode_rows(raw_normalized, model=return_model)
+        async def decode(page: Sequence[JsonDict]) -> list[Any]:
+            if return_model is not None:
+                return await self._adecode_rows(page, model=return_model)
 
-        if return_fields is not None:
-            decrypted = await self._adecrypt_projection_rows(raw_normalized)
-            return [self.return_subset(row, return_fields) for row in decrypted]
+            if return_fields is not None:
+                decrypted = await self._adecrypt_projection_rows(page)
+                return [self.return_subset(row, return_fields) for row in decrypted]
 
-        return await self._adecode_rows(raw_normalized)
+            return await self._adecode_rows(page)
+
+        return await decode_cursor_page(raw_normalized, cursor, decode)
 
     # ....................... #
 

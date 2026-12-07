@@ -35,6 +35,7 @@ from forze.application.contracts.querying import (
     resolved_cursor_limit,
     validate_cursor_token,
 )
+from forze.application.integrations.crypto.census import decode_cursor_page
 from forze.application.integrations.persistence import (
     ReadValidationCodecMixin,
     document_cursor_binding,
@@ -955,14 +956,17 @@ class PostgresReadGateway[M: BaseModel](
         )
 
         # At most *lim* + 1 rows; caller slices and derives ``has_more``.
-        if return_model is not None:
-            return await self._adecode_rows(raw_rows, model=return_model)
+        async def decode(page: Sequence[JsonDict]) -> list[Any]:
+            if return_model is not None:
+                return await self._adecode_rows(page, model=return_model)
 
-        if return_fields is not None:
-            decrypted = await self._adecrypt_projection_rows(raw_rows)
-            return [build_projection(r, return_fields) for r in decrypted]
+            if return_fields is not None:
+                decrypted = await self._adecrypt_projection_rows(page)
+                return [build_projection(r, return_fields) for r in decrypted]
 
-        return await self._adecode_rows(raw_rows)
+            return await self._adecode_rows(page)
+
+        return await decode_cursor_page(raw_rows, cursor, decode)
 
     # ....................... #
 
@@ -987,13 +991,11 @@ class PostgresReadGateway[M: BaseModel](
         raw_rows, seek_values = await self._cursor_rows(
             filters, cursor, sorts, return_model=return_model, with_seek_values=True
         )
-        rows = (
-            await self._adecode_rows(raw_rows, model=return_model)
-            if return_model is not None
-            else await self._adecode_rows(raw_rows)
-        )
 
-        return list(rows), seek_values
+        async def decode(page: Sequence[JsonDict]) -> list[Any]:
+            return await self._adecode_rows(page, model=return_model)
+
+        return await decode_cursor_page(raw_rows, cursor, decode), seek_values
 
     # ....................... #
 

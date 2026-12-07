@@ -10,6 +10,7 @@ import attrs
 
 from forze.application.contracts.crypto import BytesCipherPort
 from forze.application.contracts.series import SERIES_ROW_UNREADABLE_CODE
+from forze.application.integrations.crypto.census import current_census
 from forze.base.exceptions import CoreException, ExceptionKind, exc
 from forze.base.primitives import DDSketch
 
@@ -94,11 +95,17 @@ class SeriesCodec:
             keyring raises it for a tampered or misplaced envelope.
         """
 
-        packed = (
-            blob
-            if self.cipher is None
-            else await self.cipher.decrypt(blob, aad=series_aad(self.name, tier, at), tenant=None)
-        )
+        if self.cipher is None:
+            packed = blob
+
+        else:
+            if (census := current_census()) is not None:
+                census.reader(self.name, self.cipher)
+                census.blob(self.name, blob)
+
+            packed = await self.cipher.decrypt(
+                blob, aad=series_aad(self.name, tier, at), tenant=None
+            )
 
         try:
             return zlib.decompress(packed)

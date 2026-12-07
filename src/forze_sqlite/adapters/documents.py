@@ -36,6 +36,7 @@ from forze.application.contracts.querying.internal.ordering import (
     keyset_parse,
     sort_rows,
 )
+from forze.application.integrations.crypto.census import Observation, classify, current_census
 from forze.application.integrations.document import DocumentAdapter
 from forze.application.integrations.persistence import (
     DocumentWriteCodecMixin,
@@ -189,9 +190,16 @@ class _SqliteGateway[M: BaseModel](ModelCodecGatewayMixin[M], FilterParserMixin[
 
     # ....................... #
 
-    async def _open(self, raw: Sequence[Any]) -> list[JsonDict]:
+    async def _open(
+        self, raw: Sequence[Any], seen: dict[UUID, Observation] | None = None
+    ) -> list[JsonDict]:
+        """*raw*'s rows, opened; into *seen*, what each counts as for the census."""
+
         key = await self._key()
         rows: list[JsonDict] = []
+
+        if (census := current_census()) is not None:
+            census.reader(self.spec_name, self.cipher)
 
         for ref, blob in raw:
             if not isinstance(ref, bytes) or not isinstance(blob, bytes):
@@ -202,6 +210,10 @@ class _SqliteGateway[M: BaseModel](ModelCodecGatewayMixin[M], FilterParserMixin[
 
             except (InvalidTag, ValueError):
                 raise self._unreadable("its ref was not made under this file's key") from None
+
+            if seen is not None:
+                # A read opens more rows than it returns: it counts only those it returns.
+                seen[record_id] = classify(self.spec_name, blob)
 
             try:
                 payload = await self.cipher.decrypt(blob, aad=self._aad(record_id), tenant=None)
@@ -233,19 +245,21 @@ class _SqliteGateway[M: BaseModel](ModelCodecGatewayMixin[M], FilterParserMixin[
 
     # ....................... #
 
-    async def _stored_by_ids(self, ids: Sequence[UUID]) -> dict[UUID, JsonDict]:
+    async def _stored_by_ids(
+        self, ids: Sequence[UUID], seen: dict[UUID, Observation] | None = None
+    ) -> dict[UUID, JsonDict]:
         key = await self._key()
         refs = [id_ref(key, self.spec_name, record_id) for record_id in dict.fromkeys(ids)]
-        rows = await self._open(await self.client.fetch(_select(self.spec_name, refs)))
+        rows = await self._open(await self.client.fetch(_select(self.spec_name, refs)), seen)
 
         return {UUID(str(row[ID_FIELD])): row for row in rows}
 
     # ....................... #
 
-    async def _stored_all(self) -> list[JsonDict]:
+    async def _stored_all(self, seen: dict[UUID, Observation] | None = None) -> list[JsonDict]:
         await self._key()
 
-        return await self._open(await self.client.fetch(_select(self.spec_name, None)))
+        return await self._open(await self.client.fetch(_select(self.spec_name, None)), seen)
 
     # ....................... #
 
@@ -253,15 +267,16 @@ class _SqliteGateway[M: BaseModel](ModelCodecGatewayMixin[M], FilterParserMixin[
         self,
         filters: QueryFilterExpression | None,  # type: ignore[valid-type]
         parsed: QueryExpr | None = None,
+        seen: dict[UUID, Observation] | None = None,
     ) -> list[JsonDict]:
         """The stored rows the filter matches, opened."""
 
         expr = parsed if parsed is not None else self.compile_filters(filters)
         one = fetch_id(expr)
         rows = (
-            list((await self._stored_by_ids([one])).values())
+            list((await self._stored_by_ids([one], seen)).values())
             if one is not None
-            else await self._stored_all()
+            else await self._stored_all(seen)
         )
 
         if expr is None:
@@ -312,6 +327,21 @@ class SqliteReadGateway[M: BaseModel](ReadValidationCodecMixin[M], _SqliteGatewa
 
     # ....................... #
 
+    @staticmethod
+    def _seen() -> dict[UUID, Observation] | None:
+        """Where one read keeps what each row it opens counts as, while a census is bound."""
+
+        return {} if current_census() is not None else None
+
+    def _returned(self, seen: dict[UUID, Observation] | None, rows: Sequence[JsonDict]) -> None:
+        """Count *rows*, which this read returns, as *seen* recorded them when they opened."""
+
+        if seen is not None and (census := current_census()) is not None:
+            for row in rows:
+                census.count(self.spec_name, seen.get(UUID(str(row[ID_FIELD]))))
+
+    # ....................... #
+
     def _sorted(self, rows: list[JsonDict], sorts: QuerySortExpression | None) -> list[JsonDict]:
         if not sorts:
             return rows
@@ -331,23 +361,30 @@ class SqliteReadGateway[M: BaseModel](ReadValidationCodecMixin[M], _SqliteGatewa
     async def get(self, pk: UUID, *, for_update: RowLockMode = False) -> M:
         # A transaction here excludes every other, so a row read inside one is locked already.
         _ = for_update
-        found = await self._stored_by_ids([pk])
+        seen = self._seen()
+        found = await self._stored_by_ids([pk], seen)
 
         if pk not in found:
             raise exc.not_found(f"Record not found: {pk}")
+
+        self._returned(seen, [found[pk]])
 
         return await self._adecode_row(found[pk])
 
     # ....................... #
 
     async def get_many(self, pks: Sequence[UUID]) -> list[M]:
-        found = await self._stored_by_ids(pks)
+        seen = self._seen()
+        found = await self._stored_by_ids(pks, seen)
         missing = [pk for pk in pks if pk not in found]
 
         if missing:
             raise exc.not_found(f"Some records not found: {missing}")
 
-        return await self._adecode_rows([found[pk] for pk in pks])
+        rows = [found[pk] for pk in pks]
+        self._returned(seen, rows)
+
+        return await self._adecode_rows(rows)
 
     # ....................... #
 
@@ -360,11 +397,13 @@ class SqliteReadGateway[M: BaseModel](ReadValidationCodecMixin[M], _SqliteGatewa
         return_fields: Sequence[str] | None = None,
     ) -> Any:
         _ = for_update
-        rows = await self._matching(filters)
+        seen = self._seen()
+        rows = await self._matching(filters, seen=seen)
 
         if not rows:
             return None
 
+        self._returned(seen, rows[:1])
         (shaped,) = await self._shaped(
             rows[:1], return_model=return_model, return_fields=return_fields
         )
@@ -388,10 +427,13 @@ class SqliteReadGateway[M: BaseModel](ReadValidationCodecMixin[M], _SqliteGatewa
         if aggregates is not None:
             raise self._refuse_aggregates()
 
-        rows = self._sorted(await self._matching(filters, parsed), sorts)[offset or 0 :]
+        seen = self._seen()
+        rows = self._sorted(await self._matching(filters, parsed, seen), sorts)[offset or 0 :]
 
         if limit is not None:
             rows = rows[:limit]
+
+        self._returned(seen, rows)
 
         return await self._shaped(rows, return_model=return_model, return_fields=return_fields)
 
@@ -440,15 +482,18 @@ class SqliteReadGateway[M: BaseModel](ReadValidationCodecMixin[M], _SqliteGatewa
         normalized = normalize_sorts_for_keyset(
             sorts, read_fields=self.read_fields, model=self.model_type
         )
-        _lim, _after, use_before = keyset_parse(cursor)
+        lim, _after, use_before = keyset_parse(cursor)
+        seen = self._seen()
         rows = keyset_fetch(
-            await self._matching(filters),
+            await self._matching(filters, seen=seen),
             cursor=cursor,
             sort_keys=[k for k, _, _ in normalized],
             directions=[d for _, d, _ in normalized],
             nulls=[n for _, _, n in normalized],
             binding=document_cursor_binding(self, filters),
         )
+        # The page assembly drops the row fetched past the limit, which the next page returns.
+        self._returned(seen, rows[:lim])
 
         if use_before:
             # Fetched nearest the cursor first; the page assembly reads it re-reversed.
