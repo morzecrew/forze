@@ -20412,3 +20412,37 @@ The second review of #1136 raised more defects, which change no decision, so the
   keyring share.
 - **Class:** `discovery`.
 - **Proposed row:** "The census reads a whole envelope's header without copying its body."
+
+## D-1121 — Correction to D-1115: the census holds nothing per row
+
+- **Corrects:** D-1115, which said `_open` "holds each row's stored value in the census, by record
+  id (`EnvelopeCensus.hold`)", that "a row opened and not returned leaves with its read's scope",
+  and whose proposed row said "Sealed SQLite holds each row it opens and counts those a read
+  returns". D-1115 stays as written.
+- **Found:** a held value stayed in the census until its scope ended. A read opens the whole spec,
+  so a verify kept every row's ciphertext it had opened and not returned for the rest of the pass.
+  Two reads of one row in one scope could also swap held values, and the pair counted one.
+- **Built:** 64be672ca removed `EnvelopeCensus.hold`, `returned` and the held map. `_open`
+  classifies each row it opens (`classify`, `census.py`) into a map that its read alone holds. The
+  read counts the entries of the rows it returns (`_returned`, `documents.py`), and the map goes
+  when the read returns. What is counted is unchanged.
+- **Evidence:**
+  - `test_envelope_census.py::test_a_filtered_sealed_sqlite_read_keeps_nothing_of_the_rows_it_does_not_return`:
+    25 rows and a read returning one; nothing reachable from the census is bytes. On a0280a34d
+    the census kept 24 ciphertexts.
+  - `test_envelope_census.py::test_concurrent_sealed_sqlite_reads_of_one_row_each_count_it`: two
+    reads still opening the row at once count 2. With a0280a34d's census and gateway they
+    counted 1.
+  - `test_migration_verify.py::test_a_sealed_sqlite_census_counts_only_the_rows_each_read_returns`
+    passes unchanged.
+- **Class:** `discovery`.
+- **Proposed row:** "The census counts where each decoder opens a value: the async field pre-pass
+  per batch, the sync field decode and the series codec per row, storage per object. A cursor
+  page's look-ahead row is decoded with none bound. Sealed SQLite classifies each row a read
+  opens, in a map that read alone holds, and counts those it returns. A bound census keeps a sync
+  decode inline. Unbound, each hook costs one context-variable read."
+
+## Close-out addendum: after the review's body findings
+
+**Drift count: 2.** There are now twenty-two entries, D-1100 to D-1121: eleven `spec-gap`, nine
+`discovery` and two `drift`. D-1120 records a copy left for P2, and D-1121 corrects D-1115.
