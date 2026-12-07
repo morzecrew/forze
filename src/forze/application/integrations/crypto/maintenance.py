@@ -171,7 +171,8 @@ class VerifyReport:
     """Values in an encrypted slot that were not envelopes."""
 
     hooked: bool = False
-    """Whether the surface's read path reported to the census."""
+    """Whether the surface's read path reported to the census. Judged only once an item is
+    read: a verify that reads nothing passes, as nothing on the surface is under any key."""
 
     synthetic: bool = False
     """Whether a reader was a test double's, a key backend or a searchable fields' cipher; such
