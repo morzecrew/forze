@@ -19826,8 +19826,9 @@ option defaults to today's behaviour, and no new check runs unless a caller bind
 calls verify. Of the `LOCKED` rows P1 can touch, row 2 is honoured; rows 1, 3 and 4 are not
 reached.
 
-**Drift count: 0.** There are twelve entries, D-1100 to D-1111: eight `spec-gap` and four
-`discovery`. No entry departs from a `LOCKED` row. Two need a reviewer's eye:
+**Drift count: 0.** There are fifteen entries, D-1100 to D-1114: ten `spec-gap` and five
+`discovery`. No entry departs from a `LOCKED` row. Two needed a reviewer's eye, and the maintainer
+decided both on 2026-12-07 (D-1112, D-1113):
 
 - D-1101: past its retry budget a conflicting item counts as `contended` only when the sweep
   isolates; otherwise it stops the pass, as today. §5.4 and row 6 disagree at the defaults.
@@ -20160,7 +20161,75 @@ reached: they govern the kit's driver, cutover and retention.
 **Moved to a later phase:** the inventory evidence (row 12, P2), the checkpoint store (row 16, P2),
 a bounded `unreadable_items` (D-1105, P2), series verify (D-1109, a port change).
 
+## D-1112 — Decision on D-1110: an update that writes nothing counts as `unchanged`
+
+- **Touches:**
+  - D-1110 and its proposed row;
+  - §5.2's surface table: sealed SQLite documents, "rewrite";
+  - row 6 (`ASSUMED`): the fields `ReencryptReport` gains.
+- **Decision:** the maintainer, 2026-12-07. The document sweep counts an update that comes back
+  at the revision it read as `unchanged`, never `rewritten`, on every backend. SQLite gets no
+  special case, and it stays a "no path" surface until RFC 0092 P2.
+- **Built:**
+  - `ReencryptReport.unchanged`, defaulted to 0 (`maintenance.py:98`). `_rewrite_document`
+    keeps the update's result on both write paths and returns `unchanged` when its revision is
+    the one read (`maintenance.py:491`), before any read-back. Object sweeps always write, so
+    they never count it.
+  - A sealed SQLite spec now reports N unchanged and 0 rewritten. Postgres, Mongo and the mock
+    report 0 unchanged on a real rewrite, as before.
+  - The encryption page says the sweep reports such SQLite rows as `unchanged`. The changelog
+    entry names the field.
+  - One test fake returned `None` from `update`; it now returns a copy one revision on, as the
+    port does.
+- **Evidence:**
+  - `test_migration_verify.py::test_a_sealed_sqlite_spec_holding_one_row_under_the_old_key_fails`
+    asserts `(unchanged, rewritten) == (2, 0)` for its sweep over two SQLite rows.
+  - The battery asserts `unchanged == 0` on a real rewrite in
+    `check_a_sweep_lists_each_unreadable_row_and_goes_on`, `check_a_failed_write_stops_the_pass_and_it_resumes`
+    and `check_a_failed_read_stops_the_pass_and_counts_nothing`, on mock, Postgres and Mongo.
+  - Breaking the check to count every write as `rewritten` failed the SQLite test.
+- **Class:** `spec-gap`: the decision settles D-1110's gap.
+- **Proposed row:** "Sealed SQLite documents are a 'no path' surface until RFC 0092 P2's
+  `reencrypt`. A sweep counts an update that leaves the revision unchanged as `unchanged`, never
+  `rewritten`, on every backend; verify reports such rows off target."
+
+## D-1113 — Decision on D-1101: the option is `isolate`
+
+- **Touches:** D-1101 and its proposed row; row 6 (`ASSUMED`), which names
+  `isolate_unreadable`.
+- **Decision:** the maintainer, 2026-12-07. The option is renamed `isolate`, with no alias, as it
+  was never released. It governs both kinds of set-aside item, and its behaviour is as D-1101
+  built it.
+- **Built:** `reencrypt_documents(isolate=…)` and `reencrypt_objects(isolate=…)`
+  (`maintenance.py:688`, `maintenance.py:794`). Each docstring says the option covers an item that
+  does not open (`unreadable_items`) and one still conflicting past `max_conflict_retries`
+  (`contended`), and that without it either stops the pass. The tests, the encryption page and
+  the changelog use the new name. The consumer skill reference never named it.
+- **Evidence:** `test_migration_sweeps.py::TestContention::test_a_row_still_racing_past_the_budget_is_contended_never_rewritten`
+  and the battery's isolation checks pass under the new name. Breaking the contended branch to
+  raise whatever `isolate` says failed that test.
+- **Class:** `spec-gap`: the decision settles D-1101's gap.
+- **Proposed row:** "Past `max_conflict_retries` an item counts as `contended` when `isolate` is
+  set; otherwise the conflict stops the pass, as before. `isolate` also sets aside items that do
+  not open. The kit always isolates."
+
+## D-1114 — The mock resealed a field without a new revision when its codecs named the field
+
+- **Touches:** D-1112: the rule that a revision left unchanged means nothing was written.
+- **Built:** the mock's update reads its sealed fields off the spec's `encryption` only
+  (`_document_command.py:1019`). An adapter wired with encrypting codecs and no spec encryption
+  re-encrypted the field when it stored the row, but kept the revision, since its diff was empty.
+  Under D-1112 that row counted `unchanged` though it was resealed. The gateways read the sealed
+  fields off the patch codec (`gateway_mixins.py`, `_sealed_fields`). The mock now reads both, so
+  such an update bumps the revision, as on the gateways. The changelog records it under Fixed.
+- **Evidence:** `test_document_encryption_update.py::test_reencrypt_through_mock` wires codecs
+  only. It reported `unchanged=1` under D-1112 alone, and reports `rewritten=1` with the fix.
+- **Class:** `discovery`: a fidelity gap between the mock and the gateways, shown by D-1112's
+  rule.
+- **Proposed row:** none; a fix to the mock.
+
 ## Close-out: drift total
 
-**Drift count: 0.** There are twelve entries, D-1100 to D-1111: eight `spec-gap` and four
-`discovery`.
+**Drift count: 0.** There are fifteen entries, D-1100 to D-1114: ten `spec-gap` and five
+`discovery`. The first close-out counted twelve. D-1112 and D-1113 record the maintainer's
+decisions on D-1110 and D-1101, and D-1114 is a discovery made building D-1112.

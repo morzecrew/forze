@@ -30,7 +30,7 @@ class _FakeCommand:
 
     async def update(self, pk, rev, dto, **kw):  # type: ignore[no-untyped-def]
         self.calls.append((pk, rev, dto))
-        return None
+        return SimpleNamespace(id=pk, rev=rev + 1)
 
 
 # ....................... #

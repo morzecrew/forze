@@ -293,9 +293,13 @@ async def test_a_sealed_sqlite_spec_holding_one_row_under_the_old_key_fails(
     assert verified.failures == ("off_target",)
     assert verified.off_target == 1
 
-    # This store has no document re-encryption: an unchanged update writes nothing, and verify
-    # says so.
-    await reencrypt_documents(query, command, to_update=lambda d: ThingUpdate(login=d.login))
+    # This store has no document re-encryption: an unchanged update writes nothing, the sweep
+    # counts it so, and verify says so.
+    report = await reencrypt_documents(
+        query, command, to_update=lambda d: ThingUpdate(login=d.login)
+    )
+
+    assert (report.unchanged, report.rewritten) == (2, 0)
 
     assert (await verify_documents(query, suites={WHOLE}, key=target)).off_target == 1
 

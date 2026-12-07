@@ -277,7 +277,7 @@ async def check_a_sweep_lists_each_unreadable_row_and_goes_on(
 
     assert set(report.unreadable_items) == seeded["unreadable"], h.backend
     assert report.rewritten == 4
-    assert report.contended == report.skipped_missing == 0
+    assert report.contended == report.skipped_missing == report.unchanged == 0, h.backend
     assert report.last == str(seeded["ids"][-1])
 
     after = await verify_documents(h.query, suites={WHOLE}, key=TARGET, chunk_size=CHUNK)
@@ -348,6 +348,7 @@ async def check_a_failed_write_stops_the_pass_and_it_resumes(
     )
 
     assert checkpoints[-1].rewritten + resumed.rewritten == 25
+    assert checkpoints[-1].unchanged == resumed.unchanged == 0, h.backend
 
 
 async def check_a_failed_read_stops_the_pass_and_counts_nothing(
@@ -395,6 +396,7 @@ async def check_a_failed_read_stops_the_pass_and_counts_nothing(
     )
 
     assert resumed.rewritten == 15 - CHUNK
+    assert resumed.unchanged == 0, h.backend
 
 
 DOCUMENT_MIGRATION_BATTERY: tuple[DocumentCheck, ...] = (

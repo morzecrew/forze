@@ -74,8 +74,8 @@ class ReencryptReport:
     ``skipped_missing`` says why the counts differ from the listing.
 
     Each item processed lands in exactly one count. :attr:`contended` and
-    :attr:`unreadable_items` fill only when the sweep isolates items
-    (``isolate=True``), and :attr:`superseded` only with ``read_back=True``.
+    :attr:`unreadable_items` fill only when the sweep isolates items (``isolate=True``),
+    :attr:`superseded` only with ``read_back=True``, and :attr:`unchanged` only for documents.
     """
 
     rewritten: int
@@ -94,6 +94,10 @@ class ReencryptReport:
     superseded: int = 0
     """Items rewritten whose read-back found a newer revision, or no item: a concurrent write
     or deletion landed after the sweep's, so there was nothing of the sweep's left to check."""
+
+    unchanged: int = 0
+    """Documents whose update came back at the revision the sweep read: the store wrote
+    nothing, so nothing was re-encrypted. Never counted as :attr:`rewritten`."""
 
     last: str | None = None
     """The checkpoint: the last document id or object key finished. Pass it back as ``after`` /
@@ -436,8 +440,8 @@ async def _rewrite_document(
     isolate: bool,
     read_back: bool,
 ) -> str:
-    """Rewrite one document and say what happened: rewritten, skipped, contended, unreadable
-    or superseded."""
+    """Rewrite one document and say what happened: rewritten, unchanged, skipped, contended,
+    unreadable or superseded."""
 
     attempts = 0
 
@@ -451,7 +455,7 @@ async def _rewrite_document(
                 written = await command.update(doc.id, doc.rev, dto, merge=False)
 
             else:
-                await command.update(doc.id, doc.rev, dto)
+                written = await command.update(doc.id, doc.rev, dto)
 
             break
 
@@ -482,6 +486,10 @@ async def _rewrite_document(
 
             walk.unreadable.append(UnreadableItem(id=str(doc.id), code=error.code))
             return "unreadable"
+
+    # A store that skips an update changing nothing returns the copy at the revision read.
+    if written.rev == doc.rev:
+        return "unchanged"
 
     if not read_back:
         return "rewritten"
@@ -736,6 +744,7 @@ async def reencrypt_documents(
             contended=outcomes["contended"],
             unreadable_items=tuple(walk.unreadable),
             superseded=outcomes["superseded"],
+            unchanged=outcomes["unchanged"],
             last=None if walk.cursor is None else str(walk.cursor),
         )
 

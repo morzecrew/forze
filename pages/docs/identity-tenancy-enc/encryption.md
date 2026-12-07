@@ -388,6 +388,7 @@ stored report's counts to those of the run that resumed from it.
 | `contended` | items still changing after every retry; only with `isolate`, else the conflict stops the pass |
 | `unreadable_items` | items that did not open, each with its id and error code (`unreadable` is their number) |
 | `superseded` | items rewritten, then changed by another writer before the read-back |
+| `unchanged` | documents whose update came back at the revision read: the store wrote nothing, so nothing was re-encrypted |
 | `last` | the last id or key the run passed |
 
 Only an item that does not open is ever listed: a failed tag, a malformed envelope, an
@@ -407,7 +408,8 @@ read-back also stops the pass.
 Every read of a sealed SQLite spec except one by id opens every row of the spec. A row
 there that does not open therefore stops that spec's sweep, listed as one unreadable item
 with no id. A sweep does not re-seal SQLite rows either: an update that changes nothing
-writes nothing there (see [SQLite](../integrations/sqlite.md)).
+writes nothing there, so the sweep reports those rows as `unchanged`, never `rewritten`
+(see [SQLite](../integrations/sqlite.md)).
 
 ### Verifying a surface
 
