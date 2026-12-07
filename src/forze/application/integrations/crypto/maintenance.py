@@ -18,6 +18,7 @@ from forze.application.contracts.document import (
 from forze.application.contracts.querying import QueryFilterExpression
 from forze.application.contracts.storage import (
     OVERWRITE_PRECONDITION_FAILED_CODE,
+    READ_PRECONDITION_FAILED_CODE,
     ObjectHead,
     StorageCommandPort,
     StorageQueryPort,
@@ -256,15 +257,16 @@ def _is_conflict(error: CoreException) -> bool:
 # ....................... #
 
 
-def _is_stale_overwrite(error: CoreException) -> bool:
-    """Whether *error* says a conditional overwrite lost to a concurrent replace.
+def _is_replaced(error: CoreException) -> bool:
+    """Whether *error* says the object was replaced while the pass held it.
 
-    The object still exists but no longer carries the ETag the sweep read — normal
-    traffic re-wrote it mid-rewrite. Recoverable by re-reading: the fresh bytes get
-    a fresh token and a retry. Every other conflict is a real failure.
+    The object still exists but no longer carries the ETag the pass read: normal traffic
+    re-wrote it between two ranged reads of its stream, or before the conditional overwrite.
+    Recoverable by reading again: the fresh bytes get a fresh token. Every other conflict is
+    a real failure.
     """
 
-    return error.code == OVERWRITE_PRECONDITION_FAILED_CODE
+    return error.code in (OVERWRITE_PRECONDITION_FAILED_CODE, READ_PRECONDITION_FAILED_CODE)
 
 
 # ....................... #
@@ -626,12 +628,13 @@ async def _rewrite_object(
                 break
 
             except CoreException as error:
-                if not _is_stale_overwrite(error):
+                if not _is_replaced(error):
                     raise
 
                 # The object was replaced (not deleted) while its rewrite was in
-                # flight — the conditional write refused rather than clobbering the
-                # newer bytes. Re-read from scratch (fresh payload, fresh ETag) and
+                # flight — its read failed rather than mixing two versions, or the
+                # conditional write refused rather than clobbering the newer bytes.
+                # Re-read from scratch (fresh payload, fresh ETag) and
                 # retry; past the budget the key is under active contention (a rerun
                 # can pick it up). A *deletion* mid-retry surfaces as not_found and is
                 # skipped below.
@@ -1004,6 +1007,21 @@ async def verify_documents(
 # ....................... #
 
 
+async def _streamed_census(query: StorageQueryPort, key: str) -> EnvelopeCensus:
+    """Stream *key* down, keeping nothing, and return what its read reported to the census."""
+
+    with observe_envelopes() as seen:
+        streamed = await query.download_stream(key)
+
+        async for _ in streamed.chunks:
+            pass
+
+    return seen
+
+
+# ....................... #
+
+
 async def verify_objects(
     query: StorageQueryPort,
     *,
@@ -1017,7 +1035,9 @@ async def verify_objects(
     Writes nothing. The listing taken first is the starting set, so an object stored during the
     pass is not read, and :attr:`VerifyReport.new` stays 0. Each object is one envelope: one
     read with nothing counted fails as :attr:`~VerifyReport.unobserved`, which is also what an
-    unencrypted route reports. Otherwise judged as :func:`verify_documents` judges documents.
+    unencrypted route reports. An object replaced while it is read is read once more from a
+    fresh head; replaced again, it is listed in :attr:`~VerifyReport.unread` and the pass goes
+    on. Otherwise judged as :func:`verify_documents` judges documents.
 
     :param suites: The suites every object must name: a route that both uploads whole values
         and streams names a whole-value and a chunked suite.
@@ -1027,15 +1047,20 @@ async def verify_objects(
 
     census = EnvelopeCensus()
     unreadable: list[UnreadableItem] = []
+    unread: list[str] = []
     read = gone = unobserved = 0
 
     for name in await _list_keys(query, prefix, page_size):
         try:
-            with observe_envelopes() as seen:
-                streamed = await query.download_stream(name)
+            try:
+                seen = await _streamed_census(query, name)
 
-                async for _ in streamed.chunks:
-                    pass
+            except CoreException as error:
+                if not _is_replaced(error):
+                    raise
+
+                # Replaced while it was read: read the version that replaced it, once.
+                seen = await _streamed_census(query, name)
 
         except CoreException as error:
             if _is_missing(error):
@@ -1044,6 +1069,9 @@ async def verify_objects(
 
             elif _is_data_error(error):
                 unreadable.append(UnreadableItem(id=name, code=error.code))
+
+            elif _is_replaced(error):
+                unread.append(name)
 
             else:
                 raise
@@ -1059,6 +1087,7 @@ async def verify_objects(
         key=key,
         read=read,
         gone=gone,
+        unread=tuple(unread),
         unobserved=unobserved,
         unreadable_items=tuple(unreadable),
         envelopes=census.envelopes,

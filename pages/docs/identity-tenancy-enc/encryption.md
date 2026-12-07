@@ -439,7 +439,7 @@ The report passes only when no check in `failures` failed:
 | `unreadable` | an item did not open (`unreadable_items` lists them) |
 | `plaintext` | a sealed field held a plaintext value, or an object was stored in the clear |
 | `off_target` | an envelope names another suite, key id, or key version (when `key` names a version) |
-| `unread` | an item present before the pass and after it was never read (`unread` lists the ids) |
+| `unread` | an item present before the pass and after it was never read, or an object replaced again while it was read a second time (`unread` lists the ids) |
 | `unobserved` | an object was read but nothing reported what it held |
 | `no_census_hook` | items were read but the surface reports nothing it opens: an unencrypted spec, or a store with no cipher |
 

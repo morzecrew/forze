@@ -5,6 +5,7 @@ from __future__ import annotations
 import sqlite3
 from collections.abc import AsyncIterator
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from uuid import UUID
 
@@ -22,6 +23,7 @@ from forze.application.integrations.crypto import (
     verify_documents,
     verify_objects,
 )
+from forze.application.integrations.storage.client import read_precondition_failed
 from forze.base.exceptions import CoreException, ExceptionKind, exc
 from forze_kms.local import LockableKeyManagement
 from forze_mock import MockState
@@ -569,3 +571,67 @@ async def test_an_object_verify_counts_a_deleted_object_gone_and_stops_on_a_serv
 
     with pytest.raises(CoreException):
         await verify_objects(_Wrapped(storage, download_stream=failing), suites={WHOLE}, key=TARGET)
+
+
+# ....................... #
+
+
+class TestAnObjectReplacedWhileRead:
+    """A replace landing between an object's ranged reads fails the read; nothing else does."""
+
+    async def _store(self) -> tuple[MockStorageAdapter, str]:
+        storage = MockStorageAdapter(state=MockState(), bucket="bucket")
+        await storage.upload(UploadedObject(filename="a.txt", data=b"a"))
+        churning = await storage.upload(UploadedObject(filename="b.txt", data=b"b"))
+
+        return storage, churning.key
+
+    def _replacing(self, storage: MockStorageAdapter, key: str, times: int) -> _Wrapped:
+        """*storage*, whose stream of *key* fails as replaced mid-read on its first *times*."""
+
+        reads = 0
+
+        async def download_stream(name: str, **kwargs: Any) -> Any:
+            nonlocal reads
+            streamed = await storage.download_stream(name, **kwargs)
+
+            if name != key or reads == times:
+                return streamed
+
+            reads += 1
+
+            async def chunks() -> AsyncIterator[bytes]:
+                async for chunk in streamed.chunks:
+                    yield chunk
+
+                raise read_precondition_failed(name)
+
+            return SimpleNamespace(chunks=chunks(), content_type=streamed.content_type)
+
+        return _Wrapped(storage, download_stream=download_stream)
+
+    async def test_verify_reads_it_again_from_a_fresh_head(self) -> None:
+        storage, key = await self._store()
+
+        report = await verify_objects(self._replacing(storage, key, 1), suites={WHOLE}, key=TARGET)
+
+        assert (report.read, report.unread) == (2, ())
+
+    async def test_verify_lists_it_unread_when_it_is_replaced_again_and_goes_on(self) -> None:
+        storage, key = await self._store()
+
+        report = await verify_objects(self._replacing(storage, key, 2), suites={WHOLE}, key=TARGET)
+
+        assert (report.read, report.unread) == (1, (key,))
+        assert "unread" in report.failures
+
+    async def test_a_sweep_retries_it_like_a_replace_before_its_write(self) -> None:
+        storage, key = await self._store()
+
+        report = await reencrypt_objects(self._replacing(storage, key, 1), storage)
+
+        assert (report.rewritten, report.contended) == (2, 0)
+
+        contended = await reencrypt_objects(self._replacing(storage, key, 2), storage, isolate=True)
+
+        assert (contended.rewritten, contended.contended) == (1, 1)
