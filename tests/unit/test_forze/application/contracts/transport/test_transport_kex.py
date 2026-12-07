@@ -476,6 +476,22 @@ class TestTheFold:
         assert record.observed_suites == {SuiteId("x25519"): 1, HYBRID: 1}
         assert {f.status for f in assess(evidence.policy, (record,), now=NOW).findings} == {"fail"}
 
+    def test_an_older_report_of_an_outcome_keeps_the_newer_observation(self) -> None:
+        evidence, ledger, target = self._seeded()
+        newer = NOW + timedelta(minutes=4)
+
+        with bind_time_source(FrozenTimeSource(newer)):
+            evidence.observe(target, "client", ("h", 443), _Tls())  # type: ignore[arg-type]
+
+        with bind_time_source(FrozenTimeSource(NOW + timedelta(minutes=8))):
+            # Renews the deployment leg, so the connection's expiry is the record's.
+            evidence.reprobe_due()
+            # A connection first seen at the start, reported to this target only now.
+            evidence.observe(target, "client", ("h", 443), _Tls(), at=NOW)  # type: ignore[arg-type]
+            record = _record(ledger, target)
+
+        assert record.expires_at == newer + TTL
+
     def test_a_handshake_after_the_ttl_replaces_the_ones_its_connection_outlived(self) -> None:
         evidence, ledger, target = self._seeded()
         evidence.observe(target, "client", ("h", 443), _Tls(negotiated="x25519"))  # type: ignore[arg-type]

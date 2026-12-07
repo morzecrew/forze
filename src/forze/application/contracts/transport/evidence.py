@@ -278,7 +278,17 @@ class TransportEvidence:
                     del entry.sources[key]
 
             outcome = (observation.verification, observation.negotiated, observation.limitations)
-            entry.sources[(*source, outcome)] = _Source(observation=observation)
+            key = (*source, outcome)
+            kept = entry.sources.get(key)
+
+            # A connection reported late keeps its first time, so it never replaces a later one.
+            if (
+                kept is None
+                or kept.observation is None
+                or kept.observation.observed_at < observation.observed_at
+            ):
+                entry.sources[key] = _Source(observation=observation)
+
             self._refold(target, entry)
 
     # ....................... #

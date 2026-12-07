@@ -20147,13 +20147,16 @@ Each now fails its test.
     downgrade left the fold at once.
   - Now the key adds the observation's outcome (verification, group, limitations). Every
     distinct outcome seen within the evidence TTL stays, so the fold still judges the weakest.
+    A connection reported late to a second target keeps the time it was first seen, so it
+    replaces a held observation of its outcome only when it is newer.
   - A new handshake from that client to that origin drops the outcomes it outlived. That is
     the source "recording again" in §5.2's sense, so an expired downgrade does not cap the
     record for the client's lifetime.
   - Counts in `parameters` count these outcome sources, not connections. A probe and a
     deployment leg keep one source each, as before.
 - **Evidence:** `test_transport_kex.py::TestTheFold::test_a_later_handshake_does_not_hide_a_weaker_one_within_the_ttl`
-  (red before the change), `::test_a_handshake_after_the_ttl_replaces_the_ones_its_connection_outlived`.
+  (red before the change), `::test_a_handshake_after_the_ttl_replaces_the_ones_its_connection_outlived`,
+  `::test_an_older_report_of_an_outcome_keeps_the_newer_observation` (red before the change).
 - **Class:** `spec-gap`: two sentences of §5.2 disagree within one source, and the fold rule
   governs.
 - **Proposed row:** "A client's connections to one origin are folded by outcome: no later
