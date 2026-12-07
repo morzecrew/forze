@@ -572,8 +572,10 @@ directory = TenantTemplateKeyDirectory(
 )
 ```
 
-Run the [sweeps](#re-encrypting-stored-data), drop `previous_template`, and the old key is
-free to destroy. The overlap widens the accepted set to exactly that tenant's current and
+Run the [sweeps](#re-encrypting-stored-data) and a [verify](#verifying-a-surface) that
+passes while the old key is still readable, then drop `previous_template`. Dropping it is
+reversible and destroying the key is not, so verify again without it, on the live data and
+on a restored backup, before the old key is free to destroy. The overlap widens the accepted set to exactly that tenant's current and
 previous key — a third key is still refused, each tenant's overlap resolves separately, and
 dropping it restores the guard.
 
