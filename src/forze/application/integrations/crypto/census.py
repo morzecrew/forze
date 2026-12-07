@@ -8,7 +8,8 @@ counted. The hooks sit where a read already parses its envelopes:
   synchronous surface, its decode instead, once per row;
 - the object-storage adapter's format dispatch, once per object read, whole or streamed;
 - the series codec's open, once per row;
-- the sealed SQLite gateway's open, once per batch of rows.
+- the sealed SQLite gateway's open, which holds each row it opens, and its read, which counts
+  only the rows it returns.
 
 Unbound, each hook costs one context-variable read. A census holds key ids, which an operator
 needs to act on; it holds no plaintext.
@@ -102,6 +103,7 @@ class EnvelopeCensus:
     """Whether a reader that reported runs on a test double's key backend."""
 
     _readers: set[int] = attrs.field(factory=set[int], init=False, repr=False)
+    _held: dict[tuple[str, Any], bytes] = attrs.field(factory=dict, init=False, repr=False)
 
     # ....................... #
 
@@ -170,6 +172,22 @@ class EnvelopeCensus:
 
         except CoreException:
             return
+
+    def hold(self, surface: str, item: Any, blob: bytes) -> None:
+        """Keep *item*'s stored value uncounted until a read returns it (:meth:`returned`).
+
+        For a store that opens more items than a read returns: a filter or a page applied after
+        the open. A value held again replaces the one held before; held values are never merged.
+        """
+
+        self._held[surface, item] = blob
+
+    def returned(self, surface: str, items: Iterable[Any]) -> None:
+        """Count the held value of each of *items*, which a read returned."""
+
+        for item in items:
+            if (blob := self._held.pop((surface, item), None)) is not None:
+                self.blob(surface, blob)
 
     def _envelope(
         self,

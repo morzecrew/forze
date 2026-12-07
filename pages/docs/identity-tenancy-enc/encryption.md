@@ -449,8 +449,8 @@ there says nothing about a real backend. A verify is not resumable; run it again
 start.
 
 It reads through the same census any code can open: inside `observe_envelopes()`, every
-sealed field value, object, series row and SQLite row a read opens is counted by surface,
-suite, key id and key version, and every plaintext value by surface.
+sealed field value, object and series row a read opens, and every SQLite row a read returns,
+is counted by surface, suite, key id and key version, and every plaintext value by surface.
 
 ```python
 from forze.application.integrations.crypto import observe_envelopes

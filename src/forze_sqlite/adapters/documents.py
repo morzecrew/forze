@@ -201,14 +201,15 @@ class _SqliteGateway[M: BaseModel](ModelCodecGatewayMixin[M], FilterParserMixin[
             if not isinstance(ref, bytes) or not isinstance(blob, bytes):
                 raise self._unreadable("a cell is not a blob")
 
-            if census is not None:
-                census.blob(self.spec_name, blob)
-
             try:
                 record_id = ref_id(key, self.spec_name, ref)
 
             except (InvalidTag, ValueError):
                 raise self._unreadable("its ref was not made under this file's key") from None
+
+            if census is not None:
+                # A read opens more rows than it returns: count only those it returns.
+                census.hold(self.spec_name, record_id, blob)
 
             try:
                 payload = await self.cipher.decrypt(blob, aad=self._aad(record_id), tenant=None)
@@ -319,6 +320,14 @@ class SqliteReadGateway[M: BaseModel](ReadValidationCodecMixin[M], _SqliteGatewa
 
     # ....................... #
 
+    def _returned(self, rows: Sequence[JsonDict]) -> None:
+        """Count *rows*, which this read returns, into a bound census."""
+
+        if (census := current_census()) is not None:
+            census.returned(self.spec_name, (UUID(str(row[ID_FIELD])) for row in rows))
+
+    # ....................... #
+
     def _sorted(self, rows: list[JsonDict], sorts: QuerySortExpression | None) -> list[JsonDict]:
         if not sorts:
             return rows
@@ -343,6 +352,8 @@ class SqliteReadGateway[M: BaseModel](ReadValidationCodecMixin[M], _SqliteGatewa
         if pk not in found:
             raise exc.not_found(f"Record not found: {pk}")
 
+        self._returned([found[pk]])
+
         return await self._adecode_row(found[pk])
 
     # ....................... #
@@ -354,7 +365,10 @@ class SqliteReadGateway[M: BaseModel](ReadValidationCodecMixin[M], _SqliteGatewa
         if missing:
             raise exc.not_found(f"Some records not found: {missing}")
 
-        return await self._adecode_rows([found[pk] for pk in pks])
+        rows = [found[pk] for pk in pks]
+        self._returned(rows)
+
+        return await self._adecode_rows(rows)
 
     # ....................... #
 
@@ -372,6 +386,7 @@ class SqliteReadGateway[M: BaseModel](ReadValidationCodecMixin[M], _SqliteGatewa
         if not rows:
             return None
 
+        self._returned(rows[:1])
         (shaped,) = await self._shaped(
             rows[:1], return_model=return_model, return_fields=return_fields
         )
@@ -399,6 +414,8 @@ class SqliteReadGateway[M: BaseModel](ReadValidationCodecMixin[M], _SqliteGatewa
 
         if limit is not None:
             rows = rows[:limit]
+
+        self._returned(rows)
 
         return await self._shaped(rows, return_model=return_model, return_fields=return_fields)
 
@@ -447,7 +464,7 @@ class SqliteReadGateway[M: BaseModel](ReadValidationCodecMixin[M], _SqliteGatewa
         normalized = normalize_sorts_for_keyset(
             sorts, read_fields=self.read_fields, model=self.model_type
         )
-        _lim, _after, use_before = keyset_parse(cursor)
+        lim, _after, use_before = keyset_parse(cursor)
         rows = keyset_fetch(
             await self._matching(filters),
             cursor=cursor,
@@ -456,6 +473,8 @@ class SqliteReadGateway[M: BaseModel](ReadValidationCodecMixin[M], _SqliteGatewa
             nulls=[n for _, _, n in normalized],
             binding=document_cursor_binding(self, filters),
         )
+        # The page assembly drops the row fetched past the limit, which the next page returns.
+        self._returned(rows[:lim])
 
         if use_before:
             # Fetched nearest the cursor first; the page assembly reads it re-reversed.

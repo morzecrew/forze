@@ -255,10 +255,8 @@ async def test_a_verify_on_a_real_key_backend_is_not_synthetic() -> None:
     assert not report.synthetic
 
 
-async def test_a_sealed_sqlite_spec_holding_one_row_under_the_old_key_fails(
-    tmp_path: Path,
-) -> None:
-    from tests.unit.test_forze_sqlite.test_sqlite_documents import ThingCreate, ThingUpdate, _spec
+def _sqlite(tmp_path: Path) -> tuple[SqliteClient, Any]:
+    """A sealed SQLite file, and the context over it under a current and a previous key."""
 
     kms = LockableKeyManagement()
     kms.unlock({"k1": bytes(32), "k2": bytes(range(32))})
@@ -276,6 +274,15 @@ async def test_a_sealed_sqlite_spec_holding_one_row_under_the_old_key_fails(
             SqliteDepsModule(client=client, documents=frozenset({"things"}))(),
         )
 
+    return client, ctx
+
+
+async def test_a_sealed_sqlite_spec_holding_one_row_under_the_old_key_fails(
+    tmp_path: Path,
+) -> None:
+    from tests.unit.test_forze_sqlite.test_sqlite_documents import ThingCreate, ThingUpdate, _spec
+
+    client, ctx = _sqlite(tmp_path)
     first = ctx("k1")
 
     for login in ("a", "b"):
@@ -306,6 +313,36 @@ async def test_a_sealed_sqlite_spec_holding_one_row_under_the_old_key_fails(
     await command.update(b.id, b.rev, ThingUpdate(login="b2"))
 
     assert (await verify_documents(query, suites={WHOLE}, key=target)).passed
+    await client.close()
+
+
+async def test_a_sealed_sqlite_census_counts_only_the_rows_each_read_returns(
+    tmp_path: Path,
+) -> None:
+    """Every read but one by id opens every row of a sealed SQLite spec: the census still
+    counts each row once, and only when a read returns it."""
+
+    from tests.unit.test_forze_sqlite.test_sqlite_documents import ThingCreate, _spec
+
+    client, ctx = _sqlite(tmp_path)
+
+    for n in range(25):
+        await ctx("k1").document.command(_spec()).create(ThingCreate(login=f"u{n:02}"))
+
+    await ctx("k2").document.command(_spec()).create(ThingCreate(login="z"))
+    query = ctx("k2", "k1").document.query(_spec())
+    old = KeyRef(key_id="k1")
+
+    paged = await verify_documents(query, suites={WHOLE}, key=old, chunk_size=10)
+
+    assert (paged.read, sum(paged.envelopes.values()), paged.off_target) == (26, 26, 1)
+
+    filtered = await verify_documents(
+        query, suites={WHOLE}, key=old, filters={"$values": {"login": "u00"}}
+    )
+
+    assert (filtered.read, sum(filtered.envelopes.values())) == (1, 1)
+    assert filtered.passed
     await client.close()
 
 
