@@ -1985,6 +1985,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="The envelope">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#reading-more-than-one-aead" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Reading more than one AEAD
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -7047,6 +7064,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="The envelope">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#reading-more-than-one-aead" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Reading more than one AEAD
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -7396,6 +7430,28 @@ rather than erase memory.</p>
 and the field name (plus the spec name for document fields), so an envelope lifted from one tenant or column cannot be
 replayed into another. The cipher is AEAD (AES-256-GCM by default, ChaCha20-
 Poly1305 optional) — tampering fails the open, it doesn't return garbage.</p>
+<h3 id="reading-more-than-one-aead">Reading more than one AEAD<a class="headerlink" href="#reading-more-than-one-aead" title="Permanent link">&para;</a></h3>
+<p>An envelope names its AEAD, and a reader maps that name to exactly one suite through a fixed
+table: <code>AES-256-GCM</code> to <code>fzev1/aes-256-gcm</code> and <code>ChaCha20-Poly1305</code> to
+<code>fzev1/chacha20-poly1305</code>, or <code>fzec1/…</code> for a stream. Any other name is refused with
+<code>core.crypto.unknown_suite</code>. The value opens with that suite's AEAD alone, and a failed open is
+never retried under another suite.</p>
+<p>Which suites a keyring opens depends on its policy:</p>
+<ul>
+<li><strong>No policy:</strong> only the suites of the AEAD it is wired with. A value sealed under the other
+  AEAD raises <code>core.crypto.algorithm_mismatch</code>.</li>
+<li><strong>A policy</strong> (<code>CryptoDepsModule(required_crypto=...)</code>, or <code>policy=</code> on a <code>Keyring</code> or an
+  <code>EnvelopeCipher</code>): its wired AEAD's suites, plus the other framework suites in the policy's
+  <code>read</code> set. A deployment moving from AES-256-GCM to ChaCha20-Poly1305 reads both while old
+  values remain. A suite outside the set is refused with <code>core.crypto.policy_denied</code>, before any
+  key check or <abbr title="Key Management Service">KMS</abbr> call. A policy without <code>suites</code>, such as <code>COMPATIBLE</code>, reads both.</li>
+</ul>
+<p>Writes always seal under the wired AEAD, so the bytes a keyring writes do not depend on the
+policy. <code>parse_envelope</code> returns a <code>ParsedEnvelope</code> that names the suite, for code that reads
+envelopes itself.</p>
+<p>An AEAD of your own, whose name the table does not know, keeps opening only values that carry
+its own name, and a keyring or <code>EnvelopeCipher</code> built over it logs a warning: a later release
+refuses it at wiring. Wire <code>AesGcmAead</code> or <code>ChaCha20Poly1305Aead</code> instead.</p>
 <h2 id="wiring-the-keyring">Wiring the keyring<a class="headerlink" href="#wiring-the-keyring" title="Permanent link">&para;</a></h2>
 <p><code>CryptoDepsModule</code> composes the whole stack from a key backend and a directory
 that maps a tenant to its KEK reference:</p>

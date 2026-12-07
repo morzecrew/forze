@@ -752,6 +752,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#deprecated" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Deprecated
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#fixed" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -791,7 +802,7 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
-  <a href="#deprecated" class="md-nav__link">
+  <a href="#deprecated_1" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
         Deprecated
@@ -1779,7 +1790,7 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#deprecated_1" class="md-nav__link">
+  <a href="#deprecated_2" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
         Deprecated
@@ -2545,7 +2556,7 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#deprecated_2" class="md-nav__link">
+  <a href="#deprecated_3" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
         Deprecated
@@ -9441,6 +9452,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#deprecated" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Deprecated
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#fixed" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -9480,7 +9502,7 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
-  <a href="#deprecated" class="md-nav__link">
+  <a href="#deprecated_1" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
         Deprecated
@@ -10468,7 +10490,7 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#deprecated_1" class="md-nav__link">
+  <a href="#deprecated_2" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
         Deprecated
@@ -11234,7 +11256,7 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#deprecated_2" class="md-nav__link">
+  <a href="#deprecated_3" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
         Deprecated
@@ -12112,6 +12134,9 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 <p><strong><code>DataKeyBudget(stream_max_chunks=...)</code> bounds the chunks one stream seals.</strong> <code>encrypt_stream</code> raises <code>core.crypto.value_over_budget</code> at the chunk past the bound, after the chunks before it went out. No bound by default.</p>
 </li>
 <li>
+<p><strong>A keyring or <code>EnvelopeCipher</code> under a crypto policy reads both framework AEADs,</strong> each value with the one suite its header names. <code>Keyring(policy=...)</code> and <code>EnvelopeCipher(policy=...)</code> take the policy, and <code>CryptoDepsModule</code> passes <code>required_crypto</code>. Its own AEAD's values always open, the other AEAD's only when the policy's <code>read</code> set lists that suite, else <code>core.crypto.policy_denied</code>; with no policy, a reader opens only its own, as before. <code>parse_envelope</code> returns a <code>ParsedEnvelope</code> naming the suite.</p>
+</li>
+<li>
 <p><strong>Every authn pepper can rotate as a <code>PepperRing</code>:</strong> one active <code>Pepper</code> and up to two previous ones. A named pepper stores digests as <code>&lt;id&gt;:&lt;hex&gt;</code>; a bare <code>bytes</code> pepper keeps the bare hex. Lookups try every configured pepper, so stored rows keep working.</p>
 </li>
 <li>
@@ -12186,6 +12211,16 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 <li>
 <p><strong>The <code>s3</code>, <code>sqs</code>, <code>kms-aws</code> and <code>inference-sagemaker</code> extras need <code>aiohttp</code> 3.13.3 or later, and exclude <code>aiobotocore</code> 3.8.</strong> <strong>Breaking</strong> for an app that pins <code>aiohttp</code> below 3.13.3: raise the pin.</p>
 </li>
+<li>
+<p><strong>An envelope whose AEAD name is outside the suite table raises <code>core.crypto.unknown_suite</code></strong> instead of <code>algorithm_mismatch</code>, for a reader wired with a framework AEAD.</p>
+</li>
+<li>
+<p><strong>A <code>Keyring</code>'s <code>aead</code> and <code>policy</code> are fixed once it is built;</strong> assigning either raises.</p>
+</li>
+</ul>
+<h3 id="deprecated">Deprecated<a class="headerlink" href="#deprecated" title="Permanent link">&para;</a></h3>
+<ul>
+<li><strong>An <code>Aead</code> outside the suite catalogue is deprecated.</strong> A keyring or <code>EnvelopeCipher</code> built over one keeps opening only its own values and logs a warning; a later release refuses it at wiring. Wire <code>AesGcmAead</code> or <code>ChaCha20Poly1305Aead</code>.</li>
 </ul>
 <h3 id="fixed">Fixed<a class="headerlink" href="#fixed" title="Permanent link">&para;</a></h3>
 <ul>
@@ -12227,7 +12262,7 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 </li>
 </ul>
 <h2 id="0280-2026-12-05"><a href="https://github.com/morzecrew/forze/compare/v0.27.0...v0.28.0">0.28.0</a> - 2026-12-05<a class="headerlink" href="#0280-2026-12-05" title="Permanent link">&para;</a></h2>
-<h3 id="deprecated">Deprecated<a class="headerlink" href="#deprecated" title="Permanent link">&para;</a></h3>
+<h3 id="deprecated_1">Deprecated<a class="headerlink" href="#deprecated_1" title="Permanent link">&para;</a></h3>
 <ul>
 <li><strong><code>JwksKeyProvider(cache_keys=...)</code> is deprecated and has no effect.</strong> Signing keys are always served from the key-set cache that <code>cache_ttl</code> bounds; passing the argument warns, so drop it.</li>
 </ul>
@@ -13932,7 +13967,7 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 <p><strong>A durable run whose key is gone no longer resumes by itself once its recovery hold reaches a day.</strong> Quarantined, it waits for a requeue even after the key is back; one already claimed nine times, crash reclaims included, is parked on its first failed open. <strong>Breaking</strong> for deployments relying on a restored key.</p>
 </li>
 </ul>
-<h3 id="deprecated_1">Deprecated<a class="headerlink" href="#deprecated_1" title="Permanent link">&para;</a></h3>
+<h3 id="deprecated_2">Deprecated<a class="headerlink" href="#deprecated_2" title="Permanent link">&para;</a></h3>
 <ul>
 <li><strong><code>probe_listener_step(runtime=...)</code>.</strong> The step reads its scope from its hook's <code>ctx</code>, so it can sit in its own runtime's plan; a runtime passed in is still watched, with a <code>DeprecationWarning</code>.</li>
 </ul>
@@ -16027,7 +16062,7 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 <p><strong>Misc</strong> — Postgres streaming uses a server-side named cursor; outbox uses bulk insert on conflict plus stale-processing reclaim (default 5 min) and <code>requeue_failed</code>; <code>forze[oidc]</code> now bundles <code>httpx</code>.</p>
 </li>
 </ul>
-<h3 id="deprecated_2">Deprecated<a class="headerlink" href="#deprecated_2" title="Permanent link">&para;</a></h3>
+<h3 id="deprecated_3">Deprecated<a class="headerlink" href="#deprecated_3" title="Permanent link">&para;</a></h3>
 <ul>
 <li><strong><code>forze_identity.oidc</code></strong> — <code>OidcTokenVerifier.enforce_issuer_and_audience</code> now defaults to <code>True</code>, so construction requires both an issuer and an audience unless explicitly opted out.</li>
 </ul>
