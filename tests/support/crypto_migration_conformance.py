@@ -399,6 +399,28 @@ async def check_a_failed_read_stops_the_pass_and_counts_nothing(
     assert resumed.unchanged == 0, h.backend
 
 
+async def check_an_isolating_filtered_sweep_re_reads_each_row_through_its_filter(
+    h: DocumentMigrationHarness,
+) -> None:
+    """A batch that does not open is read again one row at a time, each through the pass's
+    filter and its id together: every row still matching is found, and each unreadable one
+    listed."""
+
+    seeded = await seed_damaged_documents(h)
+
+    report = await reencrypt_documents(
+        h.query,
+        h.command,
+        to_update=to_update,
+        filters={"$values": {"rev": {"$gte": 1}}},
+        chunk_size=CHUNK,
+        isolate=True,
+    )
+
+    assert set(report.unreadable_items) == seeded["unreadable"], h.backend
+    assert (report.rewritten, report.skipped_missing) == (4, 0), h.backend
+
+
 async def check_a_paged_verify_counts_each_document_once(h: DocumentMigrationHarness) -> None:
     """A verify walking in pages counts each document's envelope once: never the row a page
     fetches past its limit to learn whether another page follows."""
@@ -418,6 +440,7 @@ DOCUMENT_MIGRATION_BATTERY: tuple[DocumentCheck, ...] = (
     check_a_failed_write_stops_the_pass_and_it_resumes,
     check_a_failed_read_stops_the_pass_and_counts_nothing,
     check_a_paged_verify_counts_each_document_once,
+    check_an_isolating_filtered_sweep_re_reads_each_row_through_its_filter,
 )
 
 

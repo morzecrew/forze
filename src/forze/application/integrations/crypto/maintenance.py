@@ -87,7 +87,8 @@ class ReencryptReport:
     """Items re-written — re-encrypted under the current keys."""
 
     skipped_missing: int
-    """Items listed but already deleted when the sweep reached them."""
+    """Items listed but already deleted, or no longer matching the sweep's filters, when the
+    sweep reached them."""
 
     contended: int = 0
     """Items still conflicting with concurrent writes after the retry budget; never rewritten.
@@ -319,6 +320,29 @@ def _uuid(value: Any) -> UUID:
 # ....................... #
 
 
+async def _reread(
+    query: DocumentQueryPort[Any],
+    filters: QueryFilterExpression | None,  # type: ignore[valid-type]
+    pk: UUID,
+) -> Any:
+    """*pk* as stored now, past any cache, or ``None`` once it is deleted or no longer matches
+    *filters*: a pass writes a document only while its selection still holds it."""
+
+    if filters is not None:
+        same: QueryFilterExpression = {"$values": {ID_FIELD: pk}}  # type: ignore[valid-type]
+
+        return await query.find({"$and": [filters, same]})
+
+    try:
+        return await query.get(pk, skip_cache=True)
+
+    except CoreException as error:
+        if _is_missing(error):
+            return None
+
+        raise
+
+
 async def _counted[T](census: EnvelopeCensus | None, read: Awaitable[T]) -> T:
     """Await *read*, counting what it opens into *census* only when it succeeds."""
 
@@ -426,20 +450,20 @@ async def _walk_documents(
 
         for pk in ids:
             try:
-                doc = await _counted(census, query.get(pk, skip_cache=True))
+                doc = await _counted(census, _reread(query, filters, pk))
 
             except CoreException as error:
-                if _is_missing(error):
-                    walk.skipped += 1
-
-                elif _is_data_error(error):
-                    walk.unreadable.append(UnreadableItem(id=str(pk), code=error.code))
-
-                else:
+                if not _is_data_error(error):
                     raise
 
+                walk.unreadable.append(UnreadableItem(id=str(pk), code=error.code))
+
             else:
-                await visit([doc])
+                if doc is None:
+                    walk.skipped += 1
+
+                else:
+                    await visit([doc])
 
             walk.cursor = pk
 
@@ -455,6 +479,7 @@ async def _rewrite_document(
     doc: Any,
     walk: _Walk,
     *,
+    filters: QueryFilterExpression | None,  # type: ignore[valid-type]
     to_update: Callable[[Any], Any],
     max_conflict_retries: int,
     isolate: bool,
@@ -495,17 +520,19 @@ async def _rewrite_document(
         attempts += 1
 
         try:
-            doc = await query.get(doc.id, skip_cache=True)
+            fresh = await _reread(query, filters, doc.id)
 
         except CoreException as error:
-            if _is_missing(error):
-                return "skipped"
-
             if not (isolate and _is_data_error(error)):
                 raise
 
             walk.unreadable.append(UnreadableItem(id=str(doc.id), code=error.code))
             return "unreadable"
+
+        if fresh is None:
+            return "skipped"
+
+        doc = fresh
 
     # A store that skips an update changing nothing returns the copy at the revision read.
     if written.rev == doc.rev:
@@ -802,6 +829,7 @@ async def reencrypt_documents(
                     command,
                     doc,
                     walk,
+                    filters=filters,
                     to_update=to_update,
                     max_conflict_retries=max_conflict_retries,
                     isolate=isolate,

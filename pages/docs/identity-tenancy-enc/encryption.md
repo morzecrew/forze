@@ -384,7 +384,7 @@ stored report's counts to those of the run that resumed from it.
 | Report field | Counts |
 | --- | --- |
 | `rewritten` | items written back |
-| `skipped_missing` | items deleted before the sweep reached them |
+| `skipped_missing` | items deleted, or no longer matching `filters`, before the sweep reached them |
 | `contended` | items still changing after every retry; only with `isolate`, else the conflict stops the pass |
 | `unreadable_items` | items that did not open, each with its id and error code (`unreadable` is their number) |
 | `superseded` | items rewritten, then changed by another writer before the read-back |

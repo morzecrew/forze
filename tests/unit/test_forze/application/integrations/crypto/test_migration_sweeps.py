@@ -206,6 +206,36 @@ class TestContention:
         assert (await people.get(pk)).secret == "newer"
         assert (await verify_documents(people, suites={WHOLE}, key=TARGET)).passed
 
+    async def test_a_conflict_writes_nothing_once_the_row_leaves_the_filter(self) -> None:
+        """The retry re-reads the row through the pass's filter: one that no longer matches is
+        skipped, not written outside the selection."""
+
+        people = mock_documents(MockState())
+        [pk] = await _seed(people, 1)
+        raced = False
+
+        class _Racing:
+            async def update(self, *args: Any, **kwargs: Any) -> Any:
+                nonlocal raced
+
+                if not raced:
+                    raced = True
+                    current = await people.get(pk)
+                    await people.update(pk, current.rev, PersonUpdate(secret="newer"))
+
+                return await people.update(*args, **kwargs)
+
+        report = await reencrypt_documents(
+            people,
+            _Racing(),
+            to_update=to_update,
+            filters={"$values": {"rev": 1}},
+            max_conflict_retries=1,
+        )
+
+        assert (report.rewritten, report.skipped_missing) == (0, 1)
+        assert (await people.get(pk)).rev == 2
+
     async def test_a_row_still_racing_past_the_budget_is_contended_never_rewritten(self) -> None:
         people = mock_documents(MockState())
         ids = await _seed(people, 3)
@@ -456,6 +486,40 @@ class TestWhatAnItemReReadFinds:
         report = await self._isolating(get)
 
         assert (report.rewritten, report.skipped_missing, report.unreadable) == (2, 1, 0)
+
+    async def test_a_row_that_left_the_filter_before_its_re_read_is_skipped(self) -> None:
+        people = mock_documents(MockState())
+        ids = await _seed(people, 3)
+        failed = moved = False
+
+        async def find_stream(*args: Any, **kwargs: Any) -> AsyncIterator[Any]:
+            nonlocal failed
+
+            if not failed:
+                failed = True
+                raise _unreadable()
+
+            async for batch in people.find_stream(*args, **kwargs):
+                yield batch
+
+        async def project_stream(*args: Any, **kwargs: Any) -> AsyncIterator[Any]:
+            nonlocal moved
+
+            async for rows in people.project_stream(*args, **kwargs):
+                if not moved:
+                    moved = True
+                    current = await people.get(ids[1])
+                    await people.update(ids[1], current.rev, PersonUpdate(secret="moved"))
+
+                yield rows
+
+        query = _Wrapped(people, find_stream=find_stream, project_stream=project_stream)
+        report = await reencrypt_documents(
+            query, people, to_update=to_update, filters={"$values": {"rev": 1}}, isolate=True
+        )
+
+        assert (report.rewritten, report.skipped_missing) == (2, 1)
+        assert (await people.get(ids[1])).rev == 2
 
     async def test_a_service_failure_on_a_re_read_stops_the_pass(self) -> None:
         async def get(people: Any, ids: list[UUID], pk: UUID, **kwargs: Any) -> Any:
