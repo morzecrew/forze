@@ -75,7 +75,7 @@ class ReencryptReport:
 
     Each item processed lands in exactly one count. :attr:`contended` and
     :attr:`unreadable_items` fill only when the sweep isolates items
-    (``isolate_unreadable=True``), and :attr:`superseded` only with ``read_back=True``.
+    (``isolate=True``), and :attr:`superseded` only with ``read_back=True``.
     """
 
     rewritten: int
@@ -677,7 +677,7 @@ async def reencrypt_documents(
     filters: QueryFilterExpression | None = None,  # type: ignore[valid-type]
     chunk_size: int = 500,
     after: UUID | None = None,
-    isolate_unreadable: bool = False,
+    isolate: bool = False,
     max_conflict_retries: int = 0,
     read_back: bool = False,
     on_batch: Callable[[ReencryptReport], Awaitable[None]] | None = None,
@@ -708,11 +708,12 @@ async def reencrypt_documents(
     the behaviour above:
 
     :param after: Resume after this id: the :attr:`ReencryptReport.last` of an earlier pass.
-    :param isolate_unreadable: When a batch does not open, list its ids without opening a
-        sealed field, read them one at a time, record each that does not open in
-        :attr:`ReencryptReport.unreadable_items` and go on past it; and count a document still
-        conflicting after the retries as :attr:`~ReencryptReport.contended` instead of raising.
-        An infrastructure, timeout or throttling error still stops the pass.
+    :param isolate: Go on past an item instead of stopping the pass, for both kinds an item can
+        be set aside as. An unreadable one: when a batch does not open, list its ids without
+        opening a sealed field, read them one at a time, and record each that does not open in
+        :attr:`ReencryptReport.unreadable_items`. A contended one: a document still conflicting
+        past *max_conflict_retries* counts as :attr:`~ReencryptReport.contended`. Without it,
+        either stops the pass. An infrastructure, timeout or throttling error always does.
     :param max_conflict_retries: How many times a revision conflict re-reads the document and
         retries its write.
     :param read_back: Read each rewritten document again and compare the fields its update
@@ -748,7 +749,7 @@ async def reencrypt_documents(
                     walk,
                     to_update=to_update,
                     max_conflict_retries=max_conflict_retries,
-                    isolate=isolate_unreadable,
+                    isolate=isolate,
                     read_back=read_back,
                 )
             ] += 1
@@ -762,7 +763,7 @@ async def reencrypt_documents(
         filters,
         walk,
         chunk_size=chunk_size,
-        isolate=isolate_unreadable,
+        isolate=isolate,
         census=None,
         visit=visit,
         checkpoint=checkpoint,
@@ -781,7 +782,7 @@ async def reencrypt_objects(
     prefix: str | None = None,
     page_size: int = 100,
     after_key: str | None = None,
-    isolate_unreadable: bool = False,
+    isolate: bool = False,
     max_conflict_retries: int = 1,
     read_back: bool = False,
     on_batch: Callable[[ReencryptReport], Awaitable[None]] | None = None,
@@ -824,10 +825,11 @@ async def reencrypt_objects(
 
     :param after_key: Resume after this key: the :attr:`ReencryptReport.last` of an earlier
         pass.
-    :param isolate_unreadable: Record an object that does not open in
-        :attr:`ReencryptReport.unreadable_items` and go on past it, and count one still
-        replaced after the retries as :attr:`~ReencryptReport.contended` instead of raising.
-        An infrastructure, timeout or throttling error still stops the pass.
+    :param isolate: Go on past an item instead of stopping the pass, for both kinds an item can
+        be set aside as: an object that does not open is recorded in
+        :attr:`ReencryptReport.unreadable_items`, and one still replaced past
+        *max_conflict_retries* counts as :attr:`~ReencryptReport.contended`. Without it, either
+        stops the pass. An infrastructure, timeout or throttling error always does.
     :param max_conflict_retries: How many times a replaced object is re-read and retried.
     :param read_back: Head each rewritten object again and compare its content type, metadata
         and tags with the head read before. A deleted object counts as
@@ -866,7 +868,7 @@ async def reencrypt_objects(
                     unreadable,
                     prefix=prefix,
                     max_conflict_retries=max_conflict_retries,
-                    isolate=isolate_unreadable,
+                    isolate=isolate,
                     read_back=read_back,
                 )
             ] += 1
@@ -893,7 +895,7 @@ async def verify_documents(
     """Read every matching document under the envelope census and judge what it found.
 
     Writes nothing. Takes the starting id set with an ids-only scan, then walks the documents
-    in id order the way :func:`reencrypt_documents` does with ``isolate_unreadable=True``,
+    in id order the way :func:`reencrypt_documents` does with ``isolate=True``,
     counting each encrypted field's suite and key. Run before a sweep, it is the survey: the
     same pass, giving the starting histogram.
 

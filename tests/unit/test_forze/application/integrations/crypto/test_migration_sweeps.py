@@ -159,7 +159,7 @@ class TestResuming:
 
         with pytest.raises(CoreException) as stopped:
             await reencrypt_documents(
-                people, people, to_update=to_update, isolate_unreadable=True, on_batch=keep
+                people, people, to_update=to_update, isolate=True, on_batch=keep
             )
 
         assert stopped.value.code == "core.crypto.locked"
@@ -217,7 +217,7 @@ class TestContention:
                 return await people.update(pk, *args, **kwargs)
 
         report = await reencrypt_documents(
-            people, _Racing(), to_update=to_update, max_conflict_retries=2, isolate_unreadable=True
+            people, _Racing(), to_update=to_update, max_conflict_retries=2, isolate=True
         )
 
         assert (report.rewritten, report.contended) == (2, 1)
@@ -246,7 +246,7 @@ class TestContention:
 
                 return await storage.overwrite_stream(key, chunks, **kwargs)
 
-        report = await reencrypt_objects(storage, _Racing(), isolate_unreadable=True)
+        report = await reencrypt_objects(storage, _Racing(), isolate=True)
 
         assert (report.rewritten, report.contended) == (1, 1)
         assert (await storage.download(victim.key)).data == b"concurrent 2"
@@ -380,7 +380,7 @@ async def test_a_sealed_sqlite_spec_with_a_damaged_row_stops_with_one_unnamed_it
         query,
         store.ctx.document.command(_spec()),
         to_update=lambda d: ThingUpdate(login=d.login),
-        isolate_unreadable=True,
+        isolate=True,
     )
 
     assert report.unreadable_items == (UnreadableItem(id=None, code="sqlite_row_unreadable"),)
@@ -438,9 +438,7 @@ class TestWhatAnItemReReadFinds:
 
         query = _Wrapped(people, find_stream=find_stream, get=get_one)
 
-        return await reencrypt_documents(
-            query, people, to_update=to_update, isolate_unreadable=True
-        )
+        return await reencrypt_documents(query, people, to_update=to_update, isolate=True)
 
     async def test_a_row_deleted_before_its_re_read_is_skipped(self) -> None:
         async def get(people: Any, ids: list[UUID], pk: UUID, **kwargs: Any) -> Any:
@@ -477,7 +475,7 @@ class TestWhatAnItemReReadFinds:
         query = _Wrapped(people, find_stream=find_stream, project_stream=project_stream)
 
         with pytest.raises(CoreException) as stopped:
-            await reencrypt_documents(query, people, to_update=to_update, isolate_unreadable=True)
+            await reencrypt_documents(query, people, to_update=to_update, isolate=True)
 
         assert stopped.value.kind is ExceptionKind.INFRASTRUCTURE
 
@@ -513,7 +511,7 @@ class TestWhatAConflictReReadFinds:
             _Wrapped(people, update=update),
             to_update=to_update,
             max_conflict_retries=1,
-            isolate_unreadable=True,
+            isolate=True,
         )
 
     async def test_a_row_deleted_since_is_skipped(self) -> None:

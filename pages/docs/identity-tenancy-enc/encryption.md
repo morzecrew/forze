@@ -365,7 +365,7 @@ await reencrypt_documents(
     to_update=lambda d: CustomerUpdate(email=d.email),
     after=UUID(stored.last) if stored else None,
     on_batch=checkpoint,
-    isolate_unreadable=True,
+    isolate=True,
 )
 ```
 
@@ -373,7 +373,7 @@ await reencrypt_documents(
 | --- | --- | --- |
 | `after` (documents), `after_key` (objects) | `None` | start past this id or key: the `last` of a stored report |
 | `on_batch` | `None` | awaited with the run's report so far after each batch (`chunk_size` rows, `page_size` objects) |
-| `isolate_unreadable` | `False` | list an item that does not open and go on, instead of stopping the pass |
+| `isolate` | `False` | go on past an item that does not open, or still conflicts after `max_conflict_retries`, instead of stopping the pass |
 | `max_conflict_retries` | `0` documents, `1` objects | re-read and retry an item a concurrent write changed |
 | `read_back` | `False` | read each rewritten item back and compare it with what was read |
 
@@ -385,7 +385,7 @@ stored report's counts to those of the run that resumed from it.
 | --- | --- |
 | `rewritten` | items written back |
 | `skipped_missing` | items deleted before the sweep reached them |
-| `contended` | items still changing after every retry; only with `isolate_unreadable`, else the conflict stops the pass |
+| `contended` | items still changing after every retry; only with `isolate`, else the conflict stops the pass |
 | `unreadable_items` | items that did not open, each with its id and error code (`unreadable` is their number) |
 | `superseded` | items rewritten, then changed by another writer before the read-back |
 | `last` | the last id or key the run passed |

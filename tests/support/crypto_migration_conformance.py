@@ -272,7 +272,7 @@ async def check_a_sweep_lists_each_unreadable_row_and_goes_on(
     assert set(survey.failures) == {"unreadable", "plaintext"}
 
     report = await reencrypt_documents(
-        h.query, h.command, to_update=to_update, chunk_size=CHUNK, isolate_unreadable=True
+        h.query, h.command, to_update=to_update, chunk_size=CHUNK, isolate=True
     )
 
     assert set(report.unreadable_items) == seeded["unreadable"], h.backend
@@ -332,7 +332,7 @@ async def check_a_failed_write_stops_the_pass_and_it_resumes(
             _FullDisk(),
             to_update=to_update,
             chunk_size=CHUNK,
-            isolate_unreadable=True,
+            isolate=True,
             on_batch=keep,
         )
 
@@ -384,7 +384,7 @@ async def check_a_failed_read_stops_the_pass_and_counts_nothing(
             h.command,
             to_update=to_update,
             chunk_size=CHUNK,
-            isolate_unreadable=True,
+            isolate=True,
             on_batch=keep,
         )
 
@@ -436,7 +436,7 @@ async def check_an_object_sweep_lists_each_unreadable_object_and_goes_on(
     assert survey.envelopes and survey.off_target == 0
     assert set(survey.failures) == {"unreadable", "plaintext"}
 
-    report = await reencrypt_objects(h.query, h.command, isolate_unreadable=True)
+    report = await reencrypt_objects(h.query, h.command, isolate=True)
 
     assert set(report.unreadable_items) == expected, h.backend
     assert report.rewritten == 3
@@ -463,7 +463,7 @@ async def check_an_object_read_failure_stops_the_sweep(h: ObjectMigrationHarness
             raise CoreException.infrastructure("KMS unavailable")
 
     with pytest.raises(CoreException) as stopped:
-        await reencrypt_objects(_Outage(), h.command, isolate_unreadable=True)
+        await reencrypt_objects(_Outage(), h.command, isolate=True)
 
     assert stopped.value.kind is ExceptionKind.INFRASTRUCTURE, h.backend
 

@@ -61,7 +61,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **`CRYPTO_METRIC_LABELS` closes the label keys a crypto metric may carry:** `purpose`, `suite`, `provider_namespace`, `operation`, `outcome` and `plane`, each emitted as `forze.crypto.<key>`. The keyring counters keep `forze.keyring` and `forze.crypto.path`.
 
-- **Re-encryption sweeps resume, list what does not open, and read back.** `reencrypt_documents` and `reencrypt_objects` take `after` (`after_key`), `on_batch`, `isolate_unreadable`, `max_conflict_retries` and `read_back`. `ReencryptReport` adds `contended`, `unreadable_items`, `superseded` and `last`; a read-back that differs raises `core.crypto.readback_mismatch`.
+- **Re-encryption sweeps resume, list what does not open, and read back.** `reencrypt_documents` and `reencrypt_objects` take `after` (`after_key`), `on_batch`, `isolate`, `max_conflict_retries` and `read_back`. `ReencryptReport` adds `contended`, `unreadable_items`, `superseded` and `last`; a read-back that differs raises `core.crypto.readback_mismatch`.
 
 - **`verify_documents` and `verify_objects` check that a surface is entirely under the named suites and key.** The `VerifyReport` fails on an item that does not open, a plaintext value, an envelope under another suite or key, or an item never read. `observe_envelopes()` counts what reads open in an `EnvelopeCensus`.
 
