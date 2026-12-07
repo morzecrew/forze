@@ -41,6 +41,10 @@ key", and a sealed SQLite row that does not open (an ``internal`` error there)."
 
 _BY_ID: Final[Mapping[str, Literal["asc"]]] = {ID_FIELD: "asc"}
 
+_PRESENCE_BATCH: Final = 30
+"""Ids per membership filter of verify's presence check: Firestore's ``in`` takes no more,
+the smallest cap of any backend."""
+
 
 # ....................... #
 
@@ -974,7 +978,7 @@ async def verify_documents(
     start -= {_uuid(item.id) for item in walk.unreadable if item.id is not None}
     unread: list[str] = []
 
-    for chunk in batched(sorted(start), chunk_size, strict=False):
+    for chunk in batched(sorted(start), _PRESENCE_BATCH, strict=False):
         present: QueryFilterExpression = {"$values": {ID_FIELD: {"$in": list(chunk)}}}  # type: ignore[valid-type]
 
         async for rows in query.project_stream(
