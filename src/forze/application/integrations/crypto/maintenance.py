@@ -684,7 +684,7 @@ async def reencrypt_documents(
     to_update: Callable[[Any], Any],
     filters: QueryFilterExpression | None = None,  # type: ignore[valid-type]
     chunk_size: int = 500,
-    after: UUID | None = None,
+    after: UUID | str | None = None,
     isolate: bool = False,
     max_conflict_retries: int = 0,
     read_back: bool = False,
@@ -715,7 +715,8 @@ async def reencrypt_documents(
     Documents are walked in id order, so a pass can resume. The keyword options default to
     the behaviour above:
 
-    :param after: Resume after this id: the :attr:`ReencryptReport.last` of an earlier pass.
+    :param after: Resume after this id: the :attr:`ReencryptReport.last` of an earlier pass,
+        as stored or as a :class:`~uuid.UUID`.
     :param isolate: Go on past an item instead of stopping the pass, for both kinds an item can
         be set aside as. An unreadable one: when a batch does not open, list its ids without
         opening a sealed field, read them one at a time, and record each that does not open in
@@ -734,7 +735,7 @@ async def reencrypt_documents(
         and the last report handed here is where to resume.
     """
 
-    walk = _Walk(cursor=after)
+    walk = _Walk(cursor=None if after is None else _uuid(after))
     outcomes: Counter[str] = Counter()
 
     def report() -> ReencryptReport:

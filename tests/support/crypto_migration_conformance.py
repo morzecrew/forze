@@ -344,7 +344,7 @@ async def check_a_failed_write_stops_the_pass_and_it_resumes(
         h.command,
         to_update=to_update,
         chunk_size=CHUNK,
-        after=UUID(checkpoints[-1].last),
+        after=checkpoints[-1].last,
     )
 
     assert checkpoints[-1].rewritten + resumed.rewritten == 25

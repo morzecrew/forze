@@ -363,7 +363,7 @@ await reencrypt_documents(
     docs_q,
     docs_c,
     to_update=lambda d: CustomerUpdate(email=d.email),
-    after=UUID(stored.last) if stored else None,
+    after=stored.last if stored else None,
     on_batch=checkpoint,
     isolate=True,
 )
