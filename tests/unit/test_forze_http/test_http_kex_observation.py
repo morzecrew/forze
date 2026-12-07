@@ -45,6 +45,15 @@ class _Slotted:
         return _Tls()
 
 
+class _Unhashable:
+    """A stream of an injected transport that can be weakly referenced but not hashed."""
+
+    __hash__ = None  # type: ignore[assignment]
+
+    def get_extra_info(self, name: str) -> Any:
+        return _Tls()
+
+
 def _transport(*streams: _Stream | None) -> httpx.MockTransport:
     queue = list(streams)
 
@@ -117,7 +126,11 @@ class TestTheObservation:
         evidence.observe.assert_not_called()
         await client.aclose()
 
-    @pytest.mark.parametrize("stream", [object(), _Slotted()], ids=["no-extra-info", "no-weakref"])
+    @pytest.mark.parametrize(
+        "stream",
+        [object(), _Slotted(), _Unhashable()],
+        ids=["no-extra-info", "no-weakref", "unhashable"],
+    )
     async def test_a_foreign_stream_is_skipped_without_failing_the_response(
         self, stream: Any
     ) -> None:

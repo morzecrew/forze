@@ -547,13 +547,17 @@ class HttpClient(HttpClientPort):
         # A pooled connection was reported when it was new: a response renews nothing.
         read = getattr(stream, "get_extra_info", None)
 
-        if read is None or stream in self.__seen:
+        if read is None:
             return
 
         try:
+            if stream in self.__seen:
+                return
+
             self.__seen.add(stream)
 
-        # An injected transport's stream that cannot be weakly referenced is not observed.
+        # An injected transport's stream that cannot be weakly referenced, or hashed, is not
+        # observed.
         except TypeError:
             return
 
