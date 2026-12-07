@@ -19807,7 +19807,7 @@ the log's own reasoning, not in the code, which brings the total to 5.
 
 ---
 
-# Unit 82 · RFC 0112 P1 — key-exchange evidence per transport leg, in report mode (#PR)
+# Unit 82 · RFC 0112 P1 — key-exchange evidence per transport leg, in report mode (#1137)
 
 Branch `feature/rfc0112-p1`, after #1120 (Unit 76), #1101, #1112 and #1116 (RFC 0100 P1) and #1122
 (Unit 79). This is §12's P1, report mode, every runtime:
