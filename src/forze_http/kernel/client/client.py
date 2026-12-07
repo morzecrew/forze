@@ -569,24 +569,24 @@ class HttpClient(HttpClientPort):
             return
 
         url = response.request.url
-        target = next(
-            (name for base, name in self.__services if _is_under(str(url), base)),
-            self.__target,
-        )
         handshake, reported = seen
+        # Services under one host share its pooled connections: every service whose base holds
+        # the URL, else the client's own target, hears of one once.
+        held = [name for base, name in self.__services if _is_under(str(url), base)]
+        targets = [name for name in dict.fromkeys(held or [self.__target]) if name not in reported]
 
-        # Services under one host share its pooled connections: each target hears of one once.
-        if target in reported:
+        if not targets:
             return
 
-        reported.add(target)
+        reported.update(targets)
         tls = read("ssl_object")
         evidence = self.__guard.evidence
 
         if tls is None or evidence is None:
             return
 
-        evidence.observe(target, id(self), (url.host, url.port or 443), tls, at=handshake)
+        for target in targets:
+            evidence.observe(target, id(self), (url.host, url.port or 443), tls, at=handshake)
 
     def __admit(self, url: str, target: str) -> None:
         self.__guard.admit(self.__leg(url, target))

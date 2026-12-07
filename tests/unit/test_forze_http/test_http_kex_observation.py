@@ -140,6 +140,20 @@ class TestTheObservation:
         assert [call.kwargs["at"] for call in calls] == [handshake, handshake]
         await client.aclose()
 
+    async def test_a_connection_reaches_every_service_whose_base_contains_it(self) -> None:
+        evidence = MagicMock()
+        client = await _opened(evidence, _Stream(_Tls()))
+        client.admit_service("https://billing.example.com/", target="http_service:all")
+        client.admit_service("https://billing.example.com/b", target="http_service:b")
+
+        await client.request("GET", "https://billing.example.com/b/invoices")
+
+        assert [call.args[0] for call in evidence.observe.call_args_list] == [
+            "http_service:all",
+            "http_service:b",
+        ]
+        await client.aclose()
+
     async def test_a_response_with_no_tls_reports_nothing(self) -> None:
         evidence = MagicMock()
         client = await _opened(evidence, None, _Stream(None))
