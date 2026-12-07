@@ -265,6 +265,22 @@ class TestTheContextBase:
 
         assert built == [1]
 
+    def test_the_admitted_leg_trusts_what_the_client_library_trusts(self) -> None:
+        evidence = MagicMock()
+
+        def default() -> ssl.SSLContext:
+            return ssl.create_default_context()
+
+        _transport.admit_url(
+            ISSUER,
+            target="forze_identity:t",
+            guard=TransportGuard(evidence=evidence),
+            injected=False,
+            driver_default=default,
+        )
+
+        assert evidence.admitted.call_args.args[0].driver_default is default
+
     @pytest.mark.parametrize(
         "module", [_exchange, vk_verifier, introspection, whoami, discovery], ids=lambda m: m.__name__
     )

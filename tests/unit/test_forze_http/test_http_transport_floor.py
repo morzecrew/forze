@@ -109,6 +109,26 @@ class TestTheLeg:
 
         assert derived.host == "api.example.com"
 
+    @pytest.mark.parametrize(
+        ("url", "port"),
+        [
+            ("https://api.example.com/v1", 443),
+            ("http://api.example.com", 80),
+            ("https://api.example.com:8443", 8443),
+            ("https://api.example.com:0", 0),
+        ],
+        ids=["https-default", "http-default", "explicit", "zero"],
+    )
+    def test_the_leg_carries_the_port_the_client_connects_to(self, url: str, port: int) -> None:
+        derived = leg(url, target="t:x", guard=TransportGuard(), injected=False)
+
+        assert derived.port == port
+
+    def test_the_leg_trusts_what_httpx_trusts(self) -> None:
+        derived = leg("https://api.example.com", target="t:x", guard=TransportGuard(), injected=False)
+
+        assert derived.driver_default is httpx.create_ssl_context
+
     def test_a_plaintext_leg_is_plaintext_alone(self) -> None:
         derived = leg("http://api.example.com", target="t:x", guard=TransportGuard(), injected=True)
 

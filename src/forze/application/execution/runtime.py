@@ -10,6 +10,11 @@ from typing import final
 import attrs
 
 from forze.application._logger import logger
+from forze.application.contracts.crypto import (
+    CryptoEvidenceDepKey,
+    CryptoPolicy,
+    CryptoPolicyDepKey,
+)
 from forze.application.contracts.inventory import (
     FrozenSpecRegistry,
     InventoryRouteGuard,
@@ -22,7 +27,11 @@ from forze.application.contracts.querying import (
     hold_cursor_cipher,
     hold_cursor_signer,
 )
-from forze.application.contracts.transport import TransportGuard, TransportGuardDepKey
+from forze.application.contracts.transport import (
+    TransportEvidence,
+    TransportGuard,
+    TransportGuardDepKey,
+)
 from forze.base.exceptions import CoreException, DenialPosture, bind_denial_posture, exc
 from forze.base.primitives import (
     CpuExecutor,
@@ -42,6 +51,7 @@ from .context.lifecycle import scope_readiness
 from .context.transaction import AfterCommitErrorHandler
 from .deps import FrozenDepsRegistry
 from .lifecycle import FrozenLifecyclePlan
+from .lifecycle.builtin.transport_reprobe import transport_reprobe_lifecycle_step
 from .lifecycle.run import DRAIN_PHASE_CANCEL_GRACE_SECONDS, run_drain_phases
 from .posture import ProductionPosture, WiringFinding
 
@@ -415,10 +425,19 @@ class ExecutionRuntime:
         if posture is None:
             return deps
 
+        ledger = deps.store.plain_deps.get(CryptoEvidenceDepKey)
+        crypto = deps.store.plain_deps.get(CryptoPolicyDepKey)
         transport_guard = TransportGuard(
             policy=posture.transport,
             production=posture.is_production,
             exempt=frozenset(entry.target for entry in posture.exempt),
+            # Key-exchange evidence goes to the ledger a crypto policy registers, and nowhere
+            # without one.
+            evidence=(
+                TransportEvidence(ledger=ledger, policy=crypto)
+                if isinstance(crypto, CryptoPolicy) and ledger is not None
+                else None
+            ),
         )
         store = attrs.evolve(
             deps.store,
@@ -430,14 +449,22 @@ class ExecutionRuntime:
     # ....................... #
 
     def _contributed_plan(self) -> FrozenLifecyclePlan:
-        """The plan passed, with each contributing deps module's steps added."""
+        """The plan passed, with each contributing deps module's steps added, and the step that
+        renews key-exchange evidence where the runtime's guard records it."""
+
+        reprobe = (
+            (transport_reprobe_lifecycle_step(),)
+            if self.posture is not None and self.deps.store.exists(CryptoEvidenceDepKey)
+            else ()
+        )
 
         return self._lifecycle.with_steps(
             *(
                 step
                 for contributor in self.deps.lifecycle_contributors
                 for step in contributor.lifecycle_steps(self.spec_registry, self._lifecycle)
-            )
+            ),
+            *reprobe,
         )
 
     def _unmet_expectations(self) -> tuple[WiringFinding, ...]:

@@ -1,7 +1,7 @@
 """The one decision on a leg, made where its client is created and before it connects."""
 
-from collections.abc import Iterable
-from typing import Any, Final, Protocol, cast, final
+from collections.abc import Hashable, Iterable
+from typing import TYPE_CHECKING, Any, Final, Protocol, cast, final
 
 import attrs
 
@@ -11,6 +11,9 @@ from forze.base.validators import require_bool_flags
 
 from ..deps import DepKey
 from .policy import TransportLeg, TransportPolicy, floor_below
+
+if TYPE_CHECKING:
+    from .evidence import TransportEvidence
 
 # ----------------------- #
 
@@ -54,6 +57,10 @@ class TransportGuard:
 
     exempt: frozenset[str] = attrs.field(factory=frozenset, converter=_targets)
     """The targets the posture exempts, each with a reason."""
+
+    evidence: "TransportEvidence | None" = attrs.field(default=None, eq=False, repr=False)
+    """Where each admitted leg's key-exchange evidence goes. The runtime binds one when a crypto
+    policy, and with it the evidence ledger, is registered; ``None`` records nothing."""
 
     def __attrs_post_init__(self) -> None:
         require_bool_flags(self, "production")
@@ -110,9 +117,13 @@ class TransportGuard:
 
     # ....................... #
 
-    def admit(self, leg: TransportLeg) -> None:
-        """Return, warn, or refuse *leg*.
+    def admit(self, leg: TransportLeg, *, tenant: Hashable | None = None) -> None:
+        """Return, warn, or refuse *leg*, then record its key-exchange evidence where
+        :attr:`evidence` is bound.
 
+        :param tenant: For a tenant-routed pool, an opaque key for the tenant's client, which the
+            evidence keeps in memory only and the pool hands to :meth:`forget` when it drops the
+            client.
         :raises CoreException: ``configuration``, code ``core.transport.refused``, naming the
             target and the rules and never a value, when the policy enforces, the deployment is
             production and the target is not exempt. Otherwise each finding is logged once per
@@ -120,6 +131,16 @@ class TransportGuard:
         """
 
         self._decide(leg.target, self.findings(leg))
+
+        if self.evidence is not None:
+            self.evidence.admitted(leg, self.policy, tenant=tenant)
+
+    def forget(self, owner: Hashable) -> None:
+        """Drop the key-exchange evidence *owner* holds: a tenant key :meth:`admit` was given, or
+        a client that observed its own connections."""
+
+        if self.evidence is not None:
+            self.evidence.forget(owner)
 
     def admit_unjudged(self, target: str) -> None:
         """Return, warn, or refuse a leg no adapter can describe yet, as :meth:`admit` does.

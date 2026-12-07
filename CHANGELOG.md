@@ -57,6 +57,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **KMS and Vault legs meet the transport floor.** AWS, GCP and Yandex Cloud KMS clients and Vault's are judged before they connect, from the endpoint, the emulator setting or `verify`. A plaintext emulator off loopback is a finding. Vault takes a policy CA file where `verify` is `True`; none takes a TLS 1.3 floor.
 
+- **Each transport leg reports its key-exchange group, in report mode.** With a posture and `CryptoDepsModule(required_crypto=...)`, the runtime records one `transport` record per leg target in the evidence ledger and renews it. On Python 3.15 with OpenSSL 3.5, an HTTP, identity provider or served-model leg is probed with one handshake held to hybrid groups, writing nothing, and each new `HttpClient` connection reports its group. Other legs read `unknown`. Nothing is refused.
+
+- **`TransportPolicy.client_context(groups=...)` holds a context to hybrid groups** from a closed table (`HYBRID_GROUPS`), with a TLS 1.3 floor; it raises `configuration` on a runtime that cannot (`kex_capable()`). `InMemoryCryptoEvidenceLedger.crypto_evidence()` returns its live records, which the inventory exports.
+
 - **`forze crypto inventory --deps MODULE:ATTR [--specs ...] [--retention FILE] --json` prints a composition's crypto:** each reporting component and sealed surface with its purpose, suite, evidence level and policy findings. It reads the frozen registry only, and never prints a secret or key id.
 
 - **`CRYPTO_METRIC_LABELS` closes the label keys a crypto metric may carry:** `purpose`, `suite`, `provider_namespace`, `operation`, `outcome` and `plane`, each emitted as `forze.crypto.<key>`. The keyring counters keep `forze.keyring` and `forze.crypto.path`.

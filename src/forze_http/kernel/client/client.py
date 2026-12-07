@@ -3,8 +3,10 @@
 import zlib
 from collections.abc import AsyncGenerator, AsyncIterator, Iterator, Mapping
 from contextlib import asynccontextmanager, contextmanager
+from datetime import datetime
 from typing import Any, Final, cast, final
 from urllib.parse import SplitResult, unquote, urlsplit, urlunsplit
+from weakref import WeakKeyDictionary
 
 from forze_http._compat import require_http
 
@@ -20,10 +22,11 @@ from forze.application.contracts.transport import (
     TransportGuard,
     TransportLeg,
     env_proxied_schemes,
+    group_readable,
 )
 from forze.base.exceptions import exc
 from forze.base.exceptions._utils import reraise_mapped
-from forze.base.primitives import GuardedLifecycle, JsonDict
+from forze.base.primitives import GuardedLifecycle, JsonDict, utcnow
 
 from .._logger import logger
 from .cleartext import is_absolute_url
@@ -336,6 +339,13 @@ class HttpClient(HttpClientPort):
     """Base URLs whose leg was admitted; a destination under one is not judged again."""
     __services: list[tuple[str, str]] = attrs.field(factory=list, init=False)
     """Each declared service's base URL and target, judged when the client opens."""
+    __observing: bool = attrs.field(default=False, init=False)
+    """Whether the open client reports each new connection's key exchange to its guard."""
+    __seen: "WeakKeyDictionary[object, tuple[datetime, set[str]]]" = attrs.field(
+        factory=WeakKeyDictionary, init=False
+    )
+    """Each connection's first response and the targets it was reported to: a pooled one is
+    reported once to each, as of then."""
 
     # ....................... #
 
@@ -465,6 +475,7 @@ class HttpClient(HttpClientPort):
 
             self.__client = httpx.AsyncClient(**client_kwargs)
             self.__transport = transport
+            self.__observe_connections()
             owned = True
             logger.trace("HTTP client connected", base_url=_redact_url(base_url))
 
@@ -509,8 +520,73 @@ class HttpClient(HttpClientPort):
         for url, leg_target in legs:
             guard.admit(self.__leg(url, leg_target))
 
+        # What the open connections showed the old guard is reported to this one instead.
+        if guard is not self.__guard:
+            self.__guard.forget(id(self))
+
+            # Each keeps when it was first seen, so the new guard hears no old handshake as new.
+            for _, reported in self.__seen.values():
+                reported.clear()
+
         self.__guard = guard
         self.__target = target
+        self.__observe_connections()
+
+    def __observe_connections(self) -> None:
+        """Report each new connection's key exchange where the guard records evidence and the
+        runtime can read the group: a response hook, added once and only then."""
+
+        client = self.__client
+
+        if client is None or self.__observing or self.__guard.evidence is None:
+            return
+
+        if not group_readable():
+            return
+
+        hooks = client.event_hooks
+        client.event_hooks = {**hooks, "response": [*hooks["response"], self.__connection]}
+        self.__observing = True
+
+    async def __connection(self, response: httpx.Response) -> None:
+        stream = response.extensions.get("network_stream")
+
+        # A pooled connection was reported when it was new: a response renews nothing.
+        read = getattr(stream, "get_extra_info", None)
+
+        if read is None:
+            return
+
+        try:
+            seen = self.__seen.get(stream)
+
+            if seen is None:
+                seen = self.__seen[stream] = (utcnow(), set())
+
+        # An injected transport's stream that cannot be weakly referenced, or hashed, is not
+        # observed.
+        except TypeError:
+            return
+
+        url = response.request.url
+        handshake, reported = seen
+        # Services under one host share its pooled connections: every service whose base holds
+        # the URL, else the client's own target, hears of one once.
+        held = [name for base, name in self.__services if _is_under(str(url), base)]
+        targets = [name for name in dict.fromkeys(held or [self.__target]) if name not in reported]
+
+        if not targets:
+            return
+
+        reported.update(targets)
+        tls = read("ssl_object")
+        evidence = self.__guard.evidence
+
+        if tls is None or evidence is None:
+            return
+
+        for target in targets:
+            evidence.observe(target, id(self), (url.host, url.port or 443), tls, at=handshake)
 
     def __admit(self, url: str, target: str) -> None:
         self.__guard.admit(self.__leg(url, target))
@@ -589,6 +665,10 @@ class HttpClient(HttpClientPort):
             self.__base_url = None
             self.__proxied = frozenset()
             self.__admitted = []
+            # What its connections showed goes with them.
+            self.__guard.forget(id(self))
+            self.__observing = False
+            self.__seen = WeakKeyDictionary()
             # Opened again, it holds no guard but one a call then brings.
             self.__guard = DEFAULT_TRANSPORT_GUARD
             logger.trace("HTTP client closed")

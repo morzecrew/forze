@@ -186,6 +186,10 @@ CryptoRequirement(
   `LocalKeyManagement` has no key versions, so rotation is by key replacement, and the
   overlap needs the outgoing key kept in the key map (not just the directory) until the
   sweep finishes.
+  A remote backend's data key crosses the network on every generate and unwrap, so the KMS
+  leg's TLS key exchange belongs to the at-rest story too: it protects the key that protects
+  the data. Each KMS leg's [key-exchange status](../running-in-prod/transport-security.md#post-quantum-key-exchange)
+  is reported like any other leg's.
 
     | Backend | Package | `KeyManagementPort` |
     |---------|---------|---------------------|

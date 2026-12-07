@@ -1,7 +1,7 @@
 """A deployment's transport floor, and the facts one network leg reports against it."""
 
 import ssl
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from enum import StrEnum
 from ipaddress import ip_address
 from typing import Final, Literal, final
@@ -13,6 +13,8 @@ import attrs
 from forze.base.exceptions import exc
 from forze.base.validators import require_bool_flags
 
+from .kex import openssl_groups
+
 # ----------------------- #
 
 Channel = Literal["tcp", "loopback", "unix"]
@@ -20,6 +22,7 @@ Channel = Literal["tcp", "loopback", "unix"]
 
 _CHANNELS: Final = frozenset({"tcp", "loopback", "unix"})
 _DECLARATION_CODE: Final = "transport_policy_declaration"
+_DEFAULT_PORTS: Final = {"https": 443, "http": 80}
 
 
 class TlsFloor(StrEnum):
@@ -227,7 +230,10 @@ class TransportPolicy:
         return next((leg for leg in self.local if leg.target == target), None)
 
     def client_context(
-        self, *, driver_default: Callable[[], ssl.SSLContext] = ssl.create_default_context
+        self,
+        *,
+        driver_default: Callable[[], ssl.SSLContext] = ssl.create_default_context,
+        groups: Sequence[str] | None = None,
     ) -> ssl.SSLContext:
         """A new client context, built for one leg and never shared across legs.
 
@@ -238,8 +244,14 @@ class TransportPolicy:
         :param driver_default: Builds a new context trusting what the leg's driver trusts by
             default, so adopting the policy changes no anchor unless :attr:`ca_file` is set. The
             default, :func:`ssl.create_default_context`, is the system store.
+        :param groups: Hybrid key-exchange suite ids, such as ``x25519mlkem768``: the context
+            then offers those groups only, and TLS 1.3 only. ``None`` keeps the default groups.
         :returns: The context.
+        :raises CoreException: ``configuration`` for a suite id outside the hybrid groups, or
+            where this runtime cannot restrict groups (see :func:`kex_capable`).
         """
+
+        names = openssl_groups(groups) if groups is not None else None
 
         context = (
             ssl.create_default_context(cafile=self.ca_file)
@@ -252,6 +264,10 @@ class TransportPolicy:
 
         if context.minimum_version < floor:
             context.minimum_version = floor
+
+        if names is not None:
+            context.set_groups(names)  # type: ignore[attr-defined, unused-ignore]
+            context.minimum_version = ssl.TLSVersion.TLSv1_3
 
         return context
 
@@ -302,10 +318,24 @@ class TransportLeg:
     proxied: bool = False
     """Whether the first hop is an egress proxy rather than the peer."""
 
+    port: int | None = None
+    """The peer's TCP port, or ``None`` when the settings do not say."""
+
+    accepts_context: bool = False
+    """Whether the driver's handshake can run on a context forze builds, so a probe on such a
+    context measures the handshake the driver makes. Its key exchange is otherwise unobservable."""
+
+    driver_default: Callable[[], ssl.SSLContext] = attrs.field(
+        default=ssl.create_default_context, eq=False, repr=False
+    )
+    """Builds a new context trusting what the driver trusts by default, as
+    :meth:`TransportPolicy.client_context` takes it: a probe of the leg trusts the same anchors.
+    The default, :func:`ssl.create_default_context`, is the system store."""
+
     def __attrs_post_init__(self) -> None:
         _require_text(self, "target", "kind", "stack")
         _require_channel(self, self.channel, _CHANNELS)
-        require_bool_flags(self, "policy_context", "proxied")
+        require_bool_flags(self, "policy_context", "proxied", "accepts_context")
         require_bool_flags(self, "encrypted", "verifies_chain", "verifies_hostname", optional=True)
 
         if self.min_tls is not None and not isinstance(self.min_tls, TlsFloor):
@@ -325,6 +355,7 @@ def url_leg(
     policy: TransportPolicy,
     injected: bool = False,
     proxied_schemes: frozenset[str] | None = None,
+    driver_default: Callable[[], ssl.SSLContext] = ssl.create_default_context,
 ) -> TransportLeg:
     """The leg to an ``http``/``https`` *url* over Python's ``ssl``, read without I/O.
 
@@ -343,15 +374,19 @@ def url_leg(
     :param injected: Whether the client was handed a transport forze did not build.
     :param proxied_schemes: The schemes an environment proxy carried when the client was built,
         which it keeps; ``None`` reads the environment now, for a client about to be built.
+    :param driver_default: Builds a new context trusting what the client library trusts by
+        default (see :attr:`TransportLeg.driver_default`).
     :returns: The leg, carrying the host and never the path, query or userinfo.
     """
 
     try:
         parts = urlsplit(url)
         scheme, host = parts.scheme, parts.hostname
+        # As given, 0 included: the client connects to it, so a probe must not go elsewhere.
+        port = _DEFAULT_PORTS.get(scheme) if parts.port is None else parts.port
 
     except ValueError:
-        scheme, host = "", None
+        scheme, host, port = "", None, None
 
     policy_context = not injected and policy.asks_for_context
     proxied = (
@@ -383,4 +418,7 @@ def url_leg(
         stack="python-ssl",
         policy_context=policy_context,
         proxied=proxied,
+        port=port,
+        accepts_context=not injected,
+        driver_default=driver_default,
     )

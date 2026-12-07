@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
+import threading
+import time
+from datetime import timedelta
 from typing import Any
 from unittest.mock import MagicMock
 from uuid import UUID, uuid4
@@ -10,6 +14,14 @@ import attrs
 import pytest
 from pydantic import BaseModel
 
+from forze.application.contracts.crypto import (
+    CryptoEvidenceDepKey,
+    CryptoPolicy,
+    CryptoPolicyDepKey,
+    CryptoPurpose,
+    KeyRef,
+    StaticKeyDirectory,
+)
 from forze.application.contracts.deps import Deps
 from forze.application.contracts.tenancy import routed_client_base as routed_module
 from forze.application.contracts.tenancy.routed_client_base import RoutedTenantClientBase
@@ -18,17 +30,29 @@ from forze.application.contracts.transport import (
     PLAINTEXT,
     TRANSPORT_REFUSED,
     TlsFloor,
+    TransportEvidence,
     TransportGuard,
     TransportGuardDepKey,
     TransportLeg,
     TransportPolicy,
 )
 from forze.application.contracts.transport import guard as guard_module
-from forze.application.execution import Exempt, ProductionPosture, build_runtime
+from forze.application.execution import (
+    CryptoDepsModule,
+    DeploymentProfile,
+    Exempt,
+    ProductionPosture,
+    build_runtime,
+)
 from forze.application.execution.deps import DepsRegistry
 from forze.application.execution.lifecycle.builtin import routed_client_lifecycle_step
+from forze.application.execution.lifecycle.builtin.transport_reprobe import (
+    TRANSPORT_REPROBE_STEP,
+)
 from forze.application.execution.runtime import ExecutionRuntime
+from forze.application.integrations.crypto import InMemoryCryptoEvidenceLedger
 from forze.base.exceptions import CoreException
+from forze_kms.local import LocalKeyManagement
 
 # ----------------------- #
 
@@ -307,3 +331,203 @@ class TestRoutedClients:
         await routed._get_client()
 
         assert routed.built == tenant
+
+
+# ....................... #
+
+
+@attrs.define(slots=True, kw_only=True)
+class _FailsToBuild(_Judged):
+    async def initialize_client(self, tenant_id: UUID, creds: str) -> _Client:
+        raise RuntimeError("boom")
+
+
+class TestTenantEvidence:
+    async def test_each_tenant_s_leg_is_its_own_source_until_evicted(self) -> None:
+        evidence = MagicMock()
+        tenant = [uuid4()]
+        routed = _routed(_Judged, tenant, transport_target=f"t:{uuid4().hex[:6]}")
+        routed.endpoints[tenant[0]] = "https://tenant.example"
+        await routed.startup(transport_guard=TransportGuard(evidence=evidence))
+        await routed._get_client()
+
+        source = evidence.admitted.call_args.kwargs["tenant"]
+        await routed.evict_tenant(tenant[0])
+
+        assert source[:2] == (id(routed), tenant[0])
+        evidence.forget.assert_called_once_with(source)
+
+    async def test_tenants_sharing_a_client_keep_its_source_until_the_last_lets_go(self) -> None:
+        evidence = MagicMock()
+        first, second = uuid4(), uuid4()
+        tenant = [first]
+        routed = _routed(_Judged, tenant, transport_target=f"t:{uuid4().hex[:6]}")
+        # One fingerprint, so the pool builds one client for both.
+        routed.endpoints |= {first: "https://tenant.example", second: "https://tenant.example"}
+        await routed.startup(transport_guard=TransportGuard(evidence=evidence))
+        await routed._get_client()
+        tenant[0] = second
+        await routed._get_client()
+
+        await routed.evict_tenant(first)
+        forgotten_while_shared = evidence.forget.call_count
+        await routed.evict_tenant(second)
+
+        assert routed.built == [first]
+        assert evidence.admitted.call_count == 1
+        assert forgotten_while_shared == 0
+        evidence.forget.assert_called_once_with(evidence.admitted.call_args.kwargs["tenant"])
+
+    async def test_a_tenant_s_new_client_keeps_its_record_when_the_old_one_goes(self) -> None:
+        ledger = InMemoryCryptoEvidenceLedger()
+        evidence = TransportEvidence(
+            ledger=ledger, policy=CryptoPolicy(name="app/1", mode="report")
+        )
+        first, second = uuid4(), uuid4()
+        tenant = [first]
+        target = f"t:{uuid4().hex[:6]}"
+        routed = _routed(_Judged, tenant, transport_target=target)
+        routed.endpoints |= {first: "https://tenant.example", second: "https://tenant.example"}
+        await routed.startup(transport_guard=TransportGuard(evidence=evidence))
+        await routed._get_client()
+        tenant[0] = second
+        await routed._get_client()
+
+        # The first tenant's credentials rotate: its new client is built while the old one,
+        # still held by the second tenant, lives on.
+        await routed.evict_tenant(first)
+        routed.endpoints[first] = "https://tenant.example/rotated"
+        tenant[0] = first
+        await routed._get_client()
+        await routed.evict_tenant(second)
+
+        assert routed.built == [first, first]
+        assert ledger.current(target, CryptoPurpose.TRANSPORT) is not None
+
+    async def test_a_client_that_fails_to_build_leaves_no_source(self) -> None:
+        evidence = MagicMock()
+        tenant = [uuid4()]
+        routed = _routed(_FailsToBuild, tenant, transport_target=f"t:{uuid4().hex[:6]}")
+        routed.endpoints[tenant[0]] = "https://tenant.example"
+        await routed.startup(transport_guard=TransportGuard(evidence=evidence))
+
+        with pytest.raises(RuntimeError):
+            await routed._get_client()
+
+        evidence.forget.assert_called_once_with(evidence.admitted.call_args.kwargs["tenant"])
+
+
+def _crypto(ttl: timedelta = timedelta(minutes=15)) -> CryptoDepsModule:
+    return CryptoDepsModule(
+        kms=LocalKeyManagement(keys={"k": b"M" * 32}),
+        directory=StaticKeyDirectory(KeyRef(key_id="k")),
+        required_crypto=CryptoPolicy(name="app/1", mode="report", evidence_ttl=ttl),
+    )
+
+
+class TestKeyExchangeEvidence:
+    def _guard(self, runtime: ExecutionRuntime) -> TransportGuard:
+        return runtime.scope_deps.store.plain_deps[TransportGuardDepKey]
+
+    def test_a_posture_and_a_crypto_policy_bind_it_to_the_ledger(self) -> None:
+        runtime = build_runtime(_crypto(), posture=_posture())
+        evidence = self._guard(runtime).evidence
+        plain = runtime.scope_deps.store.plain_deps
+
+        assert isinstance(evidence, TransportEvidence)
+        assert evidence.ledger is plain[CryptoEvidenceDepKey]
+        assert evidence.policy is plain[CryptoPolicyDepKey]
+        assert TRANSPORT_REPROBE_STEP in runtime.lifecycle.graph.steps
+
+    def test_without_a_crypto_policy_nothing_is_recorded_or_renewed(self) -> None:
+        runtime = build_runtime(posture=_posture())
+
+        assert self._guard(runtime).evidence is None
+        assert TRANSPORT_REPROBE_STEP not in runtime.lifecycle.graph.steps
+
+    async def test_a_ledger_without_a_crypto_policy_has_a_step_that_does_nothing(self) -> None:
+        runtime = build_runtime(
+            deps=Deps.plain({CryptoEvidenceDepKey: InMemoryCryptoEvidenceLedger()}),
+            posture=_posture(),
+        )
+        step = runtime.lifecycle.graph.steps[TRANSPORT_REPROBE_STEP]
+        control = step.startup.control  # type: ignore[union-attr]
+
+        async with runtime.scope():
+            assert not control.running
+            # Called directly: the runtime logs a failing shutdown rather than raising it.
+            await step.shutdown(runtime.get_context())  # type: ignore[misc]
+
+        assert self._guard(runtime).evidence is None
+
+    def test_a_serverless_runtime_keeps_the_step(self) -> None:
+        # Renewal is best effort: a frozen host lets a record expire, and an expired record
+        # never passes; nothing waits on the loop.
+        runtime = build_runtime(
+            _crypto(), posture=_posture(), deployment=DeploymentProfile.SERVERLESS
+        )
+
+        assert TRANSPORT_REPROBE_STEP in runtime.lifecycle.graph.steps
+
+    def test_without_a_posture_there_is_no_guard_to_record_it(self) -> None:
+        runtime = build_runtime(_crypto())
+
+        assert TRANSPORT_REPROBE_STEP not in runtime.lifecycle.graph.steps
+
+    async def test_its_step_renews_while_the_runtime_runs(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        ticks: list[object] = []
+        monkeypatch.setattr(TransportEvidence, "reprobe_due", lambda self: ticks.append(self))
+        runtime = build_runtime(_crypto(timedelta(milliseconds=40)), posture=_posture())
+        step = runtime.lifecycle.graph.steps[TRANSPORT_REPROBE_STEP]
+        control = step.startup.control  # type: ignore[union-attr]
+
+        async with runtime.scope():
+            assert control.running
+            await asyncio.sleep(0.1)
+
+        assert ticks
+        assert not control.running
+
+    async def test_its_step_wakes_when_a_record_lapses_before_the_next_tick(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        ticks: list[object] = []
+
+        def due(self: TransportEvidence) -> timedelta:
+            ticks.append(self)
+            return timedelta(milliseconds=5)
+
+        monkeypatch.setattr(TransportEvidence, "reprobe_due", due)
+        # A tick a quarter of a minute apart; the lapses come sooner.
+        runtime = build_runtime(_crypto(timedelta(minutes=1)), posture=_posture())
+        step = runtime.lifecycle.graph.steps[TRANSPORT_REPROBE_STEP]
+        control = step.startup.control  # type: ignore[union-attr]
+
+        async with runtime.scope():
+            await asyncio.sleep(0.1)
+
+        assert len(ticks) > 1
+        assert not control.running
+
+    async def test_its_shutdown_waits_for_the_probes_in_flight(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        ended: list[bool] = []
+
+        def when_idle(self: TransportEvidence, callback: Any) -> None:
+            def last_probe_ends() -> None:
+                time.sleep(0.05)
+                ended.append(True)
+                callback()
+
+            threading.Thread(target=last_probe_ends, daemon=True).start()
+
+        monkeypatch.setattr(TransportEvidence, "when_idle", when_idle)
+        runtime = build_runtime(_crypto(), posture=_posture())
+
+        async with runtime.scope():
+            pass
+
+        assert ended == [True]

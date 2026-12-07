@@ -17,6 +17,7 @@ from .guard import (
     judging_guards,
     transport_guard_of,
 )
+from .kex import HYBRID_GROUPS, group_readable, kex_capable
 from .policy import (
     Channel,
     LocalLeg,
@@ -30,6 +31,10 @@ from .policy import (
     url_leg,
 )
 
+# isort: split
+# Last: it reads the crypto contracts, which reach back here for the guard.
+from .evidence import TransportEvidence
+
 # ----------------------- #
 
 __all__ = [
@@ -37,6 +42,7 @@ __all__ = [
     "DEFAULT_TRANSPORT_GUARD",
     "FLOOR_BELOW",
     "HOSTNAME_OFF",
+    "HYBRID_GROUPS",
     "LOCAL_MISMATCH",
     "LOCAL_UNDECLARED",
     "NOT_JUDGED",
@@ -47,6 +53,7 @@ __all__ = [
     "LocalLeg",
     "TlsFloor",
     "TransportGuard",
+    "TransportEvidence",
     "TransportGuardDepKey",
     "TransportLeg",
     "TransportPolicy",
@@ -54,6 +61,8 @@ __all__ = [
     "env_proxied_schemes",
     "env_proxy_set",
     "is_loopback_host",
+    "group_readable",
+    "kex_capable",
     "transport_guard_of",
     "judging_guards",
     "url_leg",

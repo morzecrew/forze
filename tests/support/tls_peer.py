@@ -15,7 +15,7 @@ import threading
 from datetime import UTC, datetime, timedelta
 from ipaddress import ip_address
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 import attrs
 from cryptography import x509
@@ -137,6 +137,15 @@ def _write(directory: Path, stem: str, cert: x509.Certificate, key: ec.EllipticC
     return str(cert_path), str(key_path)
 
 
+def wait_for_probes(evidence: Any, timeout: float = 10) -> None:
+    """Block until *evidence* has no key-exchange probe in flight, or fail after *timeout*."""
+
+    idle = threading.Event()
+    evidence.when_idle(idle.set)
+
+    assert idle.wait(timeout), "a probe outlived its bound"
+
+
 def make_pki(directory: Path) -> Pki:
     """Generate a trusted CA, an untrusted one, and three server certificates in *directory*."""
 
@@ -167,6 +176,12 @@ class TlsPeer:
     mode: PeerMode
     pki: Pki
     body: bytes = b"{}"
+    groups: str | None = None
+    """The key-exchange groups the peer accepts, as ``set_groups`` takes them (Python 3.15);
+    ``None`` keeps OpenSSL's default list."""
+
+    negotiated: list[str] = attrs.field(factory=list, init=False)
+    """The group each completed handshake negotiated, where the runtime can read it."""
 
     accepts: int = attrs.field(default=0, init=False)
     received: bytearray = attrs.field(factory=bytearray, init=False)
@@ -197,6 +212,9 @@ class TlsPeer:
 
         if self.mode == "tls12":
             context.maximum_version = ssl.TLSVersion.TLSv1_2
+
+        if self.groups is not None:
+            context.set_groups(self.groups)  # type: ignore[attr-defined, unused-ignore]
 
         return context
 
@@ -239,6 +257,10 @@ class TlsPeer:
 
             if self._context is not None:
                 stream = self._context.wrap_socket(conn, server_side=True)
+                group = getattr(stream, "group", None)
+
+                if callable(group) and (name := group()):
+                    self.negotiated.append(name)
 
             data = b""
 
