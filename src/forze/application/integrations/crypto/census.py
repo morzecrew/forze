@@ -113,6 +113,9 @@ class EnvelopeCensus:
     """Whether a reader that reported is a test double's: a key backend or a searchable
     fields' cipher."""
 
+    closed: bool = attrs.field(default=False, init=False)
+    """Whether its block has exited; a read that reaches it after counts nothing."""
+
     _readers: set[int] = attrs.field(factory=set[int], init=False, repr=False)
 
     # ....................... #
@@ -239,7 +242,8 @@ def observe_envelopes() -> Iterator[EnvelopeCensus]:
     A census bound inside another collects alone: the inner block's reads reach only the inner
     census, and its owner merges it with :meth:`EnvelopeCensus.merge` if it wants them counted
     outside. A read offloaded to another thread or task sees the census only if that context was
-    copied while it was bound.
+    copied while it was bound, and counts only until the block exits: the census is then closed,
+    and a task still running reaches none.
     """
 
     census = EnvelopeCensus()
@@ -249,13 +253,17 @@ def observe_envelopes() -> Iterator[EnvelopeCensus]:
         yield census
 
     finally:
+        census.closed = True
         _BOUND.reset(token)
 
 
 def current_census() -> EnvelopeCensus | None:
-    """The census bound for this context, or ``None``: what a decoder's hook reads."""
+    """The census bound for this context, or ``None``: what a decoder's hook reads. A closed one
+    counts as none."""
 
-    return _BOUND.get()
+    census = _BOUND.get()
+
+    return None if census is None or census.closed else census
 
 
 async def decode_cursor_page[W: Mapping[str, Any], R](

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
@@ -114,6 +115,29 @@ class TestTheScope:
             outer.merge(inner)
 
         assert outer.observed == 1
+
+    async def test_a_task_started_inside_the_block_counts_nothing_after_it(self) -> None:
+        """A task keeps the context it was started in; once the block has exited, its census
+        is closed and the task's reads reach none."""
+
+        late = asyncio.Event()
+        seen: list[EnvelopeCensus | None] = []
+
+        async def read(gate: asyncio.Event | None) -> None:
+            if gate is not None:
+                await gate.wait()
+
+            seen.append(current_census())
+
+        with observe_envelopes() as census:
+            await asyncio.create_task(read(None))
+            task = asyncio.create_task(read(late))
+            await asyncio.sleep(0)
+
+        late.set()
+        await task
+
+        assert seen == [census, None]
 
     def test_a_value_whose_header_does_not_parse_is_not_counted(self) -> None:
         with observe_envelopes() as census:
