@@ -19862,7 +19862,7 @@ The first pass caught twelve. Three needed a test:
 
 Each now fails its test.
 
-**Drift count: 0.** There are fourteen entries, D-1150 to D-1163: nine `spec-gap` and five
+**Drift count: 0.** There are sixteen entries, D-1150 to D-1165: eleven `spec-gap` and five
 `discovery`. No `LOCKED` row is departed from.
 
 ## D-1150 — Evidence is recorded only where the runtime binds a guard and a ledger
@@ -19938,7 +19938,10 @@ Each now fails its test.
   - The import contracts forbid `contracts` from importing `execution`, where
     `BackgroundLoopControl` lives. The loop is the runtime's `crypto.transport_reprobe` step
     (`lifecycle/builtin/transport_reprobe.py`). It ticks every quarter of `evidence_ttl`, and
-    resolves the guard's evidence from the scope's deps.
+    sooner when a record lapses first (D-1164), and resolves the guard's evidence from the
+    scope's deps.
+  - A thread that cannot start records the leg `not_run`, `not_verified`, raises nothing from
+    `admit`, and renewal starts one again.
   - At shutdown the step stops the loop and waits up to `PROBE_TIMEOUT` for the probes in flight,
     on an event that `TransportEvidence.when_idle` sets from the last probe's thread. The
     determinism guard forbids `asyncio.to_thread` in application code, so the step does not join
@@ -19947,7 +19950,8 @@ Each now fails its test.
   - The step is not marked long-running, so a serverless boot is not refused for it.
 - **Evidence:**
   - `test_transport_kex.py::TestTheProbeBound::test_a_peer_that_never_answers_is_settled_within_the_timeout`;
-  - `::TestTheProbe::test_a_probe_finishing_after_its_source_went_away_records_nothing`;
+  - `::TestTheProbe::test_a_probe_finishing_after_its_source_went_away_records_nothing`,
+    `::test_a_probe_that_cannot_start_settles_nothing_and_is_tried_again`;
   - `test_transport_binding.py::TestKeyExchangeEvidence::test_its_step_renews_while_the_runtime_runs`
     and `::test_its_shutdown_waits_for_the_probes_in_flight`.
 - **Class:** `discovery`: the sync admit and the layering contract show only in code.
@@ -19970,15 +19974,18 @@ Each now fails its test.
   - Tenant-routed sources are not renewed. They age into `not_verified` until the pool builds the
     tenant's client again, as row 12 says.
   - The httpx read is a response hook, not the `trace` extension. A response carries its
-    connection's `network_stream`. `HttpClient` keeps a `WeakSet` of the streams it reported, so
-    a pooled connection is reported once, on its first response, which is when its handshake
-    completed. The `trace` extension is per request and would replace a caller's own `trace`
+    connection's `network_stream`. `HttpClient` keeps, per stream, when it first saw it and the
+    targets it reported it to, so a pooled connection is reported once to each target it serves,
+    as of its first response, which is when its handshake completed; a later response renews
+    nothing. The `trace` extension is per request and would replace a caller's own `trace`
     callback.
   - Row 12's rule that driver handshakes defer the probe needs an enforced context, which is P2.
 - **Evidence:**
-  - `test_transport_kex.py::TestRenewal`, `::TestATenantPool::test_a_tenant_leg_is_not_renewed`,
+  - `test_transport_kex.py::TestRenewal`,
+    `::TestATenantPool::test_a_tenant_leg_is_not_renewed_and_reads_as_not_verified_once_expired`,
     `::TestTheProbe::test_it_is_renewed_by_probing_again`;
-  - `test_http_kex_observation.py::TestTheObservation::test_a_new_connection_is_reported_once`;
+  - `test_http_kex_observation.py::TestTheObservation::test_a_new_connection_is_reported_once`,
+    `::test_a_connection_two_targets_share_reaches_each_as_of_its_handshake`;
   - the measurement in this unit's preamble.
 - **Class:** `spec-gap`.
 - **Proposed row:** "In report mode each source is renewed by its own age: a probe is re-probed,
@@ -20071,12 +20078,14 @@ Each now fails its test.
     group or no TLS 1.3: `SSLV3_ALERT_HANDSHAKE_FAILURE`, `TLSV1_ALERT_PROTOCOL_VERSION`,
     `TLSV1_ALERT_INSUFFICIENT_SECURITY`, `NO_SUITABLE_KEY_SHARE`, `UNSUPPORTED_PROTOCOL`.
   - A chain or hostname that does not verify, any other TLS error, a timeout and a connect error
-    record `not_run`, `not_verified`. The probe trusts the policy's `ca_file`, else the system
-    store, which can differ from httpx's certifi bundle; such a leg reads `unknown`, never `fail`.
+    record `not_run`, `not_verified`, `unknown` and never `fail`. The probe trusts what the leg's
+    driver trusts (D-1165).
   - A probe context that cannot be built, such as for a CA file that cannot be read, records the
-    same and raises nothing, so `admit` never fails on evidence.
+    same and raises nothing, so `admit` never fails on evidence. The source keeps what builds
+    its context, and renewal builds it again.
 - **Evidence:** `test_transport_kex.py::TestTheProbe::test_what_each_peer_settles`,
-  `::test_a_context_that_cannot_be_built_settles_nothing_and_raises_nothing`;
+  `::test_a_context_that_cannot_be_built_settles_nothing_and_raises_nothing`,
+  `::test_a_context_that_could_not_be_built_is_built_again_on_renewal`;
   `test_transport_kex_groups.py::TestTheProbe` on 3.15.
 - **Class:** `spec-gap`: §5.5 names a timeout and a connect failure only.
 - **Proposed row:** "A report-mode probe records `fail` only for a handshake refusal meaning no
@@ -20089,8 +20098,10 @@ Each now fails its test.
   port)".
 - **Built:**
   - A source key is `(owner, kind, (host, port))`. The owner is `None` for a deployment leg,
-    `(id(pool), tenant_id)` for a routed pool's tenant, and `id(client)` for an `HttpClient`'s
-    connections. The scheme is left out: every observed leg is TLS.
+    `(id(pool), tenant_id, token)` for each client a routed pool builds for a tenant, and
+    `id(client)` for an `HttpClient`'s connections. The token is new per build: a tenant's next
+    client, built while the old one lives on in another tenant's hands after a credential
+    rotation, is a source of its own, and letting the old one go keeps the new one's record. The scheme is left out: every observed leg is TLS.
   - `RoutedTenantClientBase` passes the tenant key to `admit`, and its pool's release forgets it
     before a subclass's `_dispose_client` runs, so a subclass that overrides it without calling
     up, as DuckDB's does, still forgets.
@@ -20148,6 +20159,54 @@ Each now fails its test.
 - **Proposed row:** "A client's connections to one origin are folded by outcome: no later
   handshake hides a weaker one observed within the evidence TTL."
 
+## D-1164 — A lapsed record is folded again, and renewal wakes as it lapses
+
+- **Touches:** §5.2: "expired observations stay as `not_run`/`not_verified` until their source
+  records again or goes away"; row 12's renewal loop.
+- **Built:**
+  - A target's record holds until its first live source expires. Before, nothing folded it again
+    until another observation, and a tenant target, which renewal skips, never. The target left
+    ledger reads and the inventory while its expired source was still held, and its requirement
+    read `no_reporter` instead of `not_verified`.
+  - `reprobe_due` now folds every lapsed record again, a tenant's included, without renewing a
+    tenant's source. It returns the time to the next lapse, and the step's loop sleeps the
+    shorter of that and its tick, asking once at start.
+  - A fold with no observation yet holds no lapse, so the loop does not spin on it.
+  - A longer `expires_at` was rejected: the record would keep claiming a source past its TTL.
+- **Evidence:** `test_transport_kex.py::TestATenantPool::test_a_record_that_lapses_with_a_source_still_held_is_folded_again`,
+  `::test_a_tenant_leg_is_not_renewed_and_reads_as_not_verified_once_expired`,
+  `::TestTheProbe::test_a_fold_with_nothing_observed_yet_leaves_the_record_as_it_was`;
+  `test_transport_binding.py::TestKeyExchangeEvidence::test_its_step_wakes_when_a_record_lapses_before_the_next_tick`.
+  Raised by a review of the branch.
+- **Class:** `spec-gap`: §5.2 keeps an expired source in the fold but names nothing that folds it.
+- **Proposed row:** "A record lapses with its first live source, and renewal folds it again then,
+  tenant targets included, so an expired source reads `not_verified` and its target stays
+  visible. Amends row 12."
+
+## D-1165 — A probe trusts what the leg's driver trusts
+
+- **Touches:** §5.4's `client_context(*, driver_cafile, groups)`; D-950's `driver_default`;
+  D-1160.
+- **Built:**
+  - Before: with no `ca_file` the probe trusted the system store, while an httpx client trusts
+    `SSL_CERT_FILE`, `SSL_CERT_DIR` or certifi. A peer only the client trusted read
+    `not_verified`, though the leg connected.
+  - `TransportLeg.driver_default` carries the builder of the driver's own default context,
+    `ssl.create_default_context` unless the adapter says otherwise. `url_leg` takes it; the
+    HTTP, inference and identity legs pass the one their client uses
+    (`httpx.create_ssl_context`, or the system store for the JWKS client). The probe's context
+    starts from it through `client_context(driver_default=…)`, unless the policy names a CA file.
+  - §5.4's `driver_cafile` is D-950's builder: a file path cannot carry httpx's environment and
+    certifi lookup.
+- **Evidence:** `test_transport_kex.py::TestTheProbe::test_it_trusts_what_the_leg_s_driver_trusts`
+  (red before the change); `test_http_transport_floor.py::TestTheLeg::test_the_leg_trusts_what_httpx_trusts`;
+  `test_inference_transport_floor.py::test_an_endpoint_leg_trusts_what_httpx_trusts`;
+  `test_identity_transport_floor.py::TestTheContextBase::test_the_admitted_leg_trusts_what_the_client_library_trusts`.
+  Raised by a review of the branch.
+- **Class:** `spec-gap`: §5.4 names a CA file where the driver's anchors are a builder.
+- **Proposed row:** "A probe's context starts from the leg driver's own default context, unless
+  the policy names a CA file. Amends §5.4."
+
 ## Close-out: `LOCKED` rows
 
 - **RFC 0112 row 1, honored.** No leg passes `transport.kex` in P1. Every observation is
@@ -20178,4 +20237,4 @@ Each now fails its test.
 
 ## Close-out: drift total
 
-**Drift count: 0.** Fourteen entries, D-1150 to D-1163: nine `spec-gap` and five `discovery`.
+**Drift count: 0.** Sixteen entries, D-1150 to D-1165: eleven `spec-gap` and five `discovery`.
