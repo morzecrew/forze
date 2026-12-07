@@ -12,18 +12,22 @@ counted. The hooks sit where a read already parses its envelopes:
 - the sealed SQLite gateway's open, which classifies each row it opens for its read, and that
   read, which counts only the rows it returns.
 
+A cursor page fetched one row past its limit decodes that row with no census bound
+(:func:`decode_cursor_page`): the next page returns it, and counts it there.
+
 Unbound, each hook costs one context-variable read. A census holds key ids, which an operator
 needs to act on; it holds no plaintext.
 """
 
 from collections import Counter
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any, Final, Literal, final
 
 import attrs
 
+from forze.application.contracts.querying import resolved_cursor_limit
 from forze.base.crypto import (
     MAX_CHUNK_SIZE,
     EncryptedEnvelope,
@@ -251,3 +255,36 @@ def current_census() -> EnvelopeCensus | None:
     """The census bound for this context, or ``None``: what a decoder's hook reads."""
 
     return _BOUND.get()
+
+
+async def decode_cursor_page[W: Mapping[str, Any], R](
+    rows: Sequence[W],
+    cursor: Mapping[str, Any] | None,
+    decode: Callable[[Sequence[W]], Awaitable[Sequence[R]]],
+) -> list[R]:
+    """Decode a cursor page's *rows* with *decode*, in the order the gateway returns them.
+
+    A gateway fetches one row past the page's limit to learn whether another page follows; the
+    page does not return that row, and the next one does. With a census bound, that row is
+    decoded with none bound, so each row is counted once, on the page that returns it. A
+    ``before`` page, re-reversed into ascending order, holds it first; any other page, last.
+    """
+
+    lim = resolved_cursor_limit(dict(cursor or {}))
+    cut = len(rows) - lim
+
+    if cut <= 0 or current_census() is None:
+        return list(await decode(rows))
+
+    before = (cursor or {}).get("before") is not None
+    past, page = (rows[:cut], rows[cut:]) if before else (rows[lim:], rows[:lim])
+    kept = list(await decode(page))
+    token = _BOUND.set(None)
+
+    try:
+        extra = list(await decode(past))
+
+    finally:
+        _BOUND.reset(token)
+
+    return [*extra, *kept] if before else [*kept, *extra]

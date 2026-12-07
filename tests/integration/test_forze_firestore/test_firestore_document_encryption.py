@@ -155,3 +155,23 @@ async def test_a_verify_missing_more_ids_than_one_in_takes_still_finishes(
 
     assert len(report.unread) == 31
     assert report.failures == ("unread",)
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_a_paged_verify_counts_each_document_once(firestore_client: FirestoreClient) -> None:
+    """A page fetches one row past its limit to learn whether another follows; the census
+    counts that row on the page that returns it, not on both."""
+
+    spec = _spec(encrypted=True)
+    ctx = _ctx(firestore_client, f"people_{uuid4().hex[:8]}")
+
+    for n in range(25):
+        await ctx.document.command(spec).create(_PersonCreate(name=f"p{n}", email=f"{n}@x.io"))
+
+    report = await verify_documents(
+        ctx.document.query(spec), suites={WHOLE}, key=KeyRef(key_id="people-cmk"), chunk_size=4
+    )
+
+    assert (report.read, sum(report.envelopes.values())) == (25, 25)
+    assert report.passed

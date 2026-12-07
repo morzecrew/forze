@@ -31,6 +31,7 @@ from forze.application.integrations.crypto import (
     current_census,
     observe_envelopes,
 )
+from forze.application.integrations.crypto.census import decode_cursor_page
 from forze.base.crypto import v1_suite
 from forze.base.serialization import default_model_codec
 from forze.testing import context_from_modules
@@ -122,6 +123,27 @@ class TestTheScope:
 
         assert not census.envelopes
         assert census.plaintext == {"s": 1}
+
+    @pytest.mark.parametrize(
+        ("cursor", "counted"),
+        [({"limit": 2}, [0, 1]), ({"limit": 2, "before": "t"}, [1, 2])],
+        ids=["after", "before"],
+    )
+    async def test_a_cursor_page_counts_only_the_rows_it_returns(
+        self, cursor: dict[str, Any], counted: list[int]
+    ) -> None:
+        seen: list[int] = []
+
+        async def decode(rows: Any) -> list[int]:
+            if current_census() is not None:
+                seen.extend(row["n"] for row in rows)
+
+            return [row["n"] for row in rows]
+
+        with observe_envelopes():
+            page = await decode_cursor_page([{"n": 0}, {"n": 1}, {"n": 2}], cursor, decode)
+
+        assert (page, seen) == ([0, 1, 2], counted)
 
 
 # ....................... #

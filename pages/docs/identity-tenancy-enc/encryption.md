@@ -456,7 +456,7 @@ there says nothing about a real backend. A verify is not resumable; run it again
 start.
 
 It reads through the same census any code can open: inside `observe_envelopes()`, every
-sealed field value, object and series row a read opens, and every SQLite row a read returns,
+sealed field value and SQLite row a read returns, and every object and series row it opens,
 is counted by surface, suite, key id and key version, and every plaintext value by surface.
 
 ```python

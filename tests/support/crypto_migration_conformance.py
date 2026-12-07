@@ -399,11 +399,25 @@ async def check_a_failed_read_stops_the_pass_and_counts_nothing(
     assert resumed.unchanged == 0, h.backend
 
 
+async def check_a_paged_verify_counts_each_document_once(h: DocumentMigrationHarness) -> None:
+    """A verify walking in pages counts each document's envelope once: never the row a page
+    fetches past its limit to learn whether another page follows."""
+
+    for n in range(25):
+        await h.command.create(PersonCreate(name=f"p{n}", secret=f"s{n}"))
+
+    report = await verify_documents(h.query, suites={WHOLE}, key=TARGET, chunk_size=CHUNK)
+
+    assert (report.read, sum(report.envelopes.values())) == (25, 25), h.backend
+    assert report.passed, h.backend
+
+
 DOCUMENT_MIGRATION_BATTERY: tuple[DocumentCheck, ...] = (
     check_a_sweep_lists_each_unreadable_row_and_goes_on,
     check_without_isolation_the_first_unreadable_row_stops_the_sweep,
     check_a_failed_write_stops_the_pass_and_it_resumes,
     check_a_failed_read_stops_the_pass_and_counts_nothing,
+    check_a_paged_verify_counts_each_document_once,
 )
 
 
