@@ -624,9 +624,11 @@ async def _list_keys(query: StorageQueryPort, prefix: str | None, page_size: int
     # storage contract makes no promise about *how* ``list`` orders its results, so a
     # backend that orders by anything a rewrite touches (last-modified, say) would
     # reshuffle each object as the sweep passed over it and an advancing offset would
-    # then skip keys — silently leaving blobs behind under the old key. Listing is
-    # read-only, so paging it to exhaustion is stable; only the keys are held (the
-    # payloads are still streamed one chunk at a time below).
+    # then skip keys — silently leaving blobs behind under the old key. Only the keys are
+    # held (the payloads are still streamed one chunk at a time below). The listing is
+    # stable only while no other writer deletes under the prefix: the port pages by
+    # offset, so a delete on an earlier page moves later keys back one place, and the
+    # next page can start past a live key. Paging after a key needs a port change.
     keys: list[str] = []
     offset = 0
 

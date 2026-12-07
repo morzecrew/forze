@@ -344,6 +344,12 @@ re-encrypt, so it is skipped rather than aborting the pass — each sweep return
 `ReencryptReport` whose `rewritten` and `skipped_missing` counts keep the two outcomes
 apart.
 
+The object sweep and `verify_objects` list a route's keys first, page by page, and the
+storage port pages only by offset. An object deleted from an earlier page while the listing
+runs moves every later key back one place, so the next page can start past a live one,
+which neither then reads nor reports. Run them while nothing deletes under the prefix, or
+run the verify again.
+
 Nothing else needs a sweep. Outbox rows drain as they relay, and idempotency results and
 search snapshots expire on their TTL.
 

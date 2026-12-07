@@ -20353,3 +20353,42 @@ That review raised two more defects, which change no decision, so they have no e
   Until then an operator runs `reencrypt` twice under `observe_envelopes()`, reads the second
   census, and requires `quarantined == 0` in every `compact` and `reencrypt` report since the
   series began. The censuses alone cannot show a quarantined row."
+
+## D-1119 — Out of scope: the object listing can skip a live key while another is deleted
+
+- **Touches:**
+  - §5.7: verify's start set is "the object listing";
+  - the object sweep's enumeration, which `main` already had.
+- **Found:** `_list_keys` pages `StorageQueryPort.list(limit, offset)`. A key deleted from an
+  earlier page before the next request moves every later key back one place. The next page then
+  starts past a live key, which is never listed. The sweep does not rewrite it, and verify does
+  not put it in its start set, so neither reports it. `main` lists the same way, with the comment
+  that called the listing stable (`git show origin/main:src/forze/application/integrations/crypto/maintenance.py`,
+  lines 204-218). This branch adds a second caller, `verify_objects`, which has the same gap.
+- **Evidence:** a probe over the mock bucket with keys `a`, `b`, `c` and a page size of 1, deleting
+  the first key the listing returns: two keys stay live and `_list_keys` returns one of them.
+- **Built:** no code. The comment in `_list_keys` now states the guarantee: stable only while
+  nothing deletes under the prefix. The encryption page says an object sweep or verify can miss an
+  object while another under its prefix is deleted, and to run them while nothing deletes there, or
+  to verify again.
+- **Belongs:** P2's driver or a follow-up issue. A listing a delete cannot shift needs the storage
+  query port to page after a key (S3 `StartAfter`, GCS `startOffset`), which is a port change.
+- **Class:** `discovery`.
+- **Proposed row:** "Object enumeration pages after the last key it returned, so a concurrent
+  delete cannot move a live key past the listing."
+
+## Close-out addendum: drift total
+
+**Drift count: 2.** There are now twenty entries, D-1100 to D-1119: eleven `spec-gap`, seven
+`discovery` and two `drift`. D-1118 corrects D-1109, and D-1119 records a gap `main` already had,
+left for P2.
+
+The second review of #1136 raised more defects, which change no decision, so they have no entry:
+
+- A cursor page's look-ahead row was counted on two pages (Postgres, Mongo, Firestore).
+- The census did not ask the searchable fields' cipher whether it was a test double.
+- A census stayed open to a task started in its block after the block exited.
+- A conflict retry and an isolated one-row read re-read a document without the pass's filters.
+- Verify's presence check used the filters, so a row that left them counted as gone.
+- A negative `max_conflict_retries` retried for ever, and an object whose write failed under
+  `isolate` was listed as unreadable instead of stopping the pass.
