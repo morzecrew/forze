@@ -20647,6 +20647,10 @@ Each now fails its test.
 - **Proposed row:** "In report mode each source is renewed by its own age: a probe is re-probed,
   and an unobservable record re-recorded, at half `evidence_ttl`; a tenant-routed source is not.
   httpx reports each new connection once, from its first response. Amends row 12 for P1."
+- **Correction, timestamp.** "as of its first response, which is when its handshake completed"
+  is wrong: the time recorded is the first response's, which follows the handshake by that
+  response's latency. The handshake's own time is not read because httpx gives it only through
+  the per-request `trace` extension, which would replace a caller's own `trace` callback.
 
 ## D-1155 — Every unenforced handshake is `not_enforced`, a classical one included
 
