@@ -588,10 +588,16 @@ directory = TenantTemplateKeyDirectory(
 
 Run the [sweeps](#re-encrypting-stored-data) and a [verify](#verifying-a-surface) that
 passes while the old key is still readable, then drop `previous_template`. Dropping it is
-reversible and destroying the key is not, so verify again without it, on the live data and
-on a restored backup, before the old key is free to destroy. The overlap widens the accepted set to exactly that tenant's current and
-previous key — a third key is still refused, each tenant's overlap resolves separately, and
-dropping it restores the guard.
+reversible and destroying the key is not, so verify again without it: on the live data, and
+on the most recent backup inside the retention window, restored into a separate runtime.
+That restore speaks for no other copy. The old key is free to destroy only once every backup
+inside the retention window is accounted for: each was taken after the verify that passed
+before the drop, or was itself restored and verified without the key. Older backups need the
+old key until retention retires them.
+
+The overlap widens the accepted set to exactly that tenant's current and previous key — a
+third key is still refused, each tenant's overlap resolves separately, and dropping it
+restores the guard.
 
 `StaticKeyDirectory(previous_key_ref=…)` does the same for a single-key deployment. A
 store-backed directory — one BYOK customer replacing their own key — implements
