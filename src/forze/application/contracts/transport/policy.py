@@ -372,7 +372,8 @@ def url_leg(
     try:
         parts = urlsplit(url)
         scheme, host = parts.scheme, parts.hostname
-        port = parts.port or _DEFAULT_PORTS.get(scheme)
+        # As given, 0 included: the client connects to it, so a probe must not go elsewhere.
+        port = _DEFAULT_PORTS.get(scheme) if parts.port is None else parts.port
 
     except ValueError:
         scheme, host, port = "", None, None
