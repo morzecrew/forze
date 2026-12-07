@@ -70,6 +70,21 @@ class InMemoryCryptoEvidenceLedger:
 
     # ....................... #
 
+    def crypto_evidence(self) -> tuple[CryptoEvidence, ...]:
+        """Every live record, for the inventory to export. Empty until a reporter has observed
+        something, as at a freeze before the runtime starts."""
+
+        now = utcnow()
+
+        return tuple(
+            evidence
+            # A copy: a reporter may record from another thread meanwhile.
+            for evidence in self._records.copy().values()
+            if evidence.expires_at is not None and evidence.expires_at > now
+        )
+
+    # ....................... #
+
     def invalidate(self, component: str | None = None) -> None:
         """Drop *component*'s records, or all of them, and any observation made before now that
         is recorded later."""

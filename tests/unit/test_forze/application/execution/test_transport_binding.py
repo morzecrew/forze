@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
+import threading
+import time
+from datetime import timedelta
 from typing import Any
 from unittest.mock import MagicMock
 from uuid import UUID, uuid4
@@ -10,6 +14,13 @@ import attrs
 import pytest
 from pydantic import BaseModel
 
+from forze.application.contracts.crypto import (
+    CryptoEvidenceDepKey,
+    CryptoPolicy,
+    CryptoPolicyDepKey,
+    KeyRef,
+    StaticKeyDirectory,
+)
 from forze.application.contracts.deps import Deps
 from forze.application.contracts.tenancy import routed_client_base as routed_module
 from forze.application.contracts.tenancy.routed_client_base import RoutedTenantClientBase
@@ -18,17 +29,27 @@ from forze.application.contracts.transport import (
     PLAINTEXT,
     TRANSPORT_REFUSED,
     TlsFloor,
+    TransportEvidence,
     TransportGuard,
     TransportGuardDepKey,
     TransportLeg,
     TransportPolicy,
 )
 from forze.application.contracts.transport import guard as guard_module
-from forze.application.execution import Exempt, ProductionPosture, build_runtime
+from forze.application.execution import (
+    CryptoDepsModule,
+    Exempt,
+    ProductionPosture,
+    build_runtime,
+)
 from forze.application.execution.deps import DepsRegistry
 from forze.application.execution.lifecycle.builtin import routed_client_lifecycle_step
+from forze.application.execution.lifecycle.builtin.transport_reprobe import (
+    TRANSPORT_REPROBE_STEP,
+)
 from forze.application.execution.runtime import ExecutionRuntime
 from forze.base.exceptions import CoreException
+from forze_kms.local import LocalKeyManagement
 
 # ----------------------- #
 
@@ -307,3 +328,111 @@ class TestRoutedClients:
         await routed._get_client()
 
         assert routed.built == tenant
+
+
+# ....................... #
+
+
+@attrs.define(slots=True, kw_only=True)
+class _FailsToBuild(_Judged):
+    async def initialize_client(self, tenant_id: UUID, creds: str) -> _Client:
+        raise RuntimeError("boom")
+
+
+class TestTenantEvidence:
+    async def test_each_tenant_s_leg_is_its_own_source_until_evicted(self) -> None:
+        evidence = MagicMock()
+        tenant = [uuid4()]
+        routed = _routed(_Judged, tenant, transport_target=f"t:{uuid4().hex[:6]}")
+        routed.endpoints[tenant[0]] = "https://tenant.example"
+        await routed.startup(transport_guard=TransportGuard(evidence=evidence))
+        await routed._get_client()
+
+        source = evidence.admitted.call_args.kwargs["tenant"]
+        await routed.evict_tenant(tenant[0])
+
+        assert source == (id(routed), tenant[0])
+        evidence.forget.assert_called_once_with(source)
+
+    async def test_a_client_that_fails_to_build_leaves_no_source(self) -> None:
+        evidence = MagicMock()
+        tenant = [uuid4()]
+        routed = _routed(_FailsToBuild, tenant, transport_target=f"t:{uuid4().hex[:6]}")
+        routed.endpoints[tenant[0]] = "https://tenant.example"
+        await routed.startup(transport_guard=TransportGuard(evidence=evidence))
+
+        with pytest.raises(RuntimeError):
+            await routed._get_client()
+
+        evidence.forget.assert_called_once_with((id(routed), tenant[0]))
+
+
+def _crypto(ttl: timedelta = timedelta(minutes=15)) -> CryptoDepsModule:
+    return CryptoDepsModule(
+        kms=LocalKeyManagement(keys={"k": b"M" * 32}),
+        directory=StaticKeyDirectory(KeyRef(key_id="k")),
+        required_crypto=CryptoPolicy(name="app/1", mode="report", evidence_ttl=ttl),
+    )
+
+
+class TestKeyExchangeEvidence:
+    def _guard(self, runtime: ExecutionRuntime) -> TransportGuard:
+        return runtime.scope_deps.store.plain_deps[TransportGuardDepKey]
+
+    def test_a_posture_and_a_crypto_policy_bind_it_to_the_ledger(self) -> None:
+        runtime = build_runtime(_crypto(), posture=_posture())
+        evidence = self._guard(runtime).evidence
+        plain = runtime.scope_deps.store.plain_deps
+
+        assert isinstance(evidence, TransportEvidence)
+        assert evidence.ledger is plain[CryptoEvidenceDepKey]
+        assert evidence.policy is plain[CryptoPolicyDepKey]
+        assert TRANSPORT_REPROBE_STEP in runtime.lifecycle.graph.steps
+
+    def test_without_a_crypto_policy_nothing_is_recorded_or_renewed(self) -> None:
+        runtime = build_runtime(posture=_posture())
+
+        assert self._guard(runtime).evidence is None
+        assert TRANSPORT_REPROBE_STEP not in runtime.lifecycle.graph.steps
+
+    def test_without_a_posture_there_is_no_guard_to_record_it(self) -> None:
+        runtime = build_runtime(_crypto())
+
+        assert TRANSPORT_REPROBE_STEP not in runtime.lifecycle.graph.steps
+
+    async def test_its_step_renews_while_the_runtime_runs(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        ticks: list[object] = []
+        monkeypatch.setattr(TransportEvidence, "reprobe_due", lambda self: ticks.append(self))
+        runtime = build_runtime(_crypto(timedelta(milliseconds=40)), posture=_posture())
+        step = runtime.lifecycle.graph.steps[TRANSPORT_REPROBE_STEP]
+        control = step.startup.control  # type: ignore[union-attr]
+
+        async with runtime.scope():
+            assert control.running
+            await asyncio.sleep(0.1)
+
+        assert ticks
+        assert not control.running
+
+    async def test_its_shutdown_waits_for_the_probes_in_flight(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        ended: list[bool] = []
+
+        def when_idle(self: TransportEvidence, callback: Any) -> None:
+            def last_probe_ends() -> None:
+                time.sleep(0.05)
+                ended.append(True)
+                callback()
+
+            threading.Thread(target=last_probe_ends, daemon=True).start()
+
+        monkeypatch.setattr(TransportEvidence, "when_idle", when_idle)
+        runtime = build_runtime(_crypto(), posture=_posture())
+
+        async with runtime.scope():
+            pass
+
+        assert ended == [True]

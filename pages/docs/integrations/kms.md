@@ -427,6 +427,12 @@ What a `KeyRef.key_id` names, per provider:
 ## Notes
 
 - **Transport floor.** Each client is judged before it connects, under `forze_kms:<step id>`; [KMS](../running-in-prod/transport-security.md#kms) lists what passes.
+- **The data key crosses this leg.** Every generate and unwrap carries a plaintext data key over
+  TLS, so the leg's key exchange is part of what protects stored values. Its
+  [key-exchange status](../running-in-prod/transport-security.md#post-quantum-key-exchange)
+  is `unknown` today on every backend: AWS through aiobotocore, which takes no context from
+  forze; Google Cloud and Yandex Cloud through gRPC's own TLS stack; Vault Transit through hvac,
+  which takes no context from forze either. `LocalKeyManagement` has no network leg.
 - **Credentials are implicit by default** — each lifecycle step falls back to its
   platform's ambient chain (the table above). Pass them explicitly when you must:
   `access_key_id` / `secret_access_key` on `awskms_lifecycle_step`, `credentials`

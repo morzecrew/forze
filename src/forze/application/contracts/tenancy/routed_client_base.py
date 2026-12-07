@@ -119,13 +119,19 @@ class RoutedTenantClientBase(Generic[C]):
     """Whether tenant clients admitted under a replaced guard or target may still be cached,
     until an eviction of them all completes."""
 
+    _sources: dict[int, tuple[TransportGuard, tuple[int, UUID]]] = attrs.field(
+        factory=dict[int, tuple[TransportGuard, tuple[int, UUID]]], init=False
+    )
+    """Each live tenant client's guard and evidence source, which the guard forgets when the
+    pool drops the client."""
+
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
         self._pool = TenantClientRegistry(
             max_entries=self.max_cached_tenants,
             create=self._create_client,
-            dispose=self._dispose_client,
+            dispose=self._release_client,
             guarded=self.guarded,
         )
 
@@ -260,13 +266,15 @@ class RoutedTenantClientBase(Generic[C]):
         creds = await self.resolve_credentials(tenant_id)
         guard = self.transport_guard or DEFAULT_TRANSPORT_GUARD
         leg = self.transport_leg(creds)
+        # The tenant's evidence source, held by the guard in memory and never exported.
+        source = (id(self), tenant_id)
 
         try:
             if leg is None:
                 guard.admit_unjudged(self.leg_target)
 
             else:
-                guard.admit(leg)
+                guard.admit(leg, tenant=source)
 
         except CoreException as error:
             # Not cached: the pool keeps nothing for a refused build, so the next call
@@ -280,9 +288,28 @@ class RoutedTenantClientBase(Generic[C]):
 
             raise
 
-        return await self.initialize_client(tenant_id, creds)
+        try:
+            client = await self.initialize_client(tenant_id, creds)
+
+        except BaseException:
+            guard.forget(source)
+            raise
+
+        if leg is not None:
+            self._sources[id(client)] = (guard, source)
+
+        return client
 
     # ....................... #
+
+    async def _release_client(self, client: C) -> None:
+        """Forget what the tenant's leg showed, then dispose of its client."""
+
+        if (held := self._sources.pop(id(client), None)) is not None:
+            guard, source = held
+            guard.forget(source)
+
+        await self._dispose_client(client)
 
     async def _dispose_client(self, client: C) -> None:
         """Close a client the pool evicted or drained. A subclass may defer the close."""

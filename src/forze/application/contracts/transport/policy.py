@@ -1,7 +1,7 @@
 """A deployment's transport floor, and the facts one network leg reports against it."""
 
 import ssl
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from enum import StrEnum
 from ipaddress import ip_address
 from typing import Final, Literal, final
@@ -13,6 +13,8 @@ import attrs
 from forze.base.exceptions import exc
 from forze.base.validators import require_bool_flags
 
+from .kex import openssl_groups
+
 # ----------------------- #
 
 Channel = Literal["tcp", "loopback", "unix"]
@@ -20,6 +22,7 @@ Channel = Literal["tcp", "loopback", "unix"]
 
 _CHANNELS: Final = frozenset({"tcp", "loopback", "unix"})
 _DECLARATION_CODE: Final = "transport_policy_declaration"
+_DEFAULT_PORTS: Final = {"https": 443, "http": 80}
 
 
 class TlsFloor(StrEnum):
@@ -227,7 +230,10 @@ class TransportPolicy:
         return next((leg for leg in self.local if leg.target == target), None)
 
     def client_context(
-        self, *, driver_default: Callable[[], ssl.SSLContext] = ssl.create_default_context
+        self,
+        *,
+        driver_default: Callable[[], ssl.SSLContext] = ssl.create_default_context,
+        groups: Sequence[str] | None = None,
     ) -> ssl.SSLContext:
         """A new client context, built for one leg and never shared across legs.
 
@@ -238,8 +244,14 @@ class TransportPolicy:
         :param driver_default: Builds a new context trusting what the leg's driver trusts by
             default, so adopting the policy changes no anchor unless :attr:`ca_file` is set. The
             default, :func:`ssl.create_default_context`, is the system store.
+        :param groups: Hybrid key-exchange suite ids, such as ``x25519mlkem768``: the context
+            then offers those groups only, and TLS 1.3 only. ``None`` keeps the default groups.
         :returns: The context.
+        :raises CoreException: ``configuration`` for a suite id outside the hybrid groups, or
+            where this runtime cannot restrict groups (see :func:`kex_capable`).
         """
+
+        names = openssl_groups(groups) if groups is not None else None
 
         context = (
             ssl.create_default_context(cafile=self.ca_file)
@@ -252,6 +264,10 @@ class TransportPolicy:
 
         if context.minimum_version < floor:
             context.minimum_version = floor
+
+        if names is not None:
+            context.set_groups(names)  # type: ignore[attr-defined, unused-ignore]
+            context.minimum_version = ssl.TLSVersion.TLSv1_3
 
         return context
 
@@ -302,10 +318,17 @@ class TransportLeg:
     proxied: bool = False
     """Whether the first hop is an egress proxy rather than the peer."""
 
+    port: int | None = None
+    """The peer's TCP port, or ``None`` when the settings do not say."""
+
+    accepts_context: bool = False
+    """Whether the driver's handshake can run on a context forze builds, so a probe on such a
+    context measures the handshake the driver makes. Its key exchange is otherwise unobservable."""
+
     def __attrs_post_init__(self) -> None:
         _require_text(self, "target", "kind", "stack")
         _require_channel(self, self.channel, _CHANNELS)
-        require_bool_flags(self, "policy_context", "proxied")
+        require_bool_flags(self, "policy_context", "proxied", "accepts_context")
         require_bool_flags(self, "encrypted", "verifies_chain", "verifies_hostname", optional=True)
 
         if self.min_tls is not None and not isinstance(self.min_tls, TlsFloor):
@@ -349,9 +372,10 @@ def url_leg(
     try:
         parts = urlsplit(url)
         scheme, host = parts.scheme, parts.hostname
+        port = parts.port or _DEFAULT_PORTS.get(scheme)
 
     except ValueError:
-        scheme, host = "", None
+        scheme, host, port = "", None, None
 
     policy_context = not injected and policy.asks_for_context
     proxied = (
@@ -383,4 +407,6 @@ def url_leg(
         stack="python-ssl",
         policy_context=policy_context,
         proxied=proxied,
+        port=port,
+        accepts_context=not injected,
     )

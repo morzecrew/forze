@@ -111,6 +111,15 @@ class TestTheLedger:
         with bind_time_source(FrozenTimeSource(NOW + TTL)):
             assert ledger.current(LEG, CryptoPurpose.TRANSPORT) is None
 
+    def test_it_exports_only_its_live_records(self) -> None:
+        ledger = InMemoryCryptoEvidenceLedger(ttl=TTL)
+        ledger.record(_leg())
+
+        assert [record.component for record in ledger.crypto_evidence()] == [LEG]
+
+        with bind_time_source(FrozenTimeSource(NOW + TTL)):
+            assert ledger.crypto_evidence() == ()
+
     def test_an_earlier_expiry_is_kept_and_a_later_one_capped(self) -> None:
         ledger = InMemoryCryptoEvidenceLedger(ttl=TTL)
 

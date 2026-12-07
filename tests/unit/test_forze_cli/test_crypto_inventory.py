@@ -23,6 +23,7 @@ from typer.testing import CliRunner, Result
 from forze.application.contracts.crypto import (
     COMPATIBLE,
     CryptoEvidence,
+    CryptoEvidenceDepKey,
     CryptoPolicy,
     CryptoPolicyDepKey,
     CryptoPurpose,
@@ -43,12 +44,19 @@ from forze.application.contracts.graph import (
 )
 from forze.application.contracts.inventory import SpecRegistry
 from forze.application.contracts.search import SearchQueryDepKey, SearchResultSnapshotDepKey
+from forze.application.contracts.transport import (
+    TlsFloor,
+    TransportEvidence,
+    TransportLeg,
+    TransportPolicy,
+)
 from forze.application.execution import (
     CryptoDepsModule,
     DepsRegistry,
     FrozenDepsRegistry,
     WiringFinding,
 )
+from forze.application.integrations.crypto import InMemoryCryptoEvidenceLedger
 from forze.base.crypto import ENVELOPE_B64_PREFIX
 from forze_cli.app import app
 from forze_kms.local import LocalKeyManagement
@@ -734,3 +742,47 @@ class TestRetention:
         assert result.exit_code == 2
         assert "--retention entry 1 is not a duration" in result.output
         assert support.SEALED not in result.output
+
+
+# ....................... #
+
+
+def test_a_live_ledger_exports_each_leg_s_key_exchange_without_its_tenants(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    kex = CryptoRequirement(
+        id="transport.kex",
+        purpose=CryptoPurpose.TRANSPORT,
+        permitted_suites=frozenset({SuiteId("x25519mlkem768")}),
+    )
+    policy = CryptoPolicy(name="app/1", mode="report", requirements=(kex,))
+    ledger = InMemoryCryptoEvidenceLedger()
+    leg = TransportLeg(
+        target="forze_postgres:tenants",
+        kind="database",
+        host="db.internal.example",
+        port=5432,
+        channel="tcp",
+        encrypted=True,
+        verifies_chain=True,
+        verifies_hostname=True,
+        min_tls=TlsFloor.TLS1_2,
+        stack="libpq",
+        policy_context=False,
+    )
+    TransportEvidence(ledger=ledger, policy=policy).admitted(
+        leg, TransportPolicy(), tenant=("pool", support.TENANT)
+    )
+    registry = DepsRegistry.from_deps(
+        Deps.plain({CryptoPolicyDepKey: policy, CryptoEvidenceDepKey: ledger})
+    )
+
+    document = _of(monkeypatch, registry)
+    record = _one(document, "forze_postgres:tenants", "transport")
+
+    assert record["limitations"] == ["unobservable"]
+    assert record["findings"] == [
+        {"requirement": "transport.kex", "status": "unknown", "reason": "no_suite"}
+    ]
+    assert str(support.TENANT) not in json.dumps(document)
+    assert "db.internal.example" not in json.dumps(document)
