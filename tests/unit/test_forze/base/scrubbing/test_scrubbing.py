@@ -1492,3 +1492,52 @@ class TestShortTermsAreAnchored:
 
         assert SECRET_PLACEHOLDER in result
         assert secret not in result
+
+
+# ....................... #
+
+
+class TestCryptoFindingTargets:
+    """A crypto finding's target, ``crypto:<requirement>:<component>[:<route>]``, reads whole,
+    and the text around it is scrubbed as before."""
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "Crypto finding crypto:bearer:authn.api_key:main is unknown (no_suite)",
+            "Crypto finding crypto:token_floor:authn.refresh_token is pass",
+            "crypto:bearer:authn.api_key: fail: below the floor",
+            "crypto:bearer:authn.access_token.verify:primary-eu is unknown (unobservable)",
+            "refused: crypto:synthetic:crypto.kms.mock, crypto:key_wrap:crypto.kms.vault",
+        ],
+    )
+    def test_a_target_is_kept_whole(self, text: str) -> None:
+        assert scrub_log_string(text) == text
+
+    @pytest.mark.parametrize(
+        ("text", "secret"),
+        [
+            ("crypto:bearer:authn.api_key:main api_key=sig-0f9a8b7c", "sig-0f9a8b7c"),
+            ("token: sig-0f9a8b7c, crypto:token_floor:authn.refresh_token", "sig-0f9a8b7c"),
+            # Not a target: an uppercase route, a colon past the route, a longer word, the case.
+            ("crypto:bearer:authn.api_key:Sig0F9A8B7C", "Sig0F9A8B7C"),
+            ("crypto:bearer:authn.api_key:sig:0f9a8b7c", "0f9a8b7c"),
+            ("xcrypto:bearer:authn.api_key:sig-0f9a8b7c", "sig-0f9a8b7c"),
+            ("CRYPTO:bearer:authn.api_key:sig-0f9a8b7c", "sig-0f9a8b7c"),
+            # A rule whose match runs over the target still masks all it covers.
+            ("Authorization: Basic crypto:a:b.c dXNlcjpwYXNz", "dXNlcjpwYXNz"),
+            ("password=crypto:bearer:authn.api_key:main", "crypto:bearer"),
+        ],
+    )
+    def test_the_text_around_a_target_is_still_scrubbed(self, text: str, secret: str) -> None:
+        result = scrub_log_string(text)
+
+        assert SECRET_PLACEHOLDER in result
+        assert secret not in result
+
+    def test_a_text_carrying_the_hold_mark_is_scrubbed_as_before(self) -> None:
+        from forze.base.scrubbing import policy
+
+        text = "\x1e0\x1e crypto:bearer:authn.api_key:main token=sig-0f9a8b7c"
+
+        assert scrub_log_string(text) == policy._log_string_re.sub(SECRET_PLACEHOLDER, text)
