@@ -75,7 +75,7 @@ class YcKmsKeyManagement:
 
         return (
             CryptoEvidence(
-                component=KeyManagementDepKey.name,
+                component=f"{KeyManagementDepKey.name}.yc",
                 purpose=CryptoPurpose.KEY_WRAP,
                 implementation="yandex-cloud-kms",
                 custody=KeyCustody.REMOTE,

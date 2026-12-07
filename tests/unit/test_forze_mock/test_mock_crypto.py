@@ -71,7 +71,7 @@ async def test_envelope_cipher_round_trips_through_resolved_deps() -> None:
 # ....................... #
 
 
-_KMS = "crypto:synthetic:crypto.kms"
+_KMS = "crypto:synthetic:crypto.kms.mock"
 _DETERMINISTIC = "crypto:synthetic:crypto.deterministic"
 
 
@@ -98,7 +98,7 @@ def _mock_crypto_module() -> CryptoDepsModule:
 class TestMockKeyManagementUnderAPosture:
     def test_it_reports_one_finding(self) -> None:
         assert [f.render() for f in MockKeyManagement().posture_findings()] == [
-            "crypto:synthetic:crypto.kms: a test double reports this component"
+            "crypto:synthetic:crypto.kms.mock: a test double reports this component"
         ]
 
     @pytest.mark.parametrize("env", [None, "production"], ids=["unset", "production"])

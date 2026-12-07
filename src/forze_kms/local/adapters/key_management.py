@@ -140,7 +140,7 @@ def _crypto_evidence() -> tuple[CryptoEvidence, ...]:
     # Read from what this module always does, so a locked adapter reports the same.
     return (
         CryptoEvidence(
-            component=KeyManagementDepKey.name,
+            component=f"{KeyManagementDepKey.name}.local",
             purpose=CryptoPurpose.KEY_WRAP,
             implementation="forze_kms.local",
             configured_suite=SuiteId("kms/local-v2"),

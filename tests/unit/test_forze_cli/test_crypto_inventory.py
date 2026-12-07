@@ -163,7 +163,7 @@ def test_a_composition_lists_each_component_and_sealed_surface() -> None:
         ("crypto.deterministic", "deterministic", "fzsiv1/aes-256-siv", "configured"),
         ("crypto.keyring/fzec1", "aead_storage", "fzec1/aes-256-gcm", "configured"),
         ("crypto.keyring/fzev1", "aead_storage", "fzev1/aes-256-gcm", "configured"),
-        ("crypto.kms", "key_wrap", "kms/local-v2", "configured"),
+        ("crypto.kms.local", "key_wrap", "kms/local-v2", "configured"),
         # Whether a backend seals the whole row is its configuration: SQLite does by default.
         ("document:notes", "aead_storage", "unknown", "unknown"),
         ("document:notes", "aead_storage", "fzev1/aes-256-gcm", "configured"),
@@ -180,12 +180,12 @@ def test_a_composition_lists_each_component_and_sealed_surface() -> None:
     assert (searchable["fields"], searchable["record_bound"]) == (["email"], False)
     assert searchable["leakage"] == ["equality", "length"]
     assert encrypted["provider_namespace"] == "AesGcmAead"
-    assert _one(document, "crypto.kms", "key_wrap")["provider_namespace"] == "forze_kms.local"
+    assert _one(document, "crypto.kms.local", "key_wrap")["provider_namespace"] == "forze_kms.local"
     assert encrypted["findings"] == [
         {"requirement": "aead_storage", "status": "pass", "reason": "satisfied"}
     ]
     # A component record carries no field set.
-    assert _one(document, "crypto.kms", "key_wrap")["fields"] is None
+    assert _one(document, "crypto.kms.local", "key_wrap")["fields"] is None
     # No evidence counts key versions, so no record states a count.
     assert {r["key_count"] for r in document["records"]} == {"unknown"}
     assert document["findings"] == []
@@ -213,11 +213,11 @@ def test_a_backend_reported_twice_is_listed_once() -> None:
 
     assert frozen.crypto_assessment is not None
 
-    reported = [r for r in frozen.crypto_assessment.evidence if r.component == "crypto.kms"]
+    reported = [r for r in frozen.crypto_assessment.evidence if r.component == "crypto.kms.local"]
 
     # The backend and the keyring holding it both report the backend.
     assert len(reported) == 2
-    assert len(_records(_inventory("from_modules"), "crypto.kms")) == 1
+    assert len(_records(_inventory("from_modules"), "crypto.kms.local")) == 1
 
 
 def test_records_are_ordered_and_stable() -> None:
@@ -329,7 +329,7 @@ def test_a_presence_record_reads_unobservable(monkeypatch: pytest.MonkeyPatch) -
         monkeypatch,
         DepsRegistry.from_modules(_keyring(kms=_SilentBackend(), required_crypto=COMPATIBLE)),
     )
-    backend = _one(document, "crypto.kms", "key_wrap")
+    backend = _one(document, "crypto.kms._SilentBackend", "key_wrap")
 
     assert backend["limitations"] == ["unobservable"]
     assert backend["provider_namespace"] == "_SilentBackend"
@@ -341,11 +341,11 @@ def test_a_presence_record_reads_unobservable(monkeypatch: pytest.MonkeyPatch) -
 
 def test_a_test_double_is_flagged_without_a_policy(monkeypatch: pytest.MonkeyPatch) -> None:
     document = _of(monkeypatch, DepsRegistry.from_modules(_keyring(kms=MockKeyManagement())))
-    backend = _one(document, "crypto.kms", "key_wrap")
+    backend = _one(document, "crypto.kms.mock", "key_wrap")
 
     assert document["policy"] is None
     assert (backend["synthetic"], backend["findings"]) == (True, [])
-    assert {"target": "crypto:synthetic:crypto.kms", "exemptable": True} in document[
+    assert {"target": "crypto:synthetic:crypto.kms.mock", "exemptable": True} in document[
         "posture_findings"
     ]
     assert _one(document, "crypto.keyring/fzev1", "aead_storage")["synthetic"] is False
@@ -398,7 +398,7 @@ def test_only_crypto_posture_findings_are_listed(monkeypatch: pytest.MonkeyPatch
     document = _of(monkeypatch, registry)
 
     assert document["posture_findings"] == [
-        {"target": "crypto:synthetic:crypto.kms", "exemptable": True}
+        {"target": "crypto:synthetic:crypto.kms.mock", "exemptable": True}
     ]
     assert "planted-route" not in json.dumps(document)
 
@@ -659,15 +659,15 @@ class TestRetention:
         return str(path)
 
     def test_it_is_merged_into_every_record_of_its_surface(self, tmp_path: Path) -> None:
-        path = self._write(tmp_path, {"authn.api_key": "7y", "crypto.kms": "indefinite"})
+        path = self._write(tmp_path, {"authn.api_key": "7y", "crypto.kms.local": "indefinite"})
         document = _inventory("from_modules", "--retention", path)
 
         assert [r["retention"] for r in _records(document, "authn.api_key")] == ["7y", "7y"]
-        assert _one(document, "crypto.kms", "key_wrap")["retention"] == "indefinite"
+        assert _one(document, "crypto.kms.local", "key_wrap")["retention"] == "indefinite"
         assert _one(document, "crypto.deterministic", "deterministic")["retention"] is None
 
     def test_an_unlisted_surface_is_named_by_position_only(self, tmp_path: Path) -> None:
-        path = self._write(tmp_path, {"crypto.kms": "1y", support.KEY_ID: "1y"})
+        path = self._write(tmp_path, {"crypto.kms.local": "1y", support.KEY_ID: "1y"})
         result = _run("from_modules", "--json", "--retention", path)
 
         assert result.exit_code == 2
@@ -682,7 +682,7 @@ class TestRetention:
     def test_a_value_that_is_not_a_retention_is_refused_unechoed(
         self, tmp_path: Path, value: Any
     ) -> None:
-        path = self._write(tmp_path, {"crypto.kms": value})
+        path = self._write(tmp_path, {"crypto.kms.local": value})
         result = _run("from_modules", "--json", "--retention", path)
 
         assert result.exit_code == 2
@@ -691,10 +691,10 @@ class TestRetention:
 
     @pytest.mark.parametrize("value", ["1d", "9999w", "18m", "7y", "indefinite"])
     def test_each_duration_form_is_accepted(self, tmp_path: Path, value: str) -> None:
-        path = self._write(tmp_path, {"crypto.kms": value})
+        path = self._write(tmp_path, {"crypto.kms.local": value})
 
         assert (
-            _one(_inventory("from_modules", "--retention", path), "crypto.kms", "key_wrap")[
+            _one(_inventory("from_modules", "--retention", path), "crypto.kms.local", "key_wrap")[
                 "retention"
             ]
             == value
@@ -703,7 +703,7 @@ class TestRetention:
     @pytest.mark.parametrize(
         "content",
         [
-            f'{{"crypto.kms": "{support.KEY_ID}"',
+            f'{{"crypto.kms.local": "{support.KEY_ID}"',
             f'["{support.KEY_ID}"]',
             None,
             # Nested deeper than the parser recurses.
