@@ -1,6 +1,8 @@
 """HTTP service dep factories."""
 
+from collections.abc import Callable, Mapping
 from typing import final
+from uuid import UUID
 
 import attrs
 
@@ -9,7 +11,7 @@ from forze.application.contracts.http import (
     HttpServiceDepPort,
     HttpServiceSpec,
 )
-from forze.application.contracts.secrets import SecretsDepKey
+from forze.application.contracts.secrets import SecretRef, SecretsDepKey
 from forze.application.contracts.transport import TransportGuard, transport_guard_of
 from forze.application.execution import ExecutionContext
 from forze.base.exceptions import exc
@@ -63,29 +65,7 @@ class ConfigurableHttpService(HttpServiceDepPort):
             return dep_client
 
         if self.config.secret_ref_for_tenant is not None:
-            guard = transport_guard_of(ctx.deps)
-            routed = self._service_routed.get(guard)
-
-            if routed is None:
-                routed = self._service_routed.setdefault(
-                    guard,
-                    RoutedHttpClient(
-                        secrets=ctx.deps.provide(SecretsDepKey),
-                        secret_ref_for_tenant=self.config.secret_ref_for_tenant,
-                        tenant_provider=ctx.inv_ctx.get_tenant,
-                        backend=f"http.{spec.name}",
-                        # A tenant-routed service learns its URL from each tenant's secret, so
-                        # the config's own cleartext check never sees one. The declaration
-                        # travels with the client instead, and the check runs per tenant.
-                        egress_sensitive=self.config.egress_sensitive,
-                        # One routed client per service, so its tenants' legs carry the
-                        # service's target, which an existing exemption already names.
-                        transport_guard=guard,
-                        transport_target=f"http_service:{spec.name}",
-                    ),
-                )
-
-            return routed
+            return self._routed_client(ctx, str(spec.name), self.config.secret_ref_for_tenant)
 
         if isinstance(dep_client, RoutedHttpClient):
             return dep_client
@@ -94,6 +74,65 @@ class ConfigurableHttpService(HttpServiceDepPort):
             "tenant_aware HTTP service requires secret_ref_for_tenant on the service "
             "config or a RoutedHttpClient registered at HttpClientDepKey",
         )
+
+    # ....................... #
+
+    def _routed_client(
+        self,
+        ctx: ExecutionContext,
+        name: str,
+        secret_ref_for_tenant: Callable[[UUID], SecretRef] | Mapping[UUID, SecretRef],
+    ) -> RoutedHttpClient:
+        guard = transport_guard_of(ctx.deps)
+        routed = self._service_routed.get(guard)
+
+        if routed is None:
+            routed = self._service_routed.setdefault(
+                guard,
+                RoutedHttpClient(
+                    secrets=ctx.deps.provide(SecretsDepKey),
+                    secret_ref_for_tenant=secret_ref_for_tenant,
+                    tenant_provider=ctx.inv_ctx.get_tenant,
+                    backend=f"http.{name}",
+                    # A tenant-routed service learns its URL from each tenant's secret, so
+                    # the config's own cleartext check never sees one. The declaration
+                    # travels with the client instead, and the check runs per tenant.
+                    egress_sensitive=self.config.egress_sensitive,
+                    # One routed client per service, so its tenants' legs carry the
+                    # service's target, which an existing exemption already names.
+                    transport_guard=guard,
+                    transport_target=f"http_service:{name}",
+                ),
+            )
+
+        return routed
+
+    # ....................... #
+
+    async def startup(self, ctx: ExecutionContext, name: str) -> None:
+        """Start the tenant-routed client for the guard of *ctx*, building it if no call has.
+
+        A service without ``secret_ref_for_tenant`` builds no client, so there is nothing to start.
+
+        :param ctx: The runtime's context, whose guard selects the client.
+        :param name: The service's name, the route this factory is registered under.
+        """
+
+        if self.config.secret_ref_for_tenant is not None:
+            await self._routed_client(ctx, name, self.config.secret_ref_for_tenant).startup()
+
+    async def close(self, ctx: ExecutionContext) -> None:
+        """Close the tenant-routed client for the guard of *ctx*, if one was built.
+
+        A client another runtime's guard selects stays open until that runtime shuts down.
+
+        :param ctx: The runtime's context, whose guard selects the client.
+        """
+
+        routed = self._service_routed.get(transport_guard_of(ctx.deps))
+
+        if routed is not None:
+            await routed.close()
 
 
 # ....................... #

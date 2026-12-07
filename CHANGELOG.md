@@ -109,6 +109,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **The Vault client honours `VaultConfig.verify`,** verifying against a CA bundle path when given one and skipping verification for `False`.
 
+- **A tenant-aware HTTP service with its own `secret_ref_for_tenant` works from its first call:** `HttpDepsModule` starts its tenant client with the runtime and closes it at shutdown.
+
 ### Security
 
 - **`LocalAsymmetricSigner` refuses an RSA key under 2048 bits,** raising `configuration` when it is built.
