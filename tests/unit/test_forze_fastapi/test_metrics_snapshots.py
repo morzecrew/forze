@@ -349,10 +349,10 @@ class TestWriter:
         directory = tmp_path / "snaps"
         other = tmp_path / "other"
         other.mkdir(mode=0o700)
+        # A long ttl: a runner that stalls the loop past a short one would leave no fresh
+        # snapshot to serve, and freshness is not what this test checks.
         snapshots = MetricsSnapshots(
-            directory=directory,
-            interval=timedelta(milliseconds=50),
-            ttl=timedelta(milliseconds=150),
+            directory=directory, interval=timedelta(milliseconds=50), ttl=TTL
         )
 
         async with build_runtime(lifecycle_steps=snapshots.writer_step(reader)).scope():
@@ -361,9 +361,15 @@ class TestWriter:
             directory.rename(tmp_path / "moved")
             directory.symlink_to(other)
             hits.add(1)
-            await asyncio.sleep(0.25)
 
-            status, body = snapshots.union()
+            # Until a write after the swap is served, not for a fixed time.
+            for _ in range(250):
+                status, body = snapshots.union()
+
+                if status == 200 and _families(body)["forze_test_hits"][0][2] == 2.0:
+                    break
+
+                await asyncio.sleep(0.02)
 
         assert list(other.iterdir()) == [], "nothing went through the swapped path"
         assert len(list((tmp_path / "moved").glob("*.prom"))) == 1
