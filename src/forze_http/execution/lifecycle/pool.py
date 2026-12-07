@@ -1,6 +1,6 @@
 """Lifecycle hooks for httpx client initialization and shutdown."""
 
-from typing import Any, cast, final
+from typing import Any, final
 
 import attrs
 from pydantic import SecretStr
@@ -12,6 +12,7 @@ from forze.application.execution import ExecutionContext
 from forze.application.execution.lifecycle.builtin import (
     ClientShutdownHook,
 )
+from forze.base.exceptions import exc
 from forze.base.serialization.pydantic import pydantic_secret_converter
 from forze_http.execution.deps.keys import HttpClientDepKey
 from forze_http.kernel.client import HttpClient, HttpConfig
@@ -42,7 +43,15 @@ class HttpStartupHook(LifecycleHook):
     # ....................... #
 
     async def __call__(self, ctx: ExecutionContext) -> None:
-        client = cast(HttpClient, ctx.deps.provide(HttpClientDepKey))
+        client = ctx.deps.provide(HttpClientDepKey)
+
+        if not isinstance(client, HttpClient):
+            raise exc.configuration(
+                f"http_lifecycle_step starts an HttpClient, but HttpClientDepKey holds a "
+                f"{type(client).__name__}; start a RoutedHttpClient with "
+                "routed_client_lifecycle_step from forze.application.execution.lifecycle.builtin",
+            )
+
         headers = dict(self.default_headers)
 
         if self.auth_token is not None:

@@ -109,6 +109,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **The Vault client honours `VaultConfig.verify`,** verifying against a CA bundle path when given one and skipping verification for `False`.
 
+- **`http_lifecycle_step` refuses a client other than `HttpClient` with `configuration`** at startup, naming `routed_client_lifecycle_step`, which starts a `RoutedHttpClient`.
+
 ### Security
 
 - **`LocalAsymmetricSigner` refuses an RSA key under 2048 bits,** raising `configuration` when it is built.
