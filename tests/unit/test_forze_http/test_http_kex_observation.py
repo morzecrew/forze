@@ -197,6 +197,26 @@ class TestTheObservation:
         assert new.observe.call_count == 1
         await client.aclose()
 
+    async def test_a_guard_brought_later_hears_an_open_connection_as_of_its_first_response(
+        self,
+    ) -> None:
+        old, new = MagicMock(), MagicMock()
+        stream = _Stream(_Tls())
+        client = await _opened(old, stream, stream)
+        first = datetime(2026, 1, 1, tzinfo=UTC)
+        clock = FrozenTimeSource(instant=first)
+
+        with bind_time_source(clock):
+            await client.request("GET", "/")
+            clock.instant += timedelta(minutes=5)
+            await client.initialize(
+                transport_guard=TransportGuard(evidence=new), transport_target="test_pkg:api"
+            )
+            await client.request("GET", "/")
+
+        assert new.observe.call_args.kwargs["at"] == first
+        await client.aclose()
+
 
 class TestWhereNothingIsReported:
     async def test_a_runtime_that_cannot_read_the_group_adds_no_hook(

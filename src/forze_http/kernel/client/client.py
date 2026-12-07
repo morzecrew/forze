@@ -523,7 +523,10 @@ class HttpClient(HttpClientPort):
         # What the open connections showed the old guard is reported to this one instead.
         if guard is not self.__guard:
             self.__guard.forget(id(self))
-            self.__seen = WeakKeyDictionary()
+
+            # Each keeps when it was first seen, so the new guard hears no old handshake as new.
+            for _, reported in self.__seen.values():
+                reported.clear()
 
         self.__guard = guard
         self.__target = target
