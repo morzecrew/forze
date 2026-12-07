@@ -20332,3 +20332,24 @@ That review raised two more defects, which change no decision, so they have no e
   Firestore refuses more than 30, so a pass missing more than 30 ids failed after its walk. The
   lists now hold 30 ids. A user filter of its own with `$in` or `$or` can still exceed
   Firestore's 30 disjunctions when combined with one.
+
+## D-1118 — Correction to D-1109: the second census cannot show a quarantined row
+
+- **Corrects:** D-1109, which said "`reencrypt` run inside `observe_envelopes()` counts every row
+  it opens, the quarantine included", and whose proposed row had an operator run `reencrypt`
+  twice under `observe_envelopes()` and read the second census. D-1109 stays as written.
+- **Found:** a row that does not open is moved into the store's quarantine. `reencrypt` and
+  `compact` walk only the live rows (`SeriesEngine.reencrypt` reads `self.rows.rows`), so no
+  later pass opens a quarantined row. The second census can be clean while rows sit in the
+  quarantine. Each report's `quarantined` counts only the rows its own pass moved, so rows moved
+  by earlier runs show in none of the two reports either.
+- **Built:** no code. The encryption page now says to require `quarantined == 0` in the report of
+  every `compact` and `reencrypt` run on the series, earlier runs included.
+- **Evidence:** `test_envelope_census.py::test_a_second_series_sweep_does_not_see_a_row_the_first_quarantined`:
+  one tampered row; the first pass reports `quarantined == 1`, the second reports 0, and its
+  census counts the three live rows, all on target, while the row stays in the quarantine.
+- **Class:** `discovery`.
+- **Proposed row:** "A series verify waits for a read-all-rows path on the series admin port.
+  Until then an operator runs `reencrypt` twice under `observe_envelopes()`, reads the second
+  census, and requires `quarantined == 0` in every `compact` and `reencrypt` report since the
+  series began. The censuses alone cannot show a quarantined row."

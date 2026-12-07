@@ -476,7 +476,10 @@ print(census.envelopes, census.plaintext)
 A searchable value names no suite or key, so a verify says nothing about the key it was
 indexed under; it counts only a searchable value left in plaintext. There is no verify for a
 series; wrap its `reencrypt` in
-`observe_envelopes()` as above.
+`observe_envelopes()` as above. A row that does not open is moved into the store's
+quarantine, and no later pass reads it, so a clean census does not show it. Also require
+`quarantined` to be zero in the report of every `compact` and `reencrypt` run on the series,
+earlier runs included: each counts only the rows its own pass moved.
 
 ## Declaring a minimum
 

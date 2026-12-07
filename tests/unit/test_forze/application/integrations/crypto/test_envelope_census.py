@@ -358,6 +358,42 @@ async def test_a_series_sweep_counts_every_row_it_opens() -> None:
     assert not census.synthetic
 
 
+async def test_a_second_series_sweep_does_not_see_a_row_the_first_quarantined() -> None:
+    """A row that does not open is moved aside, and no later pass reads it: the second census is
+    clean while the row sits in the quarantine. Only the first report's count shows it."""
+
+    state = MockState()
+    kms = LockableKeyManagement()
+    kms.unlock({"k1": bytes(32)})
+    ctx = context_from_modules(
+        MockDepsModule(state=state),
+        CryptoDepsModule(kms=kms, directory=StaticKeyDirectory(KeyRef(key_id="k1"))),
+    )
+    series = series_engine(
+        ctx, SeriesSpec(name="load"), MockSeriesRows(state_store=state, name="load")
+    )
+    start = datetime(2026, 11, 1, tzinfo=UTC)
+
+    for second in range(3):
+        await series.append(start.replace(second=second), {"a": 1.0})
+
+    rows = state.series_rows["load"]
+    tampered = max(rows)
+    rows[tampered] = rows[tampered][:-1] + bytes([rows[tampered][-1] ^ 1])
+
+    first = await series.reencrypt()
+
+    with observe_envelopes() as census:
+        second = await series.reencrypt()
+
+    assert (first.quarantined, second.quarantined) == (1, 0)
+    assert census.envelopes == {
+        CensusEntry(surface="load", suite=WHOLE, key_id="k1", key_version="v1"): 3
+    }
+    assert not census.plaintext
+    assert len(state.series_quarantine["load"]) == 1
+
+
 async def test_the_sealed_sqlite_gateway_counts_every_row_it_opens(tmp_path: Path) -> None:
     from tests.unit.test_forze_sqlite.test_sqlite_documents import ThingCreate, _spec
 
