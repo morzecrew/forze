@@ -3,6 +3,7 @@ connection, under the target of the service it reached, and forgets it when it c
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -11,6 +12,7 @@ import httpx
 import pytest
 
 from forze.application.contracts.transport import TransportGuard
+from forze.base.primitives import FrozenTimeSource, bind_time_source
 from forze_http.kernel.client import client as client_module
 from forze_http.kernel.client.client import HttpClient
 
@@ -114,6 +116,28 @@ class TestTheObservation:
             id(client),
             ("billing.example.com", 8443),
         )
+        await client.aclose()
+
+    async def test_a_connection_two_targets_share_reaches_each_as_of_its_handshake(
+        self,
+    ) -> None:
+        evidence = MagicMock()
+        stream = _Stream(_Tls())
+        client = await _opened(evidence, stream, stream, stream)
+        client.admit_service("https://api.example.com/b", target="http_service:b")
+        handshake = datetime(2026, 1, 1, tzinfo=UTC)
+        clock = FrozenTimeSource(instant=handshake)
+
+        with bind_time_source(clock):
+            await client.request("GET", "/v1/items")
+            clock.instant += timedelta(minutes=5)
+            await client.request("GET", "https://api.example.com/b/items")
+            await client.request("GET", "https://api.example.com/b/items")
+
+        calls = evidence.observe.call_args_list
+
+        assert [call.args[0] for call in calls] == ["test_pkg:api", "http_service:b"]
+        assert [call.kwargs["at"] for call in calls] == [handshake, handshake]
         await client.aclose()
 
     async def test_a_response_with_no_tls_reports_nothing(self) -> None:

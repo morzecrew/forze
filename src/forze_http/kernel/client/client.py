@@ -3,9 +3,10 @@
 import zlib
 from collections.abc import AsyncGenerator, AsyncIterator, Iterator, Mapping
 from contextlib import asynccontextmanager, contextmanager
+from datetime import datetime
 from typing import Any, Final, cast, final
 from urllib.parse import SplitResult, unquote, urlsplit, urlunsplit
-from weakref import WeakSet
+from weakref import WeakKeyDictionary
 
 from forze_http._compat import require_http
 
@@ -25,7 +26,7 @@ from forze.application.contracts.transport import (
 )
 from forze.base.exceptions import exc
 from forze.base.exceptions._utils import reraise_mapped
-from forze.base.primitives import GuardedLifecycle, JsonDict
+from forze.base.primitives import GuardedLifecycle, JsonDict, utcnow
 
 from .._logger import logger
 from .cleartext import is_absolute_url
@@ -340,8 +341,11 @@ class HttpClient(HttpClientPort):
     """Each declared service's base URL and target, judged when the client opens."""
     __observing: bool = attrs.field(default=False, init=False)
     """Whether the open client reports each new connection's key exchange to its guard."""
-    __seen: "WeakSet[object]" = attrs.field(factory=WeakSet, init=False)
-    """Connections whose key exchange was reported: a pooled one is reported once."""
+    __seen: "WeakKeyDictionary[object, tuple[datetime, set[str]]]" = attrs.field(
+        factory=WeakKeyDictionary, init=False
+    )
+    """Each connection's first response and the targets it was reported to: a pooled one is
+    reported once to each, as of then."""
 
     # ....................... #
 
@@ -519,7 +523,7 @@ class HttpClient(HttpClientPort):
         # What the open connections showed the old guard is reported to this one instead.
         if guard is not self.__guard:
             self.__guard.forget(id(self))
-            self.__seen = WeakSet()
+            self.__seen = WeakKeyDictionary()
 
         self.__guard = guard
         self.__target = target
@@ -551,20 +555,14 @@ class HttpClient(HttpClientPort):
             return
 
         try:
-            if stream in self.__seen:
-                return
+            seen = self.__seen.get(stream)
 
-            self.__seen.add(stream)
+            if seen is None:
+                seen = self.__seen[stream] = (utcnow(), set())
 
         # An injected transport's stream that cannot be weakly referenced, or hashed, is not
         # observed.
         except TypeError:
-            return
-
-        tls = read("ssl_object")
-        evidence = self.__guard.evidence
-
-        if tls is None or evidence is None:
             return
 
         url = response.request.url
@@ -572,7 +570,20 @@ class HttpClient(HttpClientPort):
             (name for base, name in self.__services if _is_under(str(url), base)),
             self.__target,
         )
-        evidence.observe(target, id(self), (url.host, url.port or 443), tls)
+        handshake, reported = seen
+
+        # Services under one host share its pooled connections: each target hears of one once.
+        if target in reported:
+            return
+
+        reported.add(target)
+        tls = read("ssl_object")
+        evidence = self.__guard.evidence
+
+        if tls is None or evidence is None:
+            return
+
+        evidence.observe(target, id(self), (url.host, url.port or 443), tls, at=handshake)
 
     def __admit(self, url: str, target: str) -> None:
         self.__guard.admit(self.__leg(url, target))
@@ -654,7 +665,7 @@ class HttpClient(HttpClientPort):
             # What its connections showed goes with them.
             self.__guard.forget(id(self))
             self.__observing = False
-            self.__seen = WeakSet()
+            self.__seen = WeakKeyDictionary()
             # Opened again, it holds no guard but one a call then brings.
             self.__guard = DEFAULT_TRANSPORT_GUARD
             logger.trace("HTTP client closed")

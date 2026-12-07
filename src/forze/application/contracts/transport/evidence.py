@@ -229,7 +229,13 @@ class TransportEvidence:
     # ....................... #
 
     def observe(
-        self, target: str, owner: Hashable, origin: Origin, tls: ssl.SSLObject | ssl.SSLSocket
+        self,
+        target: str,
+        owner: Hashable,
+        origin: Origin,
+        tls: ssl.SSLObject | ssl.SSLSocket,
+        *,
+        at: datetime | None = None,
     ) -> None:
         """Record what a connection the driver just opened negotiated, as its own source.
 
@@ -241,9 +247,11 @@ class TransportEvidence:
         :param owner: The client that opened it, kept in memory only.
         :param origin: The connection's host and port.
         :param tls: The connection, after its handshake.
+        :param at: When the driver first showed it; now by default. A connection reported to a
+            second target keeps the time it was first seen, so its evidence is not renewed.
         """
 
-        observation = handshake_observation(tls, at=utcnow())
+        observation = handshake_observation(tls, at=utcnow() if at is None else at)
 
         with self._lock:
             entry = self._targets.get(target)
