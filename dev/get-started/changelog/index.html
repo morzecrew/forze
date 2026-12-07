@@ -12239,6 +12239,12 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 <li>
 <p><strong>The Vault client honours <code>VaultConfig.verify</code>,</strong> verifying against a CA bundle path when given one and skipping verification for <code>False</code>.</p>
 </li>
+<li>
+<p><strong><code>http_lifecycle_step</code> refuses a client other than <code>HttpClient</code> with <code>configuration</code></strong> at startup, naming <code>routed_client_lifecycle_step</code>, which starts a <code>RoutedHttpClient</code>.</p>
+</li>
+<li>
+<p><strong>A tenant-aware HTTP service with its own <code>secret_ref_for_tenant</code> works from its first call:</strong> <code>HttpDepsModule</code> starts its tenant client with the runtime and closes it at shutdown.</p>
+</li>
 </ul>
 <h3 id="security">Security<a class="headerlink" href="#security" title="Permanent link">&para;</a></h3>
 <ul>

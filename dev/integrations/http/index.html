@@ -7179,7 +7179,10 @@ and call it from handlers through the context, never touching httpx directly.</p
 
 <span class="n">http</span> <span class="o">=</span> <span class="n">HttpClient</span><span class="p">()</span>
 </code></pre></div>
-<p><code>RoutedHttpClient</code> resolves per-tenant base URLs and credentials from secrets.</p>
+<p><code>RoutedHttpClient</code> resolves per-tenant base URLs and credentials from secrets. Start one
+registered at <code>HttpClientDepKey</code> with <code>routed_client_lifecycle_step</code> from
+<code>forze.application.execution.lifecycle.builtin</code>: <code>http_lifecycle_step</code> starts an <code>HttpClient</code>
+only, and refuses any other client.</p>
 <h3 id="settings">Settings<a class="headerlink" href="#settings" title="Permanent link">&para;</a></h3>
 <p><code>HttpSettings</code> holds the base URL, bearer token, default headers and the response cap —
 see <a href="../#connection-settings">connection settings</a>. The cap (<code>max_response_bytes</code>)
