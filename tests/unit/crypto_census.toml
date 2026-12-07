@@ -247,10 +247,10 @@ note = "Never the OpenSSL a cryptography wheel bundles."
 
 [[site]]
 path = "src/forze/application/contracts/transport/evidence.py"
-function = "TransportEvidence.admitted"
+function = "TransportEvidence._probe"
 primitives = ["ssl.SSLError"]
 purpose = "transport"
-algorithm = "builds the probe's context through TransportPolicy.client_context(groups=...); a CA file that cannot be loaded records the leg as not verified instead of raising"
+algorithm = "builds the probe's context through TransportPolicy.client_context(groups=...) when the source has none; a CA file that cannot be loaded records the leg as not verified instead of raising, and renewal builds it again"
 strength = "n/a: classifies a context that could not be built"
 protocol_fixed = false
 owner = "forze"

@@ -7,6 +7,7 @@ evidence ledger, folded from every source that observed it, the least favourable
 """
 
 import contextvars
+import functools
 import socket
 import ssl
 import threading
@@ -113,8 +114,10 @@ def probe_handshake(
 @attrs.define(slots=True, kw_only=True, eq=False)
 class _Source:
     observation: KexObservation | None = None
+    build: Callable[[], ssl.SSLContext] | None = None
+    """Builds the probe's context, for a source a probe renews."""
     context: ssl.SSLContext | None = None
-    """The probe's context, for a source a probe renews."""
+    """The context it built, which each probe of the source reuses."""
     host: str = ""
     port: int = 0
     probing: bool = False
@@ -214,16 +217,10 @@ class TransportEvidence:
                 self._refold(leg.target, target)
                 return
 
-            try:
-                context = transport.client_context(groups=self._groups(leg.target, target.scope))
-
-            # A CA file that cannot be read settles nothing here; the leg's own client reports it.
-            except (OSError, ssl.SSLError):
-                target.sources[key] = _Source(observation=_unsettled())
-                self._refold(leg.target, target)
-                return
-
-            source = target.sources[key] = _Source(context=context, host=leg.host, port=leg.port)
+            build = functools.partial(
+                transport.client_context, groups=self._groups(leg.target, target.scope)
+            )
+            source = target.sources[key] = _Source(build=build, host=leg.host, port=leg.port)
             self._probe(leg.target, key, source)
 
     # ....................... #
@@ -329,7 +326,7 @@ class TransportEvidence:
                     ):
                         continue
 
-                    if source.context is None:
+                    if source.build is None:
                         source.observation = attrs.evolve(observation, observed_at=now)
                         renewed = True
 
@@ -393,8 +390,18 @@ class TransportEvidence:
     def _probe(self, target: str, key: _SourceKey, source: _Source) -> None:
         """Probe *source* in a thread of its own, which no event loop or caller waits for."""
 
-        if source.context is None:
+        if source.build is None:
             return
+
+        if source.context is None:
+            try:
+                source.context = source.build()
+
+            # A CA file that cannot be read settles nothing until renewal builds it again; the
+            # leg's own client reports it.
+            except (OSError, ssl.SSLError):
+                self._unsettle(target, source)
+                return
 
         source.probing = True
         thread = threading.Thread(
@@ -405,6 +412,12 @@ class TransportEvidence:
         )
         self._threads.add(thread)
         thread.start()
+
+    def _unsettle(self, name: str, source: _Source) -> None:
+        source.observation = _unsettled()
+
+        if (target := self._targets.get(name)) is not None:
+            self._refold(name, target)
 
     def _run_probe(
         self, target: str, key: _SourceKey, source: _Source, context: ssl.SSLContext

@@ -689,6 +689,22 @@ class TestTheProbe:
 
         assert (record.verification, record.limitations) == ("not_run", {"not_verified"})
 
+    def test_a_context_that_could_not_be_built_is_built_again_on_renewal(self, pki: Pki) -> None:
+        evidence, _ = _evidence()
+        transport = _probe_policy(pki)
+        built = transport.client_context.side_effect
+        transport.client_context.side_effect = [FileNotFoundError("ca.pem"), built()]
+
+        with TlsPeer(mode="good", pki=pki) as peer:
+            leg = _leg(host="localhost", port=peer.port)
+            evidence.admitted(leg, transport)
+
+            with bind_time_source(FrozenTimeSource(datetime.now(UTC) + TTL)):
+                evidence.reprobe_due()
+                wait_for_probes(evidence)
+
+        assert peer.accepts == 1
+
     def test_it_is_renewed_by_probing_again(self, pki: Pki) -> None:
         evidence, _ = _evidence()
 
