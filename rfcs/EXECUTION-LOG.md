@@ -19798,3 +19798,9 @@ suite that was already checked; that would undo D-1058's ordering for the open.
   framing to the cache key, or key by suite id.
 - **Built:** unchanged.
 - **Class:** `drift` in the log's own reasoning, not in the code.
+
+## Close-out: drift total
+
+**Drift count: 5.** There are thirteen entries, D-1050 to D-1062. The first close-out counted 2
+over D-1050 to D-1059, and D-1060 made it 3. The two corrections, D-1061 and D-1062, are `drift` in
+the log's own reasoning, not in the code, which brings the total to 5.
