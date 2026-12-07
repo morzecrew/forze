@@ -64,7 +64,8 @@ _REFUSED: Final = frozenset(
 """Handshake failures that mean the peer accepts none of the groups offered, or no TLS 1.3."""
 
 Origin = tuple[str, int | None]
-_SourceKey = tuple[Hashable, str, Origin]
+_SourceKey = tuple[Hashable, ...]
+"""``(owner, kind, origin)``, and for a connection its outcome after them."""
 
 # ....................... #
 
@@ -232,6 +233,10 @@ class TransportEvidence:
     ) -> None:
         """Record what a connection the driver just opened negotiated, as its own source.
 
+        One owner's connections to one origin keep one observation per outcome, so a later
+        handshake never hides a weaker one observed within the evidence TTL; those it outlived
+        are dropped.
+
         :param target: The leg's target.
         :param owner: The client that opened it, kept in memory only.
         :param origin: The connection's host and port.
@@ -246,13 +251,25 @@ class TransportEvidence:
             if entry is None:
                 return
 
-            key: _SourceKey = (owner, "connection", origin)
-
-            if key not in entry.sources and not self._room(entry, origin):
+            if not self._room(entry, origin):
                 self._refold(target, entry)
                 return
 
-            entry.sources[key] = _Source(observation=observation)
+            source: _SourceKey = (owner, "connection", origin)
+            ttl = self.policy.evidence_ttl
+
+            for key, held in list(entry.sources.items()):
+                seen = held.observation
+
+                if (
+                    key[:3] == source
+                    and seen is not None
+                    and seen.observed_at + ttl <= observation.observed_at
+                ):
+                    del entry.sources[key]
+
+            outcome = (observation.verification, observation.negotiated, observation.limitations)
+            entry.sources[(*source, outcome)] = _Source(observation=observation)
             self._refold(target, entry)
 
     # ....................... #

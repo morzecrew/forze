@@ -466,6 +466,27 @@ class TestTheFold:
 
         assert ledger.current(target, CryptoPurpose.TRANSPORT) is None
 
+    def test_a_later_handshake_does_not_hide_a_weaker_one_within_the_ttl(self) -> None:
+        evidence, ledger, target = self._seeded()
+
+        evidence.observe(target, "client", ("h", 443), _Tls(negotiated="x25519"))  # type: ignore[arg-type]
+        evidence.observe(target, "client", ("h", 443), _Tls())  # type: ignore[arg-type]
+        record = _record(ledger, target)
+
+        assert record.observed_suites == {SuiteId("x25519"): 1, HYBRID: 1}
+        assert {f.status for f in assess(evidence.policy, (record,), now=NOW).findings} == {"fail"}
+
+    def test_a_handshake_after_the_ttl_replaces_the_ones_its_connection_outlived(self) -> None:
+        evidence, ledger, target = self._seeded()
+        evidence.observe(target, "client", ("h", 443), _Tls(negotiated="x25519"))  # type: ignore[arg-type]
+
+        with bind_time_source(FrozenTimeSource(NOW + TTL)):
+            evidence.observe(target, "client", ("h", 443), _Tls())  # type: ignore[arg-type]
+            record = _record(ledger, target)
+
+        # The deployment leg's own source, now expired, and the new handshake.
+        assert sum(int(record.parameters[k]) for k in _COUNTS) == 2
+
     def test_forgetting_a_client_leaves_the_targets_it_never_reached(self) -> None:
         evidence, ledger, reached = self._seeded()
         evidence.observe(reached, "client", ("h", 443), _Tls())  # type: ignore[arg-type]

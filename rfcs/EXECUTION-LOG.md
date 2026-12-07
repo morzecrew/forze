@@ -19862,7 +19862,7 @@ The first pass caught twelve. Three needed a test:
 
 Each now fails its test.
 
-**Drift count: 0.** There are thirteen entries, D-1150 to D-1162: eight `spec-gap` and five
+**Drift count: 0.** There are fourteen entries, D-1150 to D-1163: nine `spec-gap` and five
 `discovery`. No `LOCKED` row is departed from.
 
 ## D-1150 — Evidence is recorded only where the runtime binds a guard and a ledger
@@ -20125,6 +20125,29 @@ Each now fails its test.
   P2 revisits it: there, an enforced leg refuses on an expired record, and on a frozen host its
   record will expire between invocations."
 
+## D-1163 — One client's connections to one origin keep one observation per outcome
+
+- **Touches:** §5.2. Read literally, "keeps each source's latest observation" conflicts with
+  "the least favourable fact wins" and "an accepted probe never hides a classical group a
+  response observed". D-1161's connection key is amended here.
+- **Built:**
+  - Before: a connection's key was `(client, "connection", origin)`. A later hybrid handshake
+    from the same client to the same origin replaced an earlier classical one, so the
+    downgrade left the fold at once.
+  - Now the key adds the observation's outcome (verification, group, limitations). Every
+    distinct outcome seen within the evidence TTL stays, so the fold still judges the weakest.
+  - A new handshake from that client to that origin drops the outcomes it outlived. That is
+    the source "recording again" in §5.2's sense, so an expired downgrade does not cap the
+    record for the client's lifetime.
+  - Counts in `parameters` count these outcome sources, not connections. A probe and a
+    deployment leg keep one source each, as before.
+- **Evidence:** `test_transport_kex.py::TestTheFold::test_a_later_handshake_does_not_hide_a_weaker_one_within_the_ttl`
+  (red before the change), `::test_a_handshake_after_the_ttl_replaces_the_ones_its_connection_outlived`.
+- **Class:** `spec-gap`: two sentences of §5.2 disagree within one source, and the fold rule
+  governs.
+- **Proposed row:** "A client's connections to one origin are folded by outcome: no later
+  handshake hides a weaker one observed within the evidence TTL."
+
 ## Close-out: `LOCKED` rows
 
 - **RFC 0112 row 1, honored.** No leg passes `transport.kex` in P1. Every observation is
@@ -20155,4 +20178,4 @@ Each now fails its test.
 
 ## Close-out: drift total
 
-**Drift count: 0.** Thirteen entries, D-1150 to D-1162: eight `spec-gap` and five `discovery`.
+**Drift count: 0.** Fourteen entries, D-1150 to D-1163: nine `spec-gap` and five `discovery`.
