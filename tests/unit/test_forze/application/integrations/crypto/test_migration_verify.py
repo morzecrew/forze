@@ -28,6 +28,7 @@ from tests.support.crypto_migration_conformance import (
     SPEC_NAME,
     WHOLE,
     PersonCreate,
+    PersonUpdate,
     mock_documents,
     to_update,
 )
@@ -169,6 +170,30 @@ class TestEachCheckAlone:
 
         assert report.passed
         assert (report.read, report.new, report.gone) == (4, 1, 1)
+
+    async def test_a_row_that_leaves_the_filter_before_it_is_read_is_unread(self) -> None:
+        """It still exists and was never verified: unread, not gone."""
+
+        state, people = await _migrated()
+        moved = max(_rows(state))
+
+        class _Moving:
+            def __getattr__(self, name: str) -> Any:
+                return getattr(people, name)
+
+            async def find_stream(self, *args: Any, **kwargs: Any) -> AsyncIterator[Any]:
+                current = await people.get(moved)
+                await people.update(moved, current.rev, PersonUpdate(secret="moved"))
+
+                async for batch in people.find_stream(*args, **kwargs):
+                    yield batch
+
+        report = await verify_documents(
+            _Moving(), suites={WHOLE}, key=NEW, filters={"$values": {"rev": 2}}
+        )
+
+        assert report.failures == ("unread",)
+        assert (report.gone, report.unread) == (0, (str(moved),))
 
     async def test_a_surface_with_no_census_hook_fails(self) -> None:
         state = MockState()

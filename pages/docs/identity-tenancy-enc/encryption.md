@@ -446,7 +446,8 @@ The report passes only when no check in `failures` failed:
 | `no_census_hook` | items were read but the surface reports nothing it opens: an unencrypted spec, or a store with no cipher |
 
 Rows deleted while it runs count in `gone`, and rows created while it runs count in `new`
-when the walk reaches them; neither fails it. Its promise covers the rows present when it
+when the walk reaches them; neither fails it. A row that leaves `filters` before the walk
+reads it still exists, so it counts in `unread`. Its promise covers the rows present when it
 starts: a row created behind the walk's position is not read, and a row changed after the
 walk read it is judged as it was read. So a writer still sealing under the old key while a
 verify runs can leave rows under that key that the report does not show: move every writer

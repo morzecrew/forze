@@ -1052,9 +1052,8 @@ async def verify_documents(
     for chunk in batched(sorted(start), _PRESENCE_BATCH, strict=False):
         present: QueryFilterExpression = {"$values": {ID_FIELD: {"$in": list(chunk)}}}  # type: ignore[valid-type]
 
-        async for rows in query.project_stream(
-            [ID_FIELD], present if filters is None else {"$and": [filters, present]}
-        ):
+        # By id alone: a row that has left the filter still exists, and was never verified.
+        async for rows in query.project_stream([ID_FIELD], present):
             unread.extend(str(_uuid(row[ID_FIELD])) for row in rows)
 
     return VerifyReport(
