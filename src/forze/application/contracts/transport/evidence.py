@@ -13,7 +13,7 @@ import ssl
 import threading
 from collections import Counter
 from collections.abc import Callable, Hashable
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Final, final
 
 import attrs
@@ -130,6 +130,8 @@ class _Target:
     routed: bool
     sources: dict[_SourceKey, _Source] = attrs.field(factory=dict[_SourceKey, _Source])
     overflow: bool = False
+    lapses_at: datetime | None = None
+    """When its last record lapses, and renewal folds it again."""
 
 
 # ....................... #
@@ -304,25 +306,29 @@ class TransportEvidence:
 
     # ....................... #
 
-    def reprobe_due(self) -> None:
+    def reprobe_due(self) -> timedelta | None:
         """Renew each deployment leg observed more than half the evidence TTL ago: a probed one
-        by probing it again, any other by recording it again. A tenant's leg is not renewed."""
+        by probing it again, any other by recording it again. A tenant's leg is not renewed.
+
+        A record that lapsed while its target still holds sources is folded again, so a source
+        that expired reads as not verified instead of its target vanishing.
+
+        :returns: How long until the next record lapses, or ``None`` while none is held.
+        """
 
         now = utcnow()
         half = self.policy.evidence_ttl / 2
 
         with self._lock:
             for name, target in self._targets.items():
-                if target.routed:
-                    continue
-
                 renewed = False
 
                 for key, source in target.sources.items():
                     observation = source.observation
 
                     if (
-                        key[1] != "leg"
+                        target.routed
+                        or key[1] != "leg"
                         or observation is None
                         or now - observation.observed_at < half
                     ):
@@ -335,8 +341,12 @@ class TransportEvidence:
                     elif not source.probing:
                         self._probe(name, key, source)
 
-                if renewed:
+                if renewed or (target.lapses_at is not None and target.lapses_at <= now):
                     self._refold(name, target)
+
+            lapses = [target.lapses_at for target in self._targets.values() if target.lapses_at]
+
+        return min(lapses) - now if lapses else None
 
     # ....................... #
 
@@ -491,6 +501,7 @@ class TransportEvidence:
             views.append(observation)
 
         if not views:
+            target.lapses_at = None
             return
 
         outcomes = {view.verification for view in views}
@@ -510,6 +521,8 @@ class TransportEvidence:
         if routes := sorted({view.route for view in views if view.route}):
             parameters["route"] = routes[0]
 
+        # The record holds until its first live source expires, and is folded again then.
+        target.lapses_at = min(expiries, default=now + ttl)
         python_ssl = target.implementation == "python-ssl"
 
         if python_ssl and opportunistic():
@@ -542,7 +555,7 @@ class TransportEvidence:
                 else "passed"
             ),
             observed_at=now,
-            expires_at=min(expiries, default=None),
+            expires_at=target.lapses_at,
             limitations=frozenset(limitations),
             parameters=parameters,
         )

@@ -585,15 +585,41 @@ class TestATenantPool:
 
         assert _record(ledger, leg.target).parameters["sources_limited"] == 1
 
-    def test_a_tenant_leg_is_not_renewed(self) -> None:
+    def test_a_tenant_leg_is_not_renewed_and_reads_as_not_verified_once_expired(self) -> None:
         evidence, ledger = _evidence()
         leg = _leg(accepts_context=False)
         evidence.admitted(leg, TransportPolicy(), tenant=("pool", uuid4()))
 
         with bind_time_source(FrozenTimeSource(NOW + TTL)):
             evidence.reprobe_due()
+            record = _record(ledger, leg.target)
 
-            assert ledger.current(leg.target, CryptoPurpose.TRANSPORT) is None
+        # Renewed, it would still read unobservable.
+        assert (record.verification, record.limitations) == ("not_run", {"not_verified"})
+
+    def test_a_record_that_lapses_with_a_source_still_held_is_folded_again(self) -> None:
+        evidence, ledger = _evidence()
+        leg = _leg(accepts_context=False)
+        evidence.admitted(leg, TransportPolicy(), tenant=("pool", uuid4()))
+        second = NOW + timedelta(minutes=14)
+
+        with bind_time_source(FrozenTimeSource(second)):
+            evidence.admitted(leg, TransportPolicy(), tenant=("pool", uuid4()))
+
+        later = NOW + TTL + timedelta(minutes=1)
+
+        with bind_time_source(FrozenTimeSource(later)):
+            lapse = evidence.reprobe_due()
+            record = _record(ledger, leg.target)
+
+        assert "not_verified" in record.limitations
+        assert record.expires_at == second + TTL
+        assert lapse == second + TTL - later
+
+    def test_with_nothing_held_nothing_lapses(self) -> None:
+        evidence, _ = _evidence()
+
+        assert evidence.reprobe_due() is None
 
 
 @pytest.mark.usefixtures("clock")
@@ -837,10 +863,13 @@ class TestTheProbe:
                 # Only the probe is left, and it has not answered yet.
                 evidence.forget("client")
                 during = _record(ledger, leg.target)
+                # Nothing is folded, so nothing lapses for renewal to wake to.
+                lapse = evidence.reprobe_due()
                 release.set()
                 wait_for_probes(evidence)
 
         assert during is before
+        assert lapse is None
 
     def test_a_leg_still_being_probed_is_not_probed_again(self, pki: Pki) -> None:
         evidence, _ = _evidence()

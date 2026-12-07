@@ -490,6 +490,27 @@ class TestKeyExchangeEvidence:
         assert ticks
         assert not control.running
 
+    async def test_its_step_wakes_when_a_record_lapses_before_the_next_tick(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        ticks: list[object] = []
+
+        def due(self: TransportEvidence) -> timedelta:
+            ticks.append(self)
+            return timedelta(milliseconds=5)
+
+        monkeypatch.setattr(TransportEvidence, "reprobe_due", due)
+        # A tick a quarter of a minute apart; the lapses come sooner.
+        runtime = build_runtime(_crypto(timedelta(minutes=1)), posture=_posture())
+        step = runtime.lifecycle.graph.steps[TRANSPORT_REPROBE_STEP]
+        control = step.startup.control  # type: ignore[union-attr]
+
+        async with runtime.scope():
+            await asyncio.sleep(0.1)
+
+        assert len(ticks) > 1
+        assert not control.running
+
     async def test_its_shutdown_waits_for_the_probes_in_flight(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
