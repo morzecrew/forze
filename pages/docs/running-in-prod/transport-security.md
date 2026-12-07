@@ -171,7 +171,7 @@ refuses nothing.
 
 | Runtime | What a leg records |
 |---------|--------------------|
-| Python 3.15 with OpenSSL 3.5 or later | A leg whose driver takes a context forze builds is probed: one handshake on a separate context held to hybrid groups, then closed, with no application bytes written. An accepted probe is `unknown` (`not_enforced`), with the group as the readiness fact. A refused one, or a TLS 1.2 peer, is `fail`. A probe that times out (5 seconds), cannot connect or does not verify is `unknown` (`not_verified`). |
+| Python 3.15 with OpenSSL 3.5 or later | A leg whose driver takes a context forze builds is probed: one handshake on a separate context held to hybrid groups, then closed, with no application bytes written. An accepted probe is `unknown` (`not_enforced`), with the group as the readiness fact. A refused one, or a TLS 1.2 peer, is `fail`. A probe that times out (5 seconds), cannot connect or does not verify is `unknown` (`not_verified`). A probe trusts the policy's `ca_file`, else what the leg's client trusts. |
 | Python 3.13 or 3.14 | `unknown` (`unobservable`): the runtime can neither hold nor read a group. Where its OpenSSL is 3.5 or later, the record's `parameters["runtime"]` is `opportunistic`: the handshake may well be hybrid, and nothing shows it. |
 | Any runtime with OpenSSL before 3.5 | `unknown` (`unobservable`); on 3.15, a classical group an HTTP response shows is still `fail`. |
 
@@ -185,8 +185,8 @@ refuses nothing.
 | A declared local leg | `unknown` (`unobservable`), with `parameters["route"]` set to `local_gateway`. |
 
 A probed leg is probed again once its observation is half the TTL old. A tenant's leg is not:
-once its observation is older than the TTL it no longer counts as evidence, until the pool
-builds the tenant's client again.
+once its observation is older than the TTL, its target's record reads `unknown` (`not_verified`)
+until the pool builds the tenant's client again.
 
 **The path for a leg forze cannot observe** is a local gateway: a sidecar or pooler on loopback
 or a Unix socket, declared as a `LocalLeg` whose `attested_by` names the gateway and how its
