@@ -705,6 +705,31 @@ class TestTheProbe:
 
         assert peer.accepts == 1
 
+    def test_a_probe_that_cannot_start_settles_nothing_and_is_tried_again(
+        self, pki: Pki
+    ) -> None:
+        evidence, ledger = _evidence()
+
+        def refused(self: threading.Thread) -> None:
+            raise RuntimeError("can't start new thread")
+
+        with TlsPeer(mode="good", pki=pki) as peer:
+            leg = _leg(host="localhost", port=peer.port)
+
+            with pytest.MonkeyPatch.context() as patch:
+                patch.setattr(threading.Thread, "start", refused)
+                evidence.admitted(leg, _probe_policy(pki))
+
+            record = _record(ledger, leg.target)
+            wait_for_probes(evidence)
+
+            with bind_time_source(FrozenTimeSource(datetime.now(UTC) + TTL)):
+                evidence.reprobe_due()
+                wait_for_probes(evidence)
+
+        assert (record.verification, record.limitations) == ("not_run", {"not_verified"})
+        assert peer.accepts == 1
+
     def test_it_is_renewed_by_probing_again(self, pki: Pki) -> None:
         evidence, _ = _evidence()
 

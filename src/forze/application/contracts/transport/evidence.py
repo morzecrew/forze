@@ -411,7 +411,16 @@ class TransportEvidence:
             daemon=True,
         )
         self._threads.add(thread)
-        thread.start()
+
+        try:
+            thread.start()
+
+        # A runtime out of threads settles nothing until renewal starts one again; the leg's
+        # client, and its admission, go on.
+        except RuntimeError:
+            self._threads.discard(thread)
+            source.probing = False
+            self._unsettle(target, source)
 
     def _unsettle(self, name: str, source: _Source) -> None:
         source.observation = _unsettled()
