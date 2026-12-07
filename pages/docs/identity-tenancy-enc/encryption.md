@@ -443,7 +443,12 @@ The report passes only when no check in `failures` failed:
 | `unobserved` | an object was read but nothing reported what it held |
 | `no_census_hook` | items were read but the surface reports nothing it opens: an unencrypted spec, or a store with no cipher |
 
-Rows created or deleted while it runs count in `new` and `gone` and do not fail it.
+Rows deleted while it runs count in `gone`, and rows created while it runs count in `new`
+when the walk reaches them; neither fails it. Its promise covers the rows present when it
+starts: a row created behind the walk's position is not read, and a row changed after the
+walk read it is judged as it was read. So a writer still sealing under the old key while a
+verify runs can leave rows under that key that the report does not show: move every writer
+to the new key before the verify that closes a migration.
 `synthetic` is set when the key backend's evidence is synthetic, as the mock's is: a pass
 there says nothing about a real backend. A verify is not resumable; run it again from the
 start.
