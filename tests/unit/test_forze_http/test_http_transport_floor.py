@@ -664,12 +664,13 @@ class TestRoutedTenants:
         spec.name = "ledger"
         enforcing, reporting = _enforcing(), TransportGuard()
 
-        reported = factory._resolve_client(ctx(reporting), spec)
+        reporting_ctx = ctx(reporting)
+        reported = factory._resolve_client(reporting_ctx, spec)
         enforced = factory._resolve_client(ctx(enforcing), spec)
 
         assert isinstance(enforced, RoutedHttpClient)
         assert enforced.transport_guard is enforcing
-        assert factory._resolve_client(ctx(reporting), spec) is reported
+        assert factory._resolve_client(reporting_ctx, spec) is reported
 
     async def test_a_tenant_service_on_the_shared_client_is_judged_under_the_client_s_target(
         self,
