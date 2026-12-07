@@ -372,7 +372,7 @@ await reencrypt_documents(
 | Option | Default | Effect |
 | --- | --- | --- |
 | `after` (documents), `after_key` (objects) | `None` | start past this id or key: the `last` of a stored report |
-| `on_batch` | `None` | awaited with the run's report so far after each batch (`chunk_size` rows, `page_size` objects) |
+| `on_batch` | `None` | awaited with the run's report so far after each batch: the rows one stream chunk returns (`chunk_size`, which the store clamps to its stream bounds, at least 10 rows), or `page_size` objects |
 | `isolate` | `False` | go on past an item that does not open, or still conflicts after `max_conflict_retries`, instead of stopping the pass |
 | `max_conflict_retries` | `0` documents, `1` objects | re-read and retry an item a concurrent write changed |
 | `read_back` | `False` | read each rewritten item back and compare it with what was read |
