@@ -12,7 +12,12 @@ from forze.application.contracts.deps import Deps
 from forze.application.contracts.http import HttpServiceDepKey
 from forze.application.contracts.secrets import SecretRef, SecretsDepKey
 from forze.application.contracts.tenancy.value_objects import TenantIdentity
-from forze.application.execution import ExecutionRuntime, ProductionPosture, build_runtime
+from forze.application.execution import (
+    ExecutionContext,
+    ExecutionRuntime,
+    ProductionPosture,
+    build_runtime,
+)
 from forze.application.integrations.http import build_http_service_spec
 from forze.application.integrations.http.descriptors import BaseHttpIntegration, async_http_op
 from forze_http import http_lifecycle_step
@@ -126,6 +131,7 @@ async def _ping(runtime: ExecutionRuntime) -> RoutedHttpClient:
     return service.client
 
 
+
 class TestTenantServiceLifecycle:
     """The client a service's ``secret_ref_for_tenant`` builds starts and closes with the
     runtime, never by hand."""
@@ -171,3 +177,32 @@ class TestTenantServiceLifecycle:
         assert first_client.pool_stats().size == 0
         assert first_client.pool_stats().disposed == 1
         assert second_client.pool_stats().disposed == 1
+
+    async def test_a_service_resolved_before_the_runtime_starts_serves_the_runtime_s_tenant(
+        self, served: list[str]
+    ) -> None:
+        runtime = _runtime()
+        # A wiring check resolves the service in a throwaway context before the runtime starts.
+        ExecutionContext(deps=runtime.scope_deps.resolve()).http.service(_SPEC)
+
+        async with runtime.scope():
+            await _ping(runtime)
+
+        assert served == ["https://tenant.example/ping"]
+
+    async def test_a_runtime_under_the_same_guard_keeps_its_client_through_the_other_s_shutdown(
+        self, served: list[str]
+    ) -> None:
+        first = _runtime()
+        second = attrs.evolve(first)
+
+        async with first.scope():
+            first_client = await _ping(first)
+
+            async with second.scope():
+                second_client = await _ping(second)
+
+            assert await _ping(first) is first_client
+
+        assert second_client is not first_client
+        assert served == ["https://tenant.example/ping"] * 3

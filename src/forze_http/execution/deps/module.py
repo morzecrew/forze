@@ -72,7 +72,7 @@ def _tenant_services(
 @final
 @attrs.define(slots=True, frozen=True, kw_only=True)
 class _TenantServiceStartupHook(LifecycleHook):
-    """Starts each tenant-routed service's client, for the runtime's guard."""
+    """Starts each tenant-routed service's client, for the runtime's context."""
 
     services: tuple[str, ...]
     """Each service with its own ``secret_ref_for_tenant``."""
@@ -85,7 +85,7 @@ class _TenantServiceStartupHook(LifecycleHook):
 @final
 @attrs.define(slots=True, frozen=True, kw_only=True)
 class _TenantServiceShutdownHook(LifecycleHook):
-    """Closes each tenant-routed service's client, for the runtime's guard."""
+    """Closes each tenant-routed service's client, for the runtime's context."""
 
     services: tuple[str, ...]
     """Each service with its own ``secret_ref_for_tenant``."""

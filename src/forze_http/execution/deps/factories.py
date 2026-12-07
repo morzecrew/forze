@@ -12,7 +12,7 @@ from forze.application.contracts.http import (
     HttpServiceSpec,
 )
 from forze.application.contracts.secrets import SecretRef, SecretsDepKey
-from forze.application.contracts.transport import TransportGuard, transport_guard_of
+from forze.application.contracts.transport import transport_guard_of
 from forze.application.execution import ExecutionContext
 from forze.base.exceptions import exc
 from forze_http.adapters.http_service import HttpServiceAdapter
@@ -33,9 +33,11 @@ class ConfigurableHttpService(HttpServiceDepPort):
         validator=attrs.validators.instance_of(HttpServiceConfig),
     )
 
-    _service_routed: dict[TransportGuard, RoutedHttpClient] = attrs.field(init=False, factory=dict)
-    """The tenant-routed client for each scope guard, so each scope's tenants are admitted under
-    its own."""
+    _service_routed: dict[int, RoutedHttpClient] = attrs.field(init=False, factory=dict)
+    """The tenant-routed client for each execution context, keyed by the id of its invocation
+    context: the client reads each call's tenant there and admits legs under that context's
+    guard. The client's tenant accessor keeps the invocation context alive, so the id stays
+    unique while the entry does."""
 
     # ....................... #
 
@@ -83,12 +85,15 @@ class ConfigurableHttpService(HttpServiceDepPort):
         name: str,
         secret_ref_for_tenant: Callable[[UUID], SecretRef] | Mapping[UUID, SecretRef],
     ) -> RoutedHttpClient:
-        guard = transport_guard_of(ctx.deps)
-        routed = self._service_routed.get(guard)
+        # shortcut: a context that never shuts down (a wiring check's) keeps its unstarted
+        # client, which holds no connection; key by something else if contexts become per call.
+        key = id(ctx.inv_ctx)
+        routed = self._service_routed.get(key)
 
         if routed is None:
+            guard = transport_guard_of(ctx.deps)
             routed = self._service_routed.setdefault(
-                guard,
+                key,
                 RoutedHttpClient(
                     secrets=ctx.deps.provide(SecretsDepKey),
                     secret_ref_for_tenant=secret_ref_for_tenant,
@@ -110,11 +115,11 @@ class ConfigurableHttpService(HttpServiceDepPort):
     # ....................... #
 
     async def startup(self, ctx: ExecutionContext, name: str) -> None:
-        """Start the tenant-routed client for the guard of *ctx*, building it if no call has.
+        """Start the tenant-routed client of *ctx*, building it if no call has.
 
         A service without ``secret_ref_for_tenant`` builds no client, so there is nothing to start.
 
-        :param ctx: The runtime's context, whose guard selects the client.
+        :param ctx: The runtime's context, which owns the client.
         :param name: The service's name, the route this factory is registered under.
         """
 
@@ -122,14 +127,14 @@ class ConfigurableHttpService(HttpServiceDepPort):
             await self._routed_client(ctx, name, self.config.secret_ref_for_tenant).startup()
 
     async def close(self, ctx: ExecutionContext) -> None:
-        """Close the tenant-routed client for the guard of *ctx*, if one was built.
+        """Close the tenant-routed client of *ctx*, if one was built, and forget it.
 
-        A client another runtime's guard selects stays open until that runtime shuts down.
+        Another runtime's client stays open until that runtime shuts down.
 
-        :param ctx: The runtime's context, whose guard selects the client.
+        :param ctx: The runtime's context, which owns the client.
         """
 
-        routed = self._service_routed.get(transport_guard_of(ctx.deps))
+        routed = self._service_routed.pop(id(ctx.inv_ctx), None)
 
         if routed is not None:
             await routed.close()
