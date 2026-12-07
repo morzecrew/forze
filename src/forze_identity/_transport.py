@@ -36,7 +36,14 @@ def admit_url(
 
     guard = guard or DEFAULT_TRANSPORT_GUARD
     guard.admit(
-        url_leg(url, target=target, kind="identity", policy=guard.policy, injected=injected)
+        url_leg(
+            url,
+            target=target,
+            kind="identity",
+            policy=guard.policy,
+            injected=injected,
+            driver_default=driver_default,
+        )
     )
 
     if injected or not guard.policy.asks_for_context:

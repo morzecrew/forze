@@ -730,6 +730,31 @@ class TestTheProbe:
         assert (record.verification, record.limitations) == ("not_run", {"not_verified"})
         assert peer.accepts == 1
 
+    def test_it_trusts_what_the_leg_s_driver_trusts(self, pki: Pki) -> None:
+        evidence, ledger = _evidence()
+        transport = MagicMock()
+        transport.local_leg.return_value = None
+
+        def context(
+            *, driver_default: Any = ssl.create_default_context, groups: Any = None
+        ) -> ssl.SSLContext:
+            built = driver_default()
+            built.minimum_version = ssl.TLSVersion.TLSv1_3
+            return built
+
+        transport.client_context.side_effect = context
+
+        with TlsPeer(mode="good", pki=pki) as peer:
+            leg = _leg(
+                host="localhost",
+                port=peer.port,
+                driver_default=lambda: ssl.create_default_context(cafile=pki.ca_file),
+            )
+            evidence.admitted(leg, transport)
+            wait_for_probes(evidence)
+
+        assert _record(ledger, leg.target).verification == "passed"
+
     def test_it_is_renewed_by_probing_again(self, pki: Pki) -> None:
         evidence, _ = _evidence()
 

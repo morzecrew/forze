@@ -124,6 +124,11 @@ class TestTheLeg:
 
         assert derived.port == port
 
+    def test_the_leg_trusts_what_httpx_trusts(self) -> None:
+        derived = leg("https://api.example.com", target="t:x", guard=TransportGuard(), injected=False)
+
+        assert derived.driver_default is httpx.create_ssl_context
+
     def test_a_plaintext_leg_is_plaintext_alone(self) -> None:
         derived = leg("http://api.example.com", target="t:x", guard=TransportGuard(), injected=True)
 

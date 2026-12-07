@@ -194,6 +194,26 @@ owner = "forze"
 
 [[site]]
 path = "src/forze/application/contracts/transport/policy.py"
+function = "TransportLeg"
+primitives = ["ssl.create_default_context"]
+purpose = "transport"
+algorithm = "names ssl.create_default_context, uncalled, as the default of the builder a leg's probe context starts from when the policy names no CA file"
+strength = "n/a: names the trust anchors a probe shares with the leg's driver, the system store by default"
+protocol_fixed = false
+owner = "forze"
+
+[[site]]
+path = "src/forze/application/contracts/transport/policy.py"
+function = "url_leg"
+primitives = ["ssl.create_default_context"]
+purpose = "transport"
+algorithm = "names ssl.create_default_context, uncalled, as the default driver builder an http(s) leg carries; an httpx caller passes httpx.create_ssl_context instead"
+strength = "n/a: names the trust anchors a probe shares with the leg's driver"
+protocol_fixed = false
+owner = "forze"
+
+[[site]]
+path = "src/forze/application/contracts/transport/policy.py"
 function = "TransportPolicy.client_context"
 primitives = ["ssl.CERT_REQUIRED", "ssl.TLSVersion.TLSv1_3", "ssl.create_default_context"]
 purpose = "transport"

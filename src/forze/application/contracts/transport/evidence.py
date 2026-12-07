@@ -218,7 +218,9 @@ class TransportEvidence:
                 return
 
             build = functools.partial(
-                transport.client_context, groups=self._groups(leg.target, target.scope)
+                transport.client_context,
+                driver_default=leg.driver_default,
+                groups=self._groups(leg.target, target.scope),
             )
             source = target.sources[key] = _Source(build=build, host=leg.host, port=leg.port)
             self._probe(leg.target, key, source)

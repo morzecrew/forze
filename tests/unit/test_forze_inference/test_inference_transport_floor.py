@@ -27,6 +27,7 @@ from forze_inference.http import (
     RoutedInferenceHttpClient,
     inference_http_lifecycle_step,
 )
+from forze_inference.http.kernel.client import endpoint_leg
 from tests.support.tls_peer import Pki, TlsPeer, make_pki
 
 # ----------------------- #
@@ -95,6 +96,14 @@ async def test_the_step_judges_under_its_own_name() -> None:
 
     assert caught.value.code == TRANSPORT_REFUSED
     assert caught.value.details["target"] == "forze_inference:scoring"
+
+
+def test_an_endpoint_leg_trusts_what_httpx_trusts() -> None:
+    derived = endpoint_leg(
+        "https://models.example", target="t:x", guard=TransportGuard(), injected=False
+    )
+
+    assert derived.driver_default is httpx.create_ssl_context
 
 
 def test_a_tenant_endpoint_leg() -> None:

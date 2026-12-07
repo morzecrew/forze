@@ -325,6 +325,13 @@ class TransportLeg:
     """Whether the driver's handshake can run on a context forze builds, so a probe on such a
     context measures the handshake the driver makes. Its key exchange is otherwise unobservable."""
 
+    driver_default: Callable[[], ssl.SSLContext] = attrs.field(
+        default=ssl.create_default_context, eq=False, repr=False
+    )
+    """Builds a new context trusting what the driver trusts by default, as
+    :meth:`TransportPolicy.client_context` takes it: a probe of the leg trusts the same anchors.
+    The default, :func:`ssl.create_default_context`, is the system store."""
+
     def __attrs_post_init__(self) -> None:
         _require_text(self, "target", "kind", "stack")
         _require_channel(self, self.channel, _CHANNELS)
@@ -348,6 +355,7 @@ def url_leg(
     policy: TransportPolicy,
     injected: bool = False,
     proxied_schemes: frozenset[str] | None = None,
+    driver_default: Callable[[], ssl.SSLContext] = ssl.create_default_context,
 ) -> TransportLeg:
     """The leg to an ``http``/``https`` *url* over Python's ``ssl``, read without I/O.
 
@@ -366,6 +374,8 @@ def url_leg(
     :param injected: Whether the client was handed a transport forze did not build.
     :param proxied_schemes: The schemes an environment proxy carried when the client was built,
         which it keeps; ``None`` reads the environment now, for a client about to be built.
+    :param driver_default: Builds a new context trusting what the client library trusts by
+        default (see :attr:`TransportLeg.driver_default`).
     :returns: The leg, carrying the host and never the path, query or userinfo.
     """
 
@@ -410,4 +420,5 @@ def url_leg(
         proxied=proxied,
         port=port,
         accepts_context=not injected,
+        driver_default=driver_default,
     )

@@ -119,6 +119,7 @@ def endpoint_leg(
         policy=guard.policy,
         injected=injected,
         proxied_schemes=proxied_schemes,
+        driver_default=httpx.create_ssl_context,
     )
 
 
