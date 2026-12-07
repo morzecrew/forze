@@ -78,6 +78,8 @@ Which suites a keyring opens depends on its policy:
   `read` set. A deployment moving from AES-256-GCM to ChaCha20-Poly1305 reads both while old
   values remain. A suite outside the set is refused with `core.crypto.policy_denied`, before any
   key check or KMS call. A policy without `suites`, such as `COMPATIBLE`, reads both.
+  The wired AEAD's suites open even when the `read` set leaves them out, and the keyring logs
+  a warning naming them: a later release refuses that at wiring, so list them.
 
 Writes always seal under the wired AEAD, so the bytes a keyring writes do not depend on the
 policy. `parse_envelope` returns a `ParsedEnvelope` that names the suite, for code that reads
@@ -123,7 +125,7 @@ keys, swap the directory (see [Per-tenant keys](#per-tenant-keys-byok) below).
     and every read decrypts, with the real `Keyring` enforcing the same key-ownership
     policy as production. That makes the mock's *policy* conformant; it does not make
     a mock-backed deployment secure. A [production posture](../running-in-prod/production-posture.md)
-    refuses a boot that wires it, named `crypto:synthetic:crypto.kms`, and refuses the mock
+    refuses a boot that wires it, named `crypto:synthetic:crypto.kms.mock`, and refuses the mock
     module's `MockDeterministicFieldCipher` for searchable fields, named
     `crypto:synthetic:crypto.deterministic`, unless `CryptoDepsModule(deterministic_root=...)`
     replaces it.
@@ -336,14 +338,154 @@ await reencrypt_objects(blobs_q, blobs_c)
 Each streams the data through and writes it back; the read→write round-trip re-seals
 it under a fresh data key. `reencrypt_objects` rewrites every object **in place** — an
 object's associated data binds it to its key, so it is never copied to a new one — and
-holds only one chunk in memory, however large the object. Both are resumable: re-run an
-interrupted sweep. Both also tolerate churn: an object or row deleted by normal traffic
-before the sweep reaches it has nothing left to re-encrypt, so it is skipped rather than
-aborting the pass — each sweep returns a `ReencryptReport` whose `rewritten` and
-`skipped_missing` counts keep the two outcomes apart. Any other failure still aborts.
+holds only one chunk in memory, however large the object. Both tolerate churn: an object
+or row deleted by normal traffic before the sweep reaches it has nothing left to
+re-encrypt, so it is skipped rather than aborting the pass — each sweep returns a
+`ReencryptReport` whose `rewritten` and `skipped_missing` counts keep the two outcomes
+apart.
+
+The object sweep and `verify_objects` list a route's keys first, page by page, and the
+storage port pages only by offset. An object deleted from an earlier page while the listing
+runs moves every later key back one place, so the next page can start past a live one,
+which neither then reads nor reports. Run them while nothing deletes under the prefix, or
+run the verify again.
 
 Nothing else needs a sweep. Outbox rows drain as they relay, and idempotency results and
 search snapshots expire on their TTL.
+
+### Stopping and resuming a sweep
+
+A sweep walks its surface in one fixed order, documents by id and objects by key, so a
+run can stop anywhere and the next one can start where it stopped. Store the report
+`on_batch` hands you after each batch, and pass its `last` to the next run:
+
+```python
+async def checkpoint(report: ReencryptReport) -> None:
+    await save_checkpoint("customers", report)
+
+stored = await load_checkpoint("customers")  # the last report saved, or None
+
+await reencrypt_documents(
+    docs_q,
+    docs_c,
+    to_update=lambda d: CustomerUpdate(email=d.email),
+    after=stored.last if stored else None,
+    on_batch=checkpoint,
+    isolate=True,
+)
+```
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `after` (documents), `after_key` (objects) | `None` | start past this id or key: the `last` of a stored report |
+| `on_batch` | `None` | awaited with the run's report so far after each batch: the rows one stream chunk returns (`chunk_size`, which the store clamps to its stream bounds, at least 10 rows), or `page_size` objects |
+| `isolate` | `False` | go on past an item that does not open, or still conflicts after `max_conflict_retries`, instead of stopping the pass |
+| `max_conflict_retries` | `0` documents, `1` objects | re-read and retry an item a concurrent write changed |
+| `read_back` | `False` | read each rewritten item back and compare it with what was read |
+
+A run stopped after its writes and before its checkpoint redoes that batch when it
+resumes; rewriting an item twice is harmless. A report counts one run only, so add a
+stored report's counts to those of the run that resumed from it.
+
+| Report field | Counts |
+| --- | --- |
+| `rewritten` | items written back |
+| `skipped_missing` | items deleted, or no longer matching `filters`, before the sweep reached them |
+| `contended` | items still changing after every retry; only with `isolate`, else the conflict stops the pass |
+| `unreadable_items` | items that did not open, each with its id and error code (`unreadable` is their number) |
+| `superseded` | items rewritten, then changed by another writer before the read-back |
+| `unchanged` | documents whose update came back at the revision read: the store wrote nothing, so nothing was re-encrypted |
+| `last` | the last id or key the run passed |
+
+Only an item that does not open is ever listed: a failed tag, a malformed envelope, an
+unknown suite, a key id the keyring does not serve. A failure of the key backend, the store
+or the network stops the pass with its last checkpoint intact, and the item it was on counts
+as neither rewritten nor unreadable. Fix the cause and resume. A cloud key backend reports a
+key it does not have as `configuration`, which a sweep cannot tell from a disabled key, so
+that stops the pass too.
+
+With `read_back`, a document is written only at the revision the sweep read, never merged
+onto a newer one; a newer revision is a conflict like any other. It is retried up to
+`max_conflict_retries` times, which is none by default for documents, then counted as
+`contended` under `isolate` or stops the pass. A stored value that differs
+from the one read stops the pass with `core.crypto.readback_mismatch`, naming the item in
+its details. An object's read-back compares its content type, metadata and tags. The
+overwrite reports no ETag, so an object replaced between the sweep's write and its
+read-back also stops the pass.
+
+Every read of a sealed SQLite spec except one by id opens every row of the spec. A row
+there that does not open therefore stops that spec's sweep, listed as one unreadable item
+with no id. A sweep does not re-seal SQLite rows either: an update that changes nothing
+writes nothing there, so the sweep reports those rows as `unchanged`, never `rewritten`
+(see [SQLite](../integrations/sqlite.md)).
+
+### Verifying a surface
+
+A rewritten row is not proof that the surface moved. `verify_documents` and
+`verify_objects` read every item of one surface once and report whether everything they
+opened is under the suites and the key you name:
+
+```python
+from forze.application.contracts.crypto import KeyRef
+from forze.application.integrations.crypto import verify_documents
+from forze.base.crypto import v1_suite
+
+report = await verify_documents(
+    docs_q,
+    suites={v1_suite("AES-256-GCM", chunked=False).id},
+    key=KeyRef(key_id="customers-2027"),
+)
+
+if not report.passed:
+    raise SystemExit(f"customers: {report.failures}")
+```
+
+The report passes only when no check in `failures` failed:
+
+| Failure | When |
+| --- | --- |
+| `unreadable` | an item did not open (`unreadable_items` lists them) |
+| `plaintext` | a sealed field held a plaintext value, or an object was stored in the clear |
+| `off_target` | an envelope names another suite, key id, or key version (when `key` names a version) |
+| `unread` | an item present before the pass and after it was never read, or an object replaced again while it was read a second time (`unread` lists the ids) |
+| `unobserved` | an object was read but nothing reported what it held |
+| `no_census_hook` | items were read but the surface reports nothing it opens: an unencrypted spec, or a store with no cipher |
+
+A verify that reads nothing passes, as one over an offboarded tenant's scope does: nothing on
+the surface is under any key. It cannot show whether the surface reports to the census, so
+`no_census_hook` is judged only once an item is read.
+
+Rows deleted while it runs count in `gone`, and rows created while it runs count in `new`
+when the walk reaches them; neither fails it. A row that leaves `filters` before the walk
+reads it still exists, so it counts in `unread`. Its promise covers the rows present when it
+starts: a row created behind the walk's position is not read, and a row changed after the
+walk read it is judged as it was read. So a writer still sealing under the old key while a
+verify runs can leave rows under that key that the report does not show: move every writer
+to the new key before the verify that closes a migration.
+`synthetic` is set when the key backend's evidence is synthetic, or the searchable fields'
+cipher's is, as the mock's are: a pass there says nothing about a real backend. A verify is
+not resumable; run it again from the start.
+
+It reads through the same census any code can open: inside `observe_envelopes()`, every
+sealed field value and SQLite row a read returns, and every object and series row it opens,
+is counted by surface, suite, key id and key version, and every plaintext value by surface.
+
+```python
+from forze.application.integrations.crypto import observe_envelopes
+
+with observe_envelopes() as census:
+    await ctx.series.admin(spec).reencrypt()
+
+print(census.envelopes, census.plaintext)
+```
+
+A searchable value names no suite or key, so a verify says nothing about the key it was
+indexed under; it counts only a searchable value left in plaintext. There is no verify for a
+series; wrap its `reencrypt` in
+`observe_envelopes()` as above. A row that does not open is moved into the store's
+quarantine, and no later pass reads it, so a clean census does not show it. Also require
+`quarantined` to be zero in the report of every `compact` and `reencrypt` run on the series,
+earlier runs included: each counts only the rows its own pass moved.
 
 ## Declaring a minimum
 
@@ -444,10 +586,18 @@ directory = TenantTemplateKeyDirectory(
 )
 ```
 
-Run the [sweeps](#re-encrypting-stored-data), drop `previous_template`, and the old key is
-free to destroy. The overlap widens the accepted set to exactly that tenant's current and
-previous key — a third key is still refused, each tenant's overlap resolves separately, and
-dropping it restores the guard.
+Run the [sweeps](#re-encrypting-stored-data) and a [verify](#verifying-a-surface) that
+passes while the old key is still readable, then drop `previous_template`. Dropping it is
+reversible and destroying the key is not, so verify again without it: on the live data, and
+on the most recent backup inside the retention window, restored into a separate runtime.
+That restore speaks for no other copy. The old key is free to destroy only once every backup
+inside the retention window is accounted for: each was taken after the verify that passed
+before the drop, or was itself restored and verified without the key. Older backups need the
+old key until retention retires them.
+
+The overlap widens the accepted set to exactly that tenant's current and previous key — a
+third key is still refused, each tenant's overlap resolves separately, and dropping it
+restores the guard.
 
 `StaticKeyDirectory(previous_key_ref=…)` does the same for a single-key deployment. A
 store-backed directory — one BYOK customer replacing their own key — implements

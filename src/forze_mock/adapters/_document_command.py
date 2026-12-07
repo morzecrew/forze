@@ -1012,9 +1012,16 @@ class MockDocumentCommandMixin(Generic[R, D, C, U]):
         updated, diff = current.update(patch, materialized=self.spec.materialized)
 
         # As the real stores: a sealed field the patch names is written, sealed afresh, though
-        # its value is unchanged, since a key rotation re-encrypts by just such an update.
+        # its value is unchanged, since a key rotation re-encrypts by just such an update. They
+        # read the sealed fields off the patch codec, which codecs wired without a spec
+        # encryption still name.
         encryption = self.spec.encryption
-        sealed = encryption.encrypted | encryption.searchable if encryption is not None else ()
+        codec = self._patch_codec()
+        sealed = (
+            frozenset(encryption.encrypted | encryption.searchable if encryption else ())
+            | frozenset(getattr(codec, "fields", ()) or ())
+            | frozenset(getattr(codec, "searchable_fields", ()) or ())
+        )
         named = {
             key
             for key in patch

@@ -43,6 +43,7 @@ from forze.application.contracts.storage.value_objects import (
     validate_distinct_copy_keys,
 )
 from forze.application.contracts.tenancy import TenancyMixin, TenantIdentity
+from forze.application.integrations.crypto.census import current_census
 from forze.application.integrations.storage.client import (
     ObjectStorageClientPort,
     ObjectStorageHead,
@@ -61,10 +62,12 @@ from forze.application.integrations.storage.metadata import (
 from forze.base.codecs import AsciiB64Codec
 from forze.base.crypto import (
     DEFAULT_CHUNK_SIZE,
+    MAX_CHUNK_SIZE,
     chunk_frame_stride,
     is_chunked_envelope,
     is_envelope,
     parse_frame,
+    unpack_chunked_header,
 )
 from forze.base.exceptions import CoreException, ExceptionKind, exc
 from forze.base.primitives import JsonDict, OnceCell, utcnow, uuid7
@@ -112,6 +115,18 @@ async def _count_bytes(source: AsyncIterator[bytes], total: list[int]) -> AsyncI
     async for piece in source:
         total[0] += len(piece)
         yield piece
+
+
+def _header_short(prefix: bytearray) -> bool:
+    """Whether *prefix* ends inside a chunked header; one that is malformed is not short."""
+
+    try:
+        unpack_chunked_header(bytes(prefix), max_chunk_size=MAX_CHUNK_SIZE)
+
+    except CoreException as error:
+        return error.code == "core.crypto.chunked_truncated"
+
+    return False
 
 
 async def _prepend(first: bytes, rest: AsyncIterator[bytes]) -> AsyncIterator[bytes]:
@@ -946,6 +961,10 @@ class ObjectStorageAdapter(
         aad = self._encryption_aad(bucket, key)
         tail = raw.__aiter__()
         prefix = bytearray()
+        census = current_census()
+
+        if census is not None:
+            census.reader(bucket, self.cipher)
 
         async for piece in tail:
             prefix.extend(piece)
@@ -953,11 +972,25 @@ class ObjectStorageAdapter(
                 break
         else:
             # Fewer than 4 bytes total: cannot be an envelope — legacy plaintext.
+            if census is not None:
+                census.blob(bucket, bytes(prefix))
             if prefix:
                 yield bytes(prefix)
             return
 
         magic = bytes(prefix[:4])
+
+        if census is not None and not is_envelope(magic):
+            # A chunked stream's header can span ranges smaller than it: read on until it is
+            # whole. A whole envelope is counted once it is buffered below.
+            while is_chunked_envelope(magic) and _header_short(prefix):
+                try:
+                    prefix.extend(await anext(tail))
+
+                except StopAsyncIteration:
+                    break
+
+            census.blob(bucket, bytes(prefix))
 
         if is_chunked_envelope(magic):
             async for plaintext in self._streaming_cipher().decrypt_stream(
@@ -971,8 +1004,11 @@ class ObjectStorageAdapter(
             whole = bytearray(prefix)
             async for piece in tail:
                 whole.extend(piece)
+            data = bytes(whole)
+            if census is not None:
+                census.blob(bucket, data)
             yield await self.cipher.decrypt(  # type: ignore[union-attr]  # cipher set on this path
-                bytes(whole), aad=aad, tenant=self._cipher_tenant()
+                data, aad=aad, tenant=self._cipher_tenant()
             )
 
         else:
@@ -994,6 +1030,10 @@ class ObjectStorageAdapter(
 
         if self.cipher is None:
             return data
+
+        if (census := current_census()) is not None:
+            census.reader(bucket, self.cipher)
+            census.blob(bucket, data)
 
         aad = self._encryption_aad(bucket, key)
         tenant = self._cipher_tenant()

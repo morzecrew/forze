@@ -30,7 +30,7 @@ class _FakeCommand:
 
     async def update(self, pk, rev, dto, **kw):  # type: ignore[no-untyped-def]
         self.calls.append((pk, rev, dto))
-        return None
+        return SimpleNamespace(id=pk, rev=rev + 1)
 
 
 # ....................... #
@@ -50,7 +50,7 @@ async def test_reencrypts_every_doc_passing_id_rev_and_update() -> None:
         to_update=lambda d: {"email": d.email},
     )
 
-    assert report == ReencryptReport(rewritten=2, skipped_missing=0)
+    assert report == ReencryptReport(rewritten=2, skipped_missing=0, last="b")
     assert command.calls == [
         ("a", 3, {"email": "x"}),
         ("b", 5, {"email": "y"}),
@@ -116,7 +116,7 @@ async def test_skips_a_doc_deleted_before_the_write_back() -> None:
         to_update=lambda d: {"email": d.email},
     )
 
-    assert report == ReencryptReport(rewritten=1, skipped_missing=1)
+    assert report == ReencryptReport(rewritten=1, skipped_missing=1, last="b")
     assert command.calls == [("b", 5, {"email": "y"})]
 
 

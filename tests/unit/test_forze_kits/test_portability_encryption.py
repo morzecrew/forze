@@ -426,9 +426,7 @@ async def test_a_raised_importer_ceiling_imports_an_archive_with_a_larger_chunk_
     )
 
     with pytest.raises(CoreException) as ei:
-        await _import(
-            mock_runtime(MockState()), archive, sealer=_reader_sealer(), tenant=tenant
-        )
+        await _import(mock_runtime(MockState()), archive, sealer=_reader_sealer(), tenant=tenant)
     assert ei.value.code == "core.crypto.chunked_bad_chunk_size"
 
     target = mock_runtime(MockState())
@@ -589,11 +587,11 @@ def test_a_sealer_reports_its_aead_and_its_key_backend() -> None:
         "fzec1/aes-256-gcm",
     )
     assert (backend.component, backend.purpose, backend.synthetic) == (
-        "crypto.kms",
+        "crypto.kms.mock",
         CryptoPurpose.KEY_WRAP,
         True,
     )
-    assert [f.target for f in _sealer().posture_findings()] == ["crypto:synthetic:crypto.kms"]
+    assert [f.target for f in _sealer().posture_findings()] == ["crypto:synthetic:crypto.kms.mock"]
 
 
 def test_a_sealer_registered_in_deps_is_judged() -> None:
@@ -602,6 +600,6 @@ def test_a_sealer_registered_in_deps_is_judged() -> None:
     assert frozen.crypto_assessment is not None
     assert [(r.component, r.synthetic) for r in frozen.crypto_assessment.evidence] == [
         ("crypto.archive/fzec1", False),
-        ("crypto.kms", True),
+        ("crypto.kms.mock", True),
     ]
-    assert [f.target for f in frozen.posture_findings] == ["crypto:synthetic:crypto.kms"]
+    assert [f.target for f in frozen.posture_findings] == ["crypto:synthetic:crypto.kms.mock"]

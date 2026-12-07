@@ -7,7 +7,7 @@
    confidentiality — never wire it in production. A production deployment uses a
    real key backend (a KMS / HSM / Vault transit engine). Under a production
    posture (:class:`~forze.application.execution.ProductionPosture`) it refuses the
-   boot, named ``crypto:synthetic:crypto.kms``. :class:`MockDeterministicFieldCipher` is the
+   boot, named ``crypto:synthetic:crypto.kms.mock``. :class:`MockDeterministicFieldCipher` is the
    same: a deterministic cipher under a fixed, published root, named
    ``crypto:synthetic:crypto.deterministic``. Each reports synthetic crypto evidence, which
    satisfies no crypto requirement.
@@ -69,11 +69,11 @@ class MockKeyManagement:
 
     def crypto_evidence(self) -> tuple[CryptoEvidence, ...]:
         """One synthetic record, which fails every crypto requirement it is judged against
-        and which a production posture refuses as ``crypto:synthetic:crypto.kms``."""
+        and which a production posture refuses as ``crypto:synthetic:crypto.kms.mock``."""
 
         return (
             CryptoEvidence(
-                component=KeyManagementDepKey.name,
+                component=f"{KeyManagementDepKey.name}.mock",
                 purpose=CryptoPurpose.KEY_WRAP,
                 implementation="forze_mock",
                 custody=KeyCustody.NONE,
@@ -85,7 +85,7 @@ class MockKeyManagement:
 
     def posture_findings(self) -> tuple[WiringFinding, ...]:
         """One finding, so a production posture refuses the boot unless an ``Exempt`` names
-        ``crypto:synthetic:crypto.kms``.
+        ``crypto:synthetic:crypto.kms.mock``.
 
         The finding the deps registry raises from :meth:`crypto_evidence`, reported here too
         so a cipher holding this backend reports it however it is registered. A real key

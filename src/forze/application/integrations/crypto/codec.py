@@ -66,6 +66,8 @@ from forze.base.exceptions import CoreException, exc
 from forze.base.primitives import JsonDict
 from forze.base.serialization.model_codec import ModelCodec, ModelDumpExcludeOptions
 
+from .census import EnvelopeCensus, current_census
+
 # ----------------------- #
 
 _MISSING = object()
@@ -97,6 +99,25 @@ def _looks_like_siv_ciphertext(value: str, decoded: bytes) -> bool:
     """
 
     return len(decoded) >= _SIV_MIN_CIPHERTEXT and not _HEX_DIGITS.issuperset(value)
+
+
+def _plaintext_searchable(value: Any) -> bool:
+    """Whether a searchable slot's *value* is one its decode takes as legacy plaintext.
+
+    Not a string, not base64, or base64 without the ciphertext's shape. Judged without
+    decrypting: a value of the ciphertext's shape either opens or fails its read.
+    """
+
+    if not isinstance(value, str):
+        return True
+
+    try:
+        decoded = base64.b64decode(value, validate=True)
+
+    except (binascii.Error, ValueError):
+        return True
+
+    return not _looks_like_siv_ciphertext(value, decoded)
 
 
 def _maybe_envelope(value: str) -> bytes | None:
@@ -334,7 +355,7 @@ class EncryptingModelCodec[T](ModelCodec[T, Any]):
     async def prepare_decrypt(self, mappings: Sequence[JsonDict]) -> None:
         """Unwrap the data keys named by *mappings*' encrypted fields for sync decode."""
 
-        if not self.fields:
+        if not self.fields and not self.searchable_fields:
             return
 
         envelopes = [
@@ -343,6 +364,16 @@ class EncryptingModelCodec[T](ModelCodec[T, Any]):
             for field in self.fields
             if (envelope := _parse_envelope(mapping.get(field))) is not None
         ]
+
+        # A sync pre-pass codec counts each row as it decodes it (_sync_fill_for) instead.
+        if not self._sync_prepass and (census := current_census()) is not None:
+            census.reader(self.label, self.cipher)
+            census.fields(
+                self.label,
+                envelopes,
+                (mapping.get(field) for mapping in mappings for field in self.fields),
+            )
+            self._count_searchable(census, mappings)
 
         if envelopes:
             # Pass the tenant so the keyring authorizes each envelope's key id against
@@ -492,6 +523,10 @@ class EncryptingModelCodec[T](ModelCodec[T, Any]):
         if not isinstance(self.cipher, _SupportsFieldDecryptSnapshot):
             return None
 
+        # Only the inline decode's sync pre-pass counts values for a bound census.
+        if self._sync_prepass and current_census() is not None:
+            return None
+
         envelopes = [
             envelope
             for mapping in rows
@@ -556,12 +591,35 @@ class EncryptingModelCodec[T](ModelCodec[T, Any]):
             if (envelope := _parse_envelope(mapping.get(field))) is not None
         }
 
+        if (census := current_census()) is not None:
+            census.reader(self.label, self.cipher)
+            census.fields(
+                self.label, list(envelopes.values()), (mapping.get(f) for f in self.fields)
+            )
+            self._count_searchable(census, (mapping,))
+
         if envelopes:
             cast("_SupportsSyncPrepass", self.cipher).ensure_unwrapped_sync(
                 envelopes.values(), tenant=self.tenant_provider()
             )
 
         return envelopes
+
+    def _count_searchable(self, census: EnvelopeCensus, mappings: Iterable[JsonDict]) -> None:
+        """Count *mappings*' searchable values held in plaintext; their ciphertext names no
+        suite or key, so it is not counted. The deterministic cipher reports as a reader: a test
+        double's makes the census synthetic, whatever key backend the randomized fields use."""
+
+        if self.searchable_fields and self.deterministic is not None:
+            census.reader(self.label, self.deterministic)
+
+        plaintext = [
+            value
+            for mapping in mappings
+            for field in self.searchable_fields
+            if (value := mapping.get(field)) is not None and _plaintext_searchable(value)
+        ]
+        census.fields(self.label, (), plaintext)
 
     def _decrypt_fields(self, mapping: JsonDict) -> JsonDict:
         if not self.fields and not self.searchable_fields:

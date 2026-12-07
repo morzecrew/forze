@@ -109,7 +109,9 @@ class SuiteDispatch:
     and its policy. A header's label maps through the closed v1 table to exactly one suite, the
     suite must be the wired AEAD's own or in the policy's read set, and the value is then opened
     with that suite's AEAD alone: a failed open is never retried under another suite. With no
-    policy, a reader reads its own AEAD's suites only, as before.
+    policy, a reader reads its own AEAD's suites only, as before. A policy whose read set leaves
+    out the AEAD's own suites is warned about when the reader is built, since a later release
+    refuses it at wiring.
 
     An AEAD whose label the table does not know keeps the single-AEAD path it always had: it
     opens values that carry its own label and nothing else, reports no suite, and is warned about
@@ -152,6 +154,22 @@ class SuiteDispatch:
                 "reports no suite; a later release refuses it at wiring. Wire AesGcmAead or "
                 "ChaCha20Poly1305Aead, or propose the construction upstream",
                 type(self.aead).__qualname__,
+            )
+            return
+
+        if self.policy is None:
+            return
+
+        own = (v1_suite(self.aead.algorithm, chunked=chunked).id for chunked in (False, True))
+
+        if unread := [suite for suite in own if not self.policy.permits("read", suite)]:
+            logger.warning(
+                "Crypto policy %r leaves %s out of its read set, though AEAD %s seals under "
+                "them. This release still opens them; a later release refuses this at wiring. "
+                "Add them to the policy's read suites",
+                self.policy.name,
+                ", ".join(unread),
+                self.aead.algorithm,
             )
 
     # ....................... #
@@ -197,9 +215,11 @@ def key_backend_evidence(kms: KeyManagementPort) -> tuple[CryptoEvidence, ...]:
     """The crypto evidence *kms* reports, for a component that holds it to pass on.
 
     A backend that reports no ``key_wrap`` record, nothing at all included, also gets a
-    **presence** record: ``crypto.kms``, ``key_wrap``, its class name and the ``unobservable``
-    limitation, so it reads ``unknown`` under every requirement it matches, never ``pass`` or
-    ``not_applicable``.
+    **presence** record: ``crypto.kms.<class name>``, ``key_wrap``, its class name and the
+    ``unobservable`` limitation, so it reads ``unknown`` under every requirement it matches,
+    never ``pass`` or ``not_applicable``. Each shipped backend names its own records
+    ``crypto.kms.<backend>`` (``aws``, ``gcp``, ``yc``, ``local``, ``vault``, ``mock``), so an
+    exemption for one backend's finding names no other's.
     """
 
     report = getattr(kms, "crypto_evidence", None)
@@ -211,7 +231,7 @@ def key_backend_evidence(kms: KeyManagementPort) -> tuple[CryptoEvidence, ...]:
     return (
         *records,
         CryptoEvidence(
-            component=KeyManagementDepKey.name,
+            component=f"{KeyManagementDepKey.name}.{type(kms).__name__}",
             purpose=CryptoPurpose.KEY_WRAP,
             implementation=type(kms).__qualname__,
             limitations=frozenset({"unobservable"}),
