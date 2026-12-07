@@ -419,3 +419,40 @@ async def test_a_filtered_sealed_sqlite_read_keeps_nothing_of_the_rows_it_does_n
     assert not [value for value in _kept(census) if isinstance(value, bytes)]
     assert len(_kept(census)) < 25
     await store.close()
+
+
+async def test_concurrent_sealed_sqlite_reads_of_one_row_each_count_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two reads of one row in one scope, each still opening it when the other does, as over a
+    remote key backend: each counts the row it returned, and neither counts the other's."""
+
+    from tests.unit.test_forze_sqlite.test_sqlite_documents import ThingCreate, _spec
+
+    decrypt = Keyring.decrypt
+    opening: list[None] = []
+    both = asyncio.Event()
+
+    async def overlapping(self: Keyring, *args: Any, **kwargs: Any) -> bytes:
+        if current_census() is not None:
+            opening.append(None)
+
+            if len(opening) == 2:
+                both.set()
+
+            await both.wait()
+
+        return await decrypt(self, *args, **kwargs)
+
+    monkeypatch.setattr(Keyring, "decrypt", overlapping)
+    store = sqlite_store(tmp_path, documents=["things"])
+    created = await store.ctx.document.command(_spec()).create(ThingCreate(login="a"))
+    query = store.ctx.document.query(_spec())
+
+    with observe_envelopes() as census:
+        await asyncio.gather(*(query.get(created.id, skip_cache=True) for _ in range(2)))
+
+    assert census.envelopes == {
+        CensusEntry(surface="things", suite=WHOLE, key_id="k1", key_version="v1"): 2
+    }
+    await store.close()
