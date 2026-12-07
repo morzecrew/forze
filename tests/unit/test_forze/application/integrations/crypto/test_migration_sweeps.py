@@ -635,3 +635,24 @@ class TestAnObjectReplacedWhileRead:
         contended = await reencrypt_objects(self._replacing(storage, key, 2), storage, isolate=True)
 
         assert (contended.rewritten, contended.contended) == (1, 1)
+
+
+# ....................... #
+
+
+@pytest.mark.parametrize("surface", ["documents", "objects"])
+async def test_a_negative_retry_budget_is_refused_before_anything_is_read(surface: str) -> None:
+    """A budget below zero is never reached, so a conflict would retry for ever."""
+
+    with pytest.raises(CoreException) as refused:
+        if surface == "documents":
+            people = mock_documents(MockState())
+            await reencrypt_documents(people, people, to_update=to_update, max_conflict_retries=-1)
+
+        else:
+            storage = MockStorageAdapter(state=MockState(), bucket="bucket")
+            await storage.upload(UploadedObject(filename="a.txt", data=b"a"))
+            await reencrypt_objects(storage, storage, max_conflict_retries=-1)
+
+    assert refused.value.kind is ExceptionKind.CONFIGURATION
+    assert refused.value.code == "core.crypto.negative_retry_budget"

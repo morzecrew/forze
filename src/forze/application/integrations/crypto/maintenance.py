@@ -272,6 +272,20 @@ def _is_replaced(error: CoreException) -> bool:
 # ....................... #
 
 
+def _check_retries(max_conflict_retries: int) -> None:
+    """Refuse a budget below zero: no attempt count reaches it, so a conflict would retry for
+    ever."""
+
+    if max_conflict_retries < 0:
+        raise exc.configuration(
+            f"max_conflict_retries is a count of retries, zero or more, not {max_conflict_retries}.",
+            code="core.crypto.negative_retry_budget",
+        )
+
+
+# ....................... #
+
+
 def _readback_mismatch(item: str) -> CoreException:
     return exc.internal(
         "A rewritten item read back at the sweep's own revision does not hold what it held "
@@ -731,7 +745,7 @@ async def reencrypt_documents(
         past *max_conflict_retries* counts as :attr:`~ReencryptReport.contended`. Without it,
         either stops the pass. An infrastructure, timeout or throttling error always does.
     :param max_conflict_retries: How many times a revision conflict re-reads the document and
-        retries its write.
+        retries its write: zero or more, else ``configuration`` is raised before any read.
     :param read_back: Read each rewritten document again and compare the fields its update
         names with what they held before. A newer revision counts as
         :attr:`~ReencryptReport.superseded`; a difference at the sweep's own revision raises
@@ -742,6 +756,7 @@ async def reencrypt_documents(
         and the last report handed here is where to resume.
     """
 
+    _check_retries(max_conflict_retries)
     walk = _Walk(cursor=None if after is None else _uuid(after))
     outcomes: Counter[str] = Counter()
 
@@ -847,7 +862,8 @@ async def reencrypt_objects(
         :attr:`ReencryptReport.unreadable_items`, and one still replaced past
         *max_conflict_retries* counts as :attr:`~ReencryptReport.contended`. Without it, either
         stops the pass. An infrastructure, timeout or throttling error always does.
-    :param max_conflict_retries: How many times a replaced object is re-read and retried.
+    :param max_conflict_retries: How many times a replaced object is re-read and retried: zero
+        or more, else ``configuration`` is raised before any read.
     :param read_back: Head each rewritten object again and compare its content type, metadata
         and tags with the head read before. A deleted object counts as
         :attr:`~ReencryptReport.superseded`; any difference raises
@@ -856,6 +872,7 @@ async def reencrypt_objects(
         :attr:`~ReencryptReport.last` is the checkpoint to store.
     """
 
+    _check_retries(max_conflict_retries)
     keys = await _list_keys(query, prefix, page_size)
 
     if after_key is not None:
