@@ -510,9 +510,10 @@ class TransportEvidence:
 
             views.append(observation)
 
+        # Every source left is still being probed: nothing is settled, and the result of a
+        # source that went away must not stand in the meantime.
         if not views:
-            target.lapses_at = None
-            return
+            views.append(_unsettled())
 
         outcomes = {view.verification for view in views}
         limitations: set[Limitation] = set().union(*(view.limitations for view in views))

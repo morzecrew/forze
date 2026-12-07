@@ -857,7 +857,7 @@ class TestTheProbe:
 
         assert _record(ledger, leg.target) is before
 
-    def test_a_fold_with_nothing_observed_yet_leaves_the_record_as_it_was(
+    def test_a_fold_with_only_a_probe_pending_keeps_no_gone_source_s_result(
         self, pki: Pki
     ) -> None:
         evidence, ledger = _evidence()
@@ -874,18 +874,19 @@ class TestTheProbe:
             with pytest.MonkeyPatch.context() as patch:
                 patch.setattr(evidence_module, "probe_handshake", held)
                 evidence.admitted(leg, _probe_policy(pki))
-                evidence.observe(leg.target, "client", ("localhost", peer.port), _Tls())  # type: ignore[arg-type]
+                evidence.observe(leg.target, "client", ("localhost", peer.port), _Tls(tls="TLSv1.2"))  # type: ignore[arg-type]
                 before = _record(ledger, leg.target)
                 # Only the probe is left, and it has not answered yet.
                 evidence.forget("client")
                 during = _record(ledger, leg.target)
-                # Nothing is folded, so nothing lapses for renewal to wake to.
                 lapse = evidence.reprobe_due()
                 release.set()
                 wait_for_probes(evidence)
 
-        assert during is before
-        assert lapse is None
+        assert before.verification == "failed"
+        assert (during.verification, during.limitations) == ("not_run", {"not_verified"})
+        # Renewal wakes as that record lapses, a TTL on, and does not spin.
+        assert lapse is not None and lapse > TTL / 2
 
     def test_a_leg_still_being_probed_is_not_probed_again(self, pki: Pki) -> None:
         evidence, _ = _evidence()
