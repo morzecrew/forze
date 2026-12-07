@@ -356,6 +356,27 @@ class TestTenantEvidence:
         assert source == (id(routed), tenant[0])
         evidence.forget.assert_called_once_with(source)
 
+    async def test_tenants_sharing_a_client_keep_its_source_until_the_last_lets_go(self) -> None:
+        evidence = MagicMock()
+        first, second = uuid4(), uuid4()
+        tenant = [first]
+        routed = _routed(_Judged, tenant, transport_target=f"t:{uuid4().hex[:6]}")
+        # One fingerprint, so the pool builds one client for both.
+        routed.endpoints |= {first: "https://tenant.example", second: "https://tenant.example"}
+        await routed.startup(transport_guard=TransportGuard(evidence=evidence))
+        await routed._get_client()
+        tenant[0] = second
+        await routed._get_client()
+
+        await routed.evict_tenant(first)
+        forgotten_while_shared = evidence.forget.call_count
+        await routed.evict_tenant(second)
+
+        assert routed.built == [first]
+        assert evidence.admitted.call_count == 1
+        assert forgotten_while_shared == 0
+        evidence.forget.assert_called_once_with((id(routed), first))
+
     async def test_a_client_that_fails_to_build_leaves_no_source(self) -> None:
         evidence = MagicMock()
         tenant = [uuid4()]
