@@ -20656,6 +20656,12 @@ Each now fails its test.
   every service whose base holds its URL, where bases overlap, and the client's own target when
   none does. Evidence: `test_http_kex_observation.py::TestTheObservation::test_a_guard_brought_later_hears_an_open_connection_as_of_its_first_response`,
   `::test_a_connection_reaches_every_service_whose_base_contains_it`, each red before its fix.
+- **Correction, first observed response.** "as of its first response" in the addition above
+  means the first response the hook observed, not necessarily the connection's first. The hook
+  is added only once the client holds a guard that records evidence (`HttpClient`'s
+  `__observe_connections`), so a connection opened before that, under the default guard, is
+  timed at its first response afterwards, and its handshake can be older than the record says.
+  Left for P2, with the handshake time above.
 
 ## D-1155 — Every unenforced handshake is `not_enforced`, a classical one included
 
