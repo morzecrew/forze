@@ -215,9 +215,11 @@ def key_backend_evidence(kms: KeyManagementPort) -> tuple[CryptoEvidence, ...]:
     """The crypto evidence *kms* reports, for a component that holds it to pass on.
 
     A backend that reports no ``key_wrap`` record, nothing at all included, also gets a
-    **presence** record: ``crypto.kms``, ``key_wrap``, its class name and the ``unobservable``
-    limitation, so it reads ``unknown`` under every requirement it matches, never ``pass`` or
-    ``not_applicable``.
+    **presence** record: ``crypto.kms.<class name>``, ``key_wrap``, its class name and the
+    ``unobservable`` limitation, so it reads ``unknown`` under every requirement it matches,
+    never ``pass`` or ``not_applicable``. Each shipped backend names its own records
+    ``crypto.kms.<backend>`` (``aws``, ``gcp``, ``yc``, ``local``, ``vault``, ``mock``), so an
+    exemption for one backend's finding names no other's.
     """
 
     report = getattr(kms, "crypto_evidence", None)
@@ -229,7 +231,7 @@ def key_backend_evidence(kms: KeyManagementPort) -> tuple[CryptoEvidence, ...]:
     return (
         *records,
         CryptoEvidence(
-            component=KeyManagementDepKey.name,
+            component=f"{KeyManagementDepKey.name}.{type(kms).__name__}",
             purpose=CryptoPurpose.KEY_WRAP,
             implementation=type(kms).__qualname__,
             limitations=frozenset({"unobservable"}),

@@ -157,7 +157,9 @@ def _enforcing(*requirements: CryptoRequirement) -> CryptoPolicy:
 _REMOTE_KEY_WRAP = CryptoRequirement(
     id="key_wrap", purpose=CryptoPurpose.KEY_WRAP, minimum_custody=KeyCustody.REMOTE
 )
-_LOCAL_FAILS = "crypto:key_wrap:crypto.kms: fail: custody_below_minimum under crypto policy app/1"
+_LOCAL_FAILS = (
+    "crypto:key_wrap:crypto.kms.local: fail: custody_below_minimum under crypto policy app/1"
+)
 
 
 @pytest.fixture
@@ -186,9 +188,9 @@ class TestTheFreezeCollectsEvidence:
         assert sorted(by_component) == [
             "crypto.keyring/fzec1",
             "crypto.keyring/fzev1",
-            "crypto.kms",
+            "crypto.kms.local",
         ]
-        assert by_component["crypto.kms"].configured_suite == "kms/local-v2"
+        assert by_component["crypto.kms.local"].configured_suite == "kms/local-v2"
         assert by_component["crypto.keyring/fzev1"].configured_suite == "fzev1/aes-256-gcm"
         assert by_component["crypto.keyring/fzec1"].configured_suite == "fzec1/aes-256-gcm"
         # The keyring's data-key size is the one its key backend reports.
@@ -258,7 +260,7 @@ class TestTheFreezeCollectsEvidence:
         assert [(r.component, r.configured_suite, r.synthetic) for r in assessment.evidence] == [
             ("crypto.keyring/fzev1", "fzev1/chacha20-poly1305", False),
             ("crypto.keyring/fzec1", "fzec1/chacha20-poly1305", False),
-            ("crypto.kms", "kms/local-v2", False),
+            ("crypto.kms.local", "kms/local-v2", False),
         ]
 
     def test_a_backend_registered_beside_a_keyring_holding_it_yields_one_finding(self) -> None:
@@ -267,9 +269,11 @@ class TestTheFreezeCollectsEvidence:
 
         assert frozen.crypto_assessment is not None
         # Both the backend and the keyring report the backend's record; each copy is judged.
-        assert [r.component for r in frozen.crypto_assessment.evidence].count("crypto.kms") == 2
+        assert [r.component for r in frozen.crypto_assessment.evidence].count(
+            "crypto.kms.local"
+        ) == 2
         assert [(f.component, f.status) for f in frozen.crypto_assessment.findings] == [
-            ("crypto.kms", "fail")
+            ("crypto.kms.local", "fail")
         ]
         assert [f.render() for f in frozen.posture_findings] == [_LOCAL_FAILS]
 
@@ -318,7 +322,7 @@ class TestTheFreezeCollectsEvidence:
         )
 
         assert assessment is not None
-        (presence,) = [r for r in assessment.evidence if r.component == "crypto.kms"]
+        (presence,) = [r for r in assessment.evidence if r.component == "crypto.kms._SilentBackend"]
         assert presence.implementation == "_SilentBackend"
         assert presence.limitations == frozenset({"unobservable"})
         # COMPATIBLE asks for a custody the presence record cannot name.
@@ -487,7 +491,7 @@ class TestReportVersusEnforce:
             ),
             (
                 warnings[0][0],
-                "crypto:key_wrap:crypto.kms",
+                "crypto:key_wrap:crypto.kms._SilentBackend",
                 "unknown",
                 "custody_unknown",
                 "compatible/1",
@@ -566,7 +570,7 @@ class TestReportVersusEnforce:
 
         assert [f.render() for f in frozen.posture_findings] == [_LOCAL_FAILS]
         assert [f.source for f in frozen.posture_findings] == ["crypto"]
-        assert [w[1] for w in _crypto_warnings(freeze_log)] == ["crypto:key_wrap:crypto.kms"]
+        assert [w[1] for w in _crypto_warnings(freeze_log)] == ["crypto:key_wrap:crypto.kms.local"]
 
     def test_a_requirement_nothing_reports_is_targeted_without_a_component(self) -> None:
         signing = CryptoRequirement(id="signature", purpose=CryptoPurpose.SIGNATURE)
@@ -605,7 +609,9 @@ class TestReportVersusEnforce:
 
     def test_outside_production_or_exempted_it_boots(self) -> None:
         module = _module(required_crypto=_enforcing(_REMOTE_KEY_WRAP))
-        exempt = Exempt(target="crypto:key_wrap:crypto.kms", reason="local keys until the HSM")
+        exempt = Exempt(
+            target="crypto:key_wrap:crypto.kms.local", reason="local keys until the HSM"
+        )
 
         build_runtime(module, posture=_posture("dev"))
         build_runtime(module, posture=_posture("production", exempt))
@@ -648,7 +654,7 @@ class TestRefusalsThatNeedNoRequirement:
         )
 
         assert assessment is not None
-        assert ("key_wrap", "crypto.kms", "fail", "synthetic") in {
+        assert ("key_wrap", "crypto.kms.mock", "fail", "synthetic") in {
             (f.requirement, f.component, f.status, f.reason) for f in assessment.findings
         }
 
@@ -810,10 +816,10 @@ def test_a_provider_registered_as_built_deps_reports_too() -> None:
 
     # Reported twice, as evidence and as the mock's own posture finding, and listed once.
     assert frozen.crypto_assessment is not None
-    assert [r.component for r in frozen.crypto_assessment.evidence] == ["crypto.kms"]
-    assert [f.target for f in frozen.posture_findings] == ["crypto:synthetic:crypto.kms"]
+    assert [r.component for r in frozen.crypto_assessment.evidence] == ["crypto.kms.mock"]
+    assert [f.target for f in frozen.posture_findings] == ["crypto:synthetic:crypto.kms.mock"]
 
     with pytest.raises(CoreException) as caught:
         build_runtime(deps=deps, posture=_posture())
 
-    assert caught.value.summary.count("crypto:synthetic:crypto.kms") == 1
+    assert caught.value.summary.count("crypto:synthetic:crypto.kms.mock") == 1

@@ -291,7 +291,7 @@ class CryptoEvidence:
     """
 
     component: str
-    """``<dep key name>[:<route>]`` or a surface name, such as ``crypto.kms``."""
+    """``<dep key name>[:<route>]`` or a surface name, such as ``crypto.kms.vault``."""
 
     purpose: CryptoPurpose
     """The purpose the record is about."""

@@ -154,7 +154,7 @@ def test_the_backend_s_records_follow_the_keyring_s_own() -> None:
     assert [(r.component, r.purpose) for r in records] == [
         ("crypto.keyring/fzev1", CryptoPurpose.AEAD_STORAGE),
         ("crypto.keyring/fzec1", CryptoPurpose.AEAD_STORAGE),
-        ("crypto.kms", CryptoPurpose.KEY_WRAP),
+        ("crypto.kms.local", CryptoPurpose.KEY_WRAP),
     ]
     assert records[-1].configured_suite == "kms/local-v2"
     # The data-key size is the one the backend reports.
@@ -172,7 +172,7 @@ def test_a_backend_that_reports_nothing_is_reported_present_and_unobservable(
     *own, presence = _keyring(backend()).crypto_evidence()
 
     assert (presence.component, presence.purpose, presence.implementation) == (
-        "crypto.kms",
+        f"crypto.kms.{backend.__name__}",
         CryptoPurpose.KEY_WRAP,
         backend.__qualname__,
     )
@@ -201,7 +201,7 @@ def test_a_backend_reporting_no_key_wrap_record_is_reported_present_beside_its_r
 
     assert (signing.component, signing.purpose) == ("crypto.kms/sign", CryptoPurpose.SIGNATURE)
     assert (presence.component, presence.purpose, presence.limitations) == (
-        "crypto.kms",
+        "crypto.kms._OnlySigns",
         CryptoPurpose.KEY_WRAP,
         frozenset({"unobservable"}),
     )

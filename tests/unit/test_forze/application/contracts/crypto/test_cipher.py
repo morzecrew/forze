@@ -141,7 +141,7 @@ def test_it_reports_its_own_aead_then_its_key_backend_s_evidence() -> None:
         frozenset(),
     )
     assert (backend.component, backend.purpose, backend.synthetic) == (
-        "crypto.kms",
+        "crypto.kms.mock",
         CryptoPurpose.KEY_WRAP,
         True,
     )

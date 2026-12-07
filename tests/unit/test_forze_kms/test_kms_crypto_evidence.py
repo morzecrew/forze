@@ -34,19 +34,37 @@ class _Refusing:
         raise AssertionError(f"evidence must not call the client ({name})")
 
 
-_REMOTE: list[tuple[str, Any, str, dict[str, int]]] = [
-    ("aws", AwsKmsKeyManagement(client=_Refusing()), "aws-kms", {"key": 32}),
-    ("aws-16", AwsKmsKeyManagement(client=_Refusing(), dek_bytes=16), "aws-kms", {"key": 16}),
-    ("gcp", GcpKmsKeyManagement(client=_Refusing()), "gcp-kms", {"key": 32}),
-    ("yc", YcKmsKeyManagement(client=_Refusing(), dek_bytes=16), "yandex-cloud-kms", {"key": 16}),
-    ("vault", VaultTransitKeyManagement(client=_Refusing()), "vault-transit", {}),
+_REMOTE: list[tuple[str, Any, str, str, dict[str, int]]] = [
+    ("aws", AwsKmsKeyManagement(client=_Refusing()), "crypto.kms.aws", "aws-kms", {"key": 32}),
+    (
+        "aws-16",
+        AwsKmsKeyManagement(client=_Refusing(), dek_bytes=16),
+        "crypto.kms.aws",
+        "aws-kms",
+        {"key": 16},
+    ),
+    ("gcp", GcpKmsKeyManagement(client=_Refusing()), "crypto.kms.gcp", "gcp-kms", {"key": 32}),
+    (
+        "yc",
+        YcKmsKeyManagement(client=_Refusing(), dek_bytes=16),
+        "crypto.kms.yc",
+        "yandex-cloud-kms",
+        {"key": 16},
+    ),
+    (
+        "vault",
+        VaultTransitKeyManagement(client=_Refusing()),
+        "crypto.kms.vault",
+        "vault-transit",
+        {},
+    ),
 ]
 
 
-def _only(backend: Any) -> CryptoEvidence:
+def _only(backend: Any, component: str) -> CryptoEvidence:
     assert isinstance(backend, CryptoEvidenceSource)
     (record,) = backend.crypto_evidence()
-    assert (record.component, record.purpose) == ("crypto.kms", CryptoPurpose.KEY_WRAP)
+    assert (record.component, record.purpose) == (component, CryptoPurpose.KEY_WRAP)
     return record
 
 
@@ -61,14 +79,14 @@ def _key_wrap(record: CryptoEvidence) -> tuple[str, str]:
 
 
 @pytest.mark.parametrize(
-    ("backend", "implementation", "parameters"),
+    ("backend", "component", "implementation", "parameters"),
     [case[1:] for case in _REMOTE],
     ids=[case[0] for case in _REMOTE],
 )
 def test_a_remote_backend_reports_remote_custody_and_no_suite(
-    backend: Any, implementation: str, parameters: dict[str, int]
+    backend: Any, component: str, implementation: str, parameters: dict[str, int]
 ) -> None:
-    record = _only(backend)
+    record = _only(backend, component)
 
     assert record.implementation == implementation
     assert record.custody is KeyCustody.REMOTE
@@ -86,7 +104,7 @@ def test_the_local_backends_report_their_wrap_format(locked: bool) -> None:
         lockable.unlock({"k1": b"k" * 32})
 
     for backend in (LocalKeyManagement(keys={"k1": b"k" * 32}), lockable):
-        record = _only(backend)
+        record = _only(backend, "crypto.kms.local")
 
         assert record.implementation == "forze_kms.local"
         assert record.configured_suite == "kms/local-v2"
@@ -96,8 +114,17 @@ def test_the_local_backends_report_their_wrap_format(locked: bool) -> None:
 
 
 def test_the_mock_backend_reports_synthetic_evidence_that_fails() -> None:
-    record = _only(MockKeyManagement())
+    record = _only(MockKeyManagement(), "crypto.kms.mock")
 
     assert record.synthetic
     assert record.custody is KeyCustody.NONE
     assert _key_wrap(record) == ("fail", "synthetic")
+
+
+def test_each_backend_kind_names_its_records_apart() -> None:
+    # An exemption names a component, so one backend's must never name another's.
+    backends = [case[1] for case in _REMOTE if case[0] != "aws-16"]
+    backends += [LocalKeyManagement(keys={"k1": b"k" * 32}), MockKeyManagement()]
+    components = [record.component for b in backends for record in b.crypto_evidence()]
+
+    assert len(set(components)) == len(components) == 6
