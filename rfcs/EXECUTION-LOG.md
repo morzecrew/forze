@@ -19826,9 +19826,10 @@ option defaults to today's behaviour, and no new check runs unless a caller bind
 calls verify. Of the `LOCKED` rows P1 can touch, row 2 is honoured; rows 1, 3 and 4 are not
 reached.
 
-**Drift count: 0.** There are fifteen entries, D-1100 to D-1114: ten `spec-gap` and five
-`discovery`. No entry departs from a `LOCKED` row. Two needed a reviewer's eye, and the maintainer
-decided both on 2026-12-07 (D-1112, D-1113):
+**Drift count: 2.** There are eighteen entries, D-1100 to D-1117: eleven `spec-gap`, five
+`discovery` and two `drift`. Both drifts are defects of this branch, raised in review of #1136 and
+fixed (D-1116, D-1117). No entry departs from a `LOCKED` row. Two needed a reviewer's eye, and the
+maintainer decided both on 2026-12-07 (D-1112, D-1113):
 
 - D-1101: past its retry budget a conflicting item counts as `contended` only when the sweep
   isolates; otherwise it stops the pass, as today. §5.4 and row 6 disagree at the defaults.
@@ -20228,8 +20229,106 @@ a bounded `unreadable_items` (D-1105, P2), series verify (D-1109, a port change)
   rule.
 - **Proposed row:** none; a fix to the mock.
 
+## D-1115 — A sealed SQLite read counts the rows it returns, not the rows it opens
+
+- **Touches:**
+  - §5.7: the census hooks "the sealed SQLite gateway's `_open`, which opens each fetched batch of
+    rows";
+  - D-1106 and its proposed row: "sealed SQLite per row".
+- **Built:**
+  - Every SQLite read but one by id opens the whole spec, so a count at `_open` counted rows no
+    read returned. A verify's keyset walk counted the spec once per page, and a filtered verify
+    counted rows outside its filter: one off-target row there failed it.
+  - `_open` now holds each row's stored value in the census, by record id
+    (`EnvelopeCensus.hold`, `census.py:177`). A read counts only the rows it returns
+    (`EnvelopeCensus.returned`, `census.py:186`, called from `_returned`, `documents.py:323`):
+    after the filter, the offset and limit, and without the row a keyset page fetches past its
+    limit (`documents.py:477`). A held value is counted once. It is never merged, so a row opened
+    and not returned leaves with its read's scope.
+- **Evidence:**
+  - `test_migration_verify.py::test_a_sealed_sqlite_census_counts_only_the_rows_each_read_returns`.
+    Before the fix, 26 rows paged by 10 counted 78 envelopes and 3 off target; it now counts 26
+    and 1. A verify filtered to one row counts that row and passes.
+  - Counting at `_open` again, or counting the row fetched past the limit, each fails that test.
+- **Class:** `spec-gap`: §5.7 placed the hook where SQLite opens rows, which is not where its
+  reads select them.
+- **Proposed row:** "The census counts where each decoder opens a value: the async field pre-pass
+  per batch, the sync field decode and the series codec per row, storage per object. Sealed SQLite
+  holds each row it opens and counts those a read returns. A bound census keeps a sync decode
+  inline. Unbound, each hook costs one context-variable read."
+
+## D-1116 — The census counts a searchable value held in plaintext
+
+- **Touches:**
+  - §5.7: decoders record "legacy plaintext", and verify passes only when "no legacy plaintext is
+    counted";
+  - row 12 (`ASSUMED`): the conjunction;
+  - D-1106: the field codec's hooks.
+- **Built:**
+  - The codec's hooks counted randomized fields only, and its async pre-pass returned before them
+    on a codec with searchable fields only. A verify passed a spec holding a searchable value in
+    plaintext. A migrated spec with searchable fields only failed as `no_census_hook`.
+  - Both hooks now report for any codec with sealed fields. `_count_searchable`
+    (`codec.py:608`) counts a searchable value as plaintext when its decode would take it as
+    legacy plaintext: not a string, not base64, or base64 without the ciphertext's shape
+    (`_plaintext_searchable`, `codec.py:104`). It is judged without decrypting: a value of the
+    ciphertext's shape opens or fails its read. A searchable value names no suite or key, so it
+    adds no envelope.
+  - The review offered a second option: narrow verify's claim and exempt searchable-only specs
+    from `no_census_hook`. It was not taken. It is no smaller, and it would document the false
+    pass instead of closing it.
+- **Evidence:**
+  - `test_migration_verify.py::TestSearchableFields`: a spec with searchable fields only passes,
+    and one plaintext searchable value fails `plaintext`, with or without randomized fields. Both
+    failed before the fix.
+  - `test_envelope_census.py::TestTheFieldCodec::test_a_searchable_field_counts_its_plaintext_and_no_envelope`,
+    over an async and a sync key backend, with randomized fields and without.
+  - Dropping the count from either hook, or restoring the early return, each fails a test.
+- **Class:** `drift`: §5.7 covers every legacy plaintext value a decoder reads, and this branch
+  left searchable slots out.
+- **Proposed row:** none; the code now does what §5.7 says.
+
+## D-1117 — An object replaced while it is read is read again, by verify and by the sweep
+
+- **Touches:**
+  - §5.7: verify "walks every rewrite surface with the sweeps' isolation", and passes only when
+    `contended == 0`;
+  - D-1108: "It writes nothing, so it has no conflicts and no `contended` count";
+  - D-1101, for objects.
+- **Built:**
+  - A read of an object pins its ranged reads to one ETag. If the object is replaced between two
+    of them, the read raises `core.storage.read_precondition_failed`. D-1108 was wrong that a
+    verify meets no conflict: `verify_objects` stopped the pass on it. The sweep did too, as
+    `main` does: it retried a replace only when it landed before the overwrite.
+  - `_is_replaced` (`maintenance.py:260`) takes both codes. `verify_objects` reads such an object
+    once more from a fresh head. If it is replaced again, it is listed in `unread`, which fails
+    the surface, and the pass goes on (`maintenance.py:1074`). The sweep retries it within
+    `max_conflict_retries`, then counts it `contended` or raises, as `isolate` says.
+  - A document verify reads without a token, so it meets no such conflict.
+- **Evidence:**
+  - `test_migration_sweeps.py::TestAnObjectReplacedWhileRead`: verify reads an object replaced
+    once, and lists one replaced twice as unread and reads the rest. The sweep retries an object
+    replaced once and counts one replaced twice as `contended`. All three raised before the fix.
+  - Taking the read code out of `_is_replaced` fails all three. Dropping verify's second read
+    fails the first.
+- **Class:** `drift`: §5.7 gives verify the sweeps' isolation, and this branch built a verify that
+  stopped on a conflict.
+- **Proposed row:** "Verify writes nothing, but an object read can conflict with a replace. Verify
+  reads it once more, then lists it as unread and goes on. It has no `contended` count."
+
 ## Close-out: drift total
 
-**Drift count: 0.** There are fifteen entries, D-1100 to D-1114: ten `spec-gap` and five
-`discovery`. The first close-out counted twelve. D-1112 and D-1113 record the maintainer's
-decisions on D-1110 and D-1101, and D-1114 is a discovery made building D-1112.
+**Drift count: 2.** There are eighteen entries, D-1100 to D-1117: eleven `spec-gap`, five
+`discovery` and two `drift`. The first close-out counted twelve, and the second fifteen. D-1112
+and D-1113 record the maintainer's decisions on D-1110 and D-1101, and D-1114 is a discovery made
+building D-1112. D-1115 to D-1117 come from review of #1136.
+
+That review raised two more defects, which change no decision, so they have no entry:
+
+- `reencrypt_documents` took `after` as a `UUID`, while `ReencryptReport.last` is a string. A
+  documented resume failed type checking, though every parser took the string. `after` now takes
+  either and converts it once.
+- Verify's presence check asked for the ids its walk missed in `in` lists of `chunk_size` ids.
+  Firestore refuses more than 30, so a pass missing more than 30 ids failed after its walk. The
+  lists now hold 30 ids. A user filter of its own with `$in` or `$or` can still exceed
+  Firestore's 30 disjunctions when combined with one.
