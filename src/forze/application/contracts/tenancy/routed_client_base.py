@@ -119,8 +119,8 @@ class RoutedTenantClientBase(Generic[C]):
     """Whether tenant clients admitted under a replaced guard or target may still be cached,
     until an eviction of them all completes."""
 
-    _sources: dict[int, tuple[TransportGuard, tuple[int, UUID]]] = attrs.field(
-        factory=dict[int, tuple[TransportGuard, tuple[int, UUID]]], init=False
+    _sources: dict[int, tuple[TransportGuard, tuple[int, UUID, object]]] = attrs.field(
+        factory=dict[int, tuple[TransportGuard, tuple[int, UUID, object]]], init=False
     )
     """Each live tenant client's guard and evidence source, which the guard forgets when the
     pool drops the client."""
@@ -266,8 +266,9 @@ class RoutedTenantClientBase(Generic[C]):
         creds = await self.resolve_credentials(tenant_id)
         guard = self.transport_guard or DEFAULT_TRANSPORT_GUARD
         leg = self.transport_leg(creds)
-        # The tenant's evidence source, held by the guard in memory and never exported.
-        source = (id(self), tenant_id)
+        # This build's evidence source, held by the guard in memory and never exported: a
+        # tenant's next client, built while this one lives on, is a source of its own.
+        source = (id(self), tenant_id, object())
 
         try:
             if leg is None:

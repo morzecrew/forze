@@ -18,6 +18,7 @@ from forze.application.contracts.crypto import (
     CryptoEvidenceDepKey,
     CryptoPolicy,
     CryptoPolicyDepKey,
+    CryptoPurpose,
     KeyRef,
     StaticKeyDirectory,
 )
@@ -353,7 +354,7 @@ class TestTenantEvidence:
         source = evidence.admitted.call_args.kwargs["tenant"]
         await routed.evict_tenant(tenant[0])
 
-        assert source == (id(routed), tenant[0])
+        assert source[:2] == (id(routed), tenant[0])
         evidence.forget.assert_called_once_with(source)
 
     async def test_tenants_sharing_a_client_keep_its_source_until_the_last_lets_go(self) -> None:
@@ -375,7 +376,33 @@ class TestTenantEvidence:
         assert routed.built == [first]
         assert evidence.admitted.call_count == 1
         assert forgotten_while_shared == 0
-        evidence.forget.assert_called_once_with((id(routed), first))
+        evidence.forget.assert_called_once_with(evidence.admitted.call_args.kwargs["tenant"])
+
+    async def test_a_tenant_s_new_client_keeps_its_record_when_the_old_one_goes(self) -> None:
+        ledger = InMemoryCryptoEvidenceLedger()
+        evidence = TransportEvidence(
+            ledger=ledger, policy=CryptoPolicy(name="app/1", mode="report")
+        )
+        first, second = uuid4(), uuid4()
+        tenant = [first]
+        target = f"t:{uuid4().hex[:6]}"
+        routed = _routed(_Judged, tenant, transport_target=target)
+        routed.endpoints |= {first: "https://tenant.example", second: "https://tenant.example"}
+        await routed.startup(transport_guard=TransportGuard(evidence=evidence))
+        await routed._get_client()
+        tenant[0] = second
+        await routed._get_client()
+
+        # The first tenant's credentials rotate: its new client is built while the old one,
+        # still held by the second tenant, lives on.
+        await routed.evict_tenant(first)
+        routed.endpoints[first] = "https://tenant.example/rotated"
+        tenant[0] = first
+        await routed._get_client()
+        await routed.evict_tenant(second)
+
+        assert routed.built == [first, first]
+        assert ledger.current(target, CryptoPurpose.TRANSPORT) is not None
 
     async def test_a_client_that_fails_to_build_leaves_no_source(self) -> None:
         evidence = MagicMock()
@@ -387,7 +414,7 @@ class TestTenantEvidence:
         with pytest.raises(RuntimeError):
             await routed._get_client()
 
-        evidence.forget.assert_called_once_with((id(routed), tenant[0]))
+        evidence.forget.assert_called_once_with(evidence.admitted.call_args.kwargs["tenant"])
 
 
 def _crypto(ttl: timedelta = timedelta(minutes=15)) -> CryptoDepsModule:
