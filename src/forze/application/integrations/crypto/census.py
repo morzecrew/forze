@@ -9,8 +9,8 @@ counted. The hooks sit where a read already parses its envelopes:
   key, so only one held in plaintext is counted;
 - the object-storage adapter's format dispatch, once per object read, whole or streamed;
 - the series codec's open, once per row;
-- the sealed SQLite gateway's open, which holds each row it opens, and its read, which counts
-  only the rows it returns.
+- the sealed SQLite gateway's open, which classifies each row it opens for its read, and that
+  read, which counts only the rows it returns.
 
 Unbound, each hook costs one context-variable read. A census holds key ids, which an operator
 needs to act on; it holds no plaintext.
@@ -20,7 +20,7 @@ from collections import Counter
 from collections.abc import Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
-from typing import Any, Final, final
+from typing import Any, Final, Literal, final
 
 import attrs
 
@@ -67,6 +67,11 @@ class CensusEntry:
 # ....................... #
 
 
+type Observation = CensusEntry | Literal["plaintext"] | None
+"""What one stored value counts as: its envelope's entry, plaintext, or nothing, for a header
+that does not parse."""
+
+
 def _suite(alg: str, *, chunked: bool) -> SuiteId | None:
     try:
         return v1_suite(alg, chunked=chunked).id
@@ -104,7 +109,6 @@ class EnvelopeCensus:
     """Whether a reader that reported runs on a test double's key backend."""
 
     _readers: set[int] = attrs.field(factory=set[int], init=False, repr=False)
-    _held: dict[tuple[str, Any], bytes] = attrs.field(factory=dict, init=False, repr=False)
 
     # ....................... #
 
@@ -159,36 +163,16 @@ class EnvelopeCensus:
         A value whose header does not parse is not counted: its read raises that error itself.
         """
 
-        try:
-            if is_chunked_envelope(blob):
-                header, _ = unpack_chunked_header(blob, max_chunk_size=MAX_CHUNK_SIZE)
-                self._envelope(surface, header.alg, header.key_id, header.key_version, True)
+        self.count(surface, classify(surface, blob))
 
-            elif is_envelope(blob):
-                envelope = unpack_envelope(blob)
-                self._envelope(surface, envelope.alg, envelope.key_id, envelope.key_version)
+    def count(self, surface: str, observation: Observation) -> None:
+        """Count one stored value :func:`classify` judged earlier."""
 
-            else:
-                self.plaintext[surface] += 1
+        if observation == "plaintext":
+            self.plaintext[surface] += 1
 
-        except CoreException:
-            return
-
-    def hold(self, surface: str, item: Any, blob: bytes) -> None:
-        """Keep *item*'s stored value uncounted until a read returns it (:meth:`returned`).
-
-        For a store that opens more items than a read returns: a filter or a page applied after
-        the open. A value held again replaces the one held before; held values are never merged.
-        """
-
-        self._held[surface, item] = blob
-
-    def returned(self, surface: str, items: Iterable[Any]) -> None:
-        """Count the held value of each of *items*, which a read returned."""
-
-        for item in items:
-            if (blob := self._held.pop((surface, item), None)) is not None:
-                self.blob(surface, blob)
+        elif observation is not None:
+            self.envelopes[observation] += 1
 
     def _envelope(
         self,
@@ -196,15 +180,48 @@ class EnvelopeCensus:
         alg: str,
         key_id: str,
         key_version: str | None,
-        chunked: bool = False,
     ) -> None:
-        entry = CensusEntry(
-            surface=surface,
-            suite=_suite(alg, chunked=chunked),
-            key_id=key_id,
-            key_version=key_version,
-        )
-        self.envelopes[entry] += 1
+        self.envelopes[_entry(surface, alg, key_id, key_version)] += 1
+
+
+# ....................... #
+
+
+def classify(surface: str, blob: bytes) -> Observation:
+    """What :meth:`EnvelopeCensus.blob` counts *blob* as, without counting it.
+
+    For a read that opens more values than it returns: it keeps this, a few fields and not the
+    value, until it knows which values it returns.
+    """
+
+    try:
+        if is_chunked_envelope(blob):
+            header, _ = unpack_chunked_header(blob, max_chunk_size=MAX_CHUNK_SIZE)
+            return _entry(surface, header.alg, header.key_id, header.key_version, True)
+
+        if is_envelope(blob):
+            envelope = unpack_envelope(blob)
+            return _entry(surface, envelope.alg, envelope.key_id, envelope.key_version)
+
+    except CoreException:
+        return None
+
+    return "plaintext"
+
+
+def _entry(
+    surface: str,
+    alg: str,
+    key_id: str,
+    key_version: str | None,
+    chunked: bool = False,
+) -> CensusEntry:
+    return CensusEntry(
+        surface=surface,
+        suite=_suite(alg, chunked=chunked),
+        key_id=key_id,
+        key_version=key_version,
+    )
 
 
 # ....................... #

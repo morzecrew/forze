@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import attrs
 import pytest
 from pydantic import BaseModel
 
@@ -25,6 +26,7 @@ from forze.application.integrations.crypto import (
     CensusEntry,
     DeterministicFieldCipher,
     EncryptingModelCodec,
+    EnvelopeCensus,
     Keyring,
     current_census,
     observe_envelopes,
@@ -296,4 +298,49 @@ async def test_the_sealed_sqlite_gateway_counts_every_row_it_opens(tmp_path: Pat
     assert census.envelopes == {
         CensusEntry(surface="things", suite=WHOLE, key_id="k1", key_version="v1"): 2
     }
+    await store.close()
+
+
+def _kept(census: EnvelopeCensus) -> list[Any]:
+    """Every value reachable from the census's fields, its private ones included."""
+
+    kept: list[Any] = []
+    stack = [getattr(census, field.name) for field in attrs.fields(EnvelopeCensus)]
+
+    while stack:
+        value = stack.pop()
+        kept.append(value)
+
+        if isinstance(value, Mapping):
+            stack.extend((*value.keys(), *value.values()))
+
+        elif isinstance(value, (set, frozenset, list, tuple)):
+            stack.extend(value)
+
+    return kept
+
+
+async def test_a_filtered_sealed_sqlite_read_keeps_nothing_of_the_rows_it_does_not_return(
+    tmp_path: Path,
+) -> None:
+    """A read opens the whole spec: the census keeps no stored value, and nothing that grows with
+    the rows the read opened but did not return."""
+
+    from tests.unit.test_forze_sqlite.test_sqlite_documents import ThingCreate, _spec
+
+    store = sqlite_store(tmp_path, documents=["things"])
+    command = store.ctx.document.command(_spec())
+
+    for n in range(25):
+        await command.create(ThingCreate(login=f"u{n:02}"))
+
+    with observe_envelopes() as census:
+        found = await store.ctx.document.query(_spec()).find_many({"$values": {"login": "u00"}})
+
+    assert len(found.hits) == 1
+    assert census.envelopes == {
+        CensusEntry(surface="things", suite=WHOLE, key_id="k1", key_version="v1"): 1
+    }
+    assert not [value for value in _kept(census) if isinstance(value, bytes)]
+    assert len(_kept(census)) < 25
     await store.close()
