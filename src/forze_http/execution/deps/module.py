@@ -1,5 +1,6 @@
 """HTTP dependency module for the application kernel."""
 
+from collections.abc import Iterator
 from typing import TYPE_CHECKING, Any, final
 
 import attrs
@@ -56,6 +57,57 @@ class _ServiceTransportHook(LifecycleHook):
                 guard.admit(leg(base_url, target=target, guard=guard, injected=True))
 
 
+def _tenant_services(
+    ctx: ExecutionContext, names: tuple[str, ...]
+) -> Iterator[tuple[str, ConfigurableHttpService]]:
+    """Each named service's factory, where ``forze_http`` serves its route."""
+
+    for name in names:
+        factory = ctx.deps.provide(HttpServiceDepKey, route=name)
+
+        if isinstance(factory, ConfigurableHttpService):
+            yield name, factory
+
+
+@final
+@attrs.define(slots=True, frozen=True, kw_only=True)
+class _TenantServiceStartupHook(LifecycleHook):
+    """Starts each tenant-routed service's client, for the runtime's context."""
+
+    services: tuple[str, ...]
+    """Each service with its own ``secret_ref_for_tenant``."""
+
+    async def __call__(self, ctx: ExecutionContext) -> None:
+        for name, factory in _tenant_services(ctx, self.services):
+            await factory.startup(ctx, name)
+
+
+@final
+@attrs.define(slots=True, frozen=True, kw_only=True)
+class _TenantServiceShutdownHook(LifecycleHook):
+    """Closes each tenant-routed service's client, for the runtime's context."""
+
+    services: tuple[str, ...]
+    """Each service with its own ``secret_ref_for_tenant``."""
+
+    async def __call__(self, ctx: ExecutionContext) -> None:
+        errors: list[Exception] = []
+
+        # One client failing to close must not leave the others' pools open.
+        for _, factory in _tenant_services(ctx, self.services):
+            try:
+                await factory.close(ctx)
+
+            except Exception as e:
+                errors.append(e)
+
+        if len(errors) == 1:
+            raise errors[0]
+
+        if errors:
+            raise ExceptionGroup("HTTP tenant client close failed", errors) from errors[0]
+
+
 @final
 @attrs.define(slots=True, frozen=True, kw_only=True)
 class HttpDepsModule(DepsModule):
@@ -100,29 +152,47 @@ class HttpDepsModule(DepsModule):
     def lifecycle_steps(
         self, specs: FrozenSpecRegistry | None, plan: "FrozenLifecyclePlan"
     ) -> tuple[LifecycleStep, ...]:
-        """One step judging every static service's leg, after the client opens.
+        """One step judging every static service's leg, after the client opens, and one
+        starting and closing the client of every service with its own
+        ``secret_ref_for_tenant``.
 
-        Without a static service it adds nothing.
+        Without such services it adds nothing.
         """
 
         from ..lifecycle.pool import HTTP_CLIENT_CAPABILITY
 
+        configs = sorted((self.services or {}).items())
         services = tuple(
             (str(name), config.base_url)
-            for name, config in sorted((self.services or {}).items())
+            for name, config in configs
             if not config.tenant_aware and config.base_url is not None
         )
-
-        if not services:
-            return ()
-
-        return (
-            LifecycleStep(
-                id=f"http_service_transport:{','.join(name for name, _ in services)}",
-                startup=_ServiceTransportHook(client=self.client, services=services),
-                after=(HTTP_CLIENT_CAPABILITY,),
-            ),
+        tenant_services = tuple(
+            str(name)
+            for name, config in configs
+            if config.tenant_aware and config.secret_ref_for_tenant is not None
         )
+        steps: list[LifecycleStep] = []
+
+        if services:
+            steps.append(
+                LifecycleStep(
+                    id=f"http_service_transport:{','.join(name for name, _ in services)}",
+                    startup=_ServiceTransportHook(client=self.client, services=services),
+                    after=(HTTP_CLIENT_CAPABILITY,),
+                )
+            )
+
+        if tenant_services:
+            steps.append(
+                LifecycleStep(
+                    id=f"http_service_tenants:{','.join(tenant_services)}",
+                    startup=_TenantServiceStartupHook(services=tenant_services),
+                    shutdown=_TenantServiceShutdownHook(services=tenant_services),
+                )
+            )
+
+        return tuple(steps)
 
     def startup_expectations(
         self, specs: FrozenSpecRegistry | None, plan: "FrozenLifecyclePlan"
