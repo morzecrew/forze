@@ -567,6 +567,38 @@ class TestAnUncataloguedAead:
 # ....................... #
 
 
+class TestAReadSetThatLeavesOutTheReadersOwnSuites:
+    async def test_is_warned_about_naming_each_suite_left_out_and_still_opens_them(
+        self, warnings: MagicMock
+    ) -> None:
+        ring = _ring(ChaCha20Poly1305Aead(), policy=_READS_ALL_BUT_CHUNKED_CHACHA)
+        EnvelopeCipher(kms=MockKeyManagement(), aead=ChaCha20Poly1305Aead(), policy=_READS_AES)
+
+        assert [c.args[1:] for c in warnings.warning.call_args_list] == [
+            ("reads-all-but-one", "fzec1/chacha20-poly1305", "ChaCha20-Poly1305"),
+            (
+                "reads-aes",
+                "fzev1/chacha20-poly1305, fzec1/chacha20-poly1305",
+                "ChaCha20-Poly1305",
+            ),
+        ]
+        assert "later release refuses this" in warnings.warning.call_args_list[0].args[0]
+        assert await ring.decrypt(await ring.encrypt(b"v", tenant=None)) == b"v"
+
+    def test_a_read_set_with_the_readers_own_suites_is_not_warned_about(
+        self, warnings: MagicMock
+    ) -> None:
+        _ring(AesGcmAead(), policy=_READS_AES)
+        _ring(AesGcmAead(), policy=_READS_ALL_BUT_CHUNKED_CHACHA)
+        _ring(ChaCha20Poly1305Aead(), policy=_READS_BOTH)
+        EnvelopeCipher(kms=MockKeyManagement(), aead=AesGcmAead(), policy=_READS_AES)
+
+        assert warnings.warning.call_args_list == []
+
+
+# ....................... #
+
+
 class TestTheCryptoModule:
     async def test_hands_its_policy_to_the_keyring(self) -> None:
         kms = MockKeyManagement()
