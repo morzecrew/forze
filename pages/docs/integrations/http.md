@@ -22,7 +22,10 @@ from forze_http import HttpClient
 http = HttpClient()
 ```
 
-`RoutedHttpClient` resolves per-tenant base URLs and credentials from secrets.
+`RoutedHttpClient` resolves per-tenant base URLs and credentials from secrets. Start one
+registered at `HttpClientDepKey` with `routed_client_lifecycle_step` from
+`forze.application.execution.lifecycle.builtin`: `http_lifecycle_step` starts an `HttpClient`
+only, and refuses any other client.
 
 ### Settings
 

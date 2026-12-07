@@ -109,6 +109,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **The Vault client honours `VaultConfig.verify`,** verifying against a CA bundle path when given one and skipping verification for `False`.
 
+- **`http_lifecycle_step` refuses a client other than `HttpClient` with `configuration`** at startup, naming `routed_client_lifecycle_step`, which starts a `RoutedHttpClient`.
+
 - **A tenant-aware HTTP service with its own `secret_ref_for_tenant` works from its first call:** `HttpDepsModule` starts its tenant client with the runtime and closes it at shutdown.
 
 ### Security
