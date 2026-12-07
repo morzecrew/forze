@@ -7521,7 +7521,11 @@ that permits no suite:</p>
   under an Argon2id key derived from an operator passphrase (t=3, p=4, 256 MiB by default).
   <code>LocalKeyManagement</code> has no key versions, so rotation is by key replacement, and the
   overlap needs the outgoing key kept in the key map (not just the directory) until the
-  sweep finishes.</p>
+  sweep finishes.
+  A remote backend's data key crosses the network on every generate and unwrap, so the <abbr title="Key Management Service">KMS</abbr>
+  leg's TLS key exchange belongs to the at-rest story too: it protects the key that protects
+  the data. Each <abbr title="Key Management Service">KMS</abbr> leg's <a href="../../running-in-prod/transport-security/#post-quantum-key-exchange">key-exchange status</a>
+  is reported like any other leg's.</p>
 <table>
 <thead>
 <tr>

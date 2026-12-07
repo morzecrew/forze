@@ -12164,6 +12164,12 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 <p><strong><abbr title="Key Management Service">KMS</abbr> and Vault legs meet the transport floor.</strong> AWS, GCP and Yandex Cloud <abbr title="Key Management Service">KMS</abbr> clients and Vault's are judged before they connect, from the endpoint, the emulator setting or <code>verify</code>. A plaintext emulator off loopback is a finding. Vault takes a policy CA file where <code>verify</code> is <code>True</code>; none takes a TLS 1.3 floor.</p>
 </li>
 <li>
+<p><strong>Each transport leg reports its key-exchange group, in report mode.</strong> With a posture and <code>CryptoDepsModule(required_crypto=...)</code>, the runtime records one <code>transport</code> record per leg target in the evidence ledger and renews it. On Python 3.15 with OpenSSL 3.5, an HTTP, identity provider or served-model leg is probed with one handshake held to hybrid groups, writing nothing, and each new <code>HttpClient</code> connection reports its group. Other legs read <code>unknown</code>. Nothing is refused.</p>
+</li>
+<li>
+<p><strong><code>TransportPolicy.client_context(groups=...)</code> holds a context to hybrid groups</strong> from a closed table (<code>HYBRID_GROUPS</code>), with a TLS 1.3 floor; it raises <code>configuration</code> on a runtime that cannot (<code>kex_capable()</code>). <code>InMemoryCryptoEvidenceLedger.crypto_evidence()</code> returns its live records, which the inventory exports.</p>
+</li>
+<li>
 <p><strong><code>forze crypto inventory --deps MODULE:ATTR [--specs ...] [--retention FILE] --json</code> prints a composition's crypto:</strong> each reporting component and sealed surface with its purpose, suite, evidence level and policy findings. It reads the frozen registry only, and never prints a secret or key id.</p>
 </li>
 <li>

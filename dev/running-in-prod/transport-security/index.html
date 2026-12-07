@@ -2233,6 +2233,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#post-quantum-key-exchange" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Post-quantum key exchange
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#what-the-guard-does-not-see" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -7004,6 +7015,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#post-quantum-key-exchange" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Post-quantum key exchange
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#what-the-guard-does-not-see" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -7306,6 +7328,90 @@ runs in. Either one refusing halts the run.</p>
 <li><strong>Policy fills:</strong> <code>ca_file</code> becomes <code>verify</code> where it is left <code>True</code> and requests reads no
   <code>REQUESTS_CA_BUNDLE</code> or <code>CURL_CA_BUNDLE</code> for the URL; it ignores both for a loopback Vault.</li>
 </ul>
+<h2 id="post-quantum-key-exchange">Post-quantum key exchange<a class="headerlink" href="#post-quantum-key-exchange" title="Permanent link">&para;</a></h2>
+<p>Each leg can also report which key-exchange group protected it. This release reports and
+refuses nothing.</p>
+<ul>
+<li><strong>Two statuses, never combined.</strong> <code>transport.kex</code> asks whether the leg's key exchange was a
+  permitted hybrid group. <code>transport.auth</code> asks whether the peer authenticated with post-quantum
+  signatures, and is not evaluated: the certificate chain is classical. A hybrid handshake over
+  a classical chain is <code>kex: pass</code> and <code>auth: fail</code>.</li>
+<li><strong>The evidence rule.</strong> Only an enforced, verified handshake can make a leg <code>pass</code>: TLS 1.3,
+  chain and hostname verified, not resumed, on a context forze held to permitted hybrid groups.
+  A leg's own handshakes are not held to a group list yet, so in this release no leg passes.</li>
+<li><strong>What it means.</strong> Hybrid key exchange protects this leg's confidentiality against a recording,
+  as long as one of its components holds. It says nothing about who the peer is.</li>
+<li><strong>When it is recorded.</strong> With a production posture and a crypto policy
+  (<code>CryptoDepsModule(required_crypto=...)</code>), the runtime records one <code>transport</code> record per leg
+  target in the evidence ledger, for the policy's <code>evidence_ttl</code>, and logs each finding that
+  does not pass once, as <code>transport.kex.finding</code>. Without a crypto policy nothing is probed or
+  recorded. A tenant-routed pool's tenants share their target's record, with no tenant id in it.</li>
+</ul>
+<table>
+<thead>
+<tr>
+<th>Runtime</th>
+<th>What a leg records</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Python 3.15 with OpenSSL 3.5 or later</td>
+<td>A leg whose driver takes a context forze builds is probed: one handshake on a separate context held to hybrid groups, then closed, with no application bytes written. An accepted probe is <code>unknown</code> (<code>not_enforced</code>), with the group as the readiness fact. A refused one, or a TLS 1.2 peer, is <code>fail</code>. A probe that times out (5 seconds), cannot connect or does not verify is <code>unknown</code> (<code>not_verified</code>). A probe trusts the policy's <code>ca_file</code>, else what the leg's client trusts.</td>
+</tr>
+<tr>
+<td>Python 3.13 or 3.14</td>
+<td><code>unknown</code> (<code>unobservable</code>): the runtime can neither hold nor read a group. Where its OpenSSL is 3.5 or later, the record's <code>parameters["runtime"]</code> is <code>opportunistic</code>: the handshake may well be hybrid, and nothing shows it.</td>
+</tr>
+<tr>
+<td>Any runtime with OpenSSL before 3.5</td>
+<td><code>unknown</code> (<code>unobservable</code>); on 3.15, a classical group an HTTP response shows is still <code>fail</code>.</td>
+</tr>
+</tbody>
+</table>
+<table>
+<thead>
+<tr>
+<th>Leg</th>
+<th>Status</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>forze_http</code>, <code>forze_inference</code>, <code>forze_identity</code> (<abbr title="OpenID Connect">OIDC</abbr> discovery, <abbr title="JSON Web Key Set">JWKS</abbr> and the rest)</td>
+<td>Probed. Each new connection an <code>HttpClient</code> opens also reports the group it negotiated, so a classical group seen there fails the target even when the probe was accepted. A connection on an injected transport reports, and is never probed.</td>
+</tr>
+<tr>
+<td>Postgres, MongoDB, Redis</td>
+<td><code>unknown</code> (<code>unobservable</code>): libpq, pymongo and redis-py run their handshakes on contexts forze does not build.</td>
+</tr>
+<tr>
+<td>AWS <abbr title="Key Management Service">KMS</abbr>, Vault</td>
+<td><code>unknown</code> (<code>unobservable</code>): aiobotocore and hvac take no context from forze.</td>
+</tr>
+<tr>
+<td>Google Cloud and Yandex Cloud <abbr title="Key Management Service">KMS</abbr></td>
+<td><code>unknown</code> (<code>unobservable</code>): gRPC runs its own TLS stack.</td>
+</tr>
+<tr>
+<td>A proxied leg</td>
+<td><code>unknown</code> (<code>unobservable</code>), with <code>parameters["route"]</code> set to <code>proxied</code>: a probe cannot follow the proxy.</td>
+</tr>
+<tr>
+<td>A declared local leg</td>
+<td><code>unknown</code> (<code>unobservable</code>), with <code>parameters["route"]</code> set to <code>local_gateway</code>.</td>
+</tr>
+</tbody>
+</table>
+<p>A probed leg is probed again once its observation is half the TTL old. A tenant's leg is not:
+once its observation is older than the TTL, its target's record reads <code>unknown</code> (<code>not_verified</code>)
+until the pool builds the tenant's client again.</p>
+<p><strong>The path for a leg forze cannot observe</strong> is a local gateway: a sidecar or pooler on loopback
+or a Unix socket, declared as a <code>LocalLeg</code> whose <code>attested_by</code> names the gateway and how its
+upstream group list is enforced. The upstream leg stays outside forze's view, so its record stays
+<code>unknown</code>. Accepting that is the exemption: forze never turns a declaration into a <code>pass</code>.</p>
+<p><code>forze crypto inventory</code> exports these records from a ledger it can read, judged under the policy.
+A registry frozen by the command itself has observed nothing.</p>
 <h2 id="what-the-guard-does-not-see">What the guard does not see<a class="headerlink" href="#what-the-guard-does-not-see" title="Permanent link">&para;</a></h2>
 <ul>
 <li><strong>The upstream leg of a pooler, egress proxy or sidecar.</strong> forze judges the hop it opens;
@@ -7314,8 +7420,9 @@ runs in. Either one refusing halts the run.</p>
   metadata and container credential endpoints, which are link-local <code>http</code> by design.
   google-auth fetches tokens from Google's token endpoints, and the Yandex Cloud SDK exchanges
   credentials with its IAM endpoint. forze holds none of their settings.</li>
-<li><strong>The wire.</strong> Each leg is judged from its configuration before it connects; what a connection
-  negotiated is not observed.</li>
+<li><strong>The wire.</strong> Each leg is judged from its configuration before it connects. Only the key
+  exchange is observed on a connection, as
+  <a href="#post-quantum-key-exchange">Post-quantum key exchange</a> describes.</li>
 </ul>
 
 
