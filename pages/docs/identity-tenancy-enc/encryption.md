@@ -336,14 +336,130 @@ await reencrypt_objects(blobs_q, blobs_c)
 Each streams the data through and writes it back; the read→write round-trip re-seals
 it under a fresh data key. `reencrypt_objects` rewrites every object **in place** — an
 object's associated data binds it to its key, so it is never copied to a new one — and
-holds only one chunk in memory, however large the object. Both are resumable: re-run an
-interrupted sweep. Both also tolerate churn: an object or row deleted by normal traffic
-before the sweep reaches it has nothing left to re-encrypt, so it is skipped rather than
-aborting the pass — each sweep returns a `ReencryptReport` whose `rewritten` and
-`skipped_missing` counts keep the two outcomes apart. Any other failure still aborts.
+holds only one chunk in memory, however large the object. Both tolerate churn: an object
+or row deleted by normal traffic before the sweep reaches it has nothing left to
+re-encrypt, so it is skipped rather than aborting the pass — each sweep returns a
+`ReencryptReport` whose `rewritten` and `skipped_missing` counts keep the two outcomes
+apart.
 
 Nothing else needs a sweep. Outbox rows drain as they relay, and idempotency results and
 search snapshots expire on their TTL.
+
+### Stopping and resuming a sweep
+
+A sweep walks its surface in one fixed order, documents by id and objects by key, so a
+run can stop anywhere and the next one can start where it stopped. Store the report
+`on_batch` hands you after each batch, and pass its `last` to the next run:
+
+```python
+async def checkpoint(report: ReencryptReport) -> None:
+    await save_checkpoint("customers", report)
+
+stored = await load_checkpoint("customers")  # the last report saved, or None
+
+await reencrypt_documents(
+    docs_q,
+    docs_c,
+    to_update=lambda d: CustomerUpdate(email=d.email),
+    after=UUID(stored.last) if stored else None,
+    on_batch=checkpoint,
+    isolate_unreadable=True,
+)
+```
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `after` (documents), `after_key` (objects) | `None` | start past this id or key: the `last` of a stored report |
+| `on_batch` | `None` | awaited with the run's report so far after each batch (`chunk_size` rows, `page_size` objects) |
+| `isolate_unreadable` | `False` | list an item that does not open and go on, instead of stopping the pass |
+| `max_conflict_retries` | `0` documents, `1` objects | re-read and retry an item a concurrent write changed |
+| `read_back` | `False` | read each rewritten item back and compare it with what was read |
+
+A run stopped after its writes and before its checkpoint redoes that batch when it
+resumes; rewriting an item twice is harmless. A report counts one run only, so add a
+stored report's counts to those of the run that resumed from it.
+
+| Report field | Counts |
+| --- | --- |
+| `rewritten` | items written back |
+| `skipped_missing` | items deleted before the sweep reached them |
+| `contended` | items still changing after every retry; only with `isolate_unreadable`, else the conflict stops the pass |
+| `unreadable_items` | items that did not open, each with its id and error code (`unreadable` is their number) |
+| `superseded` | items rewritten, then changed by another writer before the read-back |
+| `last` | the last id or key the run passed |
+
+Only an item that does not open is ever listed: a failed tag, a malformed envelope, an
+unknown suite, a key id the keyring does not serve. A failure of the key backend, the store
+or the network stops the pass with its last checkpoint intact, and the item it was on counts
+as neither rewritten nor unreadable. Fix the cause and resume. A cloud key backend reports a
+key it does not have as `configuration`, which a sweep cannot tell from a disabled key, so
+that stops the pass too.
+
+With `read_back`, a document is written only at the revision the sweep read, never merged
+onto a newer one; a newer revision is a conflict and is retried. A stored value that differs
+from the one read stops the pass with `core.crypto.readback_mismatch`, naming the item in
+its details. An object's read-back compares its content type, metadata and tags. The
+overwrite reports no ETag, so an object replaced between the sweep's write and its
+read-back also stops the pass.
+
+Every read of a sealed SQLite spec except one by id opens every row of the spec. A row
+there that does not open therefore stops that spec's sweep, listed as one unreadable item
+with no id. A sweep does not re-seal SQLite rows either: an update that changes nothing
+writes nothing there (see [SQLite](../integrations/sqlite.md)).
+
+### Verifying a surface
+
+A rewritten row is not proof that the surface moved. `verify_documents` and
+`verify_objects` read every item of one surface once and report whether everything they
+opened is under the suites and the key you name:
+
+```python
+from forze.application.contracts.crypto import KeyRef
+from forze.application.integrations.crypto import verify_documents
+from forze.base.crypto import v1_suite
+
+report = await verify_documents(
+    docs_q,
+    suites={v1_suite("AES-256-GCM", chunked=False).id},
+    key=KeyRef(key_id="customers-2027"),
+)
+
+if not report.passed:
+    raise SystemExit(f"customers: {report.failures}")
+```
+
+The report passes only when no check in `failures` failed:
+
+| Failure | When |
+| --- | --- |
+| `unreadable` | an item did not open (`unreadable_items` lists them) |
+| `plaintext` | a sealed field held a plaintext value, or an object was stored in the clear |
+| `off_target` | an envelope names another suite, key id, or key version (when `key` names a version) |
+| `unread` | an item present before the pass and after it was never read (`unread` lists the ids) |
+| `unobserved` | an object was read but nothing reported what it held |
+| `no_census_hook` | items were read but the surface reports nothing it opens: an unencrypted spec, or a store with no cipher |
+
+Rows created or deleted while it runs count in `new` and `gone` and do not fail it.
+`synthetic` is set when the key backend's evidence is synthetic, as the mock's is: a pass
+there says nothing about a real backend. A verify is not resumable; run it again from the
+start.
+
+It reads through the same census any code can open: inside `observe_envelopes()`, every
+sealed field value, object, series row and SQLite row a read opens is counted by surface,
+suite, key id and key version, and every plaintext value by surface.
+
+```python
+from forze.application.integrations.crypto import observe_envelopes
+
+with observe_envelopes() as census:
+    await ctx.series.admin(spec).reencrypt()
+
+print(census.envelopes, census.plaintext)
+```
+
+Searchable fields are not counted, so a verify says nothing about the key a searchable
+value was indexed under. There is no verify for a series; wrap its `reencrypt` in
+`observe_envelopes()` as above.
 
 ## Declaring a minimum
 

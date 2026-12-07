@@ -36,6 +36,7 @@ from forze.application.contracts.querying.internal.ordering import (
     keyset_parse,
     sort_rows,
 )
+from forze.application.integrations.crypto.census import current_census
 from forze.application.integrations.document import DocumentAdapter
 from forze.application.integrations.persistence import (
     DocumentWriteCodecMixin,
@@ -193,9 +194,15 @@ class _SqliteGateway[M: BaseModel](ModelCodecGatewayMixin[M], FilterParserMixin[
         key = await self._key()
         rows: list[JsonDict] = []
 
+        if (census := current_census()) is not None:
+            census.reader(self.spec_name, self.cipher)
+
         for ref, blob in raw:
             if not isinstance(ref, bytes) or not isinstance(blob, bytes):
                 raise self._unreadable("a cell is not a blob")
+
+            if census is not None:
+                census.blob(self.spec_name, blob)
 
             try:
                 record_id = ref_id(key, self.spec_name, ref)

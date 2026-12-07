@@ -762,9 +762,15 @@ class MockDocumentAdapter(  # pyright: ignore[reportIncompatibleVariableOverride
             # field is decrypted before projecting (full reads already decrypt via the
             # read codec). No-op for plain codecs. Synchronous: the mock keyring cache
             # is seeded at encrypt time / via warm(), so no async pre-pass is needed.
-            decrypt = getattr(self._read_codec(), "decrypt_mapping", None)
+            codec = self._read_codec()
+            decrypt = getattr(codec, "decrypt_mapping", None)
             hydrated = self._hydrate(dict(doc), return_fields)
-            source = decrypt(hydrated) if decrypt is not None else hydrated
+            # As there, a projection naming no sealed field opens none.
+            sealed = getattr(codec, "fields", frozenset()) | getattr(
+                codec, "searchable_fields", frozenset()
+            )
+            opens = any(field.split(".", 1)[0] in sealed for field in return_fields)
+            source = decrypt(hydrated) if decrypt is not None and opens else hydrated
             return _project(source, return_fields)
         return self._to_read(doc)
 

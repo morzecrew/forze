@@ -138,7 +138,7 @@ directory = TenantTemplateKeyDirectory(
 
 `StaticKeyDirectory(previous_key_ref=...)` is the single-key equivalent; a store-backed directory (one BYOK customer replacing their own key) implements `KeyDirectoryWithPrevious` directly.
 
-The sweeps — one per persistent surface, resumable, tolerant of rows/objects deleted mid-pass (`ReencryptReport.rewritten` / `.skipped_missing`):
+The sweeps — one per persistent surface, tolerant of rows/objects deleted mid-pass (`ReencryptReport.rewritten` / `.skipped_missing`), resumable from a stored report's `last` (`after=` / `after_key=`, stored from `on_batch=`):
 
 ```python
 from forze.application.integrations.crypto import reencrypt_documents, reencrypt_objects
@@ -157,7 +157,7 @@ The same sweeps serve a suspected-compromise re-encryption (fresh envelopes unde
 
 - **Repointing a tenant's `key_id` to a new key without the previous-key overlap** — the keyring's key guard makes the old ciphertext unreadable, including for migration. Always overlap → sweep → drop.
 - **Running a re-encrypt sweep for a routine KEK version rotation** — envelopes are self-describing; version rotation needs nothing.
-- **Destroying the old KEK before the sweep finished** — check `ReencryptReport` and drop the previous reference first; only then delete the key.
+- **Destroying the old KEK on a sweep's report alone** — drop the previous reference, then run `verify_documents` / `verify_objects` per surface and require `report.passed`; only then delete the key.
 - **`MockKeyManagement` in production** — it derives keys locally and protects nothing; it exists so tests exercise the encryption paths.
 - **A provisioner with its own key-naming logic** — pass the *same* directory instance to the provisioner and `CryptoDepsModule`, or the provisioned key and the encrypt path drift.
 - **Expecting revocation to bite immediately** — cached data keys outlive the KEK until restart; set `dek_ttl_seconds` to bound the window.

@@ -63,7 +63,7 @@ class TestReencryptObjects:
 
         report = await reencrypt_objects(adapter, adapter)
 
-        assert report == ReencryptReport(rewritten=2, skipped_missing=0)
+        assert report == ReencryptReport(rewritten=2, skipped_missing=0, last=max(key_a, key_b))
         # Same keys (in-place — an object's AAD binds it to its key), same bytes.
         for key, expected in ((key_a, b"alpha"), (key_b, b"beta")):
             downloaded = await adapter.download(key)
@@ -224,7 +224,9 @@ class TestReencryptObjects:
             adapter,
         )
 
-        assert report == ReencryptReport(rewritten=2, skipped_missing=1)
+        assert report == ReencryptReport(
+            rewritten=2, skipped_missing=1, last=max(victim, kept_a, kept_b)
+        )
         for key, expected in ((kept_a, b"alpha"), (kept_b, b"beta")):
             assert (await adapter.download(key)).data == expected
         # The skip must not resurrect the deleted object.
@@ -253,7 +255,7 @@ class TestReencryptObjects:
             _RacingCommand(),  # type: ignore[arg-type]
         )
 
-        assert report == ReencryptReport(rewritten=1, skipped_missing=1)
+        assert report == ReencryptReport(rewritten=1, skipped_missing=1, last=max(victim, kept))
         assert (await adapter.download(kept)).data == b"alpha"
         with pytest.raises(CoreException) as ei:
             await adapter.head(victim)
@@ -318,7 +320,7 @@ class TestReencryptObjects:
             _RacingCommand(),  # type: ignore[arg-type]
         )
 
-        assert report == ReencryptReport(rewritten=2, skipped_missing=0)
+        assert report == ReencryptReport(rewritten=2, skipped_missing=0, last=max(victim, kept))
         assert attempts == 2  # first refused, retry landed
         # The retry re-read the object, so the concurrent write survives.
         assert (await adapter.download(victim)).data == b"concurrent"

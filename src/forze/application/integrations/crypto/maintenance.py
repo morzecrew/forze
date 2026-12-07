@@ -1,10 +1,16 @@
-"""Maintenance helpers for encrypted data — re-encryption / rotation sweeps."""
+"""Maintenance helpers for encrypted data — re-encryption / rotation sweeps, and their verify."""
 
-from collections.abc import Callable
-from typing import Any
+from bisect import bisect_right
+from collections import Counter
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
+from itertools import batched
+from types import MappingProxyType
+from typing import Any, Final, Literal, final
+from uuid import UUID
 
 import attrs
 
+from forze.application.contracts.crypto import KeyRef
 from forze.application.contracts.document import (
     DocumentCommandPort,
     DocumentQueryPort,
@@ -12,12 +18,47 @@ from forze.application.contracts.document import (
 from forze.application.contracts.querying import QueryFilterExpression
 from forze.application.contracts.storage import (
     OVERWRITE_PRECONDITION_FAILED_CODE,
+    ObjectHead,
     StorageCommandPort,
     StorageQueryPort,
 )
-from forze.base.exceptions import CoreException, ExceptionKind
+from forze.base.crypto import SuiteId
+from forze.base.exceptions import CoreException, ExceptionKind, exc
+from forze.domain.constants import ID_FIELD
+
+from .census import CensusEntry, EnvelopeCensus, observe_envelopes
 
 # ----------------------- #
+
+READBACK_MISMATCH_CODE: Final = "core.crypto.readback_mismatch"
+"""A rewritten item read back at the sweep's own revision does not hold what it held before."""
+
+_REVISION_MISMATCH_CODE: Final = "revision_mismatch"
+
+_DATA_ERROR_CODES: Final = frozenset({"core.crypto.master_key_unknown", "sqlite_row_unreadable"})
+"""Data errors outside the ``core.crypto`` validation codes: the local key backend's "no such
+key", and a sealed SQLite row that does not open (an ``internal`` error there)."""
+
+_BY_ID: Final[Mapping[str, Literal["asc"]]] = {ID_FIELD: "asc"}
+
+
+# ....................... #
+
+
+@final
+@attrs.define(slots=True, frozen=True, kw_only=True)
+class UnreadableItem:
+    """One stored item a pass could not open, and why."""
+
+    id: str | None
+    """The document id or object key; ``None`` when the surface cannot name the item (a sealed
+    SQLite spec lists no id without opening every row)."""
+
+    code: str
+    """The error code its read raised, such as ``core.crypto.aead_auth_failed``."""
+
+
+# ....................... #
 
 
 @attrs.define(slots=True, frozen=True, kw_only=True)
@@ -31,6 +72,10 @@ class ReencryptReport:
     apart so an operator can tell "everything re-written" from "everything that
     still existed re-written": a full pass is complete either way, but a nonzero
     ``skipped_missing`` says why the counts differ from the listing.
+
+    Each item processed lands in exactly one count. :attr:`contended` and
+    :attr:`unreadable_items` fill only when the sweep isolates items
+    (``isolate_unreadable=True``), and :attr:`superseded` only with ``read_back=True``.
     """
 
     rewritten: int
@@ -38,6 +83,125 @@ class ReencryptReport:
 
     skipped_missing: int
     """Items listed but already deleted when the sweep reached them."""
+
+    contended: int = 0
+    """Items still conflicting with concurrent writes after the retry budget; never rewritten.
+    A later pass picks them up."""
+
+    unreadable_items: tuple[UnreadableItem, ...] = ()
+    """Every item that did not open, with its error code, in the order met."""
+
+    superseded: int = 0
+    """Items rewritten whose read-back found a newer revision, or no item: a concurrent write
+    or deletion landed after the sweep's, so there was nothing of the sweep's left to check."""
+
+    last: str | None = None
+    """The checkpoint: the last document id or object key finished. Pass it back as ``after`` /
+    ``after_key`` to resume. It holds no secret, so it may be stored and logged."""
+
+    # ....................... #
+
+    @property
+    def unreadable(self) -> int:
+        """Items that did not open: the length of :attr:`unreadable_items`, which is never cut."""
+
+        return len(self.unreadable_items)
+
+
+# ....................... #
+
+
+def _frozen(counts: Mapping[CensusEntry, int]) -> Mapping[CensusEntry, int]:
+    return MappingProxyType(dict(counts))
+
+
+# ....................... #
+
+
+@final
+@attrs.define(slots=True, frozen=True, kw_only=True)
+class VerifyReport:
+    """What a verify pass read on one surface, judged against the suites and key it expects.
+
+    It passes only when every check holds (:attr:`failures` is empty). It speaks for the
+    surface it read, never for copies held elsewhere: backups, exports, archives, or data a
+    third party took.
+    """
+
+    suites: frozenset[SuiteId]
+    """The suites every envelope must name."""
+
+    key: KeyRef
+    """The key every envelope must name; a ``None`` version accepts any version of it."""
+
+    read: int
+    """Items read and opened."""
+
+    new: int = 0
+    """Items read that were not in the id set taken at the start: inserted during the pass. The
+    census judges them like the rest."""
+
+    gone: int = 0
+    """Items of the starting id set deleted before the pass read them."""
+
+    unread: tuple[str, ...] = ()
+    """Items of the starting id set the pass never read and that still exist."""
+
+    unobserved: int = 0
+    """Items read whose read reported nothing to the census, on a surface where each item is
+    one envelope (objects)."""
+
+    unreadable_items: tuple[UnreadableItem, ...] = ()
+    """Every item that did not open, with its error code."""
+
+    envelopes: Mapping[CensusEntry, int] = attrs.field(factory=dict, converter=_frozen)
+    """The census: each suite and key read, with its count."""
+
+    plaintext: int = 0
+    """Values in an encrypted slot that were not envelopes."""
+
+    hooked: bool = False
+    """Whether the surface's read path reported to the census."""
+
+    synthetic: bool = False
+    """Whether a reader ran on a test double's key backend; such a verify proves nothing about
+    a production key."""
+
+    # ....................... #
+
+    def _on_target(self, entry: CensusEntry) -> bool:
+        return (
+            entry.suite in self.suites
+            and entry.key_id == self.key.key_id
+            and self.key.version in (None, entry.key_version)
+        )
+
+    @property
+    def off_target(self) -> int:
+        """Envelopes under another suite or key than the target."""
+
+        return sum(n for entry, n in self.envelopes.items() if not self._on_target(entry))
+
+    @property
+    def failures(self) -> tuple[str, ...]:
+        """The checks that fail, by name; empty when the surface passes."""
+
+        checks = (
+            ("unreadable", bool(self.unreadable_items)),
+            ("plaintext", self.plaintext > 0),
+            ("off_target", self.off_target > 0),
+            ("unread", bool(self.unread)),
+            ("unobserved", self.unobserved > 0),
+            ("no_census_hook", self.read > 0 and not self.hooked),
+        )
+
+        return tuple(name for name, failed in checks if failed)
+
+    @property
+    def passed(self) -> bool:
+        """Whether every check holds."""
+
+        return not self.failures
 
 
 # ....................... #
@@ -57,15 +221,291 @@ def _is_missing(error: CoreException) -> bool:
 # ....................... #
 
 
+def _is_data_error(error: CoreException) -> bool:
+    """Whether *error* says a stored item does not open, rather than that a service failed.
+
+    The ``core.crypto`` validation codes (a malformed envelope, an unknown or refused suite, a
+    failed tag, a key id outside the scope) and :data:`_DATA_ERROR_CODES`. An infrastructure,
+    timeout, throttling or configuration error is not one: it stops the pass. Cloud key backends
+    report a missing key as ``configuration``, which cannot be told from a disabled key or a
+    misconfiguration, so it stops the pass too.
+    """
+
+    return (
+        error.kind is ExceptionKind.VALIDATION and error.code.startswith("core.crypto.")
+    ) or error.code in _DATA_ERROR_CODES
+
+
+# ....................... #
+
+
+def _is_conflict(error: CoreException) -> bool:
+    """Whether *error* says a conditional document write lost to a concurrent one."""
+
+    return error.code == _REVISION_MISMATCH_CODE or error.kind is ExceptionKind.CONCURRENCY
+
+
+# ....................... #
+
+
 def _is_stale_overwrite(error: CoreException) -> bool:
     """Whether *error* says a conditional overwrite lost to a concurrent replace.
 
     The object still exists but no longer carries the ETag the sweep read — normal
     traffic re-wrote it mid-rewrite. Recoverable by re-reading: the fresh bytes get
-    a fresh token and one retry. Every other conflict is a real failure.
+    a fresh token and a retry. Every other conflict is a real failure.
     """
 
     return error.code == OVERWRITE_PRECONDITION_FAILED_CODE
+
+
+# ....................... #
+
+
+def _readback_mismatch(item: str) -> CoreException:
+    return exc.internal(
+        "A rewritten item read back at the sweep's own revision does not hold what it held "
+        "before the rewrite; the pass stops here.",
+        code=READBACK_MISMATCH_CODE,
+        details={"item": item},
+    )
+
+
+# ....................... #
+
+
+def _past(
+    filters: QueryFilterExpression | None,  # type: ignore[valid-type]
+    cursor: Any,
+) -> QueryFilterExpression | None:  # type: ignore[valid-type]
+    """*filters* narrowed to ids after *cursor*, the keyset a resumed walk continues from."""
+
+    if cursor is None:
+        return filters
+
+    after: QueryFilterExpression = {"$values": {ID_FIELD: {"$gt": cursor}}}  # type: ignore[valid-type]
+
+    return after if filters is None else {"$and": [filters, after]}
+
+
+def _uuid(value: Any) -> UUID:
+    return value if isinstance(value, UUID) else UUID(str(value))
+
+
+# ....................... #
+
+
+async def _counted[T](census: EnvelopeCensus | None, read: Awaitable[T]) -> T:
+    """Await *read*, counting what it opens into *census* only when it succeeds."""
+
+    if census is None:
+        return await read
+
+    with observe_envelopes() as seen:
+        result = await read
+
+    census.merge(seen)
+
+    return result
+
+
+# ....................... #
+
+
+@attrs.define(slots=True, kw_only=True)
+class _Walk:
+    """A keyset walk's position and the items it could not hand over."""
+
+    cursor: Any
+    """The last id finished, ``None`` before the first."""
+
+    skipped: int = 0
+    """Items listed while isolating a batch, then gone before their read."""
+
+    unreadable: list[UnreadableItem] = attrs.field(factory=list[UnreadableItem])
+
+
+async def _first_ids(
+    query: DocumentQueryPort[Any],
+    filters: QueryFilterExpression | None,  # type: ignore[valid-type]
+    cursor: Any,
+    chunk_size: int,
+) -> list[UUID]:
+    """The ids of the batch after *cursor*, listed without opening a sealed field."""
+
+    stream = query.project_stream(
+        [ID_FIELD], _past(filters, cursor), sorts=_BY_ID, chunk_size=chunk_size
+    )
+
+    try:
+        rows = await anext(stream, ())
+
+    finally:
+        await stream.aclose()
+
+    return [_uuid(row[ID_FIELD]) for row in rows]
+
+
+async def _walk_documents(
+    query: DocumentQueryPort[Any],
+    filters: QueryFilterExpression | None,  # type: ignore[valid-type]
+    walk: _Walk,
+    *,
+    chunk_size: int,
+    isolate: bool,
+    census: EnvelopeCensus | None,
+    visit: Callable[[Sequence[Any]], Awaitable[None]],
+    checkpoint: Callable[[], Awaitable[None]],
+) -> None:
+    """Hand each batch of documents after ``walk.cursor`` to *visit*, in id order.
+
+    The cursor moves past a batch only once *visit* has finished it, and *checkpoint* runs
+    after each move. When *isolate* is set and reading a batch raises a data error, that
+    batch's ids are listed without opening a sealed field and read one at a time: each that
+    opens is visited, each that does not is recorded, and the walk goes on past them. A surface
+    that cannot list ids without opening them records one item with no id and stops.
+    """
+
+    while True:
+        stream = query.find_stream(_past(filters, walk.cursor), sorts=_BY_ID, chunk_size=chunk_size)
+
+        try:
+            while True:
+                try:
+                    batch = await _counted(census, anext(stream, None))
+
+                except CoreException as error:
+                    if not (isolate and _is_data_error(error)):
+                        raise
+
+                    break
+
+                if not batch:
+                    return
+
+                await visit(batch)
+                walk.cursor = batch[-1].id
+                await checkpoint()
+
+        finally:
+            await stream.aclose()
+
+        try:
+            ids = await _first_ids(query, filters, walk.cursor, chunk_size)
+
+        except CoreException as error:
+            if not _is_data_error(error):
+                raise
+
+            walk.unreadable.append(UnreadableItem(id=None, code=error.code))
+            return
+
+        for pk in ids:
+            try:
+                doc = await _counted(census, query.get(pk, skip_cache=True))
+
+            except CoreException as error:
+                if _is_missing(error):
+                    walk.skipped += 1
+
+                elif _is_data_error(error):
+                    walk.unreadable.append(UnreadableItem(id=str(pk), code=error.code))
+
+                else:
+                    raise
+
+            else:
+                await visit([doc])
+
+            walk.cursor = pk
+
+        await checkpoint()
+
+
+# ....................... #
+
+
+async def _rewrite_document(
+    query: DocumentQueryPort[Any],
+    command: DocumentCommandPort[Any, Any, Any, Any],
+    doc: Any,
+    walk: _Walk,
+    *,
+    to_update: Callable[[Any], Any],
+    max_conflict_retries: int,
+    isolate: bool,
+    read_back: bool,
+) -> str:
+    """Rewrite one document and say what happened: rewritten, skipped, contended, unreadable
+    or superseded."""
+
+    attempts = 0
+
+    while True:
+        dto = to_update(doc)
+
+        try:
+            if read_back:
+                # The read-back compares against the revision read, so the write may not
+                # merge onto a newer one: a stale revision conflicts and is re-read instead.
+                written = await command.update(doc.id, doc.rev, dto, merge=False)
+
+            else:
+                await command.update(doc.id, doc.rev, dto)
+
+            break
+
+        except CoreException as error:
+            if _is_missing(error):
+                return "skipped"
+
+            if not _is_conflict(error):
+                raise
+
+            if attempts == max_conflict_retries:
+                if isolate:
+                    return "contended"
+
+                raise
+
+        attempts += 1
+
+        try:
+            doc = await query.get(doc.id, skip_cache=True)
+
+        except CoreException as error:
+            if _is_missing(error):
+                return "skipped"
+
+            if not (isolate and _is_data_error(error)):
+                raise
+
+            walk.unreadable.append(UnreadableItem(id=str(doc.id), code=error.code))
+            return "unreadable"
+
+    if not read_back:
+        return "rewritten"
+
+    try:
+        stored = await query.get(doc.id, skip_cache=True)
+
+    except CoreException as error:
+        if _is_missing(error):
+            return "superseded"
+
+        raise
+
+    if stored.rev != written.rev:
+        return "superseded"
+
+    fields = set(dto.model_fields_set)
+
+    if stored.model_dump(mode="json", include=fields) != doc.model_dump(
+        mode="json", include=fields
+    ):
+        raise _readback_mismatch(str(doc.id))
+
+    return "rewritten"
 
 
 # ....................... #
@@ -75,8 +515,8 @@ async def _rewrite_object_in_place(
     query: StorageQueryPort,
     command: StorageCommandPort,
     key: str,
-) -> None:
-    """Stream one object down and conditionally back to the same key.
+) -> ObjectHead:
+    """Stream one object down and conditionally back to the same key; return the head read.
 
     The head's ETag is threaded into the overwrite as its ``if_match`` token (the
     sweep already heads each object for metadata carry-over, so no extra read), making
@@ -97,6 +537,134 @@ async def _rewrite_object_in_place(
         if_match=head.etag or None,
     )
 
+    return head
+
+
+# ....................... #
+
+
+async def _list_keys(query: StorageQueryPort, prefix: str | None, page_size: int) -> list[str]:
+    """Every key under *prefix*, sorted, so a checkpoint names a position in a fixed order."""
+
+    # Enumerate first, rewrite second. Paging and mutation must not interleave: the
+    # storage contract makes no promise about *how* ``list`` orders its results, so a
+    # backend that orders by anything a rewrite touches (last-modified, say) would
+    # reshuffle each object as the sweep passed over it and an advancing offset would
+    # then skip keys — silently leaving blobs behind under the old key. Listing is
+    # read-only, so paging it to exhaustion is stable; only the keys are held (the
+    # payloads are still streamed one chunk at a time below).
+    keys: list[str] = []
+    offset = 0
+
+    while True:
+        page = await query.list(page_size, offset, prefix=prefix)
+
+        if not page.objects:
+            break
+
+        keys.extend(item.key for item in page.objects)
+        offset += len(page.objects)
+
+    return sorted(keys)
+
+
+# ....................... #
+
+
+async def _gone(query: StorageQueryPort, prefix: str | None, error: CoreException) -> None:
+    """Confirm a missing object is a deletion, not a vanished container; re-raise otherwise."""
+
+    # A miss only counts as a deleted-object race while the container
+    # itself is still healthy: on some backends a bucket that vanished
+    # mid-sweep 404s object reads exactly like a deleted object, and a
+    # pass that "skipped" every key would read as complete. The listing
+    # succeeded at enumeration, so re-probing it separates the two —
+    # and the probe is a *read*, so a vanished bucket raises here instead
+    # of being recreated by the probe that went looking for it.
+    try:
+        await query.list(1, 0, prefix=prefix)
+
+    except CoreException as probe_error:
+        raise error from probe_error
+
+
+# ....................... #
+
+
+async def _rewrite_object(
+    query: StorageQueryPort,
+    command: StorageCommandPort,
+    key: str,
+    unreadable: list[UnreadableItem],
+    *,
+    prefix: str | None,
+    max_conflict_retries: int,
+    isolate: bool,
+    read_back: bool,
+) -> str:
+    """Rewrite one object and say what happened: rewritten, skipped, contended, unreadable or
+    superseded."""
+
+    attempts = 0
+
+    try:
+        while True:
+            try:
+                before = await _rewrite_object_in_place(query, command, key)
+                break
+
+            except CoreException as error:
+                if not _is_stale_overwrite(error):
+                    raise
+
+                # The object was replaced (not deleted) while its rewrite was in
+                # flight — the conditional write refused rather than clobbering the
+                # newer bytes. Re-read from scratch (fresh payload, fresh ETag) and
+                # retry; past the budget the key is under active contention (a rerun
+                # can pick it up). A *deletion* mid-retry surfaces as not_found and is
+                # skipped below.
+                if attempts == max_conflict_retries:
+                    if isolate:
+                        return "contended"
+
+                    raise
+
+                attempts += 1
+
+    except CoreException as error:
+        if _is_missing(error):
+            await _gone(query, prefix, error)
+            return "skipped"
+
+        if not (isolate and _is_data_error(error)):
+            raise
+
+        unreadable.append(UnreadableItem(id=key, code=error.code))
+        return "unreadable"
+
+    if not read_back:
+        return "rewritten"
+
+    try:
+        after = await query.head(key, include_tags=True)
+
+    except CoreException as error:
+        if _is_missing(error):
+            return "superseded"
+
+        raise
+
+    # The overwrite reports no ETag, so a replace landing between it and this head cannot be
+    # told from the sweep's own write: any difference stops the pass.
+    if (after.content_type, dict(after.metadata), dict(after.tags)) != (
+        before.content_type,
+        dict(before.metadata),
+        dict(before.tags),
+    ):
+        raise _readback_mismatch(key)
+
+    return "rewritten"
+
 
 # ....................... #
 
@@ -108,6 +676,11 @@ async def reencrypt_documents(
     to_update: Callable[[Any], Any],
     filters: QueryFilterExpression | None = None,  # type: ignore[valid-type]
     chunk_size: int = 500,
+    after: UUID | None = None,
+    isolate_unreadable: bool = False,
+    max_conflict_retries: int = 0,
+    read_back: bool = False,
+    on_batch: Callable[[ReencryptReport], Awaitable[None]] | None = None,
 ) -> ReencryptReport:
     """Re-write matching documents so their encrypted fields are re-encrypted.
 
@@ -130,26 +703,72 @@ async def reencrypt_documents(
     afresh from it. A row *deleted* mid-sweep is skipped instead (nothing left
     to re-encrypt), so a pass over a live collection can complete. Returns a
     :class:`ReencryptReport` with the re-written and skipped counts.
+
+    Documents are walked in id order, so a pass can resume. The keyword options default to
+    the behaviour above:
+
+    :param after: Resume after this id: the :attr:`ReencryptReport.last` of an earlier pass.
+    :param isolate_unreadable: When a batch does not open, list its ids without opening a
+        sealed field, read them one at a time, record each that does not open in
+        :attr:`ReencryptReport.unreadable_items` and go on past it; and count a document still
+        conflicting after the retries as :attr:`~ReencryptReport.contended` instead of raising.
+        An infrastructure, timeout or throttling error still stops the pass.
+    :param max_conflict_retries: How many times a revision conflict re-reads the document and
+        retries its write.
+    :param read_back: Read each rewritten document again and compare the fields its update
+        names with what they held before. A newer revision counts as
+        :attr:`~ReencryptReport.superseded`; a difference at the sweep's own revision raises
+        ``core.crypto.readback_mismatch`` and stops the pass. With it on, an update never
+        merges onto a newer revision: that conflicts and is retried.
+    :param on_batch: Awaited after each batch with the report so far; its
+        :attr:`~ReencryptReport.last` is the checkpoint to store. A pass that stops raises,
+        and the last report handed here is where to resume.
     """
 
-    rewritten = 0
-    skipped = 0
+    walk = _Walk(cursor=after)
+    outcomes: Counter[str] = Counter()
 
-    async for batch in query.find_stream(filters, chunk_size=chunk_size):
+    def report() -> ReencryptReport:
+        return ReencryptReport(
+            rewritten=outcomes["rewritten"],
+            skipped_missing=outcomes["skipped"] + walk.skipped,
+            contended=outcomes["contended"],
+            unreadable_items=tuple(walk.unreadable),
+            superseded=outcomes["superseded"],
+            last=None if walk.cursor is None else str(walk.cursor),
+        )
+
+    async def visit(batch: Sequence[Any]) -> None:
         for doc in batch:
-            try:
-                await command.update(doc.id, doc.rev, to_update(doc))
+            outcomes[
+                await _rewrite_document(
+                    query,
+                    command,
+                    doc,
+                    walk,
+                    to_update=to_update,
+                    max_conflict_retries=max_conflict_retries,
+                    isolate=isolate_unreadable,
+                    read_back=read_back,
+                )
+            ] += 1
 
-            except CoreException as error:
-                if not _is_missing(error):
-                    raise
+    async def checkpoint() -> None:
+        if on_batch is not None:
+            await on_batch(report())
 
-                skipped += 1
-                continue
+    await _walk_documents(
+        query,
+        filters,
+        walk,
+        chunk_size=chunk_size,
+        isolate=isolate_unreadable,
+        census=None,
+        visit=visit,
+        checkpoint=checkpoint,
+    )
 
-            rewritten += 1
-
-    return ReencryptReport(rewritten=rewritten, skipped_missing=skipped)
+    return report()
 
 
 # ....................... #
@@ -161,6 +780,11 @@ async def reencrypt_objects(
     *,
     prefix: str | None = None,
     page_size: int = 100,
+    after_key: str | None = None,
+    isolate_unreadable: bool = False,
+    max_conflict_retries: int = 1,
+    read_back: bool = False,
+    on_batch: Callable[[ReencryptReport], Awaitable[None]] | None = None,
 ) -> ReencryptReport:
     """Re-write every stored object so its payload is re-encrypted, in place.
 
@@ -178,8 +802,8 @@ async def reencrypt_objects(
 
     On a route with no cipher this is a faithful (wasteful) rewrite — point it at an
     encrypting route. Best-effort and resumable: objects are re-written one at a time and
-    each is atomic, so an interrupted sweep can simply be re-run (an already-re-encrypted
-    object is just re-encrypted again). An object *deleted* by concurrent traffic between
+    each is atomic, so an interrupted sweep can be re-run, or resumed past its last finished
+    key (``after_key``). An object *deleted* by concurrent traffic between
     the listing and its rewrite is skipped — there is nothing left to re-encrypt, and on
     a churning bucket a pass that aborted on the first such object could never complete.
     Returns a :class:`ReencryptReport` with the re-written and skipped counts.
@@ -190,73 +814,239 @@ async def reencrypt_objects(
     that delete, and the earlier not-found skip could never catch it because the write
     succeeds. When the condition fails the sweep reacts by outcome: the object is gone
     (``not_found``) → counted ``skipped_missing`` and it **stays deleted**; the object
-    was replaced (conflict) → re-read once from scratch (fresh bytes, fresh ETag) and
-    retried; replaced *again* mid-retry → the conflict propagates (that key is under
-    active contention, a rerun can pick it up).
+    was replaced (conflict) → re-read from scratch (fresh bytes, fresh ETag) and
+    retried, up to *max_conflict_retries* times; replaced *again* → the conflict propagates
+    (that key is under active contention, a rerun can pick it up).
 
     The route's keys are enumerated up front — one string each, not the payloads — so a
-    rewrite can never perturb the pagination that is still walking over it.
+    rewrite can never perturb the pagination that is still walking over it. They are then
+    rewritten in sorted order, so a checkpoint names a position.
+
+    :param after_key: Resume after this key: the :attr:`ReencryptReport.last` of an earlier
+        pass.
+    :param isolate_unreadable: Record an object that does not open in
+        :attr:`ReencryptReport.unreadable_items` and go on past it, and count one still
+        replaced after the retries as :attr:`~ReencryptReport.contended` instead of raising.
+        An infrastructure, timeout or throttling error still stops the pass.
+    :param max_conflict_retries: How many times a replaced object is re-read and retried.
+    :param read_back: Head each rewritten object again and compare its content type, metadata
+        and tags with the head read before. A deleted object counts as
+        :attr:`~ReencryptReport.superseded`; any difference raises
+        ``core.crypto.readback_mismatch`` and stops the pass.
+    :param on_batch: Awaited after each *page_size* objects with the report so far; its
+        :attr:`~ReencryptReport.last` is the checkpoint to store.
     """
 
-    # Enumerate first, rewrite second. Paging and mutation must not interleave: the
-    # storage contract makes no promise about *how* ``list`` orders its results, so a
-    # backend that orders by anything a rewrite touches (last-modified, say) would
-    # reshuffle each object as the sweep passed over it and an advancing offset would
-    # then skip keys — silently leaving blobs behind under the old key. Listing is
-    # read-only, so paging it to exhaustion is stable; only the keys are held (the
-    # payloads are still streamed one chunk at a time below).
-    keys: list[str] = []
-    offset = 0
+    keys = await _list_keys(query, prefix, page_size)
 
-    while True:
-        page = await query.list(page_size, offset, prefix=prefix)
+    if after_key is not None:
+        keys = keys[bisect_right(keys, after_key) :]
 
-        if not page.objects:
-            break
+    outcomes: Counter[str] = Counter()
+    unreadable: list[UnreadableItem] = []
+    last = after_key
 
-        keys.extend(item.key for item in page.objects)
-        offset += len(page.objects)
+    def report() -> ReencryptReport:
+        return ReencryptReport(
+            rewritten=outcomes["rewritten"],
+            skipped_missing=outcomes["skipped"],
+            contended=outcomes["contended"],
+            unreadable_items=tuple(unreadable),
+            superseded=outcomes["superseded"],
+            last=last,
+        )
 
-    rewritten = 0
-    skipped = 0
+    for batch in batched(keys, page_size, strict=False):
+        for key in batch:
+            outcomes[
+                await _rewrite_object(
+                    query,
+                    command,
+                    key,
+                    unreadable,
+                    prefix=prefix,
+                    max_conflict_retries=max_conflict_retries,
+                    isolate=isolate_unreadable,
+                    read_back=read_back,
+                )
+            ] += 1
 
-    for key in keys:
+        last = batch[-1]
+
+        if on_batch is not None:
+            await on_batch(report())
+
+    return report()
+
+
+# ....................... #
+
+
+async def verify_documents(
+    query: DocumentQueryPort[Any],
+    *,
+    suites: Collection[SuiteId],
+    key: KeyRef,
+    filters: QueryFilterExpression | None = None,  # type: ignore[valid-type]
+    chunk_size: int = 500,
+) -> VerifyReport:
+    """Read every matching document under the envelope census and judge what it found.
+
+    Writes nothing. Takes the starting id set with an ids-only scan, then walks the documents
+    in id order the way :func:`reencrypt_documents` does with ``isolate_unreadable=True``,
+    counting each encrypted field's suite and key. Run before a sweep, it is the survey: the
+    same pass, giving the starting histogram.
+
+    The surface passes (:attr:`VerifyReport.passed`) only when no document fails to open, no
+    encrypted slot holds plaintext, every envelope names one of *suites* and *key*, every id
+    of the starting set was read or is gone, and the read path reported to the census.
+    Searchable (deterministic) fields carry no suite or key in their bytes, so the census does
+    not count them.
+
+    :param suites: The suites every envelope must name.
+    :param key: The key every envelope must name, as the envelopes carry it; a ``None``
+        version accepts any version.
+    """
+
+    target = frozenset(suites)
+    start: set[UUID] = set()
+
+    try:
+        async for rows in query.project_stream(
+            [ID_FIELD], filters, sorts=_BY_ID, chunk_size=chunk_size
+        ):
+            start.update(_uuid(row[ID_FIELD]) for row in rows)
+
+    except CoreException as error:
+        if not _is_data_error(error):
+            raise
+
+        # The surface cannot list its ids without opening every item (sealed SQLite).
+        return VerifyReport(
+            suites=target,
+            key=key,
+            read=0,
+            unreadable_items=(UnreadableItem(id=None, code=error.code),),
+        )
+
+    walk = _Walk(cursor=None)
+    census = EnvelopeCensus()
+    read = new = 0
+
+    async def visit(batch: Sequence[Any]) -> None:
+        nonlocal read, new
+
+        for doc in batch:
+            read += 1
+
+            if doc.id in start:
+                start.discard(doc.id)
+
+            else:
+                new += 1
+
+    async def checkpoint() -> None:
+        return None
+
+    await _walk_documents(
+        query,
+        filters,
+        walk,
+        chunk_size=chunk_size,
+        isolate=True,
+        census=census,
+        visit=visit,
+        checkpoint=checkpoint,
+    )
+
+    start -= {_uuid(item.id) for item in walk.unreadable if item.id is not None}
+    unread: list[str] = []
+
+    for chunk in batched(sorted(start), chunk_size, strict=False):
+        present: QueryFilterExpression = {"$values": {ID_FIELD: {"$in": list(chunk)}}}  # type: ignore[valid-type]
+
+        async for rows in query.project_stream(
+            [ID_FIELD], present if filters is None else {"$and": [filters, present]}
+        ):
+            unread.extend(str(_uuid(row[ID_FIELD])) for row in rows)
+
+    return VerifyReport(
+        suites=target,
+        key=key,
+        read=read,
+        new=new,
+        gone=len(start) - len(unread),
+        unread=tuple(sorted(unread)),
+        unreadable_items=tuple(walk.unreadable),
+        envelopes=census.envelopes,
+        plaintext=census.plaintext.total(),
+        hooked=bool(census.surfaces),
+        synthetic=census.synthetic,
+    )
+
+
+# ....................... #
+
+
+async def verify_objects(
+    query: StorageQueryPort,
+    *,
+    suites: Collection[SuiteId],
+    key: KeyRef,
+    prefix: str | None = None,
+    page_size: int = 100,
+) -> VerifyReport:
+    """Download every object under *prefix* under the envelope census and judge what it found.
+
+    Writes nothing. The listing taken first is the starting set, so an object stored during the
+    pass is not read, and :attr:`VerifyReport.new` stays 0. Each object is one envelope: one
+    read with nothing counted fails as :attr:`~VerifyReport.unobserved`, which is also what an
+    unencrypted route reports. Otherwise judged as :func:`verify_documents` judges documents.
+
+    :param suites: The suites every object must name: a route that both uploads whole values
+        and streams names a whole-value and a chunked suite.
+    :param key: The key every object must name, as its header carries it; a ``None`` version
+        accepts any version.
+    """
+
+    census = EnvelopeCensus()
+    unreadable: list[UnreadableItem] = []
+    read = gone = unobserved = 0
+
+    for name in await _list_keys(query, prefix, page_size):
         try:
-            try:
-                await _rewrite_object_in_place(query, command, key)
+            with observe_envelopes() as seen:
+                streamed = await query.download_stream(name)
 
-            except CoreException as error:
-                if not _is_stale_overwrite(error):
-                    raise
-
-                # The object was replaced (not deleted) while its rewrite was in
-                # flight — the conditional write refused rather than clobbering the
-                # newer bytes. Re-read from scratch (fresh payload, fresh ETag) and
-                # retry once; a second replacement means the key is under active
-                # contention and the conflict propagates (a rerun can pick it up).
-                # A *deletion* mid-retry surfaces as not_found and is skipped below.
-                await _rewrite_object_in_place(query, command, key)
+                async for _ in streamed.chunks:
+                    pass
 
         except CoreException as error:
-            if not _is_missing(error):
+            if _is_missing(error):
+                await _gone(query, prefix, error)
+                gone += 1
+
+            elif _is_data_error(error):
+                unreadable.append(UnreadableItem(id=name, code=error.code))
+
+            else:
                 raise
 
-            # A miss only counts as a deleted-object race while the container
-            # itself is still healthy: on some backends a bucket that vanished
-            # mid-sweep 404s object reads exactly like a deleted object, and a
-            # pass that "skipped" every key would read as complete. The listing
-            # succeeded at enumeration, so re-probing it separates the two —
-            # and the probe is a *read*, so a vanished bucket raises here instead
-            # of being recreated by the probe that went looking for it.
-            try:
-                await query.list(1, 0, prefix=prefix)
-
-            except CoreException as probe_error:
-                raise error from probe_error
-
-            skipped += 1
             continue
 
-        rewritten += 1
+        read += 1
+        unobserved += seen.observed == 0
+        census.merge(seen)
 
-    return ReencryptReport(rewritten=rewritten, skipped_missing=skipped)
+    return VerifyReport(
+        suites=frozenset(suites),
+        key=key,
+        read=read,
+        gone=gone,
+        unobserved=unobserved,
+        unreadable_items=tuple(unreadable),
+        envelopes=census.envelopes,
+        plaintext=census.plaintext.total(),
+        hooked=bool(census.surfaces),
+        synthetic=census.synthetic,
+    )

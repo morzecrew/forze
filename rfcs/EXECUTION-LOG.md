@@ -19804,3 +19804,363 @@ suite that was already checked; that would undo D-1058's ordering for the open.
 **Drift count: 5.** There are thirteen entries, D-1050 to D-1062. The first close-out counted 2
 over D-1050 to D-1059, and D-1060 made it 3. The two corrections, D-1061 and D-1062, are `drift` in
 the log's own reasoning, not in the code, which brings the total to 5.
+
+---
+
+# Unit 81 · RFC 0105 P1 — resumable sweeps, the envelope census and verify
+
+Branch `feature/rfc0105-p1`, after #1125 (Unit 80) and #1122. This is §12's P1:
+
+- the resumable sweep options (`after`, `after_key`, `on_batch`);
+- outcome accounting and item isolation (`contended`, `unreadable_items`, `superseded`, `last`);
+- the read-back (`read_back`);
+- the envelope census (`observe_envelopes`, hooked into the field codec, the storage adapter, the
+  series codec and the sealed SQLite gateway);
+- a library verify (`verify_documents`, `verify_objects`);
+- the §6 tests that need no kit, on the mock and directory planes, with Postgres, Mongo and S3
+  legs of the shared battery.
+
+Nothing from P2 or P3 is built: no kit, durable driver, migration record, inventory evidence,
+runbook, reader generation or rollback floor. Release A holds. No envelope byte changes, every new
+option defaults to today's behaviour, and no new check runs unless a caller binds a census or
+calls verify. Of the `LOCKED` rows P1 can touch, row 2 is honoured; rows 1, 3 and 4 are not
+reached.
+
+**Drift count: 0.** There are twelve entries, D-1100 to D-1111: eight `spec-gap` and four
+`discovery`. No entry departs from a `LOCKED` row. Two need a reviewer's eye:
+
+- D-1101: past its retry budget a conflicting item counts as `contended` only when the sweep
+  isolates; otherwise it stops the pass, as today. §5.4 and row 6 disagree at the defaults.
+- D-1110: §3 says sealed SQLite documents can be rewritten through `reencrypt_documents`. They
+  cannot: an unchanged update writes nothing there. Verify reports it; nothing was changed in
+  SQLite.
+
+There were twenty-four deliberate breaks of the new checks, one at a time, each restored before
+the next. Twenty-three failed a unit test. The twenty-fourth, letting the read-back's write merge
+onto a newer revision, passed every unit test: the mock keeps no revision history, so every
+update there is strict and `merge` changes nothing. A Mongo test with history, added for it,
+fails on that break (D-1102).
+
+## D-1100 — `on_batch` hands a script each batch's report
+
+- **Touches:**
+  - row 6 (`ASSUMED`): the options the sweeps gain, which do not include a way to see the
+    checkpoint while a pass runs;
+  - §5.4, checkpoint: "The checkpoint is a plain id or key";
+  - §12, P1: "usable from scripts at once".
+- **Built:**
+  - `reencrypt_documents` and `reencrypt_objects` take keyword-only `on_batch`, awaited with the
+    run's `ReencryptReport` so far after each batch (`maintenance.py:758`, `maintenance.py:877`).
+    Its `last` is the checkpoint to pass back as `after` or `after_key`.
+  - A document batch is one `find_stream` chunk, or the rows of an isolated batch. An object batch
+    is `page_size` keys of the sorted listing (`maintenance.py:859`).
+  - The Postgres and Mongo gateways clamp a stream's `chunk_size` to at least 10, so a smaller
+    `chunk_size` there gives batches of 10. The shared battery uses 10 for that reason.
+- **Evidence:**
+  - `test_migration_sweeps.py::TestResuming::test_a_pass_killed_after_each_batch_resumes_to_the_end`
+    kills a pass in `on_batch` after every batch and resumes from the stored `last`. Three batches
+    take three runs and a fourth finds nothing; every row ends resealed.
+  - `::test_a_pass_killed_between_its_writes_and_their_checkpoint_redoes_that_batch` and
+    `::test_an_object_pass_resumes_past_its_last_key`.
+  - `check_a_failed_write_stops_the_pass_and_it_resumes` runs on mock, Postgres and Mongo: a write
+    failing in the second batch stops the pass after one checkpoint, and the resumed run completes
+    the count exactly.
+- **Class:** `spec-gap`: P1 must be usable from scripts, and the durable driver that stores
+  checkpoints is P2. Without a hook a script sees `last` only when a pass finishes, which is the
+  one time it is not needed.
+- **Proposed row:** "The sweeps take keyword-only `on_batch`, awaited with the run's report after
+  each batch. A script stores its `last`; P2's driver stores it in the migration record."
+
+## D-1101 — A conflict past its budget counts as `contended` only when the sweep isolates
+
+- **Touches:**
+  - row 6 (`ASSUMED`): the options come "with today's defaults";
+  - §5.4, contention: "Past that, it counts as `contended`, never as rewritten";
+  - the existing behaviour: a document conflict stops the pass; an object replaced twice stops it
+    after one retry.
+- **Built:** `_rewrite_document` (`maintenance.py:428`) and `_rewrite_object`
+  (`maintenance.py:594`) retry a conflict up to `max_conflict_retries`, re-reading the item each
+  time (defaults 0 and 1, as today). Past the budget they return `contended` when
+  `isolate_unreadable` is set, and raise otherwise. A re-read that finds the item deleted counts it
+  skipped; one that finds it unreadable lists it under isolation.
+- **Evidence:**
+  - `test_migration_sweeps.py::TestContention::test_a_row_still_racing_past_the_budget_is_contended_never_rewritten`:
+    three attempts, one `contended`, the app's last write kept; the same race without isolation
+    raises `revision_mismatch`.
+  - `::test_an_object_replaced_twice_mid_rewrite_is_contended` and
+    `::test_a_racing_write_survives_and_its_row_ends_sealed`.
+  - `TestWhatAConflictReReadFinds`, three cases.
+- **Class:** `spec-gap`: at the default settings the two statements cannot both hold. Counting
+  `contended` by default would turn today's failing pass into a passing one.
+- **Proposed row:** "Past `max_conflict_retries` an item counts as `contended` when
+  `isolate_unreadable` is set; otherwise the conflict stops the pass, as before. The kit always
+  isolates."
+
+## D-1102 — The read-back is opt-in, per item, and compares the values the update named
+
+- **Touches:**
+  - row 10 (`ASSUMED`): "Each batch is read back and compared against an in-memory digest of the
+    written encrypted fields";
+  - row 6 (`ASSUMED`), which lists no read-back option;
+  - §5.4, read-back, which places it in "the driver".
+- **Built:**
+  - Keyword-only `read_back=False` on both sweeps. With it on, `_rewrite_document` writes with
+    `update(…, merge=False)` (`maintenance.py:451`). On a spec with revision history a stale
+    revision otherwise merges, and the merge seals the newer revision's value for the fields the
+    update names. The comparison would report that value as a change. Refused instead, the item
+    is read again and retried under D-1101.
+  - It then gets the item again (`skip_cache=True`). A missing item, or a revision other than the
+    one written, counts as `superseded`. Otherwise it compares the fields the update DTO set, as
+    stored and as read before the rewrite. A difference raises `core.crypto.readback_mismatch`
+    (`READBACK_MISMATCH_CODE`) naming the item in its details, and the pass stops at its last
+    checkpoint.
+  - The comparison is direct, not a digest: both values are already in memory for one item, and
+    nothing is kept past it.
+- **Evidence:** `test_migration_sweeps.py::TestReadBack`, five cases:
+  - a healthy pass reads every row back unchanged;
+  - a write path that changes one value stops the pass with `readback_mismatch` naming that row,
+    after the previous batch's checkpoint only;
+  - a write landing between the rewrite and the read-back counts as `superseded`;
+  - plus `::test_a_row_deleted_before_its_read_back_is_superseded`.
+  - `test_mongo_crypto_migration.py::test_a_read_back_write_is_never_merged_onto_a_newer_revision`
+    races the sealed field on a Mongo spec with history. The row is read again, rewritten and
+    resealed, holding the app's value. With the write merged, the pass stops with a false
+    `readback_mismatch`. The mock keeps no history, so only a backend with history shows this.
+- **Class:** `spec-gap`: P1 lists the read-back in core, but row 6 gives core no option for it,
+  and on by default it would add one read per item to every existing sweep.
+- **Proposed row:** "The read-back is the core sweeps' keyword-only `read_back=False`. Per item,
+  it compares the values the update DTO set, as stored and as read; the write it checks is never
+  merged onto a newer revision. The kit turns it on."
+
+## D-1103 — An object read-back has no written ETag to compare
+
+- **Touches:** row 10 (`ASSUMED`): "only while the item's revision or ETag is still the one the
+  sweep wrote. A newer one counts as `superseded`".
+- **Built:** `overwrite_stream` returns a `StoredObject` with no ETag, so the sweep cannot tell its
+  own write from a replace that lands after it. `_rewrite_object` compares the head (content type,
+  metadata, tags) taken before the rewrite with one taken after (`maintenance.py:649`). Any
+  difference stops the pass with `readback_mismatch`. Only a deletion counts as `superseded`.
+- **Evidence:** `test_migration_sweeps.py::TestReadBack::test_an_object_whose_head_changes_stops_the_pass`
+  and `::test_an_object_deleted_before_the_read_back_is_superseded`.
+- **Class:** `discovery`: the storage port's return shape decides this, and the RFC assumes an
+  ETag it does not carry.
+- **Proposed row:** "An object read-back compares the head before and after the rewrite. With no
+  ETag from the overwrite, any difference stops the pass and only a deletion counts as
+  `superseded`, until the storage command port returns the written ETag."
+
+## D-1104 — What counts as a data error, and a cloud backend's missing key stops the pass
+
+- **Touches:**
+  - §5.4, isolating unreadable items: data errors include "a KMS `not_found` for the named key";
+  - row 2 (`LOCKED`): "Infrastructure errors stop the pass and count as nothing".
+- **Built:** `_is_data_error` (`maintenance.py:224`) accepts a `validation` error whose code starts
+  `core.crypto.`, which covers the envelope parse errors, `unknown_suite`, `policy_denied`,
+  `aead_auth_failed` and `key_id_unauthorized`, plus `core.crypto.master_key_unknown` (the local
+  backends' unknown key) and `sqlite_row_unreadable`. Every other kind stops the pass.
+  - The AWS and GCP adapters report a missing key as `configuration`, with no code of its own
+    (`forze_kms/aws/kernel/client/errors.py:124`, `forze_kms/gcp/kernel/client/errors.py:109`). A
+    disabled key and a misconfigured client look the same, so treating it as data would list every
+    item of a misconfigured pass as unreadable. It stops the pass instead.
+- **Evidence:**
+  - `check_a_sweep_lists_each_unreadable_row_and_goes_on`, on mock, Postgres and Mongo: a tampered
+    tag, a relabelled suite and a stranger's key id are each listed with their own code, and the
+    good rows are rewritten.
+  - `test_migration_sweeps.py::TestResuming::test_a_kms_outage_stops_the_pass_and_lists_nothing`
+    locks the key backend mid-pass (`core.crypto.locked`): nothing is listed and no checkpoint is
+    stored. The pass completes once the keys are unlocked.
+  - `check_a_failed_read_stops_the_pass_and_counts_nothing` and the two service-failure cases in
+    `TestWhatAnItemReReadFinds`.
+- **Class:** `discovery`: what the cloud adapters raise for a missing key was settled by an
+  earlier fix for crash-looping consumers, and the RFC's list assumes a code they do not emit.
+- **Proposed row:** "A data error is a `validation` error under `core.crypto.`, a local backend's
+  `master_key_unknown`, or `sqlite_row_unreadable`. A cloud backend's missing key stops the pass
+  until its adapter reports it with a code of its own."
+
+## D-1105 — Every unreadable item is listed, and `unreadable` is their number
+
+- **Touches:**
+  - row 2 (`LOCKED`): "Each is listed by id and error code";
+  - §5.4's report sketch: `unreadable_items` "capped, count stays exact", and `unreadable` as a
+    field;
+  - row 6 (`ASSUMED`): `ReencryptReport` gains `unreadable`.
+- **Built:** `unreadable_items` holds every item met, in order, as `UnreadableItem(id, code)`.
+  `unreadable` is a property, its length (`maintenance.py:105`), so the two cannot disagree.
+- **Evidence:** the battery's `check_a_sweep_lists_each_unreadable_row_and_goes_on` compares the
+  whole list, ids and codes. `VerifyReport.unreadable_items` is the same list.
+- **Class:** `spec-gap`: a cap drops ids, and row 2 is `LOCKED` on listing each one. Honouring row
+  2, the list is not capped.
+- **Proposed row:** "`unreadable_items` lists every item and `unreadable` is its length. Bounding
+  the list waits for P2's migration record, which can page it."
+
+## D-1106 — The census counts where each decoder opens a value; per row on two paths
+
+- **Touches:**
+  - row 11 (`ASSUMED`): "hooks batch pre-passes … It costs one context-variable read per batch
+    when unbound";
+  - §5.7, the census's hook points.
+- **Built:**
+  - The field codec counts in `prepare_decrypt` once per batch when its key backend is async
+    (`codec.py:350`). A backend with a sync surface, the mock and local ones, decodes each row in
+    `_sync_fill_for`, after the gateway's pre-pass. It counts there, per row, instead
+    (`codec.py:574`). Counting in both would double count.
+  - While a census is bound, `freeze_for_decrypt` returns `None` for such a codec
+    (`codec.py:507`), so a batch of 64 or more rows decodes inline, where it is counted, rather
+    than in the thread offload, which is not context-bound.
+  - The storage adapter counts each object at its magic dispatch, whole or ranged
+    (`adapter.py:950`, `adapter.py:1012`). The series codec counts each row it opens
+    (`series/codec.py:102`), since there is no batch pre-pass there. The sealed SQLite gateway
+    counts each row in `_open` (`documents.py:197`).
+  - A reader marks its surface as hooked, and its key backend's evidence sets `synthetic`
+    (`census.py:127`).
+  - Unbound, every hook costs one `ContextVar.get`: per batch on the async field path, per row on
+    the sync field and series paths, per object on storage.
+- **Evidence:**
+  - `test_envelope_census.py`: the async pre-pass counts each batch once; the sync path counts
+    each row once; a bound census keeps the sync decode inline; storage counts whole and streamed
+    objects and plaintext; a series sweep and a sealed SQLite read count every row.
+  - Before and after against `main`, three interleaved rounds, median of minimums, census unbound:
+    - `test_keyring_field_batch_decrypt[1000]` 9.241 → 9.030 ms, `[10000]` 95.03 → 93.23 ms;
+    - `test_inline_batch_decrypt_stall[1024]` 17.32 → 17.07 ms, `[64]` 1.080 → 1.062 ms;
+    - `test_frozen_snapshot_decode_cost[1024]` 15.30 → 15.00 ms;
+    - `test_codec_pydantic_trusted_decode_benchmark[complex]` 4.932 → 4.986 ms;
+    - a sealed series range over 2,000 rows 15.55 → 15.61 ms, and a 4 KiB directory download
+      0.0946 → 0.0933 ms, by a scratch timer, since no benchmark covers either.
+
+    Every difference is within ±2.5%, inside run-to-run noise. The unbound cost is not
+    measurable.
+- **Class:** `discovery`: the sync pre-pass and the thread offload split one batch's decode
+  across three places, which the RFC's single hook per batch does not see.
+- **Proposed row:** "The census counts where each decoder opens a value: the async field pre-pass
+  per batch, the sync field decode and the series codec per row, storage per object, sealed SQLite
+  per row. A bound census keeps a sync decode inline. Unbound, each hook costs one context-variable
+  read."
+
+## D-1107 — The census keys an envelope by suite, key id and key version, with no namespace
+
+- **Touches:** §5.7: "a suite id with key namespace, key id and version"; RFC 0104 row 31.
+- **Built:** `CensusEntry(surface, suite, key_id, key_version)` (`census.py:48`). A label outside
+  the v1 table counts with `suite=None`, which no target names. A header that does not parse is not
+  counted; the read fails on it anyway.
+- **Evidence:** `test_envelope_census.py::TestTheScope::test_a_value_whose_header_does_not_parse_is_not_counted`
+  and every census assertion, which compare whole entries.
+- **Class:** `spec-gap`: a v1 header carries no key namespace, and RFC 0104 row 31 adds
+  `key_namespace` to `ParsedEnvelope` only with v2.
+- **Proposed row:** "The census keys an envelope by suite, key id and key version. The key
+  namespace joins when a v2 header carries one."
+
+## D-1108 — Verify names suites and a key, runs once, and has no contended check
+
+- **Touches:**
+  - row 5 (`ASSUMED`): "a verify before execute is the survey";
+  - row 12 (`ASSUMED`): the conjunction, "no contended item", "Each run emits `CryptoEvidence`";
+  - §5.7: verify "walks every rewrite surface with the sweeps' isolation and checkpointing".
+- **Built:**
+  - `verify_documents(query, *, suites, key, filters=None, chunk_size=500)` and
+    `verify_objects(query, *, suites, key, prefix=None, page_size=100)` (`maintenance.py:885`,
+    `maintenance.py:991`).
+  - `suites` is a collection: one AEAD seals whole values and streams under two suite ids, and a
+    storage surface holds both. `key` is a `KeyRef`; with a version set, envelopes must carry it.
+  - A verify isolates like a sweep but takes no checkpoint. It is one read-only pass, and rerun
+    from the start.
+  - It writes nothing, so it has no conflicts and no `contended` count.
+  - Plaintext always fails: no legacy declaration exists yet (RFC 0103).
+  - `VerifyReport.failures` names the checks that fail; `passed` is its emptiness. `synthetic`
+    comes from the census. No `CryptoEvidence` is emitted; §12 places the inventory evidence in P2.
+- **Evidence:** `test_migration_verify.py`:
+  - `TestEachCheckAlone`: a migrated store passes; each of one unreadable row, one plaintext value,
+    one old-key value, another suite, another key version, one unread row and a surface with no
+    census hook fails alone, with that check named;
+  - rows inserted and deleted during the pass count in `new` and `gone` and do not fail it;
+  - `TestRetirement`: with the old key dropped, a migrated store passes and one old value fails
+    with `key_id_unauthorized`. A backup restored elsewhere fails without the old key, passes
+    against it with it, and a post-cutover backup passes with the new key alone;
+  - a verify on a real key backend is not synthetic.
+- **Class:** `spec-gap`: the RFC gives verify's conjunction but not its call shape, and a
+  checkpointed verify needs P2's record to hold the census between runs.
+- **Proposed row:** "Verify is `verify_documents` and `verify_objects`, naming a collection of
+  suites and a `KeyRef`. In P1 it is one read-only pass, not resumable, and its report names the
+  failing checks. The inventory evidence is P2."
+
+## D-1109 — No series verify; its sweep runs under the census
+
+- **Touches:**
+  - §5.7: verify walks "every rewrite surface", which §5.2 says includes sealed series;
+  - row 6 (`ASSUMED`): "No port changes".
+- **Built:** nothing new for series beyond the census hook (D-1106). `SeriesAdminPort` has only
+  `compact` and `reencrypt`, and the query port reads buckets, not rows, so walking every row needs
+  a port change. `reencrypt` run inside `observe_envelopes()` counts every row it opens, the
+  quarantine included. The docs show this.
+- **Evidence:** `test_envelope_census.py::test_a_series_sweep_counts_every_row_it_opens`. The
+  census then holds what the rows were before the pass; a second pass shows them after.
+- **Class:** `spec-gap`: the RFC classes series as a rewrite surface but names no read path that
+  verify could walk without a port change.
+- **Proposed row:** "A series verify waits for a read-all-rows path on the series admin port.
+  Until then an operator runs `reencrypt` twice under `observe_envelopes()` and reads the second
+  census."
+
+## D-1110 — A sweep over sealed SQLite documents re-seals nothing
+
+- **Touches:**
+  - §3: sealed SQLite documents "can still be rewritten through `reencrypt_documents`, since every
+    write seals the whole row";
+  - §5.2's surface table: sealed SQLite documents, "rewrite";
+  - row 9 (`ASSUMED`), on isolating a SQLite row.
+- **Built:** nothing in SQLite. The gateway skips a write whose diff is empty
+  (`forze_sqlite/adapters/documents.py:747`). The sweep's update repeats each value, so every row is
+  counted rewritten and stays under its old key. The SQLite page already says there is no
+  re-encryption for documents yet. Making an unchanged update write there would make every reload
+  rewrite every row, which the unchanged-instant battery exists to prevent.
+  - Verify sees it: the census counts each row's envelope under the key it is really under. The
+    encryption page says the sweep does not re-seal SQLite rows.
+  - Row 9 is built as written: an unreadable row stops the spec's sweep with one item and no id
+    (`maintenance.py:400`), and fails its verify.
+- **Evidence:**
+  - `test_migration_verify.py::test_a_sealed_sqlite_spec_holding_one_row_under_the_old_key_fails`:
+    one row resealed by a real change leaves one off-target row; a sweep leaves it off target; a
+    real change to it makes verify pass.
+  - `test_migration_sweeps.py::test_a_sealed_sqlite_spec_with_a_damaged_row_stops_with_one_unnamed_item`.
+- **Class:** `spec-gap`: the claim is about code that existed, and reading `_patch` settles it.
+- **Proposed row:** "Sealed SQLite documents are a 'no path' surface until RFC 0092 P2's
+  `reencrypt`. A `reencrypt_documents` count there is updates issued, not rows resealed, and verify
+  reports them off target."
+
+## D-1111 — The mock's projection opened every sealed field
+
+- **Touches:** §5.4, isolation: the listing uses "`project_stream(fields=["id"])`, which opens no
+  sealed field".
+- **Built:** the mock document adapter decrypted the whole row for any projection, so an ids-only
+  listing failed on the first row that did not open, unlike the real gateways. It now opens sealed
+  fields only when the projection names one (`forze_mock/adapters/document.py:772`). The changelog
+  records it under Fixed.
+- **Evidence:** the battery's isolation and verify checks pass on the mock leg only with the fix,
+  and fail on its revert (see the breaks above).
+- **Class:** `discovery`: a fidelity gap between the mock and the gateways, found by running the
+  battery on both.
+- **Proposed row:** none; a fix to the mock.
+
+## Close-out: `LOCKED` rows
+
+- **Row 1, not reached.** No compromise mode, rewrap or target refusal is built.
+- **Row 2, honoured.**
+  - Every unreadable item is listed with its id and error code, uncapped (D-1105). The one item
+    with no id is a sealed SQLite spec's, which row 9 allows (D-1110).
+  - A verify fails on any unreadable item, any plaintext value and any envelope off target
+    (D-1108). Plaintext always fails, as no declaration of legacy plaintext exists yet.
+  - Infrastructure, timeout and throttling errors, a locked key backend and a cloud backend's
+    missing key stop the pass and count as nothing (D-1104).
+- **Row 3, not reached.** No reader generation or issue-suite gate.
+- **Row 4, not reached.** No key destruction path, and nothing calls one.
+
+**Rows followed as written:** 9 (isolation by re-reading one item at a time, and SQLite's single
+id-less item).
+
+**`OPEN` rows:** 14 is unchanged, as `to_update` stays the app's, per spec. 18, 20 and 21 are not
+reached: they govern the kit's driver, cutover and retention.
+
+**Moved to a later phase:** the inventory evidence (row 12, P2), the checkpoint store (row 16, P2),
+a bounded `unreadable_items` (D-1105, P2), series verify (D-1109, a port change).
+
+## Close-out: drift total
+
+**Drift count: 0.** There are twelve entries, D-1100 to D-1111: eight `spec-gap` and four
+`discovery`.

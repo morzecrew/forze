@@ -43,6 +43,7 @@ from forze.application.contracts.storage.value_objects import (
     validate_distinct_copy_keys,
 )
 from forze.application.contracts.tenancy import TenancyMixin, TenantIdentity
+from forze.application.integrations.crypto.census import current_census
 from forze.application.integrations.storage.client import (
     ObjectStorageClientPort,
     ObjectStorageHead,
@@ -946,6 +947,10 @@ class ObjectStorageAdapter(
         aad = self._encryption_aad(bucket, key)
         tail = raw.__aiter__()
         prefix = bytearray()
+        census = current_census()
+
+        if census is not None:
+            census.reader(bucket, self.cipher)
 
         async for piece in tail:
             prefix.extend(piece)
@@ -953,11 +958,18 @@ class ObjectStorageAdapter(
                 break
         else:
             # Fewer than 4 bytes total: cannot be an envelope — legacy plaintext.
+            if census is not None:
+                census.blob(bucket, bytes(prefix))
             if prefix:
                 yield bytes(prefix)
             return
 
         magic = bytes(prefix[:4])
+
+        if census is not None and not is_envelope(magic):
+            # A chunked stream's header sits in its first range; a whole envelope is counted
+            # once it is buffered below.
+            census.blob(bucket, bytes(prefix))
 
         if is_chunked_envelope(magic):
             async for plaintext in self._streaming_cipher().decrypt_stream(
@@ -971,6 +983,8 @@ class ObjectStorageAdapter(
             whole = bytearray(prefix)
             async for piece in tail:
                 whole.extend(piece)
+            if census is not None:
+                census.blob(bucket, bytes(whole))
             yield await self.cipher.decrypt(  # type: ignore[union-attr]  # cipher set on this path
                 bytes(whole), aad=aad, tenant=self._cipher_tenant()
             )
@@ -994,6 +1008,10 @@ class ObjectStorageAdapter(
 
         if self.cipher is None:
             return data
+
+        if (census := current_census()) is not None:
+            census.reader(bucket, self.cipher)
+            census.blob(bucket, data)
 
         aad = self._encryption_aad(bucket, key)
         tenant = self._cipher_tenant()

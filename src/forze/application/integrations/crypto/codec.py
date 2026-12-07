@@ -66,6 +66,8 @@ from forze.base.exceptions import CoreException, exc
 from forze.base.primitives import JsonDict
 from forze.base.serialization.model_codec import ModelCodec, ModelDumpExcludeOptions
 
+from .census import current_census
+
 # ----------------------- #
 
 _MISSING = object()
@@ -344,6 +346,15 @@ class EncryptingModelCodec[T](ModelCodec[T, Any]):
             if (envelope := _parse_envelope(mapping.get(field))) is not None
         ]
 
+        # A sync pre-pass codec counts each row as it decodes it (_sync_fill_for) instead.
+        if not self._sync_prepass and (census := current_census()) is not None:
+            census.reader(self.label, self.cipher)
+            census.fields(
+                self.label,
+                envelopes,
+                (mapping.get(field) for mapping in mappings for field in self.fields),
+            )
+
         if envelopes:
             # Pass the tenant so the keyring authorizes each envelope's key id against
             # the tenant's own key before unwrapping (confused-deputy guard).
@@ -492,6 +503,10 @@ class EncryptingModelCodec[T](ModelCodec[T, Any]):
         if not isinstance(self.cipher, _SupportsFieldDecryptSnapshot):
             return None
 
+        # Only the inline decode's sync pre-pass counts values for a bound census.
+        if self._sync_prepass and current_census() is not None:
+            return None
+
         envelopes = [
             envelope
             for mapping in rows
@@ -555,6 +570,12 @@ class EncryptingModelCodec[T](ModelCodec[T, Any]):
             for field in self.fields
             if (envelope := _parse_envelope(mapping.get(field))) is not None
         }
+
+        if self.fields and (census := current_census()) is not None:
+            census.reader(self.label, self.cipher)
+            census.fields(
+                self.label, list(envelopes.values()), (mapping.get(f) for f in self.fields)
+            )
 
         if envelopes:
             cast("_SupportsSyncPrepass", self.cipher).ensure_unwrapped_sync(
