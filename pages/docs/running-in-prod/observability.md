@@ -482,6 +482,11 @@ from forze.base.scrubbing.policy import register_sensitive_patterns
 register_sensitive_patterns(keys=["x_internal_token"])
 ```
 
+A crypto finding's target, such as `crypto:token_floor:authn.refresh_token` or
+`crypto:bearer:authn.api_key:main`, is kept whole: the pass skips text in exactly
+that lowercase `crypto:<requirement>:<component>[:<route>]` shape and scrubs
+everything around it.
+
 Disable with `configure_logging(sanitize_logs=False)` only when you fully control
 the sink and its retention.
 

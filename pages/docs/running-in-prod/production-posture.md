@@ -278,8 +278,13 @@ also a posture finding, named `crypto:<requirement>:<component>`, or `crypto:<re
 no component reports that purpose at all:
 
 ```text
-crypto:key_wrap:crypto.kms: fail: custody_below_minimum under crypto policy app/1
+crypto:key_wrap:crypto.kms.local: fail: custody_below_minimum under crypto policy app/1
 ```
+
+Each key backend names its own records, so an exemption for one names no other: `crypto.kms.aws`,
+`crypto.kms.gcp`, `crypto.kms.yc`, `crypto.kms.vault`, `crypto.kms.local` (also
+`LockableKeyManagement`) and `crypto.kms.mock`. A backend of your own that reports nothing is
+named by its class, as in `crypto.kms.MyKms`.
 
 `COMPATIBLE` is a report-mode preset that asks only what forze's own constructions already give.
 What it logs is what cannot be seen or what disagrees: a key backend that reports nothing, a
@@ -337,7 +342,7 @@ under a production posture like any other finding:
 
 | Target | Raised when |
 |--------|-------------|
-| `crypto:synthetic:<component>` | A test double reports the component: `MockKeyManagement` as `crypto:synthetic:crypto.kms`, `MockDeterministicFieldCipher` as `crypto:synthetic:crypto.deterministic`. Found however they are wired: through `MockDepsModule`, `CryptoDepsModule(kms=...)` or built `Deps`. |
+| `crypto:synthetic:<component>` | A test double reports the component: `MockKeyManagement` as `crypto:synthetic:crypto.kms.mock`, `MockDeterministicFieldCipher` as `crypto:synthetic:crypto.deterministic`. Found however they are wired: through `MockDepsModule`, `CryptoDepsModule(kms=...)` or built `Deps`. |
 | `crypto:entropy.secret` | The source of durable secrets at freeze is not the system CSPRNG, as inside `bind_secret_entropy(...)`. |
 | `crypto:entropy.replayable` | The replayable entropy source at freeze is a `SeededEntropySource`. |
 | `crypto:review_required:<suite>` | The policy or any evidence names a suite this release does not yet consider reviewed for production. No `Exempt` lifts it. |

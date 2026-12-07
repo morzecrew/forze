@@ -97,7 +97,7 @@ failing finding is data in the output, not the exit code.
 
 | Field | What it holds |
 |---|---|
-| `surface` | A component's name, such as `crypto.kms`, `crypto.keyring/fzev1` or `authn.api_key:partner`, or a spec's label, such as `document:notes`; a graph's kinds are `graph:<module>/node/<kind>` and `graph:<module>/edge/<kind>` |
+| `surface` | A component's name, such as `crypto.kms.vault`, `crypto.keyring/fzev1` or `authn.api_key:partner`, or a spec's label, such as `document:notes`; a graph's kinds are `graph:<module>/node/<kind>` and `graph:<module>/edge/<kind>` |
 | `purpose` | The crypto purpose, such as `aead_storage`, `deterministic`, `key_wrap` or `bearer_secret` |
 | `suite` | The negotiated suite, else the configured one, else `unknown` |
 | `provider_namespace` | What implements it: a key backend's namespace, such as `aws-kms` or `forze_kms.local`, or the class, such as `AesGcmAead`; `unknown` with no evidence. Never a key id, ARN or alias |
@@ -132,7 +132,7 @@ every finding on that pair.
 ## Retention file
 
 ```json
-{"document:notes": "7y", "crypto.kms": "indefinite"}
+{"document:notes": "7y", "crypto.kms.vault": "indefinite"}
 ```
 
 A key is a `surface` the inventory lists. A value is a duration, one to four digits with no

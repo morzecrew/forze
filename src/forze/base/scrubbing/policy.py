@@ -621,6 +621,18 @@ def is_sensitive_key(key: str) -> bool:
 # ....................... #
 
 
+# A crypto finding's target, ``crypto:<requirement>:<component>[:<route>]``, in lowercase.
+# Its words (``token_floor:``, ``api_key:<route>``) read as assignments to the rules above, so
+# it is held out of them. Not a target: anything glued to a word before it, or followed by more
+# identifier or by a colon that starts another value.
+_CRYPTO_TARGET_RE = re.compile(
+    r"(?<![\w.:-])crypto:[a-z][a-z0-9_]*+:[a-z][a-z0-9_]*+(?:\.[a-z0-9_]++)*+"
+    r"(?::[a-z0-9_.-]++)?+(?![\w.-]|:\S)"
+)
+_HOLD_MARK = "\x1e"
+_HELD_RE = re.compile(_HOLD_MARK + r"(\d+)" + _HOLD_MARK)
+
+
 def scrub_log_string(text: str) -> str:
     """Apply log-context string rules to *text* (Logfire-aligned patterns and extras).
 
@@ -628,8 +640,30 @@ def scrub_log_string(text: str) -> str:
     none of the required literals, no pattern can match and *text* is returned
     untouched without running the combined regex. Otherwise only the patterns
     whose literals *text* contains run, with the combined regex's result.
+
+    A crypto finding's target, ``crypto:<requirement>:<component>[:<route>]`` in
+    lowercase, is kept whole; the text around it is scrubbed as before, and a rule
+    whose match covers the target still masks it.
     """
 
+    if "crypto:" not in text or _HOLD_MARK in text:
+        return _scrub_log_text(text)
+
+    targets: list[str] = []
+
+    def hold(match: re.Match[str]) -> str:
+        targets.append(match.group())
+        return f"{_HOLD_MARK}{len(targets) - 1}{_HOLD_MARK}"
+
+    held = _CRYPTO_TARGET_RE.sub(hold, text)
+
+    if not targets:
+        return _scrub_log_text(text)
+
+    return _HELD_RE.sub(lambda m: targets[int(m.group(1))], _scrub_log_text(held))
+
+
+def _scrub_log_text(text: str) -> str:
     prefilter = _log_string_prefilter
 
     if prefilter is None:

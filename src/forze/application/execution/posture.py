@@ -81,7 +81,7 @@ class WiringFinding:
 def synthetic_finding(component: str) -> WiringFinding:
     """The finding for a crypto *component* a test double reports, which production refuses.
 
-    :param component: The component the test double's evidence names, such as ``crypto.kms``.
+    :param component: The component the test double's evidence names, such as ``crypto.kms.mock``.
     :returns: Target ``crypto:synthetic:<component>``, exemptable.
     """
 

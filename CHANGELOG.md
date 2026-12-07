@@ -67,7 +67,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- **A production posture refuses crypto test doubles as `crypto:synthetic:<component>`, and custom or seeded entropy at boot.** **Breaking:** exempt `crypto:synthetic:crypto.kms` and `crypto:synthetic:crypto.deterministic` in place of `key_management:mock` and `deterministic_cipher:mock`.
+- **A production posture refuses crypto test doubles as `crypto:synthetic:<component>`, and custom or seeded entropy at boot.** **Breaking:** exempt `crypto:synthetic:crypto.kms.mock` and `crypto:synthetic:crypto.deterministic` in place of `key_management:mock` and `deterministic_cipher:mock`.
 
 - **Every access token is parsed strictly before its signature is checked.** A token that is not ASCII is refused, as is one over `AccessTokenConfig.max_token_bytes` (8,192), with a padded segment, a repeated JSON member or a header member besides `alg`, `typ` and `kid`. **Breaking** for such tokens minted outside forze.
 
@@ -100,9 +100,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Deprecated
 
 - **An `Aead` outside the suite catalogue is deprecated.** A keyring or `EnvelopeCipher` built over one keeps opening only its own values and logs a warning; a later release refuses it at wiring. Wire `AesGcmAead` or `ChaCha20Poly1305Aead`.
+- **A crypto policy whose `read` set leaves out a keyring's own suites is deprecated.** A keyring or `EnvelopeCipher` still opens them and logs a warning naming them; a later release refuses it at wiring. List them in the policy's `read` suites.
 
 ### Fixed
 
+- **Logs keep a crypto finding's target whole.** Text in the lowercase shape `crypto:<requirement>:<component>[:<route>]` is no longer masked where a requirement, component or route follows a word such as `token` or `api_key`; the text around it is scrubbed as before.
 - **A keyring's remembered key lookups follow the directory.** It reads the current key again before refusing an envelope's key id, and a slow lookup never replaces one that started later, so a cached or late answer does not undo a rotation or repoint.
 
 - **A TOTP check whose key is locked, revoked or unreachable raises that error,** not `totp_secret_unreadable`, which now means only a stored secret that does not open.

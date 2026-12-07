@@ -78,6 +78,8 @@ Which suites a keyring opens depends on its policy:
   `read` set. A deployment moving from AES-256-GCM to ChaCha20-Poly1305 reads both while old
   values remain. A suite outside the set is refused with `core.crypto.policy_denied`, before any
   key check or KMS call. A policy without `suites`, such as `COMPATIBLE`, reads both.
+  The wired AEAD's suites open even when the `read` set leaves them out, and the keyring logs
+  a warning naming them: a later release refuses that at wiring, so list them.
 
 Writes always seal under the wired AEAD, so the bytes a keyring writes do not depend on the
 policy. `parse_envelope` returns a `ParsedEnvelope` that names the suite, for code that reads
@@ -123,7 +125,7 @@ keys, swap the directory (see [Per-tenant keys](#per-tenant-keys-byok) below).
     and every read decrypts, with the real `Keyring` enforcing the same key-ownership
     policy as production. That makes the mock's *policy* conformant; it does not make
     a mock-backed deployment secure. A [production posture](../running-in-prod/production-posture.md)
-    refuses a boot that wires it, named `crypto:synthetic:crypto.kms`, and refuses the mock
+    refuses a boot that wires it, named `crypto:synthetic:crypto.kms.mock`, and refuses the mock
     module's `MockDeterministicFieldCipher` for searchable fields, named
     `crypto:synthetic:crypto.deterministic`, unless `CryptoDepsModule(deterministic_root=...)`
     replaces it.

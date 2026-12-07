@@ -61,7 +61,7 @@ class VaultTransitKeyManagement:
 
         return (
             CryptoEvidence(
-                component=KeyManagementDepKey.name,
+                component=f"{KeyManagementDepKey.name}.vault",
                 purpose=CryptoPurpose.KEY_WRAP,
                 implementation="vault-transit",
                 custody=KeyCustody.REMOTE,

@@ -75,7 +75,7 @@ class GcpKmsKeyManagement:
 
         return (
             CryptoEvidence(
-                component=KeyManagementDepKey.name,
+                component=f"{KeyManagementDepKey.name}.gcp",
                 purpose=CryptoPurpose.KEY_WRAP,
                 implementation="gcp-kms",
                 custody=KeyCustody.REMOTE,

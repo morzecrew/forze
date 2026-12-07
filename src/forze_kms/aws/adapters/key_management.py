@@ -73,7 +73,7 @@ class AwsKmsKeyManagement:
 
         return (
             CryptoEvidence(
-                component=KeyManagementDepKey.name,
+                component=f"{KeyManagementDepKey.name}.aws",
                 purpose=CryptoPurpose.KEY_WRAP,
                 implementation="aws-kms",
                 custody=KeyCustody.REMOTE,
