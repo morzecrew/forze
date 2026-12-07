@@ -19780,3 +19780,21 @@ suite that was already checked; that would undo D-1058's ordering for the open.
   not changed. D-1051's proposed row is still only proposed: from P2, an issue suite outside the
   read set is refused at wiring, and the read set applies to every suite.
 - **Class:** `drift` in the log's own reasoning, not in the code: D-1051's build is unchanged.
+
+## D-1062 — Correction: a cache key's label names one suite only because the cache holds whole values
+
+- **Corrects:** D-1056's **Built**, which says "The v1 table maps labels to suites one to one" and
+  "a label in a cache key always names exactly one suite". A label names two v1 suites:
+  `AES-256-GCM` is the label of a whole-value suite and of a chunked one, and so is
+  `chacha20-poly1305`. The read table tells them apart by framing as well as by label
+  (`cipher.py:180`). Do not read D-1056 as saying a label-only key is safe across both framings.
+- **What holds:** both caches hold whole-value data keys only, so their framing is fixed and the
+  label names one suite.
+  - A decrypt-cache key is built from a whole-value envelope (`keyring.py:112`).
+  - A chunked open unwraps its header's data key at every open and never reads the decrypt cache
+    (`keyring.py:1246`, `:1318`).
+  - A stream seal asks the KMS for a fresh data key and never reads the encrypt cache.
+- **Constraint for later work:** a change that caches a chunked stream's data key must add the
+  framing to the cache key, or key by suite id.
+- **Built:** unchanged.
+- **Class:** `drift` in the log's own reasoning, not in the code.
