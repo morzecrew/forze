@@ -1,9 +1,8 @@
 # RFC 0104 — Envelope v2: an authenticated header and dispatch by suite
 
-- **Status:** 📝 Draft — review-gated. P1 (v1 golden fixtures and dispatch by suite id, no byte
-  change) is execution-ready once RFC 0100's suite descriptors and RFC 0102 P1's `suite` cache
-  key exist. The v2 byte layout in §5.3
-  and §5.4 is a proposal and freezes only after an independent review of the format (row 4).
+- **Status:** 🚧 In progress — P1 shipped (#1125): the v1 golden fixtures and dispatch by suite
+  id, no byte change. The v2 byte layout in §5.3 and §5.4 is a proposal and freezes only after an
+  independent review of the format (row 4).
 - **Scope:** The wire format of forze's two keyring envelopes, `FZEv` (whole value) and `FZEc`
   (chunked stream), and how a reader chooses the construction that opens one.
   - **Dispatch:** every reader parses a suite id from the envelope, checks it against policy, and

@@ -37,6 +37,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **`DataKeyBudget(stream_max_chunks=...)` bounds the chunks one stream seals.** `encrypt_stream` raises `core.crypto.value_over_budget` at the chunk past the bound, after the chunks before it went out. No bound by default.
 
+- **A keyring or `EnvelopeCipher` under a crypto policy reads both framework AEADs,** each value with the one suite its header names. `Keyring(policy=...)` and `EnvelopeCipher(policy=...)` take the policy, and `CryptoDepsModule` passes `required_crypto`. Its own AEAD's values always open, the other AEAD's only when the policy's `read` set lists that suite, else `core.crypto.policy_denied`; with no policy, a reader opens only its own, as before. `parse_envelope` returns a `ParsedEnvelope` naming the suite.
+
 - **Every authn pepper can rotate as a `PepperRing`:** one active `Pepper` and up to two previous ones. A named pepper stores digests as `<id>:<hex>`; a bare `bytes` pepper keeps the bare hex. Lookups try every configured pepper, so stored rows keep working.
 
 - **`AuthnKernelConfig.webauthn_handle_key` keeps new passkey user handles and hinted-login decoys fixed while the challenge pepper rotates.** With login hints on, a challenge ring with a previous pepper and no handle key is refused at wiring.
@@ -86,6 +88,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A Postgres connection string that does not parse fails when the client initializes,** with code `postgres_dsn_invalid` and without its text, instead of at the first query.
 
 - **The `s3`, `sqs`, `kms-aws` and `inference-sagemaker` extras need `aiohttp` 3.13.3 or later, and exclude `aiobotocore` 3.8.** **Breaking** for an app that pins `aiohttp` below 3.13.3: raise the pin.
+
+- **An envelope whose AEAD name is outside the suite table raises `core.crypto.unknown_suite`** instead of `algorithm_mismatch`, for a reader wired with a framework AEAD.
+
+- **A `Keyring`'s `aead` and `policy` are fixed once it is built;** assigning either raises.
+
+### Deprecated
+
+- **An `Aead` outside the suite catalogue is deprecated.** A keyring or `EnvelopeCipher` built over one keeps opening only its own values and logs a warning; a later release refuses it at wiring. Wire `AesGcmAead` or `ChaCha20Poly1305Aead`.
 
 ### Fixed
 

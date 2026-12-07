@@ -17,6 +17,7 @@ import pytest
 
 from forze.application.contracts.crypto import (
     AesGcmAead,
+    CryptoPolicy,
     KeyRef,
     KeyringDepKey,
     StaticKeyDirectory,
@@ -387,7 +388,14 @@ async def test_an_unscoped_decrypt_still_checks_the_aad_and_the_suite() -> None:
     with pytest.raises(CoreException) as refused:
         await ring.decrypt_unscoped(pack_envelope(relabelled), aad=b"bound")
 
-    assert _code(refused) == "core.crypto.algorithm_mismatch"
+    assert _code(refused) == "core.crypto.unknown_suite"  # the v1 table compares exactly
+
+    relabelled = attrs.evolve(unpack_envelope(blob), alg="ChaCha20-Poly1305")
+
+    with pytest.raises(CoreException) as refused:
+        await ring.decrypt_unscoped(pack_envelope(relabelled), aad=b"bound")
+
+    assert _code(refused) == "core.crypto.algorithm_mismatch"  # no policy: its own AEAD only
 
 
 # ....................... #
@@ -537,13 +545,13 @@ async def test_a_read_that_sees_a_repoint_leaves_sync_seals_cold_until_the_next_
 
 async def test_an_envelope_naming_another_suite_misses_the_cached_entry() -> None:
     kms = _CountingKms()
-    ring = _ring(kms=kms)
+    ring = _ring(kms=kms, policy=CryptoPolicy(name="reads-both"))
     envelope = unpack_envelope(await ring.encrypt(b"value", tenant=None))
 
     await ring.ensure_unwrapped([envelope])
     assert kms.unwrapped == 0  # the seal's own suite hits
 
-    relabelled: EncryptedEnvelope = attrs.evolve(envelope, alg="chacha20-poly1305")
+    relabelled: EncryptedEnvelope = attrs.evolve(envelope, alg="ChaCha20-Poly1305")
     await ring.ensure_unwrapped([relabelled])
 
     assert kms.unwrapped == 1  # same wrapped key under another suite: a miss

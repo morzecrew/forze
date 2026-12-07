@@ -14,10 +14,12 @@ from forze.base.crypto import (
     CryptoProperty,
     CryptoPurpose,
     EncryptedEnvelope,
+    ParsedEnvelope,
     SuiteDescriptor,
     SuiteId,
     is_envelope,
     pack_envelope,
+    parse_envelope,
     unpack_envelope,
 )
 
@@ -96,8 +98,10 @@ __all__ = [
     "AesGcmAead",
     "ChaCha20Poly1305Aead",
     "EncryptedEnvelope",
+    "ParsedEnvelope",
     "is_envelope",
     "pack_envelope",
+    "parse_envelope",
     "unpack_envelope",
     # key management + cipher
     "KeyManagementPort",

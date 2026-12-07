@@ -19,6 +19,7 @@ from typing import final
 import attrs
 
 from ..exceptions import exc
+from .suites import SuiteId, v1_suite
 
 # ----------------------- #
 
@@ -246,4 +247,64 @@ def unpack_envelope(blob: bytes) -> EncryptedEnvelope:
         nonce=nonce,
         wrapped_dek=wrapped_dek,
         ciphertext=ciphertext,
+    )
+
+
+# ....................... #
+
+
+@final
+@attrs.define(slots=True, frozen=True, kw_only=True)
+class ParsedEnvelope:
+    """A whole-value envelope with the suite its header names: what a reader dispatches on.
+
+    Built by :func:`parse_envelope`. Unlike :class:`EncryptedEnvelope`, it carries no free
+    algorithm label, only a catalogued suite id, so a reader opens it with that suite alone.
+    """
+
+    suite: SuiteId
+    """The catalogued suite the envelope was sealed under, such as ``fzev1/aes-256-gcm``."""
+
+    key_id: str
+    """Identifier of the key-encryption key that wrapped the data key."""
+
+    key_version: str | None
+    """Version of the key-encryption key, when the backend reported one."""
+
+    nonce: bytes
+    """Per-message nonce used by the AEAD seal operation."""
+
+    wrapped_dek: bytes
+    """Data-encryption key wrapped under the key-encryption key."""
+
+    ciphertext: bytes
+    """AEAD ciphertext, tag included."""
+
+
+# ....................... #
+
+
+def parse_envelope(blob: bytes) -> ParsedEnvelope:
+    """Parse a packed envelope and name the suite it was sealed under.
+
+    A version 1 envelope names its AEAD by a label, which a closed table maps to one suite:
+    ``AES-256-GCM`` to ``fzev1/aes-256-gcm`` and ``ChaCha20-Poly1305`` to
+    ``fzev1/chacha20-poly1305``. Any other label is refused, never matched loosely.
+
+    :param blob: The packed envelope.
+    :returns: The envelope, with its suite in place of its label.
+    :raises CoreException: ``validation``: what :func:`unpack_envelope` raises for bytes that
+        are not a well-formed envelope, and ``core.crypto.unknown_suite`` for a label outside
+        the table, without echoing it.
+    """
+
+    envelope = unpack_envelope(blob)
+
+    return ParsedEnvelope(
+        suite=v1_suite(envelope.alg, chunked=False).id,
+        key_id=envelope.key_id,
+        key_version=envelope.key_version,
+        nonce=envelope.nonce,
+        wrapped_dek=envelope.wrapped_dek,
+        ciphertext=envelope.ciphertext,
     )
