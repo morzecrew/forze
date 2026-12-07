@@ -7419,8 +7419,12 @@ for one another.</p>
 the registry freezes, and refuses nothing. In <code>enforce</code> mode each <code>fail</code> and <code>unknown</code> finding is
 also a posture finding, named <code>crypto:&lt;requirement&gt;:&lt;component&gt;</code>, or <code>crypto:&lt;requirement&gt;</code> when
 no component reports that purpose at all:</p>
-<div class="highlight"><pre><span></span><code>crypto:key_wrap:crypto.kms: fail: custody_below_minimum under crypto policy app/1
+<div class="highlight"><pre><span></span><code>crypto:key_wrap:crypto.kms.local: fail: custody_below_minimum under crypto policy app/1
 </code></pre></div>
+<p>Each key backend names its own records, so an exemption for one names no other: <code>crypto.kms.aws</code>,
+<code>crypto.kms.gcp</code>, <code>crypto.kms.yc</code>, <code>crypto.kms.vault</code>, <code>crypto.kms.local</code> (also
+<code>LockableKeyManagement</code>) and <code>crypto.kms.mock</code>. A backend of your own that reports nothing is
+named by its class, as in <code>crypto.kms.MyKms</code>.</p>
 <p><code>COMPATIBLE</code> is a report-mode preset that asks only what forze's own constructions already give.
 What it logs is what cannot be seen or what disagrees: a key backend that reports nothing, a
 purpose no component fully reports yet, a data-key size other than its suite's, a test double.
@@ -7477,7 +7481,7 @@ under a production posture like any other finding:</p>
 <tbody>
 <tr>
 <td><code>crypto:synthetic:&lt;component&gt;</code></td>
-<td>A test double reports the component: <code>MockKeyManagement</code> as <code>crypto:synthetic:crypto.kms</code>, <code>MockDeterministicFieldCipher</code> as <code>crypto:synthetic:crypto.deterministic</code>. Found however they are wired: through <code>MockDepsModule</code>, <code>CryptoDepsModule(kms=...)</code> or built <code>Deps</code>.</td>
+<td>A test double reports the component: <code>MockKeyManagement</code> as <code>crypto:synthetic:crypto.kms.mock</code>, <code>MockDeterministicFieldCipher</code> as <code>crypto:synthetic:crypto.deterministic</code>. Found however they are wired: through <code>MockDepsModule</code>, <code>CryptoDepsModule(kms=...)</code> or built <code>Deps</code>.</td>
 </tr>
 <tr>
 <td><code>crypto:entropy.secret</code></td>

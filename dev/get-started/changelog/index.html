@@ -12173,7 +12173,7 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 <h3 id="changed">Changed<a class="headerlink" href="#changed" title="Permanent link">&para;</a></h3>
 <ul>
 <li>
-<p><strong>A production posture refuses crypto test doubles as <code>crypto:synthetic:&lt;component&gt;</code>, and custom or seeded entropy at boot.</strong> <strong>Breaking:</strong> exempt <code>crypto:synthetic:crypto.kms</code> and <code>crypto:synthetic:crypto.deterministic</code> in place of <code>key_management:mock</code> and <code>deterministic_cipher:mock</code>.</p>
+<p><strong>A production posture refuses crypto test doubles as <code>crypto:synthetic:&lt;component&gt;</code>, and custom or seeded entropy at boot.</strong> <strong>Breaking:</strong> exempt <code>crypto:synthetic:crypto.kms.mock</code> and <code>crypto:synthetic:crypto.deterministic</code> in place of <code>key_management:mock</code> and <code>deterministic_cipher:mock</code>.</p>
 </li>
 <li>
 <p><strong>Every access token is parsed strictly before its signature is checked.</strong> A token that is not ASCII is refused, as is one over <code>AccessTokenConfig.max_token_bytes</code> (8,192), with a padded segment, a repeated JSON member or a header member besides <code>alg</code>, <code>typ</code> and <code>kid</code>. <strong>Breaking</strong> for such tokens minted outside forze.</p>

@@ -7187,7 +7187,7 @@ failing finding is data in the output, not the exit code.</p>
 <tbody>
 <tr>
 <td><code>surface</code></td>
-<td>A component's name, such as <code>crypto.kms</code>, <code>crypto.keyring/fzev1</code> or <code>authn.api_key:partner</code>, or a spec's label, such as <code>document:notes</code>; a graph's kinds are <code>graph:&lt;module&gt;/node/&lt;kind&gt;</code> and <code>graph:&lt;module&gt;/edge/&lt;kind&gt;</code></td>
+<td>A component's name, such as <code>crypto.kms.vault</code>, <code>crypto.keyring/fzev1</code> or <code>authn.api_key:partner</code>, or a spec's label, such as <code>document:notes</code>; a graph's kinds are <code>graph:&lt;module&gt;/node/&lt;kind&gt;</code> and <code>graph:&lt;module&gt;/edge/&lt;kind&gt;</code></td>
 </tr>
 <tr>
 <td><code>purpose</code></td>
@@ -7261,7 +7261,7 @@ seals every document and counter row), which nothing reports, so the record read
 <p>A finding names a component, not a record, so each record of one component and purpose carries
 every finding on that pair.</p>
 <h2 id="retention-file">Retention file<a class="headerlink" href="#retention-file" title="Permanent link">&para;</a></h2>
-<div class="highlight"><pre><span></span><code><span class="p">{</span><span class="nt">"document:notes"</span><span class="p">:</span><span class="w"> </span><span class="s2">"7y"</span><span class="p">,</span><span class="w"> </span><span class="nt">"crypto.kms"</span><span class="p">:</span><span class="w"> </span><span class="s2">"indefinite"</span><span class="p">}</span>
+<div class="highlight"><pre><span></span><code><span class="p">{</span><span class="nt">"document:notes"</span><span class="p">:</span><span class="w"> </span><span class="s2">"7y"</span><span class="p">,</span><span class="w"> </span><span class="nt">"crypto.kms.vault"</span><span class="p">:</span><span class="w"> </span><span class="s2">"indefinite"</span><span class="p">}</span>
 </code></pre></div>
 <p>A key is a <code>surface</code> the inventory lists. A value is a duration, one to four digits with no
 leading zero followed by <code>d</code>, <code>w</code>, <code>m</code> or <code>y</code>, or <code>"indefinite"</code>. Forze does not model retention;

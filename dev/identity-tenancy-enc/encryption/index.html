@@ -7485,7 +7485,7 @@ run the full field-encryption path — declared fields are sealed in <code>MockS
 and every read decrypts, with the real <code>Keyring</code> enforcing the same key-ownership
 policy as production. That makes the mock's <em>policy</em> conformant; it does not make
 a mock-backed deployment secure. A <a href="../../running-in-prod/production-posture/">production posture</a>
-refuses a boot that wires it, named <code>crypto:synthetic:crypto.kms</code>, and refuses the mock
+refuses a boot that wires it, named <code>crypto:synthetic:crypto.kms.mock</code>, and refuses the mock
 module's <code>MockDeterministicFieldCipher</code> for searchable fields, named
 <code>crypto:synthetic:crypto.deterministic</code>, unless <code>CryptoDepsModule(deterministic_root=...)</code>
 replaces it.</p>
