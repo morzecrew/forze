@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import pytest
 from pydantic import BaseModel
 
 from forze.application.contracts.crypto import (
@@ -22,6 +23,7 @@ from forze.application.execution import CryptoDepsModule
 from forze.application.execution.series import series_engine
 from forze.application.integrations.crypto import (
     CensusEntry,
+    DeterministicFieldCipher,
     EncryptingModelCodec,
     Keyring,
     current_census,
@@ -59,6 +61,7 @@ class _AsyncOnlyKms:
 
 class _Row(BaseModel):
     email: str | None = None
+    note: str | None = None
 
 
 def _codec(kms: Any) -> EncryptingModelCodec[_Row]:
@@ -157,6 +160,42 @@ class TestTheFieldCodec:
 
         with observe_envelopes():
             assert codec.freeze_for_decrypt(rows) is None
+
+    @pytest.mark.parametrize("kms", [_AsyncOnlyKms, MockKeyManagement])
+    @pytest.mark.parametrize("fields", [frozenset(), frozenset({"note"})])
+    async def test_a_searchable_field_counts_its_plaintext_and_no_envelope(
+        self, kms: Any, fields: frozenset[str]
+    ) -> None:
+        """A searchable value names no suite or key: only a value its decode takes as legacy
+        plaintext is counted, on a codec with randomized fields or none."""
+
+        codec = EncryptingModelCodec(
+            inner=default_model_codec(_Row),
+            cipher=Keyring(
+                kms=kms(), aead=AesGcmAead(), directory=StaticKeyDirectory(KeyRef(key_id="cmk"))
+            ),
+            fields=fields,
+            searchable_fields=frozenset({"email"}),
+            deterministic=DeterministicFieldCipher(root=b"census-deterministic-root-secret"),
+            tenant_provider=lambda: None,
+            label="people",
+        )
+        await codec.prepare_encrypt()
+        rows = [
+            codec.encrypt_mapping({"email": "a@x"}),
+            {"email": "legacy plaintext"},  # not base64
+            {"email": "abcd"},  # base64, shorter than any ciphertext
+            {"email": None},
+        ]
+
+        with observe_envelopes() as census:
+            await codec.prepare_decrypt(rows)
+            decoded = codec.decode_mapping_many(rows)
+
+        assert [row.email for row in decoded] == ["a@x", "legacy plaintext", "abcd", None]
+        assert not census.envelopes
+        assert census.plaintext == {"people": 2}
+        assert census.surfaces == {"people"}
 
     async def test_an_unbound_read_counts_nothing_and_decodes_as_before(self) -> None:
         codec = _codec(_AsyncOnlyKms())

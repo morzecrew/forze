@@ -919,8 +919,8 @@ async def verify_documents(
     The surface passes (:attr:`VerifyReport.passed`) only when no document fails to open, no
     encrypted slot holds plaintext, every envelope names one of *suites* and *key*, every id
     of the starting set was read or is gone, and the read path reported to the census.
-    Searchable (deterministic) fields carry no suite or key in their bytes, so the census does
-    not count them.
+    Searchable (deterministic) fields carry no suite or key in their bytes, so the census counts
+    no envelope for them, only a value held in plaintext.
 
     :param suites: The suites every envelope must name.
     :param key: The key every envelope must name, as the envelopes carry it; a ``None``

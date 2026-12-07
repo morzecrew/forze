@@ -5,7 +5,8 @@ each one: the suite and key its envelope header names, or legacy plaintext. A nu
 counted. The hooks sit where a read already parses its envelopes:
 
 - the field codec's decrypt pre-pass, once per batch of rows; over a key backend with a
-  synchronous surface, its decode instead, once per row;
+  synchronous surface, its decode instead, once per row. A searchable value names no suite or
+  key, so only one held in plaintext is counted;
 - the object-storage adapter's format dispatch, once per object read, whole or streamed;
 - the series codec's open, once per row;
 - the sealed SQLite gateway's open, which holds each row it opens, and its read, which counts

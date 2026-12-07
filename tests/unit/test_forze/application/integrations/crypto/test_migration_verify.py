@@ -10,7 +10,8 @@ from typing import Any
 
 import pytest
 
-from forze.application.contracts.crypto import KeyRef, StaticKeyDirectory
+from forze.application.contracts.crypto import FieldEncryption, KeyRef, StaticKeyDirectory
+from forze.application.contracts.document import DocumentSpec, DocumentWriteTypes
 from forze.application.contracts.storage.value_objects import UploadedObject
 from forze.application.execution import CryptoDepsModule, Deps
 from forze.application.integrations.crypto import (
@@ -18,9 +19,9 @@ from forze.application.integrations.crypto import (
     verify_documents,
     verify_objects,
 )
-from forze.testing import context_from_deps
+from forze.testing import context_from_deps, context_from_modules
 from forze_kms.local import LockableKeyManagement
-from forze_mock import MockKeyManagement, MockState
+from forze_mock import MockDepsModule, MockKeyManagement, MockState
 from forze_mock.adapters import MockStorageAdapter
 from forze_sqlite import SqliteClient, SqliteDepsModule
 from tests.support.crypto_migration_conformance import (
@@ -192,6 +193,57 @@ class TestEachCheckAlone:
 
 
 # ....................... #
+
+
+class TestSearchableFields:
+    """A searchable value carries no suite or key, but verify still finds one left in plaintext."""
+
+    async def _vault(self, *, encrypted: frozenset[str]) -> tuple[MockState, Any, KeyRef]:
+        from tests.unit.test_forze_mock.test_document_encryption import (
+            _VaultCreate,
+            _VaultDoc,
+            _VaultRead,
+            _VaultUpdate,
+        )
+
+        vault = DocumentSpec(
+            name="vault",
+            read=_VaultRead,
+            write=DocumentWriteTypes(
+                domain=_VaultDoc, create_cmd=_VaultCreate, update_cmd=_VaultUpdate
+            ),
+            encryption=FieldEncryption(encrypted=encrypted, searchable=frozenset({"email"})),
+        )
+        state = MockState()
+        ctx = context_from_modules(MockDepsModule(state=state))
+
+        for n in range(3):
+            await ctx.document.command(vault).create(
+                _VaultCreate(holder=f"h{n}", secret=f"s{n}", email=f"{n}@x.io")
+            )
+
+        query = ctx.document.query(vault)
+        survey = await verify_documents(query, suites={WHOLE}, key=NEW)
+        key = KeyRef(key_id=next(iter(survey.envelopes)).key_id) if survey.envelopes else NEW
+
+        return state, query, key
+
+    async def test_a_spec_with_searchable_fields_only_passes(self) -> None:
+        _, query, key = await self._vault(encrypted=frozenset())
+
+        report = await verify_documents(query, suites={WHOLE}, key=key)
+
+        assert (report.read, report.failures, dict(report.envelopes)) == (3, (), {})
+
+    @pytest.mark.parametrize("encrypted", [frozenset(), frozenset({"secret"})])
+    async def test_a_plaintext_searchable_value_fails(self, encrypted: frozenset[str]) -> None:
+        state, query, key = await self._vault(encrypted=encrypted)
+        rows = state.documents["vault"]
+        rows[min(rows)]["email"] = "alice@example.com"
+
+        report = await verify_documents(query, suites={WHOLE}, key=key)
+
+        assert (report.failures, report.plaintext) == (("plaintext",), 1)
 
 
 class TestRetirement:

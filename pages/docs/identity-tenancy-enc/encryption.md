@@ -461,8 +461,9 @@ with observe_envelopes() as census:
 print(census.envelopes, census.plaintext)
 ```
 
-Searchable fields are not counted, so a verify says nothing about the key a searchable
-value was indexed under. There is no verify for a series; wrap its `reencrypt` in
+A searchable value names no suite or key, so a verify says nothing about the key it was
+indexed under; it counts only a searchable value left in plaintext. There is no verify for a
+series; wrap its `reencrypt` in
 `observe_envelopes()` as above.
 
 ## Declaring a minimum
