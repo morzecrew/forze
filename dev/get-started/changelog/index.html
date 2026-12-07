@@ -12225,6 +12225,7 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 </ul>
 <h3 id="fixed">Fixed<a class="headerlink" href="#fixed" title="Permanent link">&para;</a></h3>
 <ul>
+<li><strong>Logs keep a crypto finding's target whole.</strong> Text in the lowercase shape <code>crypto:&lt;requirement&gt;:&lt;component&gt;[:&lt;route&gt;]</code> is no longer masked where a requirement, component or route follows a word such as <code>token</code> or <code>api_key</code>; the text around it is scrubbed as before.</li>
 <li>
 <p><strong>A keyring's remembered key lookups follow the directory.</strong> It reads the current key again before refusing an envelope's key id, and a slow lookup never replaces one that started later, so a cached or late answer does not undo a rotation or repoint.</p>
 </li>

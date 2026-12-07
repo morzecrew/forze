@@ -7940,6 +7940,10 @@ it for deployment-specific patterns once at startup:</p>
 
 <span class="n">register_sensitive_patterns</span><span class="p">(</span><span class="n">keys</span><span class="o">=</span><span class="p">[</span><span class="s2">"x_internal_token"</span><span class="p">])</span>
 </code></pre></div>
+<p>A crypto finding's target, such as <code>crypto:token_floor:authn.refresh_token</code> or
+<code>crypto:bearer:authn.api_key:main</code>, is kept whole: the pass skips text in exactly
+that lowercase <code>crypto:&lt;requirement&gt;:&lt;component&gt;[:&lt;route&gt;]</code> shape and scrubs
+everything around it.</p>
 <p>Disable with <code>configure_logging(sanitize_logs=False)</code> only when you fully control
 the sink and its retention.</p>
 <h2 id="naming-where-a-log-line-comes-from">Naming: where a log line comes from<a class="headerlink" href="#naming-where-a-log-line-comes-from" title="Permanent link">&para;</a></h2>
