@@ -399,7 +399,9 @@ key it does not have as `configuration`, which a sweep cannot tell from a disabl
 that stops the pass too.
 
 With `read_back`, a document is written only at the revision the sweep read, never merged
-onto a newer one; a newer revision is a conflict and is retried. A stored value that differs
+onto a newer one; a newer revision is a conflict like any other. It is retried up to
+`max_conflict_retries` times, which is none by default for documents, then counted as
+`contended` under `isolate` or stops the pass. A stored value that differs
 from the one read stops the pass with `core.crypto.readback_mismatch`, naming the item in
 its details. An object's read-back compares its content type, metadata and tags. The
 overwrite reports no ETag, so an object replaced between the sweep's write and its

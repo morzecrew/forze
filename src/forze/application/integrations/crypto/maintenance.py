@@ -772,7 +772,8 @@ async def reencrypt_documents(
         names with what they held before. A newer revision counts as
         :attr:`~ReencryptReport.superseded`; a difference at the sweep's own revision raises
         ``core.crypto.readback_mismatch`` and stops the pass. With it on, an update never
-        merges onto a newer revision: that conflicts and is retried.
+        merges onto a newer revision: that conflicts, and is retried within
+        *max_conflict_retries* like any conflict.
     :param on_batch: Awaited after each batch with the report so far; its
         :attr:`~ReencryptReport.last` is the checkpoint to store. A pass that stops raises,
         and the last report handed here is where to resume.
