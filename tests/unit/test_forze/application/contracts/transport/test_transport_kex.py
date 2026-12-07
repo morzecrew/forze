@@ -39,6 +39,7 @@ from forze.application.contracts.transport import (
     kex_capable,
 )
 from forze.application.contracts.transport import evidence as evidence_module
+from forze.application.contracts.transport import kex as kex_module
 from forze.application.contracts.transport.evidence import MAX_ORIGINS, probe_handshake
 from forze.application.contracts.transport.kex import (
     handshake_observation,
@@ -60,6 +61,7 @@ _COUNTS = ("sources_failed", "sources_limited", "sources_clean")
 KEX = CryptoRequirement(
     id="transport.kex", purpose=CryptoPurpose.TRANSPORT, permitted_suites=frozenset({HYBRID})
 )
+P384_ONLY = frozenset({SuiteId("secp384r1mlkem1024")})
 
 
 @attrs.define
@@ -179,6 +181,20 @@ class TestTheGroupTable:
             TransportPolicy().client_context(groups=("x25519mlkem768",))
 
         assert caught.value.kind is ExceptionKind.CONFIGURATION
+
+    def test_a_runtime_that_reads_the_group_but_cannot_set_it_is_not_capable(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # No set_groups before 3.15; on 3.15 an OpenSSL without the group refuses its name.
+        monkeypatch.setattr(kex_module, "group_readable", lambda: True)
+        monkeypatch.setattr(kex_module, "HYBRID_GROUPS", {"x25519mlkem768": "NoSuchGroup"})
+        kex_capable.cache_clear()
+
+        try:
+            assert kex_capable() is False
+
+        finally:
+            kex_capable.cache_clear()
 
     def test_the_runtime_version_names_python_and_openssl(self) -> None:
         assert ssl.OPENSSL_VERSION in runtime_version()
@@ -450,6 +466,33 @@ class TestTheFold:
 
         assert ledger.current(target, CryptoPurpose.TRANSPORT) is None
 
+    def test_forgetting_a_client_leaves_the_targets_it_never_reached(self) -> None:
+        evidence, ledger, reached = self._seeded()
+        evidence.observe(reached, "client", ("h", 443), _Tls())  # type: ignore[arg-type]
+        other = _leg(accepts_context=False)
+        evidence.admitted(other, TransportPolicy())
+
+        with bind_time_source(FrozenTimeSource(NOW + timedelta(minutes=1))):
+            evidence.forget("client")
+
+            assert _record(ledger, reached).observed_at == NOW + timedelta(minutes=1)
+            assert _record(ledger, other.target).observed_at == NOW
+
+    def test_a_leg_logs_only_its_own_findings(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        log = MagicMock()
+        monkeypatch.setattr(evidence_module, "logger", log)
+        storage = CryptoRequirement(id="storage.aead", purpose=CryptoPurpose.AEAD_STORAGE)
+        policy = CryptoPolicy(
+            name="app/1", requirements=(KEX, storage), mode="report", evidence_ttl=TTL
+        )
+        evidence = TransportEvidence(ledger=InMemoryCryptoEvidenceLedger(ttl=TTL), policy=policy)
+
+        evidence.admitted(_leg(accepts_context=False), TransportPolicy())
+
+        assert [call.kwargs["requirement"] for call in log.warning.call_args_list] == [
+            "transport.kex"
+        ]
+
     def test_origins_past_the_cap_are_dropped_and_say_so(self) -> None:
         evidence, ledger, target = self._seeded()
 
@@ -474,6 +517,19 @@ class TestTheFold:
 
 @pytest.mark.usefixtures("clock")
 class TestATenantPool:
+    def test_tenant_hosts_past_the_cap_are_dropped_and_say_so(self) -> None:
+        evidence, ledger = _evidence()
+        target = _target()
+
+        for n in range(MAX_ORIGINS + 1):
+            leg = _leg(target, host=f"db{n}.internal.example", accepts_context=False)
+            evidence.admitted(leg, TransportPolicy(), tenant=("pool", n))
+
+        record = _record(ledger, target)
+
+        assert "not_verified" in record.limitations
+        assert sum(int(record.parameters[k]) for k in _COUNTS) == MAX_ORIGINS
+
     def test_its_tenants_share_one_record_with_no_tenant_in_it(self) -> None:
         evidence, ledger = _evidence()
         leg = _leg(accepts_context=False)
@@ -672,6 +728,149 @@ class TestTheProbe:
 
         assert _record(ledger, leg.target) is before
 
+    def test_a_fold_with_nothing_observed_yet_leaves_the_record_as_it_was(
+        self, pki: Pki
+    ) -> None:
+        evidence, ledger = _evidence()
+        release = threading.Event()
+        original = evidence_module.probe_handshake
+
+        def held(*args: Any) -> Any:
+            release.wait(5)
+            return original(*args)
+
+        with TlsPeer(mode="good", pki=pki) as peer:
+            leg = _leg(host="localhost", port=peer.port)
+
+            with pytest.MonkeyPatch.context() as patch:
+                patch.setattr(evidence_module, "probe_handshake", held)
+                evidence.admitted(leg, _probe_policy(pki))
+                evidence.observe(leg.target, "client", ("localhost", peer.port), _Tls())  # type: ignore[arg-type]
+                before = _record(ledger, leg.target)
+                # Only the probe is left, and it has not answered yet.
+                evidence.forget("client")
+                during = _record(ledger, leg.target)
+                release.set()
+                wait_for_probes(evidence)
+
+        assert during is before
+
+    def test_a_leg_still_being_probed_is_not_probed_again(self, pki: Pki) -> None:
+        evidence, _ = _evidence()
+        release = threading.Event()
+        calls: list[object] = []
+        original = evidence_module.probe_handshake
+
+        def counted(*args: Any) -> Any:
+            calls.append(args)
+
+            if len(calls) > 1:
+                release.wait(5)
+
+            return original(*args)
+
+        with TlsPeer(mode="good", pki=pki) as peer:
+            leg = _leg(host="localhost", port=peer.port)
+
+            with pytest.MonkeyPatch.context() as patch:
+                patch.setattr(evidence_module, "probe_handshake", counted)
+                evidence.admitted(leg, _probe_policy(pki))
+                wait_for_probes(evidence)
+
+                with bind_time_source(FrozenTimeSource(datetime.now(UTC) + TTL)):
+                    evidence.reprobe_due()
+                    evidence.reprobe_due()
+                    release.set()
+                    wait_for_probes(evidence)
+
+        assert len(calls) == 2
+
+    def test_idle_waits_for_the_last_probe_in_flight(self, pki: Pki) -> None:
+        evidence, _ = _evidence()
+        gates: dict[str, threading.Event] = {}
+        original = evidence_module.probe_handshake
+
+        def gated(*args: Any) -> Any:
+            gates[threading.current_thread().name].wait(5)
+            return original(*args)
+
+        with TlsPeer(mode="good", pki=pki) as peer:
+            legs = [_leg(host="localhost", port=peer.port) for _ in range(2)]
+            names = [f"transport-probe:{leg.target}" for leg in legs]
+            gates.update({name: threading.Event() for name in names})
+            idle = threading.Event()
+
+            with pytest.MonkeyPatch.context() as patch:
+                patch.setattr(evidence_module, "probe_handshake", gated)
+
+                for leg in legs:
+                    evidence.admitted(leg, _probe_policy(pki))
+
+                evidence.when_idle(idle.set)
+                first = next(t for t in threading.enumerate() if t.name == names[0])
+                gates[names[0]].set()
+                first.join(5)
+                early = idle.is_set()
+                gates[names[1]].set()
+                ended = idle.wait(5)
+
+        assert (early, ended) == (False, True)
+
+    @pytest.mark.parametrize(
+        ("other", "tenant"),
+        [
+            (
+                CryptoRequirement(
+                    id="other", purpose=CryptoPurpose.AEAD_STORAGE, permitted_suites=P384_ONLY
+                ),
+                None,
+            ),
+            (CryptoRequirement(id="other", purpose=CryptoPurpose.TRANSPORT), None),
+            (
+                CryptoRequirement(
+                    id="other",
+                    purpose=CryptoPurpose.TRANSPORT,
+                    scope=CryptoScope.EXTERNAL_API,
+                    permitted_suites=P384_ONLY,
+                ),
+                ("pool", 1),
+            ),
+            (
+                CryptoRequirement(
+                    id="other",
+                    purpose=CryptoPurpose.TRANSPORT,
+                    component_prefix="elsewhere:",
+                    permitted_suites=P384_ONLY,
+                ),
+                None,
+            ),
+        ],
+        ids=["another-purpose", "no-suites", "another-scope", "another-component"],
+    )
+    def test_a_requirement_that_does_not_cover_the_leg_leaves_its_groups(
+        self, other: CryptoRequirement, tenant: Any
+    ) -> None:
+        covering = CryptoRequirement(
+            id="transport.kex",
+            purpose=CryptoPurpose.TRANSPORT,
+            permitted_suites=frozenset({HYBRID, SuiteId("secp256r1mlkem768")}),
+        )
+        policy = CryptoPolicy(
+            name="app/1", requirements=(covering, other), mode="report", evidence_ttl=TTL
+        )
+        evidence = TransportEvidence(ledger=InMemoryCryptoEvidenceLedger(ttl=TTL), policy=policy)
+        transport = MagicMock()
+        transport.local_leg.return_value = None
+        # Fails after the call is recorded, so no probe starts.
+        transport.client_context.side_effect = OSError("no probe")
+
+        evidence.admitted(_leg(), transport, tenant=tenant)
+
+        assert transport.client_context.call_args.kwargs["groups"] == (
+            "x25519mlkem768",
+            "secp256r1mlkem768",
+        )
+
 
 class TestTheProbeBound:
     def test_a_peer_that_never_answers_is_settled_within_the_timeout(self, tmp_path: Path) -> None:
@@ -702,6 +901,28 @@ class TestTheProbeBound:
             {"not_verified"},
             False,
         )
+
+    def test_a_peer_that_does_not_speak_tls_settles_nothing(self) -> None:
+        listener = socket.create_server(("127.0.0.1", 0))
+
+        def answer() -> None:
+            conn, _ = listener.accept()
+
+            with conn:
+                conn.recv(4096)
+                conn.sendall(b"HTTP/1.1 400 Bad Request\r\n\r\n")
+
+        threading.Thread(target=answer, daemon=True).start()
+
+        try:
+            seen = probe_handshake(
+                "127.0.0.1", listener.getsockname()[1], ssl.create_default_context(), 5
+            )
+
+        finally:
+            listener.close()
+
+        assert (seen.verification, seen.limitations) == ("not_run", {"not_verified"})
 
     def test_a_closed_port_is_settled_as_nothing(self) -> None:
         with socket.create_server(("127.0.0.1", 0)) as probe:

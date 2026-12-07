@@ -48,6 +48,7 @@ from forze.application.execution.lifecycle.builtin.transport_reprobe import (
     TRANSPORT_REPROBE_STEP,
 )
 from forze.application.execution.runtime import ExecutionRuntime
+from forze.application.integrations.crypto import InMemoryCryptoEvidenceLedger
 from forze.base.exceptions import CoreException
 from forze_kms.local import LocalKeyManagement
 
@@ -394,6 +395,21 @@ class TestKeyExchangeEvidence:
 
         assert self._guard(runtime).evidence is None
         assert TRANSPORT_REPROBE_STEP not in runtime.lifecycle.graph.steps
+
+    async def test_a_ledger_without_a_crypto_policy_has_a_step_that_does_nothing(self) -> None:
+        runtime = build_runtime(
+            deps=Deps.plain({CryptoEvidenceDepKey: InMemoryCryptoEvidenceLedger()}),
+            posture=_posture(),
+        )
+        step = runtime.lifecycle.graph.steps[TRANSPORT_REPROBE_STEP]
+        control = step.startup.control  # type: ignore[union-attr]
+
+        async with runtime.scope():
+            assert not control.running
+            # Called directly: the runtime logs a failing shutdown rather than raising it.
+            await step.shutdown(runtime.get_context())  # type: ignore[misc]
+
+        assert self._guard(runtime).evidence is None
 
     def test_without_a_posture_there_is_no_guard_to_record_it(self) -> None:
         runtime = build_runtime(_crypto())
