@@ -448,8 +448,8 @@ class CryptoPolicy:
     """A deployment's crypto requirements, and the suites each operation may use.
 
     :raises CoreException: ``configuration`` (``core.crypto.policy_declaration``) for an
-        uncatalogued suite in :attr:`suites`, repeated requirement ids, or a :attr:`mode`
-        other than ``report`` or ``enforce``.
+        uncatalogued suite in :attr:`suites`, repeated requirement ids, a :attr:`mode`
+        other than ``report`` or ``enforce``, or an :attr:`evidence_ttl` that is not positive.
     """
 
     name: str
@@ -475,9 +475,9 @@ class CryptoPolicy:
     such findings are only recorded, which shows the gaps before enforcing."""
 
     evidence_ttl: timedelta = timedelta(minutes=15)
-    """The longest a runtime observation counts before the reporter must observe again. The
-    reporter applies it through the record's :attr:`CryptoEvidence.expires_at`; :func:`assess`
-    does not read it."""
+    """The longest a runtime observation counts before the reporter must observe again; positive.
+    The reporter applies it through the record's :attr:`CryptoEvidence.expires_at`;
+    :func:`assess` does not read it."""
 
     # ....................... #
 
@@ -486,6 +486,9 @@ class CryptoPolicy:
 
         if self.mode not in _MODES:
             raise _declaration_error(f"{where}: mode must be 'report' or 'enforce'")
+
+        if self.evidence_ttl <= timedelta(0):
+            raise _declaration_error(f"{where}: evidence_ttl must be positive")
 
         ids = [requirement.id for requirement in self.requirements]
 

@@ -621,6 +621,13 @@ class TestConstruction:
 
         _declaration_refused(error)
 
+    @pytest.mark.parametrize("ttl", [timedelta(0), -timedelta(seconds=1)], ids=["zero", "negative"])
+    def test_a_policy_refuses_an_evidence_ttl_that_is_not_positive(self, ttl: timedelta) -> None:
+        with pytest.raises(CoreException) as error:
+            CryptoPolicy(name="t/1", evidence_ttl=ttl)
+
+        _declaration_refused(error)
+
     def test_synthetic_accepts_only_a_bool(self) -> None:
         with pytest.raises(CoreException) as error:
             _record(synthetic=1)
