@@ -62,10 +62,12 @@ from forze.application.integrations.storage.metadata import (
 from forze.base.codecs import AsciiB64Codec
 from forze.base.crypto import (
     DEFAULT_CHUNK_SIZE,
+    MAX_CHUNK_SIZE,
     chunk_frame_stride,
     is_chunked_envelope,
     is_envelope,
     parse_frame,
+    unpack_chunked_header,
 )
 from forze.base.exceptions import CoreException, ExceptionKind, exc
 from forze.base.primitives import JsonDict, OnceCell, utcnow, uuid7
@@ -113,6 +115,18 @@ async def _count_bytes(source: AsyncIterator[bytes], total: list[int]) -> AsyncI
     async for piece in source:
         total[0] += len(piece)
         yield piece
+
+
+def _header_short(prefix: bytearray) -> bool:
+    """Whether *prefix* ends inside a chunked header; one that is malformed is not short."""
+
+    try:
+        unpack_chunked_header(bytes(prefix), max_chunk_size=MAX_CHUNK_SIZE)
+
+    except CoreException as error:
+        return error.code == "core.crypto.chunked_truncated"
+
+    return False
 
 
 async def _prepend(first: bytes, rest: AsyncIterator[bytes]) -> AsyncIterator[bytes]:
@@ -967,8 +981,15 @@ class ObjectStorageAdapter(
         magic = bytes(prefix[:4])
 
         if census is not None and not is_envelope(magic):
-            # A chunked stream's header sits in its first range; a whole envelope is counted
-            # once it is buffered below.
+            # A chunked stream's header can span ranges smaller than it: read on until it is
+            # whole. A whole envelope is counted once it is buffered below.
+            while is_chunked_envelope(magic) and _header_short(prefix):
+                try:
+                    prefix.extend(await anext(tail))
+
+                except StopAsyncIteration:
+                    break
+
             census.blob(bucket, bytes(prefix))
 
         if is_chunked_envelope(magic):

@@ -23,7 +23,7 @@ from forze.application.contracts.crypto import (
 )
 from forze.application.contracts.storage import READ_PRECONDITION_FAILED_CODE
 from forze.application.contracts.tenancy import TenantIdentity
-from forze.application.integrations.crypto import Keyring
+from forze.application.integrations.crypto import Keyring, observe_envelopes
 from forze.application.integrations.storage.adapter import ObjectStorageAdapter
 from forze.application.integrations.storage.client import (
     ObjectBody,
@@ -31,7 +31,7 @@ from forze.application.integrations.storage.client import (
     ObjectStoragePartInfo,
     read_precondition_failed,
 )
-from forze.base.crypto import is_chunked_envelope, is_envelope
+from forze.base.crypto import is_chunked_envelope, is_envelope, v1_suite
 from forze.base.exceptions import CoreException
 from forze_mock import MockKeyManagement
 
@@ -863,3 +863,22 @@ async def test_encrypted_ranged_read_serves_every_range_of_an_honest_object() ->
     exact = bytes(range(256))
     stored = await adapter.upload_stream(_aiter(exact), filename="f.bin", chunk_size=64)
     assert (await adapter.download_range(stored.key, start=190, end=255)).data == exact[190:]
+
+
+@pytest.mark.parametrize("part", [8, 1 << 20])
+async def test_a_census_counts_a_chunked_header_split_across_parts(part: int) -> None:
+    """A part smaller than the chunked header splits it across ranged reads; the census still
+    counts the object's envelope once, and the decryptor gets the same bytes."""
+
+    client = _FakeClient()
+    adapter = _adapter(client, cipher=_keyring(), stream_part_size=part)
+    stored = await adapter.upload_stream(_aiter(b"z" * 100), filename="f.bin", chunk_size=32)
+
+    with observe_envelopes() as census:
+        streamed = await adapter.download_stream(stored.key)
+        assert await _collect(streamed.chunks) == b"z" * 100
+
+    assert [(entry.suite, n) for entry, n in census.envelopes.items()] == [
+        (v1_suite("AES-256-GCM", chunked=True).id, 1)
+    ]
+    assert not census.plaintext
