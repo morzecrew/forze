@@ -20651,6 +20651,11 @@ Each now fails its test.
   is wrong: the time recorded is the first response's, which follows the handshake by that
   response's latency. The handshake's own time is not read because httpx gives it only through
   the per-request `trace` extension, which would replace a caller's own `trace` callback.
+- **Addition.** A guard the client adopts later hears each open connection once, as of its
+  first response: the change clears only the targets told, not the time. A response reaches
+  every service whose base holds its URL, where bases overlap, and the client's own target when
+  none does. Evidence: `test_http_kex_observation.py::TestTheObservation::test_a_guard_brought_later_hears_an_open_connection_as_of_its_first_response`,
+  `::test_a_connection_reaches_every_service_whose_base_contains_it`, each red before its fix.
 
 ## D-1155 — Every unenforced handshake is `not_enforced`, a classical one included
 
@@ -20848,6 +20853,13 @@ Each now fails its test.
 - **Proposed row:** "A record lapses with its first live source, and renewal folds it again then,
   tenant targets included, so an expired source reads `not_verified` and its target stays
   visible. Amends row 12."
+- **Correction, empty fold.** "A fold with no observation yet holds no lapse" is superseded. A
+  fold whose every source is still being probed now records the target `not_run`,
+  `not_verified`, so the result of a source that went away does not stand meanwhile, and that
+  record lapses a TTL later like any other, so the loop still does not spin. Its evidence,
+  `::TestTheProbe::test_a_fold_with_nothing_observed_yet_leaves_the_record_as_it_was`, is now
+  `::TestTheProbe::test_a_fold_with_only_a_probe_pending_keeps_no_gone_source_s_result`, red
+  before the change.
 
 ## D-1165 — A probe trusts what the leg's driver trusts
 
