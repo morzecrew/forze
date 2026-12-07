@@ -20605,6 +20605,16 @@ Each now fails its test.
   tenant-routed probe that could not start is not retried: renewal skips a tenant's sources, and
   the tenant client's own admission adds none (D-1161). It reads `not_verified` until the pool
   builds the tenant's client again, as D-1154 says of tenant sources.
+- **Correction, bound.** "Its connect and handshake share `PROBE_TIMEOUT`", "a probe past the
+  wait ends at its own bound" and the proposed row's "bounded by `probe_timeout`" overstate it.
+  `socket.create_connection` resolves the name before any timeout applies and gives each
+  address the whole timeout; the handshake gets what is left. So a probe can outlive the
+  shutdown wait. Its thread is a daemon and never holds the process's exit, and a late result
+  lands in a ledger nothing reads. Corrected proposed row: "In report mode each probe runs in a
+  daemon thread of its own. Each connect attempt and the handshake are bounded by
+  `probe_timeout`; name resolution is not. Shutdown waits up to `probe_timeout` for the probes
+  in flight and never cancels one. The idle re-probe loop is a runtime lifecycle step,
+  `crypto.transport_reprobe`, added with the guard's evidence. Amends §5.5 and row 12."
 
 ## D-1154 — Each source renews itself; a response renews only on a new connection
 
