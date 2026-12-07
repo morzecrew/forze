@@ -529,6 +529,34 @@ class TestReportVersusEnforce:
             "policy app/1, in report mode",
         ]
 
+    def test_the_scrubbed_log_line_keeps_a_route_and_a_requirement_named_for_a_token(
+        self, freeze_log: MagicMock
+    ) -> None:
+        reporter = _Reporter(
+            CryptoEvidence(
+                component="app.api_key:main", purpose=CryptoPurpose.MAC, implementation="app"
+            )
+        )
+        policy = CryptoPolicy(
+            name="app/1",
+            mode="report",
+            requirements=(
+                CryptoRequirement(
+                    id="token_floor",
+                    purpose=CryptoPurpose.MAC,
+                    required_properties=frozenset({CryptoProperty.KEY_256}),
+                ),
+            ),
+        )
+        DepsRegistry.from_deps(
+            Deps.plain({DepKey[object]("app.reporter"): reporter, CryptoPolicyDepKey: policy})
+        ).freeze()
+
+        assert [scrub_log_string(w[0] % w[1:]) for w in _crypto_warnings(freeze_log)] == [
+            "Crypto finding crypto:token_floor:app.api_key:main is unknown (no_suite) under "
+            "crypto policy app/1, in report mode",
+        ]
+
     def test_enforce_mode_escalates_every_finding_that_does_not_pass(
         self, freeze_log: MagicMock
     ) -> None:
