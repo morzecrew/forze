@@ -139,6 +139,24 @@ class TestTheScope:
 
         assert seen == [census, None]
 
+    def test_a_closed_census_changes_no_more_and_still_merges_into_an_open_one(self) -> None:
+        with observe_envelopes() as closed:
+            closed.plaintext["s"] += 1
+
+        other = EnvelopeCensus()
+        other.plaintext["t"] += 1
+        closed.reader("t", MockKeyManagement())
+        closed.fields("t", (), ["plain"])
+        closed.blob("t", b"plain")
+        closed.merge(other)
+
+        assert (closed.plaintext, closed.surfaces, closed.synthetic) == ({"s": 1}, set(), False)
+
+        live = EnvelopeCensus()
+        live.merge(closed)
+
+        assert live.plaintext == {"s": 1}
+
     def test_a_value_whose_header_does_not_parse_is_not_counted(self) -> None:
         with observe_envelopes() as census:
             census.blob("s", b"FZEv\x01")  # magic, then nothing

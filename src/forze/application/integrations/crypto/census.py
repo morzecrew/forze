@@ -114,7 +114,8 @@ class EnvelopeCensus:
     fields' cipher."""
 
     closed: bool = attrs.field(default=False, init=False)
-    """Whether its block has exited; a read that reaches it after counts nothing."""
+    """Whether its block has exited. Every change to the tally is then a no-op, so a read that
+    took this census before the exit and finishes after it counts nothing."""
 
     _readers: set[int] = attrs.field(factory=set[int], init=False, repr=False)
 
@@ -129,7 +130,10 @@ class EnvelopeCensus:
     # ....................... #
 
     def merge(self, other: "EnvelopeCensus") -> None:
-        """Add *other*'s tally to this one."""
+        """Add *other*'s tally to this one, unless this one is closed."""
+
+        if self.closed:
+            return
 
         self.envelopes.update(other.envelopes)
         self.plaintext.update(other.plaintext)
@@ -142,6 +146,9 @@ class EnvelopeCensus:
 
     def reader(self, surface: str, reader: object) -> None:
         """Note that *surface*'s read path, opening through *reader*, reported."""
+
+        if self.closed:
+            return
 
         self.surfaces.add(surface)
 
@@ -156,6 +163,9 @@ class EnvelopeCensus:
         values: Iterable[Any],
     ) -> None:
         """Count a batch's encrypted-slot *values*, of which *envelopes* are the parsed ones."""
+
+        if self.closed:
+            return
 
         present = sum(value is not None for value in values)
 
@@ -175,6 +185,9 @@ class EnvelopeCensus:
 
     def count(self, surface: str, observation: Observation) -> None:
         """Count one stored value :func:`classify` judged earlier."""
+
+        if self.closed:
+            return
 
         if observation == "plaintext":
             self.plaintext[surface] += 1
@@ -242,8 +255,8 @@ def observe_envelopes() -> Iterator[EnvelopeCensus]:
     A census bound inside another collects alone: the inner block's reads reach only the inner
     census, and its owner merges it with :meth:`EnvelopeCensus.merge` if it wants them counted
     outside. A read offloaded to another thread or task sees the census only if that context was
-    copied while it was bound, and counts only until the block exits: the census is then closed,
-    and a task still running reaches none.
+    copied while it was bound, and counts only until the block exits: the census is then closed.
+    A task still running reaches none, and a read that took it before the exit counts nothing.
     """
 
     census = EnvelopeCensus()

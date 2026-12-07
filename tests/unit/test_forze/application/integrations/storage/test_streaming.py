@@ -8,9 +8,11 @@ tenant key-scoping.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import hashlib
 from collections.abc import AsyncIterator
+from typing import Any
 from uuid import uuid4
 
 import attrs
@@ -882,3 +884,31 @@ async def test_a_census_counts_a_chunked_header_split_across_parts(part: int) ->
         (v1_suite("AES-256-GCM", chunked=True).id, 1)
     ]
     assert not census.plaintext
+
+
+async def test_a_read_resumed_after_its_census_closed_adds_nothing() -> None:
+    """A streamed read takes the census when it starts. One still awaiting its bytes when the
+    block exits finishes its read, and the closed census's tally does not change."""
+
+    client = _FakeClient()
+    adapter = _adapter(client, cipher=_keyring())
+    stored = await adapter.upload_stream(_aiter(b"z" * 100), filename="f.bin", chunk_size=32)
+    waiting, release = asyncio.Event(), asyncio.Event()
+    fetch = client.download_range_bytes
+
+    async def held(*args: Any, **kwargs: Any) -> Any:
+        waiting.set()
+        await release.wait()
+        return await fetch(*args, **kwargs)
+
+    client.download_range_bytes = held  # type: ignore[method-assign]
+
+    with observe_envelopes() as census:
+        streamed = await adapter.download_stream(stored.key)
+        read = asyncio.create_task(_collect(streamed.chunks))
+        await waiting.wait()
+
+    release.set()
+
+    assert await read == b"z" * 100
+    assert not census.envelopes and not census.plaintext
