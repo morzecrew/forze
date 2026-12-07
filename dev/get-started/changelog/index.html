@@ -12169,6 +12169,12 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 <li>
 <p><strong><code>CRYPTO_METRIC_LABELS</code> closes the label keys a crypto metric may carry:</strong> <code>purpose</code>, <code>suite</code>, <code>provider_namespace</code>, <code>operation</code>, <code>outcome</code> and <code>plane</code>, each emitted as <code>forze.crypto.&lt;key&gt;</code>. The keyring counters keep <code>forze.keyring</code> and <code>forze.crypto.path</code>.</p>
 </li>
+<li>
+<p><strong>Re-encryption sweeps resume, list what does not open, and read back.</strong> <code>reencrypt_documents</code> and <code>reencrypt_objects</code> take <code>after</code> (<code>after_key</code>), <code>on_batch</code>, <code>isolate</code>, <code>max_conflict_retries</code> and <code>read_back</code>. <code>ReencryptReport</code> adds <code>contended</code>, <code>unreadable_items</code>, <code>superseded</code>, <code>unchanged</code> (a document update that wrote nothing) and <code>last</code>; a read-back that differs raises <code>core.crypto.readback_mismatch</code>.</p>
+</li>
+<li>
+<p><strong><code>verify_documents</code> and <code>verify_objects</code> check that a surface is entirely under the named suites and key.</strong> The <code>VerifyReport</code> fails on an item that does not open, a plaintext value, an envelope under another suite or key, or an item never read. <code>observe_envelopes()</code> counts what reads open in an <code>EnvelopeCensus</code>.</p>
+</li>
 </ul>
 <h3 id="changed">Changed<a class="headerlink" href="#changed" title="Permanent link">&para;</a></h3>
 <ul>
@@ -12246,6 +12252,12 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 </li>
 <li>
 <p><strong>A tenant-aware HTTP service with its own <code>secret_ref_for_tenant</code> works from its first call:</strong> <code>HttpDepsModule</code> starts its tenant client with the runtime and closes it at shutdown.</p>
+</li>
+<li>
+<p><strong>The mock document adapter's projection opens sealed fields only when it projects one,</strong> so an ids-only projection of a row that does not open no longer fails.</p>
+</li>
+<li>
+<p><strong>The mock document adapter's update of an unchanged sealed field moves the revision</strong> when its codecs name the field and the spec declares no encryption, as the gateways' does.</p>
 </li>
 </ul>
 <h3 id="security">Security<a class="headerlink" href="#security" title="Permanent link">&para;</a></h3>

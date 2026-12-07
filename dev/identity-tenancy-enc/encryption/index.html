@@ -2096,6 +2096,34 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Re-encrypting stored data">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#stopping-and-resuming-a-sweep" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Stopping and resuming a sweep
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#verifying-a-surface" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Verifying a surface
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -7175,6 +7203,34 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Re-encrypting stored data">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#stopping-and-resuming-a-sweep" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Stopping and resuming a sweep
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#verifying-a-surface" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Verifying a surface
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -7708,13 +7764,214 @@ step of a searchable-key rotation.</p>
 <p>Each streams the data through and writes it back; the read→write round-trip re-seals
 it under a fresh data key. <code>reencrypt_objects</code> rewrites every object <strong>in place</strong> — an
 object's associated data binds it to its key, so it is never copied to a new one — and
-holds only one chunk in memory, however large the object. Both are resumable: re-run an
-interrupted sweep. Both also tolerate churn: an object or row deleted by normal traffic
-before the sweep reaches it has nothing left to re-encrypt, so it is skipped rather than
-aborting the pass — each sweep returns a <code>ReencryptReport</code> whose <code>rewritten</code> and
-<code>skipped_missing</code> counts keep the two outcomes apart. Any other failure still aborts.</p>
+holds only one chunk in memory, however large the object. Both tolerate churn: an object
+or row deleted by normal traffic before the sweep reaches it has nothing left to
+re-encrypt, so it is skipped rather than aborting the pass — each sweep returns a
+<code>ReencryptReport</code> whose <code>rewritten</code> and <code>skipped_missing</code> counts keep the two outcomes
+apart.</p>
+<p>The object sweep and <code>verify_objects</code> list a route's keys first, page by page, and the
+storage port pages only by offset. An object deleted from an earlier page while the listing
+runs moves every later key back one place, so the next page can start past a live one,
+which neither then reads nor reports. Run them while nothing deletes under the prefix, or
+run the verify again.</p>
 <p>Nothing else needs a sweep. Outbox rows drain as they relay, and idempotency results and
 search snapshots expire on their TTL.</p>
+<h3 id="stopping-and-resuming-a-sweep">Stopping and resuming a sweep<a class="headerlink" href="#stopping-and-resuming-a-sweep" title="Permanent link">&para;</a></h3>
+<p>A sweep walks its surface in one fixed order, documents by id and objects by key, so a
+run can stop anywhere and the next one can start where it stopped. Store the report
+<code>on_batch</code> hands you after each batch, and pass its <code>last</code> to the next run:</p>
+<div class="highlight"><pre><span></span><code><span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">checkpoint</span><span class="p">(</span><span class="n">report</span><span class="p">:</span> <span class="n">ReencryptReport</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+    <span class="k">await</span> <span class="n">save_checkpoint</span><span class="p">(</span><span class="s2">"customers"</span><span class="p">,</span> <span class="n">report</span><span class="p">)</span>
+
+<span class="n">stored</span> <span class="o">=</span> <span class="k">await</span> <span class="n">load_checkpoint</span><span class="p">(</span><span class="s2">"customers"</span><span class="p">)</span>  <span class="c1"># the last report saved, or None</span>
+
+<span class="k">await</span> <span class="n">reencrypt_documents</span><span class="p">(</span>
+    <span class="n">docs_q</span><span class="p">,</span>
+    <span class="n">docs_c</span><span class="p">,</span>
+    <span class="n">to_update</span><span class="o">=</span><span class="k">lambda</span> <span class="n">d</span><span class="p">:</span> <span class="n">CustomerUpdate</span><span class="p">(</span><span class="n">email</span><span class="o">=</span><span class="n">d</span><span class="o">.</span><span class="n">email</span><span class="p">),</span>
+    <span class="n">after</span><span class="o">=</span><span class="n">stored</span><span class="o">.</span><span class="n">last</span> <span class="k">if</span> <span class="n">stored</span> <span class="k">else</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="n">on_batch</span><span class="o">=</span><span class="n">checkpoint</span><span class="p">,</span>
+    <span class="n">isolate</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
+<span class="p">)</span>
+</code></pre></div>
+<table>
+<thead>
+<tr>
+<th>Option</th>
+<th>Default</th>
+<th>Effect</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>after</code> (documents), <code>after_key</code> (objects)</td>
+<td><code>None</code></td>
+<td>start past this id or key: the <code>last</code> of a stored report</td>
+</tr>
+<tr>
+<td><code>on_batch</code></td>
+<td><code>None</code></td>
+<td>awaited with the run's report so far after each batch: the rows one stream chunk returns (<code>chunk_size</code>, which the store clamps to its stream bounds, at least 10 rows), or <code>page_size</code> objects</td>
+</tr>
+<tr>
+<td><code>isolate</code></td>
+<td><code>False</code></td>
+<td>go on past an item that does not open, or still conflicts after <code>max_conflict_retries</code>, instead of stopping the pass</td>
+</tr>
+<tr>
+<td><code>max_conflict_retries</code></td>
+<td><code>0</code> documents, <code>1</code> objects</td>
+<td>re-read and retry an item a concurrent write changed</td>
+</tr>
+<tr>
+<td><code>read_back</code></td>
+<td><code>False</code></td>
+<td>read each rewritten item back and compare it with what was read</td>
+</tr>
+</tbody>
+</table>
+<p>A run stopped after its writes and before its checkpoint redoes that batch when it
+resumes; rewriting an item twice is harmless. A report counts one run only, so add a
+stored report's counts to those of the run that resumed from it.</p>
+<table>
+<thead>
+<tr>
+<th>Report field</th>
+<th>Counts</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>rewritten</code></td>
+<td>items written back</td>
+</tr>
+<tr>
+<td><code>skipped_missing</code></td>
+<td>items deleted, or no longer matching <code>filters</code>, before the sweep reached them</td>
+</tr>
+<tr>
+<td><code>contended</code></td>
+<td>items still changing after every retry; only with <code>isolate</code>, else the conflict stops the pass</td>
+</tr>
+<tr>
+<td><code>unreadable_items</code></td>
+<td>items that did not open, each with its id and error code (<code>unreadable</code> is their number)</td>
+</tr>
+<tr>
+<td><code>superseded</code></td>
+<td>items rewritten, then changed by another writer before the read-back</td>
+</tr>
+<tr>
+<td><code>unchanged</code></td>
+<td>documents whose update came back at the revision read: the store wrote nothing, so nothing was re-encrypted</td>
+</tr>
+<tr>
+<td><code>last</code></td>
+<td>the last id or key the run passed</td>
+</tr>
+</tbody>
+</table>
+<p>Only an item that does not open is ever listed: a failed tag, a malformed envelope, an
+unknown suite, a key id the keyring does not serve. A failure of the key backend, the store
+or the network stops the pass with its last checkpoint intact, and the item it was on counts
+as neither rewritten nor unreadable. Fix the cause and resume. A cloud key backend reports a
+key it does not have as <code>configuration</code>, which a sweep cannot tell from a disabled key, so
+that stops the pass too.</p>
+<p>With <code>read_back</code>, a document is written only at the revision the sweep read, never merged
+onto a newer one; a newer revision is a conflict like any other. It is retried up to
+<code>max_conflict_retries</code> times, which is none by default for documents, then counted as
+<code>contended</code> under <code>isolate</code> or stops the pass. A stored value that differs
+from the one read stops the pass with <code>core.crypto.readback_mismatch</code>, naming the item in
+its details. An object's read-back compares its content type, metadata and tags. The
+overwrite reports no ETag, so an object replaced between the sweep's write and its
+read-back also stops the pass.</p>
+<p>Every read of a sealed SQLite spec except one by id opens every row of the spec. A row
+there that does not open therefore stops that spec's sweep, listed as one unreadable item
+with no id. A sweep does not re-seal SQLite rows either: an update that changes nothing
+writes nothing there, so the sweep reports those rows as <code>unchanged</code>, never <code>rewritten</code>
+(see <a href="../../integrations/sqlite/">SQLite</a>).</p>
+<h3 id="verifying-a-surface">Verifying a surface<a class="headerlink" href="#verifying-a-surface" title="Permanent link">&para;</a></h3>
+<p>A rewritten row is not proof that the surface moved. <code>verify_documents</code> and
+<code>verify_objects</code> read every item of one surface once and report whether everything they
+opened is under the suites and the key you name:</p>
+<div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">forze.application.contracts.crypto</span><span class="w"> </span><span class="kn">import</span> <span class="n">KeyRef</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">forze.application.integrations.crypto</span><span class="w"> </span><span class="kn">import</span> <span class="n">verify_documents</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">forze.base.crypto</span><span class="w"> </span><span class="kn">import</span> <span class="n">v1_suite</span>
+
+<span class="n">report</span> <span class="o">=</span> <span class="k">await</span> <span class="n">verify_documents</span><span class="p">(</span>
+    <span class="n">docs_q</span><span class="p">,</span>
+    <span class="n">suites</span><span class="o">=</span><span class="p">{</span><span class="n">v1_suite</span><span class="p">(</span><span class="s2">"AES-256-GCM"</span><span class="p">,</span> <span class="n">chunked</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span><span class="o">.</span><span class="n">id</span><span class="p">},</span>
+    <span class="n">key</span><span class="o">=</span><span class="n">KeyRef</span><span class="p">(</span><span class="n">key_id</span><span class="o">=</span><span class="s2">"customers-2027"</span><span class="p">),</span>
+<span class="p">)</span>
+
+<span class="k">if</span> <span class="ow">not</span> <span class="n">report</span><span class="o">.</span><span class="n">passed</span><span class="p">:</span>
+    <span class="k">raise</span> <span class="ne">SystemExit</span><span class="p">(</span><span class="sa">f</span><span class="s2">"customers: </span><span class="si">{</span><span class="n">report</span><span class="o">.</span><span class="n">failures</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
+</code></pre></div>
+<p>The report passes only when no check in <code>failures</code> failed:</p>
+<table>
+<thead>
+<tr>
+<th>Failure</th>
+<th>When</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>unreadable</code></td>
+<td>an item did not open (<code>unreadable_items</code> lists them)</td>
+</tr>
+<tr>
+<td><code>plaintext</code></td>
+<td>a sealed field held a plaintext value, or an object was stored in the clear</td>
+</tr>
+<tr>
+<td><code>off_target</code></td>
+<td>an envelope names another suite, key id, or key version (when <code>key</code> names a version)</td>
+</tr>
+<tr>
+<td><code>unread</code></td>
+<td>an item present before the pass and after it was never read, or an object replaced again while it was read a second time (<code>unread</code> lists the ids)</td>
+</tr>
+<tr>
+<td><code>unobserved</code></td>
+<td>an object was read but nothing reported what it held</td>
+</tr>
+<tr>
+<td><code>no_census_hook</code></td>
+<td>items were read but the surface reports nothing it opens: an unencrypted spec, or a store with no cipher</td>
+</tr>
+</tbody>
+</table>
+<p>A verify that reads nothing passes, as one over an offboarded tenant's scope does: nothing on
+the surface is under any key. It cannot show whether the surface reports to the census, so
+<code>no_census_hook</code> is judged only once an item is read.</p>
+<p>Rows deleted while it runs count in <code>gone</code>, and rows created while it runs count in <code>new</code>
+when the walk reaches them; neither fails it. A row that leaves <code>filters</code> before the walk
+reads it still exists, so it counts in <code>unread</code>. Its promise covers the rows present when it
+starts: a row created behind the walk's position is not read, and a row changed after the
+walk read it is judged as it was read. So a writer still sealing under the old key while a
+verify runs can leave rows under that key that the report does not show: move every writer
+to the new key before the verify that closes a migration.
+<code>synthetic</code> is set when the key backend's evidence is synthetic, or the searchable fields'
+cipher's is, as the mock's are: a pass there says nothing about a real backend. A verify is
+not resumable; run it again from the start.</p>
+<p>It reads through the same census any code can open: inside <code>observe_envelopes()</code>, every
+sealed field value and SQLite row a read returns, and every object and series row it opens,
+is counted by surface, suite, key id and key version, and every plaintext value by surface.</p>
+<div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">forze.application.integrations.crypto</span><span class="w"> </span><span class="kn">import</span> <span class="n">observe_envelopes</span>
+
+<span class="k">with</span> <span class="n">observe_envelopes</span><span class="p">()</span> <span class="k">as</span> <span class="n">census</span><span class="p">:</span>
+    <span class="k">await</span> <span class="n">ctx</span><span class="o">.</span><span class="n">series</span><span class="o">.</span><span class="n">admin</span><span class="p">(</span><span class="n">spec</span><span class="p">)</span><span class="o">.</span><span class="n">reencrypt</span><span class="p">()</span>
+
+<span class="nb">print</span><span class="p">(</span><span class="n">census</span><span class="o">.</span><span class="n">envelopes</span><span class="p">,</span> <span class="n">census</span><span class="o">.</span><span class="n">plaintext</span><span class="p">)</span>
+</code></pre></div>
+<p>A searchable value names no suite or key, so a verify says nothing about the key it was
+indexed under; it counts only a searchable value left in plaintext. There is no verify for a
+series; wrap its <code>reencrypt</code> in
+<code>observe_envelopes()</code> as above. A row that does not open is moved into the store's
+quarantine, and no later pass reads it, so a clean census does not show it. Also require
+<code>quarantined</code> to be zero in the report of every <code>compact</code> and <code>reencrypt</code> run on the series,
+earlier runs included: each counts only the rows its own pass moved.</p>
 <h2 id="declaring-a-minimum">Declaring a minimum<a class="headerlink" href="#declaring-a-minimum" title="Permanent link">&para;</a></h2>
 <p>As with tenant isolation, coverage can be <strong>prescriptive</strong>. Set
 <code>required_encryption</code> on a deps module and wiring refuses to assemble any surface
@@ -7816,10 +8073,17 @@ go only to the new key, so a sweep can move the data across:</p>
     <span class="n">default_key_id</span><span class="o">=</span><span class="s2">"shared-kek"</span><span class="p">,</span>
 <span class="p">)</span>
 </code></pre></div>
-<p>Run the <a href="#re-encrypting-stored-data">sweeps</a>, drop <code>previous_template</code>, and the old key is
-free to destroy. The overlap widens the accepted set to exactly that tenant's current and
-previous key — a third key is still refused, each tenant's overlap resolves separately, and
-dropping it restores the guard.</p>
+<p>Run the <a href="#re-encrypting-stored-data">sweeps</a> and a <a href="#verifying-a-surface">verify</a> that
+passes while the old key is still readable, then drop <code>previous_template</code>. Dropping it is
+reversible and destroying the key is not, so verify again without it: on the live data, and
+on the most recent backup inside the retention window, restored into a separate runtime.
+That restore speaks for no other copy. The old key is free to destroy only once every backup
+inside the retention window is accounted for: each was taken after the verify that passed
+before the drop, or was itself restored and verified without the key. Older backups need the
+old key until retention retires them.</p>
+<p>The overlap widens the accepted set to exactly that tenant's current and previous key — a
+third key is still refused, each tenant's overlap resolves separately, and dropping it
+restores the guard.</p>
 <p><code>StaticKeyDirectory(previous_key_ref=…)</code> does the same for a single-key deployment. A
 store-backed directory — one <abbr title="Bring Your Own Key">BYOK</abbr> customer replacing their own key — implements
 <code>KeyDirectoryWithPrevious</code> directly.</p>
