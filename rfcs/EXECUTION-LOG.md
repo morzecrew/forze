@@ -19862,7 +19862,7 @@ The first pass caught twelve. Three needed a test:
 
 Each now fails its test.
 
-**Drift count: 0.** There are twelve entries, D-1150 to D-1161: eight `spec-gap` and four
+**Drift count: 0.** There are thirteen entries, D-1150 to D-1162: eight `spec-gap` and five
 `discovery`. No `LOCKED` row is departed from.
 
 ## D-1150 — Evidence is recorded only where the runtime binds a guard and a ledger
@@ -20105,6 +20105,26 @@ Each now fails its test.
 - **Class:** `discovery`.
 - **Proposed row:** none.
 
+## D-1162 — The re-probe step is not `requires_long_running`; a SERVERLESS runtime keeps it
+
+- **Touches:** row 12 (renewal and idle re-probe); `DeploymentProfile.SERVERLESS`, which refuses
+  every step marked `requires_long_running` at assembly.
+- **Built:**
+  - The runtime adds the step itself wherever a posture and a ledger are bound. Marking it would
+    make every SERVERLESS deployment with a posture and a crypto policy fail to assemble, with
+    nothing the deployment could leave out.
+  - Renewal is best effort. While a host is frozen its timer does not fire, so a record expires,
+    and an expired record never passes. On a warm host the timer fires at the next thaw and
+    renews then.
+  - Nothing waits on the loop. In P1 no operation reads the evidence before it runs (D-1158).
+    Shutdown waits for probes in flight for at most the probe timeout.
+- **Evidence:** `test_transport_binding.py::TestKeyExchangeEvidence::test_a_serverless_runtime_keeps_the_step`.
+  Marking the step turns it red with the SERVERLESS refusal.
+- **Class:** `discovery`: the assembly check shows only in code.
+- **Proposed row:** "The re-probe step is best effort and stays out of `requires_long_running`.
+  P2 revisits it: there, an enforced leg refuses on an expired record, and on a frozen host its
+  record will expire between invocations."
+
 ## Close-out: `LOCKED` rows
 
 - **RFC 0112 row 1, honored.** No leg passes `transport.kex` in P1. Every observation is
@@ -20135,4 +20155,4 @@ Each now fails its test.
 
 ## Close-out: drift total
 
-**Drift count: 0.** Twelve entries, D-1150 to D-1161: eight `spec-gap` and four `discovery`.
+**Drift count: 0.** Thirteen entries, D-1150 to D-1162: eight `spec-gap` and five `discovery`.

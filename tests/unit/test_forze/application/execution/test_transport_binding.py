@@ -38,6 +38,7 @@ from forze.application.contracts.transport import (
 from forze.application.contracts.transport import guard as guard_module
 from forze.application.execution import (
     CryptoDepsModule,
+    DeploymentProfile,
     Exempt,
     ProductionPosture,
     build_runtime,
@@ -410,6 +411,15 @@ class TestKeyExchangeEvidence:
             await step.shutdown(runtime.get_context())  # type: ignore[misc]
 
         assert self._guard(runtime).evidence is None
+
+    def test_a_serverless_runtime_keeps_the_step(self) -> None:
+        # Renewal is best effort: a frozen host lets a record expire, and an expired record
+        # never passes; nothing waits on the loop.
+        runtime = build_runtime(
+            _crypto(), posture=_posture(), deployment=DeploymentProfile.SERVERLESS
+        )
+
+        assert TRANSPORT_REPROBE_STEP in runtime.lifecycle.graph.steps
 
     def test_without_a_posture_there_is_no_guard_to_record_it(self) -> None:
         runtime = build_runtime(_crypto())
