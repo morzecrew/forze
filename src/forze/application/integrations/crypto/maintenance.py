@@ -173,8 +173,8 @@ class VerifyReport:
     """Whether the surface's read path reported to the census."""
 
     synthetic: bool = False
-    """Whether a reader ran on a test double's key backend; such a verify proves nothing about
-    a production key."""
+    """Whether a reader was a test double's, a key backend or a searchable fields' cipher; such
+    a verify proves nothing about a production key."""
 
     # ....................... #
 

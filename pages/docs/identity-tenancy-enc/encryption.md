@@ -451,8 +451,8 @@ starts: a row created behind the walk's position is not read, and a row changed 
 walk read it is judged as it was read. So a writer still sealing under the old key while a
 verify runs can leave rows under that key that the report does not show: move every writer
 to the new key before the verify that closes a migration.
-`synthetic` is set when the key backend's evidence is synthetic, as the mock's is: a pass
-there says nothing about a real backend. A verify is not resumable; run it again from the
+`synthetic` is set when the key backend's evidence is synthetic, or the searchable fields'
+cipher's is, as the mock's are: a pass there says nothing about a real backend. A verify is not resumable; run it again from the
 start.
 
 It reads through the same census any code can open: inside `observe_envelopes()`, every

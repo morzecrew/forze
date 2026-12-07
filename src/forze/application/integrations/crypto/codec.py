@@ -607,7 +607,11 @@ class EncryptingModelCodec[T](ModelCodec[T, Any]):
 
     def _count_searchable(self, census: EnvelopeCensus, mappings: Iterable[JsonDict]) -> None:
         """Count *mappings*' searchable values held in plaintext; their ciphertext names no
-        suite or key, so it is not counted."""
+        suite or key, so it is not counted. The deterministic cipher reports as a reader: a test
+        double's makes the census synthetic, whatever key backend the randomized fields use."""
+
+        if self.searchable_fields and self.deterministic is not None:
+            census.reader(self.label, self.deterministic)
 
         plaintext = [
             value

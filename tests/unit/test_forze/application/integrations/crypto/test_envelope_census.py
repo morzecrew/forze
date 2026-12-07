@@ -37,7 +37,7 @@ from forze.base.serialization import default_model_codec
 from forze.testing import context_from_modules
 from forze_kms.local import LockableKeyManagement
 from forze_localfs import LocalFsClient, LocalFsDepsModule, LocalFsStorageConfig
-from forze_mock import MockDepsModule, MockKeyManagement
+from forze_mock import MockDepsModule, MockDeterministicFieldCipher, MockKeyManagement
 from forze_mock.adapters.series import MockSeriesRows
 from forze_mock.state import MockState
 from tests.support.sqlite_store import sqlite_store
@@ -220,6 +220,35 @@ class TestTheFieldCodec:
         assert not census.envelopes
         assert census.plaintext == {"people": 2}
         assert census.surfaces == {"people"}
+
+    @pytest.mark.parametrize("fields", [frozenset(), frozenset({"note"})])
+    async def test_a_test_double_searchable_cipher_marks_the_census_synthetic(
+        self, fields: frozenset[str]
+    ) -> None:
+        """A real key backend with the mock's deterministic cipher: the searchable values
+        open under a published root, so the census is synthetic."""
+
+        codec = EncryptingModelCodec(
+            inner=default_model_codec(_Row),
+            cipher=Keyring(
+                kms=_AsyncOnlyKms(),
+                aead=AesGcmAead(),
+                directory=StaticKeyDirectory(KeyRef(key_id="cmk")),
+            ),
+            fields=fields,
+            searchable_fields=frozenset({"email"}),
+            deterministic=MockDeterministicFieldCipher(),
+            tenant_provider=lambda: None,
+            label="people",
+        )
+        await codec.prepare_encrypt()
+        rows = [codec.encrypt_mapping({"email": "a@x", "note": "n"})]
+
+        with observe_envelopes() as census:
+            await codec.prepare_decrypt(rows)
+            codec.decode_mapping_many(rows)
+
+        assert census.synthetic
 
     async def test_an_unbound_read_counts_nothing_and_decodes_as_before(self) -> None:
         codec = _codec(_AsyncOnlyKms())

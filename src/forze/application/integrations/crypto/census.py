@@ -110,7 +110,8 @@ class EnvelopeCensus:
     """Surfaces whose read path reported to the census, values or none."""
 
     synthetic: bool = False
-    """Whether a reader that reported runs on a test double's key backend."""
+    """Whether a reader that reported is a test double's: a key backend or a searchable
+    fields' cipher."""
 
     _readers: set[int] = attrs.field(factory=set[int], init=False, repr=False)
 
