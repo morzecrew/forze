@@ -20601,6 +20601,10 @@ Each now fails its test.
   `probe_timeout` and waited for at shutdown, never cancelled. The idle re-probe loop is a runtime
   lifecycle step, `crypto.transport_reprobe`, added with the guard's evidence. Amends §5.5 and row
   12."
+- **Correction, retry.** "renewal starts one again" holds for a deployment leg only. A
+  tenant-routed probe that could not start is not retried: renewal skips a tenant's sources, and
+  the tenant client's own admission adds none (D-1161). It reads `not_verified` until the pool
+  builds the tenant's client again, as D-1154 says of tenant sources.
 
 ## D-1154 — Each source renews itself; a response renews only on a new connection
 
@@ -20733,6 +20737,9 @@ Each now fails its test.
 - **Proposed row:** "A report-mode probe records `fail` only for a handshake refusal meaning no
   shared group or no TLS 1.3; a verification failure, any other error, or a context that cannot
   be built records `unknown`, `not_verified`. Amends §5.5."
+- **Correction, retry.** "renewal builds it again" holds for a deployment leg only. A tenant's
+  probe context that could not be built is not built again; the leg reads `not_verified` until
+  the pool builds the tenant's client again (D-1153's correction, D-1154).
 
 ## D-1161 — Sources are keyed in memory by owner; a tenant client's own admission adds none
 
