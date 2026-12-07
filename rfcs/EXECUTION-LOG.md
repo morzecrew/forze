@@ -20392,3 +20392,23 @@ The second review of #1136 raised more defects, which change no decision, so the
 - Verify's presence check used the filters, so a row that left them counted as gone.
 - A negative `max_conflict_retries` retried for ever, and an object whose write failed under
   `isolate` was listed as unreadable instead of stopping the pass.
+
+## D-1120 — Out of scope: a census copies a whole envelope's body to read its header
+
+- **Touches:** §5.7's storage hook, "once per object read, whole or streamed".
+- **Found:** with a census bound, `census.blob` calls `classify`, which calls `unpack_envelope`.
+  That parse slices out the ciphertext body (`ciphertext = blob[offset:]`), so a verify makes one
+  extra full copy of each whole-envelope object it reads, streamed (`_decrypt_stream`) or
+  buffered (`_decrypt_full`). The streamed path also copied its buffer twice, once for the census
+  and once for the decrypt.
+- **Built:** the streamed path copies its buffer once and hands the same bytes to both. The slice
+  remains.
+- **Why not here:** no parse reads a whole envelope's header alone, and the keyring's port opens
+  only packed bytes, so the decryptor's own parse cannot be handed over. A `memoryview` does not
+  help: `unpack_envelope` decodes its text fields with `bytes.decode`, which a `memoryview` lacks.
+  Each way needs a new parser or a port change. Only a read under a census pays the copy, once per
+  whole-envelope object; a chunked object is counted from its header.
+- **Belongs:** P2's driver: a header-only parse in `forze.base.crypto` that the census and the
+  keyring share.
+- **Class:** `discovery`.
+- **Proposed row:** "The census reads a whole envelope's header without copying its body."

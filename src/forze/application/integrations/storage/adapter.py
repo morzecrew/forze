@@ -1004,10 +1004,11 @@ class ObjectStorageAdapter(
             whole = bytearray(prefix)
             async for piece in tail:
                 whole.extend(piece)
+            data = bytes(whole)
             if census is not None:
-                census.blob(bucket, bytes(whole))
+                census.blob(bucket, data)
             yield await self.cipher.decrypt(  # type: ignore[union-attr]  # cipher set on this path
-                bytes(whole), aad=aad, tenant=self._cipher_tenant()
+                data, aad=aad, tenant=self._cipher_tenant()
             )
 
         else:
