@@ -1,7 +1,8 @@
 # RFC 0115 — Cursor token keys by HKDF
 
-- **Status:** 📝 Draft — design locked; execution-ready, small. Not urgent: the current
-  derivation is sound classically (§3).
+- **Status:** 🚧 In progress — P1 shipped (#1140): both keys derived by HKDF, the version
+  markers, and `accept_v1` on by default. P2 (`accept_v1` off by default) follows in the next
+  minor, and P3 (the v1 branch removed) in the release after.
 - **Scope:** A versioned v2 cursor-token encoding.
   - **Keys.** Both the signer's MAC key and the cipher's AEAD key are derived from the one
     configured secret by HKDF-SHA256, with separate labels.
@@ -228,12 +229,15 @@ None blocking. Rows 6 and 7 are demand-gated by design, not open.
 | 1 | `LOCKED` | v2 derives both keys from the configured secret with HKDF-SHA256, under the fixed salt `forze.cursor.v2` and the info labels `forze.cursor.v2\|mac\|hmac-sha256` and `forze.cursor.v2\|aead\|<algorithm>`. Changing a label or the salt after release invalidates every v2 token in flight, so they are frozen with pinned vectors. |
 | 2 | `ASSUMED` | The version marker sits outside the payload, as `~2.` for sealed and `2.` for signed, and decode chooses exactly one key from it. Both are unambiguous against v1 because a v1 sealed body is pure base64url and a v1 signed payload begins `eyJ`. |
 | 3 | `ASSUMED` | The signed v2 HMAC covers the marker together with the payload, so the version cannot be altered without failing verification. |
-| 4 | `ASSUMED` | v1 stays readable through `accept_v1`: default on in the introducing release, off in the next minor, removed after. The overlap is short because cursors are ephemeral query state. |
+| 4 | `ASSUMED` | v1 stays readable through `accept_v1`: default on in the introducing release, off in the next minor, removed after. The overlap is short because cursors are ephemeral query state. **Amended by row 12.** |
 | 5 | `ASSUMED` | No `write_version` knob. A rolling deploy may show a client a 422 after each pagination restart until the last old instance stops, the window the docs already accept for enabling protection or rotating the secret. Revisit on a report that it matters. |
 | 6 | `ASSUMED` | No cursor TTL in this RFC. A token is already bound to its query by `CursorBinding`, and a TTL adds a clock dependency to stateless pagination for no reported need. If wanted later, an authenticated issued-at field can be added compatibly, because decode ignores payload keys it does not know. Demand-gated. |
 | 7 | `ASSUMED` | No `previous_secret` overlap for rotating the cursor secret. The docs define rotation as a hard cutover, where a cursor minted before it fails its next use with a 422, which suits query state. Demand-gated. |
 | 8 | `ASSUMED` | No new error codes. Every refusal remains the uniform `core.validation` "Invalid cursor token", so a failure discloses nothing about which check failed. |
 | 9 | `ASSUMED` | The overlap covers tokens, through `decode_keyset_v1`, and not the public `seal`/`open`/`sign`/`verify` methods. Those see no marker, so they switch to the v2 keys at once, and a v1 body or signature passed to them directly fails even under `accept_v1`. Recorded as a breaking change in the CHANGELOG. An overlap there would need trial keys, which row 2 rules out, and forze calls them only from the codec. |
+| 10 | `ASSUMED` | **The cursor signer and cipher report through their own `crypto_evidence()`, one record each with no secret material.** They are installed on `ExecutionRuntime` or a context, not in the deps registry, so neither the freeze nor `forze crypto inventory` collects the records until a channel from the runtime to the inventory exists. Amends §5 "Evidence" and §12's last sentence. Accepted by the maintainer on 2026-12-08; see EXECUTION-LOG.md D-1200 (Unit 83). |
+| 11 | `ASSUMED` | **A cursor signer reports one `mac` record, `cursor_token_signer`, and a cipher one `aead_storage` record, `cursor_token_cipher`, each `configured`.** Neither names a suite; each carries the parameters `version`, `algorithm` and `accept_v1` (`on` or `off`). Amends §5 "Evidence". Accepted by the maintainer on 2026-12-08; see EXECUTION-LOG.md D-1201 (Unit 83). |
+| 12 | `ASSUMED` | **`accept_v1` is a `bool`, refused otherwise, and part of a signer's or cipher's equality, so runtime scopes that differ only in it are ambiguous.** The v1 key keeps its `hash-as-kdf` census finding until P3. Amends row 4 and §7. Accepted by the maintainer on 2026-12-08; see EXECUTION-LOG.md D-1203 (Unit 83). |
 
 ## 12. Phasing
 
