@@ -140,6 +140,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **A cursor token with a non-ASCII character is refused as an invalid cursor token,** a 422, where a signed one used to fail with a 500.
 
+- **A `GCSClient.initialize` that fails takes no `service_file_owned` key file over;** the file stays the caller's, so a later call cannot leave it behind.
+
 ### Security
 
 - **`LocalAsymmetricSigner` refuses an RSA key under 2048 bits,** raising `configuration` when it is built.

@@ -248,6 +248,8 @@ class GCSClient(GCSClientPort):
 
         :param project_id: GCP project id used for bucket operations.
         :param service_file: Optional path to a service account JSON key file.
+        :param service_file_owned: Whether the client removes *service_file* when it closes. A
+            call that fails takes no file over: it stays the caller's.
         :param config: Optional client configuration overrides.
         :param transport_guard: The guard the leg is admitted with; ``None`` reports and never
             refuses. On an open client it judges the leg the client opened, and the call raises
@@ -280,7 +282,6 @@ class GCSClient(GCSClientPort):
             if key_file is None and config is not None:
                 key_file = config.service_file
 
-            self.__credential_path = OwnedTempPath(path=key_file, owned=service_file_owned)
             self.__session = transport.session(leg, guard.policy)
 
             try:
@@ -301,6 +302,9 @@ class GCSClient(GCSClientPort):
                     self.__session = None
 
                 raise
+
+            # Taken over only once the client is built, so a failed call leaves it to the caller.
+            self.__credential_path = OwnedTempPath(path=key_file, owned=service_file_owned)
             logger.trace("GCS client connected", project_id=project_id)
 
         await self.__lifecycle.initialize(

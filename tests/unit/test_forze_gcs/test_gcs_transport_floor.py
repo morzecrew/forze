@@ -4,6 +4,7 @@ are admitted (no I/O)."""
 from __future__ import annotations
 
 import ssl
+from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
@@ -194,6 +195,25 @@ class TestWhereItIsAdmitted:
             )
 
         assert storage.call_args.kwargs["session"].closed
+
+    async def test_a_client_that_fails_to_open_takes_no_key_file_over(
+        self, storage: MagicMock, tmp_path: Path
+    ) -> None:
+        # The file stays the caller's, so a retry with another file cannot orphan it.
+        key_file = tmp_path / "key.json"
+        key_file.write_text("{}")
+        guard = TransportGuard(policy=TransportPolicy(ca_file=str(tmp_path / "missing.pem")))
+        client = GCSClient()
+
+        with pytest.raises(FileNotFoundError):
+            await client.initialize(
+                "p", service_file=str(key_file), service_file_owned=True, transport_guard=guard
+            )
+
+        await client.close()
+
+        storage.assert_not_called()
+        assert key_file.exists()
 
     async def test_the_step_judges_under_its_own_name(
         self, storage: MagicMock, monkeypatch: pytest.MonkeyPatch
