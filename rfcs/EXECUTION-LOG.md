@@ -21147,7 +21147,7 @@ names, as §5 says.
 The maintainer accepted every row proposed by Unit 83 on 2026-12-08. They are RFC 0115 rows 10
 to 12, for D-1200, D-1201 and D-1203; row 12 amends row 4. D-1202 proposed no row.
 
-# Unit 85 · RFC 0103 P1 — one plaintext declaration, a gate at every decoder but Temporal's and Inngest's (#PR)
+# Unit 85 · RFC 0103 P1 — one plaintext declaration, a gate at every decoder but Temporal's and Inngest's (#1147)
 
 Branch `feature/rfc0103-p1`, from `main` at `902889855`. This is §12's P1, one PR:
 
