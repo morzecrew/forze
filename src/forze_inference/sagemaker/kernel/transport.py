@@ -24,18 +24,22 @@ from .http_session import http_session_cls
 _PORTS: Final = {"https": 443, "http": 80}
 
 
-def _configured_endpoint() -> str | None:
+def _configured_endpoint(config: AioConfig | None) -> str | None:
     """The runtime endpoint botocore configures for a client given none, with botocore's own
     resolver: ``AWS_ENDPOINT_URL_SAGEMAKER_RUNTIME``, ``AWS_ENDPOINT_URL``, then the active
     profile's ``services`` section and ``endpoint_url`` in the shared config file, none of them
-    where ``ignore_configured_endpoint_urls`` is set. ``""``, which names no scheme, where that
-    file cannot be read.
+    where ``ignore_configured_endpoint_urls`` is set: on *config*, else in the environment or
+    that file. ``""``, which names no scheme, where that file cannot be read.
     """
 
     try:
         session = botocore.session.Session()
+        ignore = getattr(config, "ignore_configured_endpoint_urls", None)
 
-        if session.get_config_variable("ignore_configured_endpoint_urls"):
+        if ignore is None:
+            ignore = session.get_config_variable("ignore_configured_endpoint_urls")
+
+        if ignore:
             return None
 
         provider = ConfiguredEndpointProvider(
@@ -50,7 +54,9 @@ def _configured_endpoint() -> str | None:
         return ""
 
 
-def endpoint_url(endpoint: str | None, region_name: str | None) -> str | None:
+def endpoint_url(
+    endpoint: str | None, region_name: str | None, config: AioConfig | None = None
+) -> str | None:
     """The URL the client sends to: *endpoint*, else the configured one, else the regional one.
 
     ``None`` when no region names the regional endpoint either.
@@ -59,7 +65,7 @@ def endpoint_url(endpoint: str | None, region_name: str | None) -> str | None:
     if endpoint is not None:
         return endpoint
 
-    configured = _configured_endpoint()
+    configured = _configured_endpoint(config)
 
     if configured is not None:
         return configured
@@ -112,7 +118,7 @@ def leg(
         http_session_cls(),
     )
 
-    url = endpoint_url(endpoint, region_name)
+    url = endpoint_url(endpoint, region_name, config)
     scheme, host, port = "https", None, None
 
     if url is not None:

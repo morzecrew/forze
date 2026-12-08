@@ -217,6 +217,26 @@ class TestSageMaker:
 
         assert derived.host == "runtime.sagemaker.eu-west-1.amazonaws.com"
 
+    @pytest.mark.parametrize(
+        ("ambient", "flag", "host"),
+        [
+            ("true", False, "sm.example"),
+            ("false", True, "runtime.sagemaker.eu-west-1.amazonaws.com"),
+        ],
+        ids=["config-reads-it", "config-ignores-it"],
+    )
+    def test_the_client_config_s_ignore_flag_comes_before_the_ambient_one(
+        self, monkeypatch: pytest.MonkeyPatch, ambient: str, flag: bool, host: str
+    ) -> None:
+        # botocore reads the client config's flag first and the environment only where it is unset.
+        monkeypatch.setenv("AWS_ENDPOINT_URL_SAGEMAKER_RUNTIME", "http://sm.example:8080")
+        monkeypatch.setenv("AWS_IGNORE_CONFIGURED_ENDPOINT_URLS", ambient)
+        config = AioConfig(ignore_configured_endpoint_urls=flag)
+
+        derived = sagemaker_transport.leg(None, "eu-west-1", target="t", config=config)
+
+        assert derived.host == host
+
     def test_a_config_file_that_cannot_be_read_leaves_the_leg_undetermined(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Any
     ) -> None:
