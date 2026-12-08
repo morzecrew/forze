@@ -499,7 +499,7 @@ class TestTheGateResolves:
             allow=(
                 LegacyPlaintext(
                     source="outbox:orders",
-                    until=utcnow().replace(year=utcnow().year + 1),
+                    until=utcnow() + timedelta(days=365),
                     owner="data team",
                     reason="backfill",
                 ),
