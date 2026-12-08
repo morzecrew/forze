@@ -144,6 +144,22 @@ class TestTheLeg:
 
         assert manager.redis_options == {option: "own"}
 
+    @pytest.mark.parametrize("option", ["ssl_ca_certs", "ssl_ca_path", "ssl_ca_data"])
+    def test_a_ca_option_the_caller_leaves_unset_keeps_the_policy_ca(
+        self, connected: MagicMock, option: str
+    ) -> None:
+        # redis-py reads a CA option set to None as unset, so it loads no anchor of the caller's.
+        policy = TransportPolicy(ca_file="/etc/ca.pem")
+        manager = FanoutRedisManager(
+            "rediss://cache.example/0",
+            transport_guard=TransportGuard(policy=policy),
+            redis_options={option: None},
+        )
+
+        manager._redis_connect()
+
+        assert manager.redis_options["ssl_ca_certs"] == "/etc/ca.pem"
+
     @pytest.mark.parametrize(
         ("mode", "verified", "rules"),
         [

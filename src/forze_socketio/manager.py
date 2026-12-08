@@ -264,12 +264,15 @@ def _backplane_leg(
         )
 
     fills = reader.client_options(url, policy)
+    ca_options = ("ssl_ca_certs", "ssl_ca_path", "ssl_ca_data")
+    # redis-py loads no CA option it reads as unset (None, empty): it keeps no fill out.
+    own = {name: value for name, value in options.items() if value or name not in ca_options}
 
     # redis-py loads every CA option it is given: the policy's stays out beside any of the caller's.
-    if any(name in options for name in ("ssl_ca_certs", "ssl_ca_path", "ssl_ca_data")):
+    if any(name in own for name in ca_options):
         fills.pop("ssl_ca_certs", None)
 
-    filled = {**fills, **options}
+    filled = {**fills, **own}
     leg = reader.leg(url, target=target, options=filled)
     # The reader has parsed the URL, so its port reads.
     port = None if scheme == "unix" else urlsplit(url).port or 6379
