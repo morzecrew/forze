@@ -65,13 +65,13 @@ def leg(
     )
 
 
-def session(leg: TransportLeg, policy: TransportPolicy) -> aiohttp.ClientSession | None:
+def session(judged: TransportLeg, policy: TransportPolicy) -> aiohttp.ClientSession | None:
     """The HTTP session the storage client runs on where the leg takes the policy's context;
     ``None`` leaves gcloud-aio-storage to open its own. The caller closes it: the storage client
     does not close a session it is handed.
     """
 
-    if not leg.policy_context:
+    if not judged.policy_context:
         return None
 
     return aiohttp.ClientSession(

@@ -47,7 +47,7 @@ def _driver_default(query: Mapping[str, str]) -> ssl.SSLContext:
     """The verifying context aiormq builds from the URL when it is handed none."""
 
     cadata = query.get("cadata")
-    context = ssl.create_default_context(
+    built = ssl.create_default_context(
         ssl.Purpose.SERVER_AUTH,
         cafile=query.get("cafile"),
         capath=query.get("capath"),
@@ -55,9 +55,9 @@ def _driver_default(query: Mapping[str, str]) -> ssl.SSLContext:
     )
 
     if certfile := query.get("certfile"):
-        context.load_cert_chain(certfile, query.get("keyfile"))
+        built.load_cert_chain(certfile, query.get("keyfile"))
 
-    return context
+    return built
 
 
 def context(url: str, policy: TransportPolicy) -> ssl.SSLContext | None:
