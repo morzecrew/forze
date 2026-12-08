@@ -203,6 +203,8 @@ class GCSClient(GCSClientPort):
     """The session on the policy's context, where the leg takes it; closed with the client."""
     __leg: TransportLeg | None = attrs.field(default=None, init=False)
     """The leg admitted when the client opened; a guard a later call brings judges it again."""
+    __ca_file: str | None = attrs.field(default=None, init=False)
+    """The policy CA file the open session's context was built with, if any."""
     __project_id: str | None = attrs.field(default=None, init=False)
     __config: GCSConfig | None = attrs.field(default=None, init=False)
     __credential_path: OwnedTempPath = attrs.field(
@@ -270,7 +272,7 @@ class GCSClient(GCSClientPort):
                 api_root, api_is_dev=api_is_dev, target=transport_target, policy=guard.policy
             )
             guard.admit(leg)
-            self.__leg = leg
+            self.__leg, self.__ca_file = leg, guard.policy.ca_file
             opened = True
 
             key_file = service_file
@@ -308,7 +310,16 @@ class GCSClient(GCSClientPort):
 
         # Opened by an earlier call: a guard this one brings judges the open leg too.
         if not opened and transport_guard is not None and self.__leg is not None:
-            transport_guard.admit(attrs.evolve(self.__leg, target=transport_target))
+            # A probe under this guard trusts its policy's CA file, not the one the open client's
+            # context was built with, so it measures that client only where the two agree.
+            anchored = transport_guard.policy.ca_file == self.__ca_file
+            transport_guard.admit(
+                attrs.evolve(
+                    self.__leg,
+                    target=transport_target,
+                    accepts_context=self.__leg.accepts_context and anchored,
+                )
+            )
 
     # ....................... #
 

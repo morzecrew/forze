@@ -258,6 +258,22 @@ async def test_a_later_guard_judges_an_open_client_s_leg(
     await client.close()
 
 
+@pytest.mark.parametrize(
+    ("ca_file", "probed"), [("/etc/later-ca.pem", False), (None, True)], ids=["other-ca", "same-ca"]
+)
+async def test_a_later_guard_probes_only_on_the_open_client_s_anchors(
+    storage: MagicMock, ca_file: str | None, probed: bool
+) -> None:
+    # A probe under the later guard trusts its policy's CA file, not the open client's.
+    guard = MagicMock(policy=TransportPolicy(ca_file=ca_file))
+    client = GCSClient()
+    await client.initialize("p")
+    await client.initialize("p", transport_guard=guard)
+
+    assert guard.admit.call_args.args[0].accepts_context is probed
+    await client.close()
+
+
 # ....................... #
 
 
