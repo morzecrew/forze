@@ -859,7 +859,13 @@ def _judge(
                 return "fail", "parameter_mismatch"
 
     for name, value in requirement.required_parameters.items():
-        if name in record.parameters and record.parameters[name] != value:
+        if name not in record.parameters:
+            continue
+
+        reported = record.parameters[name]
+
+        # Exact: True == 1 in Python, but a flag does not meet a required number.
+        if type(reported) is not type(value) or reported != value:
             return "fail", "parameter_mismatch"
 
     required = requirement.required_properties

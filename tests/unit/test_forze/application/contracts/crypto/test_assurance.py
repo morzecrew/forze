@@ -329,6 +329,12 @@ class TestAssessment:
             _requirement(purpose=CryptoPurpose.MAC, required_parameters={"version": 2}),
             signer(version="2"),
         ) == [("fail", "parameter_mismatch")]
+        # Nor is a flag a number, though Python compares True equal to 1.
+        for required, reported in ((1, True), (0, False)):
+            assert _findings(
+                _requirement(purpose=CryptoPurpose.MAC, required_parameters={"version": required}),
+                signer(version=reported),
+            ) == [("fail", "parameter_mismatch")]
 
     def test_no_suite_and_no_observed_property_reads_unknown_when_properties_are_required(
         self,
