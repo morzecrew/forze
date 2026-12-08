@@ -20447,6 +20447,13 @@ The second review of #1136 raised more defects, which change no decision, so the
 **Drift count: 2.** There are now twenty-two entries, D-1100 to D-1121: eleven `spec-gap`, nine
 `discovery` and two `drift`. D-1120 records a copy left for P2, and D-1121 corrects D-1115.
 
+## Close-out: accepted rows
+
+The maintainer accepted every row proposed by Unit 81 on 2026-12-08. They are RFC 0105 rows 24 to
+37. Where a later entry replaced a proposal, only the later one is a row: D-1113 for D-1101,
+D-1112 for D-1110, D-1118 for D-1109, and D-1121 for D-1106 and D-1115. Rows 35 and 36 record
+D-1119 and D-1120, which nothing in P1 builds. D-1111, D-1114 and D-1116 proposed no row.
+
 ---
 
 # Unit 82 · RFC 0112 P1 — key-exchange evidence per transport leg, in report mode (#1137)
@@ -20922,3 +20929,10 @@ Each now fails its test.
 ## Close-out: drift total
 
 **Drift count: 0.** Sixteen entries, D-1150 to D-1165: eleven `spec-gap` and five `discovery`.
+
+## Close-out: accepted rows
+
+The maintainer accepted every row proposed by Unit 82 on 2026-12-08. They are RFC 0112 rows 23 to
+34, and RFC 0100 row 59 for D-1158. Row 27 carries D-1154's two corrections: the time recorded is
+the first observed response's, and reading the handshake's own time is P2. D-1156, D-1157 and
+D-1161 proposed no row.
