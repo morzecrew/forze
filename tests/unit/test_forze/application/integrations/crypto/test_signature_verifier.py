@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
@@ -30,7 +31,12 @@ from forze.application.integrations.crypto.signing import (
 from forze.base.crypto.mldsa import MlDsaParameterSet, MlDsaSigningKey
 from forze.base.crypto.signatures import signed_message
 from forze.base.exceptions import CoreException, ExceptionKind, exc
-from forze.base.primitives import bind_cpu_executor, bind_time_source
+from forze.base.primitives import (
+    ThreadPoolCpuExecutor,
+    bind_cpu_executor,
+    bind_time_source,
+    run_cpu,
+)
 from forze.base.primitives.time_source import FrozenTimeSource
 from tests.support.counting_executor import CountingExecutor
 
@@ -407,6 +413,45 @@ class TestBounds:
             )
 
         assert counting.calls == 0
+
+    async def test_a_cancelled_check_keeps_its_slot_until_its_native_call_ends(self) -> None:
+        # A native call cannot be stopped, so the bound holds only if its slot outlives the caller.
+        release, started = threading.Event(), threading.Semaphore(0)
+        running: list[int] = []
+
+        def native() -> None:
+            running.append(1)
+            started.release()
+            release.wait(5)
+            running.pop()
+
+        class _Native(_Counting):
+            async def verify(
+                self, message: bytes, signature: Signature, *, key: VerificationKey
+            ) -> None:
+                await run_cpu(native)
+
+        signer = _Signer(ML65, 1)
+        keyset = _keyset(_entry(signer))
+        signature = (await _sign([signer], keyset))[0]
+        verifier = SignatureVerifier(keyset=keyset, verifiers=(_Native(),), max_concurrent=1)
+
+        def check() -> Any:
+            return verifier.verify(domain=DOMAIN, payload=PAYLOAD, signatures=[signature])
+
+        with bind_cpu_executor(ThreadPoolCpuExecutor(max_workers=2)):
+            first = asyncio.create_task(check())
+            await asyncio.to_thread(started.acquire)
+            first.cancel()
+            second = asyncio.create_task(check())
+            await asyncio.sleep(0.05)
+
+            assert len(running) == 1
+
+            release.set()
+            await second
+            with pytest.raises(asyncio.CancelledError):
+                await first
 
     def test_max_concurrent_is_at_least_one(self) -> None:
         with pytest.raises(CoreException):

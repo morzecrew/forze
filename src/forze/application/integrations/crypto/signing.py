@@ -26,6 +26,7 @@ from forze.application.contracts.crypto.signing import (
     VerificationKey,
     mu_for,
 )
+from forze.base.asyncio import run_to_completion
 from forze.base.crypto import SUITE_CATALOGUE, SuiteId
 from forze.base.crypto.mldsa import MlDsaParameterSet, MlDsaVerifyingKey
 from forze.base.crypto.signatures import signed_message
@@ -252,7 +253,8 @@ class SignatureVerifier:
 
         for signature, entry in zip(signatures, entries, strict=True):
             async with self._slots:
-                await _check(self.verifiers, message, signature, entry)
+                # A native check runs on when its caller is cancelled: the slot waits for it.
+                await run_to_completion(_check(self.verifiers, message, signature, entry))
 
 
 # ....................... #

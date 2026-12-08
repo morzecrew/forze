@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import pickle
+import threading
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -28,7 +29,7 @@ from forze.application.contracts.crypto.signing import (
 from forze.application.integrations.crypto.signing import SignatureVerifier, sign_payload
 from forze.base.crypto.signatures import local_key_id, signed_message
 from forze.base.exceptions import CoreException, ExceptionKind
-from forze.base.primitives import bind_cpu_executor
+from forze.base.primitives import ThreadPoolCpuExecutor, bind_cpu_executor
 from forze.base.primitives.entropy_source import bind_secret_entropy
 from forze_kms.local import (
     LocalSigner,
@@ -401,6 +402,42 @@ class TestLocalSigner:
 
         assert executor.peak == 2
         assert len(signatures) == 20
+
+    async def test_a_cancelled_sign_keeps_its_slot_until_its_native_call_ends(
+        self, tmp_path: Path
+    ) -> None:
+        # A native call cannot be stopped, so the bound holds only if its slot outlives the caller.
+        signer = LocalSigner.unlocked(
+            _created(tmp_path, suite=ED), PASSPHRASE, version="archive-2026-12", max_concurrent=1
+        )
+        release, started = threading.Event(), threading.Semaphore(0)
+        running: list[int] = []
+
+        class _Blocking:
+            def sign(self, message: bytes) -> bytes:
+                running.append(1)
+                started.release()
+                release.wait(5)
+                running.pop()
+
+                return b"signature"
+
+        object.__setattr__(signer, "_native", _Blocking())
+
+        with bind_cpu_executor(ThreadPoolCpuExecutor(max_workers=2)):
+            first = asyncio.create_task(signer.sign(b"a"))
+            await asyncio.to_thread(started.acquire)
+            first.cancel()
+            second = asyncio.create_task(signer.sign(b"b"))
+            await asyncio.sleep(0.05)
+
+            assert len(running) == 1
+
+            release.set()
+
+            assert (await second).value == b"signature"
+            with pytest.raises(asyncio.CancelledError):
+                await first
 
     def test_lock_plugs_into_the_master_key_lock(self, tmp_path: Path) -> None:
         signer = LocalSigner.unlocked(_created(tmp_path), PASSPHRASE, version="archive-2026-12")

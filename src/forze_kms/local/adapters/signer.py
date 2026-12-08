@@ -24,6 +24,7 @@ from forze.application.contracts.crypto import (
     SuiteId,
 )
 from forze.application.contracts.crypto.signing import ExternalMu, Signature, VerificationKey
+from forze.base.asyncio import run_to_completion
 from forze.base.crypto.mldsa import MlDsaSigningKey
 from forze.base.crypto.signatures import local_key_id
 from forze.base.exceptions import exc
@@ -211,7 +212,8 @@ class LocalSigner:
 
         async with self._slots:
             native = self._unlocked()
-            value = await run_cpu(native.sign, message)
+            # A native call runs on when its caller is cancelled: the slot waits for it.
+            value = await run_to_completion(run_cpu(native.sign, message))
 
         return self._signature(value)
 
@@ -232,7 +234,7 @@ class LocalSigner:
                     "An Ed25519 key signs no external mu", code="core.crypto.signer_refused"
                 )
 
-            value = await run_cpu(native.sign_mu, mu.value)
+            value = await run_to_completion(run_cpu(native.sign_mu, mu.value))
 
         return self._signature(value)
 
