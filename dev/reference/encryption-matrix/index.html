@@ -7436,7 +7436,7 @@ observed at runtime.</p>
 <tr>
 <td>Cursor cipher</td>
 <td><code>aead_storage</code>, <code>kdf</code></td>
-<td>The envelope AEAD (AES-256-GCM by default) under a 32-byte key derived as SHA-256 of the static <code>secret</code> (at least 32 bytes) and a fixed label. No <abbr title="Key Management Service">KMS</abbr> is involved.</td>
+<td>The envelope AEAD (AES-256-GCM by default) under a 32-byte key derived by HKDF-SHA256 from the static <code>secret</code> (at least 32 bytes), with a fixed salt and a label naming the AEAD's algorithm. No <abbr title="Key Management Service">KMS</abbr> is involved. A version 1 token, read only while <code>accept_v1</code> is on, is opened under the earlier key, SHA-256 of the secret and a fixed label.</td>
 <td>none</td>
 <td>length</td>
 </tr>

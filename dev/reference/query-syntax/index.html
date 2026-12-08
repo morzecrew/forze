@@ -7543,8 +7543,8 @@ Meilisearch, and search cursors on Postgres) support only that default and rejec
 explicit override. For
 <a href="../../data-events/reading-data/">cursor pagination</a> directions may be mixed — each
 key seeks in its own direction — and an <code>id</code> tie-breaker is appended automatically.
-Cursor tokens can be HMAC-signed (<code>&lt;payload&gt;.&lt;hmac&gt;</code>) or AEAD-encrypted (a leading
-<code>~</code>) — see <a href="../../identity-tenancy-enc/cursor-tokens/">Cursor tokens</a>.</p>
+Cursor tokens can be HMAC-signed (<code>2.&lt;payload&gt;.&lt;hmac&gt;</code>) or AEAD-encrypted (a leading
+<code>~2.</code>) — see <a href="../../identity-tenancy-enc/cursor-tokens/">Cursor tokens</a>.</p>
 <h2 id="aggregates">Aggregates<a class="headerlink" href="#aggregates" title="Permanent link">&para;</a></h2>
 <p>An aggregate expression groups and computes over matched rows. Group keys go in
 <code>$groups</code> (alias → source path, or a list of paths); outputs go in <code>$computed</code>

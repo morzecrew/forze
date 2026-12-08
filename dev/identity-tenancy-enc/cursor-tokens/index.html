@@ -2047,6 +2047,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Enabling is a hard cutover">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#version-2-tokens-and-the-version-1-overlap" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Version 2 tokens and the version 1 overlap
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
     </ul>
@@ -6924,6 +6941,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Enabling is a hard cutover">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#version-2-tokens-and-the-version-1-overlap" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Version 2 tokens and the version 1 overlap
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
     </ul>
@@ -7058,26 +7092,31 @@ and when it is off, tokens are byte-for-byte what they always were.</p>
 <tbody>
 <tr>
 <td><strong>Signed</strong> — <code>CursorTokenSigner</code></td>
-<td><code>&lt;payload&gt;.&lt;hmac&gt;</code></td>
+<td><code>2.&lt;payload&gt;.&lt;hmac&gt;</code></td>
 <td>tamper-evidence (HMAC-SHA256, constant-time verify)</td>
 <td>you need integrity only; the payload staying readable is fine</td>
 </tr>
 <tr>
 <td><strong>Encrypted</strong> — <code>CursorTokenCipher</code></td>
-<td><code>~&lt;nonce‖ciphertext&gt;</code></td>
+<td><code>~2.&lt;nonce‖ciphertext&gt;</code></td>
 <td>confidentiality <strong>and</strong> integrity (AEAD)</td>
 <td>boundary sort values must stay hidden, or you don't want cursor internals introspected</td>
 </tr>
 </tbody>
 </table>
-<p>A signed token appends an HMAC of the encoded payload; the payload itself stays
-readable base64-JSON. An encrypted token is prefixed <code>~</code> and hides the whole
-payload behind AES-256-GCM (swap the <code>aead</code> for ChaCha20-Poly1305 on hosts
-without AES-NI). The AEAD tag already authenticates, so a cipher <strong>supersedes</strong>
-a signer — configure both and the cipher wins; there is no signed-and-encrypted
-stack.</p>
-<p>Both take a <code>secret</code> of at least 32 bytes. The cipher derives its AES-256 key
-from that secret by domain-separated hashing — it is a static-secret cipher,
+<p>A signed token starts with the version marker <code>2.</code> and ends with an HMAC over
+the marker and the encoded payload, so the version cannot be changed without
+failing verification; the payload itself stays readable base64-JSON. An
+encrypted token is prefixed <code>~2.</code> and hides the whole payload behind
+AES-256-GCM, under a fresh random 96-bit nonce per token (swap the <code>aead</code> for
+ChaCha20-Poly1305 on hosts without AES-NI). The AEAD tag already authenticates,
+so a cipher <strong>supersedes</strong> a signer — configure both and the cipher wins; there
+is no signed-and-encrypted stack.</p>
+<p>Both take a <code>secret</code> of at least 32 bytes. Each derives its own 32-byte key from
+that secret once, when it is built, with HKDF-SHA256 under a fixed salt and a
+label naming the use: <code>mac|hmac-sha256</code> for the signer, <code>aead|&lt;algorithm&gt;</code> for
+the cipher. Give both the same secret and their keys are still unrelated;
+switch the cipher's <code>aead</code> and its key changes too. Both are static-secret,
 deliberately not <abbr title="Key Management Service">KMS</abbr>-backed: a cursor is short-lived query state, not data at
 rest, so it doesn't earn a key-management round-trip. The flip side: rotating
 the secret invalidates every in-flight cursor (see
@@ -7155,6 +7194,43 @@ before the flip fail their next use with the framework's <code>validation</code>
 <code>core.validation</code>, HTTP 422 — and the client restarts pagination from page one.
 That is the whole blast radius: cursors are ephemeral by nature, nothing stored
 is affected, and every token minted after the flip carries protection.</p>
+<h3 id="version-2-tokens-and-the-version-1-overlap">Version 2 tokens and the version 1 overlap<a class="headerlink" href="#version-2-tokens-and-the-version-1-overlap" title="Permanent link">&para;</a></h3>
+<p>Decode reads the marker and uses exactly one key: <code>2.</code> verifies under the
+signer's key, <code>~2.</code> opens under the cipher's. Every signed or sealed token
+forze mints is version 2; an unprotected token carries no marker and is
+unchanged. A version 1 token, <code>&lt;payload&gt;.&lt;hmac&gt;</code> or <code>~&lt;body&gt;</code> minted by an
+earlier release, is read under the old key only while the signer's or cipher's
+<code>accept_v1</code> is on, for one overlap release:</p>
+<table>
+<thead>
+<tr>
+<th>Release</th>
+<th>Version 1 tokens</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>the one that introduces version 2</td>
+<td>accepted: <code>accept_v1</code> defaults to <code>True</code></td>
+</tr>
+<tr>
+<td>the next minor</td>
+<td>refused unless you pass <code>accept_v1=True</code></td>
+</tr>
+<tr>
+<td>the release after</td>
+<td>refused: the version 1 branch is gone</td>
+</tr>
+</tbody>
+</table>
+<p>The overlap covers tokens, not the methods underneath. <code>sign</code>, <code>verify</code>, <code>seal</code>
+and <code>open</code> see no marker, so they use the version 2 key only: a version 1
+signature passed to <code>verify</code>, or a version 1 body passed to <code>open</code>, fails even
+while <code>accept_v1</code> is on. Only code calling them directly sees this.</p>
+<p>During a rolling deploy, an instance still on the earlier release cannot read a
+version 2 token. A client whose requests reach both old and new instances can
+get a 422 each time it restarts pagination, until the last old instance stops.
+That is the same window as enabling protection or rotating the secret.</p>
 <div class="admonition note">
 <p class="admonition-title">Tampered means invalid, nothing more</p>
 <p>Every rejection — bad HMAC, failed AEAD open, binding mismatch, a forged
