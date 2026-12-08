@@ -2,11 +2,11 @@
 
 - **Status:** 🚧 In progress — a program, not a design fork. It ships no code. Its phases
   close when the RFC phases they name land, and decision rows 1–10 are the shared invariants that
-  RFCs 0099–0116 cite by number. Release A (§5.6) is built: RFC 0099 P1–P2, 0100 P1, 0101 P1,
+  RFCs 0099–0116 cite by number. Of release A (§5.6), RFC 0099 P1–P2, 0100 P1, 0101 P1,
   0102 P1–P2, 0104 P1, 0105 P1, 0110 P1–P2, 0111 P1, 0112 P1 and 0115 P1 shipped, and 0116 P0's
-  docs rows are in place. 0109 P1 and 0110 P3 shipped in part (EXECUTION-LOG D-870,
-  D-871 and D-934). RFC 0115 P2 and P3 follow in the next two
-  releases.
+  docs rows are in place. 0109 P1 and 0110 P3 shipped in part (EXECUTION-LOG D-870, D-871 and
+  D-934), so Phase A (§12) stays open until they land. RFC 0115 P2 follows in the next minor,
+  and P3 in the release after it.
 - **Scope:** How forze moves from "every primitive is classical and nothing records which one is
   where" to purpose-scoped crypto policy, verified evidence and post-quantum options, without a
   big-bang rewrite. This RFC owns:
