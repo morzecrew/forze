@@ -140,12 +140,15 @@ async def encode_ingest_payloads(
     if prepare_encrypt is not None:
         await prepare_encrypt()
 
+    # Another model's row is fresh input, not stored data: it is normalized without the field
+    # decryption (and its plaintext gate) that the encrypting codec's decode applies.
+    normalize: ModelCodec[Any, Any] = getattr(ingest_codec, "inner", ingest_codec)
     out: list[JsonDict] = []
     for row in rows:
         if isinstance(row, ingest_codec.model_type):
             model = row
         elif isinstance(row, BaseModel):
-            model = ingest_codec.decode_mapping(row.model_dump())
+            model = normalize.decode_mapping(row.model_dump())
         else:
             raise exc.internal("Analytics ingest rows must be Pydantic model instances.")
 

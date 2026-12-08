@@ -15,12 +15,12 @@ from forze.application.contracts.crypto import (
     KeyRef,
     StaticKeyDirectory,
 )
+from forze.application.contracts.document import DocumentSpec
 from forze.application.integrations.analytics import (
     decrypt_and_shape_rows,
     encode_ingest_payloads,
     resolve_analytics_codecs_spec,
 )
-from forze.application.contracts.document import DocumentSpec
 from forze.application.integrations.crypto import (
     EncryptingModelCodec,
     Keyring,
@@ -201,15 +201,31 @@ def test_spec_reject_plaintext_reaches_analytics_codecs() -> None:
     assert ei.value.code == "core.crypto.plaintext_rejected"
 
 
+async def test_a_row_of_another_model_is_sealed_under_reject_plaintext() -> None:
+    # Fresh input is not stored data: normalizing it never meets the gate for stored rows.
+    class _Other(BaseModel):
+        id: str
+        region: str
+        email: str
+
+    spec = _resolved(encrypted=frozenset({"email"}), reject_plaintext=True)
+    ingest_codec = spec.resolved_ingest_codec
+    assert ingest_codec is not None
+
+    sealed = await encode_ingest_payloads(
+        ingest_codec, [_Other(id="1", region="eu", email="a@b.co")]
+    )
+
+    assert is_envelope(base64.b64decode(sealed[0]["email"]))
+
+
 # ....................... #
 # reads of a document's table (sealed_by)
 
 _POLICY = FieldEncryption(encrypted=frozenset({"email"}))
 
 
-def _document_sealed_row(
-    keyring: Keyring, policy: FieldEncryption = _POLICY
-) -> dict[str, object]:
+def _document_sealed_row(keyring: Keyring, policy: FieldEncryption = _POLICY) -> dict[str, object]:
     """A row as the document port stores it: the email sealed under the document's name."""
 
     codecs = resolve_document_codecs(

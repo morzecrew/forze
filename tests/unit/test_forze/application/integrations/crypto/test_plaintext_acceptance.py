@@ -10,9 +10,11 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 from uuid import UUID, uuid4
 
+import attrs
 import pytest
 from pydantic import BaseModel
 
+from forze.application.contracts.cache import CacheSpec
 from forze.application.contracts.crypto import (
     ENCRYPTED_PAYLOAD_KEY,
     PLAINTEXT_REJECTED_CODE,
@@ -427,6 +429,33 @@ async def test_a_ranged_read_of_plaintext_is_judged_by_the_gate(tmp_path: Path) 
     assert refused.value.code == PLAINTEXT_REJECTED_CODE
 
 
+@pytest.mark.parametrize("beta", [None, 1.0], ids=["sealed", "early-refresh"])
+async def test_a_cache_body_never_meets_the_field_gate(beta: float | None) -> None:
+    # The factories pass the field-encrypting codec as the cache's read codec. A cache body holds
+    # the document's fields in clear inside its own seal, so the gate for stored rows never runs.
+    ring = keyring()
+    fields = EncryptingModelCodec(
+        inner=default_model_codec(_Doc),
+        cipher=ring,
+        fields=frozenset({"secret"}),
+        tenant_provider=lambda: None,
+        accept=acceptance("reject", "fields:docs").gate("fields:docs"),
+    )
+    cache = attrs.evolve(
+        _document_cache(ring, TOLERATE),
+        read_codec=fields,
+        cache_spec=CacheSpec(name="docs", early_refresh_beta=beta),
+    )
+    stored = await cache._encode_cache_value(_DOC, pk=_DOC.id)
+    before = plaintext_reads()
+
+    decoded = await cache._decode_cached_or_miss(stored, pk=_DOC.id)
+
+    assert decoded is not None
+    assert decoded[0] == _DOC
+    assert plaintext_reads() == before
+
+
 # ....................... #
 
 
@@ -468,9 +497,7 @@ class TestStricterWins:
         legacy = _codec(ring, TOLERATE)  # sealed before the field bound its record id
         await legacy.prepare_encrypt()
         stored = legacy.encode_persistence_mapping(_Profile(id="1", email="alice@example.com"))
-        bound = _codec(
-            ring, acceptance(mode, "fields:p").gate("fields:p"), record_id_field="id"
-        )
+        bound = _codec(ring, acceptance(mode, "fields:p").gate("fields:p"), record_id_field="id")
         await bound.prepare_decrypt([stored])
 
         if mode == "reject":

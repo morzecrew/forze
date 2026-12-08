@@ -346,12 +346,24 @@ class DocumentCache[R: BaseModel]:
 
     # ....................... #
 
+    @property
+    def _body_codec(self) -> ModelCodec[R, Any]:
+        """:attr:`read_codec` without its field encryption, if it has one.
+
+        A cache body holds the document's fields as :meth:`ModelCodec.encode_mapping` writes them,
+        in clear (the body is sealed whole), so decoding one never meets the gate for stored rows.
+        """
+
+        return getattr(self.read_codec, "inner", self.read_codec)
+
+    # ....................... #
+
     def _decode_from_cache(self, cached: Any) -> R:
         if isinstance(cached, bytes):
             return self.read_codec.decode_json_bytes(cached)
 
         if isinstance(cached, dict):
-            return self.read_codec.decode_mapping(cast(JsonDict, cached))
+            return self._body_codec.decode_mapping(cast(JsonDict, cached))
 
         msg = f"Unsupported cache payload type: {type(cached)!r}"
         raise TypeError(msg)
@@ -498,11 +510,11 @@ class DocumentCache[R: BaseModel]:
             if not isinstance(meta, dict):
                 raise TypeError("Cached refresh metadata is not a mapping")
 
-            return self.read_codec.decode_mapping(opened), cast(JsonDict, meta)
+            return self._body_codec.decode_mapping(opened), cast(JsonDict, meta)
 
         if is_encrypted_payload(cached):  # pyright: ignore[reportUnknownArgumentType]
             opened = _require_mapping(await self._open_doc(cached, pk))
-            return self.read_codec.decode_mapping(opened), None
+            return self._body_codec.decode_mapping(opened), None
 
         if self.cipher is not None:
             self.accept.admit()
