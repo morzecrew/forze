@@ -14,6 +14,7 @@ from pydantic import BaseModel
 
 from forze.application.contracts.crypto import (
     COMPATIBLE,
+    PQ_STANDARD,
     CryptoEvidence,
     CryptoPolicy,
     CryptoProperty,
@@ -435,9 +436,7 @@ def test_the_hs256_issuer_reports_its_kid_and_an_asymmetric_one_nothing() -> Non
     issuer = _by_key(_evidence(_module(named)))[("authn.access_token.issue", MAC)]
 
     assert issuer.parameters == {"algorithm": "jws/hs256", "kid": "set", "shared_with": "none"}
-    assert "authn.access_token.issue" not in {
-        r.component for r in _evidence(_module(asymmetric))
-    }
+    assert "authn.access_token.issue" not in {r.component for r in _evidence(_module(asymmetric))}
 
 
 def test_an_hmac_signer_that_hides_its_key_reads_unknown() -> None:
@@ -690,6 +689,67 @@ def test_a_requirement_reads_the_same_however_the_module_is_wired(shape: str) ->
         "authn.api_key": ("pass", "satisfied"),
         "authn.api_key:partner": ("unknown", "no_suite"),
     }
+
+
+def _hardened(**fields: Any) -> AuthnKernelConfig:
+    """Named peppers, one secret per purpose, and an HS256 issuer with a kid."""
+
+    def ring(label: str) -> PepperRing:
+        return PepperRing(active=Pepper(secret=_secret(label), id=label))
+
+    hardened: dict[str, Any] = {
+        "refresh_token_pepper": ring("refresh"),
+        "invite_token_pepper": ring("invite"),
+        "reset_token_pepper": ring("reset"),
+        "api_key_pepper": ring("api"),
+        "challenge_token_pepper": ring("challenge"),
+        "recovery_code_pepper": ring("recovery"),
+        "access_token_secret": None,
+        "access_token_signer": Hs256Signer(secret=ACCESS, kid="a1"),
+    }
+
+    return _kernel(**(hardened | fields))
+
+
+def _strict_secrets(kernel: AuthnKernelConfig) -> dict[str, set[tuple[str, str]]]:
+    """``PQ_STANDARD``'s findings on the module's purposes, by status and reason."""
+
+    assessment = assess(PQ_STANDARD, _evidence(_module(kernel)), now=datetime.now(UTC))
+    findings: dict[str, set[tuple[str, str]]] = {}
+
+    for f in assessment.findings:
+        if f.requirement in ("mac", "bearer_secret", "password_hash"):
+            findings.setdefault(f"{f.status}: {f.reason}", set()).add(
+                (f.requirement, f.component or "")
+            )
+
+    return findings
+
+
+def test_the_strict_presets_pass_named_single_purpose_secrets() -> None:
+    assert set(_strict_secrets(_hardened())) == {"pass: satisfied"}
+
+
+@pytest.mark.parametrize(
+    ("fields", "failing"),
+    [
+        ({"reset_token_pepper": RESET}, {"authn.reset_token"}),
+        (
+            {"invite_token_pepper": PepperRing(active=Pepper(secret=REFRESH, id="invite"))},
+            {"authn.refresh_token", "authn.invite_token"},
+        ),
+        ({"access_token_signer": Hs256Signer(secret=ACCESS)}, {"authn.access_token.issue"}),
+    ],
+    ids=["unnamed_pepper", "shared_secret", "no_kid"],
+)
+def test_the_strict_presets_fail_each_fact_reported_as_a_parameter(
+    fields: dict[str, Any], failing: set[str]
+) -> None:
+    # The preset names the reporter's parameters as text, so this binds the two together.
+    findings = _strict_secrets(_hardened(**fields))
+
+    assert set(findings) == {"pass: satisfied", "fail: parameter_mismatch"}
+    assert findings["fail: parameter_mismatch"] == {("mac", c) for c in failing}
 
 
 def test_a_module_with_no_route_reports_nothing() -> None:

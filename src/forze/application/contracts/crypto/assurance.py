@@ -233,6 +233,15 @@ class CryptoRequirement:
     """Properties each judged suite must have, counting the record's observed properties;
     with no judged suite, the observed properties alone."""
 
+    required_parameters: Mapping[str, int | str] = attrs.field(
+        factory=dict[str, int | str],
+        converter=MappingConverter.frozen,  # type: ignore[misc]
+    )
+    """The value a record must report for each parameter named here, such as ``kid: set``.
+    For facts that are not properties of a construction: whether a key is named, or whether
+    its secret serves another purpose too. A record that does not report a parameter is not
+    judged on it, since the fact does not apply to that component."""
+
     minimum_custody: KeyCustody | None = None
     """The lowest key custody accepted; ``None`` asks nothing of custody."""
 
@@ -555,6 +564,17 @@ class CryptoPolicy:
 
         return descriptor
 
+    # ....................... #
+
+    def reporting(self) -> "CryptoPolicy":
+        """The same policy in ``report`` mode: the step before enforcing it.
+
+        :returns: A copy that differs only in :attr:`mode`; the name stays, so what it logs
+            names the policy that will enforce.
+        """
+
+        return attrs.evolve(self, mode="report")
+
 
 # ....................... #
 
@@ -587,6 +607,167 @@ Asks only what the constructions forze ships today already give, so what it repo
 cannot be seen or what disagrees: a key backend that reports nothing, a purpose with no
 complete reporter, a data-key size other than its suite's, a test double. A preset is a
 bundle of requirements, not a level."""
+
+# ....................... #
+
+_KEY_256: Final = frozenset({CryptoProperty.KEY_256})
+_OBSERVED_LIVE: Final = frozenset({EvidenceLevel.NEGOTIATED, EvidenceLevel.VERIFIED})
+
+_PLAINTEXT_REFUSED: Final = CryptoRequirement(
+    id="aead_storage.plaintext",
+    purpose=CryptoPurpose.AEAD_STORAGE,
+    component_prefix="plaintext:",
+    required_properties=frozenset({CryptoProperty.PLAINTEXT_REFUSED}),
+)
+_DETERMINISTIC: Final = CryptoRequirement(
+    id="deterministic",
+    purpose=CryptoPurpose.DETERMINISTIC,
+    required_properties=frozenset({CryptoProperty.KEY_256, CryptoProperty.NONCE_MISUSE_RESISTANT}),
+)
+_SECRETS: Final = (
+    CryptoRequirement(
+        id="mac",
+        purpose=CryptoPurpose.MAC,
+        required_properties=_KEY_256,
+        # The identity plane reports these facts as parameters: a named active pepper, a
+        # secret that serves no other purpose, and an HMAC issuer that names its key.
+        required_parameters={"active_pepper": "named", "shared_with": "none", "kid": "set"},
+    ),
+    CryptoRequirement(
+        id="bearer_secret",
+        purpose=CryptoPurpose.BEARER_SECRET,
+        required_properties=_KEY_256,
+    ),
+    CryptoRequirement(
+        id="commitment",
+        purpose=CryptoPurpose.COMMITMENT,
+        required_properties=frozenset({CryptoProperty.HASH_384}),
+    ),
+    CryptoRequirement(
+        id="password_hash",
+        purpose=CryptoPurpose.PASSWORD_HASH,
+        required_properties=frozenset({CryptoProperty.MEMORY_HARD}),
+    ),
+)
+
+PQ_STANDARD: Final[CryptoPolicy] = CryptoPolicy(
+    name="pq-standard/1",
+    requirements=(
+        CryptoRequirement(
+            id="aead_storage",
+            purpose=CryptoPurpose.AEAD_STORAGE,
+            required_properties=_KEY_256,
+        ),
+        _PLAINTEXT_REFUSED,
+        _DETERMINISTIC,
+        CryptoRequirement(
+            id="key_wrap",
+            purpose=CryptoPurpose.KEY_WRAP,
+            minimum_custody=KeyCustody.SOFTWARE,
+        ),
+        CryptoRequirement(
+            id="kem",
+            purpose=CryptoPurpose.KEM,
+            required_properties=frozenset({CryptoProperty.PQ_KEM}),
+        ),
+        CryptoRequirement(
+            id="signature",
+            purpose=CryptoPurpose.SIGNATURE,
+            required_properties=frozenset({CryptoProperty.PQ_SIGNATURE}),
+        ),
+        CryptoRequirement(
+            id="transport.kex",
+            purpose=CryptoPurpose.TRANSPORT,
+            permitted_suites=frozenset({SuiteId("x25519mlkem768")}),
+            evidence_levels=_OBSERVED_LIVE,
+        ),
+        *_SECRETS,
+    ),
+)
+"""The standard post-quantum preset, enforcing.
+
+Asks for 256-bit keys in storage, searchable fields, MACs and bearer tokens; decoders that
+refuse plaintext; a key backend that is not a test double; ML-KEM in key establishment;
+ML-DSA or SLH-DSA signatures; ``x25519mlkem768`` negotiated on each TLS leg; 384-bit
+commitment digests; memory-hard password hashing; and, for MACs, a named active pepper, a
+secret that serves one purpose and a ``kid`` on an HMAC token issuer.
+
+A purpose no component reports reads ``unknown``, which enforcing refuses until the component
+reports or an ``Exempt`` names it; :meth:`CryptoPolicy.reporting` shows those gaps first. A
+preset is a bundle of requirements, not a level."""
+
+_HIGH: Final = (
+    CryptoRequirement(
+        id="aead_storage",
+        purpose=CryptoPurpose.AEAD_STORAGE,
+        required_properties=frozenset(
+            {CryptoProperty.KEY_256, CryptoProperty.HEADER_AUTHENTICATED}
+        ),
+    ),
+    _PLAINTEXT_REFUSED,
+    _DETERMINISTIC,
+    CryptoRequirement(
+        id="key_wrap",
+        purpose=CryptoPurpose.KEY_WRAP,
+        minimum_custody=KeyCustody.REMOTE,
+    ),
+    CryptoRequirement(
+        id="kem",
+        purpose=CryptoPurpose.KEM,
+        required_properties=frozenset({CryptoProperty.PQ_KEM}),
+        minimum_custody=KeyCustody.REMOTE,
+    ),
+    CryptoRequirement(
+        id="signature",
+        purpose=CryptoPurpose.SIGNATURE,
+        required_properties=frozenset(
+            {CryptoProperty.PQ_SIGNATURE, CryptoProperty.NIST_CATEGORY_5}
+        ),
+        minimum_custody=KeyCustody.REMOTE,
+        evidence_levels=frozenset({EvidenceLevel.VERIFIED}),
+    ),
+)
+_HIGH_KEX: Final = CryptoRequirement(
+    id="transport.kex",
+    purpose=CryptoPurpose.TRANSPORT,
+    # Neither group is required alone: a leg narrows to the P-384 hybrid by naming its target.
+    permitted_suites=frozenset({SuiteId("x25519mlkem768"), SuiteId("secp384r1mlkem1024")}),
+    evidence_levels=_OBSERVED_LIVE,
+)
+
+PQ_HIGH: Final[CryptoPolicy] = CryptoPolicy(
+    name="pq-high/1",
+    requirements=(*_HIGH, _HIGH_KEX, *_SECRETS),
+)
+"""The high post-quantum preset, enforcing.
+
+As :data:`PQ_STANDARD`, and also: a storage envelope that authenticates its header; keys held
+by a remote service for wrapping, key establishment and signing; NIST category 5 signatures
+backed by ``verified`` evidence; and ``x25519mlkem768`` or ``secp384r1mlkem1024`` on a TLS
+leg. The names are not an order: each preset is its own bundle."""
+
+PQ_DIVERSE: Final[CryptoPolicy] = CryptoPolicy(
+    name="pq-diverse/1",
+    requirements=(
+        *_HIGH,
+        CryptoRequirement(
+            id="signature.root",
+            purpose=CryptoPurpose.SIGNATURE,
+            scope=CryptoScope.SIGNING_ROOT,
+            required_properties=frozenset(
+                {CryptoProperty.PQ_SIGNATURE, CryptoProperty.HASH_BASED_SIGNATURE}
+            ),
+            minimum_custody=KeyCustody.REMOTE,
+        ),
+        _HIGH_KEX,
+        *_SECRETS,
+    ),
+)
+"""The diverse post-quantum preset, enforcing.
+
+As :data:`PQ_HIGH`, and a signing root also signs with a hash-based family, so a root
+signature does not rest on lattices alone. No requirement asks for a key-establishment family
+other than lattices, since none is standardised yet."""
 
 # ....................... #
 
@@ -671,8 +852,11 @@ def _judge(
         if not judged:
             return "unknown", "no_suite"
 
-    for descriptor in descriptors:
-        for name, value in descriptor.parameters.items():
+    for expected in (
+        *(descriptor.parameters for descriptor in descriptors),
+        requirement.required_parameters,
+    ):
+        for name, value in expected.items():
             if name in record.parameters and record.parameters[name] != value:
                 return "fail", "parameter_mismatch"
 
@@ -730,7 +914,8 @@ def assess(
     Each record is decided by the first check that fails: synthetic, failed verification,
     expiry, evidence level, custody, then its suites (the negotiated one, else the
     configured one, plus every observed suite with a count above zero): uncatalogued,
-    of another purpose, lapsed legacy, not permitted, none while suites are named; then parameters, properties,
+    of another purpose, lapsed legacy, not permitted, none while suites are named; then
+    parameters (each judged suite's, then the requirement's), properties,
     and last any limitation, which caps a pass at ``unknown`` and never lifts a ``fail``.
 
     :param policy: The policy, or ``None`` for no requirements at all.

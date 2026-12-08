@@ -7,12 +7,16 @@ from typing import Any, get_args
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
+import attrs
 import hypothesis.strategies as st
 import pytest
 from hypothesis import given, settings
 
 from forze.application.contracts.crypto import (
     COMPATIBLE,
+    PQ_DIVERSE,
+    PQ_HIGH,
+    PQ_STANDARD,
     REPORTED_PURPOSES,
     CryptoEvidence,
     CryptoFinding,
@@ -30,7 +34,7 @@ from forze.application.contracts.crypto import (
     assess,
 )
 from forze.application.contracts.crypto import assurance as assurance_module
-from forze.base.crypto import SUITE_CATALOGUE
+from forze.base.crypto import REVIEW_REQUIRED, SUITE_CATALOGUE
 from forze.base.exceptions import CoreException, ExceptionKind
 from forze.base.primitives import FrozenTimeSource, bind_time_source
 
@@ -61,9 +65,7 @@ def _requirement(**fields: Any) -> CryptoRequirement:
     return CryptoRequirement(**{"id": "r", "purpose": CryptoPurpose.AEAD_STORAGE, **fields})
 
 
-def _findings(
-    requirement: CryptoRequirement, *records: CryptoEvidence
-) -> list[tuple[str, str]]:
+def _findings(requirement: CryptoRequirement, *records: CryptoEvidence) -> list[tuple[str, str]]:
     policy = CryptoPolicy(name="test/1", requirements=(requirement,))
 
     return [(f.status, f.reason) for f in assess(policy, records, now=NOW).findings]
@@ -193,7 +195,10 @@ class TestAssessment:
         bad = _record(component="crypto.keyring/fzec1", configured_suite=SuiteId("nope"))
 
         # Sorted by component: fzec1 before fzev1.
-        assert _findings(requirement, good, bad) == [("fail", "unknown_suite"), ("pass", "satisfied")]
+        assert _findings(requirement, good, bad) == [
+            ("fail", "unknown_suite"),
+            ("pass", "satisfied"),
+        ]
 
     def test_a_presence_record_reads_unknown_under_a_bare_requirement(self) -> None:
         presence = _record(
@@ -225,9 +230,7 @@ class TestAssessment:
 
         assert _findings(_requirement(**_legacy(NOW + DAY)), record) == [("pass", "legacy_until")]
         assert _findings(_requirement(**_legacy(NOW)), record) == [("fail", "legacy_expired")]
-        assert _findings(_requirement(**_legacy(NOW - DAY)), record) == [
-            ("fail", "legacy_expired")
-        ]
+        assert _findings(_requirement(**_legacy(NOW - DAY)), record) == [("fail", "legacy_expired")]
 
     def test_dates_in_the_zone_of_now_are_judged_as_instants_across_a_repeated_hour(
         self,
@@ -311,6 +314,21 @@ class TestAssessment:
             ("fail", "parameter_mismatch")
         ]
 
+    def test_a_required_parameter_judges_only_the_records_that_report_it(self) -> None:
+        named = _requirement(purpose=CryptoPurpose.MAC, required_parameters={"kid": "set"})
+
+        def signer(**parameters: int | str) -> CryptoEvidence:
+            return _record(purpose=CryptoPurpose.MAC, parameters=parameters)
+
+        assert _findings(named, signer(kid="set")) == [("pass", "satisfied")]
+        assert _findings(named, signer(kid="unset")) == [("fail", "parameter_mismatch")]
+        assert _findings(named, signer(algorithm="hmac-sha256")) == [("pass", "satisfied")]
+        # A number and its text are different facts here: nothing is coerced.
+        assert _findings(
+            _requirement(purpose=CryptoPurpose.MAC, required_parameters={"version": 2}),
+            signer(version="2"),
+        ) == [("fail", "parameter_mismatch")]
+
     def test_no_suite_and_no_observed_property_reads_unknown_when_properties_are_required(
         self,
     ) -> None:
@@ -374,9 +392,18 @@ class TestLimitations:
         [
             ({}, {"synthetic": True}, "synthetic"),
             ({}, {"verification": "failed"}, "verification_failed"),
-            ({"minimum_custody": KeyCustody.REMOTE}, {"custody": KeyCustody.NONE}, "custody_below_minimum"),
+            (
+                {"minimum_custody": KeyCustody.REMOTE},
+                {"custody": KeyCustody.NONE},
+                "custody_below_minimum",
+            ),
             ({"permitted_suites": frozenset({CHACHA})}, {}, "suite_not_permitted"),
             ({}, {"parameters": {"key": 24}}, "parameter_mismatch"),
+            (
+                {"required_parameters": {"kid": "set"}},
+                {"parameters": {"kid": "unset"}},
+                "parameter_mismatch",
+            ),
             ({"required_properties": frozenset({CryptoProperty.PQ_KEM})}, {}, "property_missing"),
         ],
     )
@@ -522,12 +549,15 @@ class TestOrderIndependence:
             assessment = assess(policy, records, now=NOW)
 
             assert not assessment.satisfied
-            assert CryptoFinding(
-                requirement="aead_storage",
-                status="fail",
-                reason="unknown_suite",
-                component="crypto.keyring/fzev1",
-            ) in assessment.findings
+            assert (
+                CryptoFinding(
+                    requirement="aead_storage",
+                    status="fail",
+                    reason="unknown_suite",
+                    component="crypto.keyring/fzev1",
+                )
+                in assessment.findings
+            )
 
     def test_nothing_ambient_is_read_beyond_now(self) -> None:
         class Refusing:
@@ -639,21 +669,21 @@ class TestConstruction:
         parameters: dict[str, int | str] = {"key": 32}
         policy = CryptoPolicy(name="t/1", suites=suites)  # type: ignore[arg-type]
         record = _record(parameters=parameters)
+        requirement = _requirement(required_parameters=parameters)
 
         suites["read"] = frozenset({SuiteId("fzev9/x")})
         parameters["key"] = 16
 
         assert policy.permits("read", GCM)
         assert record.parameters == {"key": 32}
+        assert requirement.required_parameters == {"key": 32}
 
         with pytest.raises(TypeError):
             policy.suites["issue"] = frozenset()  # type: ignore[index]
 
     def test_observed_at_comes_from_the_time_source(self) -> None:
         with bind_time_source(FrozenTimeSource(NOW)):
-            record = CryptoEvidence(
-                component="c", purpose=CryptoPurpose.KDF, implementation="test"
-            )
+            record = CryptoEvidence(component="c", purpose=CryptoPurpose.KDF, implementation="test")
 
         assert record.observed_at == NOW
 
@@ -664,32 +694,35 @@ class TestConstruction:
 class TestCompatible:
     def test_snapshot(self) -> None:
         # A shipped preset never changes; a change is a new constant with a new name.
-        assert CryptoPolicy(
-            name="compatible/1",
-            epoch=0,
-            mode="report",
-            suites=None,
-            evidence_ttl=timedelta(minutes=15),
-            requirements=(
-                CryptoRequirement(
-                    id="aead_storage",
-                    purpose=CryptoPurpose.AEAD_STORAGE,
-                    required_properties=frozenset({CryptoProperty.KEY_256}),
-                ),
-                CryptoRequirement(
-                    id="deterministic",
-                    purpose=CryptoPurpose.DETERMINISTIC,
-                    required_properties=frozenset(
-                        {CryptoProperty.KEY_256, CryptoProperty.NONCE_MISUSE_RESISTANT}
+        assert (
+            CryptoPolicy(
+                name="compatible/1",
+                epoch=0,
+                mode="report",
+                suites=None,
+                evidence_ttl=timedelta(minutes=15),
+                requirements=(
+                    CryptoRequirement(
+                        id="aead_storage",
+                        purpose=CryptoPurpose.AEAD_STORAGE,
+                        required_properties=frozenset({CryptoProperty.KEY_256}),
+                    ),
+                    CryptoRequirement(
+                        id="deterministic",
+                        purpose=CryptoPurpose.DETERMINISTIC,
+                        required_properties=frozenset(
+                            {CryptoProperty.KEY_256, CryptoProperty.NONCE_MISUSE_RESISTANT}
+                        ),
+                    ),
+                    CryptoRequirement(
+                        id="key_wrap",
+                        purpose=CryptoPurpose.KEY_WRAP,
+                        minimum_custody=KeyCustody.SOFTWARE,
                     ),
                 ),
-                CryptoRequirement(
-                    id="key_wrap",
-                    purpose=CryptoPurpose.KEY_WRAP,
-                    minimum_custody=KeyCustody.SOFTWARE,
-                ),
-            ),
-        ) == COMPATIBLE
+            )
+            == COMPATIBLE
+        )
 
     def test_a_test_double_fails_it(self) -> None:
         double = _record(
@@ -700,9 +733,305 @@ class TestCompatible:
         )
         findings = assess(COMPATIBLE, [double], now=NOW).findings
 
-        assert CryptoFinding(
-            requirement="key_wrap", status="fail", reason="synthetic", component="crypto.kms"
-        ) in findings
+        assert (
+            CryptoFinding(
+                requirement="key_wrap", status="fail", reason="synthetic", component="crypto.kms"
+            )
+            in findings
+        )
+
+
+# ....................... #
+# The strict presets, written out apart from the module so a change to either is caught.
+
+_P = CryptoProperty
+
+
+def _req(
+    id: str, purpose: CryptoPurpose, *properties: CryptoProperty, **fields: Any
+) -> CryptoRequirement:
+    return CryptoRequirement(
+        id=id, purpose=purpose, required_properties=frozenset(properties), **fields
+    )
+
+
+_LIVE = frozenset({EvidenceLevel.NEGOTIATED, EvidenceLevel.VERIFIED})
+_STRICT_TAIL = (
+    _req(
+        "mac",
+        CryptoPurpose.MAC,
+        _P.KEY_256,
+        required_parameters={"active_pepper": "named", "shared_with": "none", "kid": "set"},
+    ),
+    _req("bearer_secret", CryptoPurpose.BEARER_SECRET, _P.KEY_256),
+    _req("commitment", CryptoPurpose.COMMITMENT, _P.HASH_384),
+    _req("password_hash", CryptoPurpose.PASSWORD_HASH, _P.MEMORY_HARD),
+)
+_PLAINTEXT = _req(
+    "aead_storage.plaintext",
+    CryptoPurpose.AEAD_STORAGE,
+    _P.PLAINTEXT_REFUSED,
+    component_prefix="plaintext:",
+)
+_DETERMINISTIC = _req(
+    "deterministic", CryptoPurpose.DETERMINISTIC, _P.KEY_256, _P.NONCE_MISUSE_RESISTANT
+)
+_HIGH_HEAD = (
+    _req("aead_storage", CryptoPurpose.AEAD_STORAGE, _P.KEY_256, _P.HEADER_AUTHENTICATED),
+    _PLAINTEXT,
+    _DETERMINISTIC,
+    _req("key_wrap", CryptoPurpose.KEY_WRAP, minimum_custody=KeyCustody.REMOTE),
+    _req("kem", CryptoPurpose.KEM, _P.PQ_KEM, minimum_custody=KeyCustody.REMOTE),
+    _req(
+        "signature",
+        CryptoPurpose.SIGNATURE,
+        _P.PQ_SIGNATURE,
+        _P.NIST_CATEGORY_5,
+        minimum_custody=KeyCustody.REMOTE,
+        evidence_levels=frozenset({EvidenceLevel.VERIFIED}),
+    ),
+)
+_HIGH_KEX = _req(
+    "transport.kex",
+    CryptoPurpose.TRANSPORT,
+    permitted_suites=frozenset({HYBRID, SuiteId("secp384r1mlkem1024")}),
+    evidence_levels=_LIVE,
+)
+
+_SNAPSHOTS = {
+    "pq-standard/1": (
+        PQ_STANDARD,
+        CryptoPolicy(
+            name="pq-standard/1",
+            epoch=0,
+            mode="enforce",
+            suites=None,
+            evidence_ttl=timedelta(minutes=15),
+            requirements=(
+                _req("aead_storage", CryptoPurpose.AEAD_STORAGE, _P.KEY_256),
+                _PLAINTEXT,
+                _DETERMINISTIC,
+                _req("key_wrap", CryptoPurpose.KEY_WRAP, minimum_custody=KeyCustody.SOFTWARE),
+                _req("kem", CryptoPurpose.KEM, _P.PQ_KEM),
+                _req("signature", CryptoPurpose.SIGNATURE, _P.PQ_SIGNATURE),
+                _req(
+                    "transport.kex",
+                    CryptoPurpose.TRANSPORT,
+                    permitted_suites=frozenset({HYBRID}),
+                    evidence_levels=_LIVE,
+                ),
+                *_STRICT_TAIL,
+            ),
+        ),
+    ),
+    "pq-high/1": (
+        PQ_HIGH,
+        CryptoPolicy(
+            name="pq-high/1",
+            epoch=0,
+            mode="enforce",
+            suites=None,
+            evidence_ttl=timedelta(minutes=15),
+            requirements=(*_HIGH_HEAD, _HIGH_KEX, *_STRICT_TAIL),
+        ),
+    ),
+    "pq-diverse/1": (
+        PQ_DIVERSE,
+        CryptoPolicy(
+            name="pq-diverse/1",
+            epoch=0,
+            mode="enforce",
+            suites=None,
+            evidence_ttl=timedelta(minutes=15),
+            requirements=(
+                *_HIGH_HEAD,
+                _req(
+                    "signature.root",
+                    CryptoPurpose.SIGNATURE,
+                    _P.PQ_SIGNATURE,
+                    _P.HASH_BASED_SIGNATURE,
+                    scope=CryptoScope.SIGNING_ROOT,
+                    minimum_custody=KeyCustody.REMOTE,
+                ),
+                _HIGH_KEX,
+                *_STRICT_TAIL,
+            ),
+        ),
+    ),
+}
+
+_STRICT = [preset for preset, _ in _SNAPSHOTS.values()]
+
+
+def _strict(policy: CryptoPolicy, *records: CryptoEvidence) -> dict[str, list[tuple[str, str]]]:
+    findings: dict[str, list[tuple[str, str]]] = {}
+
+    for f in assess(policy, records, now=NOW).findings:
+        findings.setdefault(f.requirement, []).append((f.status, f.reason))
+
+    return findings
+
+
+def _mac(**parameters: int | str) -> CryptoEvidence:
+    return _record(
+        component="authn.refresh_token",
+        purpose=CryptoPurpose.MAC,
+        observed_properties=frozenset({_P.KEY_256}),
+        parameters=parameters,
+    )
+
+
+class TestStrictPresets:
+    @pytest.mark.parametrize("name", sorted(_SNAPSHOTS))
+    def test_snapshot(self, name: str) -> None:
+        # A shipped preset never changes; a change is a new constant with a new name.
+        preset, snapshot = _SNAPSHOTS[name]
+
+        assert preset == snapshot
+
+    @pytest.mark.parametrize("preset", [COMPATIBLE, *_STRICT], ids=lambda p: p.name)
+    def test_reporting_is_the_same_policy_in_report_mode(self, preset: CryptoPolicy) -> None:
+        canary = preset.reporting()
+
+        assert canary.mode == "report"
+        assert attrs.evolve(canary, mode=preset.mode) == preset
+        assert canary.reporting() == canary
+
+    def test_they_permit_no_suite_awaiting_review_and_no_p256_hybrid(self) -> None:
+        named = {
+            suite_id
+            for preset in _STRICT
+            for requirement in preset.requirements
+            for suite_id in requirement.permitted_suites or ()
+        }
+
+        assert named <= set(SUITE_CATALOGUE) - REVIEW_REQUIRED
+        assert SuiteId("secp256r1mlkem768") not in named
+
+    def test_none_requires_post_quantum_peer_authentication(self) -> None:
+        assert not [
+            requirement
+            for preset in [COMPATIBLE, *_STRICT]
+            for requirement in preset.requirements
+            if requirement.id.startswith("transport.") and requirement.id != "transport.kex"
+        ]
+
+    @pytest.mark.parametrize("preset", _STRICT, ids=lambda p: p.name)
+    def test_a_purpose_nothing_reports_reads_unknown_except_kem(self, preset: CryptoPolicy) -> None:
+        findings = _strict(preset)
+
+        assert findings.pop("kem") == [("not_applicable", "no_component")]
+        assert findings == {
+            requirement.id: [("unknown", "no_reporter")]
+            for requirement in preset.requirements
+            if requirement.id != "kem"
+        }
+
+    def test_a_v1_keyring_meets_the_standard_storage_requirement_and_not_the_high_one(
+        self,
+    ) -> None:
+        keyring = _record(**_GCM_KEY)
+
+        assert _strict(PQ_STANDARD, keyring)["aead_storage"] == [("pass", "satisfied")]
+
+        for preset in (PQ_HIGH, PQ_DIVERSE):
+            assert _strict(preset, keyring)["aead_storage"] == [("fail", "property_missing")]
+
+    def test_software_custody_wraps_under_the_standard_preset_only(self) -> None:
+        local = _record(
+            component="crypto.kms.local",
+            purpose=CryptoPurpose.KEY_WRAP,
+            custody=KeyCustody.SOFTWARE,
+        )
+        double = _record(
+            component="crypto.kms.mock",
+            purpose=CryptoPurpose.KEY_WRAP,
+            custody=KeyCustody.NONE,
+            synthetic=True,
+        )
+
+        assert _strict(PQ_STANDARD, local)["key_wrap"] == [("pass", "satisfied")]
+        assert _strict(PQ_HIGH, local)["key_wrap"] == [("fail", "custody_below_minimum")]
+
+        for preset in _STRICT:
+            assert _strict(preset, double)["key_wrap"] == [("fail", "synthetic")]
+
+    def test_a_leg_passes_only_on_a_permitted_group_observed_live(self) -> None:
+        p384 = _leg("secp384r1mlkem1024")
+        configured = _leg("x25519mlkem768", level=EvidenceLevel.CONFIGURED)
+        unenforced = _leg("x25519mlkem768", limitations=frozenset({"not_enforced"}))
+
+        for preset in _STRICT:
+            assert _strict(preset, _leg("x25519mlkem768"))["transport.kex"] == [
+                ("pass", "satisfied")
+            ]
+            assert _strict(preset, _leg("x25519"))["transport.kex"] == [
+                ("fail", "suite_not_permitted")
+            ]
+            assert _strict(preset, configured)["transport.kex"] == [
+                ("unknown", "level_insufficient")
+            ]
+            assert _strict(preset, unenforced)["transport.kex"] == [("unknown", "not_enforced")]
+
+        assert _strict(PQ_STANDARD, p384)["transport.kex"] == [("fail", "suite_not_permitted")]
+        assert _strict(PQ_HIGH, p384)["transport.kex"] == [("pass", "satisfied")]
+
+    def test_a_tolerating_decoder_fails_and_a_rejecting_one_passes(self) -> None:
+        tolerate = _record(component="plaintext:orders", **_GCM_KEY)
+        reject = _record(
+            component="plaintext:invoices",
+            observed_properties=frozenset({_P.PLAINTEXT_REFUSED}),
+            **_GCM_KEY,
+        )
+
+        for preset in _STRICT:
+            assert _strict(preset, tolerate, reject)["aead_storage.plaintext"] == [
+                ("pass", "satisfied"),
+                ("fail", "property_missing"),
+            ]
+
+        assert "aead_storage.plaintext" not in _strict(COMPATIBLE, tolerate)
+
+    def test_only_the_diverse_preset_asks_a_root_for_two_families(self) -> None:
+        def root(*properties: CryptoProperty) -> CryptoEvidence:
+            return _record(
+                component="signing.keyset:root",
+                purpose=CryptoPurpose.SIGNATURE,
+                scope=CryptoScope.SIGNING_ROOT,
+                level=EvidenceLevel.VERIFIED,
+                custody=KeyCustody.REMOTE,
+                observed_properties=frozenset({_P.NIST_CATEGORY_5, *properties}),
+            )
+
+        both = root(_P.PQ_SIGNATURE, _P.HASH_BASED_SIGNATURE)
+        lattice = root(_P.PQ_SIGNATURE)
+
+        assert _strict(PQ_DIVERSE, both)["signature.root"] == [("pass", "satisfied")]
+        assert _strict(PQ_DIVERSE, lattice)["signature.root"] == [("fail", "property_missing")]
+        assert _strict(PQ_HIGH, lattice)["signature"] == [("pass", "satisfied")]
+        assert "signature.root" not in _strict(PQ_HIGH, lattice)
+
+    @pytest.mark.parametrize(
+        "parameters",
+        [
+            {"active_pepper": "unnamed", "shared_with": "none"},
+            {"active_pepper": "named", "shared_with": "authn.invite_token"},
+            {"algorithm": "jws/hs256", "kid": "unset", "shared_with": "none"},
+        ],
+        ids=["unnamed_pepper", "shared_secret", "no_kid"],
+    )
+    def test_a_mac_fact_that_is_not_a_property_fails(self, parameters: dict[str, str]) -> None:
+        for preset in _STRICT:
+            assert _strict(preset, _mac(**parameters))["mac"] == [("fail", "parameter_mismatch")]
+
+        assert "mac" not in _strict(COMPATIBLE, _mac(**parameters))
+
+    def test_a_named_single_purpose_mac_passes(self) -> None:
+        pepper = _mac(active_pepper="named", previous_peppers=1, shared_with="none")
+        issuer = _mac(algorithm="jws/hs256", kid="set", shared_with="none")
+
+        for preset in _STRICT:
+            assert _strict(preset, pepper, issuer)["mac"] == [("pass", "satisfied")]
 
 
 # ....................... #

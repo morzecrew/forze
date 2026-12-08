@@ -11,6 +11,8 @@ from pydantic import BaseModel
 
 from forze.application.contracts.crypto import (
     COMPATIBLE,
+    PQ_HIGH,
+    PQ_STANDARD,
     AesGcmAead,
     ChaCha20Poly1305Aead,
     CryptoEvidence,
@@ -640,6 +642,71 @@ class TestReportVersusEnforce:
         for value in (KEY_ID, MASTER.decode(), ROOT.decode()):
             for text in texts:
                 assert value not in text
+
+
+# ....................... #
+
+# What a keyring over local keys cannot show under the standard preset: every purpose nothing
+# here reports. kem reads not_applicable, since no framework component uses it.
+_UNREPORTED = [
+    "crypto:aead_storage.plaintext",
+    "crypto:bearer_secret",
+    "crypto:commitment",
+    "crypto:deterministic",
+    "crypto:mac",
+    "crypto:password_hash",
+    "crypto:signature",
+    "crypto:transport.kex",
+]
+
+
+class TestStrictPresets:
+    def test_the_canary_boots_and_logs_what_enforcing_refuses(self, freeze_log: MagicMock) -> None:
+        canary = _module(required_crypto=PQ_STANDARD.reporting())
+        frozen = DepsRegistry.from_modules(canary).freeze()
+
+        assert frozen.posture_findings == ()
+        assert [(w[1], w[2], w[3], w[4], w[5]) for w in _crypto_warnings(freeze_log)] == [
+            (target, "unknown", "no_reporter", "pq-standard/1", "report") for target in _UNREPORTED
+        ]
+        build_runtime(canary, posture=_posture())
+
+        report = check_wiring(
+            OperationRegistry().freeze(),
+            lambda: context_from_modules(_module(required_crypto=PQ_STANDARD)),
+            posture=_posture(),
+        )
+
+        assert [f.target for f in report.findings] == _UNREPORTED
+        assert not report.ok
+
+    def test_enforcing_refuses_in_production_until_each_gap_is_exempted(self) -> None:
+        module = _module(required_crypto=PQ_STANDARD)
+
+        with pytest.raises(CoreException) as caught:
+            build_runtime(module, posture=_posture())
+
+        assert caught.value.code == "production_posture_refused"
+        assert "crypto:signature: unknown: no_reporter under crypto policy pq-standard/1" in (
+            caught.value.summary
+        )
+
+        exempt = [Exempt(target=t, reason="no reporter in this release") for t in _UNREPORTED]
+
+        build_runtime(module, posture=_posture("dev"))
+        build_runtime(module, posture=_posture("production", *exempt))
+
+    def test_the_high_preset_fails_local_keys_and_v1_envelopes(self) -> None:
+        frozen = DepsRegistry.from_modules(_module(required_crypto=PQ_HIGH)).freeze()
+
+        assert [f.render() for f in frozen.posture_findings if "unknown" not in f.rule] == [
+            "crypto:aead_storage:crypto.keyring/fzec1: fail: property_missing under crypto "
+            "policy pq-high/1",
+            "crypto:aead_storage:crypto.keyring/fzev1: fail: property_missing under crypto "
+            "policy pq-high/1",
+            "crypto:key_wrap:crypto.kms.local: fail: custody_below_minimum under crypto "
+            "policy pq-high/1",
+        ]
 
 
 # ....................... #

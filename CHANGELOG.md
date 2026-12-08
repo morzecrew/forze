@@ -13,6 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **`CryptoDepsModule(required_crypto=...)` judges crypto evidence at boot.** Key backends, keyrings, `EnvelopeCipher` and a registered `ArchiveSealer` report evidence, kept as `crypto_assessment`; `key_backend_evidence()` passes on a held backend's. In `enforce` mode a failing or unknown finding is a posture finding.
 
+- **Strict crypto presets: `PQ_STANDARD`, `PQ_HIGH` and `PQ_DIVERSE`.** Opt-in `required_crypto` bundles that enforce; `CryptoPolicy.reporting()` runs any policy in report mode first. `CryptoRequirement(required_parameters=...)` judges reported facts, such as authn's `active_pepper`, `shared_with` and `kid`. No default changes.
+
 - **A ledger for crypto evidence observed at runtime.** With a policy, `CryptoDepsModule` registers `InMemoryCryptoEvidenceLedger` under `CryptoEvidenceDepKey`, expiring records after `evidence_ttl`; in enforce mode `ensure_evidence()` refuses an operation whose record is absent, expired, unknown or failing.
 
 - **`WiringFinding(exemptable=False)` marks a finding no `Exempt` lifts.** A production posture refuses it even when an exemption names it, and logs that the exemption had no effect. Existing findings stay exemptable.
