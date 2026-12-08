@@ -20956,3 +20956,20 @@ The maintainer accepted every row proposed by Unit 82 on 2026-12-08. They are RF
 34, and RFC 0100 row 59 for D-1158. Row 27 carries D-1154's two corrections: the time recorded is
 the first observed response's, and reading the handshake's own time is P2. D-1156, D-1157 and
 D-1161 proposed no row.
+
+## D-1166 — Correction to RFC 0112 rows 26 and 28, from a review of the acceptance
+
+- **Corrects:** rows 26 and 28 as first written from D-1153 and D-1155. D-1153 and D-1155 stay
+  as written.
+- **Found:**
+  - `probe_handshake` bounds the connect and the handshake by `probe_timeout`, but
+    `socket.create_connection` resolves the name first, with no timeout, so a slow lookup holds
+    the probe's thread past it. `_ReprobeShutdown` stops the loop and waits for probes within
+    one `PROBE_TIMEOUT` from its start, then returns; a probe still running is left to its
+    daemon thread, which the interpreter does not wait for at exit.
+  - `handshake_observation` gives `not_enforced` only for a fresh TLS 1.3 handshake: a resumed
+    one is `not_run`, `not_verified`, and one below TLS 1.3 is `failed` with no limitation.
+- **Built:** no code. Row 26 states both bounds as built, and row 28 names the two exceptions.
+- **Belongs:** a name lookup held to the probe's deadline is P2's, where strict client creation
+  waits for the probe (row 21).
+- **Class:** `drift` in the log's own reasoning, not in the code.
