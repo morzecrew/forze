@@ -137,6 +137,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **A cursor token with a non-ASCII character is refused as an invalid cursor token,** a 422, where a signed one used to fail with a 500.
 
+- **A cached document of a spec with `reject_plaintext` reads from the cache,** where every cache hit used to raise `core.crypto.plaintext_rejected`: a cache body's fields are no longer judged as stored rows.
+
+- **Analytics ingest of a row of another model is sealed under `reject_plaintext`,** instead of refused as plaintext before it is sealed.
+
 ### Security
 
 - **`LocalAsymmetricSigner` refuses an RSA key under 2048 bits,** raising `configuration` when it is built.
