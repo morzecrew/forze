@@ -21293,16 +21293,19 @@ refusal, and two declaration checks. Each now has a test.
     built, after the freeze, from specs the registry does not hold. `*` stands for them.
   - The records ride the registered value, so a module and the `Deps` it builds report alike
     (`_ReportedPlaintextAcceptance` in `execution/crypto/module.py`).
-  - `forze crypto inventory` lists the `plaintext:*` record, and each allowance in force under
-    `exceptions` as `{"kind": "legacy_plaintext", "target": <source>, "expires_at": ...}`. A
-    lapsed allowance is not in force, so it is not listed; it is a startup finding.
+  - `forze crypto inventory` lists the `plaintext:*` record, the declaration's default as
+    `"plaintext": {"default": "tolerate" | "reject"}` (each source's mode, since the freeze cannot
+    name the sources), and each allowance in force under `exceptions` as
+    `{"kind": "legacy_plaintext", "target": <source>, "expires_at": ...}`. A lapsed allowance is
+    not in force, so it is not listed; it is a startup finding.
 - **Evidence:** `test_plaintext_acceptance_wiring.py::TestEvidence`;
-  `test_crypto_inventory.py::test_a_composition_lists_each_component_and_sealed_surface`.
+  `test_crypto_inventory.py::test_a_composition_lists_each_component_and_sealed_surface`,
+  `::test_the_plaintext_default_is_listed_beside_its_allowances`.
 - **Class:** `spec-gap`.
 - **Proposed row:** "The declaration reports `plaintext:*` for every source no allowance names,
   observing `plaintext_refused` exactly under `reject`, and one `plaintext:<source>` per
-  allowance in force, without it. The inventory lists each allowance in force as a
-  `legacy_plaintext` exception. Amends §5.6 'Evidence'."
+  allowance in force, without it. The inventory lists the declaration's default and each
+  allowance in force as a `legacy_plaintext` exception. Amends §5.6 'Evidence'."
 
 ## D-1304 — The plaintext records are judged by every `aead_storage` requirement
 

@@ -285,7 +285,10 @@ def _inventory(
         if frozen.store.exists(PlaintextAcceptanceDepKey)
         else None
     )
-    allowances = acceptance.allow if isinstance(acceptance, PlaintextAcceptance) else ()
+    if not isinstance(acceptance, PlaintextAcceptance):
+        acceptance = None
+
+    allowances = () if acceptance is None else acceptance.allow
 
     policy = (
         frozen.store.get_provider(CryptoPolicyDepKey)
@@ -357,6 +360,8 @@ def _inventory(
         "format": FORMAT,
         "forze_version": __version__,
         "policy": None if policy is None else {"name": policy.name, "mode": policy.mode},
+        # Each source's mode: this default, except where an allowance under ``exceptions`` names it.
+        "plaintext": None if acceptance is None else {"default": acceptance.default},
         # The whole record breaks a tie, so registration order never changes the output.
         "records": sorted(
             unique.values(),

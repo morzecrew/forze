@@ -30,6 +30,8 @@ from forze.application.contracts.crypto import (
     CryptoRequirement,
     DataKey,
     KeyRef,
+    LegacyPlaintext,
+    PlaintextAcceptance,
     StaticKeyDirectory,
     SuiteId,
 )
@@ -437,6 +439,39 @@ def test_legacy_allowances_and_crypto_posture_findings_are_listed(
     ]
     assert {"target": "crypto:tokens", "exemptable": True} in document["posture_findings"]
     assert "planted-owner-free-text" not in json.dumps(document)
+
+
+@pytest.mark.parametrize("default", ["tolerate", "reject"])
+def test_the_plaintext_default_is_listed_beside_its_allowances(
+    monkeypatch: pytest.MonkeyPatch, default: str
+) -> None:
+    allowance = LegacyPlaintext(
+        source="outbox:orders",
+        until=datetime(2099, 1, 1, tzinfo=UTC),
+        owner="planted-owner",
+        reason="planted-reason",
+    )
+    declared = PlaintextAcceptance(default=default, allow=(allowance,))  # type: ignore[arg-type]
+    document = _of(monkeypatch, DepsRegistry.from_modules(_keyring(plaintext=declared)))
+
+    # Every source runs under the default, except one an allowance names.
+    assert document["plaintext"] == {"default": default}
+    assert document["exceptions"] == [
+        {
+            "kind": "legacy_plaintext",
+            "target": "outbox:orders",
+            "expires_at": "2099-01-01T00:00:00Z",
+        }
+    ]
+    assert "planted-owner" not in json.dumps(document)
+
+
+def test_without_a_declaration_the_plaintext_default_is_null(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    document = _of(monkeypatch, _reporting())
+
+    assert document["plaintext"] is None
 
 
 # ....................... #
