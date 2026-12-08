@@ -6,10 +6,15 @@ from typing import Any
 from uuid import UUID
 
 import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
 
 from forze.application.contracts.querying.pagination.cursor_token import (
     _CODEC,
     _KEYSET_V1,
+    CursorBinding,
+    CursorTokenCipher,
+    CursorTokenSigner,
     compare_keyset_sort_values,
     decode_keyset_v1,
     encode_keyset_v1,
@@ -23,6 +28,7 @@ from forze.application.contracts.querying.pagination.cursor_token import (
 from forze.application.contracts.querying.sort_resolution import (
     normalize_sorts_with_id,
 )
+from forze.base.crypto import ChaCha20Poly1305Aead, CryptoPurpose
 from forze.base.exceptions import CoreException, ExceptionKind
 from forze.domain.constants import ID_FIELD
 
@@ -526,8 +532,8 @@ def test_encrypted_cursor_round_trips_and_hides_the_payload() -> None:
         # Encrypted tokens carry the scheme marker and are opaque — the ciphertext holds neither
         # the plaintext payload keys (``score``) nor the boundary value (``4242``), so a boundary
         # sort-key value that isn't in the row projection stays hidden.
-        assert tok.startswith("~")
-        body = _b64url_decode(tok[1:])
+        assert tok.startswith("~2.")
+        body = _b64url_decode(tok[3:])
         assert b"score" not in body
         assert b"4242" not in body
         # Round-trips back to the exact values.
@@ -619,9 +625,9 @@ def test_cipher_supersedes_signer_when_both_are_bound() -> None:
         bind_cursor_cipher(CursorTokenCipher(secret=b"z" * 32)),
     ):
         tok = encode_keyset_v1(sort_keys=["id"], directions=["asc"], values=[3])
-        # The cipher wins: the token is encrypted (not a signed ``payload.hmac``) and verifies.
-        assert tok.startswith("~")
-        assert "." not in tok
+        # The cipher wins: the token is encrypted (not a signed ``2.payload.hmac``) and verifies.
+        assert tok.startswith("~2.")
+        assert "." not in tok[3:]
         assert validate_cursor_token(tok, sort_keys=["id"], directions=["asc"]) == [3]
 
 
@@ -1178,3 +1184,265 @@ def test_decode_rejects_invalid_nulls_placement_value() -> None:
     token = _tampered_token({"k": ["a"], "d": ["asc"], "x": [1], "n": ["middle"]})
     with pytest.raises(CoreException, match="Invalid cursor token"):
         decode_keyset_v1(token)
+
+
+# ----------------------- #
+# Token version 2: HKDF keys, the marker, and the v1 overlap
+
+_MAC_SECRET = b"k" * 32
+_AEAD_SECRET = b"z" * 32
+_BINDING = CursorBinding(spec_name="orders", tenant_id="t1", filter_fingerprint="f")
+
+# Minted by the v1 encoder (forze 0.28.0) under the secrets above with ``_BINDING``, values [5].
+_V1_SIGNED = (
+    "eyJiIjoiejVPRGhyM3Zza2tNLV9sb0E5ZjhBSFNrVnVLZTl0dWJnWEZlOUVnMzBrcyIsImQiOlsiYXNjIl0sImsiOl"
+    "siaWQiXSwibiI6WyJmaXJzdCJdLCJ2IjoxLCJ4IjpbNV19.WFb08nj0hZX3STtq9g2s9Yvyy-ztfGJqLhmryX91D7E"
+)
+_V1_SEALED = (
+    "~SwV0G9YJyqi8TeZWkYDv_3-UScj2XTPQGGwfIW6q_gV5w4h8q6xPskSspa08Ja2YqEYbpyziGpZWayL9ONNJAp4g3X"
+    "RuQmS1M0Vg94ZzGN-gbomREK0N_G6l50fch4_TLtqEw17gj6RVcef9bizbhq-gmGwFvETkkKdt2Ad3VV6UFPH32tTq5K"
+    "oZW5Y85NccK9BNCUznhnG-ifKeX9Goi9KtLp4"
+)
+
+# Minted by the v2 encoder under the same inputs. The signed one was checked against an HMAC
+# computed apart from the module, under the pinned MAC key below.
+_V2_SIGNED = (
+    "2.eyJiIjoiejVPRGhyM3Zza2tNLV9sb0E5ZjhBSFNrVnVLZTl0dWJnWEZlOUVnMzBrcyIsImQiOlsiYXNjIl0sImsi"
+    "OlsiaWQiXSwibiI6WyJmaXJzdCJdLCJ2IjoxLCJ4IjpbNV19.Tpb5TcCUFoCKlgijDmrMDuv2F4aghnAioedQmlx8e_4"
+)
+_V2_SEALED = (
+    "~2.rtMFv_G2zutrjhK7YuRFAuRR4gKdB6oVbekg276iM6S4fV4a_stX5NBHSD7dBjcYpUnIbnGZjWwUUkYT3zDc8DJe9"
+    "RFqnynvo5qz2sPexeYerlLeKRW5WBjgrLoPLAjiJltKrqdM6aPQk0JwojN2fiiNxKjStoIo9o9lsq0rrL2NeAbfIResG"
+    "E0yPrEIq7cX8z3XzfUku6ySBLGWtYFSZ1JUY8k"
+)
+
+
+def _mint(**protection: Any) -> str:
+    return encode_keyset_v1(
+        sort_keys=["id"], directions=["asc"], values=[5], binding=_BINDING, **protection
+    )
+
+
+def _refused(token: str, **protection: Any) -> None:
+    with pytest.raises(CoreException, match="Invalid cursor token") as exc_info:
+        decode_keyset_v1(token, binding=_BINDING, **protection)
+
+    assert exc_info.value.code == "core.validation"
+
+
+@pytest.mark.parametrize("bound", [True, False])
+def test_v2_tokens_round_trip_signed_and_sealed(bound: bool) -> None:
+    binding = _BINDING if bound else None
+    signer = CursorTokenSigner(secret=_MAC_SECRET)
+    cipher = CursorTokenCipher(secret=_AEAD_SECRET)
+
+    signed = encode_keyset_v1(
+        sort_keys=["id"], directions=["asc"], values=[5], signer=signer, binding=binding
+    )
+    sealed = encode_keyset_v1(
+        sort_keys=["id"], directions=["asc"], values=[5], cipher=cipher, binding=binding
+    )
+
+    assert signed.startswith("2.eyJ")
+    assert sealed.startswith("~2.")
+    assert decode_keyset_v1(signed, signer=signer, binding=binding)[3] == [5]
+    assert decode_keyset_v1(sealed, cipher=cipher, binding=binding)[3] == [5]
+
+
+def test_the_signed_hmac_covers_the_marker() -> None:
+    signer = CursorTokenSigner(secret=_MAC_SECRET)
+    signed, _, signature = _mint(signer=signer).rpartition(".")
+
+    assert signer.verify(signed, signature)
+    assert not signer.verify(signed.removeprefix("2."), signature)
+
+
+def test_a_v2_token_with_its_marker_stripped_is_refused() -> None:
+    signer = CursorTokenSigner(secret=_MAC_SECRET)
+    cipher = CursorTokenCipher(secret=_AEAD_SECRET)
+
+    _refused(_mint(signer=signer).removeprefix("2."), signer=signer)
+    _refused("~" + _mint(cipher=cipher).removeprefix("~2."), cipher=cipher)
+
+
+def test_a_marker_over_a_v1_body_is_refused() -> None:
+    signer = CursorTokenSigner(secret=_MAC_SECRET)
+    cipher = CursorTokenCipher(secret=_AEAD_SECRET)
+
+    _refused("2." + _V1_SIGNED, signer=signer)
+    _refused("~2." + _V1_SEALED.removeprefix("~"), cipher=cipher)
+
+
+def test_a_token_of_one_protection_is_refused_by_the_other() -> None:
+    signer = CursorTokenSigner(secret=_MAC_SECRET)
+    cipher = CursorTokenCipher(secret=_AEAD_SECRET)
+
+    _refused(_mint(cipher=cipher), signer=signer)
+    _refused(_V1_SEALED, signer=signer)
+    _refused(_mint(signer=signer), cipher=cipher)
+    _refused(_V1_SIGNED, cipher=cipher)
+
+
+def test_another_version_marker_is_refused() -> None:
+    signer = CursorTokenSigner(secret=_MAC_SECRET)
+    cipher = CursorTokenCipher(secret=_AEAD_SECRET)
+
+    _refused("3." + _mint(signer=signer).removeprefix("2."), signer=signer)
+    _refused("~3." + _mint(cipher=cipher).removeprefix("~2."), cipher=cipher)
+    _refused("2." + signer.sign("2."), signer=signer)
+
+    # Valid JSON under a valid v1 HMAC, but not beginning ``eyJ``: no v1 token looks like that.
+    import base64
+    import hashlib
+    import hmac
+
+    body = base64.urlsafe_b64encode(b' {"v":1,"k":["id"],"d":["asc"],"x":[5]}').decode()
+    mac = hmac.new(_MAC_SECRET, body.encode(), hashlib.sha256).digest()
+    token = body + "." + base64.urlsafe_b64encode(mac).rstrip(b"=").decode()
+
+    assert not token.startswith("eyJ")
+
+    with pytest.raises(CoreException, match="Invalid cursor token"):
+        decode_keyset_v1(token, signer=signer)
+
+
+def test_a_v1_token_opens_only_while_accept_v1_is_on() -> None:
+    assert decode_keyset_v1(
+        _V1_SIGNED, signer=CursorTokenSigner(secret=_MAC_SECRET), binding=_BINDING
+    )[3] == [5]
+    assert decode_keyset_v1(
+        _V1_SEALED, cipher=CursorTokenCipher(secret=_AEAD_SECRET), binding=_BINDING
+    )[3] == [5]
+
+    _refused(_V1_SIGNED, signer=CursorTokenSigner(secret=_MAC_SECRET, accept_v1=False))
+    _refused(_V1_SEALED, cipher=CursorTokenCipher(secret=_AEAD_SECRET, accept_v1=False))
+
+
+def test_open_and_verify_refuse_v1_even_while_accept_v1_is_on() -> None:
+    signer = CursorTokenSigner(secret=_MAC_SECRET)
+    cipher = CursorTokenCipher(secret=_AEAD_SECRET)
+    payload, _, signature = _V1_SIGNED.rpartition(".")
+
+    assert signer.accept_v1 and cipher.accept_v1
+    assert not signer.verify(payload, signature)
+
+    with pytest.raises(CoreException, match="Invalid cursor token"):
+        cipher.open(_V1_SEALED.removeprefix("~"))
+
+
+def test_the_v2_keys_are_separate_and_pinned() -> None:
+    secret = b"s" * 32
+    signer = CursorTokenSigner(secret=secret)
+    gcm = CursorTokenCipher(secret=secret)
+    chacha = CursorTokenCipher(secret=secret, aead=ChaCha20Poly1305Aead())
+    keys = [secret, signer._key, gcm._key, chacha._key, gcm._v1_key]
+
+    assert len(set(keys)) == len(keys)
+    assert all(len(key) == 32 for key in keys[1:])
+
+    # HKDF-SHA256 (RFC 5869), salt ``forze.cursor.v2``, info ``forze.cursor.v2|<label>``,
+    # computed apart from the module. A change here invalidates every v2 token in flight.
+    assert CursorTokenSigner(secret=_MAC_SECRET)._key.hex() == (
+        "78c204e43417bf976d4daadf8f827fe00223b38d24497a823fcd03a4c318d735"
+    )
+    assert CursorTokenCipher(secret=_AEAD_SECRET)._key.hex() == (
+        "065d80ee1e420a1fb1654cabebbd71303339ff869c6fcb5bb6eb4e6e79f473af"
+    )
+    assert CursorTokenCipher(secret=_AEAD_SECRET, aead=ChaCha20Poly1305Aead())._key.hex() == (
+        "698007b00f6905e5e16d7ff5cfcfba2e07331e2089736233b7c612d4aa62fe5c"
+    )
+
+
+def test_a_pinned_v2_token_keeps_opening() -> None:
+    # The whole format — key, marker, associated data, payload — so no part drifts unnoticed.
+    signer = CursorTokenSigner(secret=_MAC_SECRET, accept_v1=False)
+    cipher = CursorTokenCipher(secret=_AEAD_SECRET, accept_v1=False)
+
+    assert _mint(signer=signer) == _V2_SIGNED
+    assert decode_keyset_v1(_V2_SIGNED, signer=signer, binding=_BINDING)[3] == [5]
+    assert decode_keyset_v1(_V2_SEALED, cipher=cipher, binding=_BINDING)[3] == [5]
+
+
+def test_accept_v1_takes_only_a_bool() -> None:
+    with pytest.raises(TypeError):
+        CursorTokenSigner(secret=_MAC_SECRET, accept_v1="off")  # type: ignore[arg-type]
+
+    with pytest.raises(TypeError):
+        CursorTokenCipher(secret=_AEAD_SECRET, accept_v1=0)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("accept_v1", [True, False])
+def test_each_reports_its_version_algorithm_and_overlap(accept_v1: bool) -> None:
+    switch = "on" if accept_v1 else "off"
+    (signed,) = CursorTokenSigner(secret=_MAC_SECRET, accept_v1=accept_v1).crypto_evidence()
+    (sealed,) = CursorTokenCipher(secret=_AEAD_SECRET, accept_v1=accept_v1).crypto_evidence()
+    (chacha,) = CursorTokenCipher(
+        secret=_AEAD_SECRET, aead=ChaCha20Poly1305Aead(), accept_v1=accept_v1
+    ).crypto_evidence()
+
+    assert (signed.component, signed.purpose, signed.implementation) == (
+        "cursor_token_signer",
+        CryptoPurpose.MAC,
+        "CursorTokenSigner",
+    )
+    assert (sealed.component, sealed.purpose, sealed.implementation) == (
+        "cursor_token_cipher",
+        CryptoPurpose.AEAD_STORAGE,
+        "CursorTokenCipher",
+    )
+    # The whole parameter map is pinned, so no key or secret can ride along in it.
+    assert dict(signed.parameters) == {
+        "version": 2,
+        "algorithm": "hmac-sha256",
+        "accept_v1": switch,
+    }
+    assert dict(sealed.parameters) == {
+        "version": 2,
+        "algorithm": "aes-256-gcm",
+        "accept_v1": switch,
+    }
+    assert chacha.parameters["algorithm"] == "chacha20-poly1305"
+
+
+def test_a_non_ascii_token_is_refused_not_a_500() -> None:
+    _refused("eyJ.é", signer=CursorTokenSigner(secret=_MAC_SECRET))
+    _refused("2.eyJ.é", signer=CursorTokenSigner(secret=_MAC_SECRET))
+    _refused("~2.é", cipher=CursorTokenCipher(secret=_AEAD_SECRET))
+
+
+_PROTECTIONS = (
+    {"signer": CursorTokenSigner(secret=_MAC_SECRET)},
+    {"signer": CursorTokenSigner(secret=_MAC_SECRET, accept_v1=False)},
+    {"cipher": CursorTokenCipher(secret=_AEAD_SECRET)},
+    {"cipher": CursorTokenCipher(secret=_AEAD_SECRET, accept_v1=False)},
+)
+
+_PREFIXES = st.sampled_from(["", "~", "~2", "~2.", "2", "2.", "2.eyJ", "eyJ", "~eyJ", "~2.eyJ"])
+
+
+def _authenticated(junk: str, protection: dict[str, Any]) -> str:
+    """*junk* under a valid MAC or seal, so the parser past the key check is fuzzed too."""
+
+    if "cipher" in protection:
+        return "~2." + protection["cipher"].seal(junk)
+
+    return f"2.{junk}." + protection["signer"].sign(f"2.{junk}")
+
+
+@settings(max_examples=300, deadline=None)
+@given(
+    protection=st.sampled_from(_PROTECTIONS),
+    prefix=_PREFIXES,
+    junk=st.text(max_size=64),
+    authenticate=st.booleans(),
+)
+def test_decode_raises_only_validation_for_any_string(
+    protection: dict[str, Any], prefix: str, junk: str, authenticate: bool
+) -> None:
+    token = _authenticated(prefix + junk, protection) if authenticate else prefix + junk
+
+    try:
+        decode_keyset_v1(token, binding=_BINDING, **protection)
+
+    except CoreException as e:
+        assert e.code == "core.validation"

@@ -99,20 +99,20 @@ path = "src/forze/application/contracts/querying/pagination/cursor_token.py"
 function = "CursorTokenCipher"
 primitives = ["hashlib.sha256"]
 purpose = "kdf"
-algorithm = "SHA-256(secret || 'forze.cursor.token.aead-key')"
+algorithm = "SHA-256(secret || 'forze.cursor.token.aead-key'), the v1 key"
 strength = "256-bit key from a secret of at least 32 bytes"
 protocol_fixed = false
 findings = ["hash-as-kdf"]
 owner = "RFC 0115"
-note = "Key derived once per cipher; the signer uses the raw secret."
+note = "Derived once per cipher; decode reads it only while accept_v1 is on. The v2 key is _derive_v2_key's."
 
 [[site]]
 path = "src/forze/application/contracts/querying/pagination/cursor_token.py"
 function = "CursorTokenSigner.sign"
 primitives = ["hashlib.sha256", "hmac.new"]
 purpose = "mac"
-algorithm = "HMAC-SHA256 over the encoded payload"
-strength = "the raw secret, at least 32 bytes"
+algorithm = "HMAC-SHA256 over the '2.' marker and the encoded payload"
+strength = "32-byte HKDF-SHA256 key from a secret of at least 32 bytes"
 protocol_fixed = false
 owner = "forze"
 
@@ -122,9 +122,31 @@ function = "CursorTokenSigner.verify"
 primitives = ["hmac.compare_digest"]
 purpose = "mac"
 algorithm = "constant-time compare of HMAC-SHA256 tags"
-strength = "the raw secret, at least 32 bytes"
+strength = "32-byte HKDF-SHA256 key from a secret of at least 32 bytes"
 protocol_fixed = false
 owner = "forze"
+
+[[site]]
+path = "src/forze/application/contracts/querying/pagination/cursor_token.py"
+function = "CursorTokenSigner._verify_v1"
+primitives = ["hashlib.sha256", "hmac.compare_digest", "hmac.new"]
+purpose = "mac"
+algorithm = "HMAC-SHA256 over a v1 token's encoded payload, constant-time compare"
+strength = "the raw secret, at least 32 bytes"
+protocol_fixed = false
+owner = "RFC 0115"
+note = "Decode calls it only while accept_v1 is on; it goes with the v1 branch."
+
+[[site]]
+path = "src/forze/application/contracts/querying/pagination/cursor_token.py"
+function = "_derive_v2_key"
+primitives = ["cryptography.hazmat.primitives.hashes.SHA256", "cryptography.hazmat.primitives.kdf.hkdf.HKDF"]
+purpose = "kdf"
+algorithm = "HKDF-SHA256, salt 'forze.cursor.v2', info 'forze.cursor.v2|mac|hmac-sha256' or 'forze.cursor.v2|aead|<algorithm>', L=32"
+strength = "32-byte key from a secret of at least 32 bytes"
+protocol_fixed = false
+owner = "forze"
+note = "Once per signer and cipher, at construction; the labels are pinned by test vectors."
 
 [[site]]
 path = "src/forze/application/contracts/querying/pagination/cursor_token.py"

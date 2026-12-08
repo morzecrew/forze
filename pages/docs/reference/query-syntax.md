@@ -205,8 +205,8 @@ Meilisearch, and search cursors on Postgres) support only that default and rejec
 explicit override. For
 [cursor pagination](../data-events/reading-data.md) directions may be mixed — each
 key seeks in its own direction — and an `id` tie-breaker is appended automatically.
-Cursor tokens can be HMAC-signed (`<payload>.<hmac>`) or AEAD-encrypted (a leading
-`~`) — see [Cursor tokens](../identity-tenancy-enc/cursor-tokens.md).
+Cursor tokens can be HMAC-signed (`2.<payload>.<hmac>`) or AEAD-encrypted (a leading
+`~2.`) — see [Cursor tokens](../identity-tenancy-enc/cursor-tokens.md).
 
 ## Aggregates
 

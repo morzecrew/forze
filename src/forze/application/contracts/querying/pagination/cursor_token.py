@@ -14,12 +14,15 @@ from enum import Enum, auto
 from typing import Any, cast
 
 import attrs
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 from forze.base.codecs import B64UrlJsonCodec
-from forze.base.crypto import Aead, AesGcmAead
+from forze.base.crypto import Aead, AesGcmAead, CryptoPurpose
 from forze.base.exceptions import CoreException, exc
 from forze.base.primitives.runtime import ScopeFallback
 
+from ...crypto import CryptoEvidence
 from ..internal.canonical import canonical_sort_key
 
 # ----------------------- #
@@ -55,31 +58,133 @@ def _b64url_decode(s: str) -> bytes:
 
 # ....................... #
 
+_V2_MARKER = "2."
+"""Leading marker of a v2 token, before the payload (signed) or after ``~`` (sealed). Neither
+v1 form can start with it: a v1 sealed body is pure base64url, and a v1 signed payload is
+base64url JSON, which begins ``eyJ``."""
+
+_V1_SIGNED_START = "eyJ"
+"""How every v1 signed token begins: the base64url of ``{"``."""
+
+_CURSOR_V2_SALT = b"forze.cursor.v2"
+"""Fixed, non-secret HKDF salt for the v2 keys. Changing it invalidates every v2 token."""
+
+_CURSOR_V2_INFO = b"forze.cursor.v2|"
+"""Prefix of each v2 key's HKDF info label. Changing it invalidates every v2 token."""
+
+
+def _derive_v2_key(secret: bytes, label: bytes) -> bytes:
+    """The 32-byte v2 key for one use of *secret*: HKDF-SHA256 under the fixed salt, with the
+    info ``forze.cursor.v2|<label>``."""
+
+    return HKDF(
+        algorithm=hashes.SHA256(),
+        length=32,
+        salt=_CURSOR_V2_SALT,
+        info=_CURSOR_V2_INFO + label,
+    ).derive(secret)
+
+
+def _token_evidence(
+    component: str,
+    purpose: CryptoPurpose,
+    implementation: str,
+    algorithm: str,
+    accept_v1: bool,
+) -> tuple[CryptoEvidence, ...]:
+    """The one record a cursor signer or cipher reports: its token version, its algorithm and
+    whether it still reads v1 tokens, read from configuration alone."""
+
+    return (
+        CryptoEvidence(
+            component=component,
+            purpose=purpose,
+            implementation=implementation,
+            parameters={
+                "version": 2,
+                "algorithm": algorithm,
+                "accept_v1": "on" if accept_v1 else "off",
+            },
+        ),
+    )
+
+
+# ....................... #
+
 
 @attrs.define(frozen=True, slots=True, kw_only=True)
 class CursorTokenSigner:
     """HMAC-SHA256 signer for opaque keyset cursor tokens — tamper-evidence, not secrecy.
 
-    A signed token is ``<base64url payload>.<base64url hmac>``. Signing makes a client unable
-    to forge keyset values (and, once the token carries a context binding, unable to replay it
-    against a different query) — verification is constant-time. It does **not** hide the
-    payload: the base64-JSON stays readable, so confidentiality (hiding boundary sort-key
-    values) would need a separate AEAD layer.
+    A signed token is ``2.<base64url payload>.<base64url hmac>``, and the HMAC covers the
+    ``2.`` marker with the payload, so the version cannot be changed without failing
+    verification. The MAC key is derived once, at construction, from :attr:`secret` by
+    HKDF-SHA256 (salt ``forze.cursor.v2``, info ``forze.cursor.v2|mac|hmac-sha256``), so a
+    signer and a :class:`CursorTokenCipher` given one secret hold unrelated keys.
+
+    Signing makes a client unable to forge keyset values (and, once the token carries a context
+    binding, unable to replay it against a different query) — verification is constant-time.
+    It does **not** hide the payload: the base64-JSON stays readable, so confidentiality
+    (hiding boundary sort-key values) would need a separate AEAD layer.
+
+    While :attr:`accept_v1` is on, :func:`decode_keyset_v1` also accepts a v1 token,
+    ``<payload>.<hmac>`` under the raw secret. :meth:`sign` and :meth:`verify` see no marker,
+    so they use the v2 key only.
     """
 
     secret: bytes = attrs.field(repr=False, validator=attrs.validators.min_len(32))
-    """HMAC key; at least 32 bytes."""
+    """Root secret; at least 32 bytes."""
+
+    accept_v1: bool = attrs.field(default=True, validator=attrs.validators.instance_of(bool))
+    """Whether decode still accepts a v1 token, signed under the raw secret. On by default in
+    this release, off by default in the next minor, removed in the release after."""
+
+    _key: bytes = attrs.field(
+        init=False,
+        repr=False,
+        default=attrs.Factory(
+            lambda self: _derive_v2_key(self.secret, b"mac|hmac-sha256"),
+            takes_self=True,
+        ),
+    )
+    """The 32-byte v2 MAC key, derived once from :attr:`secret`."""
 
     def sign(self, message: str) -> str:
-        """Return the unpadded base64url HMAC-SHA256 of *message* (the encoded payload)."""
+        """Return the unpadded base64url HMAC-SHA256 of *message* under the v2 MAC key.
 
-        mac = hmac.new(self.secret, message.encode("utf-8"), hashlib.sha256).digest()
+        :param message: The signed text: the ``2.`` marker and the encoded payload.
+        :returns: The signature.
+        """
+
+        mac = hmac.new(self._key, message.encode("utf-8"), hashlib.sha256).digest()
         return _b64url_nopad(mac)
 
     def verify(self, message: str, signature: str) -> bool:
-        """Constant-time check that *signature* is a valid HMAC of *message*."""
+        """Constant-time check that *signature* is a valid v2 HMAC of *message*.
+
+        A v1 signature, made under the raw secret, fails here whatever :attr:`accept_v1` says.
+        """
 
         return hmac.compare_digest(self.sign(message), signature)
+
+    def _verify_v1(self, message: str, signature: str) -> bool:
+        """Constant-time check of a v1 signature, an HMAC under the raw secret. Decode calls it
+        only while :attr:`accept_v1` is on."""
+
+        mac = hmac.new(self.secret, message.encode("utf-8"), hashlib.sha256).digest()
+        return hmac.compare_digest(_b64url_nopad(mac), signature)
+
+    def crypto_evidence(self) -> tuple[CryptoEvidence, ...]:
+        """One ``mac`` record, ``cursor_token_signer``: token version 2, ``hmac-sha256``, and
+        whether v1 tokens are still accepted. No secret material."""
+
+        return _token_evidence(
+            "cursor_token_signer",
+            CryptoPurpose.MAC,
+            type(self).__qualname__,
+            "hmac-sha256",
+            self.accept_v1,
+        )
 
 
 # ....................... #
@@ -91,10 +196,13 @@ distinct from the signature separator, so decode tells an encrypted token from a
 plaintext one at a glance (a plaintext base64url payload never starts with it)."""
 
 _CURSOR_CIPHER_AAD = b"forze.cursor.token.v1"
-"""Fixed associated data domain-separating cursor-token AEAD from any other use of the key."""
+"""Fixed associated data of a v1 sealed token, read only while ``accept_v1`` is on."""
+
+_CURSOR_V2_AAD = b"forze.cursor.token.v2"
+"""Fixed associated data of a v2 sealed token."""
 
 _CURSOR_KEY_INFO = b"forze.cursor.token.aead-key"
-"""Domain-separation label for deriving the AES key from the configured secret."""
+"""Domain-separation label of the v1 key, ``SHA-256(secret || label)``."""
 
 _NONCE_LEN = 12
 """GCM / ChaCha20-Poly1305 nonce length (see :mod:`forze.base.crypto`)."""
@@ -104,27 +212,48 @@ _NONCE_LEN = 12
 class CursorTokenCipher:
     """AEAD sealer for keyset cursor tokens — confidentiality **and** integrity.
 
-    An encrypted token is ``~<base64url(nonce || ciphertext+tag)>``: the whole keyset payload
+    An encrypted token is ``~2.<base64url(nonce || ciphertext+tag)>``: the whole keyset payload
     (sort keys, boundary values, and any context binding) is hidden, so a client can't read the
     boundary sort-key values — which may not appear in the row projection — or introspect the
     cursor internals. The AEAD tag authenticates too, so an encrypted token needs no separate
     HMAC: a cipher **supersedes** a :class:`CursorTokenSigner` when both are configured.
 
-    The AES-256 key is derived from *secret* (like the signer's), so this is a static-secret
-    cipher, not a KMS-backed one; rotating the secret invalidates in-flight cursors (they 422
-    once and the client restarts). Defaults to AES-256-GCM via :mod:`forze.base.crypto`, whose
-    nonce is a fresh CSPRNG draw (:func:`~forze.base.primitives.secure_random_bytes`), random
-    even under a seeded simulation.
+    The key is derived once, at construction, from :attr:`secret` by HKDF-SHA256 (salt
+    ``forze.cursor.v2``, info ``forze.cursor.v2|aead|<algorithm>``, the AEAD's
+    :attr:`~forze.base.crypto.Aead.algorithm`), so switching the AEAD under one secret changes
+    the key too. This is a static-secret cipher, not a KMS-backed one; rotating the secret
+    invalidates in-flight cursors (they 422 once and the client restarts). Defaults to
+    AES-256-GCM via :mod:`forze.base.crypto`, whose nonce is a fresh 96-bit CSPRNG draw
+    (:func:`~forze.base.primitives.secure_random_bytes`) per seal, random even under a seeded
+    simulation.
+
+    While :attr:`accept_v1` is on, :func:`decode_keyset_v1` also opens a v1 token, ``~`` and a
+    body sealed under ``SHA-256(secret || "forze.cursor.token.aead-key")``. :meth:`seal` and
+    :meth:`open` see no marker, so they use the v2 key only.
     """
 
     secret: bytes = attrs.field(repr=False, validator=attrs.validators.min_len(32))
-    """Root secret; at least 32 bytes. The AES-256 key is derived from it by domain-separated
-    SHA-256, so the secret need not itself be exactly 32 bytes."""
+    """Root secret; at least 32 bytes. HKDF derives the 32-byte key from it, so the secret need
+    not itself be exactly 32 bytes."""
 
     aead: Aead = attrs.field(factory=AesGcmAead, repr=False)
     """AEAD primitive (default AES-256-GCM); swap for ChaCha20-Poly1305 on non-AES-NI hosts."""
 
+    accept_v1: bool = attrs.field(default=True, validator=attrs.validators.instance_of(bool))
+    """Whether decode still opens a v1 token, sealed under the SHA-256 key. On by default in
+    this release, off by default in the next minor, removed in the release after."""
+
     _key: bytes = attrs.field(
+        init=False,
+        repr=False,
+        default=attrs.Factory(
+            lambda self: _derive_v2_key(self.secret, b"aead|" + self.aead.algorithm.encode()),
+            takes_self=True,
+        ),
+    )
+    """The 32-byte v2 key, derived once from :attr:`secret` and the AEAD's algorithm."""
+
+    _v1_key: bytes = attrs.field(
         init=False,
         repr=False,
         default=attrs.Factory(
@@ -132,21 +261,35 @@ class CursorTokenCipher:
             takes_self=True,
         ),
     )
-    """The 32-byte AES-256 key, derived once from :attr:`secret` (domain-separated SHA-256)."""
+    """The 32-byte v1 key, derived once from :attr:`secret`; decode reads it only while
+    :attr:`accept_v1` is on."""
 
     def seal(self, plaintext: str) -> str:
-        """Encrypt *plaintext* (the encoded keyset payload) into a token body (no prefix)."""
+        """Encrypt *plaintext* (the encoded keyset payload) under the v2 key into a token body
+        (no marker)."""
 
         nonce, ciphertext = self.aead.seal(
             key=self._key,
             plaintext=plaintext.encode("utf-8"),
-            aad=_CURSOR_CIPHER_AAD,
+            aad=_CURSOR_V2_AAD,
         )
         return _b64url_nopad(nonce + ciphertext)
 
     def open(self, body: str) -> str:
-        """Decrypt a token body from :meth:`seal`; tampered / foreign -> ``validation`` error."""
+        """Decrypt a token body from :meth:`seal`.
 
+        :raises CoreException: ``validation`` for a tampered or foreign body, a v1 body
+            included, whatever :attr:`accept_v1` says.
+        """
+
+        return self._open(body, self._key, _CURSOR_V2_AAD)
+
+    def _open_v1(self, body: str) -> str:
+        """Decrypt a v1 token body. Decode calls it only while :attr:`accept_v1` is on."""
+
+        return self._open(body, self._v1_key, _CURSOR_CIPHER_AAD)
+
+    def _open(self, body: str, key: bytes, aad: bytes) -> str:
         try:
             raw = _b64url_decode(body)
 
@@ -158,10 +301,10 @@ class CursorTokenCipher:
 
         try:
             plaintext = self.aead.open(
-                key=self._key,
+                key=key,
                 nonce=raw[:_NONCE_LEN],
                 ciphertext=raw[_NONCE_LEN:],
-                aad=_CURSOR_CIPHER_AAD,
+                aad=aad,
             )
 
         except CoreException as e:
@@ -170,6 +313,18 @@ class CursorTokenCipher:
             raise exc.validation("Invalid cursor token") from e
 
         return plaintext.decode("utf-8")
+
+    def crypto_evidence(self) -> tuple[CryptoEvidence, ...]:
+        """One ``aead_storage`` record, ``cursor_token_cipher``: token version 2, the AEAD's
+        algorithm, and whether v1 tokens are still accepted. No secret material."""
+
+        return _token_evidence(
+            "cursor_token_cipher",
+            CryptoPurpose.AEAD_STORAGE,
+            type(self).__qualname__,
+            self.aead.algorithm.lower(),
+            self.accept_v1,
+        )
 
 
 # ....................... #
@@ -907,13 +1062,15 @@ def encode_keyset_v1(
     # A cipher supersedes a signer: AEAD authenticates, so the sealed token needs no HMAC and
     # the whole payload (values + binding) is hidden.
     if cipher is not None:
-        return f"{_ENC_PREFIX}{cipher.seal(encoded)}"
+        return f"{_ENC_PREFIX}{_V2_MARKER}{cipher.seal(encoded)}"
 
     if signer is None:
         return encoded
 
-    # Append the HMAC of the encoded payload; ``decode_keyset_v1`` verifies it before parsing.
-    return f"{encoded}{_SIGNATURE_SEP}{signer.sign(encoded)}"
+    # The HMAC covers the marker with the payload; ``decode_keyset_v1`` verifies it before
+    # parsing.
+    signed = f"{_V2_MARKER}{encoded}"
+    return f"{signed}{_SIGNATURE_SEP}{signer.sign(signed)}"
 
 
 # ....................... #
@@ -953,6 +1110,11 @@ def decode_keyset_v1(
     cutover, so enabling protection invalidates cursors minted without it (they 422 once and the
     client restarts pagination).
 
+    The marker before the payload picks exactly one key: ``~2.`` opens under the cipher's v2
+    key and ``2.`` verifies under the signer's. A v1 token, ``~`` and a body or a payload
+    beginning ``eyJ``, is read under the v1 key only while the cipher's or signer's
+    ``accept_v1`` is on. Anything else is refused.
+
     When *binding* is also given, the token's embedded binding digest must equal the current
     query's (spec, tenant, filter) — a valid cursor replayed against a different query is
     rejected. The digest is authenticated, so this check only runs under a signer or cipher.
@@ -963,20 +1125,39 @@ def decode_keyset_v1(
     cipher = _effective_cipher(cipher)
     signer = None if cipher is not None else _effective_signer(signer)
 
+    # Every token forze mints is ASCII; ``hmac.compare_digest`` raises ``TypeError`` on a
+    # non-ASCII string, which would surface as a 500.
+    if not token.isascii():
+        raise exc.validation("Invalid cursor token")
+
     if cipher is not None:
         # Hard cutover: with a cipher configured, only an encrypted token is acceptable.
-        if not token.startswith(_ENC_PREFIX):
-            raise exc.validation("Invalid cursor token")
+        if token.startswith(_ENC_PREFIX + _V2_MARKER):
+            token = cipher.open(token[len(_ENC_PREFIX + _V2_MARKER) :])
 
-        token = cipher.open(token[len(_ENC_PREFIX) :])
+        elif token.startswith(_ENC_PREFIX) and cipher.accept_v1:
+            token = cipher._open_v1(token[len(_ENC_PREFIX) :])  # pyright: ignore[reportPrivateUsage]
+
+        else:
+            raise exc.validation("Invalid cursor token")
 
     elif signer is not None:
-        encoded, sep, signature = token.rpartition(_SIGNATURE_SEP)
+        signed, sep, signature = token.rpartition(_SIGNATURE_SEP)
 
-        if not sep or not signer.verify(encoded, signature):
+        if token.startswith(_V2_MARKER):
+            valid = signer.verify(signed, signature)
+            signed = signed[len(_V2_MARKER) :]
+
+        elif token.startswith(_V1_SIGNED_START) and signer.accept_v1:
+            valid = signer._verify_v1(signed, signature)  # pyright: ignore[reportPrivateUsage]
+
+        else:
+            valid = False
+
+        if not sep or not valid:
             raise exc.validation("Invalid cursor token")
 
-        token = encoded
+        token = signed
 
     try:
         data: Any = _CODEC.loads(token)
