@@ -590,8 +590,8 @@ that tenant in the logs: rename it first. The counters carry only the plane, suc
 | Rotating credentials | the next write seals a grant: a rotation on use, or a `put`. An idle grant is never rewritten | once `due_for_refresh`, looking back to when every writer sealed, lists no live grant in any tenant; `CredentialSweeper` refreshes what it lists. Never a rotation period alone |
 
 A sweep reads through the decoder it rewrites for, so it must finish **before** its source
-moves to `reject`, or it refuses the rows it came to rewrite. `forze.crypto.legacy_reads` at
-zero for a plane, and a clean verify for a surface, say it is time.
+moves to `reject`, or it refuses the rows it came to rewrite. `forze.crypto.legacy_reads` no
+longer rising for a plane, and a clean verify for a surface, say it is time.
 
 ## Declaring a minimum
 
