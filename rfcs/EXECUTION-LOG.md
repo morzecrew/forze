@@ -20454,6 +20454,26 @@ The maintainer accepted every row proposed by Unit 81 on 2026-12-08. They are RF
 D-1112 for D-1110, D-1118 for D-1109, and D-1121 for D-1106 and D-1115. Rows 35 and 36 record
 D-1119 and D-1120, which nothing in P1 builds. D-1111, D-1114 and D-1116 proposed no row.
 
+## D-1122 — Correction to RFC 0105 rows 33 and 34, from a review of the acceptance
+
+- **Corrects:** rows 33 and 34 as first written from D-1117 and D-1118. D-1117 and D-1118 stay
+  as written.
+- **Found:**
+  - `verify_objects` reads a replaced object once more from a fresh head and lists it in
+    `unread` only when it is replaced again; a second read that succeeds is counted and its
+    census merged. Row 33 read as listing every replaced object.
+  - `SeriesEngine.append` runs `_compact` after it stores a round and keeps no report
+    (`engine.py:336`), so a compaction there can quarantine a row that no returned report
+    counts. D-1118's "every `compact` and `reencrypt` report since the series began" cannot be
+    gathered, and `SeriesAdminPort` has no way to list the quarantine.
+- **Built:** no code. Row 33 states the second read. Row 34 says no report history proves the
+  quarantine empty until the admin port can list it.
+- **Belongs:** a quarantine listing on `SeriesAdminPort`, with the read-all-rows path row 34
+  already waits for. The encryption page's series paragraph gives D-1118's instruction and has
+  the same gap; that is a docs follow-up.
+- **Class:** `drift` in the log's own reasoning for row 33, not in the code; `discovery` for
+  row 34.
+
 ---
 
 # Unit 82 · RFC 0112 P1 — key-exchange evidence per transport leg, in report mode (#1137)
