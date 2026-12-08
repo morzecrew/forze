@@ -21149,9 +21149,9 @@ to 12, for D-1200, D-1201 and D-1203; row 12 amends row 4. D-1202 proposed no ro
 
 ---
 
-# Unit 87 · RFC 0108 P1 — a declared security floor, checked when the crypto module is built (#PR)
+# Unit 87 · RFC 0108 P1 — a declared security floor, checked when the crypto module is built (#1142)
 
-Branch `feature/rfc0108-p1`, from `main` at `902889855`. This is §12's P1, one PR:
+Branch `feature/rfc0108-p1`, PR #1142, from `main` at `902889855`. This is §12's P1, one PR:
 
 - `CryptoDepsModule(security_floor=N)`, an `int` defaulting to `0`;
 - the check: building the module raises `configuration` `core.crypto.policy_below_floor` when the
