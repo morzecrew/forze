@@ -63,8 +63,12 @@ class KafkaClient(KafkaClientPort):
     __consumers: dict[_ConsumerKey, AIOKafkaConsumer] = attrs.field(factory=dict, init=False)
     __consumer_lock: asyncio.Lock = attrs.field(factory=asyncio.Lock, init=False)
     __lifecycle: GuardedLifecycle = attrs.field(factory=GuardedLifecycle, init=False)
+    __opened: TransportLeg | None = attrs.field(default=None, init=False)
+    """The leg admitted when the client opened; each later guard's leg derives from it."""
+    __ca_file: str | None = attrs.field(default=None, init=False)
+    """The CA file of the policy the open client's context was built with."""
     __leg: TransportLeg | None = attrs.field(default=None, init=False)
-    """The leg admitted when the client opened, judged again before each consumer connects."""
+    """The leg judged again, under the latest guard, before each consumer connects."""
     __guard: TransportGuard = attrs.field(default=DEFAULT_TRANSPORT_GUARD, init=False)
     """The latest guard :meth:`initialize` brought, which judges each consumer's leg."""
 
@@ -89,7 +93,7 @@ class KafkaClient(KafkaClientPort):
         :param config: Client configuration.
         :param transport_guard: The guard the leg is admitted with; ``None`` reports and never
             refuses. On an open client it judges the leg the client opened, and the call raises
-            where it refuses that leg; otherwise it judges the client's consumers from then on.
+            where it refuses that leg; either way it judges the client's consumers from then on.
         :param transport_target: The target the leg is judged under.
         :raises CoreException: ``configuration``, code ``core.transport.refused``, when the
             guard refuses the leg; or when the CA file cannot be loaded.
@@ -104,7 +108,8 @@ class KafkaClient(KafkaClientPort):
                 bootstrap_servers, config, target=transport_target, policy=guard.policy
             )
             guard.admit(leg)
-            self.__leg, self.__guard = leg, guard
+            self.__opened = self.__leg = leg
+            self.__guard, self.__ca_file = guard, guard.policy.ca_file
             opened = True
 
             self.__bootstrap = bootstrap_servers
@@ -148,17 +153,18 @@ class KafkaClient(KafkaClientPort):
         )
 
         # Opened by an earlier call: a guard this one brings judges the open leg too.
-        if not opened and transport_guard is not None and self.__leg is not None:
+        if not opened and transport_guard is not None and self.__opened is not None:
             # A probe under this guard trusts its policy's CA file, not the one the open client's
             # context was built with, so it measures that client only where the two agree.
-            anchored = transport_guard.policy.ca_file == self.__guard.policy.ca_file
+            anchored = transport_guard.policy.ca_file == self.__ca_file
             leg = attrs.evolve(
-                self.__leg,
+                self.__opened,
                 target=transport_target,
-                accepts_context=self.__leg.accepts_context and anchored,
+                accepts_context=self.__opened.accepts_context and anchored,
             )
-            transport_guard.admit(leg)
+            # Bound before it judges: a guard that refuses the open leg refuses each consumer too.
             self.__leg, self.__guard = leg, transport_guard
+            transport_guard.admit(leg)
 
     # ....................... #
 

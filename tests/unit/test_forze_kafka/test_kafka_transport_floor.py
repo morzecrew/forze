@@ -281,6 +281,38 @@ async def test_a_later_guard_probes_only_on_the_open_client_s_anchors(
     await client.close()
 
 
+async def test_a_later_guard_probes_again_once_it_names_the_opening_anchors(
+    built: list[str],
+) -> None:
+    # The open client keeps the context it opened with, whatever CA file a guard in between named.
+    between = MagicMock(policy=TransportPolicy(ca_file="/etc/later-ca.pem"))
+    later = MagicMock(policy=TransportPolicy())
+    client = KafkaClient()
+    await client.initialize("broker.example:9093", config=_SSL)
+    await client.initialize("broker.example:9093", config=_SSL, transport_guard=between)
+    await client.initialize("broker.example:9093", config=_SSL, transport_guard=later)
+
+    assert later.admit.call_args.args[0].accepts_context is True
+    await client.close()
+
+
+async def test_a_later_guard_that_refuses_judges_the_consumers_from_then_on(
+    built: list[str],
+) -> None:
+    client = KafkaClient()
+    await client.initialize("broker.example:9092")
+
+    with pytest.raises(CoreException):
+        await client.initialize("broker.example:9092", transport_guard=_ENFORCING)
+
+    with pytest.raises(CoreException) as caught:
+        await client.new_transient_consumer()
+
+    assert caught.value.code == TRANSPORT_REFUSED
+    assert "_Consumer" not in built
+    await client.close()
+
+
 async def test_a_later_guard_judges_the_consumers_from_then_on(built: list[str]) -> None:
     guard = MagicMock(policy=TransportPolicy())
     client = KafkaClient()
