@@ -155,6 +155,11 @@ class TestTheLeg:
         assert not transport.leg("b:9093", config, target="t", policy=policy).accepts_context
 
 
+    def test_a_bootstrap_that_does_not_parse_names_no_host(self) -> None:
+        derived = transport.leg("b:notaport", _SSL, target="t", policy=TransportPolicy())
+
+        assert (derived.host, derived.port) == (None, None)
+
 class TestTheContext:
     def test_none_for_the_plaintext_protocols(self) -> None:
         assert transport.context(KafkaConfig(), TransportPolicy(min_tls=TlsFloor.TLS1_3)) is None

@@ -90,6 +90,7 @@ class TestTheLeg:
                 ("s1.example", 26379, "tcp", None, None),
                 (UNDETERMINED,),
             ),
+            ("valkeys://[broken", (None, None, "tcp", None, None), (UNDETERMINED,)),
         ],
     )
     def test_facts_and_findings(

@@ -18,6 +18,7 @@ from forze.application.contracts.transport import (
     PLAINTEXT,
     TRANSPORT_REFUSED,
     TlsFloor,
+    UNDETERMINED,
     TransportGuard,
     TransportPolicy,
 )
@@ -123,6 +124,14 @@ class TestTheLeg:
         assert not derived.policy_context
         assert FLOOR_BELOW in TransportGuard(policy=policy).findings(derived)
 
+
+    def test_an_api_root_that_does_not_parse_is_undetermined(self) -> None:
+        derived = transport.leg(
+            "https://[broken", api_is_dev=False, target="t", policy=TransportPolicy()
+        )
+
+        assert (derived.host, derived.port) == (None, None)
+        assert TransportGuard().findings(derived) == (UNDETERMINED,)
 
 class TestTheSession:
     async def test_it_runs_on_the_policy_s_context(self) -> None:

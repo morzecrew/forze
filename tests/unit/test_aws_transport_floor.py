@@ -190,6 +190,12 @@ class TestTheEndpointReaders:
         assert not reader.leg("https://store.example", target="t", proxies={}).proxied
 
 
+    def test_an_endpoint_that_does_not_parse_is_undetermined(self, reader: ModuleType) -> None:
+        derived = reader.leg("https://[broken", target="t")
+
+        assert (derived.host, derived.port) == (None, None)
+        assert TransportGuard().findings(derived) == (UNDETERMINED,)
+
 class TestSageMaker:
     def test_the_regional_endpoint_is_verified_https(self) -> None:
         derived = sagemaker_transport.leg(None, "eu-west-1", target="t")
@@ -236,6 +242,12 @@ class TestSageMaker:
         derived = sagemaker_transport.leg(None, "eu-west-1", target="t", config=config)
 
         assert derived.host == host
+
+    def test_an_endpoint_that_does_not_parse_is_undetermined(self) -> None:
+        derived = sagemaker_transport.leg("https://[broken", "eu-west-1", target="t")
+
+        assert (derived.host, derived.port) == (None, None)
+        assert TransportGuard().findings(derived) == (UNDETERMINED,)
 
     def test_a_config_file_that_cannot_be_read_leaves_the_leg_undetermined(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Any

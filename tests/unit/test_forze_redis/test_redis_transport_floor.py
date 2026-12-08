@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ssl
+from types import ModuleType
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
@@ -24,6 +25,7 @@ from forze_redis.execution.lifecycle import redis_lifecycle_step
 from forze_redis.kernel import transport
 from forze_redis.kernel.client import RedisClient, RoutedRedisClient
 from forze_redis.kernel.client import client as client_module
+from forze_socketio import _redis_transport as backplane_transport
 
 # ----------------------- #
 
@@ -31,8 +33,15 @@ _ENFORCING = TransportGuard(policy=TransportPolicy(enforce=True), production=Tru
 _PLAINTEXT = "redis://:pw-0b3e@cache-4410.example:6379/0"
 
 
-def _facts(url: str, **options: Any) -> tuple[Any, ...]:
-    derived = transport.leg(url, target="forze_redis:t", options=options)
+@pytest.fixture(params=[transport, backplane_transport], ids=["redis", "backplane-copy"])
+def reader(request: pytest.FixtureRequest) -> ModuleType:
+    """The Redis package's reader and the Socket.IO backplane's copy of it."""
+
+    return request.param
+
+
+def _facts(reader: ModuleType, url: str, **options: Any) -> tuple[Any, ...]:
+    derived = reader.leg(url, target="forze_redis:t", options=options)
 
     return (
         derived.channel,
@@ -86,25 +95,29 @@ class TestTheLeg:
             ("unix:///run/redis.sock?db=1", ("unix", False, None, None, None), ()),
         ],
     )
-    def test_facts_and_findings(self, url: str, facts: tuple[Any, ...], rules: tuple[str, ...]) -> None:
-        assert _facts(url) == facts
-        assert TransportGuard().findings(transport.leg(url, target="forze_redis:t")) == rules
+    def test_facts_and_findings(
+        self, reader: ModuleType, url: str, facts: tuple[Any, ...], rules: tuple[str, ...]
+    ) -> None:
+        assert _facts(reader, url) == facts
+        assert TransportGuard().findings(reader.leg(url, target="forze_redis:t")) == rules
 
-    def test_the_url_wins_over_the_options_beside_it(self) -> None:
+    def test_the_url_wins_over_the_options_beside_it(self, reader: ModuleType) -> None:
         url = "rediss://cache.example/0?ssl_check_hostname=false"
 
-        assert _facts(url, ssl_check_hostname=True)[3] is False
-        assert _facts("rediss://cache.example/0", ssl_min_version=ssl.TLSVersion.TLSv1_3)[4] is (
-            TlsFloor.TLS1_3
-        )
+        assert _facts(reader, url, ssl_check_hostname=True)[3] is False
+        floor = _facts(reader, "rediss://cache.example/0", ssl_min_version=ssl.TLSVersion.TLSv1_3)
 
-    def test_a_local_plaintext_leg_needs_a_declaration_in_production(self) -> None:
-        derived = transport.leg("unix:///run/redis.sock", target="forze_redis:t")
+        assert floor[4] is TlsFloor.TLS1_3
+
+    def test_a_local_plaintext_leg_needs_a_declaration_in_production(
+        self, reader: ModuleType
+    ) -> None:
+        derived = reader.leg("unix:///run/redis.sock", target="forze_redis:t")
 
         assert TransportGuard(production=True).findings(derived) == (LOCAL_UNDECLARED,)
 
-    def test_the_leg_carries_the_host_and_never_the_password(self) -> None:
-        derived = transport.leg(_PLAINTEXT, target="forze_redis:t")
+    def test_the_leg_carries_the_host_and_never_the_password(self, reader: ModuleType) -> None:
+        derived = reader.leg(_PLAINTEXT, target="forze_redis:t")
 
         assert derived.host == "cache-4410.example"
         assert "pw-0b3e" not in repr(derived)
@@ -113,19 +126,21 @@ class TestTheLeg:
         "url",
         ["http://:pw-77@cache.example", "rediss://:pw-77@cache.example/0?ssl_min_version=x"],
     )
-    def test_a_url_that_does_not_parse_is_refused_without_its_text(self, url: str) -> None:
+    def test_a_url_that_does_not_parse_is_refused_without_its_text(
+        self, reader: ModuleType, url: str
+    ) -> None:
         with pytest.raises(CoreException) as caught:
-            transport.leg(url, target="forze_redis:t")
+            reader.leg(url, target="forze_redis:t")
 
         assert "pw-77" not in caught.value.summary
         assert caught.value.__suppress_context__
 
 
 class TestTheFill:
-    def test_a_ca_file_and_a_tls13_floor_fill_a_tls_url(self) -> None:
+    def test_a_ca_file_and_a_tls13_floor_fill_a_tls_url(self, reader: ModuleType) -> None:
         policy = TransportPolicy(ca_file="/etc/ca.pem", min_tls=TlsFloor.TLS1_3)
 
-        assert transport.client_options("rediss://cache.example/0", policy) == {
+        assert reader.client_options("rediss://cache.example/0", policy) == {
             "ssl_ca_certs": "/etc/ca.pem",
             "ssl_min_version": ssl.TLSVersion.TLSv1_3,
         }
@@ -139,13 +154,15 @@ class TestTheFill:
         ],
         ids=["plaintext", "own-ca", "own-ca-path"],
     )
-    def test_nothing_is_filled_off_tls_or_where_the_url_sets_it(self, url: str) -> None:
+    def test_nothing_is_filled_off_tls_or_where_the_url_sets_it(
+        self, reader: ModuleType, url: str
+    ) -> None:
         policy = TransportPolicy(ca_file="/etc/ca.pem", min_tls=TlsFloor.TLS1_3)
 
-        assert transport.client_options(url, policy) == {}
+        assert reader.client_options(url, policy) == {}
 
-    def test_without_a_request_nothing_is_filled(self) -> None:
-        assert transport.client_options("rediss://cache.example/0", TransportPolicy()) == {}
+    def test_without_a_request_nothing_is_filled(self, reader: ModuleType) -> None:
+        assert reader.client_options("rediss://cache.example/0", TransportPolicy()) == {}
 
 
 class TestWhereItIsAdmitted:
