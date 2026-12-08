@@ -852,13 +852,14 @@ def _judge(
         if not judged:
             return "unknown", "no_suite"
 
-    for expected in (
-        *(descriptor.parameters for descriptor in descriptors),
-        requirement.required_parameters,
-    ):
-        for name, value in expected.items():
+    for descriptor in descriptors:
+        for name, value in descriptor.parameters.items():
             if name in record.parameters and record.parameters[name] != value:
                 return "fail", "parameter_mismatch"
+
+    for name, value in requirement.required_parameters.items():
+        if name in record.parameters and record.parameters[name] != value:
+            return "fail", "parameter_mismatch"
 
     required = requirement.required_properties
 
