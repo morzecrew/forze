@@ -590,7 +590,8 @@ def instrument_crypto(
     ``storage``, ``outbox``, …), one series per plane:
 
     - ``forze.crypto.legacy_reads`` (observable counter): values that were not ciphertext and
-      that an encrypting source tolerated. Zero on a plane once its legacy data is gone.
+      that an encrypting source tolerated. It stops rising on a plane once its legacy data is
+      re-sealed: its rate sits at 0, while the count keeps what was read before.
     - ``forze.crypto.plaintext_rejected`` (observable counter): such values a source refused.
 
     Emits via the global OTel meter unless *meter* is supplied. Call once at assembly
