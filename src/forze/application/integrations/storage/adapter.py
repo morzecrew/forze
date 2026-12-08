@@ -4,8 +4,8 @@ import asyncio
 import builtins
 import mimetypes
 import re
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
-from contextlib import suppress
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Mapping, Sequence
+from contextlib import aclosing, suppress
 from datetime import datetime, timedelta
 from uuid import UUID
 
@@ -925,7 +925,7 @@ class ObjectStorageAdapter(
 
     async def _raw_ranges(
         self, bucket: str, key: str, total: int, etag: str
-    ) -> AsyncIterator[bytes]:
+    ) -> AsyncGenerator[bytes]:
         """Yield an object's raw bytes in ``stream_part_size`` ranged GETs.
 
         Every GET is pinned to *etag* (from the stream's ``head``), so an overwrite
@@ -953,7 +953,7 @@ class ObjectStorageAdapter(
 
     async def _decrypt_ranges(
         self,
-        raw: AsyncIterator[bytes],
+        raw: AsyncGenerator[bytes],
         bucket: str,
         key: str,
     ) -> AsyncIterator[bytes]:
@@ -965,64 +965,67 @@ class ObjectStorageAdapter(
         passes straight through if :attr:`accept` tolerates it (like :meth:`download`).
         """
 
-        aad = self._encryption_aad(bucket, key)
-        tail = raw.__aiter__()
-        prefix = bytearray()
-        census = current_census()
+        # A refusal or a failed open ends the raw reads here, in the consuming task: their client
+        # scope binds context variables that a finalizer in another task could not reset.
+        async with aclosing(raw):
+            aad = self._encryption_aad(bucket, key)
+            tail = raw.__aiter__()
+            prefix = bytearray()
+            census = current_census()
 
-        if census is not None:
-            census.reader(bucket, self.cipher)
-
-        async for piece in tail:
-            prefix.extend(piece)
-            if len(prefix) >= 4:  # both magics are 4 bytes
-                break
-        else:
-            # Fewer than 4 bytes total: cannot be an envelope — legacy plaintext.
             if census is not None:
-                census.blob(bucket, bytes(prefix))
-            self.accept.admit()
-            if prefix:
-                yield bytes(prefix)
-            return
+                census.reader(bucket, self.cipher)
 
-        magic = bytes(prefix[:4])
-
-        if census is not None and not is_envelope(magic):
-            # A chunked stream's header can span ranges smaller than it: read on until it is
-            # whole. A whole envelope is counted once it is buffered below.
-            while is_chunked_envelope(magic) and _header_short(prefix):
-                try:
-                    prefix.extend(await anext(tail))
-
-                except StopAsyncIteration:
-                    break
-
-            census.blob(bucket, bytes(prefix))
-
-        if is_chunked_envelope(magic):
-            async for plaintext in self._streaming_cipher().decrypt_stream(
-                _prepend(bytes(prefix), tail),
-                aad=aad,
-                tenant=self._cipher_tenant(),
-            ):
-                yield plaintext
-
-        elif is_envelope(magic):
-            whole = bytearray(prefix)
             async for piece in tail:
-                whole.extend(piece)
-            data = bytes(whole)
-            if census is not None:
-                census.blob(bucket, data)
-            yield await self.cipher.decrypt(  # type: ignore[union-attr]  # cipher set on this path
-                data, aad=aad, tenant=self._cipher_tenant()
-            )
+                prefix.extend(piece)
+                if len(prefix) >= 4:  # both magics are 4 bytes
+                    break
+            else:
+                # Fewer than 4 bytes total: cannot be an envelope — legacy plaintext.
+                if census is not None:
+                    census.blob(bucket, bytes(prefix))
+                self.accept.admit()
+                if prefix:
+                    yield bytes(prefix)
+                return
 
-        else:
-            self.accept.admit()
-            async for piece in _prepend(bytes(prefix), tail):
-                yield piece
+            magic = bytes(prefix[:4])
+
+            if census is not None and not is_envelope(magic):
+                # A chunked stream's header can span ranges smaller than it: read on until it is
+                # whole. A whole envelope is counted once it is buffered below.
+                while is_chunked_envelope(magic) and _header_short(prefix):
+                    try:
+                        prefix.extend(await anext(tail))
+
+                    except StopAsyncIteration:
+                        break
+
+                census.blob(bucket, bytes(prefix))
+
+            if is_chunked_envelope(magic):
+                async for plaintext in self._streaming_cipher().decrypt_stream(
+                    _prepend(bytes(prefix), tail),
+                    aad=aad,
+                    tenant=self._cipher_tenant(),
+                ):
+                    yield plaintext
+
+            elif is_envelope(magic):
+                whole = bytearray(prefix)
+                async for piece in tail:
+                    whole.extend(piece)
+                data = bytes(whole)
+                if census is not None:
+                    census.blob(bucket, data)
+                yield await self.cipher.decrypt(  # type: ignore[union-attr]  # cipher set on this path
+                    data, aad=aad, tenant=self._cipher_tenant()
+                )
+
+            else:
+                self.accept.admit()
+                async for piece in _prepend(bytes(prefix), tail):
+                    yield piece
 
     # ....................... #
 

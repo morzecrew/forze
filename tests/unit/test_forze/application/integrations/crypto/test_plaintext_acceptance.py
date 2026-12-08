@@ -429,6 +429,37 @@ async def test_a_ranged_read_of_plaintext_is_judged_by_the_gate(tmp_path: Path) 
     assert refused.value.code == PLAINTEXT_REJECTED_CODE
 
 
+async def test_a_refused_stream_closes_its_reads_before_it_raises(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The raw reads hold a client scope that binds context variables: it must end in the
+    # consuming task, not later in a finalizer.
+    written = await _storage(tmp_path, None, TOLERATE).upload(
+        UploadedObject(filename="f.bin", data=b"legacy bytes")
+    )
+    strict = _storage(tmp_path, keyring(), acceptance("reject", "storage:a").gate("storage:a"))
+    raw_ranges = ObjectStorageAdapter._raw_ranges
+    closed: list[bool] = []
+
+    async def recording(self: ObjectStorageAdapter, *args: Any) -> Any:
+        try:
+            async for piece in raw_ranges(self, *args):
+                yield piece
+
+        finally:
+            closed.append(True)
+
+    monkeypatch.setattr(ObjectStorageAdapter, "_raw_ranges", recording)
+    chunks = (await strict.download_stream(written.key)).chunks
+
+    with pytest.raises(CoreException) as refused:
+        async for _ in chunks:
+            pass
+
+    assert refused.value.code == PLAINTEXT_REJECTED_CODE
+    assert closed == [True]
+
+
 @pytest.mark.parametrize("beta", [None, 1.0], ids=["sealed", "early-refresh"])
 async def test_a_cache_body_never_meets_the_field_gate(beta: float | None) -> None:
     # The factories pass the field-encrypting codec as the cache's read codec. A cache body holds
