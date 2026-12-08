@@ -101,6 +101,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **A `Keyring`'s `aead` and `policy` are fixed once it is built;** assigning either raises.
 
+- **Signed and sealed cursor tokens are version 2, each protection keyed from its `secret` by HKDF-SHA256.** A signed token is `2.<payload>.<hmac>`, a sealed one `~2.<body>`; `CursorTokenSigner` and `CursorTokenCipher` report `crypto_evidence()`. **Breaking:** `sign`, `verify`, `seal` and `open` use the version 2 key only, even while `accept_v1` is on, and an instance on an earlier release refuses version 2 tokens during a rolling deploy. Version 1 tokens:
+  - this release: read while `accept_v1` is on, the default;
+  - the next minor: `accept_v1` defaults to `False`;
+  - the release after: no longer read.
+
 ### Deprecated
 
 - **An `Aead` outside the suite catalogue is deprecated.** A keyring or `EnvelopeCipher` built over one keeps opening only its own values and logs a warning; a later release refuses it at wiring. Wire `AesGcmAead` or `ChaCha20Poly1305Aead`.
@@ -126,6 +131,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The mock document adapter's projection opens sealed fields only when it projects one,** so an ids-only projection of a row that does not open no longer fails.
 
 - **The mock document adapter's update of an unchanged sealed field moves the revision** when its codecs name the field and the spec declares no encryption, as the gateways' does.
+
+- **A cursor token with a non-ASCII character is refused as an invalid cursor token,** a 422, where a signed one used to fail with a 500.
 
 ### Security
 

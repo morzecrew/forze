@@ -21,18 +21,23 @@ and when it is off, tokens are byte-for-byte what they always were.
 
 | Mode | Token on the wire | Gives you | Reach for it when |
 |------|-------------------|-----------|-------------------|
-| **Signed** — `CursorTokenSigner` | `<payload>.<hmac>` | tamper-evidence (HMAC-SHA256, constant-time verify) | you need integrity only; the payload staying readable is fine |
-| **Encrypted** — `CursorTokenCipher` | `~<nonce‖ciphertext>` | confidentiality **and** integrity (AEAD) | boundary sort values must stay hidden, or you don't want cursor internals introspected |
+| **Signed** — `CursorTokenSigner` | `2.<payload>.<hmac>` | tamper-evidence (HMAC-SHA256, constant-time verify) | you need integrity only; the payload staying readable is fine |
+| **Encrypted** — `CursorTokenCipher` | `~2.<nonce‖ciphertext>` | confidentiality **and** integrity (AEAD) | boundary sort values must stay hidden, or you don't want cursor internals introspected |
 
-A signed token appends an HMAC of the encoded payload; the payload itself stays
-readable base64-JSON. An encrypted token is prefixed `~` and hides the whole
-payload behind AES-256-GCM (swap the `aead` for ChaCha20-Poly1305 on hosts
-without AES-NI). The AEAD tag already authenticates, so a cipher **supersedes**
-a signer — configure both and the cipher wins; there is no signed-and-encrypted
-stack.
+A signed token starts with the version marker `2.` and ends with an HMAC over
+the marker and the encoded payload, so the version cannot be changed without
+failing verification; the payload itself stays readable base64-JSON. An
+encrypted token is prefixed `~2.` and hides the whole payload behind
+AES-256-GCM, under a fresh random 96-bit nonce per token (swap the `aead` for
+ChaCha20-Poly1305 on hosts without AES-NI). The AEAD tag already authenticates,
+so a cipher **supersedes** a signer — configure both and the cipher wins; there
+is no signed-and-encrypted stack.
 
-Both take a `secret` of at least 32 bytes. The cipher derives its AES-256 key
-from that secret by domain-separated hashing — it is a static-secret cipher,
+Both take a `secret` of at least 32 bytes. Each derives its own 32-byte key from
+that secret once, when it is built, with HKDF-SHA256 under a fixed salt and a
+label naming the use: `mac|hmac-sha256` for the signer, `aead|<algorithm>` for
+the cipher. Give both the same secret and their keys are still unrelated;
+switch the cipher's `aead` and its key changes too. Both are static-secret,
 deliberately not KMS-backed: a cursor is short-lived query state, not data at
 rest, so it doesn't earn a key-management round-trip. The flip side: rotating
 the secret invalidates every in-flight cursor (see
@@ -125,6 +130,31 @@ before the flip fail their next use with the framework's `validation` error —
 `core.validation`, HTTP 422 — and the client restarts pagination from page one.
 That is the whole blast radius: cursors are ephemeral by nature, nothing stored
 is affected, and every token minted after the flip carries protection.
+
+### Version 2 tokens and the version 1 overlap
+
+Decode reads the marker and uses exactly one key: `2.` verifies under the
+signer's key, `~2.` opens under the cipher's. Every signed or sealed token
+forze mints is version 2; an unprotected token carries no marker and is
+unchanged. A version 1 token, `<payload>.<hmac>` or `~<body>` minted by an
+earlier release, is read under the old key only while the signer's or cipher's
+`accept_v1` is on, for one overlap release:
+
+| Release | Version 1 tokens |
+|---------|------------------|
+| the one that introduces version 2 | accepted: `accept_v1` defaults to `True` |
+| the next minor | refused unless you pass `accept_v1=True` |
+| the release after | refused: the version 1 branch is gone |
+
+The overlap covers tokens, not the methods underneath. `sign`, `verify`, `seal`
+and `open` see no marker, so they use the version 2 key only: a version 1
+signature passed to `verify`, or a version 1 body passed to `open`, fails even
+while `accept_v1` is on. Only code calling them directly sees this.
+
+During a rolling deploy, an instance still on the earlier release cannot read a
+version 2 token. A client whose requests reach both old and new instances can
+get a 422 each time it restarts pagination, until the last old instance stops.
+That is the same window as enabling protection or rotating the secret.
 
 !!! note "Tampered means invalid, nothing more"
 
