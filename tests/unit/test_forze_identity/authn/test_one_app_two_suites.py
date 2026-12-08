@@ -208,9 +208,22 @@ async def test_a_route_reads_the_other_suite_once_its_module_lists_that_signer()
 
 
 async def test_one_jwks_document_serves_both_modules() -> None:
-    document = await jwks_document(ES256, ML_DSA)
+    # The classical signer twice, as the machine module also lists it among its verifiers.
+    document = await jwks_document(ES256, ML_DSA, ES256)
 
     assert [(key["kty"], key["kid"]) for key in document["keys"]] == [("EC", "e1"), ("AKP", "m1")]
+
+
+async def test_one_jwks_document_refuses_a_kid_two_modules_share() -> None:
+    # Each module checks only its own signers; the document both share is where they meet.
+    classical = LocalAsymmetricSigner(
+        private_key=ec.generate_private_key(ec.SECP256R1()), algorithm="ES256", kid="m1"
+    )
+
+    with pytest.raises(CoreException) as refused:
+        await jwks_document(classical, ML_DSA)
+
+    assert "m1" in refused.value.summary
 
 
 @pytest.mark.parametrize(

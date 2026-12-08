@@ -69,7 +69,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **`verify_documents` and `verify_objects` check that a surface is entirely under the named suites and key.** The `VerifyReport` fails on an item that does not open, a plaintext value, an envelope under another suite or key, or an item never read. `observe_envelopes()` counts what reads open in an `EnvelopeCensus`.
 
-- **`MlDsaSigner` signs machine clients' access tokens with ML-DSA** (implements FIPS 204) in RFC 9964's JOSE form, from an `MlDsaSigningKey` and a required `kid`. `jwks_document` publishes its `AKP` key beside classical ones. Browsers keep classical tokens: the cookie carrier refuses ML-DSA.
+- **`MlDsaSigner` signs machine clients' access tokens with ML-DSA** (implements FIPS 204) in RFC 9964's JOSE form, from an `MlDsaSigningKey` and a required `kid`. `jwks_document` publishes its `AKP` key beside classical ones, lists a key given twice once, and refuses two different keys under one `kid` (**behaviour change**). Browsers keep classical tokens: the cookie carrier refuses ML-DSA.
 
 ### Changed
 

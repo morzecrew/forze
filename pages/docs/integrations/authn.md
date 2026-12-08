@@ -1446,7 +1446,9 @@ registry = DepsRegistry.from_modules(machine, browser)
 
 A route verifies only its own module's signers; list the other module's signer in
 `access_token_verifiers` where a route should accept both. Serve one JWKS document over both:
-`jwks_document(es256_signer, ml_dsa_signer)`. Only one of the two modules can set
+`jwks_document(es256_signer, ml_dsa_signer)`. Give every key its own `kid`: each module checks
+only its own signers, and the document refuses two different keys under one `kid`
+(`configuration`). Only one of the two modules can set
 `source_limit`, since it registers the application's own `SourceLimitDepKey`: a second one is
 refused when the registry is frozen (`Conflicting plain dependencies: authn_source_limit`), and
 the routes of the module without it have no limit per source.

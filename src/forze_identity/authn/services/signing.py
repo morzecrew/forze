@@ -296,8 +296,27 @@ async def jwks_document(*signers: SignerPort) -> dict[str, Any]:
 
     Symmetric signers contribute nothing (their key must stay secret). Serve the
     result at a ``jwks_uri`` so verifiers can validate RS256/ES256/EdDSA tokens, and ML-DSA
-    ones where they read ``AKP`` keys.
+    ones where they read ``AKP`` keys. A key given twice is listed once.
+
+    :raises CoreException: ``configuration`` for two different keys under one ``kid``, which
+        no verifier could tell apart.
     """
 
-    keys = [jwk for signer in signers if (jwk := await signer.public_jwk()) is not None]
+    keys: list[dict[str, Any]] = []
+
+    for signer in signers:
+        jwk = await signer.public_jwk()
+
+        if jwk is None or jwk in keys:
+            continue
+
+        kid = jwk.get("kid")
+
+        if kid is not None and any(key.get("kid") == kid for key in keys):
+            raise exc.configuration(
+                f"Two keys in one JWKS document share the kid {kid!r}: give each key its own kid"
+            )
+
+        keys.append(jwk)
+
     return {"keys": keys}
