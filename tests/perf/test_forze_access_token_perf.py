@@ -8,7 +8,8 @@ forze's full claim set:
 - ``test_issue_benchmark``: ``issue_token`` under HS256, ES256, ML-DSA-65 and ML-DSA-87;
 - ``test_verify_benchmark``: ``verify_token`` with the verify cache off, so each call parses
   the token and checks its signature and claims;
-- ``test_invalid_signature_benchmark``: a flood of ML-DSA tokens whose signature does not verify;
+- ``test_invalid_signature_benchmark``: a flood of ES256 and ML-DSA-65 tokens whose signature
+  does not verify;
 - ``test_cache_hit_benchmark``: ``verify_token`` of a token verified a moment before.
 
 p50, p95 and p99 are saved in each run's ``extra_info``; there is no threshold yet.

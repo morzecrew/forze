@@ -1418,8 +1418,9 @@ A `cryptography` build that does not run ML-DSA refuses the key at boot
 ML-DSA yet; the verifier the token's `kid` selects fixes the algorithm, as for every suite.
 Verifying runs on the event loop and costs about 1.4 times an ES256 verify for ML-DSA-65, and
 twice for ML-DSA-87; a token verified within `verify_cache_ttl` is not verified again. Issuing
-one costs fifteen to eighteen times an ES256 token, and varies from call to call. An ML-DSA
-token is too large for a cookie, and the cookie carrier refuses one
+one costs fifteen to eighteen times an ES256 token, and varies from call to call. An ML-DSA-65
+or ML-DSA-87 token is too large for a cookie, and an ML-DSA-44 one, at about 3.6 KB, leaves
+little of the 4,096 bytes a cookie may hold. The cookie carrier refuses every ML-DSA token
 (`authn_cookie_suite_refused`): issue it on routes whose clients send `Authorization: Bearer`.
 Browsers keep a classical token until opaque server-side sessions exist.
 
