@@ -483,9 +483,12 @@ A searchable value names no suite or key, so a verify says nothing about the key
 indexed under; it counts only a searchable value left in plaintext. There is no verify for a
 series; wrap its `reencrypt` in
 `observe_envelopes()` as above. A row that does not open is moved into the store's
-quarantine, and no later pass reads it, so a clean census does not show it. Also require
-`quarantined` to be zero in the report of every `compact` and `reencrypt` run on the series,
-earlier runs included: each counts only the rows its own pass moved.
+quarantine, and no later pass reads it, so a clean census does not show it. Reports cannot
+show it either: each `quarantined` count covers only the rows its own pass moved, and the
+compaction `append` runs after storing a round returns no report. No call lists the
+quarantine. Each row moved logs a warning, `Series row does not open; moved into the
+quarantine`, with the series, tier, second and error code, so search the logs for it since
+the series began before taking a series as migrated.
 
 ## Declaring a minimum
 
