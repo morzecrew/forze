@@ -35,6 +35,7 @@ from .revocation_states import (
 from .signing import (
     Hs256Signer,
     LocalAsymmetricSigner,
+    MlDsaSigner,
     SignerPort,
     jwks_document,
 )
@@ -64,6 +65,7 @@ __all__ = [
     "SignerPort",
     "Hs256Signer",
     "LocalAsymmetricSigner",
+    "MlDsaSigner",
     "jwks_document",
     "InviteTokenService",
     "InviteTokenConfig",

@@ -11,15 +11,16 @@ from uuid import UUID
 import attrs
 import jwt
 import orjson
-from cryptography.hazmat.primitives.asymmetric import ec, ed448, ed25519, rsa
+from cryptography.hazmat.primitives.asymmetric import ec, ed448, ed25519, mldsa, rsa
 from jwt.utils import base64url_encode
 
 from forze.application.contracts.authn import AuthnContext
-from forze.base.exceptions import exc
+from forze.base.crypto.mldsa import MlDsaParameterSet, MlDsaVerifyingKey
+from forze.base.exceptions import CoreException, exc
 from forze.base.primitives import monotonic, utcnow
 
 from ._authn_context import written_context
-from .signing import SignerPort
+from .signing import ML_DSA_PARAMETER_SETS, SignerPort
 from .webauthn import b64url_decode
 
 # ----------------------- #
@@ -38,10 +39,16 @@ _IMMUTABLE_KEY: Final = (
     ec.EllipticCurvePublicKey,
     ed25519.Ed25519PublicKey,
     ed448.Ed448PublicKey,
+    mldsa.MLDSA44PublicKey,
+    mldsa.MLDSA65PublicKey,
+    mldsa.MLDSA87PublicKey,
 )
 """Verification key types a cached verification may be compared against: a key that can change
 in place (a ``PyJWK``, a ``bytearray``) would still equal itself after the change. No JWS
 algorithm takes a DSA key, so none is listed."""
+
+_REQUIRED_CLAIMS: Final = ("exp", "iat", "sub", "iss", "aud")
+"""The claims every access token carries, as ``jwt.decode`` is told to require them."""
 
 _FLAT_CLAIM: Final = (str, int, float, type(None))
 """Claim value types a cached verification may hold; a tuple, as a union costs more per check."""
@@ -114,6 +121,9 @@ class _Parsed(NamedTuple):
     payload: bytes
     """The payload segment, decoded but not yet read as JSON."""
 
+    signature: bytes
+    """The signature segment, decoded."""
+
 
 def _parse(token: str) -> _Parsed:
     """Split *token* into three canonical base64url segments and read its header.
@@ -130,7 +140,7 @@ def _parse(token: str) -> _Parsed:
         raise jwt.DecodeError("A token has three non-empty segments")
 
     try:
-        header_raw, payload, _ = (b64url_decode(segment) for segment in segments)
+        header_raw, payload, signature = (b64url_decode(segment) for segment in segments)
 
     except ValueError as error:  # binascii.Error is a ValueError
         raise jwt.DecodeError("A token segment is not canonical base64url") from error
@@ -147,7 +157,63 @@ def _parse(token: str) -> _Parsed:
     ):
         raise jwt.DecodeError("The token header is not one this service issues")
 
-    return _Parsed(header=header, payload=payload)
+    return _Parsed(header=header, payload=payload, signature=signature)
+
+
+def _verify_ml_dsa(
+    token: str,
+    parsed: _Parsed,
+    *,
+    key: Any,
+    parameter_set: MlDsaParameterSet,
+    issuer: str,
+    audience: str,
+) -> dict[str, Any]:
+    """Check an ML-DSA compact JWS (RFC 9964) that :func:`_parse` read, as ``jwt.decode``
+    checks a classical one: the signature, then the claims. The times are left to
+    :func:`_check_times`.
+
+    The signature must be the parameter set's length and verify under *key*, a key of that
+    parameter set, over the exact signing input with the empty context. Only then is the
+    payload read, strictly (:func:`_json_object`). ``exp``, ``iat``, ``sub``, ``iss`` and
+    ``aud`` must be present and not null, ``iss`` must be *issuer*, ``aud`` *audience* or a
+    list of strings holding it, and ``sub`` and any ``jti`` strings.
+
+    :raises jwt.InvalidSignatureError: a key of another parameter set, or a signature that does
+        not verify, a wrong length included.
+    :raises jwt.DecodeError: a payload :func:`_json_object` refuses.
+    :raises jwt.MissingRequiredClaimError: a required claim absent or null.
+    :raises jwt.InvalidTokenError: any other claim this service would not issue.
+    """
+
+    try:
+        MlDsaVerifyingKey(parameter_set, key=key).verify(
+            parsed.signature, token[: token.rindex(".")].encode("ascii")
+        )
+
+    except CoreException as error:
+        raise jwt.InvalidSignatureError("Signature verification failed") from error
+
+    claims = _json_object(parsed.payload)
+    missing = next((claim for claim in _REQUIRED_CLAIMS if claims.get(claim) is None), None)
+
+    if missing is not None:
+        raise jwt.MissingRequiredClaimError(missing)
+
+    aud = claims["aud"]
+    audiences = [aud] if isinstance(aud, str) else aud
+
+    if (
+        claims["iss"] != issuer
+        or not isinstance(audiences, list)
+        or not all(isinstance(member, str) for member in audiences)  # pyright: ignore[reportUnknownVariableType]
+        or audience not in audiences
+        or not isinstance(claims["sub"], str)
+        or not isinstance(claims.get("jti", ""), str)
+    ):
+        raise jwt.InvalidTokenError("A claim is not one this service issues")
+
+    return claims
 
 
 # ....................... #
@@ -474,9 +540,11 @@ class AccessTokenService:
         Its size and characters are checked first, on every call. Without a reusable entry the
         token is then parsed strictly (:func:`_parse`) before any key is looked up, its
         header's ``alg`` must equal the selected verifier's, and its payload must be a JSON
-        object without a repeated member, before ``jwt.decode`` checks the signature.
+        object without a repeated member, before ``jwt.decode`` checks the signature. A verifier
+        whose algorithm is ML-DSA's takes :func:`_verify_ml_dsa` instead, which reads the
+        payload only once the signature holds.
 
-        ``jwt.decode`` here reads no clock, so its verdict depends only on the token, the key,
+        Neither reads a clock, so the verdict depends only on the token, the key,
         the algorithm, the issuer and the audience. An entry, keyed by the token's SHA-256, is
         reused only while the token's ``kid`` still selects a verifier whose key and algorithm,
         with the configured issuer and audience, equal those it was verified with, and for at
@@ -515,22 +583,36 @@ class AccessTokenService:
             if parsed.header["alg"] != verifier.algorithm:
                 raise jwt.InvalidAlgorithmError("The token's alg is not its verifier's")
 
-            _json_object(parsed.payload)
-            res = jwt.decode(  # pyright: ignore[reportUnknownMemberType]
-                jwt=token,
-                key=key,
-                algorithms=[verifier.algorithm],
-                issuer=self.config.issuer,
-                audience=self.config.audience,
-                # The times are checked below, on the clock that stamped them: PyJWT would
-                # check them on the wall clock, which a bound time source does not move.
-                options={
-                    "require": ["exp", "iat", "sub", "iss", "aud"],
-                    "verify_exp": False,
-                    "verify_iat": False,
-                    "verify_nbf": False,
-                },
-            )
+            # Dispatched on the verifier's algorithm, never the header's.
+            parameter_set = ML_DSA_PARAMETER_SETS.get(verifier.algorithm)
+
+            if parameter_set is not None:
+                res = _verify_ml_dsa(
+                    token,
+                    parsed,
+                    key=key,
+                    parameter_set=parameter_set,
+                    issuer=self.config.issuer,
+                    audience=self.config.audience,
+                )
+
+            else:
+                _json_object(parsed.payload)
+                res = jwt.decode(  # pyright: ignore[reportUnknownMemberType]
+                    jwt=token,
+                    key=key,
+                    algorithms=[verifier.algorithm],
+                    issuer=self.config.issuer,
+                    audience=self.config.audience,
+                    # The times are checked below, on the clock that stamped them: PyJWT would
+                    # check them on the wall clock, which a bound time source does not move.
+                    options={
+                        "require": list(_REQUIRED_CLAIMS),
+                        "verify_exp": False,
+                        "verify_iat": False,
+                        "verify_nbf": False,
+                    },
+                )
 
         _check_times(res, now=utcnow().timestamp(), leeway=leeway.total_seconds())
 
