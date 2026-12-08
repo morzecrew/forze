@@ -176,6 +176,8 @@ def test_a_composition_lists_each_component_and_sealed_surface() -> None:
         ("document:notes", "aead_storage", "unknown", "unknown"),
         ("document:notes", "aead_storage", "fzev1/aes-256-gcm", "configured"),
         ("document:notes", "deterministic", "fzsiv1/aes-256-siv", "configured"),
+        # How every encrypting decoder treats a value that is not ciphertext.
+        ("plaintext:*", "aead_storage", "fzev1/aes-256-gcm", "configured"),
         ("search:notes_search", "aead_storage", "fzev1/aes-256-gcm", "configured"),
         ("search:notes_search", "deterministic", "fzsiv1/aes-256-siv", "configured"),
         ("storage:attachments", "aead_storage", "unknown", "unknown"),

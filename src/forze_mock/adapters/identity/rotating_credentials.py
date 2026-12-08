@@ -10,7 +10,7 @@ from uuid import UUID
 
 import attrs
 
-from forze.application.contracts.crypto import BytesCipherPort
+from forze.application.contracts.crypto import TOLERATE, BytesCipherPort, PlaintextGate
 from forze.application.contracts.secrets import (
     BURNT_CREDENTIAL_CODE,
     CREDENTIAL_EXCHANGE_TIMEOUT_CODE,
@@ -73,6 +73,10 @@ class MockRotatingCredentialStore(TenancyMixin, RotatingCredentialStorePort):
     cipher: BytesCipherPort | None = None
     """Keyring sealing the stored payload. ``None`` keeps credentials in the clear — which is
     also how a legacy plaintext document is modelled on the read path."""
+
+    accept: PlaintextGate = TOLERATE
+    """The source's gate, consulted for a stored payload that is not sealed while
+    :attr:`cipher` is set."""
 
     exchange_timeout: timedelta = timedelta(seconds=30)
     """Bound on the counterparty call. The credential's lock is held for its duration, so
@@ -171,6 +175,7 @@ class MockRotatingCredentialStore(TenancyMixin, RotatingCredentialStorePort):
             domain=ROTATING_CREDENTIAL_PAYLOAD_DOMAIN,
             tenant_id=tenant_id,
             record_id=ref.path,
+            accept=self.accept,
         )
 
         return dict(opened)

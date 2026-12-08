@@ -95,7 +95,7 @@ from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
-from forze.application.contracts.crypto import KeyringDepKey
+from forze.application.contracts.crypto import TOLERATE, KeyringDepKey, plaintext_gate
 from forze.application.contracts.outbox import (
     OutboxPassBudget,
     OutboxQueryPort,
@@ -352,6 +352,11 @@ async def _relay_pass(
     # is the unencrypted path; an encrypted row needing a key with none wired fails loud.
     cipher = ctx.deps.provide(KeyringDepKey) if ctx.deps.exists(KeyringDepKey) else None
     end_to_end = outbox_spec.encryption == "end_to_end"
+    # A route that seals judges a row that is not ciphertext by its source's gate; a refused
+    # row is poison below, like one that does not decrypt.
+    accept = (
+        plaintext_gate(ctx.deps, f"outbox:{outbox_spec.name}") if outbox_spec.encrypts else TOLERATE
+    )
     loop = asyncio.get_running_loop()
     publish_seconds = publish_timeout.total_seconds() if publish_timeout is not None else None
 
@@ -381,15 +386,16 @@ async def _relay_pass(
                     payload = claim.payload
 
                 else:
-                    # ``at_rest`` decrypts here; ``none`` (and a legacy plaintext row on an
-                    # ``end_to_end`` route) passes plaintext through. Decode then publish so
-                    # the codec gets a model, not a raw dict. Decode/decrypt errors are
-                    # poison — the row can't publish.
+                    # ``at_rest`` decrypts here; ``none`` passes plaintext through, and a legacy
+                    # plaintext row on a sealing route passes only if its gate tolerates it.
+                    # Decode then publish so the codec gets a model, not a raw dict.
+                    # Decode/decrypt errors and refusals are poison — the row can't publish.
                     decrypted = await decrypt_outbox_payload(
                         cipher,
                         claim.payload,
                         tenant_id=claim.tenant_id,
                         event_id=claim.event_id,
+                        accept=accept,
                     )
                     payload = outbox_spec.codec.decode_mapping(decrypted)
 

@@ -21,10 +21,12 @@ from typing import Any, Protocol, cast
 import attrs
 
 from forze.application.contracts.crypto import (
+    TOLERATE,
     DeterministicFieldCipherPort,
     FieldCipherPort,
     FieldEncryption,
     KeyringPort,
+    PlaintextGate,
 )
 from forze.application.contracts.document import DocumentSpec
 from forze.application.contracts.search import SEARCH_ENCRYPTION_WIRING_CODE, SearchSpec
@@ -150,6 +152,7 @@ def resolve_search_read_codec_spec[S: _EncryptableReadSpec](
     keyring: FieldCipherPort | None,
     deterministic: DeterministicFieldCipherPort | None,
     tenant_provider: Callable[[], TenantIdentity | None],
+    accept: PlaintextGate = TOLERATE,
 ) -> S:
     """Return *spec* with its read codec wrapped for field encryption, or unchanged.
 
@@ -185,6 +188,7 @@ def resolve_search_read_codec_spec[S: _EncryptableReadSpec](
         label=spec.sealed_by or DEFAULT_FIELD_LABEL,
         record_id_field=ID_FIELD if encryption.binds_record_id else None,
         reject_plaintext=encryption.reject_plaintext,
+        accept=accept,
     )
 
     # ``spec`` is always a concrete attrs spec (SearchSpec / HubSearchSpec) at runtime;

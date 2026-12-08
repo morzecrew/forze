@@ -11,6 +11,7 @@ import attrs
 from forze.application.contracts.crypto import (
     DeterministicCipherDepKey,
     KeyringDepKey,
+    plaintext_gate,
 )
 from forze.application.contracts.graph import GraphModuleSpec
 from forze.application.execution import ExecutionContext
@@ -49,6 +50,7 @@ class ConfigurableNeo4jGraph:
                 else None
             ),
             tenant_provider=ctx.inv_ctx.get_tenant,
+            accept=plaintext_gate(ctx.deps, f"fields:{spec.name}"),
         )
 
         return Neo4jGraphAdapter(

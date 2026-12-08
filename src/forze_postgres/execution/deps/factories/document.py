@@ -10,6 +10,7 @@ from forze.application.contracts.crypto import (
     DeterministicCipherDepKey,
     EncryptionTier,
     KeyringDepKey,
+    plaintext_gate,
 )
 from forze.application.contracts.document import (
     DocumentCodecs,
@@ -108,6 +109,7 @@ def _resolve_codecs(
             else None
         ),
         tenant_provider=ctx.inv_ctx.get_tenant,
+        accept=plaintext_gate(ctx.deps, f"fields:{spec.name}"),
         integration="postgres",
         code="postgres.document.encryption_wiring",
         required_encryption=required_encryption,
@@ -169,6 +171,7 @@ class ConfigurablePostgresReadOnlyDocument(DocumentQueryDepPort[R]):
             cache_spec=spec.cache,
             tenant_key=lambda: str(t.tenant_id) if (t := ctx.inv_ctx.get_tenant()) else None,
             cipher=_cache_cipher(ctx, spec),
+            accept=plaintext_gate(ctx.deps, f"cache:{spec.name}"),
             cipher_tenant=ctx.inv_ctx.get_tenant,
         )
 
@@ -277,6 +280,7 @@ class ConfigurablePostgresDocument(DocumentCommandDepPort[R, D, C, U]):
             cache_spec=spec.cache,
             tenant_key=lambda: str(t.tenant_id) if (t := ctx.inv_ctx.get_tenant()) else None,
             cipher=_cache_cipher(ctx, spec),
+            accept=plaintext_gate(ctx.deps, f"cache:{spec.name}"),
             cipher_tenant=ctx.inv_ctx.get_tenant,
         )
 

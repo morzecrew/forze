@@ -276,7 +276,16 @@ def _inventory(
         CryptoPurpose,
         DeterministicCipherDepKey,
         KeyringDepKey,
+        PlaintextAcceptance,
+        PlaintextAcceptanceDepKey,
     )
+
+    acceptance = (
+        frozen.store.get_provider(PlaintextAcceptanceDepKey)
+        if frozen.store.exists(PlaintextAcceptanceDepKey)
+        else None
+    )
+    allowances = acceptance.allow if isinstance(acceptance, PlaintextAcceptance) else ()
 
     policy = (
         frozen.store.get_provider(CryptoPolicyDepKey)
@@ -371,6 +380,14 @@ def _inventory(
             }
             for r in (policy.requirements if policy else ())
             if r.legacy_suites
+        ]
+        + [
+            {
+                "kind": "legacy_plaintext",
+                "target": allowance.source,
+                "expires_at": _instant(allowance.until),
+            }
+            for allowance in allowances
         ],
         "posture_findings": sorted(
             (

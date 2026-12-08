@@ -11,7 +11,7 @@ from collections.abc import Mapping
 from typing import Any
 from uuid import UUID
 
-from forze.application.contracts.crypto import BytesCipherPort
+from forze.application.contracts.crypto import TOLERATE, BytesCipherPort, PlaintextGate
 from forze.application.integrations.crypto.payload import (
     MESSAGE_PAYLOAD_DOMAIN,
     decrypt_payload,
@@ -59,8 +59,9 @@ async def decrypt_outbox_payload(
     *,
     tenant_id: UUID | None,
     event_id: UUID | None,
+    accept: PlaintextGate = TOLERATE,
 ) -> JsonDict:
-    """Decrypt a one-key envelope wrapper; pass legacy plaintext through unchanged."""
+    """Decrypt a one-key envelope wrapper; a value that is not one is judged by *accept*."""
 
     return await decrypt_payload(
         cipher,
@@ -68,6 +69,7 @@ async def decrypt_outbox_payload(
         domain=MESSAGE_PAYLOAD_DOMAIN,
         tenant_id=tenant_id,
         record_id=event_id,
+        accept=accept,
     )
 
 
@@ -77,8 +79,10 @@ async def decrypt_consumed_payload[M](
     *,
     codec: ModelCodec[M, Any],
     headers: Mapping[str, str],
+    accept: PlaintextGate = TOLERATE,
 ) -> M:
-    """Turn a consumed message payload into the typed model, decrypting e2e ciphertext."""
+    """Turn a consumed message payload into the typed model, decrypting e2e ciphertext; a
+    payload that is not a wrapper is judged by *accept*."""
 
     return await _decrypt_consumed_payload(
         cipher,
@@ -86,4 +90,5 @@ async def decrypt_consumed_payload[M](
         domain=MESSAGE_PAYLOAD_DOMAIN,
         codec=codec,
         headers=headers,
+        accept=accept,
     )

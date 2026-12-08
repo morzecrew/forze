@@ -4,7 +4,7 @@ from typing import final
 
 import attrs
 
-from forze.application.contracts.crypto import KeyringDepKey
+from forze.application.contracts.crypto import KeyringDepKey, plaintext_gate
 from forze.application.contracts.storage import (
     StorageCommandDepPort,
     StorageQueryDepPort,
@@ -53,6 +53,7 @@ def _build_adapter(
         tenant_aware=config.tenant_aware,
         tenant_provider=ctx.inv_ctx.get_tenant,
         cipher=cipher,
+        accept=plaintext_gate(ctx.deps, f"storage:{spec.name}"),
         sse=_build_sse(config),
     )
 

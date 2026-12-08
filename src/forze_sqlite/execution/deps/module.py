@@ -11,6 +11,7 @@ from forze.application.contracts.crypto import (
     KeyManagementDepKey,
     KeyringDepKey,
     LockableKeyManagementPort,
+    plaintext_gate,
 )
 from forze.application.contracts.deps import DepKey, Deps, DepsModule, merge_deps, routed_constant
 from forze.application.contracts.document import (
@@ -195,6 +196,7 @@ class ConfigurableSqliteDocument:
             tenant_key=lambda: None,
             read_codec=read.read_codec,
             cipher=cipher,
+            accept=plaintext_gate(context.deps, f"cache:{spec.name}"),
             cipher_tenant=lambda: None,
         )
 

@@ -69,6 +69,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **`verify_documents` and `verify_objects` check that a surface is entirely under the named suites and key.** The `VerifyReport` fails on an item that does not open, a plaintext value, an envelope under another suite or key, or an item never read. `observe_envelopes()` counts what reads open in an `EnvelopeCensus`.
 
+- **`CryptoDepsModule(plaintext=PlaintextAcceptance(...))` decides what every encrypting decoder does with a value that is not ciphertext.** `"tolerate"` (the default) passes and counts it; `"reject"` raises `core.crypto.plaintext_rejected` unless a dated `LegacyPlaintext` allowance names the source, such as `outbox:orders`. Caches and snapshots treat a refusal as a miss, consumers as poison; a lapsed allowance is a startup finding. Adds `forze.crypto.legacy_reads` and `forze.crypto.plaintext_rejected`, labelled by plane, and `plaintext:*` evidence. Temporal payloads and Inngest events are not governed yet.
+
 ### Changed
 
 - **A production posture refuses crypto test doubles as `crypto:synthetic:<component>`, and custom or seeded entropy at boot.** **Breaking:** exempt `crypto:synthetic:crypto.kms.mock` and `crypto:synthetic:crypto.deterministic` in place of `key_management:mock` and `deterministic_cipher:mock`.

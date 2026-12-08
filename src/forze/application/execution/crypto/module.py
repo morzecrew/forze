@@ -7,17 +7,21 @@ and registers the whole crypto stack under its dep keys. Integrations that opt
 into encryption (object storage, field codecs) resolve ``KeyringDepKey`` from here.
 """
 
-from typing import Any, final
+from typing import TYPE_CHECKING, Any, Final, final
 
 import attrs
 
 from forze.application.contracts.base import EncryptionReach
 from forze.application.contracts.crypto import (
+    PLAINTEXT_PLANES,
+    REJECT_ONLY_PLANES,
     AeadDepKey,
     AesGcmAead,
+    CryptoEvidence,
     CryptoEvidenceDepKey,
     CryptoPolicy,
     CryptoPolicyDepKey,
+    CryptoProperty,
     DataKeyBudget,
     DeterministicCipherDepKey,
     KeyDirectoryDepKey,
@@ -25,17 +29,85 @@ from forze.application.contracts.crypto import (
     KeyManagementDepKey,
     KeyManagementPort,
     KeyringDepKey,
+    PlaintextAcceptance,
+    PlaintextAcceptanceDepKey,
     RequiredReachDepKey,
+    key_backend_evidence,
 )
+from forze.application.contracts.crypto.cipher import aead_storage_evidence
+from forze.application.contracts.crypto.plaintext import plane_of
 from forze.application.contracts.deps import DepKey, Deps
+from forze.application.contracts.execution import LifecycleStep
+from forze.application.contracts.inventory import FrozenSpecRegistry, SpecPlane
 from forze.application.integrations.crypto import (
     DeterministicFieldCipher,
     InMemoryCryptoEvidenceLedger,
     Keyring,
 )
 from forze.base.crypto import DEFAULT_MAX_CHUNK_SIZE, Aead
+from forze.base.primitives import utcnow
+
+from ..posture import WiringFinding
+
+if TYPE_CHECKING:
+    from ..lifecycle import FrozenLifecyclePlan
 
 # ----------------------- #
+
+_SPEC_PLANES: Final[dict[str, tuple[SpecPlane, ...]]] = {
+    "storage": (SpecPlane.STORAGE,),
+    "outbox": (SpecPlane.OUTBOX,),
+    "queue": (SpecPlane.QUEUE,),
+    "stream": (SpecPlane.STREAM,),
+    "pubsub": (SpecPlane.PUBSUB,),
+    "cache": (SpecPlane.DOCUMENT,),
+    "idempotency": (SpecPlane.IDEMPOTENCY,),
+    "snapshot": (SpecPlane.SEARCH,),
+}
+"""Where a source's name is catalogued, for the planes whose sources name a spec. ``fields`` is
+not here: a procedure's spec is not catalogued, so a sound allowance for it would read as
+naming nothing."""
+
+_STORE_NAMES: Final[dict[str, frozenset[str]]] = {
+    "durable": frozenset({"run", "step"}),
+    "rotating_credential": frozenset({"store"}),
+}
+"""The fixed names of the stores that have no spec: one of each per process."""
+
+
+def _names_a_source(source: str, specs: FrozenSpecRegistry | None) -> bool:
+    plane, _, name = source.partition(":")
+
+    if plane not in PLAINTEXT_PLANES:
+        return False
+
+    if plane in _STORE_NAMES:
+        return name in _STORE_NAMES[plane]
+
+    if plane not in _SPEC_PLANES or specs is None:
+        return True  # fields, a Temporal namespace, or no catalogue to check a name against
+
+    return any(specs.find(spec_plane, name) is not None for spec_plane in _SPEC_PLANES[plane])
+
+
+# ....................... #
+
+
+@final
+@attrs.define(slots=True, frozen=True, kw_only=True)
+class _ReportedPlaintextAcceptance(PlaintextAcceptance):
+    """The declaration as registered: in force at boot, reporting how the decoders apply it, so
+    the module and the deps it builds report alike."""
+
+    evidence: tuple[CryptoEvidence, ...] = attrs.field(default=(), eq=False, repr=False)
+
+    def crypto_evidence(self) -> tuple[CryptoEvidence, ...]:
+        """The records built at registration (see ``CryptoDepsModule._plaintext_in_force``)."""
+
+        return self.evidence
+
+
+# ....................... #
 
 
 @final
@@ -116,6 +188,14 @@ class CryptoDepsModule:
     AEAD read beside those of :attr:`aead` once its read set permits them. The suites of
     :attr:`aead` always read; with no policy they are the only ones."""
 
+    plaintext: PlaintextAcceptance = attrs.field(factory=PlaintextAcceptance)
+    """What every encrypting decoder does with a value that is not ciphertext: ``tolerate`` (the
+    default) passes and counts it, ``reject`` refuses it unless an allowance names the source.
+
+    Registered under ``PlaintextAcceptanceDepKey`` as in force when the registry freezes: an
+    allowance whose ``until`` has passed is dropped there, and reported at startup (see
+    :meth:`startup_expectations`). A running process keeps the allowances it booted with."""
+
     # ....................... #
 
     def __call__(self) -> Deps:
@@ -141,6 +221,7 @@ class CryptoDepsModule:
             AeadDepKey: self.aead,
             KeyDirectoryDepKey: self.directory,
             KeyringDepKey: keyring,
+            PlaintextAcceptanceDepKey: self._plaintext_in_force(),
         }
 
         if self.deterministic_root is not None:
@@ -159,3 +240,84 @@ class CryptoDepsModule:
             )
 
         return Deps.plain(deps)
+
+    # ....................... #
+
+    def _plaintext_in_force(self) -> "_ReportedPlaintextAcceptance":
+        """:attr:`plaintext` as in force now, carrying the evidence of how the decoders apply it:
+        ``plaintext:*`` for every source with no allowance in force, then
+        ``plaintext:<source>`` for each allowance in force.
+
+        Each is an ``aead_storage`` record naming the keyring's whole-value suite, as the
+        keyring's own record does (see
+        :func:`~forze.application.contracts.crypto.cipher.aead_storage_evidence`), and observes
+        ``plaintext_refused`` only where a value that is not ciphertext is refused: ``*`` under
+        ``reject``, never an allowance.
+        """
+
+        acceptance = self.plaintext.in_force(utcnow())
+        backend = key_backend_evidence(self.kms)
+        refused = frozenset({CryptoProperty.PLAINTEXT_REFUSED})
+        sources = [("*", acceptance.default == "reject")]
+        sources.extend((allowance.source, False) for allowance in acceptance.allow)
+
+        return _ReportedPlaintextAcceptance(
+            default=acceptance.default,
+            allow=acceptance.allow,
+            evidence=tuple(
+                attrs.evolve(record, observed_properties=refused if rejects else frozenset())
+                for source, rejects in sources
+                for record in aead_storage_evidence(
+                    f"plaintext:{source}", self.aead, backend, chunked=False
+                )
+            ),
+        )
+
+    # ....................... #
+
+    def lifecycle_steps(
+        self, specs: FrozenSpecRegistry | None, plan: "FrozenLifecyclePlan"
+    ) -> tuple[LifecycleStep, ...]:
+        """None: the plaintext declaration is judged by :meth:`startup_expectations`."""
+
+        return ()
+
+    def startup_expectations(
+        self, specs: FrozenSpecRegistry | None, plan: "FrozenLifecyclePlan"
+    ) -> tuple[WiringFinding, ...]:
+        """One finding per legacy-plaintext allowance that cannot stand, target
+        ``crypto:plaintext:<source>``, carrying no value:
+
+        - it names a reject-only source (sealed series, sealed SQLite), which no allowance opens;
+        - it names no encrypting source: an unknown plane, a store name that does not exist,
+          or a spec *specs* does not catalogue on the source's plane (``fields`` names are not
+          checked, since a procedure's spec is not catalogued);
+        - its ``until`` has passed (``legacy plaintext allowance lapsed``). Not exemptable: the
+          allowance is where its date moves.
+        """
+
+        now = utcnow()
+        findings: list[WiringFinding] = []
+
+        for allowance in self.plaintext.allow:
+            target = f"crypto:plaintext:{allowance.source}"
+
+            if plane_of(allowance.source) in REJECT_ONLY_PLANES:
+                rule = "legacy plaintext allowance names a reject-only source"
+                findings.append(WiringFinding(source="crypto", target=target, rule=rule))
+
+            elif not _names_a_source(allowance.source, specs):
+                rule = "legacy plaintext allowance names no encrypting source"
+                findings.append(WiringFinding(source="crypto", target=target, rule=rule))
+
+            if allowance.until <= now:
+                findings.append(
+                    WiringFinding(
+                        source="crypto",
+                        target=target,
+                        rule="legacy plaintext allowance lapsed",
+                        exemptable=False,
+                    )
+                )
+
+        return tuple(findings)

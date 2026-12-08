@@ -12,8 +12,10 @@ from uuid import UUID
 import attrs
 
 from forze.application.contracts.crypto import (
+    TOLERATE,
     BytesCipherPort,
     ChunkedStreamOpener,
+    PlaintextGate,
     StreamingBytesCipherPort,
 )
 from forze.application.contracts.resolution import (
@@ -230,6 +232,11 @@ class ObjectStorageAdapter(
     """Optional keyring for client-side (envelope) encryption. When set, object
     bytes are encrypted before upload and decrypted after download; presigned
     URLs are refused (they bypass this adapter)."""
+
+    accept: PlaintextGate = TOLERATE
+    """The ``storage:<spec>`` gate, consulted on every read of an object stored in neither
+    ciphertext format while :attr:`cipher` is set: such an object passes (counted) or is
+    refused, on the whole, streamed and ranged reads alike."""
 
     sse: ObjectStorageSSE | None = None
     """Optional **server-side** (backend, at-rest) encryption request, threaded
@@ -955,7 +962,7 @@ class ObjectStorageAdapter(
         Peeks the leading magic: a chunked-AEAD object (``FZEc``) is decrypted
         chunk-by-chunk (bounded memory); a legacy whole-payload envelope (``FZEv``)
         is buffered and decrypted in one pass; anything else is legacy plaintext and
-        passes straight through (migration tolerance, like :meth:`download`).
+        passes straight through if :attr:`accept` tolerates it (like :meth:`download`).
         """
 
         aad = self._encryption_aad(bucket, key)
@@ -974,6 +981,7 @@ class ObjectStorageAdapter(
             # Fewer than 4 bytes total: cannot be an envelope — legacy plaintext.
             if census is not None:
                 census.blob(bucket, bytes(prefix))
+            self.accept.admit()
             if prefix:
                 yield bytes(prefix)
             return
@@ -1012,6 +1020,7 @@ class ObjectStorageAdapter(
             )
 
         else:
+            self.accept.admit()
             async for piece in _prepend(bytes(prefix), tail):
                 yield piece
 
@@ -1023,7 +1032,7 @@ class ObjectStorageAdapter(
         Recognizes both stored ciphertext shapes: a whole-payload envelope (``FZEv``)
         and a chunked-AEAD object (``FZEc``, written by :meth:`upload_stream`) — the
         latter is opened chunk-by-chunk and reassembled. A value that is neither is
-        legacy plaintext, returned untouched (migration tolerance). The tenant is bound
+        legacy plaintext, returned untouched if :attr:`accept` tolerates it. The tenant is bound
         so the confused-deputy key-id guard runs, matching :meth:`download_stream` and
         the ranged path. A no-op when no cipher is wired.
         """
@@ -1050,6 +1059,8 @@ class ObjectStorageAdapter(
 
         if is_envelope(data):
             return await self.cipher.decrypt(data, aad=aad, tenant=tenant)
+
+        self.accept.admit()
 
         return data
 
@@ -1226,7 +1237,9 @@ class ObjectStorageAdapter(
                     code=RANGE_WHOLE_PAYLOAD_UNSUPPORTED_CODE,
                 )
 
-        # Plaintext (migration tolerance) — pass the ranged GET straight through.
+        # Plaintext (migration tolerance) — pass the ranged GET straight through, if tolerated.
+        self.accept.admit()
+
         return await self._raw_download_range(bucket, key, start=start, end=end, if_match=head.etag)
 
     # ....................... #

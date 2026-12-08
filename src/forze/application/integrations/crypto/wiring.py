@@ -21,10 +21,12 @@ from collections.abc import Callable
 from typing import Any
 
 from forze.application.contracts.crypto import (
+    TOLERATE,
     DeterministicFieldCipherPort,
     EncryptionTier,
     FieldCipherPort,
     FieldEncryption,
+    PlaintextGate,
     validate_required_encryption,
 )
 from forze.application.contracts.document import DocumentCodecs
@@ -47,6 +49,7 @@ def resolve_document_codecs(
     integration: str,
     code: str,
     required_encryption: EncryptionTier | None = None,
+    accept: PlaintextGate = TOLERATE,
 ) -> DocumentCodecs[Any, Any, Any, Any]:
     """Validate encryption wiring for a document spec and wrap its codecs.
 
@@ -55,7 +58,7 @@ def resolve_document_codecs(
     when the dependency is not registered (the caller passes ``None`` instead of letting the
     lookup raise, so this can report a precise, actionable error). When the spec declares no
     encrypted or searchable fields the bundle is returned unchanged — subject only to the
-    ``required_encryption`` floor.
+    ``required_encryption`` floor. *accept* is the spec's ``fields:<spec>`` gate.
     """
 
     declares = encryption is not None and not encryption.is_empty
@@ -113,4 +116,5 @@ def resolve_document_codecs(
         deterministic=deterministic,
         record_id_field="id" if encryption.binds_record_id else None,
         reject_plaintext=encryption.reject_plaintext,
+        accept=accept,
     )

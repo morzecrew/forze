@@ -143,6 +143,11 @@ _EXEMPTIONS: dict[str, tuple[str, str]] = {
         "DepKey[CryptoPolicy] — a declared policy the deps registry reads once at freeze, "
         "not a port with behaviour to stand in for.",
     ),
+    "crypto.plaintext": (
+        _CONFIG_VALUE,
+        "DepKey[PlaintextAcceptance] — a declared acceptance each decoder reads when it resolves "
+        "its gate; absent, every source tolerates, so there is no behaviour to stand in for.",
+    ),
     "crypto.evidence": (
         _OTHER_MODULE,
         "forze.application.execution.CryptoDepsModule registers the in-memory ledger with a "

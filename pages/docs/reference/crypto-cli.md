@@ -90,7 +90,7 @@ failing finding is data in the output, not the exit code.
 | `policy` | The assessed policy's `name` and `mode`, or `null` when none is registered |
 | `records` | One per component that reports evidence, and with `--specs` one per sealed field set and whole payload of each spec; sorted by `surface`, `purpose`, `fields` and then the whole record, so registration order never changes the output; identical records are listed once |
 | `findings` | Findings no record matched: a requirement whose purpose nothing reports |
-| `exceptions` | Each requirement's legacy allowance, as `kind` (`legacy_suites`), `target` (the requirement id) and `expires_at`; its suites and owner stay in your declaration |
+| `exceptions` | Each requirement's legacy allowance, as `kind` (`legacy_suites`), `target` (the requirement id) and `expires_at`; its suites and owner stay in your declaration. Then each legacy-plaintext allowance in force, as `kind` (`legacy_plaintext`), `target` (the source) and `expires_at`; a lapsed one is not in force and is a startup finding instead |
 | `posture_findings` | Each crypto posture finding the freeze raised, as `target` and `exemptable`: what a production posture refuses unless an `Exempt` names it |
 
 ### A record

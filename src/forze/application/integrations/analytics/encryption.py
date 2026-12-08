@@ -19,8 +19,10 @@ from pydantic import BaseModel
 
 from forze.application.contracts.analytics import ANALYTICS_ENCRYPTION_WIRING_CODE, AnalyticsSpec
 from forze.application.contracts.crypto import (
+    TOLERATE,
     DeterministicFieldCipherPort,
     FieldCipherPort,
+    PlaintextGate,
 )
 from forze.application.contracts.tenancy import TenantIdentity
 from forze.application.integrations.crypto import (
@@ -43,6 +45,7 @@ def resolve_analytics_codecs_spec(
     keyring: FieldCipherPort | None,
     deterministic: DeterministicFieldCipherPort | None,
     tenant_provider: Callable[[], TenantIdentity | None],
+    accept: PlaintextGate = TOLERATE,
 ) -> AnalyticsSpec[Any, Any]:
     """Return *spec* with its read & ingest codecs wrapped for field encryption, or unchanged.
 
@@ -83,6 +86,7 @@ def resolve_analytics_codecs_spec(
             # document port binds it. Id-bound ciphertext in a row without it is refused.
             record_id_field=ID_FIELD if encryption.binds_record_id else None,
             reject_plaintext=encryption.reject_plaintext,
+            accept=accept,
         )
 
     read_codec = _wrap(spec.resolved_read_codec)

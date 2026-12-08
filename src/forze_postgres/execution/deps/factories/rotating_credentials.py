@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, final
 
 import attrs
 
-from forze.application.contracts.crypto import KeyringDepKey
+from forze.application.contracts.crypto import TOLERATE, KeyringDepKey, plaintext_gate
 from forze.base.exceptions import exc
 
 from ....adapters.rotating_credentials import (
@@ -53,6 +53,11 @@ class ConfigurablePostgresRotatingCredentials:
             exchanger=self.config.exchanger,
             exchange_timeout=self.config.exchange_timeout,
             cipher=cipher,
+            accept=(
+                plaintext_gate(ctx.deps, "rotating_credential:store")
+                if cipher is not None
+                else TOLERATE
+            ),
             tenant_aware=self.config.tenant_aware,
             tenant_provider=ctx.inv_ctx.get_tenant,
         )

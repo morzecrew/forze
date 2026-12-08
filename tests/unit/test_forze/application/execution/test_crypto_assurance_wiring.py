@@ -189,6 +189,7 @@ class TestTheFreezeCollectsEvidence:
             "crypto.keyring/fzec1",
             "crypto.keyring/fzev1",
             "crypto.kms.local",
+            "plaintext:*",
         ]
         assert by_component["crypto.kms.local"].configured_suite == "kms/local-v2"
         assert by_component["crypto.keyring/fzev1"].configured_suite == "fzev1/aes-256-gcm"
@@ -368,7 +369,7 @@ class TestTheFreezeCollectsEvidence:
         assert {
             (f.component, f.status, f.reason)
             for f in assessment.findings
-            if f.requirement == "aead_storage"
+            if f.requirement == "aead_storage" and f.component.startswith("crypto.keyring/")
         } == {
             ("crypto.keyring/fzec1", "fail", "parameter_mismatch"),
             ("crypto.keyring/fzev1", "fail", "parameter_mismatch"),
@@ -395,7 +396,7 @@ class TestTheFreezeCollectsEvidence:
         assert {
             (f.component, f.status, f.reason)
             for f in assessment.findings
-            if f.requirement == "aead_storage"
+            if f.requirement == "aead_storage" and f.component.startswith("crypto.keyring/")
         } == {
             ("crypto.keyring/fzec1", "fail", "parameter_mismatch"),
             ("crypto.keyring/fzec1", "pass", "satisfied"),

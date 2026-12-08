@@ -955,6 +955,13 @@ A declared CryptoPolicy value the deps registry reads once, at freeze, rather th
 behaviour, so there is nothing for a conformance leg to observe.\
 """
 
+[tool.conformance_manifest.exemptions."crypto.plaintext"]
+kind = "config-value"
+reason = """
+A declared PlaintextAcceptance value each encrypting decoder reads once, when it resolves its \
+gate, rather than a port with behaviour, so there is nothing for a conformance leg to observe.\
+"""
+
 # ....................... #
 # Mypy configuration
 

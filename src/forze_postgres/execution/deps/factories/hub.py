@@ -7,6 +7,7 @@ import attrs
 from forze.application.contracts.crypto import (
     DeterministicCipherDepKey,
     KeyringDepKey,
+    plaintext_gate,
 )
 from forze.application.contracts.search import HubSearchQueryDepPort
 from forze.application.integrations.search import (
@@ -59,6 +60,7 @@ class ConfigurablePostgresHubSearch(HubSearchQueryDepPort):
                 else None
             ),
             tenant_provider=context.inv_ctx.get_tenant,
+            accept=plaintext_gate(context.deps, f"fields:{spec.name}"),
         )
 
         return PostgresHubSearchAdapter(
@@ -83,7 +85,10 @@ class ConfigurablePostgresHubSearch(HubSearchQueryDepPort):
             filter_limits=spec.filter_limits,
             nested_field_hints=self.config.nested_field_hints,
             result_snapshot=result_snapshot(
-                context, spec.snapshot, encrypted=search_spec_encrypts(spec)
+                context,
+                spec.snapshot,
+                search=str(spec.name),
+                encrypted=search_spec_encrypts(spec),
             ),
             read_validation=self.config.read_validation,
         )

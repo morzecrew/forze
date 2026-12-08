@@ -11,7 +11,7 @@ import orjson
 from psycopg import sql
 from psycopg.types.json import Jsonb
 
-from forze.application.contracts.crypto import BytesCipherPort
+from forze.application.contracts.crypto import TOLERATE, BytesCipherPort, PlaintextGate
 from forze.application.contracts.durable.function import (
     DurableFunctionStepPort,
     require_durable_run,
@@ -66,6 +66,10 @@ class PostgresDurableFunctionStepAdapter(TenancyMixin, DurableFunctionStepPort):
     client: PostgresClientPort
     config: PostgresDurableStepConfig
     cipher: BytesCipherPort | None = None
+
+    accept: PlaintextGate = TOLERATE
+    """The source's gate, consulted for a stored payload that is not sealed while
+    :attr:`cipher` is set."""
 
     # ....................... #
 
@@ -159,6 +163,7 @@ class PostgresDurableFunctionStepAdapter(TenancyMixin, DurableFunctionStepPort):
             domain=DURABLE_PAYLOAD_DOMAIN,
             tenant_id=tenant_id,
             record_id=f"{run_id}:{step_id}",
+            accept=self.accept,
         )
 
         return envelope["value"]

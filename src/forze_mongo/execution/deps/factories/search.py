@@ -7,6 +7,7 @@ import attrs
 from forze.application.contracts.crypto import (
     DeterministicCipherDepKey,
     KeyringDepKey,
+    plaintext_gate,
 )
 from forze.application.contracts.embeddings import EmbeddingsSpec
 from forze.application.contracts.querying import default_nulls, parse_sort_value
@@ -41,6 +42,7 @@ def _result_snapshot(
     context: ExecutionContext,
     spec: SearchResultSnapshotSpec | None,
     *,
+    search: str,
     encrypted: bool = False,
 ) -> SearchResultSnapshot | None:
     port = resolve_result_snapshot(context, spec)
@@ -55,7 +57,12 @@ def _result_snapshot(
         ),
     )
 
-    return SearchResultSnapshot(store=port, cipher=cipher, cipher_tenant=context.inv_ctx.get_tenant)
+    return SearchResultSnapshot(
+        store=port,
+        cipher=cipher,
+        cipher_tenant=context.inv_ctx.get_tenant,
+        accept=plaintext_gate(context.deps, f"snapshot:{search}"),
+    )
 
 
 # ....................... #
@@ -92,11 +99,15 @@ def _mongo_search_port_for_config(
             else None
         ),
         tenant_provider=context.inv_ctx.get_tenant,
+        accept=plaintext_gate(context.deps, f"fields:{member_spec.name}"),
     )
 
     field_map = dict(c.field_map or {})
     result_snapshot = _result_snapshot(
-        context, member_spec.snapshot, encrypted=search_spec_encrypts(member_spec)
+        context,
+        member_spec.snapshot,
+        search=str(member_spec.name),
+        encrypted=search_spec_encrypts(member_spec),
     )
     client = context.deps.provide(MongoClientDepKey)
     tenant_aware = c.tenant_aware

@@ -104,6 +104,7 @@ class ConfigurablePostgresFederatedSearch(FederatedSearchQueryDepPort):
             result_snapshot=result_snapshot(
                 context,
                 spec.snapshot,
+                search=str(spec.name),
                 encrypted=any(search_spec_encrypts(m) for m in spec.members),
             ),
         )
