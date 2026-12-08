@@ -69,6 +69,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **`verify_documents` and `verify_objects` check that a surface is entirely under the named suites and key.** The `VerifyReport` fails on an item that does not open, a plaintext value, an envelope under another suite or key, or an item never read. `observe_envelopes()` counts what reads open in an `EnvelopeCensus`.
 
+- **`CryptoDepsModule(security_floor=N)` refuses a rollback to an older crypto policy.** Building the module raises `configuration` (`core.crypto.policy_below_floor`) when `required_crypto`'s `epoch` is below the floor, no policy counting as `0`, in every environment; no `Exempt` lifts it. Set the floor from configuration a rollback does not revert. The default `0` refuses nothing.
+
 ### Changed
 
 - **A production posture refuses crypto test doubles as `crypto:synthetic:<component>`, and custom or seeded entropy at boot.** **Breaking:** exempt `crypto:synthetic:crypto.kms.mock` and `crypto:synthetic:crypto.deterministic` in place of `key_management:mock` and `deterministic_cipher:mock`.
