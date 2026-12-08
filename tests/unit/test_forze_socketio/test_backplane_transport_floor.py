@@ -127,6 +127,26 @@ class TestTheLeg:
         }
         assert TransportGuard(policy=policy).findings(_leg(manager, policy)) == ()
 
+    @pytest.mark.parametrize(
+        ("mode", "verified", "rules"),
+        [
+            (ssl.CERT_REQUIRED, (True, True), ()),
+            (ssl.CERT_OPTIONAL, (True, True), ()),
+            (ssl.CERT_NONE, (False, False), (CHAIN_OFF, HOSTNAME_OFF)),
+        ],
+        ids=["required", "optional", "none"],
+    )
+    def test_a_verify_mode_option_reads_as_its_name(
+        self, mode: ssl.VerifyMode, verified: tuple[bool, bool], rules: tuple[str, ...]
+    ) -> None:
+        # redis-py takes an ``ssl.VerifyMode`` as well as its name.
+        derived = backplane_transport.leg(
+            "rediss://cache.example/0", target=_TARGET, options={"ssl_cert_reqs": mode}
+        )
+
+        assert (derived.verifies_chain, derived.verifies_hostname) == verified
+        assert TransportGuard().findings(derived) == rules
+
     def test_without_a_fill_a_tls13_floor_is_below(self) -> None:
         policy = TransportPolicy(min_tls=TlsFloor.TLS1_3)
         manager = FanoutRedisManager("rediss://cache.example/0?ssl_min_version=771")

@@ -82,7 +82,10 @@ def leg(url: str, *, target: str, options: Mapping[str, Any] | None = None) -> T
     min_tls: TlsFloor | None = None
 
     if scheme == "rediss":
-        requirement = str(settings.get("ssl_cert_reqs", "required")).lower()
+        reqs = settings.get("ssl_cert_reqs", "required")
+        # redis-py takes an ``ssl.VerifyMode`` as well as its name.
+        named = reqs.name.removeprefix("CERT_") if isinstance(reqs, ssl.VerifyMode) else reqs
+        requirement = str(named).lower()
         chain = {"none": False, "optional": True, "required": True}.get(requirement)
 
         # A verify flag can loosen what the chain check accepts.

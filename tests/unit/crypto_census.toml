@@ -339,6 +339,16 @@ protocol_fixed = false
 owner = "forze"
 
 [[site]]
+path = "src/forze_redis/kernel/transport.py"
+function = "leg"
+primitives = ["ssl.VerifyMode"]
+purpose = "transport"
+algorithm = "reads an ssl.VerifyMode ssl_cert_reqs by its name, as redis-py takes either, into the chain and hostname checks a transport leg reports"
+strength = "reads a deployment's certificate requirement; none reports both checks off"
+protocol_fixed = false
+owner = "forze"
+
+[[site]]
 path = "src/forze/application/execution/operations/registry/registries.py"
 function = "FrozenOperationRegistry.fingerprint"
 primitives = ["stable_payload_fingerprint"]
@@ -2314,5 +2324,15 @@ primitives = ["ssl.TLSVersion.TLSv1_3"]
 purpose = "transport"
 algorithm = "fills ssl_min_version=TLSv1_3 into the backplane's Redis options under a TLS 1.3 policy floor, only where the URL sets none (a copy of forze_redis's reader)"
 strength = "TLS 1.3 minimum"
+protocol_fixed = false
+owner = "forze_socketio"
+
+[[site]]
+path = "src/forze_socketio/_redis_transport.py"
+function = "leg"
+primitives = ["ssl.VerifyMode"]
+purpose = "transport"
+algorithm = "reads an ssl.VerifyMode ssl_cert_reqs by its name, as redis-py takes either, into the chain and hostname checks a transport leg reports (a copy of forze_redis's reader)"
+strength = "reads a deployment's certificate requirement; none reports both checks off"
 protocol_fixed = false
 owner = "forze_socketio"
