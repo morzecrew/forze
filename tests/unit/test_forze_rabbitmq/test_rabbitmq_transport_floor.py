@@ -116,6 +116,21 @@ class TestTheLeg:
         # A probe would trust the policy's CA file alone, not the one the URL names.
         assert not derived.accepts_context
 
+    @pytest.mark.parametrize(
+        ("policy", "probed"),
+        [(_ASKING, False), (TransportPolicy(min_tls=TlsFloor.TLS1_3), True)],
+        ids=["policy-ca", "no-policy-ca"],
+    )
+    def test_a_client_certificate_is_probed_only_on_the_driver_s_own_trust(
+        self, policy: TransportPolicy, probed: bool
+    ) -> None:
+        # A policy CA file would replace the driver's context, and its client certificate with it.
+        url = "amqps://broker.example/?certfile=/own/cert.pem&keyfile=/own/key.pem"
+        derived = transport.leg(url, target="t", policy=policy)
+
+        assert not derived.policy_context
+        assert derived.accepts_context is probed
+
     def test_the_leg_carries_the_host_and_never_the_password(self) -> None:
         derived = transport.leg(_PLAINTEXT, target="t", policy=TransportPolicy())
 

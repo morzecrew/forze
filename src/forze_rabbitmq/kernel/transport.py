@@ -95,9 +95,10 @@ def leg(url: str, *, target: str, policy: TransportPolicy) -> TransportLeg:
         verified = query.get("no_verify_ssl", "0") == "0"
         min_tls = policy.min_tls if policy_context else TlsFloor.TLS1_2
 
-    # A context forze builds trusts the policy's CA file alone where it names one, so it makes
-    # the driver's handshake only where the URL names no anchor of its own and verifies.
-    own_anchor = policy.ca_file is not None and any(name in query for name in _CA_OPTIONS)
+    # A context forze builds trusts the policy's CA file alone where it names one, without the
+    # anchors or the client certificate the driver takes from the URL, so it makes the driver's
+    # handshake only where the driver takes the policy's context too, or there is no such file.
+    replaced = policy.ca_file is not None and not policy_context
 
     return TransportLeg(
         target=target,
@@ -111,6 +112,6 @@ def leg(url: str, *, target: str, policy: TransportPolicy) -> TransportLeg:
         stack="python-ssl",
         policy_context=policy_context,
         port=parsed.explicit_port or _PORTS.get(scheme),
-        accepts_context=bool(verified) and not own_anchor,
+        accepts_context=bool(verified) and not replaced,
         driver_default=lambda: _driver_default(query),
     )
