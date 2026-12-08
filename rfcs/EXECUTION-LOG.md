@@ -21297,7 +21297,8 @@ refusal, and two declaration checks. Each now has a test.
     `"plaintext": {"default": "tolerate" | "reject"}` (each source's mode, since the freeze cannot
     name the sources), and each allowance in force under `exceptions` as
     `{"kind": "legacy_plaintext", "target": <source>, "expires_at": ...}`. A lapsed allowance is
-    not in force, so it is not listed; it is a startup finding.
+    not in force, so it is not listed there; it is a posture finding, listed under
+    `posture_findings`.
 - **Evidence:** `test_plaintext_acceptance_wiring.py::TestEvidence`;
   `test_crypto_inventory.py::test_a_composition_lists_each_component_and_sealed_surface`,
   `::test_the_plaintext_default_is_listed_beside_its_allowances`.
@@ -21408,7 +21409,9 @@ refusal, and two declaration checks. Each now has a test.
     naming nothing);
     `series:` and `sqlite:` are "names a reject-only source"; a lapsed one is
     `legacy plaintext allowance lapsed`, with `exemptable=False`, so no `Exempt` lifts it and the
-    allowance is where its date moves.
+    allowance is where its date moves. The registered declaration reports the lapse as a posture
+    finding as well, so wiring passed as built `Deps`, which carries no module to the freeze, is
+    refused alike; the posture lists the two copies once.
   - The counters report every plane of the closed set, zeros included: an instrument that
     observes nothing would escape the label-vocabulary test. Tallies are kept by source and
     summed by plane when read.

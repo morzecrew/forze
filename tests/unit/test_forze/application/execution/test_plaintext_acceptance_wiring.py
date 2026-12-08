@@ -222,6 +222,29 @@ class TestStartupFindings:
             in refused.value.summary
         )
 
+    def test_production_refuses_a_lapsed_allowance_passed_as_built_deps(self) -> None:
+        # Built deps carry no module to the freeze: the registered declaration reports it.
+        declared = PlaintextAcceptance(allow=(_allow("outbox:orders", until=_EARLIER),))
+
+        with pytest.raises(CoreException) as refused:
+            build_runtime(deps=_module(declared)(), posture=_posture())
+
+        assert refused.value.code == POSTURE_REFUSED
+        assert (
+            refused.value.summary.count(
+                "crypto:plaintext:outbox:orders: legacy plaintext allowance lapsed"
+            )
+            == 1
+        )
+
+    def test_a_lapsed_allowance_is_refused_once_through_the_module(self) -> None:
+        declared = PlaintextAcceptance(allow=(_allow("outbox:orders", until=_EARLIER),))
+
+        with pytest.raises(CoreException) as refused:
+            build_runtime(_module(declared), posture=_posture())
+
+        assert refused.value.summary.count("legacy plaintext allowance lapsed") == 1
+
     def test_outside_production_a_lapsed_allowance_is_a_warning(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:

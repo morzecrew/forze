@@ -92,7 +92,7 @@ failing finding is data in the output, not the exit code.
 | `plaintext` | The registered plaintext declaration's `default` mode, `tolerate` or `reject`: the mode of every source except one a `legacy_plaintext` entry under `exceptions` names, which tolerates until its `expires_at`. `null` when no declaration is registered |
 | `records` | One per component that reports evidence, and with `--specs` one per sealed field set and whole payload of each spec; sorted by `surface`, `purpose`, `fields` and then the whole record, so registration order never changes the output; identical records are listed once |
 | `findings` | Findings no record matched: a requirement whose purpose nothing reports |
-| `exceptions` | Each requirement's legacy allowance, as `kind` (`legacy_suites`), `target` (the requirement id) and `expires_at`; its suites and owner stay in your declaration. Then each legacy-plaintext allowance in force, as `kind` (`legacy_plaintext`), `target` (the source) and `expires_at`; a lapsed one is not in force and is a startup finding instead |
+| `exceptions` | Each requirement's legacy allowance, as `kind` (`legacy_suites`), `target` (the requirement id) and `expires_at`; its suites and owner stay in your declaration. Then each legacy-plaintext allowance in force, as `kind` (`legacy_plaintext`), `target` (the source) and `expires_at`; a lapsed one is not in force, and is listed under `posture_findings` instead |
 | `posture_findings` | Each crypto posture finding the freeze raised, as `target` and `exemptable`: what a production posture refuses unless an `Exempt` names it |
 
 ### A record

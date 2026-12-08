@@ -466,6 +466,24 @@ def test_the_plaintext_default_is_listed_beside_its_allowances(
     assert "planted-owner" not in json.dumps(document)
 
 
+def test_a_lapsed_allowance_is_listed_as_a_posture_finding(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    lapsed = LegacyPlaintext(
+        source="outbox:orders",
+        until=datetime(2020, 1, 1, tzinfo=UTC),
+        owner="planted-owner",
+        reason="planted-reason",
+    )
+    declared = PlaintextAcceptance(default="reject", allow=(lapsed,))
+    document = _of(monkeypatch, DepsRegistry.from_deps(_keyring(plaintext=declared)()))
+
+    assert document["exceptions"] == []
+    assert {"target": "crypto:plaintext:outbox:orders", "exemptable": False} in document[
+        "posture_findings"
+    ]
+
+
 def test_without_a_declaration_the_plaintext_default_is_null(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

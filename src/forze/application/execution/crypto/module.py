@@ -90,6 +90,16 @@ def _names_a_source(source: str, specs: FrozenSpecRegistry | None) -> bool:
     return any(specs.find(spec_plane, name) is not None for spec_plane in _SPEC_PLANES[plane])
 
 
+def _lapsed(source: str) -> WiringFinding:
+    # Not exemptable: the allowance is where its date moves.
+    return WiringFinding(
+        source="crypto",
+        target=f"crypto:plaintext:{source}",
+        rule="legacy plaintext allowance lapsed",
+        exemptable=False,
+    )
+
+
 # ....................... #
 
 
@@ -101,10 +111,19 @@ class _ReportedPlaintextAcceptance(PlaintextAcceptance):
 
     evidence: tuple[CryptoEvidence, ...] = attrs.field(default=(), eq=False, repr=False)
 
+    lapsed: tuple[str, ...] = attrs.field(default=(), eq=False, repr=False)
+    """The sources whose allowance had lapsed at registration, dropped from :attr:`allow`."""
+
     def crypto_evidence(self) -> tuple[CryptoEvidence, ...]:
         """The records built at registration (see ``CryptoDepsModule._plaintext_in_force``)."""
 
         return self.evidence
+
+    def posture_findings(self) -> tuple[WiringFinding, ...]:
+        """A lapsed allowance, for wiring passed as built ``Deps``, which carries no module to
+        the freeze; the module reports it too, and the posture lists it once."""
+
+        return tuple(_lapsed(source) for source in self.lapsed)
 
 
 # ....................... #
@@ -255,7 +274,8 @@ class CryptoDepsModule:
         ``reject``, never an allowance.
         """
 
-        acceptance = self.plaintext.in_force(utcnow())
+        now = utcnow()
+        acceptance = self.plaintext.in_force(now)
         backend = key_backend_evidence(self.kms)
         refused = frozenset({CryptoProperty.PLAINTEXT_REFUSED})
         sources = [("*", acceptance.default == "reject")]
@@ -264,6 +284,7 @@ class CryptoDepsModule:
         return _ReportedPlaintextAcceptance(
             default=acceptance.default,
             allow=acceptance.allow,
+            lapsed=tuple(a.source for a in self.plaintext.allow if a.until <= now),
             evidence=tuple(
                 attrs.evolve(record, observed_properties=refused if rejects else frozenset())
                 for source, rejects in sources
@@ -311,13 +332,6 @@ class CryptoDepsModule:
                 findings.append(WiringFinding(source="crypto", target=target, rule=rule))
 
             if allowance.until <= now:
-                findings.append(
-                    WiringFinding(
-                        source="crypto",
-                        target=target,
-                        rule="legacy plaintext allowance lapsed",
-                        exemptable=False,
-                    )
-                )
+                findings.append(_lapsed(allowance.source))
 
         return tuple(findings)
