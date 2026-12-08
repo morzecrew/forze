@@ -36,10 +36,15 @@ def _parse(url: str) -> URL:
 
 
 def _takes_policy_context(parsed: URL, policy: TransportPolicy) -> bool:
+    query = parsed.query
+    # ``no_verify_ssl=0`` asks for verification, which the policy's context does too.
+    sets_tls = any(name in query for name in _TLS_OPTIONS if name != "no_verify_ssl")
+
     return (
         policy.asks_for_context
         and parsed.scheme == "amqps"
-        and not any(name in parsed.query for name in _TLS_OPTIONS)
+        and not sets_tls
+        and query.get("no_verify_ssl", "0") == "0"
     )
 
 

@@ -97,6 +97,16 @@ class TestTheLeg:
         assert derived.min_tls is TlsFloor.TLS1_3
         assert TransportGuard(policy=_ASKING).findings(derived) == ()
 
+    def test_a_url_asking_only_to_verify_takes_the_policy_s_context(self) -> None:
+        # ``no_verify_ssl=0`` asks for what the policy's context does already.
+        url = "amqps://broker.example/?no_verify_ssl=0"
+        derived = transport.leg(url, target="t", policy=_ASKING)
+
+        assert derived.policy_context
+        assert derived.accepts_context
+        assert TransportGuard(policy=_ASKING).findings(derived) == ()
+        assert transport.context(url, TransportPolicy(min_tls=TlsFloor.TLS1_3)) is not None
+
     def test_a_url_with_its_own_tls_options_keeps_the_driver_s_context(self) -> None:
         url = "amqps://broker.example/?cafile=/own.pem"
         derived = transport.leg(url, target="t", policy=_ASKING)
