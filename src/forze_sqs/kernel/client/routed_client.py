@@ -19,9 +19,11 @@ from forze.application.contracts.secrets import SecretRef, SecretsPort
 from forze.application.contracts.tenancy.routed_client_base import (
     StructuredSecretRoutedTenantClientBase,
 )
+from forze.application.contracts.transport import TransportLeg
 from forze.base.exceptions import CoreException, exception_egress_policy
 from forze.base.primitives.fingerprint import build_routing_fingerprint
 
+from .. import transport
 from .client import ConsumeAborted, SQSClient, consume_poll_loop
 from .constants import SQS_DEFAULT_MAX_BATCH_PAYLOAD_BYTES
 from .port import SQSClientPort
@@ -77,6 +79,15 @@ class RoutedSQSClient(StructuredSecretRoutedTenantClientBase[SQSClient], SQSClie
 
     # ....................... #
 
+    def transport_leg(self, creds: BaseModel) -> TransportLeg:
+        config = self.botocore_config
+
+        return transport.leg(
+            cast(SQSRoutingCredentials, creds).endpoint,
+            target=self.leg_target,
+            proxies=config.proxies if config is not None else None,
+        )
+
     async def initialize_client(
         self,
         tenant_id: UUID,
@@ -90,6 +101,8 @@ class RoutedSQSClient(StructuredSecretRoutedTenantClientBase[SQSClient], SQSClie
             creds.secret_access_key,
             region_name=creds.region_name,
             config=self.botocore_config,
+            transport_guard=self.transport_guard,
+            transport_target=self.leg_target,
         )
 
         return client

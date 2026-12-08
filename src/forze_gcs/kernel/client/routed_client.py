@@ -10,11 +10,13 @@ from gcloud.aio.storage import Storage
 from pydantic import BaseModel
 
 from forze.application.contracts.secrets import SecretRef, SecretsPort
+from forze.application.contracts.transport import DEFAULT_TRANSPORT_GUARD, TransportLeg
 from forze.application.execution import WiringFinding
 from forze.application.integrations.storage import RoutedObjectStorageClientBase
 from forze.base.validators import require_bool_flags
 
-from .client import INSECURE_EMULATOR_FINDING, GCSClient
+from .. import transport
+from .client import INSECURE_EMULATOR_FINDING, GCSClient, emulator_root
 from .port import GCSClientPort
 from .routing_credentials import (
     GCSRoutingCredentials,
@@ -65,6 +67,19 @@ class RoutedGCSClient(RoutedObjectStorageClientBase[GCSClient], GCSClientPort):
     def credential_fingerprint(self, creds: BaseModel) -> str:
         return routing_fingerprint(cast(GCSRoutingCredentials, creds))
 
+    def transport_leg(self, creds: BaseModel) -> TransportLeg:
+        # The tenant's client logs the insecure emulator when it is built.
+        api_root, api_is_dev = emulator_root(
+            allow_insecure=self.allow_insecure_emulator, warn=False
+        )
+
+        return transport.leg(
+            api_root,
+            api_is_dev=api_is_dev,
+            target=self.leg_target,
+            policy=(self.transport_guard or DEFAULT_TRANSPORT_GUARD).policy,
+        )
+
     async def initialize_client(
         self,
         tenant_id: UUID,
@@ -83,6 +98,8 @@ class RoutedGCSClient(RoutedObjectStorageClientBase[GCSClient], GCSClientPort):
                 service_file=credential_path.path,
                 service_file_owned=credential_path.owned,
                 config=self.client_config,
+                transport_guard=self.transport_guard,
+                transport_target=self.leg_target,
             )
 
         except BaseException:

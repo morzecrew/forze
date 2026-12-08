@@ -34,6 +34,7 @@ async def test_initialize_creates_storage_client() -> None:
 
     storage_ctor.assert_called_once_with(
         service_file=None,
+        session=None,
         api_root="http://localhost:4443",
         api_is_dev=True,
     )
@@ -65,6 +66,7 @@ async def test_initialize_uses_service_file_from_config() -> None:
         api_root=None,
         api_is_dev=False,
         service_file="/keys/sa.json",
+        session=None,
     )
 
 

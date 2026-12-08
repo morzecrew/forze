@@ -16,10 +16,16 @@ leg is read from, the settings it treats as verification off, and how to make it
 | `forze_mongo` | clients, tenant clients, rotation checks | `forze_mongo:MongoClient`, `forze_mongo:rotation_verify` |
 | `forze_redis` | clients, tenant clients | `forze_redis:RedisClient` |
 | `forze_http` | services, tenant services, and each request or redirect that leaves its base URL | `http_service:<name>`, `forze_http:HttpClient`, `forze_http:RoutedHttpClient` |
-| `forze_inference` | HTTP model endpoints, tenant endpoints | `forze_inference:InferenceHttpClient` |
+| `forze_inference` | HTTP model endpoints, tenant endpoints; SageMaker runtime clients, tenant clients | `forze_inference:InferenceHttpClient`, `forze_inference:SageMakerRuntimeClient` |
 | `forze_identity` | OIDC discovery, JWKS, token introspection, whoami, code exchange, VK profile lookups | `forze_identity:<component>`, such as `forze_identity:jwks` |
 | `forze_kms` | AWS, GCP and Yandex Cloud KMS clients | `forze_kms:AwsKmsClient`, `forze_kms:GcpKmsClient`, `forze_kms:YcKmsClient` |
 | `forze_vault` | the Vault client | `forze_vault:VaultClient` |
+| `forze_rabbitmq` | clients, tenant clients | `forze_rabbitmq:RabbitMQClient` |
+| `forze_kafka` | clients, tenant clients, and each consumer a client creates | `forze_kafka:KafkaClient` |
+| `forze_sqs` | clients, tenant clients | `forze_sqs:SQSClient` |
+| `forze_s3` | clients, tenant clients, a storage's own client, each client a `DeferredS3Client` builds for a credential set | `forze_s3:S3Client`, `forze_s3:DeferredS3Client` |
+| `forze_gcs` | clients, tenant clients | `forze_gcs:GCSClient` |
+| `forze_socketio` | the Redis backplane, each time it connects | `forze_socketio:FanoutRedisManager` |
 
 A tenant-routed client in any other package reports `transport not judged`. A static client in
 another package is not judged yet, so `enforce` covers the packages above only.
@@ -149,6 +155,76 @@ runs in. Either one refusing halts the run.
 - **Policy fills:** `ca_file` becomes `verify` where it is left `True` and requests reads no
   `REQUESTS_CA_BUNDLE` or `CURL_CA_BUNDLE` for the URL; it ignores both for a loopback Vault.
 
+## RabbitMQ
+
+- **Read from:** the URL. `amqp://` is plaintext and `amqps://` is TLS.
+- **Verification off:** `no_verify_ssl` set to anything but `0` turns off the chain and the
+  hostname check.
+- **Passes with:** `amqps://`.
+- **Trust roots:** the system's store, or `cafile`, `capath` or `cadata` in the URL.
+- **TLS floor:** TLS 1.2.
+- **Policy fills:** `ca_file` or a TLS 1.3 floor builds the verifying context the connection runs
+  on, only where the URL sets no TLS option (`cafile`, `capath`, `cadata`, `certfile`, `keyfile`,
+  `no_verify_ssl`): aiormq ignores them all once it is handed a context. A URL that sets one keeps
+  its own context, so under a TLS 1.3 policy floor it is a `TLS floor below policy` finding.
+
+## Kafka
+
+- **Read from:** `KafkaConfig.security_protocol`. `SSL` and `SASL_SSL` are TLS, `PLAINTEXT` and
+  `SASL_PLAINTEXT` are plaintext. The first bootstrap server names the leg's host.
+- **Always a network leg:** the client goes on to every broker the cluster advertises, so a
+  loopback bootstrap is not a local leg and a `LocalLeg` does not cover it.
+- **Passes with:** `SSL` or `SASL_SSL`, which always verify the chain and the hostname.
+- **Trust roots:** `ssl_cafile`, else the policy's `ca_file`, else the system's store. The
+  bootstrap and every broker it discovers share one context.
+- **TLS floor:** TLS 1.2, or the policy's TLS 1.3 floor.
+- **Consumers:** each consumer a client creates is judged before it connects, under the client's
+  target, by the latest guard the client was given. A consumer the client already holds connects
+  nothing new and is not judged again.
+
+## S3, SQS and SageMaker
+
+- **Read from:** the endpoint. For SageMaker, the one passed to the client, else the one botocore
+  configures (`AWS_ENDPOINT_URL_SAGEMAKER_RUNTIME`, `AWS_ENDPOINT_URL`, the shared config file),
+  else the regional `https` endpoint, as for [AWS KMS](#kms).
+- **Verification off:** `AWS_CA_BUNDLE`, the profile's `ca_bundle` or `REQUESTS_CA_BUNDLE` set but
+  empty, which botocore reads as `verify=False`. A shared config file that cannot be read leaves
+  the chain and the hostname undetermined, and so does a SageMaker `AioConfig` naming its own
+  `http_session_cls`.
+- **Passes with:** an `https` endpoint. forze's HTTP session verifies its chain and hostname,
+  directly and through a proxy alike.
+- **Proxied:** a proxy the client's `proxies` names for the endpoint's scheme, else an
+  environment proxy.
+- **Trust roots:** botocore's bundle, or the file `AWS_CA_BUNDLE` or `ca_bundle` names.
+- **TLS floor:** TLS 1.2. No policy context reaches aiobotocore, so the policy's `ca_file` is not
+  used (set `AWS_CA_BUNDLE`), and a TLS 1.3 policy floor is a `TLS floor below policy` finding.
+- **Credentials at runtime:** a `DeferredS3Client` judges each client it builds for a credential
+  set, under `forze_s3:DeferredS3Client`, with the guard of the scope that asked for it.
+
+## Google Cloud Storage
+
+- **Read from:** the API root, `https://www.googleapis.com` unless `STORAGE_EMULATOR_HOST`
+  replaces it.
+- **Verification off:** an emulator, which is reached without TLS verification (a loopback host,
+  or any host under `allow_insecure_emulator=True`). Over `http` on loopback it is a local leg.
+- **Passes with:** the default root, or an `https` emulator host reached with verification.
+- **Trust roots:** the system's store.
+- **Policy fills:** `ca_file` or a TLS 1.3 floor builds the verifying context of the HTTP session
+  the storage client runs on, so token and signing requests take it too. The session reads no
+  proxy from the environment, and closes with the client.
+
+## Socket.IO backplane
+
+- **Read from:** the Redis URL and the backplane's `redis_options`, as for [Redis](#redis). A
+  Valkey or Sentinel URL is undetermined.
+- **When:** each time the backplane connects, which python-socketio does on first use and after a
+  lost connection. `realtime_gateway_lifecycle_step` binds the runtime's guard and judges the leg
+  at startup, so a refused backplane stops the boot. Without that step the backplane reports and
+  never refuses.
+- **Not judged:** a `client_manager` passed to `build_socketio_server` in place of `redis_url`.
+- **Policy fills:** as for Redis, into the backplane's Redis options, only where neither the URL
+  nor `redis_options` sets them.
+
 ## Post-quantum key exchange
 
 Each leg can also report which key-exchange group protected it. This release reports and
@@ -178,8 +254,9 @@ refuses nothing.
 | Leg | Status |
 |-----|--------|
 | `forze_http`, `forze_inference`, `forze_identity` (OIDC discovery, JWKS and the rest) | Probed. Each new connection an `HttpClient` opens also reports the group it negotiated, so a classical group seen there fails the target even when the probe was accepted. A connection on an injected transport reports, and is never probed. |
-| Postgres, MongoDB, Redis | `unknown` (`unobservable`): libpq, pymongo and redis-py run their handshakes on contexts forze does not build. |
-| AWS KMS, Vault | `unknown` (`unobservable`): aiobotocore and hvac take no context from forze. |
+| RabbitMQ, Kafka, Google Cloud Storage | Probed: aiormq, aiokafka and aiohttp take a context forze builds. Not probed where the client's handshake differs from the probe's: a RabbitMQ URL with `no_verify_ssl`, a CA file the URL or `ssl_cafile` names beside the policy's `ca_file`, or a GCS emulator. Those are `unknown` (`unobservable`). |
+| Postgres, MongoDB, Redis, the Socket.IO backplane | `unknown` (`unobservable`): libpq, pymongo and redis-py run their handshakes on contexts forze does not build. |
+| AWS KMS, S3, SQS, SageMaker, Vault | `unknown` (`unobservable`): aiobotocore and hvac take no context from forze. |
 | Google Cloud and Yandex Cloud KMS | `unknown` (`unobservable`): gRPC runs its own TLS stack. |
 | A proxied leg | `unknown` (`unobservable`), with `parameters["route"]` set to `proxied`: a probe cannot follow the proxy. |
 | A declared local leg | `unknown` (`unobservable`), with `parameters["route"]` set to `local_gateway`. |

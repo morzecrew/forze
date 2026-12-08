@@ -7,6 +7,7 @@ from pydantic import SecretStr
 
 from forze.application.contracts.deps import DepKey
 from forze.application.contracts.execution import LifecycleHook, LifecycleStep
+from forze.application.contracts.transport import transport_guard_of
 from forze.application.execution.context import ExecutionContext
 from forze.application.execution.lifecycle.builtin import (
     ClientShutdownHook,
@@ -41,6 +42,9 @@ class SQSStartupHook(LifecycleHook):
     )
     config: SQSConfig | None = attrs.field(default=None, repr=False)
 
+    step_id: str = "sqs_lifecycle"
+    """The step's id; the leg is judged under ``forze_sqs:<step_id>``."""
+
     # ....................... #
 
     async def __call__(self, ctx: ExecutionContext) -> None:
@@ -52,6 +56,8 @@ class SQSStartupHook(LifecycleHook):
             access_key_id=self.access_key_id,
             secret_access_key=self.secret_access_key,
             config=self.config,
+            transport_guard=transport_guard_of(ctx.deps),
+            transport_target=f"forze_sqs:{self.step_id}",
         )
 
 
@@ -91,6 +97,7 @@ def sqs_lifecycle_step(
         access_key_id=access_key_id,
         secret_access_key=secret_access_key,
         config=config,
+        step_id=name,
     )
     shutdown_hook = SQSShutdownHook()
 

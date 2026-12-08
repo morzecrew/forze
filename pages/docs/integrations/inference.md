@@ -479,6 +479,8 @@ chain; `endpoint_name` is per-tenant capable like `model_name` above.
 The endpoint's certificate must name its host and chain to botocore's CA bundle, or to
 the file `AWS_CA_BUNDLE` names, directly and through an `HTTPS_PROXY` alike. A
 `config` that is an `aiobotocore` `AioConfig` naming its own `http_session_cls` keeps it.
+Each client and tenant client meets the
+[transport floor](../running-in-prod/transport-security.md#s3-sqs-and-sagemaker) before it opens.
 
 ## Settings
 

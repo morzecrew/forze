@@ -6,6 +6,7 @@ import attrs
 
 from forze.application.contracts.deps import DepKey
 from forze.application.contracts.execution import LifecycleHook, LifecycleStep
+from forze.application.contracts.transport import transport_guard_of
 from forze.application.execution import ExecutionContext
 from forze.application.execution.lifecycle.builtin import (
     ClientShutdownHook,
@@ -31,6 +32,9 @@ class GCSStartupHook(LifecycleHook):
     config: GCSConfig | None = attrs.field(default=None, repr=False)
     """Optional client configuration."""
 
+    step_id: str = "gcs_lifecycle"
+    """The step's id; the leg is judged under ``forze_gcs:<step_id>``."""
+
     # ....................... #
 
     async def __call__(self, ctx: ExecutionContext) -> None:
@@ -40,6 +44,8 @@ class GCSStartupHook(LifecycleHook):
             self.project_id,
             service_file=self.service_file,
             config=self.config,
+            transport_guard=transport_guard_of(ctx.deps),
+            transport_target=f"forze_gcs:{self.step_id}",
         )
 
 
@@ -79,6 +85,7 @@ def gcs_lifecycle_step(
             project_id=project_id,
             service_file=service_file,
             config=config,
+            step_id=name,
         ),
         shutdown=GCSShutdownHook(),
     )

@@ -1639,11 +1639,21 @@ owner = "forze_inngest"
 note = "Correlation id fallback."
 
 [[site]]
-path = "src/forze_kafka/kernel/client/client.py"
-function = "_tls_context"
+path = "src/forze_kafka/kernel/transport.py"
+function = "context"
 primitives = ["ssl.create_default_context"]
 purpose = "transport"
-algorithm = "ssl.create_default_context(cafile=...)"
+algorithm = "ssl.create_default_context(cafile=...), or the transport policy's context built on it where the policy asks for a CA file or a TLS 1.3 floor"
+strength = "Python's default context: TLS 1.2 minimum, certificate and hostname verification; TLS 1.3 minimum under a TLS 1.3 policy floor"
+protocol_fixed = false
+owner = "forze_kafka"
+
+[[site]]
+path = "src/forze_kafka/kernel/transport.py"
+function = "leg"
+primitives = ["ssl.create_default_context"]
+purpose = "transport"
+algorithm = "names ssl.create_default_context(cafile=...) as the context aiokafka is given by default, for a probe of the leg to trust the same anchors; builds nothing itself"
 strength = "Python's default context: TLS 1.2 minimum, certificate and hostname verification"
 protocol_fixed = false
 owner = "forze_kafka"
@@ -2266,3 +2276,43 @@ strength = "the Transit key"
 protocol_fixed = true
 protocol = "RFC 7515"
 owner = "forze_vault"
+
+[[site]]
+path = "src/forze_rabbitmq/kernel/transport.py"
+function = "_driver_default"
+primitives = ["ssl.Purpose.SERVER_AUTH", "ssl.create_default_context"]
+purpose = "transport"
+algorithm = "rebuilds the verifying context aiormq builds from an amqps URL's cafile, capath, cadata and certfile, for a probe of the leg to trust the same anchors"
+strength = "Python's default context: TLS 1.2 minimum, certificate and hostname verification"
+protocol_fixed = false
+owner = "forze_rabbitmq"
+
+[[site]]
+path = "src/forze_socketio/_redis_transport.py"
+function = "<module>"
+primitives = ["ssl.TLSVersion.MAXIMUM_SUPPORTED", "ssl.TLSVersion.MINIMUM_SUPPORTED", "ssl.TLSVersion.SSLv3", "ssl.TLSVersion.TLSv1", "ssl.TLSVersion.TLSv1_1", "ssl.TLSVersion.TLSv1_2", "ssl.TLSVersion.TLSv1_3"]
+purpose = "transport"
+algorithm = "maps the ssl_min_version a backplane's redis-py URL sets to the TlsFloor a transport leg reports (a copy of forze_redis's reader)"
+strength = "reads a deployment's floor; legacy versions report below policy"
+protocol_fixed = false
+owner = "forze_socketio"
+
+[[site]]
+path = "src/forze_socketio/_redis_transport.py"
+function = "_floor"
+primitives = ["ssl.TLSVersion"]
+purpose = "transport"
+algorithm = "parses a URL's integer ssl_min_version as an ssl.TLSVersion; an unknown value is undetermined (a copy of forze_redis's reader)"
+strength = "reads a deployment's floor"
+protocol_fixed = false
+owner = "forze_socketio"
+
+[[site]]
+path = "src/forze_socketio/_redis_transport.py"
+function = "client_options"
+primitives = ["ssl.TLSVersion.TLSv1_3"]
+purpose = "transport"
+algorithm = "fills ssl_min_version=TLSv1_3 into the backplane's Redis options under a TLS 1.3 policy floor, only where the URL sets none (a copy of forze_redis's reader)"
+strength = "TLS 1.3 minimum"
+protocol_fixed = false
+owner = "forze_socketio"

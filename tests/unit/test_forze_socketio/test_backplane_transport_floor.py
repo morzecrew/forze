@@ -1,0 +1,266 @@
+"""The Socket.IO Redis backplane's leg: read as the Redis client reads it, admitted on each
+connect."""
+
+from __future__ import annotations
+
+import ssl
+from pathlib import Path
+from typing import Any
+from unittest.mock import MagicMock
+
+import pytest
+from redis.exceptions import ConnectionError as RedisConnectionError
+from socketio.async_redis_manager import AsyncRedisManager
+
+import forze_redis.kernel.transport as redis_transport
+import forze_socketio._redis_transport as backplane_transport
+import forze_socketio.gateway_lifecycle as gateway_lifecycle
+from forze.application.contracts.transport import (
+    CHAIN_OFF,
+    FLOOR_BELOW,
+    HOSTNAME_OFF,
+    PLAINTEXT,
+    TRANSPORT_REFUSED,
+    UNDETERMINED,
+    TlsFloor,
+    TransportGuard,
+    TransportPolicy,
+)
+from forze.application.execution import DepsRegistry, ExecutionRuntime
+from forze.base.exceptions import CoreException
+from forze_kits.integrations.realtime import realtime_inbox_spec, realtime_stream_spec
+from forze_mock import MockDepsModule
+from forze_socketio import (
+    GatewayDedup,
+    RealtimeGateway,
+    StreamGroupSignalSource,
+    realtime_gateway_lifecycle_step,
+)
+from forze_socketio.manager import FanoutRedisManager
+from tests.support.tls_peer import Pki, TlsPeer, make_pki
+
+# ----------------------- #
+
+_ENFORCING = TransportGuard(policy=TransportPolicy(enforce=True), production=True)
+_TARGET = "forze_socketio:FanoutRedisManager"
+
+
+@pytest.fixture
+def connected(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
+    """Stands in for python-socketio's own connect, which opens the Redis client."""
+
+    connect = MagicMock()
+    monkeypatch.setattr(AsyncRedisManager, "_redis_connect", connect)
+
+    return connect
+
+
+def test_the_reader_is_the_redis_package_s_own() -> None:
+    # The import contracts keep the packages apart, so the reader is a copy kept identical.
+    assert (
+        Path(backplane_transport.__file__).read_bytes()
+        == Path(redis_transport.__file__).read_bytes()
+    )
+
+
+class TestTheLeg:
+    @pytest.mark.parametrize(
+        ("url", "facts", "rules"),
+        [
+            (
+                "redis://cache.example:6380/0",
+                ("cache.example", 6380, "tcp", False, None),
+                (PLAINTEXT,),
+            ),
+            ("rediss://cache.example/0", ("cache.example", 6379, "tcp", True, TlsFloor.TLS1_2), ()),
+            (
+                "rediss://cache.example/0?ssl_cert_reqs=none",
+                ("cache.example", 6379, "tcp", True, TlsFloor.TLS1_2),
+                (CHAIN_OFF, HOSTNAME_OFF),
+            ),
+            ("redis://localhost:6379/0", ("localhost", 6379, "loopback", False, None), ()),
+            ("unix:///run/redis.sock", ("/run/redis.sock", None, "unix", False, None), ()),
+            (
+                "valkeys://cache.example:6380",
+                ("cache.example", 6380, "tcp", None, None),
+                (UNDETERMINED,),
+            ),
+            (
+                "redis+sentinel://s1.example:26379/primary",
+                ("s1.example", 26379, "tcp", None, None),
+                (UNDETERMINED,),
+            ),
+        ],
+    )
+    def test_facts_and_findings(
+        self, url: str, facts: tuple[Any, ...], rules: tuple[str, ...]
+    ) -> None:
+        manager = FanoutRedisManager(url, transport_guard=TransportGuard())
+        derived = _leg(manager)
+
+        assert (
+            derived.host,
+            derived.port,
+            derived.channel,
+            derived.encrypted,
+            derived.min_tls,
+        ) == facts
+        assert derived.target == _TARGET
+        assert not derived.accepts_context
+        assert TransportGuard().findings(derived) == rules
+
+    def test_the_policy_fills_a_tls_url_and_the_caller_s_options_win(
+        self, connected: MagicMock
+    ) -> None:
+        policy = TransportPolicy(ca_file="/etc/ca.pem", min_tls=TlsFloor.TLS1_3)
+        manager = FanoutRedisManager(
+            "rediss://cache.example/0",
+            transport_guard=TransportGuard(policy=policy),
+            redis_options={"ssl_ca_certs": "/own/ca.pem"},
+        )
+
+        manager._redis_connect()
+
+        assert manager.redis_options == {
+            "ssl_ca_certs": "/own/ca.pem",
+            "ssl_min_version": ssl.TLSVersion.TLSv1_3,
+        }
+        assert TransportGuard(policy=policy).findings(_leg(manager, policy)) == ()
+
+    def test_without_a_fill_a_tls13_floor_is_below(self) -> None:
+        policy = TransportPolicy(min_tls=TlsFloor.TLS1_3)
+        manager = FanoutRedisManager("rediss://cache.example/0?ssl_min_version=771")
+
+        assert TransportGuard(policy=policy).findings(_leg(manager, policy)) == (FLOOR_BELOW,)
+
+
+class TestWhereItIsAdmitted:
+    def test_a_guard_it_is_built_with_refuses_at_once(self, connected: MagicMock) -> None:
+        with pytest.raises(CoreException) as caught:
+            FanoutRedisManager("redis://cache.example/0", transport_guard=_ENFORCING)
+
+        assert caught.value.details == {"target": _TARGET, "rules": [PLAINTEXT]}
+        connected.assert_not_called()
+
+    def test_an_adopted_guard_judges_the_leg_at_once(self, connected: MagicMock) -> None:
+        manager = FanoutRedisManager("redis://cache.example/0")
+
+        with pytest.raises(CoreException):
+            manager.adopt_transport_guard(_ENFORCING)
+
+        connected.assert_not_called()
+
+    def test_each_connect_is_admitted(self, connected: MagicMock) -> None:
+        guard = MagicMock(policy=TransportPolicy())
+        manager = FanoutRedisManager("rediss://cache.example/0", transport_guard=guard)
+
+        manager._redis_connect()
+        manager._redis_connect()
+
+        # Once when it is built, then before each connect.
+        assert guard.admit.call_count == 3
+        assert connected.call_count == 2
+
+    def test_a_refused_connect_never_reaches_redis(self, connected: MagicMock) -> None:
+        manager = FanoutRedisManager("redis://cache.example/0")
+        manager._FanoutRedisManager__guard = _ENFORCING  # type: ignore[attr-defined]
+
+        with pytest.raises(CoreException) as caught:
+            manager._redis_connect()
+
+        assert caught.value.details == {"target": _TARGET, "rules": [PLAINTEXT]}
+        connected.assert_not_called()
+
+    async def test_the_gateway_step_binds_the_runtime_s_guard(
+        self, connected: MagicMock, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(gateway_lifecycle, "transport_guard_of", lambda deps: _ENFORCING)
+        sio = MagicMock(manager=FanoutRedisManager("redis://cache.example/0"))
+        gateway = RealtimeGateway(
+            sio=sio,
+            source=StreamGroupSignalSource(stream_spec=realtime_stream_spec()),
+            dedup=GatewayDedup(inbox_spec=realtime_inbox_spec(), tx_route="mock"),
+        )
+        step = realtime_gateway_lifecycle_step(gateway)
+        runtime = ExecutionRuntime(deps=DepsRegistry.from_modules(MockDepsModule()).freeze())
+
+        async with runtime.scope():
+            with pytest.raises(CoreException) as caught:
+                await step.startup(runtime.get_context())
+
+        assert caught.value.details == {"target": _TARGET, "rules": [PLAINTEXT]}
+        assert step.startup.task is None  # type: ignore[attr-defined]
+
+
+# ....................... #
+
+
+def _leg(manager: FanoutRedisManager, policy: TransportPolicy | None = None) -> Any:
+    """The leg *manager* admits, as the guard it is given sees it."""
+
+    seen = MagicMock(policy=policy or TransportPolicy())
+    manager._FanoutRedisManager__guard = seen  # type: ignore[attr-defined]
+    manager._FanoutRedisManager__admit()  # type: ignore[attr-defined]
+
+    return seen.admit.call_args.args[0]
+
+
+@pytest.fixture(scope="module")
+def pki(tmp_path_factory: pytest.TempPathFactory) -> Pki:
+    return make_pki(tmp_path_factory.mktemp("pki"))
+
+
+def _enforcing(**policy: Any) -> TransportGuard:
+    return TransportGuard(policy=TransportPolicy(enforce=True, **policy), production=True)
+
+
+class TestRealPeers:
+    """The peer speaks no RESP: it records what the backplane sends after the handshake, and
+    closes."""
+
+    async def _ping(self, url: str, guard: TransportGuard) -> None:
+        manager = FanoutRedisManager(url, transport_guard=guard)
+        manager._redis_connect()
+
+        try:
+            await manager.redis.ping()
+
+        finally:
+            await manager.redis.aclose()
+
+    async def test_the_policy_ca_fills_and_verifies_a_good_peer(self, pki: Pki) -> None:
+        with TlsPeer(mode="good", pki=pki, raw=True) as peer:
+            with pytest.raises(RedisConnectionError, match="closed"):
+                await self._ping(
+                    f"rediss://localhost:{peer.port}/0", _enforcing(ca_file=pki.ca_file)
+                )
+
+        assert bytes(peer.received).startswith(b"*")
+
+    @pytest.mark.parametrize("mode", ["wrong_hostname", "untrusted"])
+    async def test_a_bad_certificate_fails_before_any_byte(self, pki: Pki, mode: Any) -> None:
+        with TlsPeer(mode=mode, pki=pki, raw=True) as peer:
+            with pytest.raises(RedisConnectionError, match="CERTIFICATE_VERIFY_FAILED"):
+                await self._ping(
+                    f"rediss://localhost:{peer.port}/0", _enforcing(ca_file=pki.ca_file)
+                )
+
+        assert peer.accepts >= 1
+        assert bytes(peer.received) == b""
+
+    async def test_a_filled_tls13_floor_fails_against_a_tls12_peer(self, pki: Pki) -> None:
+        guard = _enforcing(ca_file=pki.ca_file, min_tls=TlsFloor.TLS1_3)
+
+        with TlsPeer(mode="tls12", pki=pki, raw=True) as peer:
+            with pytest.raises(RedisConnectionError):
+                await self._ping(f"rediss://localhost:{peer.port}/0", guard)
+
+        assert bytes(peer.received) == b""
+
+    async def test_a_plaintext_peer_is_refused_before_it_accepts(self, pki: Pki) -> None:
+        with TlsPeer(mode="plaintext", pki=pki, raw=True) as peer:
+            with pytest.raises(CoreException) as caught:
+                await self._ping(f"redis://:canary-0d4e@localhost:{peer.port}/0", _enforcing())
+
+        assert caught.value.code == TRANSPORT_REFUSED
+        assert peer.accepts == 0

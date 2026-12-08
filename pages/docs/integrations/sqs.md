@@ -65,6 +65,7 @@ lifecycle = LifecyclePlan.from_steps(
 
 ## Notes
 
+- **Transport floor.** Each client and tenant client is judged from its endpoint before it connects; [S3, SQS and SageMaker](../running-in-prod/transport-security.md#s3-sqs-and-sagemaker) lists what passes.
 - **An `https` endpoint is verified.** Its certificate must name the endpoint's host
   and chain to botocore's CA bundle, or to the file `AWS_CA_BUNDLE` names, directly
   and through an `HTTPS_PROXY` alike.
