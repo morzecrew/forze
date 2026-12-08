@@ -390,6 +390,19 @@ class TestTheVerifyPath:
 
         assert ml_dsa == classical
 
+    @pytest.mark.parametrize("aud", ["", []], ids=["empty-string", "empty-list"])
+    async def test_an_empty_aud_is_judged_absent_even_under_an_empty_configured_one(
+        self, aud: Any
+    ) -> None:
+        config = AccessTokenConfig(issuer="it", audience="")
+        claims = _claims(aud=aud)
+        ml_dsa = AccessTokenService(signer=_signer(), config=config)
+        classical = AccessTokenService(signer=Hs256Signer(secret=_SECRET), config=config)
+
+        assert await _verdict(ml_dsa, await _ml_dsa_token(claims)) == await _verdict(
+            classical, _hs256_token(claims)
+        )
+
 
 # ....................... #
 

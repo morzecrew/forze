@@ -176,8 +176,8 @@ def _verify_ml_dsa(
     The signature must be the parameter set's length and verify under *key*, a key of that
     parameter set, over the exact signing input with the empty context. Only then is the
     payload read, strictly (:func:`_json_object`). ``exp``, ``iat``, ``sub``, ``iss`` and
-    ``aud`` must be present and not null, ``iss`` must be *issuer*, ``aud`` *audience* or a
-    list of strings holding it, and ``sub`` and any ``jti`` strings.
+    ``aud`` must be present and not null, ``aud`` not empty either, ``iss`` must be *issuer*,
+    ``aud`` *audience* or a list of strings holding it, and ``sub`` and any ``jti`` strings.
 
     :raises jwt.InvalidSignatureError: a key of another parameter set, or a signature that does
         not verify, a wrong length included.
@@ -196,6 +196,10 @@ def _verify_ml_dsa(
 
     claims = _json_object(parsed.payload)
     missing = next((claim for claim in _REQUIRED_CLAIMS if claims.get(claim) is None), None)
+
+    # ``jwt.decode`` reads an empty ``aud`` as absent, even where the configured audience is "".
+    if missing is None and not claims["aud"]:
+        missing = "aud"
 
     if missing is not None:
         raise jwt.MissingRequiredClaimError(missing)
