@@ -7969,9 +7969,12 @@ is counted by surface, suite, key id and key version, and every plaintext value 
 indexed under; it counts only a searchable value left in plaintext. There is no verify for a
 series; wrap its <code>reencrypt</code> in
 <code>observe_envelopes()</code> as above. A row that does not open is moved into the store's
-quarantine, and no later pass reads it, so a clean census does not show it. Also require
-<code>quarantined</code> to be zero in the report of every <code>compact</code> and <code>reencrypt</code> run on the series,
-earlier runs included: each counts only the rows its own pass moved.</p>
+quarantine, and no later pass reads it, so a clean census does not show it. Reports cannot
+show it either: each <code>quarantined</code> count covers only the rows its own pass moved, and the
+compaction <code>append</code> runs after storing a round returns no report. No call lists the
+quarantine. Each row moved logs a warning, <code>Series row does not open; moved into the
+quarantine</code>, with the series, tier, second and error code, so search the logs for it since
+the series began before taking a series as migrated.</p>
 <h2 id="declaring-a-minimum">Declaring a minimum<a class="headerlink" href="#declaring-a-minimum" title="Permanent link">&para;</a></h2>
 <p>As with tenant isolation, coverage can be <strong>prescriptive</strong>. Set
 <code>required_encryption</code> on a deps module and wiring refuses to assemble any surface
