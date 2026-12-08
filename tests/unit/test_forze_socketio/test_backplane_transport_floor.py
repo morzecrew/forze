@@ -127,6 +127,22 @@ class TestTheLeg:
         }
         assert TransportGuard(policy=policy).findings(_leg(manager, policy)) == ()
 
+    @pytest.mark.parametrize("option", ["ssl_ca_path", "ssl_ca_data"])
+    def test_any_ca_option_of_the_caller_s_keeps_the_policy_ca_out(
+        self, connected: MagicMock, option: str
+    ) -> None:
+        # redis-py loads every CA option it is given, so a fill beside the caller's would add trust.
+        policy = TransportPolicy(ca_file="/etc/ca.pem")
+        manager = FanoutRedisManager(
+            "rediss://cache.example/0",
+            transport_guard=TransportGuard(policy=policy),
+            redis_options={option: "own"},
+        )
+
+        manager._redis_connect()
+
+        assert manager.redis_options == {option: "own"}
+
     @pytest.mark.parametrize(
         ("mode", "verified", "rules"),
         [
