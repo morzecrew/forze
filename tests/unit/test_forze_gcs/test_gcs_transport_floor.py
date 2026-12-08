@@ -263,7 +263,7 @@ class TestWhereItIsAdmitted:
         monkeypatch.setenv("STORAGE_EMULATOR_HOST", "http://localhost:4443")
         assert routed.transport_leg(MagicMock()).channel == "loopback"
 
-    def test_a_tenant_s_insecure_emulator_is_unverified_and_logged_once(
+    def test_a_tenant_s_insecure_emulator_leg_is_unverified_and_logs_nothing(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setenv("STORAGE_EMULATOR_HOST", "https://fake-gcs.example:4443")
