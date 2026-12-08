@@ -681,6 +681,13 @@ class TestConstruction:
         with pytest.raises(TypeError):
             policy.suites["issue"] = frozenset()  # type: ignore[index]
 
+    def test_requirements_and_presets_stay_hashable(self) -> None:
+        named = _requirement(required_parameters={"kid": "set"})
+
+        assert hash(named) == hash(_requirement(required_parameters={"kid": "set"}))
+        assert named != _requirement(required_parameters={"kid": "unset"})
+        assert len({COMPATIBLE, PQ_STANDARD, PQ_HIGH, PQ_DIVERSE}) == 4
+
     def test_observed_at_comes_from_the_time_source(self) -> None:
         with bind_time_source(FrozenTimeSource(NOW)):
             record = CryptoEvidence(component="c", purpose=CryptoPurpose.KDF, implementation="test")

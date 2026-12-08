@@ -236,6 +236,7 @@ class CryptoRequirement:
     required_parameters: Mapping[str, int | str] = attrs.field(
         factory=dict[str, int | str],
         converter=MappingConverter.frozen,  # type: ignore[misc]
+        hash=False,  # a mapping has no hash; equality still compares it
     )
     """The value a record must report for each parameter named here, such as ``kid: set``.
     For facts that are not properties of a construction: whether a key is named, or whether
