@@ -21141,3 +21141,8 @@ names, as §5 says.
 ## Close-out: drift total
 
 **Drift count: 0.** Four entries, D-1200 to D-1203: three `spec-gap` and one `discovery`.
+
+## Close-out: accepted rows
+
+The maintainer accepted every row proposed by Unit 83 on 2026-12-08. They are RFC 0115 rows 10
+to 12, for D-1200, D-1201 and D-1203; row 12 amends row 4. D-1202 proposed no row.
