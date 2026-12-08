@@ -510,6 +510,30 @@ class TestBounds:
 
         await _refused(keyset, [signature, signature])
 
+    async def test_the_set_checked_is_the_set_given_at_the_call(self) -> None:
+        # The caller's list changing while a check runs changes neither the set nor the answer.
+        pq, classical = _Signer(ML65, 1), _Signer(ED, 2)
+        keyset = _keyset(_entry(pq), _entry(classical), families=("ml-dsa", "ed25519"))
+        signatures = list(await _sign([pq, classical], keyset))
+        given, checked = tuple(signatures), list[Signature]()
+
+        @attrs.define
+        class _Clearing:
+            def supports(self, suite: str) -> bool:
+                return True
+
+            async def verify(
+                self, message: bytes, signature: Signature, *, key: VerificationKey
+            ) -> None:
+                checked.append(signature)
+                signatures.clear()
+
+        await SignatureVerifier(keyset=keyset, verifiers=(_Clearing(),)).verify(
+            domain=DOMAIN, payload=PAYLOAD, signatures=signatures
+        )
+
+        assert tuple(checked) == given
+
 
 class TestPyCaVerifier:
     def test_it_supports_the_three_suites(self) -> None:

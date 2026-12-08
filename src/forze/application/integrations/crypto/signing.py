@@ -228,6 +228,8 @@ class SignatureVerifier:
         if claimed_epoch is not None and claimed_epoch > keyset.epoch:
             raise _refused("the artifact claims an epoch above the keyset's")
 
+        # Matched to entries here and checked after awaits: one copy, whatever the caller does.
+        signatures = tuple(signatures)
         policy = keyset.policy
 
         if len(signatures) > len(policy.requirements):
