@@ -275,8 +275,12 @@ class TestPrivateKeyFile:
         assert _refusal(lambda: _file(path).unlock(PASSPHRASE)).code == "core.crypto.unlock_failed"
 
     def test_a_version_1_file_holding_no_key_is_refused(self, tmp_path: Path) -> None:
+        # Sealed properly over no entries, so only the holding-no-key check can refuse it.
         path = tmp_path / "empty.key"
-        path.write_bytes(bytes(key_file_module._HEADER.size + 16))  # pyright: ignore[reportPrivateUsage]
+        salt, nonce = bytes(16), bytes(12)
+        header = key_file_module._HEADER.pack(b"FZKF", 1, 1, 1, 1, 8, salt, nonce)  # pyright: ignore[reportPrivateUsage]
+        kek = PassphraseKeyFile._kek(PASSPHRASE, salt, (1, 1, 8))  # pyright: ignore[reportPrivateUsage]
+        path.write_bytes(header + AESGCM(kek).encrypt(nonce, b"", header))
         path.chmod(0o600)
 
         refused = _refusal(lambda: PassphraseKeyFile(path, **_TINY).unlock(PASSPHRASE))
