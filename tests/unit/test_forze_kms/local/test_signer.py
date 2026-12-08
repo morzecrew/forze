@@ -97,6 +97,10 @@ def _sealed_by_hand(path: Path, *, purpose: int, plaintext: bytes) -> Path:
     return path
 
 
+def _raise_os_error(*_: object, **__: object) -> None:
+    raise OSError("disk full")
+
+
 class _KnownSeed:
     def __init__(self, seed: bytes) -> None:
         self.seed = seed
@@ -112,6 +116,35 @@ class _KnownSeed:
 
 
 class TestPrivateKeyFile:
+    @pytest.mark.parametrize("fails", [False, True], ids=["written", "write-fails"])
+    @pytest.mark.parametrize("operation", ["create", "add_key"])
+    def test_a_generated_seed_is_overwritten_once_written(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, operation: str, fails: bool
+    ) -> None:
+        key_file = _created(tmp_path) if operation == "add_key" else _file(tmp_path / "new.key")
+        generated: list[key_file_module.PrivateKeyEntry] = []
+        new_entry = PrivateKeyFile._new_entry  # pyright: ignore[reportPrivateUsage]
+
+        def recording(
+            self: PrivateKeyFile, suite: str, version: str
+        ) -> key_file_module.PrivateKeyEntry:
+            generated.append(new_entry(self, suite, version))
+
+            return generated[-1]
+
+        monkeypatch.setattr(PrivateKeyFile, "_new_entry", recording)
+
+        if fails:
+            monkeypatch.setattr(key_file_module, "_seal", _raise_os_error)
+
+        try:
+            getattr(key_file, operation)(PASSPHRASE, suite=ED, version="classical-1")
+
+        except OSError:
+            assert fails
+
+        assert generated and not any(generated[0].seed)
+
     def test_the_key_file_round_trips(self, tmp_path: Path) -> None:
         key_file = _created(tmp_path)
         key_file.add_key(PASSPHRASE, suite=ED, version="classical-1")

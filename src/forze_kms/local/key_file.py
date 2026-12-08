@@ -565,7 +565,13 @@ class PrivateKeyFile:
         if self.path.exists():
             raise _exists(self.path)
 
-        self._write([self._new_entry(suite, version)], passphrase, replace=False)
+        entry = self._new_entry(suite, version)
+
+        try:
+            self._write([entry], passphrase, replace=False)
+
+        finally:
+            _zero(entry.seed)
 
     # ....................... #
 
@@ -620,7 +626,9 @@ class PrivateKeyFile:
                     code="core.crypto.private_key_exists",
                 )
 
-            self._write([*entries.values(), self._new_entry(suite, version)], passphrase)
+            # Held in the map the block overwrites, written or not.
+            entries[version] = self._new_entry(suite, version)
+            self._write(entries.values(), passphrase)
 
     # ....................... #
 
