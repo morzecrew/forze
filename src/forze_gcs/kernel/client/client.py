@@ -350,26 +350,29 @@ class GCSClient(GCSClientPort):
         close_error: Exception | None = None
         cred_error: Exception | None = None
 
-        if storage is not None:
-            try:
-                await storage.close()
+        try:
+            if storage is not None:
+                try:
+                    await storage.close()
 
-            except Exception as e:
-                close_error = e
+                except Exception as e:
+                    close_error = e
 
-            finally:
-                self.__storage = None
+                finally:
+                    self.__storage = None
 
-        # The storage client leaves a session it was handed open.
-        if session is not None:
-            try:
-                await session.close()
+        finally:
+            # The storage client leaves a session it was handed open, even when its close is
+            # cancelled.
+            if session is not None:
+                try:
+                    await session.close()
 
-            except Exception as e:
-                close_error = close_error or e
+                except Exception as e:
+                    close_error = close_error or e
 
-            finally:
-                self.__session = None
+                finally:
+                    self.__session = None
 
         try:
             self.__credential_path.release()

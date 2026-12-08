@@ -3,6 +3,7 @@ are admitted (no I/O)."""
 
 from __future__ import annotations
 
+import asyncio
 import ssl
 from pathlib import Path
 from typing import Any
@@ -182,6 +183,19 @@ class TestWhereItIsAdmitted:
         assert isinstance(session, aiohttp.ClientSession)
         await client.close()
         assert session.closed
+
+    async def test_a_cancelled_storage_close_still_closes_the_session(
+        self, storage: MagicMock
+    ) -> None:
+        storage.return_value.close.side_effect = asyncio.CancelledError
+        guard = TransportGuard(policy=TransportPolicy(min_tls=TlsFloor.TLS1_3))
+        client = GCSClient()
+        await client.initialize("p", transport_guard=guard)
+
+        with pytest.raises(asyncio.CancelledError):
+            await client.close()
+
+        assert storage.call_args.kwargs["session"].closed
 
     async def test_a_storage_that_cannot_be_built_closes_the_session(
         self, storage: MagicMock
