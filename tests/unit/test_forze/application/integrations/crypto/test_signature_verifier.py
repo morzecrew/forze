@@ -22,7 +22,9 @@ from forze.application.contracts.crypto.signing import (
     SignaturePolicy,
     SignatureRequirement,
     VerificationKey,
+    mu_for,
 )
+from forze.application.integrations.crypto import signing as signing_module
 from forze.application.integrations.crypto.signing import (
     PyCaVerifier,
     SignatureVerifier,
@@ -571,6 +573,26 @@ class TestSignPayload:
         await SignatureVerifier(keyset=keyset).verify(
             domain=DOMAIN, payload=PAYLOAD, signatures=signatures
         )
+
+    async def test_the_external_mu_is_hashed_off_the_event_loop(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # A long message is what reaches this path, and hashing it would stall the loop.
+        signer = _MuSigner(ML87, 1, max_message_bytes=16)
+        keyset = _keyset(_entry(signer))
+        hashed_on: list[int] = []
+
+        def recording(key: VerificationKey, message: bytes) -> ExternalMu:
+            hashed_on.append(threading.get_ident())
+
+            return mu_for(key, message)
+
+        monkeypatch.setattr(signing_module, "mu_for", recording)
+
+        with bind_cpu_executor(ThreadPoolCpuExecutor(max_workers=1)):
+            await _sign([signer], keyset)
+
+        assert hashed_on and hashed_on[0] != threading.get_ident()
 
     async def test_a_message_that_fits_is_signed_as_it_is(self) -> None:
         signer = _MuSigner(ML65, 1, max_message_bytes=4096)

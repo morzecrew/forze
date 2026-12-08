@@ -308,7 +308,8 @@ async def sign_payload(
             signature = await signer.sign(message)
 
         elif isinstance(signer, ExternalMuSigningPort):
-            signature = await signer.sign_mu(mu_for(entry.key, message))
+            # The message is long here, so hashing it stays off the event loop.
+            signature = await signer.sign_mu(await run_cpu(mu_for, entry.key, message))
 
         else:
             raise _signer_refused(
