@@ -21204,8 +21204,8 @@ reported as naming nothing, because procedure specs are not catalogued (D-1309).
 then named untested branches: the searchable-field refusals and counts, the snapshot page's
 refusal, and two declaration checks. Each now has a test.
 
-**Drift count: 0.** There are ten entries, D-1300 to D-1309: six `spec-gap`, three `discovery`
-and one `irreducible`. No `LOCKED` row is departed from.
+**Drift count: 0.** There are eleven entries, D-1300 to D-1310: six `spec-gap`, four
+`discovery` and one `irreducible`. No `LOCKED` row is departed from.
 
 ## D-1300 — The names of the sources without a spec (row 18)
 
@@ -21418,6 +21418,28 @@ and one `irreducible`. No `LOCKED` row is departed from.
   lapsed allowance is a finding no `Exempt` lifts. The counters report every plane, zeros
   included. Amends §5.1 'Validation' and §5.6."
 
+## D-1310 — A searchable value that fails to authenticate is not plaintext
+
+- **Touches:** §5.6 "Counters" (`plaintext_rejected`: "such values a source refused"); row 6;
+  D-1305.
+- **Found:** in review. Under `reject_plaintext`, a searchable value of the ciphertext's shape
+  that failed to authenticate raised `core.crypto.plaintext_rejected`, and the gate counted it as
+  a plaintext refusal. Without strict mode the same value raised
+  `core.crypto.deterministic_auth_failed`. A tampered row would read on the dashboard as legacy
+  plaintext still to drain.
+- **Built:** the codec raises the authentication failure itself for such a value in either mode,
+  and counts nothing. A value without the ciphertext's shape is still plaintext, refused under
+  strict mode and passed otherwise. Same `validation` kind; only the code changes, so this is
+  recorded as breaking for a caller matching `plaintext_rejected` on a forged searchable value.
+- **Evidence:** `test_document_wiring.py::test_spec_reject_plaintext_reaches_searchable_path`, red
+  before the change; `test_search_encryption.py::test_spec_reject_plaintext_reaches_search_codec`
+  now proves strict mode with a plaintext value.
+- **Class:** `discovery`: the code predates this unit; the counter made it visible.
+- **Proposed row:** "A searchable value of the ciphertext's shape that fails to authenticate
+  raises `core.crypto.deterministic_auth_failed` in either mode and is never counted as
+  plaintext; only a value without that shape is refused as plaintext. Amends §5.6, as D-1305
+  does for sealed fields."
+
 ## Close-out: `LOCKED` rows
 
 - **Row 1, honored.** Recognition precedes decryption: each gate sits on its decoder's
@@ -21442,6 +21464,6 @@ tested with a source name), 17. Row 6 is followed for `plaintext_rejected` and d
 
 ## Close-out: drift total
 
-**Drift count: 0.** Ten entries, D-1300 to D-1309: six `spec-gap` (D-1300, D-1301, D-1302,
-D-1303, D-1306, D-1309), three `discovery` (D-1304, D-1307, D-1308) and one `irreducible`
+**Drift count: 0.** Eleven entries, D-1300 to D-1310: six `spec-gap` (D-1300, D-1301, D-1302,
+D-1303, D-1306, D-1309), four `discovery` (D-1304, D-1307, D-1308, D-1310) and one `irreducible`
 (D-1305).

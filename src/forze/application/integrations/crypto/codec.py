@@ -721,14 +721,13 @@ class EncryptingModelCodec[T](ModelCodec[T, Any]):
                     )
 
                 except CoreException as error:
-                    if not self._strict and _looks_like_siv_ciphertext(value, ciphertext):
-                        # Ciphertext under another key, tenant or field, or altered:
-                        # surfaced, never handed back as the field's value.
+                    if _looks_like_siv_ciphertext(value, ciphertext):
+                        # Ciphertext under another key, tenant or field, or altered: surfaced as
+                        # itself in either mode, never counted or refused as plaintext.
                         raise
 
-                    # Strict: valid base64 but not our authentic ciphertext is a tamper /
-                    # plaintext signal, not a legacy row. Otherwise valid base64 without the
-                    # ciphertext's shape is legacy plaintext.
+                    # Valid base64 without the ciphertext's shape: plaintext, refused when
+                    # strict and otherwise a legacy row.
                     if self._strict:
                         raise self._refusal(field) from error
                     if self._counts:

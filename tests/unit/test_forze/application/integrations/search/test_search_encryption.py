@@ -308,8 +308,8 @@ def test_resolver_wraps_hub_spec_too() -> None:
 
 def test_spec_reject_plaintext_reaches_search_codec() -> None:
     """The policy's strict mode flows into the wrapped search read codec, so a
-    tampered / unauthentic value in a searchable slot raises instead of being
-    silently passed through as legacy plaintext."""
+    plaintext value in a searchable slot raises instead of being silently passed
+    through as legacy plaintext."""
 
     spec = resolve_search_read_codec_spec(
         _spec(encryption=FieldEncryption(searchable=frozenset({"secret"}), reject_plaintext=True)),
@@ -322,11 +322,9 @@ def test_spec_reject_plaintext_reaches_search_codec() -> None:
     assert isinstance(codec, EncryptingModelCodec)
     assert codec.reject_plaintext is True
 
-    # Valid base64 but not our ciphertext: post-migration this is a tamper signal
-    # and must surface, not decode as a legacy plaintext row.
-    forged = base64.b64encode(b"not-our-ciphertext-at-all").decode()
+    # Not ciphertext: passed as legacy when lenient, refused once strict reaches the codec.
     with pytest.raises(CoreException) as ei:
-        codec.decode_mapping({"id": "1", "title": "t", "secret": forged})
+        codec.decode_mapping({"id": "1", "title": "t", "secret": "bob@example.com"})
 
     assert ei.value.code == "core.crypto.plaintext_rejected"
 
