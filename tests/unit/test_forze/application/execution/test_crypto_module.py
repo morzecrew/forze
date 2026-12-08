@@ -9,6 +9,7 @@ import pytest
 from forze.application.contracts.crypto import (
     AeadDepKey,
     AesGcmAead,
+    CryptoPolicy,
     DataKeyBudget,
     KeyDirectoryDepKey,
     KeyManagementDepKey,
@@ -18,7 +19,7 @@ from forze.application.contracts.crypto import (
 )
 from forze.application.execution import CryptoDepsModule
 from forze.application.integrations.crypto import Keyring
-from forze.base.exceptions import CoreException
+from forze.base.exceptions import CoreException, ExceptionKind
 from forze_mock import MockKeyManagement
 from tests.support.execution_context import context_from_modules
 
@@ -148,3 +149,53 @@ def test_the_use_alias_reads_its_default_and_only_another_value_conflicts_with_a
         conflicting()
 
     assert refused.value.code == "core.crypto.budget_and_alias"
+
+
+# ....................... #
+
+
+def _floored(floor: object, *, epoch: int | None) -> CryptoDepsModule:
+    return CryptoDepsModule(
+        kms=MockKeyManagement(),
+        directory=StaticKeyDirectory(KeyRef(key_id="cmk")),
+        required_crypto=None if epoch is None else CryptoPolicy(name="app/1", epoch=epoch),
+        security_floor=floor,  # type: ignore[arg-type]
+    )
+
+
+@pytest.mark.parametrize(("floor", "epoch"), [(3, 2), (1, 0), (3, None), (1, None)])
+def test_a_policy_below_the_floor_is_refused_when_the_module_is_built(
+    floor: int, epoch: int | None
+) -> None:
+    with pytest.raises(CoreException) as refused:
+        _floored(floor, epoch=epoch)
+
+    assert refused.value.kind is ExceptionKind.CONFIGURATION
+    assert refused.value.code == "core.crypto.policy_below_floor"
+    assert refused.value.summary == (
+        f"Crypto policy epoch {epoch or 0} is below the security floor {floor}"
+    )
+    assert "cmk" not in str(refused.value)
+
+
+@pytest.mark.parametrize(("floor", "epoch"), [(3, 3), (3, 4), (0, 0), (0, None), (0, -1)])
+def test_a_policy_at_or_above_the_floor_builds(floor: int, epoch: int | None) -> None:
+    module = _floored(floor, epoch=epoch)
+
+    assert isinstance(context_from_modules(module).deps.provide(KeyringDepKey), Keyring)
+
+
+def test_the_floor_defaults_to_none_declared() -> None:
+    assert _module().security_floor == 0
+
+    with pytest.raises(CoreException, match="epoch -1 is below the security floor 1"):
+        _floored(1, epoch=-1)
+
+
+@pytest.mark.parametrize("floor", [True, "3", -1, 2.0, None], ids=repr)
+def test_a_malformed_floor_is_refused(floor: object) -> None:
+    with pytest.raises(CoreException) as refused:
+        _floored(floor, epoch=5)
+
+    assert refused.value.kind is ExceptionKind.CONFIGURATION
+    assert refused.value.code == "core.crypto.policy_declaration"
