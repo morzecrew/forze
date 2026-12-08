@@ -54,6 +54,18 @@ def _configured_endpoint(config: AioConfig | None) -> str | None:
         return ""
 
 
+def _configured_region() -> str | None:
+    """The region botocore gives a client named none: ``AWS_DEFAULT_REGION``, else the active
+    profile's ``region`` in the shared config file. ``None`` where that file cannot be read.
+    """
+
+    try:
+        return cast(str | None, botocore.session.Session().get_config_variable("region"))
+
+    except BotoCoreError:
+        return None
+
+
 def endpoint_url(
     endpoint: str | None, region_name: str | None, config: AioConfig | None = None
 ) -> str | None:
@@ -70,7 +82,7 @@ def endpoint_url(
     if configured is not None:
         return configured
 
-    region = region_name or os.environ.get("AWS_REGION") or os.environ.get("AWS_DEFAULT_REGION")
+    region = region_name or _configured_region()
 
     return f"https://runtime.sagemaker.{region}.amazonaws.com" if region else None
 

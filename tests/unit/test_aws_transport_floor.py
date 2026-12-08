@@ -204,6 +204,20 @@ class TestSageMaker:
         assert derived.port == 443
         assert TransportGuard().findings(derived) == ()
 
+    @pytest.mark.parametrize("aws_region", [None, "eu-west-1"], ids=["alone", "beside-aws-region"])
+    def test_a_client_given_no_region_takes_the_profile_s(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Any, aws_region: str | None
+    ) -> None:
+        # botocore reads AWS_DEFAULT_REGION, else the active profile's region, and not AWS_REGION.
+        (tmp_path / "aws-config").write_text("[default]\nregion = eu-central-1\n")
+
+        if aws_region is not None:
+            monkeypatch.setenv("AWS_REGION", aws_region)
+
+        derived = sagemaker_transport.leg(None, None, target="t")
+
+        assert derived.host == "runtime.sagemaker.eu-central-1.amazonaws.com"
+
     def test_the_configured_endpoint_comes_before_the_regional_one(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
