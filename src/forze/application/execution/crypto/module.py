@@ -34,6 +34,7 @@ from forze.application.integrations.crypto import (
     Keyring,
 )
 from forze.base.crypto import DEFAULT_MAX_CHUNK_SIZE, Aead
+from forze.base.exceptions import exc
 
 # ----------------------- #
 
@@ -41,7 +42,12 @@ from forze.base.crypto import DEFAULT_MAX_CHUNK_SIZE, Aead
 @final
 @attrs.define(slots=True, frozen=True, kw_only=True)
 class CryptoDepsModule:
-    """Register the key manager, AEAD, key directory, and composed keyring."""
+    """Register the key manager, AEAD, key directory, and composed keyring.
+
+    :raises CoreException: ``configuration``: ``core.crypto.policy_below_floor`` when the
+        policy's epoch is below :attr:`security_floor`, ``core.crypto.policy_declaration`` when
+        the floor is malformed.
+    """
 
     kms: KeyManagementPort
     """Key backend that wraps/unwraps data keys (the KEK never leaves it)."""
@@ -115,6 +121,36 @@ class CryptoDepsModule:
     The keyring takes it too, as :attr:`Keyring.policy`: values sealed under another framework
     AEAD read beside those of :attr:`aead` once its read set permits them. The suites of
     :attr:`aead` always read; with no policy they are the only ones."""
+
+    security_floor: int = 0
+    """The lowest crypto policy epoch this deployment may run (``0`` = no floor, nothing is
+    compared). Set it from configuration that an image rollback does not revert, such as an
+    environment variable.
+
+    Construction compares a floor above ``0`` with the ``epoch`` of :attr:`required_crypto`, or
+    ``0`` when there is no policy. One below it raises ``configuration`` (``core.crypto.policy_below_floor``) in
+    every environment: the refusal is raised, not a posture finding, so no ``Exempt`` lifts it.
+    A floor that is not an ``int`` of at least ``0`` raises ``configuration``
+    (``core.crypto.policy_declaration``)."""
+
+    # ....................... #
+
+    def __attrs_post_init__(self) -> None:
+        floor: object = self.security_floor  # often read from settings, so checked at runtime
+
+        if isinstance(floor, bool) or not isinstance(floor, int) or floor < 0:
+            raise exc.configuration(
+                "CryptoDepsModule: security_floor must be an int of at least 0",
+                code="core.crypto.policy_declaration",
+            )
+
+        epoch = 0 if self.required_crypto is None else self.required_crypto.epoch
+
+        if floor and epoch < floor:
+            raise exc.configuration(
+                f"Crypto policy epoch {epoch} is below the security floor {floor}",
+                code="core.crypto.policy_below_floor",
+            )
 
     # ....................... #
 
