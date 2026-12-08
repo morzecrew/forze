@@ -21214,7 +21214,7 @@ Nineteen fail a test. Dispatch on the header's `alg` passes them all, and is equ
 header's `alg` has already been checked equal to the verifier's. It stays on the verifier's, as
 row 3 has it.
 
-**Drift count: 0.** There are seven entries, D-1450 to D-1456: six `spec-gap` and one
+**Drift count: 0.** There are eight entries, D-1450 to D-1457: seven `spec-gap` and one
 `discovery`. No `LOCKED` row is departed from.
 
 ## D-1450 — Row 14: one authn module per audience
@@ -21377,6 +21377,24 @@ row 3 has it.
   `kid`, so a classical issuer without one stays the one kid-less verifier through the overlap
   and need not gain a `kid` first. Amends row 12 and §5.5 step 3."
 
+## D-1457 — The issuer refuses a token over `max_token_bytes`
+
+- **Touches:** §9 "`max_token_bytes` too small for a custom deployment" ("The refusal is
+  `invalid_access_token`"); row 5 (the cap).
+- **Found:** in review. Under `max_token_bytes=2048`, `MlDsaSigner` issues ML-DSA-44 tokens of
+  about 3,690 bytes, and verify refuses every one as `invalid_access_token`. An ML-DSA signature
+  alone outgrows a small cap, so the misconfiguration shows only as every request failing.
+- **Built:** `issue_token` raises `configuration` ("The issued access token is longer than
+  max_token_bytes …") for a token over the cap, as the cookie carrier refuses an oversized token
+  at issue. Verify is unchanged. The check covers every signer; it is one length comparison.
+- **Evidence:** `test_mldsa_jws.py::TestTheSigner::test_a_token_over_the_size_cap_is_refused_when_issued`,
+  red before the check.
+- **Class:** `spec-gap`: §9 sized the refusal for tokens minted outside forze; forze's own
+  issuer can refuse first.
+- **Proposed row:** "Forze's issuer refuses to issue a token over `max_token_bytes`, as a
+  `configuration` error, so a cap too small for the signature suite fails at the first login.
+  Verify still refuses such a token as `invalid_access_token`. Amends §9."
+
 ## Close-out: `LOCKED` rows
 
 - **Row 1, honored.** No `jwt.register_algorithm`, no `PyJWS` instance and no private PyJWT
@@ -21444,4 +21462,4 @@ Still open:
 
 ## Close-out: drift total
 
-**Drift count: 0.** Seven entries, D-1450 to D-1456: six `spec-gap` and one `discovery`.
+**Drift count: 0.** Eight entries, D-1450 to D-1457: seven `spec-gap` and one `discovery`.

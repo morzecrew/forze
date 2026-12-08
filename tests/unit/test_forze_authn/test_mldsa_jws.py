@@ -229,6 +229,15 @@ class TestTheSigner:
     def test_the_key_never_shows(self) -> None:
         assert repr(_signer()) == "MlDsaSigner(kid='m1')"
 
+    async def test_a_token_over_the_size_cap_is_refused_when_issued(self) -> None:
+        # Verify would refuse it on every request; issuing says so at the first login instead.
+        service = _service(_signer("ml-dsa-44"), max_token_bytes=2048)
+
+        with pytest.raises(CoreException, match="longer than max_token_bytes") as caught:
+            await service.issue_token(principal_id=uuid4())
+
+        assert caught.value.kind is ExceptionKind.CONFIGURATION
+
     def test_a_backend_without_ml_dsa_builds_no_key_to_sign_with(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:

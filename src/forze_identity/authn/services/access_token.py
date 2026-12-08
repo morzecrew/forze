@@ -510,8 +510,17 @@ class AccessTokenService:
         )
         signature = await self.signer.sign(signing_input)
         self._n_signed += 1
+        token = (signing_input + b"." + base64url_encode(signature)).decode("ascii")
 
-        return (signing_input + b"." + base64url_encode(signature)).decode("ascii")
+        # Verify refuses such a token on every request; refusing here surfaces the cap at the
+        # first login instead, as an ML-DSA signature alone outgrows a small cap.
+        if len(token) > self.config.max_token_bytes:
+            raise exc.configuration(
+                "The issued access token is longer than max_token_bytes; raise the cap or "
+                "sign with a smaller suite"
+            )
+
+        return token
 
     # ....................... #
 
