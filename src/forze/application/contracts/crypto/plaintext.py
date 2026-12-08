@@ -66,7 +66,7 @@ def _declaration_error(message: str) -> CoreException:
 def _source_text(_instance: Any, attribute: Any, value: Any) -> None:
     plane, _, name = value.partition(":") if isinstance(value, str) else ("", "", "")
 
-    if not plane.strip() or not name.strip() or plane != plane.strip():
+    if not plane.strip() or not name.strip() or (plane, name) != (plane.strip(), name.strip()):
         raise _declaration_error(
             f"LegacyPlaintext.{attribute.name} must read '<plane>:<name>', such as 'outbox:orders'."
         )
