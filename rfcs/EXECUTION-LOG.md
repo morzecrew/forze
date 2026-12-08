@@ -20447,6 +20447,33 @@ The second review of #1136 raised more defects, which change no decision, so the
 **Drift count: 2.** There are now twenty-two entries, D-1100 to D-1121: eleven `spec-gap`, nine
 `discovery` and two `drift`. D-1120 records a copy left for P2, and D-1121 corrects D-1115.
 
+## Close-out: accepted rows
+
+The maintainer accepted every row proposed by Unit 81 on 2026-12-08. They are RFC 0105 rows 24 to
+37. Where a later entry replaced a proposal, only the later one is a row: D-1113 for D-1101,
+D-1112 for D-1110, D-1118 for D-1109, and D-1121 for D-1106 and D-1115. Rows 35 and 36 record
+D-1119 and D-1120, which nothing in P1 builds. D-1111, D-1114 and D-1116 proposed no row.
+
+## D-1122 — Correction to RFC 0105 rows 33 and 34, from a review of the acceptance
+
+- **Corrects:** rows 33 and 34 as first written from D-1117 and D-1118. D-1117 and D-1118 stay
+  as written.
+- **Found:**
+  - `verify_objects` reads a replaced object once more from a fresh head and lists it in
+    `unread` only when it is replaced again; a second read that succeeds is counted and its
+    census merged. Row 33 read as listing every replaced object.
+  - `SeriesEngine.append` runs `_compact` after it stores a round and keeps no report
+    (`engine.py:336`), so a compaction there can quarantine a row that no returned report
+    counts. D-1118's "every `compact` and `reencrypt` report since the series began" cannot be
+    gathered, and `SeriesAdminPort` has no way to list the quarantine.
+- **Built:** no code. Row 33 states the second read. Row 34 says no report history proves the
+  quarantine empty until the admin port can list it.
+- **Belongs:** a quarantine listing on `SeriesAdminPort`, with the read-all-rows path row 34
+  already waits for. The encryption page's series paragraph gives D-1118's instruction and has
+  the same gap; that is a docs follow-up.
+- **Class:** `drift` in the log's own reasoning for row 33, not in the code; `discovery` for
+  row 34.
+
 ---
 
 # Unit 82 · RFC 0112 P1 — key-exchange evidence per transport leg, in report mode (#1137)
@@ -20922,3 +20949,27 @@ Each now fails its test.
 ## Close-out: drift total
 
 **Drift count: 0.** Sixteen entries, D-1150 to D-1165: eleven `spec-gap` and five `discovery`.
+
+## Close-out: accepted rows
+
+The maintainer accepted every row proposed by Unit 82 on 2026-12-08. They are RFC 0112 rows 23 to
+34, and RFC 0100 row 59 for D-1158. Row 27 carries D-1154's two corrections: the time recorded is
+the first observed response's, and reading the handshake's own time is P2. D-1156, D-1157 and
+D-1161 proposed no row.
+
+## D-1166 — Correction to RFC 0112 rows 26 and 28, from a review of the acceptance
+
+- **Corrects:** rows 26 and 28 as first written from D-1153 and D-1155. D-1153 and D-1155 stay
+  as written.
+- **Found:**
+  - `probe_handshake` bounds the connect and the handshake by `probe_timeout`, but
+    `socket.create_connection` resolves the name first, with no timeout, so a slow lookup holds
+    the probe's thread past it. `_ReprobeShutdown` stops the loop and waits for probes within
+    one `PROBE_TIMEOUT` from its start, then returns; a probe still running is left to its
+    daemon thread, which the interpreter does not wait for at exit.
+  - `handshake_observation` gives `not_enforced` only for a fresh TLS 1.3 handshake: a resumed
+    one is `not_run`, `not_verified`, and one below TLS 1.3 is `failed` with no limitation.
+- **Built:** no code. Row 26 states both bounds as built, and row 28 names the two exceptions.
+- **Belongs:** a name lookup held to the probe's deadline is P2's, where strict client creation
+  waits for the probe (row 21).
+- **Class:** `drift` in the log's own reasoning, not in the code.
