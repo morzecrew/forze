@@ -1004,6 +1004,12 @@ class TestStrictPresets:
         assert _strict(PQ_HIGH, lattice)["signature"] == [("pass", "satisfied")]
         assert "signature.root" not in _strict(PQ_HIGH, lattice)
 
+        # A signer on another class of path is no root: the root clause judges nothing of it.
+        token = attrs.evolve(lattice, component="tokens", scope=CryptoScope.EXTERNAL_API)
+
+        assert _strict(PQ_DIVERSE, token)["signature"] == [("pass", "satisfied")]
+        assert _strict(PQ_DIVERSE, token)["signature.root"] == [("unknown", "no_reporter")]
+
     @pytest.mark.parametrize(
         "parameters",
         [
