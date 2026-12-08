@@ -115,7 +115,22 @@ def _takes_a_gate() -> frozenset[str]:
     return frozenset(takers)
 
 
+def _passes_its_gate(call: ast.Call) -> bool:
+    # A ``**`` expansion (``arg=None``) does not show that ``accept`` is among its keys.
+    return any(k.arg == "accept" for k in call.keywords)
+
+
 # ....................... #
+
+
+def test_a_double_star_expansion_does_not_count_as_passing_the_gate() -> None:
+    named, spread = (
+        ast.parse(f"decode(raw, {keywords})", mode="eval").body
+        for keywords in ("accept=gate", "**options")
+    )
+
+    assert isinstance(named, ast.Call) and _passes_its_gate(named)
+    assert isinstance(spread, ast.Call) and not _passes_its_gate(spread)
 
 
 def test_the_census_reads_the_decoders_it_is_about() -> None:
@@ -146,7 +161,7 @@ def test_every_call_to_a_decoder_passes_its_gate() -> None:
         for node in ast.walk(tree)
         if isinstance(node, ast.Call)
         and (name := _called(node)) in takers
-        and not any(k.arg in ("accept", None) for k in node.keywords)
+        and not _passes_its_gate(node)
     ]
 
     assert missing == []
