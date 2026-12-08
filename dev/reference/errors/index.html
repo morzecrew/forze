@@ -2102,6 +2102,35 @@
   
   
     <li class="md-nav__item">
+      <a href="../../running-in-prod/security-floor/" class="md-nav__link">
+        
+  
+  
+    <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-shield-alert" viewBox="0 0 24 24"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1zM12 8v4M12 16h.01"/></svg>
+  
+  <span class="md-ellipsis">
+    
+  
+  Security floor
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../running-in-prod/deadlines/" class="md-nav__link">
         
   
@@ -7350,7 +7379,12 @@ primitives:</p>
 <tr>
 <td><code>core.crypto.policy_declaration</code></td>
 <td><code>configuration</code></td>
-<td>building a <code>CryptoRequirement</code>, <code>CryptoPolicy</code> or <code>CryptoEvidence</code> that is malformed (an uncatalogued suite, repeated requirement ids, a legacy allowance without a date and an owner, a suite both permitted and legacy, a naive <code>legacy_allowed_until</code>, <code>observed_at</code> or <code>expires_at</code>, an unknown mode or limitation), calling <code>assess()</code> with a naive <code>now</code>, or freezing deps that register something other than a <code>CryptoPolicy</code> under <code>CryptoPolicyDepKey</code></td>
+<td>building a <code>CryptoRequirement</code>, <code>CryptoPolicy</code> or <code>CryptoEvidence</code> that is malformed (an uncatalogued suite, repeated requirement ids, a legacy allowance without a date and an owner, a suite both permitted and legacy, a naive <code>legacy_allowed_until</code>, <code>observed_at</code> or <code>expires_at</code>, an unknown mode or limitation), calling <code>assess()</code> with a naive <code>now</code>, freezing deps that register something other than a <code>CryptoPolicy</code> under <code>CryptoPolicyDepKey</code>, or a <code>CryptoDepsModule(security_floor=...)</code> that is not an <code>int</code> of at least <code>0</code></td>
+</tr>
+<tr>
+<td><code>core.crypto.policy_below_floor</code></td>
+<td><code>configuration</code></td>
+<td>building a <code>CryptoDepsModule</code> whose <code>required_crypto</code> epoch is below its <code>security_floor</code>, a missing policy counting as epoch <code>0</code>; no <code>Exempt</code> lifts it (<a href="../../running-in-prod/security-floor/">Security floor</a>)</td>
 </tr>
 <tr>
 <td><code>core.crypto.native_unsupported</code></td>

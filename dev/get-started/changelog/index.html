@@ -4749,6 +4749,35 @@
   
   
     <li class="md-nav__item">
+      <a href="../../running-in-prod/security-floor/" class="md-nav__link">
+        
+  
+  
+    <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-shield-alert" viewBox="0 0 24 24"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1zM12 8v4M12 16h.01"/></svg>
+  
+  <span class="md-ellipsis">
+    
+  
+  Security floor
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../running-in-prod/deadlines/" class="md-nav__link">
         
   
@@ -12180,6 +12209,9 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 </li>
 <li>
 <p><strong><code>verify_documents</code> and <code>verify_objects</code> check that a surface is entirely under the named suites and key.</strong> The <code>VerifyReport</code> fails on an item that does not open, a plaintext value, an envelope under another suite or key, or an item never read. <code>observe_envelopes()</code> counts what reads open in an <code>EnvelopeCensus</code>.</p>
+</li>
+<li>
+<p><strong><code>CryptoDepsModule(security_floor=N)</code> refuses a rollback to an older crypto policy.</strong> Building the module raises <code>configuration</code> (<code>core.crypto.policy_below_floor</code>) when <code>required_crypto</code>'s <code>epoch</code> is below the floor, no policy counting as <code>0</code>, in every environment; no <code>Exempt</code> lifts it. Set the floor from configuration a rollback does not revert. The default <code>0</code> refuses nothing.</p>
 </li>
 </ul>
 <h3 id="changed">Changed<a class="headerlink" href="#changed" title="Permanent link">&para;</a></h3>
