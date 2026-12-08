@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import pytest
 from cryptography.hazmat.primitives.asymmetric import ed25519
@@ -128,10 +129,14 @@ class TestVerificationKey:
     def test_an_identity_that_cannot_name_the_key_is_refused(self, identity: KeyIdentity) -> None:
         _declaration(lambda: VerificationKey(key=identity, suite=ML65, public_key=_public(ML65)))
 
-    def test_a_public_key_of_the_wrong_length_is_refused(self) -> None:
+    @pytest.mark.parametrize(
+        "public_key", [bytes(31), "x" * 32, bytearray(32)], ids=["short", "text", "bytearray"]
+    )
+    def test_a_public_key_of_the_wrong_length_or_type_is_refused(self, public_key: Any) -> None:
         with pytest.raises(CoreException) as refused:
-            VerificationKey(key=_identity(), suite=ED, public_key=bytes(31))
+            VerificationKey(key=_identity(), suite=ED, public_key=public_key)
 
+        assert refused.value.kind is ExceptionKind.VALIDATION
         assert refused.value.code == "core.crypto.key_invalid"
 
     def test_an_spki_becomes_the_raw_key(self) -> None:

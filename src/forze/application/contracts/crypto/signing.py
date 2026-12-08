@@ -141,6 +141,9 @@ class VerificationKey:
 
         size = int(descriptor.parameters["public_key"])
 
+        if not isinstance(self.public_key, bytes):
+            raise exc.validation("A public key is raw bytes", code="core.crypto.key_invalid")
+
         if len(self.public_key) != size:
             raise exc.validation(
                 f"A {descriptor.primitive} public key is {size} raw bytes, got "
