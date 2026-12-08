@@ -436,7 +436,9 @@ def test_the_hs256_issuer_reports_its_kid_and_an_asymmetric_one_nothing() -> Non
     issuer = _by_key(_evidence(_module(named)))[("authn.access_token.issue", MAC)]
 
     assert issuer.parameters == {"algorithm": "jws/hs256", "kid": "set", "shared_with": "none"}
-    assert "authn.access_token.issue" not in {r.component for r in _evidence(_module(asymmetric))}
+    assert "authn.access_token.issue" not in {
+        r.component for r in _evidence(_module(asymmetric))
+    }
 
 
 def test_an_hmac_signer_that_hides_its_key_reads_unknown() -> None:

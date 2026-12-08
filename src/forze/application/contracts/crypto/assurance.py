@@ -768,7 +768,7 @@ PQ_DIVERSE: Final[CryptoPolicy] = CryptoPolicy(
 
 As :data:`PQ_HIGH`, and a signing root also signs with a hash-based family, so a root
 signature does not rest on lattices alone. No requirement asks for a key-establishment family
-other than lattices, since none is standardised yet."""
+other than lattices, since none is standardized yet."""
 
 # ....................... #
 

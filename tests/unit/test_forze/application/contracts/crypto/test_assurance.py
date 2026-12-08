@@ -65,7 +65,9 @@ def _requirement(**fields: Any) -> CryptoRequirement:
     return CryptoRequirement(**{"id": "r", "purpose": CryptoPurpose.AEAD_STORAGE, **fields})
 
 
-def _findings(requirement: CryptoRequirement, *records: CryptoEvidence) -> list[tuple[str, str]]:
+def _findings(
+    requirement: CryptoRequirement, *records: CryptoEvidence
+) -> list[tuple[str, str]]:
     policy = CryptoPolicy(name="test/1", requirements=(requirement,))
 
     return [(f.status, f.reason) for f in assess(policy, records, now=NOW).findings]
@@ -195,10 +197,7 @@ class TestAssessment:
         bad = _record(component="crypto.keyring/fzec1", configured_suite=SuiteId("nope"))
 
         # Sorted by component: fzec1 before fzev1.
-        assert _findings(requirement, good, bad) == [
-            ("fail", "unknown_suite"),
-            ("pass", "satisfied"),
-        ]
+        assert _findings(requirement, good, bad) == [("fail", "unknown_suite"), ("pass", "satisfied")]
 
     def test_a_presence_record_reads_unknown_under_a_bare_requirement(self) -> None:
         presence = _record(
@@ -230,7 +229,9 @@ class TestAssessment:
 
         assert _findings(_requirement(**_legacy(NOW + DAY)), record) == [("pass", "legacy_until")]
         assert _findings(_requirement(**_legacy(NOW)), record) == [("fail", "legacy_expired")]
-        assert _findings(_requirement(**_legacy(NOW - DAY)), record) == [("fail", "legacy_expired")]
+        assert _findings(_requirement(**_legacy(NOW - DAY)), record) == [
+            ("fail", "legacy_expired")
+        ]
 
     def test_dates_in_the_zone_of_now_are_judged_as_instants_across_a_repeated_hour(
         self,
@@ -392,18 +393,10 @@ class TestLimitations:
         [
             ({}, {"synthetic": True}, "synthetic"),
             ({}, {"verification": "failed"}, "verification_failed"),
-            (
-                {"minimum_custody": KeyCustody.REMOTE},
-                {"custody": KeyCustody.NONE},
-                "custody_below_minimum",
-            ),
+            ({"minimum_custody": KeyCustody.REMOTE}, {"custody": KeyCustody.NONE}, "custody_below_minimum"),
             ({"permitted_suites": frozenset({CHACHA})}, {}, "suite_not_permitted"),
             ({}, {"parameters": {"key": 24}}, "parameter_mismatch"),
-            (
-                {"required_parameters": {"kid": "set"}},
-                {"parameters": {"kid": "unset"}},
-                "parameter_mismatch",
-            ),
+            ({"required_parameters": {"kid": "set"}}, {"parameters": {"kid": "unset"}}, "parameter_mismatch"),
             ({"required_properties": frozenset({CryptoProperty.PQ_KEM})}, {}, "property_missing"),
         ],
     )
@@ -549,15 +542,12 @@ class TestOrderIndependence:
             assessment = assess(policy, records, now=NOW)
 
             assert not assessment.satisfied
-            assert (
-                CryptoFinding(
-                    requirement="aead_storage",
-                    status="fail",
-                    reason="unknown_suite",
-                    component="crypto.keyring/fzev1",
-                )
-                in assessment.findings
-            )
+            assert CryptoFinding(
+                requirement="aead_storage",
+                status="fail",
+                reason="unknown_suite",
+                component="crypto.keyring/fzev1",
+            ) in assessment.findings
 
     def test_nothing_ambient_is_read_beyond_now(self) -> None:
         class Refusing:
@@ -690,7 +680,9 @@ class TestConstruction:
 
     def test_observed_at_comes_from_the_time_source(self) -> None:
         with bind_time_source(FrozenTimeSource(NOW)):
-            record = CryptoEvidence(component="c", purpose=CryptoPurpose.KDF, implementation="test")
+            record = CryptoEvidence(
+                component="c", purpose=CryptoPurpose.KDF, implementation="test"
+            )
 
         assert record.observed_at == NOW
 
@@ -701,35 +693,32 @@ class TestConstruction:
 class TestCompatible:
     def test_snapshot(self) -> None:
         # A shipped preset never changes; a change is a new constant with a new name.
-        assert (
-            CryptoPolicy(
-                name="compatible/1",
-                epoch=0,
-                mode="report",
-                suites=None,
-                evidence_ttl=timedelta(minutes=15),
-                requirements=(
-                    CryptoRequirement(
-                        id="aead_storage",
-                        purpose=CryptoPurpose.AEAD_STORAGE,
-                        required_properties=frozenset({CryptoProperty.KEY_256}),
-                    ),
-                    CryptoRequirement(
-                        id="deterministic",
-                        purpose=CryptoPurpose.DETERMINISTIC,
-                        required_properties=frozenset(
-                            {CryptoProperty.KEY_256, CryptoProperty.NONCE_MISUSE_RESISTANT}
-                        ),
-                    ),
-                    CryptoRequirement(
-                        id="key_wrap",
-                        purpose=CryptoPurpose.KEY_WRAP,
-                        minimum_custody=KeyCustody.SOFTWARE,
+        assert CryptoPolicy(
+            name="compatible/1",
+            epoch=0,
+            mode="report",
+            suites=None,
+            evidence_ttl=timedelta(minutes=15),
+            requirements=(
+                CryptoRequirement(
+                    id="aead_storage",
+                    purpose=CryptoPurpose.AEAD_STORAGE,
+                    required_properties=frozenset({CryptoProperty.KEY_256}),
+                ),
+                CryptoRequirement(
+                    id="deterministic",
+                    purpose=CryptoPurpose.DETERMINISTIC,
+                    required_properties=frozenset(
+                        {CryptoProperty.KEY_256, CryptoProperty.NONCE_MISUSE_RESISTANT}
                     ),
                 ),
-            )
-            == COMPATIBLE
-        )
+                CryptoRequirement(
+                    id="key_wrap",
+                    purpose=CryptoPurpose.KEY_WRAP,
+                    minimum_custody=KeyCustody.SOFTWARE,
+                ),
+            ),
+        ) == COMPATIBLE
 
     def test_a_test_double_fails_it(self) -> None:
         double = _record(
@@ -740,12 +729,9 @@ class TestCompatible:
         )
         findings = assess(COMPATIBLE, [double], now=NOW).findings
 
-        assert (
-            CryptoFinding(
-                requirement="key_wrap", status="fail", reason="synthetic", component="crypto.kms"
-            )
-            in findings
-        )
+        assert CryptoFinding(
+            requirement="key_wrap", status="fail", reason="synthetic", component="crypto.kms"
+        ) in findings
 
 
 # ....................... #
