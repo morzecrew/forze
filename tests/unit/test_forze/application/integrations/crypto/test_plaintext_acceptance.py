@@ -4,9 +4,10 @@ the cases one decoder owns (ranged reads, stricter-wins on fields, counting and 
 from __future__ import annotations
 
 import base64
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 from uuid import UUID, uuid4
 
 import pytest
@@ -23,10 +24,12 @@ from forze.application.contracts.crypto import (
     plaintext_gate,
     plaintext_reads,
 )
+from forze.application.contracts.search import SearchResultSnapshotSpec, SearchSpec
 from forze.application.contracts.secrets import ExchangedCredential
 from forze.application.contracts.storage.value_objects import UploadedObject
 from forze.application.integrations.crypto import (
     MESSAGE_PAYLOAD_DOMAIN,
+    DeterministicFieldCipher,
     EncryptingModelCodec,
     Keyring,
     decrypt_payload,
@@ -557,3 +560,76 @@ class TestCountingAndLogging:
         assert plaintext_reads()[1]["stream"] == before + 1
         assert refused.value.code == PLAINTEXT_REJECTED_CODE
         assert "stream:events" in str(refused.value)
+
+
+# ....................... #
+
+
+class _Searchable(BaseModel):
+    id: str
+    email: Any
+
+
+def _searchable_codec(gate: PlaintextGate) -> EncryptingModelCodec[_Searchable]:
+    return EncryptingModelCodec(
+        inner=default_model_codec(_Searchable),
+        cipher=keyring(),
+        fields=frozenset(),
+        searchable_fields=frozenset({"email"}),
+        deterministic=DeterministicFieldCipher(root=b"x" * 32),
+        tenant_provider=lambda: None,
+        accept=gate,
+    )
+
+
+class TestSearchableFields:
+    """A searchable value carries no marker, so every value that does not open is judged."""
+
+    @pytest.mark.parametrize("value", [7, "abcd"], ids=["not_text", "base64_not_ciphertext"])
+    async def test_a_tolerated_value_is_returned_and_counted(self, value: Any) -> None:
+        codec = _searchable_codec(acceptance("tolerate", "fields:s").gate("fields:s"))
+        before = plaintext_reads()[0].get("fields", 0)
+
+        assert codec.decode_mapping({"id": "1", "email": value}).email == value
+        assert plaintext_reads()[0]["fields"] == before + 1
+
+    @pytest.mark.parametrize("value", [7, "abcd"], ids=["not_text", "base64_not_ciphertext"])
+    async def test_it_is_refused_under_reject(self, value: Any) -> None:
+        codec = _searchable_codec(acceptance("reject", "fields:s").gate("fields:s"))
+
+        with pytest.raises(CoreException) as refused:
+            codec.decode_mapping({"id": "1", "email": value})
+
+        assert refused.value.code == PLAINTEXT_REJECTED_CODE
+
+
+async def test_a_refused_snapshot_page_reads_as_absent() -> None:
+    class _Row(BaseModel):
+        id: int
+
+    store = MagicMock()
+    store.get_id_range = AsyncMock(
+        return_value=[SearchResultSnapshot.result_record_key_string(_Row(id=9))]
+    )
+    store.get_meta = AsyncMock()
+    snapshot = SearchResultSnapshot(
+        store=store,
+        cipher=keyring(),
+        accept=acceptance("reject", "snapshot:t").gate("snapshot:t"),
+    )
+
+    page = await snapshot.read_simple_result_snapshot(
+        rs_spec=SearchResultSnapshotSpec(
+            name="snap", enabled=True, ttl=timedelta(minutes=5), max_ids=100, chunk_size=10
+        ),
+        snap_opt={"id": "r1"},
+        fp_computed="fp",
+        spec=SearchSpec(name="t", model_type=_Row, fields=["id"]),
+        pagination={"offset": 0, "limit": 5},
+        return_type=None,
+        return_fields=None,
+        return_count=True,
+    )
+
+    assert page is None
+    store.get_meta.assert_not_awaited()

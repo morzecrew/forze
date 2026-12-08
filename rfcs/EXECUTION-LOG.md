@@ -21191,10 +21191,18 @@ and nothing measurable under `TOLERATE`. The first cut cost 265 ns per value (pl
 set checked on every read) and 43 ns under `TOLERATE` (two calls per field); tallying by source
 and inlining the codec's branch brought it here.
 
-Three deliberate breaks were each applied and reverted: `decrypt_payload` not consulting its
-gate (the payload and rotating-credential legs of the battery fail), object storage's full read
-not consulting it (the `download` leg fails), and the relay dropping `accept=` (the census
+Deliberate breaks were each applied and reverted: `decrypt_payload` not consulting its gate (the
+payload and rotating-credential legs of the battery fail), object storage's full read not
+consulting it (the `download` leg fails), the relay dropping `accept=` (the census fails), the
+searchable-field branches and the snapshot page read ignoring a refusal (their tests fail), and
+the startup findings judging `fields:` names against the catalogue (the sound-declaration test
 fails).
+
+The self-audit found two defects, both fixed here. An Inngest gate refused, under `reject`,
+events whose spec never sealed (D-1301). And a sound allowance for a procedure's fields was
+reported as naming nothing, because procedure specs are not catalogued (D-1309). Patch coverage
+then named untested branches: the searchable-field refusals and counts, the snapshot page's
+refusal, and two declaration checks. Each now has a test.
 
 **Drift count: 0.** There are ten entries, D-1300 to D-1309: six `spec-gap`, three `discovery`
 and one `irreducible`. No `LOCKED` row is departed from.

@@ -111,6 +111,16 @@ class TestTheDeclaration:
 
         assert refused.value.code == "core.crypto.plaintext_declaration"
 
+    def test_allow_takes_one_allowance_or_allowances_only(self) -> None:
+        one = _allow("outbox:orders")
+
+        assert PlaintextAcceptance(allow=one).allow == (one,)  # type: ignore[arg-type]
+
+        with pytest.raises(CoreException) as refused:
+            PlaintextAcceptance(allow=("outbox:orders",))  # type: ignore[arg-type]
+
+        assert refused.value.code == "core.crypto.plaintext_declaration"
+
     def test_a_mode_other_than_tolerate_or_reject_is_refused(self) -> None:
         with pytest.raises(CoreException):
             PlaintextAcceptance(default="strict")  # type: ignore[arg-type]
