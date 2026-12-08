@@ -407,6 +407,9 @@ it is breaking.
   - Suite dispatch with no byte change: 0104 P1, which warns at wiring for a custom `Aead`;
     resumable re-encryption sweeps over the existing helpers: 0105 P1.
   - Strict token parsing and the cookie size guard: 0109 P1.
+  - Cursor-token keys by HKDF, still reading v1 tokens by default: 0115 P1. Its `seal`, `open`,
+    `sign` and `verify` take the new keys at once, a breaking change recorded as one (0115
+    row 9).
   - Transport evidence in report mode: 0112 P1, writing to 0100 P1's ledger.
   - New posture findings (0100, 0111 P1), report-first. 0111 ships `enforce=False`, so its findings
     warn and refuse nothing. A finding that refuses boot under a `ProductionPosture` by default is
