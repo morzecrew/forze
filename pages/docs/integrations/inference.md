@@ -79,7 +79,7 @@ The factory runs when the client opens, once. A client that cannot be built, as
 for a base URL with no valid port, closes the transport it was given. So does an
 `initialize` on a client already open, which keeps the transport it holds.
 
-Each endpoint leg meets the [transport floor](../running-in-prod/transport-security.md#http-identity-providers-and-served-models)
+Each endpoint leg is judged by the [transport floor](../running-in-prod/transport-security.md#http-identity-providers-and-served-models)
 before the client opens. An `https` endpoint over a factory's transport is undetermined there,
 since forze did not build that transport.
 
@@ -479,7 +479,7 @@ chain; `endpoint_name` is per-tenant capable like `model_name` above.
 The endpoint's certificate must name its host and chain to botocore's CA bundle, or to
 the file `AWS_CA_BUNDLE` names, directly and through an `HTTPS_PROXY` alike. A
 `config` that is an `aiobotocore` `AioConfig` naming its own `http_session_cls` keeps it.
-Each client and tenant client meets the
+Each client and tenant client is judged by the
 [transport floor](../running-in-prod/transport-security.md#s3-sqs-and-sagemaker) before it opens.
 
 ## Settings
