@@ -195,8 +195,8 @@ runs in. Either one refusing halts the run.
   `http_session_cls`.
 - **Passes with:** an `https` endpoint. forze's HTTP session verifies its chain and hostname,
   directly and through a proxy alike.
-- **Proxied:** a proxy the client's `proxies` names for the endpoint's scheme, else an
-  environment proxy.
+- **Proxied:** for a client given `proxies`, a proxy that mapping names for the endpoint's scheme
+  (`{}` names none); for a client given none, an environment proxy.
 - **Trust roots:** botocore's bundle, or the file `AWS_CA_BUNDLE` or `ca_bundle` names.
 - **TLS floor:** TLS 1.2. No policy context reaches aiobotocore, so the policy's `ca_file` is not
   used (set `AWS_CA_BUNDLE`), and a TLS 1.3 policy floor is a `TLS floor below policy` finding.

@@ -22360,7 +22360,8 @@ on a publish, read or request path changed, so nothing was measured against `mai
   - aiormq reads `cafile`, `capath`, `cadata`, `certfile`, `keyfile` and `no_verify_ssl` only
     when it builds its own context. Handed one, it uses that context and drops all of them.
   - A policy context therefore reaches the connection only where an `amqps` URL sets none of
-    them. A URL that sets one keeps aiormq's own context, so under a TLS 1.3 policy floor it is
+    them, `no_verify_ssl=0` aside: it asks for the verification the policy's context gives too.
+    A URL that sets any other keeps aiormq's own context, so under a TLS 1.3 policy floor it is
     `TLS floor below policy`. Filling the floor alone would drop the URL's own CA or client
     certificate.
   - `no_verify_ssl` set to anything but `0` turns off the chain and the hostname check, as aiormq
@@ -22374,8 +22375,9 @@ on a publish, read or request path changed, so nothing was measured against `mai
   `::TestRealPeers::test_a_ca_file_the_url_names_verifies_a_good_peer`.
 - **Class:** `discovery`.
 - **Proposed row:** "A RabbitMQ leg takes the policy's context only where its `amqps` URL sets no
-  TLS option. aiormq ignores them all once handed a context, so a URL that sets one keeps its own,
-  and a TLS 1.3 policy floor is a finding there. Amends §5.4's aio-pika row and row 14."
+  TLS option but `no_verify_ssl=0`. aiormq ignores them all once handed a context, so a URL that
+  sets another keeps its own, and a TLS 1.3 policy floor is a finding there. Amends §5.4's
+  aio-pika row and row 14."
 
 ## D-1504 — The S3, SQS and SageMaker legs read verification from botocore's `verify`
 
@@ -22390,7 +22392,8 @@ on a publish, read or request path changed, so nothing was measured against `mai
   - botocore takes `ca_bundle` (`AWS_CA_BUNDLE`, or the profile's), else `REQUESTS_CA_BUNDLE`,
     else `True`, and reads a set but empty value as `verify=False`. A shared config file that
     cannot be read leaves both facts undetermined.
-  - The proxy is the one the client's `proxies` names for the scheme, else the environment's.
+  - A client given `proxies` is proxied by what that mapping names for the scheme, `{}` naming
+    none; the environment's proxy is read only for a client given no `proxies`.
     The SageMaker endpoint comes from the argument, else botocore's configured endpoint, else the
     regional `https` default, as for AWS KMS.
 - **Observation, not changed:** P1's AWS KMS leg still says `verifies_hostname=None` and leaves its
