@@ -417,6 +417,10 @@ read from its configuration alone, with no call to the provider. Every record is
 | `LocalSigner` (signing, not key wrap) | `software` | its `fzsig1/` suite | not applicable |
 | `MockKeyManagement` | `none`, reported as a test double | none | not reported |
 
+`PQ_STANDARD` asks for `software` custody at least, and `PQ_HIGH` and `PQ_DIVERSE` for
+`remote`, so a local backend fails their `key_wrap` requirement
+([strict presets](../running-in-prod/production-posture.md#crypto-assurance)).
+
 A backend of your own reports nothing, so the keyring holding it reports it as present and
 unobservable, which reads `unknown` under every requirement it matches. A backend whose report
 holds no `key_wrap` record is reported present the same way, beside what it does report. The keyring's records

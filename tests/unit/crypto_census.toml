@@ -1110,9 +1110,9 @@ note = "The one comparison behind verify_token, verify_key and the recovery-code
 [[site]]
 path = "src/forze_identity/authn/services/access_token.py"
 function = "<module>"
-primitives = ["cryptography.hazmat.primitives.asymmetric.ec.EllipticCurvePublicKey", "cryptography.hazmat.primitives.asymmetric.ed25519.Ed25519PublicKey", "cryptography.hazmat.primitives.asymmetric.ed448.Ed448PublicKey", "cryptography.hazmat.primitives.asymmetric.rsa.RSAPublicKey"]
+primitives = ["cryptography.hazmat.primitives.asymmetric.ec.EllipticCurvePublicKey", "cryptography.hazmat.primitives.asymmetric.ed25519.Ed25519PublicKey", "cryptography.hazmat.primitives.asymmetric.ed448.Ed448PublicKey", "cryptography.hazmat.primitives.asymmetric.mldsa.MLDSA44PublicKey", "cryptography.hazmat.primitives.asymmetric.mldsa.MLDSA65PublicKey", "cryptography.hazmat.primitives.asymmetric.mldsa.MLDSA87PublicKey", "cryptography.hazmat.primitives.asymmetric.rsa.RSAPublicKey"]
 purpose = "signature"
-algorithm = "immutable verification-key types a cached verification may be compared against (RSA, EC, Ed25519, Ed448 public keys, str, bytes)"
+algorithm = "immutable verification-key types a cached verification may be compared against (RSA, EC, Ed25519, Ed448, ML-DSA-44/65/87 public keys, str, bytes)"
 strength = "the configured verifier's key"
 protocol_fixed = false
 owner = "forze_identity"
@@ -1122,7 +1122,7 @@ path = "src/forze_identity/authn/services/access_token.py"
 function = "AccessTokenService._decode"
 primitives = ["hashlib.sha256", "jwt.InvalidAlgorithmError", "jwt.decode"]
 purpose = "commitment"
-algorithm = "SHA-256(token) keys the verify cache; on a miss, the strict parse, the header alg checked equal to the verifier's, then jwt.decode with the verifier's one algorithm"
+algorithm = "SHA-256(token) keys the verify cache; on a miss, the strict parse, the header alg checked equal to the verifier's, then _verify_ml_dsa for an ML-DSA verifier or jwt.decode with the verifier's one algorithm"
 strength = "SHA-256, 256-bit digest"
 protocol_fixed = false
 findings = ["verification-substitute"]
@@ -1170,6 +1170,18 @@ algorithm = "max_token_bytes cap and ASCII-only check, before the token is hashe
 strength = "a size check; no key involved"
 protocol_fixed = false
 owner = "RFC 0109"
+
+[[site]]
+path = "src/forze_identity/authn/services/access_token.py"
+function = "_verify_ml_dsa"
+primitives = ["jwt.InvalidSignatureError", "jwt.InvalidTokenError", "jwt.MissingRequiredClaimError"]
+purpose = "signature"
+algorithm = "ML-DSA compact JWS verify through MlDsaVerifyingKey over the exact signing input with the empty context, then the payload read strictly and the claims jwt.decode checks (exp, iat, sub, iss, aud present; iss and aud matched; sub and jti strings)"
+strength = "the configured verifier's ML-DSA key; signature length checked first"
+protocol_fixed = true
+protocol = "RFC 9964; RFC 7519"
+owner = "RFC 0109"
+note = "Reached only when the verifier the kid selects is configured with an ML-DSA algorithm, never by the header; every failure is the invalid-token error."
 
 [[site]]
 path = "src/forze_identity/authn/services/access_token.py"
@@ -1323,13 +1335,26 @@ owner = "RFC 0110"
 [[site]]
 path = "src/forze_identity/authn/services/signing.py"
 function = "<module>"
-primitives = ["cryptography.hazmat.primitives.asymmetric.ec.SECP256R1", "cryptography.hazmat.primitives.asymmetric.ec.SECP384R1", "cryptography.hazmat.primitives.asymmetric.ec.SECP521R1"]
+primitives = ["cryptography.hazmat.primitives.asymmetric.ec.SECP256R1", "cryptography.hazmat.primitives.asymmetric.ec.SECP384R1", "cryptography.hazmat.primitives.asymmetric.ec.SECP521R1", "cryptography.hazmat.primitives.asymmetric.mldsa.MLDSA44PublicKey", "cryptography.hazmat.primitives.asymmetric.mldsa.MLDSA65PublicKey", "cryptography.hazmat.primitives.asymmetric.mldsa.MLDSA87PublicKey"]
 purpose = "signature"
-algorithm = "ES256/ES384/ES512 curve map (P-256, P-384, P-521)"
-strength = "the curve each ES algorithm names"
+algorithm = "ES256/ES384/ES512 curve map (P-256, P-384, P-521); the ML-DSA-44/65/87 public-key classes MlDsaSigner rebuilds its verification key with, from the raw public key"
+strength = "the curve each ES algorithm names; the ML-DSA key's parameter set"
 protocol_fixed = true
-protocol = "RFC 7518"
+protocol = "RFC 7518; RFC 9964"
 owner = "forze_identity"
+note = "The rebuilt key compares by value, so the verify cache can hold it."
+
+[[site]]
+path = "src/forze_identity/authn/services/signing.py"
+function = "MlDsaSigner"
+primitives = ["provider:SignerPort"]
+purpose = "signature"
+algorithm = "ML-DSA-44, ML-DSA-65 or ML-DSA-87 JWS over the exact signing input with the empty context, under an in-process MlDsaSigningKey; AKP JWK (provider shape)"
+strength = "NIST categories 2, 3 and 5; the key's parameter set"
+protocol_fixed = true
+protocol = "RFC 9964; FIPS 204"
+owner = "RFC 0109"
+note = "Signs through MlDsaSigningKey.sign, which is hedged; the JWK carries pub only, never the seed."
 
 [[site]]
 path = "src/forze_identity/authn/services/signing.py"

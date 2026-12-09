@@ -79,6 +79,12 @@ Providers ship as integrations — see [OIDC](../integrations/oidc.md) and
 [external IdP recipe](../recipes/external-idp-oidc.md) wires a third-party identity
 provider end to end.
 
+Browsers and machine clients can sit on different routes. A first-party access token signed with
+ML-DSA is several kilobytes, more than a cookie holds, so it goes to machine clients, which send
+it in an `Authorization` header. Browsers stay on classical tokens until opaque server-side
+sessions exist. Until then, a browser route and a machine route are
+[two authn modules](../integrations/authn.md#signing-keys) in one app, each with its own signer.
+
 ## Authorization: may they?
 
 Once a request carries an `AuthnIdentity`, authorization decides what it may do.
