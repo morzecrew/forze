@@ -21681,7 +21681,9 @@ refusal, and two declaration checks. Each now has a test.
     finding as well, so wiring passed as built `Deps`, which carries no module to the freeze, is
     refused alike; the posture lists the two copies once. It reads the date when the registry
     freezes, so an allowance that lapsed after the `Deps` were built is refused too; the gate
-    keeps it, as a running process does.
+    keeps it, as a running process does. "Names no encrypting source" and "names a
+    reject-only source" stay the module's startup expectations, which built `Deps` do not
+    carry, as no module's are.
   - The counters report every plane of the closed set, zeros included: an instrument that
     observes nothing would escape the label-vocabulary test. Tallies are kept by source and
     summed by plane when read.
