@@ -518,6 +518,14 @@ class PostgresClient(PostgresClientPort):
     """The settings values a root transaction runs as, recorded from the first that sets
     them; shared by its savepoints, ``None`` outside a transaction."""
 
+    __ctx_carried: ContextVar[Mapping[str, str] | None] = attrs.field(
+        factory=lambda: ContextVar("pg_tx_carried", default=None),
+        init=False,
+    )
+    """What :meth:`carry_local_settings` has set in the current :meth:`transaction` scope and
+    the scopes enclosing it; every scope's exit restores the value its entry found, so a
+    savepoint's settings are forgotten with it. ``None`` outside a transaction scope."""
+
     __lazy_tx: bool = attrs.field(default=False, init=False)
     """Whether root transaction scopes defer pool checkout to the first query."""
 
@@ -1033,6 +1041,13 @@ class PostgresClient(PostgresClientPort):
         For a transaction manager's root scope, so raw SQL in it sees them. A lazy root that
         has not run a statement carries them to ``BEGIN``, as it does the deadline's timeout.
         They count toward the transaction's identity, as :meth:`local_settings` does.
+
+        Values already carried in this :meth:`transaction` scope, or in one enclosing it, are
+        not set again: the identity holds each setting to one value, and the exit of a
+        savepoint forgets what was carried inside it, since its rollback reverts them. Each
+        transaction starts with nothing carried. On a :meth:`bound_connection` outside a
+        transaction scope, they are set on every call. SQL that changes one of them by hand
+        is not seen; :meth:`local_settings` sets its values before every statement instead.
         """
 
         if not values:
@@ -1040,22 +1055,34 @@ class PostgresClient(PostgresClientPort):
 
         values = self.__canonical(values)
         self.__record_identity(values)
+        carried = self.__ctx_carried.get()
+
+        if carried is not None and values.items() <= carried.items():
+            return
+
         pending = self.__ctx_pending.get()
+        deferred = False
 
         if pending is not None and pending.conn is None:
             # Under the materialization lock: a first statement applying the carried values
             # either takes these with them, or has published its connection, set below.
             async with pending.lock:
-                if pending.conn is None:
+                deferred = pending.conn is None
+
+                if deferred:
                     pending.local_settings = {**(pending.local_settings or {}), **values}
-                    return
 
-        conn = self.__current_conn()
+        if not deferred:
+            conn = self.__current_conn()
 
-        if conn is None:
-            raise exc.internal("Transaction-local settings need an open transaction.")
+            if conn is None:
+                raise exc.internal("Transaction-local settings need an open transaction.")
 
-        await self.__set_local(conn, values)
+            await self.__set_local(conn, values)
+
+        # Values deferred to BEGIN count too: they are set before any statement or savepoint.
+        if carried is not None:
+            self.__ctx_carried.set({**carried, **values})
 
     # ....................... #
 
@@ -1194,6 +1221,7 @@ class PostgresClient(PostgresClientPort):
         token_pending = self.__ctx_pending.set(None)
         token_settings = self.__ctx_local_settings.set(None)
         token_identity = self.__ctx_identity.set(None)
+        token_carried = self.__ctx_carried.set(None)
 
         try:
             yield
@@ -1203,6 +1231,7 @@ class PostgresClient(PostgresClientPort):
             self.__ctx_pending.reset(token_pending)
             self.__ctx_local_settings.reset(token_settings)
             self.__ctx_identity.reset(token_identity)
+            self.__ctx_carried.reset(token_carried)
 
     # ....................... #
 
@@ -1462,6 +1491,8 @@ class PostgresClient(PostgresClientPort):
         if depth > 0 and parent_conn is not None:
             sp_name = f"fz_sp_{depth}_{uuid4().hex[:12]}"
             token_depth = self.__ctx_depth.set(depth + 1)
+            # What the enclosing scopes carried still holds inside the savepoint and after it.
+            token_carried = self.__ctx_carried.set(self.__ctx_carried.get())
 
             try:
                 async with parent_conn.transaction(savepoint_name=sp_name):
@@ -1475,6 +1506,7 @@ class PostgresClient(PostgresClientPort):
                 raise
 
             finally:
+                self.__ctx_carried.reset(token_carried)
                 self.__ctx_depth.reset(token_depth)
 
             return
@@ -1492,6 +1524,7 @@ class PostgresClient(PostgresClientPort):
         # run the top-level transaction on it instead of acquiring a new one.
         if depth == 0 and parent_conn is not None:
             token_depth = self.__ctx_depth.set(1)
+            token_carried = self.__ctx_carried.set({})
 
             try:
                 if apply_options:
@@ -1508,6 +1541,7 @@ class PostgresClient(PostgresClientPort):
                 if apply_options:
                     await self._restore_transaction_attributes(parent_conn)
 
+                self.__ctx_carried.reset(token_carried)
                 self.__ctx_depth.reset(token_depth)
 
             return
@@ -1521,6 +1555,7 @@ class PostgresClient(PostgresClientPort):
             token_pending = self.__ctx_pending.set(pending)
             token_depth = self.__ctx_depth.set(1)
             token_identity = self.__ctx_identity.set({})
+            token_carried = self.__ctx_carried.set({})
 
             try:
                 async with pending.stack:
@@ -1531,6 +1566,7 @@ class PostgresClient(PostgresClientPort):
                 raise
 
             finally:
+                self.__ctx_carried.reset(token_carried)
                 self.__ctx_identity.reset(token_identity)
                 self.__ctx_depth.reset(token_depth)
                 self.__ctx_pending.reset(token_pending)
@@ -1541,6 +1577,7 @@ class PostgresClient(PostgresClientPort):
             token_conn = self.__ctx_conn.set(conn)
             token_depth = self.__ctx_depth.set(1)
             token_identity = self.__ctx_identity.set({})
+            token_carried = self.__ctx_carried.set({})
 
             try:
                 if apply_options:
@@ -1557,6 +1594,7 @@ class PostgresClient(PostgresClientPort):
                 if apply_options:
                     await self._restore_transaction_attributes(conn)
 
+                self.__ctx_carried.reset(token_carried)
                 self.__ctx_identity.reset(token_identity)
                 self.__ctx_depth.reset(token_depth)
                 self.__ctx_conn.reset(token_conn)
