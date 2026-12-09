@@ -67,7 +67,7 @@ import attrs
 from psycopg import sql
 from psycopg.types.json import Jsonb
 
-from forze.application.contracts.crypto import BytesCipherPort
+from forze.application.contracts.crypto import TOLERATE, BytesCipherPort, PlaintextGate
 from forze.application.contracts.secrets import (
     BURNT_CREDENTIAL_CODE,
     CREDENTIAL_EXCHANGE_TIMEOUT_CODE,
@@ -164,6 +164,10 @@ class PostgresRotatingCredentialStore(TenancyMixin, RotatingCredentialStorePort)
     the exchange needs is what is sealed. The keyring caches unwrapped data keys, so this is
     a local computation after the first grant, and the transaction's bound leaves room for
     the cold case (see :data:`_TRANSACTION_BOUND_FACTOR`)."""
+
+    accept: PlaintextGate = TOLERATE
+    """The source's gate, consulted for a stored payload that is not sealed while
+    :attr:`cipher` is set."""
 
     _locks: StripedAsyncLocks = attrs.field(factory=StripedAsyncLocks, init=False, repr=False)
     """First line of serialization: collapses same-process racers before any of them checks
@@ -290,6 +294,7 @@ class PostgresRotatingCredentialStore(TenancyMixin, RotatingCredentialStorePort)
             domain=ROTATING_CREDENTIAL_PAYLOAD_DOMAIN,
             tenant_id=tenant_id,
             record_id=ref.path,
+            accept=self.accept,
         )
 
         return cast(dict[str, object], opened)

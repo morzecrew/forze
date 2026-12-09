@@ -7,6 +7,7 @@ import attrs
 from forze.application.contracts.crypto import (
     DeterministicCipherDepKey,
     KeyringDepKey,
+    plaintext_gate,
 )
 from forze.application.integrations.procedure import resolve_procedure_codecs_spec
 
@@ -47,6 +48,7 @@ class ConfigurablePostgresProcedure:
                 else None
             ),
             tenant_provider=ctx.inv_ctx.get_tenant,
+            accept=plaintext_gate(ctx.deps, f"fields:{spec.name}"),
         )
         return PostgresProcedureAdapter(
             client=client,

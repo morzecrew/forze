@@ -14,7 +14,11 @@ from time import perf_counter
 from typing import TYPE_CHECKING, Any
 
 from forze.application._logger import logger
-from forze.application.contracts.crypto import CryptoKeyringStats
+from forze.application.contracts.crypto import (
+    PLAINTEXT_PLANES,
+    CryptoKeyringStats,
+    plaintext_reads,
+)
 from forze.application.contracts.execution import (
     Middleware,
     MiddlewareFactory,
@@ -72,6 +76,8 @@ CRYPTO_BUDGET_ROTATIONS_COUNTER = "forze.crypto.budget_rotations"
 CRYPTO_FENCED_FILLS_COUNTER = "forze.crypto.fenced_fills"
 CRYPTO_UNSCOPED_DECRYPTS_COUNTER = "forze.crypto.unscoped_decrypts"
 CRYPTO_REVOCATIONS_COUNTER = "forze.crypto.revocations"
+CRYPTO_LEGACY_READS_COUNTER = "forze.crypto.legacy_reads"
+CRYPTO_PLAINTEXT_REJECTED_COUNTER = "forze.crypto.plaintext_rejected"
 
 TENANT_POOL_SIZE_GAUGE = "forze.tenancy.pool.size"
 TENANT_POOL_CAPACITY_GAUGE = "forze.tenancy.pool.capacity"
@@ -580,6 +586,14 @@ def instrument_crypto(
     - ``forze.crypto.revocations`` (observable counter): keyring revocations, a forked
       child's included.
 
+    And for the process as a whole, labelled ``forze.crypto.plane`` alone (``fields``,
+    ``storage``, ``outbox``, …), one series per plane:
+
+    - ``forze.crypto.legacy_reads`` (observable counter): values that were not ciphertext and
+      that an encrypting source tolerated. It stops rising on a plane once its legacy data is
+      re-sealed: its rate sits at 0, while the count keeps what was read before.
+    - ``forze.crypto.plaintext_rejected`` (observable counter): such values a source refused.
+
     Emits via the global OTel meter unless *meter* is supplied. Call once at assembly
     time, alongside the other ``instrument_*`` calls.
     """
@@ -661,6 +675,30 @@ def instrument_crypto(
         callbacks=[_observe(lambda s: s.revocations)],
         unit="1",
         description="Cumulative keyring revocations.",
+    )
+
+    def _observe_plaintext(
+        pick: Callable[[tuple[Mapping[str, int], Mapping[str, int]]], Mapping[str, int]],
+    ) -> Callable[["CallbackOptions"], Iterable[Observation]]:
+        def callback(_options: "CallbackOptions") -> Iterable[Observation]:
+            counts = pick(plaintext_reads())
+
+            for plane in sorted(PLAINTEXT_PLANES):
+                yield Observation(counts.get(plane, 0), {"forze.crypto.plane": plane})
+
+        return callback
+
+    meter.create_observable_counter(
+        CRYPTO_LEGACY_READS_COUNTER,
+        callbacks=[_observe_plaintext(lambda c: c[0])],
+        unit="1",
+        description="Cumulative values that were not ciphertext and that a source tolerated.",
+    )
+    meter.create_observable_counter(
+        CRYPTO_PLAINTEXT_REJECTED_COUNTER,
+        callbacks=[_observe_plaintext(lambda c: c[1])],
+        unit="1",
+        description="Cumulative values that were not ciphertext and that a source refused.",
     )
 
 

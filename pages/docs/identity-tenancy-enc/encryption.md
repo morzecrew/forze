@@ -185,7 +185,8 @@ legacy plaintext of that shape before upgrading (or before marking the field
 a ciphertext swapped for chosen plaintext would be accepted. Set `reject_plaintext=True` on the policy
 after backfill: a non-ciphertext (or unauthentic searchable) value in a sealed
 field then raises `core.crypto.plaintext_rejected` on read, and id-bound
-ciphertext stops accepting the legacy pre-binding fallback.
+ciphertext stops accepting the legacy pre-binding fallback. To close the same hole on every
+encrypting surface at once, see [Turning tolerance off](#turning-tolerance-off).
 
 !!! warning "Marking a field requires a wired keyring"
 
@@ -280,7 +281,8 @@ wire; at `end_to_end` it stays sealed through the broker and is opened only by
 the consumer after dedup — the message broker never sees plaintext. The payload
 AAD is reconstructable from the envelope headers (tenant and event id), so any
 transport carries it: queue, stream, or pub/sub, across every messaging
-backend. Legacy plaintext rows written before a tier was raised still relay.
+backend. Legacy plaintext rows written before a tier was raised still relay, until you
+[turn tolerance off](#turning-tolerance-off).
 
 ### Idempotency result cache
 
@@ -489,6 +491,112 @@ compaction `append` runs after storing a round returns no report. No call lists 
 quarantine. Each row moved logs a warning, `Series row does not open; moved into the
 quarantine`, with the series, tier, second and error code, so search the logs for it since
 the series began before taking a series as migrated.
+
+## Turning tolerance off
+
+Every encrypting surface reads a value that is not ciphertext as legacy plaintext, so
+encryption can be switched on over data that is already stored. Once that data is sealed, the
+tolerance is a hole: a ciphertext replaced by chosen plaintext reads as data. One declaration
+on `CryptoDepsModule` closes it on every surface:
+
+```python
+from datetime import UTC, datetime
+
+from forze.application.contracts.crypto import LegacyPlaintext, PlaintextAcceptance
+from forze.application.execution import CryptoDepsModule
+
+CryptoDepsModule(
+    kms=kms,
+    directory=directory,
+    plaintext=PlaintextAcceptance(
+        default="reject",
+        allow=(
+            LegacyPlaintext(
+                source="outbox:orders",
+                until=datetime(2027, 3, 1, tzinfo=UTC),
+                owner="payments team",
+                reason="rows staged before the route sealed",
+            ),
+        ),
+    ),
+)
+```
+
+Under `default="tolerate"`, which is the default, a value that is not ciphertext passes, is
+counted in `forze.crypto.legacy_reads`, and the first one of each source logs one warning naming
+the source. Under `"reject"` it raises `validation` `core.crypto.plaintext_rejected`, unless an
+allowance names the source. Ciphertext a surface recognizes is never governed here: it is
+opened or refused in every mode, and a failure to open it, a key backend that is down included,
+never returns the stored value.
+
+Each surface is one **source**, named from what it already declares:
+
+| Source | Surface | A refusal |
+| --- | --- | --- |
+| `fields:<spec>` | sealed fields of a document, search, analytics, graph or procedure spec | raises |
+| `storage:<spec>` | object storage | raises |
+| `outbox:<spec>` | the outbox relay | the row is poison and never publishes |
+| `queue:<spec>`, `stream:<spec>` | the framework's consumers of an `end_to_end` route | the message takes the consumer's poison path; the handler never sees it |
+| `pubsub:<spec>` | a pub-sub subscriber you write | pass `accept=plaintext_gate(ctx.deps, "pubsub:<spec>")` to `decrypt_consumed_payload` |
+| `cache:<document spec>` | the document cache | a miss: the document is read from its store |
+| `snapshot:<search spec>` | search result snapshots | a miss: the page is recomputed |
+| `idempotency:<spec>` | idempotency results | raises |
+| `durable:run`, `durable:step` | the durable run store and step journal | raises |
+| `rotating_credential:store` | the rotating credential store | raises |
+
+The module registers the declaration, as in force at boot, under `PlaintextAcceptanceDepKey`.
+A decoder of your own resolves its source's gate with `plaintext_gate(ctx.deps, "<plane>:<name>")`
+and calls its `admit()` on a value it recognizes as not ciphertext. With no declaration
+registered, every source tolerates.
+
+Temporal payloads and Inngest events always tolerate a value that is not ciphertext; the
+declaration does not govern them. An Inngest function cannot tell whether its event's spec
+seals, so judging it would refuse events that were never sealed. Sealed series and sealed
+SQLite are strict already, so no allowance names them.
+
+The declaration combines with a field policy's own `reject_plaintext`, and the stricter wins:
+`reject_plaintext=True` keeps its fields strict under a tolerant deployment, and an allowance
+never loosens it.
+
+### Allowances
+
+An allowance keeps one source tolerant under `reject` until its `until`, which must be
+timezone-aware. It needs an `owner` and a `reason`. A source that does not read
+`<plane>:<name>`, a name with surrounding whitespace, a naive `until` or a source named twice
+refuses at construction. A spec whose name carries such whitespace is still matched by the
+allowance for its name without it.
+
+The date is checked when the process boots. An allowance whose `until` has passed is not
+honored and is reported as the startup finding `crypto:plaintext:<source>: legacy plaintext
+allowance lapsed`: a [production posture](../running-in-prod/production-posture.md) refuses to
+boot on it, and no `Exempt` accepts it, so the allowance is where the date moves. Outside
+production it is a warning. `Deps` built before the date and booted after it report it too, and
+keep the allowance. A running process keeps the allowances it booted with. An allowance
+that names no encrypting source, or names series or SQLite, is a finding too when
+`CryptoDepsModule` is passed to `build_runtime` as a module. Built `Deps` carry no module's
+startup checks, so they report the lapse alone.
+
+A stored value never proves its own age: a timestamp beside it is as writable as the value. So
+the allowance is configuration the deployment owns, and a source whose legacy data cannot be
+told apart from new data stays allowed until that data is gone.
+
+Sources, and so warnings and findings, are logged as written. A spec named after a tenant puts
+that tenant in the logs: rename it first. The counters carry only the plane, such as `outbox`.
+
+### Draining legacy data
+
+| Surface | How legacy data goes away | A fitting `until` |
+| --- | --- | --- |
+| Fields, object storage | `reencrypt_documents` / `reencrypt_objects`, run while the source still tolerates | after [a verify](#verifying-a-surface) reports no `plaintext` |
+| Outbox, queues, streams | messages written before encryption are consumed or expire; or traffic moves to a new queue or topic, which needs no allowance | the oldest such message's retention |
+| Document cache, snapshots | they expire: `CacheSpec.ttl` (300 s by default), `SearchResultSnapshotSpec.ttl` (5 minutes) | the time encryption was enabled, plus the longest TTL |
+| Idempotency results | they expire: `IdempotencySpec.ttl` (24 h by default) | the time encryption was enabled, plus the TTL |
+| Durable runs and steps | runs finish, or are purged past retention (`purge_finished`) | the retention window |
+| Rotating credentials | the next write seals a grant: a rotation on use, or a `put`. An idle grant is never rewritten | once `due_for_refresh`, looking back to when every writer sealed, lists no live grant in any tenant; `CredentialSweeper` refreshes what it lists. Never a rotation period alone |
+
+A sweep reads through the decoder it rewrites for, so it must finish **before** its source
+moves to `reject`, or it refuses the rows it came to rewrite. `forze.crypto.legacy_reads` no
+longer rising for a plane, and a clean verify for a surface, say it is time.
 
 ## Declaring a minimum
 

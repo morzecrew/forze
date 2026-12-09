@@ -53,6 +53,7 @@ from forze.application.contracts.crypto import (
     KeyRef,
     KeyringDepKey,
     StaticKeyDirectory,
+    plaintext_gate,
 )
 from forze.application.contracts.deps import DepKey
 from forze.application.contracts.dlock import (
@@ -716,6 +717,7 @@ class MockDepsModule(DepsModule):
                     # credentials in the clear would make the at-rest behaviour differ
                     # from production on the one store where that difference matters most.
                     cipher=crypto_keyring,
+                    accept=plaintext_gate(ctx.deps, "rotating_credential:store"),
                     tenant_aware=rotating_tenant_aware,
                     tenant_provider=ctx.inv_ctx.get_tenant,
                 )

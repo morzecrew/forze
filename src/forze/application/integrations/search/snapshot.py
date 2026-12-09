@@ -19,7 +19,11 @@ from typing import Any, TypeVar, cast
 import attrs
 from pydantic import BaseModel
 
-from forze.application.contracts.crypto import KeyringPort
+from forze.application.contracts.crypto import (
+    TOLERATE,
+    KeyringPort,
+    PlaintextGate,
+)
 from forze.application.contracts.querying import (
     QueryFilterExpression,
     QuerySortExpression,
@@ -212,6 +216,10 @@ class SearchResultSnapshot:
     )
     """Resolver for the bound tenant, anchoring the per-record AAD to ``cipher``."""
 
+    accept: PlaintextGate = attrs.field(default=TOLERATE, repr=False)
+    """The ``snapshot:<search>`` gate, consulted for a record key that is not sealed while
+    :attr:`cipher` is set. A refused run reads as absent, like an expired one."""
+
     # ....................... #
 
     async def _seal_ids(self, ids: list[str], *, run_id: str) -> list[str]:
@@ -273,12 +281,27 @@ class SearchResultSnapshot:
 
     # ....................... #
 
-    async def _open_ids(self, ids: Sequence[str], *, run_id: str) -> list[str]:
-        """Open record keys sealed by :meth:`_seal_ids`; pass legacy plaintext through.
+    async def _open_ids(self, ids: Sequence[str], *, run_id: str) -> list[str] | None:
+        """Open record keys sealed by :meth:`_seal_ids`; pass legacy plaintext through while
+        :attr:`accept` tolerates it.
 
         Fail-closed: a sealed key with no cipher wired is a misconfiguration (the key cannot
         be opened), so it raises rather than handing back ciphertext.
+
+        :returns: The opened keys, or ``None`` when :attr:`accept` refuses a plaintext key: a
+            refused run is not data, and the caller recomputes it live.
         """
+
+        if self.cipher is not None:
+            for key in ids:
+                if key.startswith(_SEALED_PREFIX):
+                    continue
+
+                if self.accept.rejects:
+                    self.accept.refuse()
+                    return None
+
+                self.accept.admit()
 
         if not any(k.startswith(_SEALED_PREFIX) for k in ids):
             return list(ids)
@@ -1055,7 +1078,12 @@ class SearchResultSnapshot:
 
         raw_keys = raw_keys[:page_limit]
 
-        raw_keys = await self._open_ids(raw_keys, run_id=run_id)
+        opened = await self._open_ids(raw_keys, run_id=run_id)
+
+        if opened is None:
+            return None
+
+        raw_keys = opened
 
         sm: SearchResultSnapshotMeta | None = await self.store.get_meta(run_id)
         total_snap = int(sm.total) if sm and sm.complete else offset + len(raw_keys)

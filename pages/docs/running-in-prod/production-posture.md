@@ -338,13 +338,16 @@ path is `COMPATIBLE`, then `PQ_STANDARD.reporting()`, then `PQ_STANDARD`.
 A purpose that no component reports reads `unknown` under a strict preset, and enforcing
 refuses it as `crypto:<requirement>` until the component reports or an `Exempt` names the
 target. In this release only `kem` reads `not_applicable` when nothing reports it, since no
-forze component uses it. A deployment over a keyring and local keys sees eight such targets
-under `PQ_STANDARD`: `aead_storage.plaintext`, `bearer_secret`, `commitment`, `deterministic`
-(with no deterministic root), `mac`, `password_hash`, `signature` and `transport.kex`. A
-component that reports a purpose turns its target into one finding per record:
-`AuthnDepsModule` reports `bearer_secret`, `mac` and `password_hash`. A TLS leg records the
-group it negotiated only once it connects, after the registry froze, so `transport.kex` reads
-`unknown` at boot.
+forze component uses it. A deployment over a keyring and local keys sees seven such targets
+under `PQ_STANDARD`: `bearer_secret`, `commitment`, `deterministic` (with no deterministic
+root), `mac`, `password_hash`, `signature` and `transport.kex`. A component that reports a
+purpose turns its target into one finding per record: `AuthnDepsModule` reports
+`bearer_secret`, `mac` and `password_hash`. `CryptoDepsModule` reports its decoders as
+`plaintext:*`, which fails `aead_storage.plaintext` until it is given
+`plaintext=PlaintextAcceptance(default="reject")`
+([turning tolerance off](../identity-tenancy-enc/encryption.md#turning-tolerance-off)). A TLS
+leg records the group it negotiated only once it connects, after the registry froze, so
+`transport.kex` reads `unknown` at boot.
 
 A policy of your own works the same way. Write the requirements you need into a `CryptoPolicy`
 in `report` mode, fix or exempt what it finds, then set `mode="enforce"`:

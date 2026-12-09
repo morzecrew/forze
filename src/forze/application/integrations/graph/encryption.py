@@ -20,9 +20,11 @@ import attrs
 from pydantic import BaseModel
 
 from forze.application.contracts.crypto import (
+    TOLERATE,
     DeterministicFieldCipherPort,
     FieldCipherPort,
     FieldEncryption,
+    PlaintextGate,
 )
 from forze.application.contracts.graph import GraphModuleSpec
 from forze.application.contracts.tenancy import TenantIdentity
@@ -104,6 +106,7 @@ def _kind_cipher(
     keyring: FieldCipherPort | None,
     deterministic: DeterministicFieldCipherPort | None,
     tenant_provider: Callable[[], TenantIdentity | None],
+    accept: PlaintextGate,
 ) -> GraphKindCipher:
     read_codec = default_model_codec(read)
 
@@ -141,6 +144,7 @@ def _kind_cipher(
         tenant_provider=tenant_provider,
         record_id_field=key_field if encryption.binds_record_id else None,
         reject_plaintext=encryption.reject_plaintext,
+        accept=accept,
     )
 
     return GraphKindCipher(read_codec=read_codec, cipher=cipher)
@@ -173,6 +177,7 @@ def resolve_graph_codecs(
     keyring: FieldCipherPort | None,
     deterministic: DeterministicFieldCipherPort | None,
     tenant_provider: Callable[[], TenantIdentity | None],
+    accept: PlaintextGate = TOLERATE,
 ) -> GraphCodecs:
     """Resolve one :class:`GraphKindCipher` per node and edge kind, fail-closed.
 
@@ -192,6 +197,7 @@ def resolve_graph_codecs(
             keyring=keyring,
             deterministic=deterministic,
             tenant_provider=tenant_provider,
+            accept=accept,
         )
         for n in spec.nodes
     }
@@ -206,6 +212,7 @@ def resolve_graph_codecs(
             keyring=keyring,
             deterministic=deterministic,
             tenant_provider=tenant_provider,
+            accept=accept,
         )
         for e in spec.edges
     }

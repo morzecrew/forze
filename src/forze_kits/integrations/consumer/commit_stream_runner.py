@@ -10,7 +10,13 @@ from typing import Any, final
 
 import attrs
 
-from forze.application.contracts.crypto import BytesCipherPort, KeyringDepKey
+from forze.application.contracts.crypto import (
+    TOLERATE,
+    BytesCipherPort,
+    KeyringDepKey,
+    PlaintextGate,
+    plaintext_gate,
+)
 from forze.application.contracts.envelope import HEADER_EVENT_ID
 from forze.application.contracts.inbox import InboxSpec
 from forze.application.contracts.stream import (
@@ -96,6 +102,7 @@ async def _decrypt_message[M](
     *,
     stream_spec: StreamSpec[M],
     cipher: BytesCipherPort | None,
+    accept: PlaintextGate = TOLERATE,
 ) -> StreamMessage[M]:
     """Decrypt an end-to-end-encrypted message in place; pass plaintext through.
 
@@ -109,6 +116,7 @@ async def _decrypt_message[M](
         message.payload,
         codec=stream_spec.codec,
         headers=message.headers,
+        accept=accept,
     )
 
     if model is message.payload:  # plaintext — nothing decrypted
@@ -268,6 +276,11 @@ class CommitStreamGroupConsumer[M]:
         port: CommitStreamGroupQueryPort[M] = ctx.stream.commit_query(self.stream_spec)
 
         cipher = ctx.deps.provide(KeyringDepKey) if ctx.deps.exists(KeyringDepKey) else None
+        accept = (
+            plaintext_gate(ctx.deps, f"stream:{self.stream_spec.name}")
+            if self.stream_spec.encrypts
+            else TOLERATE
+        )
 
         dlq_producer: StreamCommandPort[M] | None = None
 
@@ -308,6 +321,7 @@ class CommitStreamGroupConsumer[M]:
                 port=port,
                 executor=executor,
                 cipher=cipher,
+                accept=accept,
                 dlq_producer=dlq_producer,
                 totals=totals,
                 stop=stop,
@@ -344,6 +358,7 @@ class CommitStreamGroupConsumer[M]:
         port: CommitStreamGroupQueryPort[M],
         executor: Any,
         cipher: BytesCipherPort | None,
+        accept: PlaintextGate,
         dlq_producer: StreamCommandPort[M] | None,
         totals: _RunTotals,
         stop: asyncio.Event | None = None,
@@ -393,7 +408,7 @@ class CommitStreamGroupConsumer[M]:
                 # -- Decrypt: end-to-end ciphertext → typed model before the ladder. -- #
                 try:
                     message = await _decrypt_message(
-                        message, stream_spec=self.stream_spec, cipher=cipher
+                        message, stream_spec=self.stream_spec, cipher=cipher, accept=accept
                     )
 
                 except asyncio.CancelledError:

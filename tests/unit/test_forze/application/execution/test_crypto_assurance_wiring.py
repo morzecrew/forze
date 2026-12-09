@@ -28,6 +28,7 @@ from forze.application.contracts.crypto import (
     KeyCustody,
     KeyRef,
     KeyringDepKey,
+    PlaintextAcceptance,
     StaticKeyDirectory,
     SuiteId,
 )
@@ -191,6 +192,7 @@ class TestTheFreezeCollectsEvidence:
             "crypto.keyring/fzec1",
             "crypto.keyring/fzev1",
             "crypto.kms.local",
+            "plaintext:*",
         ]
         assert by_component["crypto.kms.local"].configured_suite == "kms/local-v2"
         assert by_component["crypto.keyring/fzev1"].configured_suite == "fzev1/aes-256-gcm"
@@ -370,7 +372,7 @@ class TestTheFreezeCollectsEvidence:
         assert {
             (f.component, f.status, f.reason)
             for f in assessment.findings
-            if f.requirement == "aead_storage"
+            if f.requirement == "aead_storage" and f.component.startswith("crypto.keyring/")
         } == {
             ("crypto.keyring/fzec1", "fail", "parameter_mismatch"),
             ("crypto.keyring/fzev1", "fail", "parameter_mismatch"),
@@ -397,7 +399,7 @@ class TestTheFreezeCollectsEvidence:
         assert {
             (f.component, f.status, f.reason)
             for f in assessment.findings
-            if f.requirement == "aead_storage"
+            if f.requirement == "aead_storage" and f.component.startswith("crypto.keyring/")
         } == {
             ("crypto.keyring/fzec1", "fail", "parameter_mismatch"),
             ("crypto.keyring/fzec1", "pass", "satisfied"),
@@ -649,7 +651,6 @@ class TestReportVersusEnforce:
 # What a keyring over local keys cannot show under the standard preset: every purpose nothing
 # here reports. kem reads not_applicable, since no framework component uses it.
 _UNREPORTED = [
-    "crypto:aead_storage.plaintext",
     "crypto:bearer_secret",
     "crypto:commitment",
     "crypto:deterministic",
@@ -658,6 +659,8 @@ _UNREPORTED = [
     "crypto:signature",
     "crypto:transport.kex",
 ]
+# The decoders report, and the default tolerate does not refuse plaintext.
+_TOLERATED = "crypto:aead_storage.plaintext:plaintext:*"
 
 
 class TestStrictPresets:
@@ -667,7 +670,8 @@ class TestStrictPresets:
 
         assert frozen.posture_findings == ()
         assert [(w[1], w[2], w[3], w[4], w[5]) for w in _crypto_warnings(freeze_log)] == [
-            (target, "unknown", "no_reporter", "pq-standard/1", "report") for target in _UNREPORTED
+            (_TOLERATED, "fail", "property_missing", "pq-standard/1", "report"),
+            *((t, "unknown", "no_reporter", "pq-standard/1", "report") for t in _UNREPORTED),
         ]
         build_runtime(canary, posture=_posture())
 
@@ -677,11 +681,14 @@ class TestStrictPresets:
             posture=_posture(),
         )
 
-        assert [f.target for f in report.findings] == _UNREPORTED
+        assert [f.target for f in report.findings] == [_TOLERATED, *_UNREPORTED]
         assert not report.ok
 
     def test_enforcing_refuses_in_production_until_each_gap_is_exempted(self) -> None:
-        module = _module(required_crypto=PQ_STANDARD)
+        # Refusing plaintext closes the decoders' gap; only the unreported purposes remain.
+        module = _module(
+            required_crypto=PQ_STANDARD, plaintext=PlaintextAcceptance(default="reject")
+        )
 
         with pytest.raises(CoreException) as caught:
             build_runtime(module, posture=_posture())
@@ -704,6 +711,9 @@ class TestStrictPresets:
             "policy pq-high/1",
             "crypto:aead_storage:crypto.keyring/fzev1: fail: property_missing under crypto "
             "policy pq-high/1",
+            # The decoders' record names the keyring's suite, so it fails the same way.
+            "crypto:aead_storage:plaintext:*: fail: property_missing under crypto policy pq-high/1",
+            f"{_TOLERATED}: fail: property_missing under crypto policy pq-high/1",
             "crypto:key_wrap:crypto.kms.local: fail: custody_below_minimum under crypto "
             "policy pq-high/1",
         ]

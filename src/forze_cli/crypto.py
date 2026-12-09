@@ -276,7 +276,19 @@ def _inventory(
         CryptoPurpose,
         DeterministicCipherDepKey,
         KeyringDepKey,
+        PlaintextAcceptance,
+        PlaintextAcceptanceDepKey,
     )
+
+    acceptance = (
+        frozen.store.get_provider(PlaintextAcceptanceDepKey)
+        if frozen.store.exists(PlaintextAcceptanceDepKey)
+        else None
+    )
+    if not isinstance(acceptance, PlaintextAcceptance):
+        acceptance = None
+
+    allowances = () if acceptance is None else acceptance.allow
 
     policy = (
         frozen.store.get_provider(CryptoPolicyDepKey)
@@ -348,6 +360,8 @@ def _inventory(
         "format": FORMAT,
         "forze_version": __version__,
         "policy": None if policy is None else {"name": policy.name, "mode": policy.mode},
+        # Each source's mode: this default, except where an allowance under ``exceptions`` names it.
+        "plaintext": None if acceptance is None else {"default": acceptance.default},
         # The whole record breaks a tie, so registration order never changes the output.
         "records": sorted(
             unique.values(),
@@ -371,6 +385,14 @@ def _inventory(
             }
             for r in (policy.requirements if policy else ())
             if r.legacy_suites
+        ]
+        + [
+            {
+                "kind": "legacy_plaintext",
+                "target": allowance.source,
+                "expires_at": _instant(allowance.until),
+            }
+            for allowance in allowances
         ],
         "posture_findings": sorted(
             (

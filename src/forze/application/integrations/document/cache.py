@@ -16,11 +16,16 @@ from forze.application.contracts.cache import (
     CacheSpec,
     SupportsInvalidationPush,
 )
-from forze.application.contracts.crypto import BytesCipherPort
+from forze.application.contracts.crypto import (
+    PLAINTEXT_REJECTED_CODE,
+    TOLERATE,
+    BytesCipherPort,
+    PlaintextGate,
+)
 from forze.application.contracts.deps import implements
 from forze.application.contracts.tenancy import TenantIdentity
 from forze.application.contracts.transaction import AfterCommitPort
-from forze.base.exceptions import exc
+from forze.base.exceptions import CoreException, exc
 from forze.base.primitives import (
     JsonDict,
     LeaderFollowerLane,
@@ -33,7 +38,12 @@ from forze.base.serialization import CACHE_DUMP_EXCLUDE_OPTS, ModelCodec
 from forze.domain.constants import ID_FIELD, REV_FIELD
 
 from ..._logger import logger
-from ..crypto import decrypt_payload, encrypt_payload, is_encrypted_payload
+from ..crypto import (
+    EncryptingModelCodec,
+    decrypt_payload,
+    encrypt_payload,
+    is_encrypted_payload,
+)
 from .l1 import L1Store, LruTtlStore, register_l1_store
 
 # ----------------------- #
@@ -121,12 +131,16 @@ class DocumentCache[R: BaseModel]:
     sealed at rest (so a field-encrypted document is not re-exposed as plaintext in
     Redis), bound to ``(tenant, pk)``. The in-process L1 keeps live model objects
     (plaintext in memory — process-scoped). The early-refresh ``_xf`` metadata stays
-    plaintext so the read-time election needs no decrypt. Legacy plaintext entries
-    still read (zero-downtime rollout)."""
+    plaintext so the read-time election needs no decrypt. A legacy plaintext entry reads
+    while :attr:`accept` tolerates it, and is a miss once it refuses it."""
 
     cipher_tenant: Callable[[], TenantIdentity | None] | None = None
     """Bound-tenant provider for cache encryption (per-tenant key + AAD); pairs with
     :attr:`cipher`. Distinct from :attr:`tenant_key` (an L1-key string discriminator)."""
+
+    accept: PlaintextGate = attrs.field(default=TOLERATE, repr=False)
+    """The ``cache:<document>`` gate, consulted for an entry that is not sealed while
+    :attr:`cipher` is set. A refused entry is a miss, never data: the source re-seals it."""
 
     l1_store: L1Store | None = None
     """Optional L1 store override (eviction-policy seam, e.g. a W-TinyLFU
@@ -337,12 +351,26 @@ class DocumentCache[R: BaseModel]:
 
     # ....................... #
 
+    @property
+    def _body_codec(self) -> ModelCodec[R, Any]:
+        """:attr:`read_codec` without its field encryption, if it has one.
+
+        A cache body holds the document's fields as :meth:`ModelCodec.encode_mapping` writes them,
+        in clear (the body is sealed whole), so decoding one never meets the gate for stored rows.
+        """
+
+        codec = self.read_codec
+
+        return codec.inner if isinstance(codec, EncryptingModelCodec) else codec
+
+    # ....................... #
+
     def _decode_from_cache(self, cached: Any) -> R:
         if isinstance(cached, bytes):
             return self.read_codec.decode_json_bytes(cached)
 
         if isinstance(cached, dict):
-            return self.read_codec.decode_mapping(cast(JsonDict, cached))
+            return self._body_codec.decode_mapping(cast(JsonDict, cached))
 
         msg = f"Unsupported cache payload type: {type(cached)!r}"
         raise TypeError(msg)
@@ -419,6 +447,7 @@ class DocumentCache[R: BaseModel]:
             domain=CACHE_PAYLOAD_DOMAIN,
             tenant_id=None if tenant is None else tenant.tenant_id,
             record_id=pk,
+            accept=TOLERATE if self.cipher is None else self.accept,
         )
 
     # ....................... #
@@ -488,11 +517,14 @@ class DocumentCache[R: BaseModel]:
             if not isinstance(meta, dict):
                 raise TypeError("Cached refresh metadata is not a mapping")
 
-            return self.read_codec.decode_mapping(opened), cast(JsonDict, meta)
+            return self._body_codec.decode_mapping(opened), cast(JsonDict, meta)
 
         if is_encrypted_payload(cached):  # pyright: ignore[reportUnknownArgumentType]
             opened = _require_mapping(await self._open_doc(cached, pk))
-            return self.read_codec.decode_mapping(opened), None
+            return self._body_codec.decode_mapping(opened), None
+
+        if self.cipher is not None:
+            self.accept.admit()
 
         return self._decode_from_cache(cached), None
 
@@ -506,8 +538,9 @@ class DocumentCache[R: BaseModel]:
     ) -> tuple[R, JsonDict | None] | None:
         """:meth:`_decode_cached`, or ``None`` — a miss — for an entry that does not decode.
 
-        A corrupt or stale-shaped entry must cost a refetch, not fail the read. Crypto and
-        configuration errors are not decode failures and still propagate.
+        A corrupt or stale-shaped entry must cost a refetch, not fail the read, and so must an
+        entry :attr:`accept` refuses as plaintext: it is not data. Every other crypto and
+        configuration error still propagates.
         """
 
         try:
@@ -519,6 +552,12 @@ class DocumentCache[R: BaseModel]:
                 self.document_name,
                 pk,
             )
+
+            return None
+
+        except CoreException as error:
+            if error.code != PLAINTEXT_REJECTED_CODE:
+                raise
 
             return None
 

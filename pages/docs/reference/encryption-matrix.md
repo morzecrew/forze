@@ -27,13 +27,13 @@ equal to it.
 Graph (its own Neo4j store) and procedure params (sealed before the SQL) read no document
 table.
 
-| Surface | Backends | `searchable` | `binds_record_id` | Fail-closed code | Purpose | Primitive and strength | Evidence |
-|---------|----------|--------------|-------------------|------------------|---------|------------------------|----------|
-| Document fields | Postgres, Mongo, Firestore, mock | yes | yes (randomized fields only) | `<backend>.document.encryption_wiring` (`postgres`, `mongo`, `firestore`, `mock`) | `aead_storage`; `deterministic` for `searchable` | [envelope AEAD](#constructions); [field SIV](#constructions) for `searchable` | configured |
-| Search | Postgres, Mongo, Meilisearch, mock | yes (rewrites equality filters) | inherited | `core.search.encryption_wiring` | `aead_storage`; `deterministic` for `searchable` | [envelope AEAD](#constructions); [field SIV](#constructions) for `searchable` | configured |
-| Analytics / warehouse | Postgres, ClickHouse, BigQuery, DuckDB, mock | yes (equality only) | with `sealed_by` only — each query returns the document's `id`; **rejected** otherwise (ingested rows have no id) | `core.analytics.encryption_wiring` | `aead_storage`; `deterministic` for `searchable` | [envelope AEAD](#constructions); [field SIV](#constructions) for `searchable` | configured |
-| Graph | Neo4j, mock | yes | nodes + key-addressed edges; **rejected** for endpoint-identity edges | `core.graph.encryption_wiring` | `aead_storage`; `deterministic` for `searchable` | [envelope AEAD](#constructions); [field SIV](#constructions) for `searchable` | configured |
-| Procedure params | Postgres, mock | yes | **rejected** — params have no stable id | `core.procedures.encryption_wiring` | `aead_storage`; `deterministic` for `searchable` | [envelope AEAD](#constructions); [field SIV](#constructions) for `searchable` | configured |
+| Surface | Backends | `searchable` | `binds_record_id` | Fail-closed code | Purpose | Primitive and strength | Evidence | Acceptance |
+|---------|----------|--------------|-------------------|------------------|---------|------------------------|----------|------------|
+| Document fields | Postgres, Mongo, Firestore, mock | yes | yes (randomized fields only) | `<backend>.document.encryption_wiring` (`postgres`, `mongo`, `firestore`, `mock`) | `aead_storage`; `deterministic` for `searchable` | [envelope AEAD](#constructions); [field SIV](#constructions) for `searchable` | configured | `fields:<spec>` |
+| Search | Postgres, Mongo, Meilisearch, mock | yes (rewrites equality filters) | inherited | `core.search.encryption_wiring` | `aead_storage`; `deterministic` for `searchable` | [envelope AEAD](#constructions); [field SIV](#constructions) for `searchable` | configured | `fields:<spec>` |
+| Analytics / warehouse | Postgres, ClickHouse, BigQuery, DuckDB, mock | yes (equality only) | with `sealed_by` only — each query returns the document's `id`; **rejected** otherwise (ingested rows have no id) | `core.analytics.encryption_wiring` | `aead_storage`; `deterministic` for `searchable` | [envelope AEAD](#constructions); [field SIV](#constructions) for `searchable` | configured | `fields:<spec>` |
+| Graph | Neo4j, mock | yes | nodes + key-addressed edges; **rejected** for endpoint-identity edges | `core.graph.encryption_wiring` | `aead_storage`; `deterministic` for `searchable` | [envelope AEAD](#constructions); [field SIV](#constructions) for `searchable` | configured | `fields:<spec>` |
+| Procedure params | Postgres, mock | yes | **rejected** — params have no stable id | `core.procedures.encryption_wiring` | `aead_storage`; `deterministic` for `searchable` | [envelope AEAD](#constructions); [field SIV](#constructions) for `searchable` | configured | `fields:<spec>` |
 
 - **Reach:** at rest. Fields are sealed on write and decrypted out of *every* read path
   — search results, warehouse offset/cursor/chunked/projection reads, graph
@@ -48,26 +48,31 @@ table.
   ciphertext, so every content search over it would silently match nothing.
 - **`searchable` needs a stable root** (`deterministic_root` on the crypto module);
   rotate with `deterministic_previous_root` overlap + `reencrypt_documents`.
-- **Migration tolerance:** legacy plaintext in a sealed field passes through on read by
-  default (zero-downtime backfill), except a searchable value shaped like its ciphertext,
-  which raises when it fails to authenticate. Set `reject_plaintext=True` on the policy once the
-  backfill is done — an unencrypted or unauthentic value then raises
-  `core.crypto.plaintext_rejected` on every plane sharing the policy.
+- **Migration tolerance:** every encrypting surface reads a value that is not ciphertext as
+  legacy plaintext by default (zero-downtime backfill), and counts it. Ciphertext it
+  recognizes is opened or refused, never passed through; on fields, that includes a searchable
+  value shaped like its ciphertext that fails to authenticate. The **Acceptance** column names
+  each surface's source: set `CryptoDepsModule(plaintext=PlaintextAcceptance(default="reject"))`
+  once the backfill is done, and a value that is not ciphertext raises
+  `core.crypto.plaintext_rejected` on every source no dated allowance names. On fields,
+  `reject_plaintext=True` on the policy does the same for every plane sharing it, whatever the
+  deployment declares. See
+  [Encryption → Turning tolerance off](../identity-tenancy-enc/encryption.md#turning-tolerance-off).
 
 ## Whole-payload & object surfaces
 
-| Surface | Coverage | Reach | Backends | Purpose | Primitive and strength | Evidence |
-|---------|----------|-------|----------|---------|------------------------|----------|
-| Object storage | whole object or chunked stream (`encrypt=True`) | client-side — backend stores only the envelope | S3, GCS, local directory, mock | `aead_storage` | [envelope AEAD](#constructions), whole or [chunked](#constructions) | configured |
-| Outbox | whole payload (`OutboxEncryptionTier`) | `none` / `at_rest` (relay decrypts before publish) / `end_to_end` (consumer decrypts after dedup) | Postgres / Mongo store → any transport | `aead_storage` | [envelope AEAD](#constructions) | configured |
-| Direct queue / stream / pub-sub | whole payload | `none` / `end_to_end` only (no store, so no `at_rest`) | SQS, RabbitMQ, Redis, Kafka, Inngest | `aead_storage` | [envelope AEAD](#constructions) | configured |
-| Idempotency result | whole cached result (`encrypt_result=True`) | at rest (sealed on commit, opened on replay; metadata stays plaintext) | Redis, Postgres | `aead_storage` | [envelope AEAD](#constructions) | configured |
-| Document cache | the cached body of a document whose spec field-encrypts, automatically | at rest in the cache (the early-refresh metadata stays plaintext; the in-process L1 holds live objects) | Postgres, Mongo, Firestore when a keyring is wired; SQLite always | `aead_storage` | [envelope AEAD](#constructions) | configured |
-| Durable runs and steps | run input and output (`encrypt=True` on the run config), step results (`encrypt=True` on the step config) | at rest | Postgres, Mongo | `aead_storage` | [envelope AEAD](#constructions) | configured |
-| Durable events | whole event payload (`DurableFunctionEventSpec(encrypt=True)`); the `_forze` context envelope stays plaintext | sender to handler — Inngest sees only the sealed payload | Inngest | `aead_storage` | [envelope AEAD](#constructions) | configured |
-| Temporal payloads | every workflow and activity payload — inputs, outputs, signals, queries (`TemporalConfig(encrypt_payloads=True)`) | client-side — sealed on the wire and in Temporal's datastore | Temporal | `aead_storage` | [envelope AEAD](#constructions) | configured |
-| [Portable archives](../running-in-prod/portability.md) | every data file and blob of an export (`export_archive(..., sealer=...)`) | at rest — one data key per archive, wrapped by the KMS; the manifest stays plaintext | local directory | `aead_storage` | [chunked envelope AEAD](#constructions) | configured |
-| [Cursor tokens](../identity-tenancy-enc/cursor-tokens.md) | the keyset cursor payload (`cursor_token_cipher=CursorTokenCipher(secret=...)`) | client-held — the token is opaque to the client | every keyset-paginated backend | `aead_storage` | [cursor cipher](#constructions) | configured |
+| Surface | Coverage | Reach | Backends | Purpose | Primitive and strength | Evidence | Acceptance |
+|---------|----------|-------|----------|---------|------------------------|----------|------------|
+| Object storage | whole object or chunked stream (`encrypt=True`) | client-side — backend stores only the envelope | S3, GCS, local directory, mock | `aead_storage` | [envelope AEAD](#constructions), whole or [chunked](#constructions) | configured | `storage:<spec>` |
+| Outbox | whole payload (`OutboxEncryptionTier`) | `none` / `at_rest` (relay decrypts before publish) / `end_to_end` (consumer decrypts after dedup) | Postgres / Mongo store → any transport | `aead_storage` | [envelope AEAD](#constructions) | configured | `outbox:<spec>` at the relay; the consumer's source after it |
+| Direct queue / stream / pub-sub | whole payload | `none` / `end_to_end` only (no store, so no `at_rest`) | SQS, RabbitMQ, Redis, Kafka, Inngest | `aead_storage` | [envelope AEAD](#constructions) | configured | `queue:<spec>`, `stream:<spec>` at the framework's consumers; `pubsub:<spec>` is your subscriber's to pass |
+| Idempotency result | whole cached result (`encrypt_result=True`) | at rest (sealed on commit, opened on replay; metadata stays plaintext) | Redis, Postgres | `aead_storage` | [envelope AEAD](#constructions) | configured | `idempotency:<spec>` |
+| Document cache | the cached body of a document whose spec field-encrypts, automatically | at rest in the cache (the early-refresh metadata stays plaintext; the in-process L1 holds live objects) | Postgres, Mongo, Firestore when a keyring is wired; SQLite always | `aead_storage` | [envelope AEAD](#constructions) | configured | `cache:<document spec>`; a refusal is a miss |
+| Durable runs and steps | run input and output (`encrypt=True` on the run config), step results (`encrypt=True` on the step config) | at rest | Postgres, Mongo | `aead_storage` | [envelope AEAD](#constructions) | configured | `durable:run`, `durable:step` |
+| Durable events | whole event payload (`DurableFunctionEventSpec(encrypt=True)`); the `_forze` context envelope stays plaintext | sender to handler — Inngest sees only the sealed payload | Inngest | `aead_storage` | [envelope AEAD](#constructions) | configured | not governed: the function cannot tell whether its event's spec seals |
+| Temporal payloads | every workflow and activity payload — inputs, outputs, signals, queries (`TemporalConfig(encrypt_payloads=True)`) | client-side — sealed on the wire and in Temporal's datastore | Temporal | `aead_storage` | [envelope AEAD](#constructions) | configured | always tolerates; not governed by the declaration |
+| [Portable archives](../running-in-prod/portability.md) | every data file and blob of an export (`export_archive(..., sealer=...)`) | at rest — one data key per archive, wrapped by the KMS; the manifest stays plaintext | local directory | `aead_storage` | [chunked envelope AEAD](#constructions) | configured | none: the manifest says whether the archive is sealed |
+| [Cursor tokens](../identity-tenancy-enc/cursor-tokens.md) | the keyset cursor payload (`cursor_token_cipher=CursorTokenCipher(secret=...)`) | client-held — the token is opaque to the client | every keyset-paginated backend | `aead_storage` | [cursor cipher](#constructions) | configured | none: a token that does not open is refused |
 
 - **Object storage caveat:** multipart / presigned uploads are **blocked** when a route
   encrypts — the client would write bytes the app never sees, landing as plaintext. A
@@ -79,12 +84,15 @@ table.
 - **Outbox ↔ direct messaging:** both bind the payload AAD to `(tenant, event/message
   id)` reconstructable from envelope headers, and share a payload domain — so an
   `end_to_end` message decrypts identically whether it was relayed from the outbox or
-  published directly, across every transport. Legacy plaintext rows still relay.
+  published directly, across every transport. Legacy plaintext rows still relay while
+  `outbox:<spec>` tolerates them; under `reject` such a row is poison and never publishes.
 - **Idempotency AAD:** `(tenant, op:key)` with a length-prefixed id so `(op, key)`
   boundaries can't collide.
 - **Document cache:** sealed under the document's tenant and id, by the keyring the document
   uses, so a field-encrypting document is not re-exposed in the cache. Legacy plaintext
-  entries still read.
+  entries still read while `cache:<document spec>` tolerates them; refused, an entry is a miss,
+  and the document is read from its store and cached sealed. Search result snapshots
+  (`snapshot:<search spec>`) answer a refusal the same way.
 - **Durable AAD and wiring:** run payloads bind `(tenant, run:slot)` and step results
   `(tenant, run:step)`; Inngest events bind `(tenant)` only, since an event carries no
   reliable id. Temporal binds a constant domain and no tenant, because the worker decodes
@@ -92,7 +100,7 @@ table.
   per-tenant keys, the key recorded in the envelope keeps tenants apart. Each refuses to run without a keyring — `core.configuration` for the run
   and step stores, `core.durable.encryption_wiring` for Inngest,
   `core.temporal.encryption_wiring` for Temporal — and passes a payload it did not seal
-  through unchanged.
+  through unchanged while its source tolerates it. Temporal always does.
 
 ## Sealed by default
 
@@ -106,8 +114,9 @@ files. Turning sealing off, where it can be turned off at all, takes an explicit
 | SQLite documents and counters | every row, and every cached document body | none | `(file, kind, spec, record)`, no tenant — the rows are deployment-wide | `core.crypto.payload_cipher_missing` | SQLite | `aead_storage`; `deterministic` and `mac` for row refs | [envelope AEAD](#constructions); [SQLite refs](#constructions) | configured |
 | Series | every row (`encryption="at_rest"`, the default) | `SeriesSpec(encryption="none")`, refused under a `required_reach` floor | `(series, tier, instant)`, no tenant | `core.crypto.payload_cipher_missing` | SQLite, mock | `aead_storage` | [envelope AEAD](#constructions) | configured |
 
-- **Rotating credentials** need no migration to turn sealing on: an unsealed payload reads,
-  and is sealed on its next write.
+- **Rotating credentials** need no migration to turn sealing on: an unsealed payload reads
+  while `rotating_credential:store` tolerates it, and is sealed on its next write.
+- **SQLite and series** are strict by construction: no allowance names them.
 - **TOTP, SQLite and series** never pass plaintext through: a sealed TOTP adapter refuses a
   plain row, a SQLite row that does not open is refused and left untouched, and a series
   file that does not open is set aside whole.

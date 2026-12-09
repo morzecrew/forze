@@ -76,5 +76,6 @@ class ConfigurableMeilisearchFederatedSearch(FederatedSearchQueryDepPort):
                 context,
                 spec.snapshot,
                 encrypted=any(search_spec_encrypts(m) for m in spec.members),
+                search=str(spec.name),
             ),
         )

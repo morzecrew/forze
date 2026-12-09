@@ -8,6 +8,7 @@ from pydantic import BaseModel
 from forze.application.contracts.crypto import (
     DeterministicCipherDepKey,
     KeyringDepKey,
+    plaintext_gate,
 )
 from forze.application.contracts.search import (
     SearchCommandDepPort,
@@ -51,6 +52,7 @@ def result_snapshot(
     context: ExecutionContext,
     spec: SearchResultSnapshotSpec | None,
     *,
+    search: str,
     encrypted: bool = False,
 ) -> SearchResultSnapshot | None:
     port = resolve_result_snapshot(context, spec)
@@ -65,7 +67,12 @@ def result_snapshot(
         ),
     )
 
-    return SearchResultSnapshot(store=port, cipher=cipher, cipher_tenant=context.inv_ctx.get_tenant)
+    return SearchResultSnapshot(
+        store=port,
+        cipher=cipher,
+        cipher_tenant=context.inv_ctx.get_tenant,
+        accept=plaintext_gate(context.deps, f"snapshot:{search}"),
+    )
 
 
 # ....................... #
@@ -88,6 +95,7 @@ def _encrypting_spec[M: BaseModel](context: ExecutionContext, spec: SearchSpec[M
             else None
         ),
         tenant_provider=context.inv_ctx.get_tenant,
+        accept=plaintext_gate(context.deps, f"fields:{spec.name}"),
     )
 
 
@@ -137,7 +145,10 @@ def meilisearch_search_adapter[M: BaseModel](
         tenant_provider=context.inv_ctx.get_tenant,
         tenant_aware=tenant_aware,
         result_snapshot=result_snapshot(
-            context, member_spec.snapshot, encrypted=search_spec_encrypts(member_spec)
+            context,
+            member_spec.snapshot,
+            search=str(member_spec.name),
+            encrypted=search_spec_encrypts(member_spec),
         ),
     )
 

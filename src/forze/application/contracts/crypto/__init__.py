@@ -73,6 +73,18 @@ from .payload_envelope import (
     looks_encrypted_body,
     wrap_encrypted_payload,
 )
+from .plaintext import (
+    PLAINTEXT_PLANES,
+    PLAINTEXT_REJECTED_CODE,
+    REJECT_ONLY_PLANES,
+    TOLERATE,
+    LegacyPlaintext,
+    PlaintextAcceptance,
+    PlaintextAcceptanceDepKey,
+    PlaintextGate,
+    plaintext_gate,
+    plaintext_reads,
+)
 from .ports import (
     BytesCipherPort,
     ChunkedStreamOpener,
@@ -174,6 +186,17 @@ __all__ = [
     "assess",
     "ensure_evidence",
     "CryptoEvidenceLedgerPort",
+    # plaintext acceptance
+    "LegacyPlaintext",
+    "PlaintextAcceptance",
+    "PlaintextAcceptanceDepKey",
+    "PlaintextGate",
+    "TOLERATE",
+    "PLAINTEXT_PLANES",
+    "PLAINTEXT_REJECTED_CODE",
+    "REJECT_ONLY_PLANES",
+    "plaintext_gate",
+    "plaintext_reads",
     # whole-payload encrypted-message marker
     "ENCRYPTED_PAYLOAD_KEY",
     "wrap_encrypted_payload",

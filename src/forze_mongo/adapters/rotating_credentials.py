@@ -115,7 +115,7 @@ from uuid import UUID
 import attrs
 from pymongo.asynchronous.collection import AsyncCollection
 
-from forze.application.contracts.crypto import BytesCipherPort
+from forze.application.contracts.crypto import TOLERATE, BytesCipherPort, PlaintextGate
 from forze.application.contracts.secrets import (
     BURNT_CREDENTIAL_CODE,
     CREDENTIAL_EXCHANGE_TIMEOUT_CODE,
@@ -293,6 +293,10 @@ class MongoRotatingCredentialStore(_MongoRotatingBase, RotatingCredentialStorePo
     after the first grant, and the lease's duration leaves room for the cold case (see
     :data:`_LEASE_BOUND_FACTOR`)."""
 
+    accept: PlaintextGate = TOLERATE
+    """The source's gate, consulted for a stored payload that is not sealed while
+    :attr:`cipher` is set."""
+
     _locks: StripedAsyncLocks = attrs.field(factory=StripedAsyncLocks, init=False, repr=False)
     """First line of serialization: collapses same-process racers before any of them writes
     to the server to take the lease."""
@@ -398,6 +402,7 @@ class MongoRotatingCredentialStore(_MongoRotatingBase, RotatingCredentialStorePo
             domain=ROTATING_CREDENTIAL_PAYLOAD_DOMAIN,
             tenant_id=tenant_id,
             record_id=ref.path,
+            accept=self.accept,
         )
 
         return cast("dict[str, object]", opened)

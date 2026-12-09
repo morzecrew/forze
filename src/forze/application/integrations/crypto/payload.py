@@ -4,8 +4,9 @@ Transport-agnostic counterpart to field-level :class:`EncryptingModelCodec`: the
 transactional outbox, direct queue/stream/pub-sub publishing, durable workflow/event
 payloads, and cache bodies all seal a serialized payload as one opaque envelope
 ``{"<sentinel>": "<base64 envelope>"}`` (the shared ``contracts.crypto`` marker), so
-plaintext and ciphertext are trivially distinguishable and legacy plaintext is tolerated
-for a zero-downtime rollout.
+plaintext and ciphertext are trivially distinguishable. A value that is not a wrapper is
+judged by the caller's :class:`~forze.application.contracts.crypto.PlaintextGate`: tolerated
+(and counted) for a zero-downtime rollout, or refused once the source is strict.
 
 Associated data binds each ciphertext to ``(domain, tenant, record_id)``: *domain* isolates
 one contract's ciphertext from another's (a queue message can't be replayed as a cache
@@ -24,7 +25,9 @@ from uuid import UUID
 import orjson
 
 from forze.application.contracts.crypto import (
+    TOLERATE,
     BytesCipherPort,
+    PlaintextGate,
     encrypted_payload_ciphertext,
     is_encrypted_payload,
     wrap_encrypted_payload,
@@ -203,14 +206,22 @@ async def decrypt_payload(
     domain: str,
     tenant_id: UUID | None,
     record_id: UUID | str | None,
+    accept: PlaintextGate = TOLERATE,
 ) -> JsonDict:
-    """Decrypt a one-key envelope wrapper; pass legacy plaintext through unchanged.
+    """Decrypt a one-key envelope wrapper; a value that is not one is judged by *accept*.
 
     Fails loud when an encrypted payload is met but no keyring is wired — a
-    misconfiguration, never a per-record poison: decryption needs the key here.
+    misconfiguration, never a per-record poison: decryption needs the key here. A wrapper
+    that does not open raises, whatever *accept* says.
+
+    :param accept: The source's gate. The default, :data:`TOLERATE`, passes legacy
+        plaintext through unchanged and counts nothing.
+    :raises CoreException: ``validation`` (``core.crypto.plaintext_rejected``) for a value
+        that is not a wrapper when *accept* refuses it.
     """
 
     if not is_encrypted_payload(payload):
+        accept.admit()
         return payload
 
     if cipher is None:
@@ -246,6 +257,7 @@ async def decrypt_consumed_payload[M](
     domain: str,
     codec: ModelCodec[M, Any],
     headers: Mapping[str, str],
+    accept: PlaintextGate = TOLERATE,
 ) -> M:
     """Turn a consumed message payload into the typed model, decrypting e2e ciphertext.
 
@@ -253,9 +265,13 @@ async def decrypt_consumed_payload[M](
     path (the queue runner, or an app-driven stream/pub-sub loop): a plaintext payload is
     already the model and returned as-is; a one-key envelope wrapper is decrypted (AAD
     rebuilt from the ``event_id``/``tenant`` envelope headers) and decoded via *codec*.
+
+    :param accept: The source's gate, consulted for a payload that is not a wrapper (see
+        :func:`decrypt_payload`).
     """
 
     if not is_encrypted_payload(payload):
+        accept.admit()
         return payload
 
     # The producer always forwards the record (event) id (the tenant id only when
@@ -278,6 +294,7 @@ async def decrypt_consumed_payload[M](
         domain=domain,
         tenant_id=header_uuid(headers, HEADER_TENANT_ID),
         record_id=record_id,
+        accept=accept,
     )
 
     return codec.decode_mapping(plaintext)

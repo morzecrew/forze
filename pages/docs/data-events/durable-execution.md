@@ -488,6 +488,21 @@ Roll this out to every node before any run can be quarantined: a node running an
 release cannot read the status, and fails a listing or an idempotent enqueue that meets such a
 run. Requeue quarantined runs before rolling back, or they are left where no scan claims them.
 
+### Payloads written before encryption
+
+A run store or step journal that turns `encrypt=True` on still reads the input, output and step
+results it wrote in the clear. Each is one source of the deployment's
+[plaintext declaration](../identity-tenancy-enc/encryption.md#turning-tolerance-off):
+`durable:run` for the run store and `durable:step` for the step journal, one of each per
+process. An event reaching an Inngest function is not governed yet: the function cannot tell
+whether the event's spec seals, so an unsealed event runs in every mode.
+
+Under `reject`, an unsealed payload raises `core.crypto.plaintext_rejected` instead of reading.
+A run the recovery scan claims and cannot open for that reason is held and quarantined like one
+whose key is gone. Allow the source until runs written before encryption have finished, or have
+been purged past [retention](#keeping-the-run-table-bounded), and requeue any quarantined run
+while the allowance holds.
+
 ### Stopping a run
 
 A "Stop" button on a self-hosted run goes through `request_cancel`:

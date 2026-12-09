@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, final
 
 import attrs
 
-from forze.application.contracts.crypto import KeyringDepKey
+from forze.application.contracts.crypto import TOLERATE, KeyringDepKey, plaintext_gate
 from forze.base.exceptions import exc
 
 from ....adapters.durable import (
@@ -61,6 +61,7 @@ class ConfigurablePostgresDurableStep:
             client=client,
             config=self.config,
             cipher=cipher,
+            accept=plaintext_gate(ctx.deps, "durable:step") if cipher is not None else TOLERATE,
             tenant_provider=ctx.inv_ctx.get_tenant,
         )
 
@@ -108,6 +109,7 @@ class ConfigurablePostgresDurableRun:
             client=client,
             config=self.config,
             cipher=cipher,
+            accept=plaintext_gate(ctx.deps, "durable:run") if cipher is not None else TOLERATE,
             step_config=self.step_config,
             journal=self.journal,
             tenant_provider=ctx.inv_ctx.get_tenant,

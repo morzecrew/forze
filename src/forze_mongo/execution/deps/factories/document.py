@@ -10,6 +10,7 @@ from forze.application.contracts.crypto import (
     DeterministicCipherDepKey,
     EncryptionTier,
     KeyringDepKey,
+    plaintext_gate,
 )
 from forze.application.contracts.document import (
     DocumentCodecs,
@@ -76,6 +77,7 @@ def _resolve_codecs(
             else None
         ),
         tenant_provider=ctx.inv_ctx.get_tenant,
+        accept=plaintext_gate(ctx.deps, f"fields:{spec.name}"),
         integration="mongo",
         code="mongo.document.encryption_wiring",
         required_encryption=required_encryption,
@@ -136,6 +138,7 @@ class ConfigurableMongoReadOnlyDocument(DocumentQueryDepPort[R]):
             tenant_key=lambda: str(t.tenant_id) if (t := ctx.inv_ctx.get_tenant()) else None,
             read_codec=read.read_codec,
             cipher=_cache_cipher(ctx, spec),
+            accept=plaintext_gate(ctx.deps, f"cache:{spec.name}"),
             cipher_tenant=ctx.inv_ctx.get_tenant,
         )
 
@@ -238,6 +241,7 @@ class ConfigurableMongoDocument(DocumentCommandDepPort[R, D, C, U]):
             tenant_key=lambda: str(t.tenant_id) if (t := ctx.inv_ctx.get_tenant()) else None,
             read_codec=read.read_codec,
             cipher=_cache_cipher(ctx, spec),
+            accept=plaintext_gate(ctx.deps, f"cache:{spec.name}"),
             cipher_tenant=ctx.inv_ctx.get_tenant,
         )
 

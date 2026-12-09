@@ -7,7 +7,7 @@ import attrs
 from pydantic import BaseModel
 
 from forze.application._logger import logger
-from forze.application.contracts.crypto import KeyringDepKey
+from forze.application.contracts.crypto import KeyringDepKey, plaintext_gate
 from forze.application.contracts.execution import (
     Middleware,
     MiddlewareFactory,
@@ -131,6 +131,7 @@ class IdempotencyWrap(MiddlewareFactory):
                 tenant_provider=ctx.inv_ctx.get_tenant,
                 principal_provider=ctx.inv_ctx.get_authn,
                 spec_name=str(self.spec.name),
+                accept=plaintext_gate(ctx.deps, f"idempotency:{self.spec.name}"),
             )
 
         return port

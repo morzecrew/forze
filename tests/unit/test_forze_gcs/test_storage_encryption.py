@@ -6,7 +6,12 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from forze.application.contracts.crypto import KeyRef, StaticKeyDirectory
+from forze.application.contracts.crypto import (
+    TOLERATE,
+    KeyRef,
+    PlaintextAcceptance,
+    StaticKeyDirectory,
+)
 from forze.application.contracts.storage import StorageSpec
 from forze.application.execution import CryptoDepsModule
 from forze.base.exceptions import CoreException, ExceptionKind
@@ -90,3 +95,23 @@ def test_a_direct_transfer_spec_resolves_on_a_plain_route() -> None:
 
 def test_a_plain_spec_still_resolves_on_an_encrypt_route() -> None:
     assert _ctx(encrypt=True).storage.query(StorageSpec(name="docs")).cipher is not None
+
+
+# ....................... #
+
+
+def test_a_plain_route_never_consults_the_declaration() -> None:
+    # Only a sealing route judges plaintext; a plain one holds nothing else.
+    ctx = context_from_modules(
+        CryptoDepsModule(
+            kms=MockKeyManagement(),
+            directory=StaticKeyDirectory(KeyRef(key_id="cmk")),
+            plaintext=PlaintextAcceptance(default="reject"),
+        ),
+        GCSDepsModule(
+            client=MagicMock(spec=GCSClientPort),
+            storages={"docs": GCSStorageConfig(bucket="b")},
+        ),
+    )
+
+    assert ctx.storage.query(StorageSpec(name="docs")).accept is TOLERATE
