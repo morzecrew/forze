@@ -6,14 +6,26 @@ variable never solved, so mypy refuses every argument to the field. This runs my
 snippet that passes such fields on classes from each package, with str, int, bytes, UUID and
 domain element types, the ``forze_fastapi`` middlewares through ``app.add_middleware``, plus
 one wrong element type that must still be refused.
+
+attrs also copies each converter's parameter annotation into the generated ``__init__``, so
+``typing.get_type_hints`` must still resolve it in modules that never import ``Iterable``.
 """
 
 from __future__ import annotations
 
 import re
+import typing
+from collections.abc import Iterable
 from pathlib import Path
 
+import pytest
 from mypy import api
+
+from forze.application.contracts.search import SearchSpec
+from forze.application.integrations.http.descriptors import async_http_op
+from forze_fastapi.middlewares import InvocationMetadataMiddleware, SecurityContextMiddleware
+from forze_load.realtime import Realtime
+from forze_load.store import PostgresStore
 
 # ----------------------- #
 
@@ -118,3 +130,24 @@ def test_collection_fields_accept_typed_iterables(tmp_path: Path) -> None:
 
     assert not stderr, stderr
     assert error_lines == {refused_line}, "\n".join(errors)
+
+
+# ....................... #
+
+
+@pytest.mark.parametrize(
+    "cls",
+    [
+        SearchSpec,
+        async_http_op,
+        InvocationMetadataMiddleware,
+        SecurityContextMiddleware,
+        Realtime,
+        PostgresStore,
+    ],
+    ids=lambda cls: cls.__qualname__,
+)
+def test_initializer_hints_resolve_where_iterable_is_not_imported(cls: type) -> None:
+    hints = typing.get_type_hints(vars(cls)["__init__"])
+
+    assert Iterable[str] in hints.values()

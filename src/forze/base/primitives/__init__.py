@@ -17,6 +17,7 @@ from .civil_time import (
     to_instant,
 )
 from .context_scope import ContextScopedResource
+from .converters import str_frozenset, str_tuple
 from .cpu import (
     CancelToken,
     CpuExecutor,
@@ -94,7 +95,7 @@ from .projection import (
 from .quantile import P2Quantile, WindowedP2Quantile
 from .runtime import RuntimeVar
 from .selector import StrKeySelector, str_key_selector
-from .sequence import AbstractSequence, str_frozenset, str_tuple
+from .sequence import AbstractSequence
 from .sketch import DDSketch, WindowedDDSketch
 from .string import normalize_string
 from .striped_locks import LOCK_STRIPES, AsyncLockTable, PerOwnerAsyncLocks, StripedAsyncLocks
