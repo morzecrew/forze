@@ -21,6 +21,7 @@ from forze.application.execution.context import (
 from forze.application.execution.ingress import mint_invocation_metadata
 from forze.base.validators import require_bool_flags
 
+from .._converters import str_frozenset, str_tuple
 from ._routes import path_is_listed
 from .address import FORWARDED_FOR_HEADER, TrustedProxies, client_address
 from .raw_websocket import refuse_raw_websocket, websocket_scope_refused
@@ -79,7 +80,7 @@ class InvocationMetadataMiddleware:
     """
 
     allowed_websocket_paths: frozenset[str] = attrs.field(
-        default=frozenset(), kw_only=True, converter=frozenset
+        default=frozenset(), kw_only=True, converter=str_frozenset
     )
     """Exact paths whose websocket scopes pass through (governed routes only).
 
@@ -90,7 +91,7 @@ class InvocationMetadataMiddleware:
     """
 
     bypass_paths: frozenset[str] = attrs.field(
-        default=frozenset(), kw_only=True, converter=frozenset
+        default=frozenset(), kw_only=True, converter=str_frozenset
     )
     """Exact HTTP paths this middleware does not run for.
 
@@ -105,7 +106,7 @@ class InvocationMetadataMiddleware:
     :func:`~forze_fastapi.run_startup_checks`) fails the boot on that rather than letting
     the probe 500."""
 
-    trusted_proxies: Sequence[str] = attrs.field(default=(), kw_only=True, converter=tuple)
+    trusted_proxies: Sequence[str] = attrs.field(default=(), kw_only=True, converter=str_tuple)
     """Networks of the proxies in front of the app (``"10.0.0.0/8"``, ``"fd00::/8"``), or
     ``"unix"`` for a Unix socket peer, whose :attr:`forwarded_header` names the client.
 

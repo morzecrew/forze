@@ -160,6 +160,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Analytics ingest of a row of another model is sealed under `reject_plaintext`,** instead of refused as plaintext before it is sealed.
 
+- **mypy accepts the string-collection fields of the `forze_fastapi` middlewares,** through `app.add_middleware` or the constructor, on `InvocationMetadataMiddleware`, `SecurityContextMiddleware`, `EdgeGuardMiddleware`, `SecureHeaders` and `CookieCsrf`, where it refused every argument.
+
 ### Security
 
 - **`LocalAsymmetricSigner` refuses an RSA key under 2048 bits,** raising `configuration` when it is built.
