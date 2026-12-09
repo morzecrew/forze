@@ -22580,3 +22580,45 @@ Rows 8, 18 and 19 stay `OPEN`; P2 answers none of them.
 
 **Drift count: 0.** Ten entries, D-1500 to D-1509: two `discovery` (D-1503, D-1506) and eight
 `spec-gap`.
+
+---
+
+# Unit 90 · RFC 0091 row 14 — built `Deps` carry their providers' startup checks
+
+Branch `feature/provider-lifecycle-contributors`, from `main` at `68883baf6`. A follow-up to Unit
+85: wiring passed to `build_runtime(deps=...)` skipped the plaintext declaration's allowance
+checks, because only a deps module could contribute startup checks.
+
+- the deps registry collects, when it freezes, each registered provider that implements
+  `LifecycleContributor`, beside the modules that do; an object that is both counts once;
+- the crypto deps module's allowance checks move onto the declaration it registers, so the module
+  and the `Deps` it builds report alike;
+- Postgres and HTTP stay module-only: moving each is its own change.
+
+## D-1550 — Built `Deps` carry the startup checks their providers contribute
+
+- **Touches:** RFC 0091 row 14 (`ASSUMED`): "Contributors and expectations are collected when
+  the deps registry freezes, as posture findings are, and carried on `FrozenDepsRegistry`; built
+  `Deps` carry none." Also §5.1: "Wiring passed as built `Deps` carries no module, so it
+  contributes no step and declares no expectation".
+- **Found:** in review of Unit 85. The plaintext declaration's "names no encrypting source" and
+  "names a reject-only source" findings are startup expectations, so `build_runtime(deps=...)`
+  reported neither. A registered provider already reports posture findings and crypto evidence
+  from built `Deps` (`_provider_findings`, `_crypto_evidence`); startup checks were the one
+  channel left to modules.
+- **Built:** `DepsRegistry.freeze` collects the modules that implement `LifecycleContributor`,
+  then each registered provider that does, by the `_declares` test `_provider_findings` uses: an
+  instance whose `startup_expectations` is bound to it, so a class registered as a factory
+  contributes nothing. An object already collected is skipped, so a module that registers itself
+  contributes once.
+- **Evidence:** `tests/unit/test_forze/application/execution/test_lifecycle_contributors.py`:
+  `test_built_deps_carry_the_providers_that_contribute` and
+  `test_production_refuses_what_a_provider_in_built_deps_expects` fail without the provider
+  collection; `test_a_module_that_registers_itself_contributes_once` fails without the identity
+  check.
+- **Class:** `discovery`.
+- **Action:** departed (row 14 is `ASSUMED`).
+- **Proposed row:** amend RFC 0091 row 14: "Contributors and expectations are collected when the
+  deps registry freezes, as posture findings are: the modules that implement
+  `LifecycleContributor`, then each registered provider that does, an object counted once. Built
+  `Deps` carry their providers' contributions and no module's."

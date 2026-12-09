@@ -87,9 +87,10 @@ class FrozenDepsRegistry:
     posture reads them, refusals after."""
 
     lifecycle_contributors: tuple[LifecycleContributor, ...] = ()
-    """The deps modules that add startup steps and expectations (see
-    :class:`~forze.application.execution.posture.LifecycleContributor`), collected when the
-    registry was frozen. Wiring passed as built ``Deps`` carries no module, so it adds none."""
+    """The deps modules, then the registered providers, that add startup steps and expectations
+    (see :class:`~forze.application.execution.posture.LifecycleContributor`), collected when the
+    registry was frozen. Wiring passed as built ``Deps`` carries no module, so only its
+    providers add any."""
 
     crypto_assessment: CryptoAssessment | None = None
     """The crypto evidence the deps modules and providers reported when the registry was
