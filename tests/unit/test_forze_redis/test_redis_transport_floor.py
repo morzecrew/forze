@@ -109,6 +109,16 @@ class TestTheLeg:
 
         assert floor[4] is TlsFloor.TLS1_3
 
+    @pytest.mark.parametrize("unset", [None, [], 0], ids=["none", "empty", "zero"])
+    @pytest.mark.parametrize("name", ["ssl_include_verify_flags", "ssl_exclude_verify_flags"])
+    def test_a_verify_flag_option_left_unset_leaves_the_chain_verified(
+        self, reader: ModuleType, name: str, unset: Any
+    ) -> None:
+        url = "rediss://cache.example/0"
+
+        assert _facts(reader, url, **{name: unset})[2] is True
+        assert _facts(reader, url, **{name: [ssl.VERIFY_X509_STRICT]})[2] is None
+
     def test_a_local_plaintext_leg_needs_a_declaration_in_production(
         self, reader: ModuleType
     ) -> None:
