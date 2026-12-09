@@ -22999,7 +22999,7 @@ module-only; each moves in its own change.
 
 ---
 
-# Unit 91 · RFC 0109 row 14 — two authn modules share one source limit
+# Unit 91 · RFC 0109 row 14 — two authn modules share one source limit (#1150)
 
 Branch `fix/authn-source-limit-per-module`, from `main` at `301ecd273`. Settles D-1451: two
 `AuthnDepsModule`s could not both set `source_limit`.
