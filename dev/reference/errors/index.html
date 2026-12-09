@@ -1955,6 +1955,35 @@
   
   
     <li class="md-nav__item">
+      <a href="../../identity-tenancy-enc/signing/" class="md-nav__link">
+        
+  
+  
+    <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-signature" viewBox="0 0 24 24"><path d="m21 17-2.156-1.868A.5.5 0 0 0 18 15.5v.5a1 1 0 0 1-1 1h-2a1 1 0 0 1-1-1c0-2.545-3.991-3.97-8.5-4a1 1 0 0 0 0 5c4.153 0 4.745-11.295 5.708-13.5a2.5 2.5 0 1 1 3.31 3.284M3 21h18"/></svg>
+  
+  <span class="md-ellipsis">
+    
+  
+  Digital signatures
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../identity-tenancy-enc/audit/" class="md-nav__link">
         
   
@@ -7394,7 +7423,7 @@ primitives:</p>
 <tr>
 <td><code>core.crypto.signature_invalid</code></td>
 <td><code>authentication</code></td>
-<td>an ML-DSA signature does not verify, a signature, context or mu of the wrong length included</td>
+<td>an ML-DSA signature does not verify, a signature, context or mu of the wrong length included; a signature set is refused (below)</td>
 </tr>
 <tr>
 <td><code>core.crypto.key_invalid</code></td>
@@ -7414,6 +7443,49 @@ carry a fixed summary and no details, and never repeat the suite id, code or key
 <p>The <a href="../../identity-tenancy-enc/encryption/#post-quantum-primitives">typed ML-DSA keys</a> and the
 native self-test raise the last four. A length refusal names the expected size; no message carries
 key or signature bytes. <code>core.crypto.key_invalid</code> is not the AEAD's <code>core.crypto.aead_key_invalid</code>.</p>
+<p>The <a href="../../identity-tenancy-enc/signing/">digital signatures</a> raise these, and reuse
+<code>core.crypto.signature_invalid</code> for every verification failure, a key the keyset does not list,
+a suite mismatch, a revoked entry and an unmet policy included, under one summary and no details:</p>
+<table>
+<thead>
+<tr>
+<th>Code</th>
+<th>Kind</th>
+<th>Raised by</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>core.crypto.signature_domain_invalid</code></td>
+<td><code>configuration</code></td>
+<td><code>signed_message()</code> and <code>sign_payload()</code> for a signing domain that is empty, over 255 characters or not ASCII</td>
+</tr>
+<tr>
+<td><code>core.crypto.signer_refused</code></td>
+<td><code>configuration</code></td>
+<td><code>sign_payload()</code> for no signers, a signer whose key the keyset does not list as <code>active</code> at this time, a message too long for a signer that signs no external mu, or a fresh signature that does not verify; <code>LocalSigner.sign_mu()</code> for an Ed25519 key</td>
+</tr>
+<tr>
+<td><code>core.crypto.key_file_purpose_mismatch</code></td>
+<td><code>configuration</code></td>
+<td><code>PrivateKeyFile.unlock()</code> and <code>LocalSigner.unlocked()</code> for a key file of another purpose</td>
+</tr>
+<tr>
+<td><code>core.crypto.private_key_exists</code></td>
+<td><code>conflict</code></td>
+<td><code>PrivateKeyFile.add_key()</code> for a version the file already holds</td>
+</tr>
+<tr>
+<td><code>core.crypto.private_key_unknown</code></td>
+<td><code>not_found</code></td>
+<td><code>PrivateKeyFile.remove_key()</code> and <code>LocalSigner.unlocked()</code> for a version the file does not hold</td>
+</tr>
+</tbody>
+</table>
+<p>A locked <code>LocalSigner</code> raises the existing <code>core.crypto.locked</code> (<code>unavailable</code>). Building a
+<code>VerificationKey</code>, <code>SignatureRequirement</code>, <code>SignaturePolicy</code>, <code>KeysetEntry</code> or <code>Keyset</code> that is
+malformed raises <code>core.crypto.policy_declaration</code>, and a public key of the wrong length
+<code>core.crypto.key_invalid</code>.</p>
 
 
 

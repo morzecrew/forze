@@ -4602,6 +4602,35 @@
   
   
     <li class="md-nav__item">
+      <a href="../../identity-tenancy-enc/signing/" class="md-nav__link">
+        
+  
+  
+    <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-signature" viewBox="0 0 24 24"><path d="m21 17-2.156-1.868A.5.5 0 0 0 18 15.5v.5a1 1 0 0 1-1 1h-2a1 1 0 0 1-1-1c0-2.545-3.991-3.97-8.5-4a1 1 0 0 0 0 5c4.153 0 4.745-11.295 5.708-13.5a2.5 2.5 0 1 1 3.31 3.284M3 21h18"/></svg>
+  
+  <span class="md-ellipsis">
+    
+  
+  Digital signatures
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../identity-tenancy-enc/audit/" class="md-nav__link">
         
   
@@ -12218,6 +12247,9 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 </li>
 <li>
 <p><strong><code>MlDsaSigner</code> signs machine clients' access tokens with ML-DSA</strong> (implements FIPS 204) in RFC 9964's JOSE form, from an <code>MlDsaSigningKey</code> and a required <code>kid</code>. <code>jwks_document</code> publishes its <code>AKP</code> key beside classical ones, lists a key given twice once, and refuses two different keys under one <code>kid</code> (<strong>behaviour change</strong>). Browsers keep classical tokens: the cookie carrier refuses ML-DSA.</p>
+</li>
+<li>
+<p><strong>Digital signatures checked against a keyset and an AND policy.</strong> <code>sign_payload</code> and <code>SignatureVerifier</code> sign and verify a domain-framed payload with <code>fzsig1/ml-dsa-65</code>, <code>fzsig1/ml-dsa-87</code> or <code>fzsig1/ed25519</code>; a policy needs one signature per family, from distinct keys. The keyset, policy and port types live in <code>forze.application.contracts.crypto.signing</code>. <code>forze_kms.local</code> adds <code>PrivateKeyFile</code>, a passphrase-sealed signing-key file, and <code>LocalSigner</code>. New codes: <code>signature_domain_invalid</code>, <code>signer_refused</code>, <code>key_file_purpose_mismatch</code>, <code>private_key_exists</code>, <code>private_key_unknown</code>.</p>
 </li>
 </ul>
 <h3 id="changed">Changed<a class="headerlink" href="#changed" title="Permanent link">&para;</a></h3>

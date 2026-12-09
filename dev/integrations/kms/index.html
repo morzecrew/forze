@@ -1955,6 +1955,35 @@
   
   
     <li class="md-nav__item">
+      <a href="../../identity-tenancy-enc/signing/" class="md-nav__link">
+        
+  
+  
+    <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-signature" viewBox="0 0 24 24"><path d="m21 17-2.156-1.868A.5.5 0 0 0 18 15.5v.5a1 1 0 0 1-1 1h-2a1 1 0 0 1-1-1c0-2.545-3.991-3.97-8.5-4a1 1 0 0 0 0 5c4.153 0 4.745-11.295 5.708-13.5a2.5 2.5 0 1 1 3.31 3.284M3 21h18"/></svg>
+  
+  <span class="md-ellipsis">
+    
+  
+  Digital signatures
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../identity-tenancy-enc/audit/" class="md-nav__link">
         
   
@@ -4383,6 +4412,17 @@
     <span class="md-ellipsis">
       <span class="md-typeset">
         Keys sealed under a passphrase
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#signing-keys" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Signing keys
       </span>
     </span>
   </a>
@@ -7029,6 +7069,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#signing-keys" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Signing keys
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -7487,6 +7538,12 @@ overwriting what it holds is best effort. Where that matters, lock by restarting
 the process. And it seals only the master keys: a <code>deterministic_root</code> for
 searchable fields is a separate secret that you still load at boot, and that
 keeps working while the <abbr title="Key Management Service">KMS</abbr> is locked.</p>
+<h3 id="signing-keys">Signing keys<a class="headerlink" href="#signing-keys" title="Permanent link">&para;</a></h3>
+<p><code>forze_kms.local</code> also holds private signing keys, in a file of their own: <code>PrivateKeyFile</code>
+uses this format's version 2, with the same floor and checks, and seeds ML-DSA and Ed25519
+keys under a version label. <code>LocalSigner</code> signs with one of them, and its <code>lock()</code> plugs into
+<code>kms.on_lock</code>. <a href="../../identity-tenancy-enc/signing/#the-local-key-file">Digital signatures</a> covers
+both.</p>
 <h2 id="what-it-provides">What it provides<a class="headerlink" href="#what-it-provides" title="Permanent link">&para;</a></h2>
 <table>
 <thead>
@@ -7506,6 +7563,11 @@ keeps working while the <abbr title="Key Management Service">KMS</abbr> is locke
 <td>Passphrase-sealed master keys (self-hosted)</td>
 <td><code>PassphraseKeyFile</code></td>
 <td>— (returns the key map for <code>LockableKeyManagement.unlock</code>)</td>
+</tr>
+<tr>
+<td>Passphrase-sealed signing keys (self-hosted)</td>
+<td><code>PrivateKeyFile</code> · <code>LocalSigner</code></td>
+<td>— (signers are passed to <code>sign_payload</code>)</td>
 </tr>
 <tr>
 <td>Per-tenant KEK provisioning</td>
@@ -7554,6 +7616,12 @@ read from its configuration alone, with no call to the provider. Every record is
 <td><code>software</code></td>
 <td><code>kms/local-v2</code></td>
 <td>32 bytes</td>
+</tr>
+<tr>
+<td><code>LocalSigner</code> (signing, not key wrap)</td>
+<td><code>software</code></td>
+<td>its <code>fzsig1/</code> suite</td>
+<td>not applicable</td>
 </tr>
 <tr>
 <td><code>MockKeyManagement</code></td>
