@@ -11,6 +11,8 @@ from forze.application.contracts.authn import AuthnSpec
 from forze.base.exceptions import exc
 from forze.base.validators import require_bool_flags
 
+from .._converters import str_frozenset
+
 # ----------------------- #
 
 _SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS", "TRACE"})
@@ -194,7 +196,7 @@ class CookieCsrf:
     safe method has no browser-compatible CSRF defense — fix the method.
     """
 
-    allowed_origins: frozenset[str] = attrs.field(default=frozenset(), converter=frozenset)
+    allowed_origins: frozenset[str] = attrs.field(default=frozenset(), converter=str_frozenset)
     """Cross-origin callers allowed to use the cookie, as exact ``scheme://host[:port]``
     origins (e.g. a SPA on ``https://app.example.com`` calling this API's host), or a port
     range on a loopback host for a dev server (``http://localhost:5173-5199``,
