@@ -7597,13 +7597,16 @@ path is <code>COMPATIBLE</code>, then <code>PQ_STANDARD.reporting()</code>, then
 <p>A purpose that no component reports reads <code>unknown</code> under a strict preset, and enforcing
 refuses it as <code>crypto:&lt;requirement&gt;</code> until the component reports or an <code>Exempt</code> names the
 target. In this release only <code>kem</code> reads <code>not_applicable</code> when nothing reports it, since no
-forze component uses it. A deployment over a keyring and local keys sees eight such targets
-under <code>PQ_STANDARD</code>: <code>aead_storage.plaintext</code>, <code>bearer_secret</code>, <code>commitment</code>, <code>deterministic</code>
-(with no deterministic root), <code>mac</code>, <code>password_hash</code>, <code>signature</code> and <code>transport.kex</code>. A
-component that reports a purpose turns its target into one finding per record:
-<code>AuthnDepsModule</code> reports <code>bearer_secret</code>, <code>mac</code> and <code>password_hash</code>. A TLS leg records the
-group it negotiated only once it connects, after the registry froze, so <code>transport.kex</code> reads
-<code>unknown</code> at boot.</p>
+forze component uses it. A deployment over a keyring and local keys sees seven such targets
+under <code>PQ_STANDARD</code>: <code>bearer_secret</code>, <code>commitment</code>, <code>deterministic</code> (with no deterministic
+root), <code>mac</code>, <code>password_hash</code>, <code>signature</code> and <code>transport.kex</code>. A component that reports a
+purpose turns its target into one finding per record: <code>AuthnDepsModule</code> reports
+<code>bearer_secret</code>, <code>mac</code> and <code>password_hash</code>. <code>CryptoDepsModule</code> reports its decoders as
+<code>plaintext:*</code>, which fails <code>aead_storage.plaintext</code> until it is given
+<code>plaintext=PlaintextAcceptance(default="reject")</code>
+(<a href="../../identity-tenancy-enc/encryption/#turning-tolerance-off">turning tolerance off</a>). A TLS
+leg records the group it negotiated only once it connects, after the registry froze, so
+<code>transport.kex</code> reads <code>unknown</code> at boot.</p>
 <p>A policy of your own works the same way. Write the requirements you need into a <code>CryptoPolicy</code>
 in <code>report</code> mode, fix or exempt what it finds, then set <code>mode="enforce"</code>:</p>
 <div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">forze.application.contracts.crypto</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>

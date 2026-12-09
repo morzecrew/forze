@@ -7172,6 +7172,7 @@ failing finding is data in the output, not the exit code.</p>
 <span class="w">  </span><span class="nt">"format"</span><span class="p">:</span><span class="w"> </span><span class="s2">"forze.crypto.inventory/v1"</span><span class="p">,</span>
 <span class="w">  </span><span class="nt">"forze_version"</span><span class="p">:</span><span class="w"> </span><span class="s2">"0.29.0"</span><span class="p">,</span>
 <span class="w">  </span><span class="nt">"policy"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"name"</span><span class="p">:</span><span class="w"> </span><span class="s2">"compatible/1"</span><span class="p">,</span><span class="w"> </span><span class="nt">"mode"</span><span class="p">:</span><span class="w"> </span><span class="s2">"report"</span><span class="p">},</span>
+<span class="w">  </span><span class="nt">"plaintext"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"default"</span><span class="p">:</span><span class="w"> </span><span class="s2">"tolerate"</span><span class="p">},</span>
 <span class="w">  </span><span class="nt">"records"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
 <span class="w">    </span><span class="p">{</span>
 <span class="w">      </span><span class="nt">"surface"</span><span class="p">:</span><span class="w"> </span><span class="s2">"document:notes"</span><span class="p">,</span>
@@ -7217,6 +7218,10 @@ failing finding is data in the output, not the exit code.</p>
 <td>The assessed policy's <code>name</code> and <code>mode</code>, or <code>null</code> when none is registered</td>
 </tr>
 <tr>
+<td><code>plaintext</code></td>
+<td>The registered plaintext declaration's <code>default</code> mode, <code>tolerate</code> or <code>reject</code>: the mode of every source except one a <code>legacy_plaintext</code> entry under <code>exceptions</code> names, which tolerates until its <code>expires_at</code>. <code>null</code> when no declaration is registered</td>
+</tr>
+<tr>
 <td><code>records</code></td>
 <td>One per component that reports evidence, and with <code>--specs</code> one per sealed field set and whole payload of each spec; sorted by <code>surface</code>, <code>purpose</code>, <code>fields</code> and then the whole record, so registration order never changes the output; identical records are listed once</td>
 </tr>
@@ -7226,7 +7231,7 @@ failing finding is data in the output, not the exit code.</p>
 </tr>
 <tr>
 <td><code>exceptions</code></td>
-<td>Each requirement's legacy allowance, as <code>kind</code> (<code>legacy_suites</code>), <code>target</code> (the requirement id) and <code>expires_at</code>; its suites and owner stay in your declaration</td>
+<td>Each requirement's legacy allowance, as <code>kind</code> (<code>legacy_suites</code>), <code>target</code> (the requirement id) and <code>expires_at</code>; its suites and owner stay in your declaration. Then each legacy-plaintext allowance in force, as <code>kind</code> (<code>legacy_plaintext</code>), <code>target</code> (the source) and <code>expires_at</code>; a lapsed one is not in force, and is listed under <code>posture_findings</code> instead</td>
 </tr>
 <tr>
 <td><code>posture_findings</code></td>

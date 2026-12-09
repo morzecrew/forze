@@ -12260,9 +12260,15 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 <li>
 <p><strong>Digital signatures checked against a keyset and an AND policy.</strong> <code>sign_payload</code> and <code>SignatureVerifier</code> sign and verify a domain-framed payload with <code>fzsig1/ml-dsa-65</code>, <code>fzsig1/ml-dsa-87</code> or <code>fzsig1/ed25519</code>; a policy needs one signature per family, from distinct keys. The keyset, policy and port types live in <code>forze.application.contracts.crypto.signing</code>. <code>forze_kms.local</code> adds <code>PrivateKeyFile</code>, a passphrase-sealed signing-key file, and <code>LocalSigner</code>. New codes: <code>signature_domain_invalid</code>, <code>signer_refused</code>, <code>key_file_purpose_mismatch</code>, <code>private_key_exists</code>, <code>private_key_unknown</code>.</p>
 </li>
+<li>
+<p><strong><code>CryptoDepsModule(plaintext=PlaintextAcceptance(...))</code> decides what every encrypting decoder does with a value that is not ciphertext.</strong> <code>"tolerate"</code> (the default) passes and counts it; <code>"reject"</code> raises <code>core.crypto.plaintext_rejected</code> unless a dated <code>LegacyPlaintext</code> allowance names the source, such as <code>outbox:orders</code>. Caches and snapshots treat a refusal as a miss, consumers as poison; a lapsed allowance is a startup finding. Adds <code>forze.crypto.legacy_reads</code> and <code>forze.crypto.plaintext_rejected</code>, labelled by plane, and <code>plaintext:*</code> evidence. Temporal payloads and Inngest events are not governed yet.</p>
+</li>
 </ul>
 <h3 id="changed">Changed<a class="headerlink" href="#changed" title="Permanent link">&para;</a></h3>
 <ul>
+<li>
+<p><strong>Under <code>reject_plaintext</code>, a searchable value shaped like ciphertext that fails to authenticate raises <code>core.crypto.deterministic_auth_failed</code>, as it does without strict mode, and is not counted as refused plaintext.</strong> <strong>Breaking</strong> for code matching <code>core.crypto.plaintext_rejected</code> on such a value.</p>
+</li>
 <li>
 <p><strong>A production posture refuses crypto test doubles as <code>crypto:synthetic:&lt;component&gt;</code>, and custom or seeded entropy at boot.</strong> <strong>Breaking:</strong> exempt <code>crypto:synthetic:crypto.kms.mock</code> and <code>crypto:synthetic:crypto.deterministic</code> in place of <code>key_management:mock</code> and <code>deterministic_cipher:mock</code>.</p>
 </li>
@@ -12355,6 +12361,12 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 </li>
 <li>
 <p><strong>A <code>GCSClient.initialize</code> that fails takes no <code>service_file_owned</code> key file over;</strong> the file stays the caller's, so a later call cannot leave it behind.</p>
+</li>
+<li>
+<p><strong>A cached document of a spec with <code>reject_plaintext</code> reads from the cache,</strong> where every cache hit used to raise <code>core.crypto.plaintext_rejected</code>: a cache body's fields are no longer judged as stored rows.</p>
+</li>
+<li>
+<p><strong>Analytics ingest of a row of another model is sealed under <code>reject_plaintext</code>,</strong> instead of refused as plaintext before it is sealed.</p>
 </li>
 </ul>
 <h3 id="security">Security<a class="headerlink" href="#security" title="Permanent link">&para;</a></h3>

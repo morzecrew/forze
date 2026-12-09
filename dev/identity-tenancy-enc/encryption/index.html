@@ -2127,6 +2127,45 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#turning-tolerance-off" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Turning tolerance off
+      </span>
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Turning tolerance off">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#allowances" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Allowances
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#draining-legacy-data" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Draining legacy data
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#declaring-a-minimum" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -7292,6 +7331,45 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#turning-tolerance-off" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Turning tolerance off
+      </span>
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Turning tolerance off">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#allowances" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Allowances
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#draining-legacy-data" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Draining legacy data
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#declaring-a-minimum" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -7680,7 +7758,8 @@ legacy plaintext of that shape before upgrading (or before marking the field
 a ciphertext swapped for chosen plaintext would be accepted. Set <code>reject_plaintext=True</code> on the policy
 after backfill: a non-ciphertext (or unauthentic searchable) value in a sealed
 field then raises <code>core.crypto.plaintext_rejected</code> on read, and id-bound
-ciphertext stops accepting the legacy pre-binding fallback.</p>
+ciphertext stops accepting the legacy pre-binding fallback. To close the same hole on every
+encrypting surface at once, see <a href="#turning-tolerance-off">Turning tolerance off</a>.</p>
 <div class="admonition warning">
 <p class="admonition-title">Marking a field requires a wired keyring</p>
 <p>A spec that marks any field for encryption but finds no <code>KeyringDepKey</code> (or
@@ -7779,7 +7858,8 @@ wire; at <code>end_to_end</code> it stays sealed through the broker and is opene
 the consumer after dedup — the message broker never sees plaintext. The payload
 <abbr title="Additional Authenticated Data">AAD</abbr> is reconstructable from the envelope headers (tenant and event id), so any
 transport carries it: queue, stream, or pub/sub, across every messaging
-backend. Legacy plaintext rows written before a tier was raised still relay.</p>
+backend. Legacy plaintext rows written before a tier was raised still relay, until you
+<a href="#turning-tolerance-off">turn tolerance off</a>.</p>
 <h3 id="idempotency-result-cache">Idempotency result cache<a class="headerlink" href="#idempotency-result-cache" title="Permanent link">&para;</a></h3>
 <p>The idempotency store replays an operation's full <strong>result</strong> for a duplicate
 request, so a Forze-owned store (Redis/Postgres) holds that return value at rest.
@@ -8033,6 +8113,176 @@ compaction <code>append</code> runs after storing a round returns no report. No 
 quarantine. Each row moved logs a warning, <code>Series row does not open; moved into the
 quarantine</code>, with the series, tier, second and error code, so search the logs for it since
 the series began before taking a series as migrated.</p>
+<h2 id="turning-tolerance-off">Turning tolerance off<a class="headerlink" href="#turning-tolerance-off" title="Permanent link">&para;</a></h2>
+<p>Every encrypting surface reads a value that is not ciphertext as legacy plaintext, so
+encryption can be switched on over data that is already stored. Once that data is sealed, the
+tolerance is a hole: a ciphertext replaced by chosen plaintext reads as data. One declaration
+on <code>CryptoDepsModule</code> closes it on every surface:</p>
+<div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">datetime</span><span class="w"> </span><span class="kn">import</span> <span class="n">UTC</span><span class="p">,</span> <span class="n">datetime</span>
+
+<span class="kn">from</span><span class="w"> </span><span class="nn">forze.application.contracts.crypto</span><span class="w"> </span><span class="kn">import</span> <span class="n">LegacyPlaintext</span><span class="p">,</span> <span class="n">PlaintextAcceptance</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">forze.application.execution</span><span class="w"> </span><span class="kn">import</span> <span class="n">CryptoDepsModule</span>
+
+<span class="n">CryptoDepsModule</span><span class="p">(</span>
+    <span class="n">kms</span><span class="o">=</span><span class="n">kms</span><span class="p">,</span>
+    <span class="n">directory</span><span class="o">=</span><span class="n">directory</span><span class="p">,</span>
+    <span class="n">plaintext</span><span class="o">=</span><span class="n">PlaintextAcceptance</span><span class="p">(</span>
+        <span class="n">default</span><span class="o">=</span><span class="s2">"reject"</span><span class="p">,</span>
+        <span class="n">allow</span><span class="o">=</span><span class="p">(</span>
+            <span class="n">LegacyPlaintext</span><span class="p">(</span>
+                <span class="n">source</span><span class="o">=</span><span class="s2">"outbox:orders"</span><span class="p">,</span>
+                <span class="n">until</span><span class="o">=</span><span class="n">datetime</span><span class="p">(</span><span class="mi">2027</span><span class="p">,</span> <span class="mi">3</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="n">tzinfo</span><span class="o">=</span><span class="n">UTC</span><span class="p">),</span>
+                <span class="n">owner</span><span class="o">=</span><span class="s2">"payments team"</span><span class="p">,</span>
+                <span class="n">reason</span><span class="o">=</span><span class="s2">"rows staged before the route sealed"</span><span class="p">,</span>
+            <span class="p">),</span>
+        <span class="p">),</span>
+    <span class="p">),</span>
+<span class="p">)</span>
+</code></pre></div>
+<p>Under <code>default="tolerate"</code>, which is the default, a value that is not ciphertext passes, is
+counted in <code>forze.crypto.legacy_reads</code>, and the first one of each source logs one warning naming
+the source. Under <code>"reject"</code> it raises <code>validation</code> <code>core.crypto.plaintext_rejected</code>, unless an
+allowance names the source. Ciphertext a surface recognizes is never governed here: it is
+opened or refused in every mode, and a failure to open it, a key backend that is down included,
+never returns the stored value.</p>
+<p>Each surface is one <strong>source</strong>, named from what it already declares:</p>
+<table>
+<thead>
+<tr>
+<th>Source</th>
+<th>Surface</th>
+<th>A refusal</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>fields:&lt;spec&gt;</code></td>
+<td>sealed fields of a document, search, analytics, graph or procedure spec</td>
+<td>raises</td>
+</tr>
+<tr>
+<td><code>storage:&lt;spec&gt;</code></td>
+<td>object storage</td>
+<td>raises</td>
+</tr>
+<tr>
+<td><code>outbox:&lt;spec&gt;</code></td>
+<td>the outbox relay</td>
+<td>the row is poison and never publishes</td>
+</tr>
+<tr>
+<td><code>queue:&lt;spec&gt;</code>, <code>stream:&lt;spec&gt;</code></td>
+<td>the framework's consumers of an <code>end_to_end</code> route</td>
+<td>the message takes the consumer's poison path; the handler never sees it</td>
+</tr>
+<tr>
+<td><code>pubsub:&lt;spec&gt;</code></td>
+<td>a pub-sub subscriber you write</td>
+<td>pass <code>accept=plaintext_gate(ctx.deps, "pubsub:&lt;spec&gt;")</code> to <code>decrypt_consumed_payload</code></td>
+</tr>
+<tr>
+<td><code>cache:&lt;document spec&gt;</code></td>
+<td>the document cache</td>
+<td>a miss: the document is read from its store</td>
+</tr>
+<tr>
+<td><code>snapshot:&lt;search spec&gt;</code></td>
+<td>search result snapshots</td>
+<td>a miss: the page is recomputed</td>
+</tr>
+<tr>
+<td><code>idempotency:&lt;spec&gt;</code></td>
+<td>idempotency results</td>
+<td>raises</td>
+</tr>
+<tr>
+<td><code>durable:run</code>, <code>durable:step</code></td>
+<td>the durable run store and step journal</td>
+<td>raises</td>
+</tr>
+<tr>
+<td><code>rotating_credential:store</code></td>
+<td>the rotating credential store</td>
+<td>raises</td>
+</tr>
+</tbody>
+</table>
+<p>The module registers the declaration, as in force at boot, under <code>PlaintextAcceptanceDepKey</code>.
+A decoder of your own resolves its source's gate with <code>plaintext_gate(ctx.deps, "&lt;plane&gt;:&lt;name&gt;")</code>
+and calls its <code>admit()</code> on a value it recognizes as not ciphertext. With no declaration
+registered, every source tolerates.</p>
+<p>Temporal payloads and Inngest events always tolerate a value that is not ciphertext; the
+declaration does not govern them. An Inngest function cannot tell whether its event's spec
+seals, so judging it would refuse events that were never sealed. Sealed series and sealed
+SQLite are strict already, so no allowance names them.</p>
+<p>The declaration combines with a field policy's own <code>reject_plaintext</code>, and the stricter wins:
+<code>reject_plaintext=True</code> keeps its fields strict under a tolerant deployment, and an allowance
+never loosens it.</p>
+<h3 id="allowances">Allowances<a class="headerlink" href="#allowances" title="Permanent link">&para;</a></h3>
+<p>An allowance keeps one source tolerant under <code>reject</code> until its <code>until</code>, which must be
+timezone-aware. It needs an <code>owner</code> and a <code>reason</code>. A source that does not read
+<code>&lt;plane&gt;:&lt;name&gt;</code>, a name with surrounding whitespace, a naive <code>until</code> or a source named twice
+refuses at construction. A spec whose name carries such whitespace is still matched by the
+allowance for its name without it.</p>
+<p>The date is checked when the process boots. An allowance whose <code>until</code> has passed is not
+honored and is reported as the startup finding <code>crypto:plaintext:&lt;source&gt;: legacy plaintext
+allowance lapsed</code>: a <a href="../../running-in-prod/production-posture/">production posture</a> refuses to
+boot on it, and no <code>Exempt</code> accepts it, so the allowance is where the date moves. Outside
+production it is a warning. <code>Deps</code> built before the date and booted after it report it too, and
+keep the allowance. A running process keeps the allowances it booted with. An allowance
+that names no encrypting source, or names series or SQLite, is a finding too when
+<code>CryptoDepsModule</code> is passed to <code>build_runtime</code> as a module. Built <code>Deps</code> carry no module's
+startup checks, so they report the lapse alone.</p>
+<p>A stored value never proves its own age: a timestamp beside it is as writable as the value. So
+the allowance is configuration the deployment owns, and a source whose legacy data cannot be
+told apart from new data stays allowed until that data is gone.</p>
+<p>Sources, and so warnings and findings, are logged as written. A spec named after a tenant puts
+that tenant in the logs: rename it first. The counters carry only the plane, such as <code>outbox</code>.</p>
+<h3 id="draining-legacy-data">Draining legacy data<a class="headerlink" href="#draining-legacy-data" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Surface</th>
+<th>How legacy data goes away</th>
+<th>A fitting <code>until</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Fields, object storage</td>
+<td><code>reencrypt_documents</code> / <code>reencrypt_objects</code>, run while the source still tolerates</td>
+<td>after <a href="#verifying-a-surface">a verify</a> reports no <code>plaintext</code></td>
+</tr>
+<tr>
+<td>Outbox, queues, streams</td>
+<td>messages written before encryption are consumed or expire; or traffic moves to a new queue or topic, which needs no allowance</td>
+<td>the oldest such message's retention</td>
+</tr>
+<tr>
+<td>Document cache, snapshots</td>
+<td>they expire: <code>CacheSpec.ttl</code> (300 s by default), <code>SearchResultSnapshotSpec.ttl</code> (5 minutes)</td>
+<td>the time encryption was enabled, plus the longest TTL</td>
+</tr>
+<tr>
+<td>Idempotency results</td>
+<td>they expire: <code>IdempotencySpec.ttl</code> (24 h by default)</td>
+<td>the time encryption was enabled, plus the TTL</td>
+</tr>
+<tr>
+<td>Durable runs and steps</td>
+<td>runs finish, or are purged past retention (<code>purge_finished</code>)</td>
+<td>the retention window</td>
+</tr>
+<tr>
+<td>Rotating credentials</td>
+<td>the next write seals a grant: a rotation on use, or a <code>put</code>. An idle grant is never rewritten</td>
+<td>once <code>due_for_refresh</code>, looking back to when every writer sealed, lists no live grant in any tenant; <code>CredentialSweeper</code> refreshes what it lists. Never a rotation period alone</td>
+</tr>
+</tbody>
+</table>
+<p>A sweep reads through the decoder it rewrites for, so it must finish <strong>before</strong> its source
+moves to <code>reject</code>, or it refuses the rows it came to rewrite. <code>forze.crypto.legacy_reads</code> no
+longer rising for a plane, and a clean verify for a surface, say it is time.</p>
 <h2 id="declaring-a-minimum">Declaring a minimum<a class="headerlink" href="#declaring-a-minimum" title="Permanent link">&para;</a></h2>
 <p>As with tenant isolation, coverage can be <strong>prescriptive</strong>. Set
 <code>required_encryption</code> on a deps module and wiring refuses to assemble any surface

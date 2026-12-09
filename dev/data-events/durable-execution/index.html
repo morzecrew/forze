@@ -1916,6 +1916,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#payloads-written-before-encryption" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Payloads written before encryption
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#stopping-a-run" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -7146,6 +7157,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#payloads-written-before-encryption" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Payloads written before encryption
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#stopping-a-run" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -7727,6 +7749,18 @@ the run, since it may be a saga past its pivot. A quiesce counts quarantined run
 <p>Roll this out to every node before any run can be quarantined: a node running an earlier
 release cannot read the status, and fails a listing or an idempotent enqueue that meets such a
 run. Requeue quarantined runs before rolling back, or they are left where no scan claims them.</p>
+<h3 id="payloads-written-before-encryption">Payloads written before encryption<a class="headerlink" href="#payloads-written-before-encryption" title="Permanent link">&para;</a></h3>
+<p>A run store or step journal that turns <code>encrypt=True</code> on still reads the input, output and step
+results it wrote in the clear. Each is one source of the deployment's
+<a href="../../identity-tenancy-enc/encryption/#turning-tolerance-off">plaintext declaration</a>:
+<code>durable:run</code> for the run store and <code>durable:step</code> for the step journal, one of each per
+process. An event reaching an Inngest function is not governed yet: the function cannot tell
+whether the event's spec seals, so an unsealed event runs in every mode.</p>
+<p>Under <code>reject</code>, an unsealed payload raises <code>core.crypto.plaintext_rejected</code> instead of reading.
+A run the recovery scan claims and cannot open for that reason is held and quarantined like one
+whose key is gone. Allow the source until runs written before encryption have finished, or have
+been purged past <a href="#keeping-the-run-table-bounded">retention</a>, and requeue any quarantined run
+while the allowance holds.</p>
 <h3 id="stopping-a-run">Stopping a run<a class="headerlink" href="#stopping-a-run" title="Permanent link">&para;</a></h3>
 <p>A "Stop" button on a self-hosted run goes through <code>request_cancel</code>:</p>
 <div class="highlight"><pre><span></span><code><span class="k">await</span> <span class="n">runner</span><span class="o">.</span><span class="n">request_cancel</span><span class="p">(</span><span class="n">ctx</span><span class="p">,</span> <span class="n">run_id</span><span class="p">)</span>      <span class="c1"># True if the ask was recorded</span>

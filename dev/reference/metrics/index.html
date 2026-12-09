@@ -7786,8 +7786,27 @@ it is usually an SDK response nobody closes.</p>
 <td><code>forze.keyring</code></td>
 <td><code>Keyring.revoke()</code> calls, a forked child's included</td>
 </tr>
+<tr>
+<td><code>forze.crypto.legacy_reads</code></td>
+<td>observable counter</td>
+<td>1</td>
+<td><code>forze.crypto.plane</code></td>
+<td>values that were not ciphertext and that an encrypting source tolerated; one series per plane, process-wide</td>
+</tr>
+<tr>
+<td><code>forze.crypto.plaintext_rejected</code></td>
+<td>observable counter</td>
+<td>1</td>
+<td><code>forze.crypto.plane</code></td>
+<td>such values a source refused; one series per plane, process-wide</td>
+</tr>
 </tbody>
 </table>
+<p>The plane is a source's kind (<code>fields</code>, <code>storage</code>, <code>outbox</code>, <code>queue</code>, <code>stream</code>, <code>pubsub</code>,
+<code>cache</code>, <code>idempotency</code>, <code>snapshot</code>, <code>durable</code>, <code>rotating_credential</code>, <code>temporal</code>): a fixed set,
+never a spec name. A plane's <code>legacy_reads</code> stops rising once its legacy data is re-sealed (its
+rate sits at 0; the count keeps what was read before), which is when it can
+<a href="../../identity-tenancy-enc/encryption/#turning-tolerance-off">stop tolerating</a>.</p>
 <p>Hit ratio is <code>hits / (hits + the matching generated|unwrapped)</code> — composed at query time,
 never precomputed, so it aggregates correctly across processes.</p>
 <p><strong>The alert that matters:</strong> <code>cold_miss</code> should sit at ~0. A sustained rate means a

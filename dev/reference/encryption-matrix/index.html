@@ -7170,6 +7170,7 @@ table.</p>
 <th>Purpose</th>
 <th>Primitive and strength</th>
 <th>Evidence</th>
+<th>Acceptance</th>
 </tr>
 </thead>
 <tbody>
@@ -7182,6 +7183,7 @@ table.</p>
 <td><code>aead_storage</code>; <code>deterministic</code> for <code>searchable</code></td>
 <td><a href="#constructions">envelope AEAD</a>; <a href="#constructions">field SIV</a> for <code>searchable</code></td>
 <td>configured</td>
+<td><code>fields:&lt;spec&gt;</code></td>
 </tr>
 <tr>
 <td>Search</td>
@@ -7192,6 +7194,7 @@ table.</p>
 <td><code>aead_storage</code>; <code>deterministic</code> for <code>searchable</code></td>
 <td><a href="#constructions">envelope AEAD</a>; <a href="#constructions">field SIV</a> for <code>searchable</code></td>
 <td>configured</td>
+<td><code>fields:&lt;spec&gt;</code></td>
 </tr>
 <tr>
 <td>Analytics / warehouse</td>
@@ -7202,6 +7205,7 @@ table.</p>
 <td><code>aead_storage</code>; <code>deterministic</code> for <code>searchable</code></td>
 <td><a href="#constructions">envelope AEAD</a>; <a href="#constructions">field SIV</a> for <code>searchable</code></td>
 <td>configured</td>
+<td><code>fields:&lt;spec&gt;</code></td>
 </tr>
 <tr>
 <td>Graph</td>
@@ -7212,6 +7216,7 @@ table.</p>
 <td><code>aead_storage</code>; <code>deterministic</code> for <code>searchable</code></td>
 <td><a href="#constructions">envelope AEAD</a>; <a href="#constructions">field SIV</a> for <code>searchable</code></td>
 <td>configured</td>
+<td><code>fields:&lt;spec&gt;</code></td>
 </tr>
 <tr>
 <td>Procedure params</td>
@@ -7222,6 +7227,7 @@ table.</p>
 <td><code>aead_storage</code>; <code>deterministic</code> for <code>searchable</code></td>
 <td><a href="#constructions">envelope AEAD</a>; <a href="#constructions">field SIV</a> for <code>searchable</code></td>
 <td>configured</td>
+<td><code>fields:&lt;spec&gt;</code></td>
 </tr>
 </tbody>
 </table>
@@ -7239,11 +7245,16 @@ table.</p>
   ciphertext, so every content search over it would silently match nothing.</li>
 <li><strong><code>searchable</code> needs a stable root</strong> (<code>deterministic_root</code> on the crypto module);
   rotate with <code>deterministic_previous_root</code> overlap + <code>reencrypt_documents</code>.</li>
-<li><strong>Migration tolerance:</strong> legacy plaintext in a sealed field passes through on read by
-  default (zero-downtime backfill), except a searchable value shaped like its ciphertext,
-  which raises when it fails to authenticate. Set <code>reject_plaintext=True</code> on the policy once the
-  backfill is done — an unencrypted or unauthentic value then raises
-  <code>core.crypto.plaintext_rejected</code> on every plane sharing the policy.</li>
+<li><strong>Migration tolerance:</strong> every encrypting surface reads a value that is not ciphertext as
+  legacy plaintext by default (zero-downtime backfill), and counts it. Ciphertext it
+  recognizes is opened or refused, never passed through; on fields, that includes a searchable
+  value shaped like its ciphertext that fails to authenticate. The <strong>Acceptance</strong> column names
+  each surface's source: set <code>CryptoDepsModule(plaintext=PlaintextAcceptance(default="reject"))</code>
+  once the backfill is done, and a value that is not ciphertext raises
+  <code>core.crypto.plaintext_rejected</code> on every source no dated allowance names. On fields,
+  <code>reject_plaintext=True</code> on the policy does the same for every plane sharing it, whatever the
+  deployment declares. See
+  <a href="../../identity-tenancy-enc/encryption/#turning-tolerance-off">Encryption → Turning tolerance off</a>.</li>
 </ul>
 <h2 id="whole-payload-object-surfaces">Whole-payload &amp; object surfaces<a class="headerlink" href="#whole-payload-object-surfaces" title="Permanent link">&para;</a></h2>
 <table>
@@ -7256,6 +7267,7 @@ table.</p>
 <th>Purpose</th>
 <th>Primitive and strength</th>
 <th>Evidence</th>
+<th>Acceptance</th>
 </tr>
 </thead>
 <tbody>
@@ -7267,6 +7279,7 @@ table.</p>
 <td><code>aead_storage</code></td>
 <td><a href="#constructions">envelope AEAD</a>, whole or <a href="#constructions">chunked</a></td>
 <td>configured</td>
+<td><code>storage:&lt;spec&gt;</code></td>
 </tr>
 <tr>
 <td>Outbox</td>
@@ -7276,6 +7289,7 @@ table.</p>
 <td><code>aead_storage</code></td>
 <td><a href="#constructions">envelope AEAD</a></td>
 <td>configured</td>
+<td><code>outbox:&lt;spec&gt;</code> at the relay; the consumer's source after it</td>
 </tr>
 <tr>
 <td>Direct queue / stream / pub-sub</td>
@@ -7285,6 +7299,7 @@ table.</p>
 <td><code>aead_storage</code></td>
 <td><a href="#constructions">envelope AEAD</a></td>
 <td>configured</td>
+<td><code>queue:&lt;spec&gt;</code>, <code>stream:&lt;spec&gt;</code> at the framework's consumers; <code>pubsub:&lt;spec&gt;</code> is your subscriber's to pass</td>
 </tr>
 <tr>
 <td>Idempotency result</td>
@@ -7294,6 +7309,7 @@ table.</p>
 <td><code>aead_storage</code></td>
 <td><a href="#constructions">envelope AEAD</a></td>
 <td>configured</td>
+<td><code>idempotency:&lt;spec&gt;</code></td>
 </tr>
 <tr>
 <td>Document cache</td>
@@ -7303,6 +7319,7 @@ table.</p>
 <td><code>aead_storage</code></td>
 <td><a href="#constructions">envelope AEAD</a></td>
 <td>configured</td>
+<td><code>cache:&lt;document spec&gt;</code>; a refusal is a miss</td>
 </tr>
 <tr>
 <td>Durable runs and steps</td>
@@ -7312,6 +7329,7 @@ table.</p>
 <td><code>aead_storage</code></td>
 <td><a href="#constructions">envelope AEAD</a></td>
 <td>configured</td>
+<td><code>durable:run</code>, <code>durable:step</code></td>
 </tr>
 <tr>
 <td>Durable events</td>
@@ -7321,6 +7339,7 @@ table.</p>
 <td><code>aead_storage</code></td>
 <td><a href="#constructions">envelope AEAD</a></td>
 <td>configured</td>
+<td>not governed: the function cannot tell whether its event's spec seals</td>
 </tr>
 <tr>
 <td>Temporal payloads</td>
@@ -7330,6 +7349,7 @@ table.</p>
 <td><code>aead_storage</code></td>
 <td><a href="#constructions">envelope AEAD</a></td>
 <td>configured</td>
+<td>always tolerates; not governed by the declaration</td>
 </tr>
 <tr>
 <td><a href="../../running-in-prod/portability/">Portable archives</a></td>
@@ -7339,6 +7359,7 @@ table.</p>
 <td><code>aead_storage</code></td>
 <td><a href="#constructions">chunked envelope AEAD</a></td>
 <td>configured</td>
+<td>none: the manifest says whether the archive is sealed</td>
 </tr>
 <tr>
 <td><a href="../../identity-tenancy-enc/cursor-tokens/">Cursor tokens</a></td>
@@ -7348,6 +7369,7 @@ table.</p>
 <td><code>aead_storage</code></td>
 <td><a href="#constructions">cursor cipher</a></td>
 <td>configured</td>
+<td>none: a token that does not open is refused</td>
 </tr>
 </tbody>
 </table>
@@ -7362,12 +7384,15 @@ table.</p>
 <li><strong>Outbox ↔ direct messaging:</strong> both bind the payload <abbr title="Additional Authenticated Data">AAD</abbr> to <code>(tenant, event/message
   id)</code> reconstructable from envelope headers, and share a payload domain — so an
   <code>end_to_end</code> message decrypts identically whether it was relayed from the outbox or
-  published directly, across every transport. Legacy plaintext rows still relay.</li>
+  published directly, across every transport. Legacy plaintext rows still relay while
+  <code>outbox:&lt;spec&gt;</code> tolerates them; under <code>reject</code> such a row is poison and never publishes.</li>
 <li><strong>Idempotency <abbr title="Additional Authenticated Data">AAD</abbr>:</strong> <code>(tenant, op:key)</code> with a length-prefixed id so <code>(op, key)</code>
   boundaries can't collide.</li>
 <li><strong>Document cache:</strong> sealed under the document's tenant and id, by the keyring the document
   uses, so a field-encrypting document is not re-exposed in the cache. Legacy plaintext
-  entries still read.</li>
+  entries still read while <code>cache:&lt;document spec&gt;</code> tolerates them; refused, an entry is a miss,
+  and the document is read from its store and cached sealed. Search result snapshots
+  (<code>snapshot:&lt;search spec&gt;</code>) answer a refusal the same way.</li>
 <li><strong>Durable <abbr title="Additional Authenticated Data">AAD</abbr> and wiring:</strong> run payloads bind <code>(tenant, run:slot)</code> and step results
   <code>(tenant, run:step)</code>; Inngest events bind <code>(tenant)</code> only, since an event carries no
   reliable id. Temporal binds a constant domain and no tenant, because the worker decodes
@@ -7375,7 +7400,7 @@ table.</p>
   per-tenant keys, the key recorded in the envelope keeps tenants apart. Each refuses to run without a keyring — <code>core.configuration</code> for the run
   and step stores, <code>core.durable.encryption_wiring</code> for Inngest,
   <code>core.temporal.encryption_wiring</code> for Temporal — and passes a payload it did not seal
-  through unchanged.</li>
+  through unchanged while its source tolerates it. Temporal always does.</li>
 </ul>
 <h2 id="sealed-by-default">Sealed by default<a class="headerlink" href="#sealed-by-default" title="Permanent link">&para;</a></h2>
 <p>These stores seal without being asked: they hold credentials, or are an app's own embedded
@@ -7442,8 +7467,9 @@ files. Turning sealing off, where it can be turned off at all, takes an explicit
 </tbody>
 </table>
 <ul>
-<li><strong>Rotating credentials</strong> need no migration to turn sealing on: an unsealed payload reads,
-  and is sealed on its next write.</li>
+<li><strong>Rotating credentials</strong> need no migration to turn sealing on: an unsealed payload reads
+  while <code>rotating_credential:store</code> tolerates it, and is sealed on its next write.</li>
+<li><strong>SQLite and series</strong> are strict by construction: no allowance names them.</li>
 <li><strong>TOTP, SQLite and series</strong> never pass plaintext through: a sealed TOTP adapter refuses a
   plain row, a SQLite row that does not open is refused and left untouched, and a series
   file that does not open is set aside whole.</li>
