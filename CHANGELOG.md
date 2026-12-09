@@ -166,7 +166,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **A failed tick of a `periodic_lifecycle_step` loop is logged at ERROR, not CRITICAL;** the loop runs the next tick as before.
 
-- **mypy accepts the collection fields of `forze`, `forze_http`, `forze_identity`, `forze_kits`, `forze_load` and `forze_mock` classes,** such as `DocumentSpec.materialized`, where it refused every argument. New converters in `forze.base.primitives`: `str_frozenset`, `str_tuple`, `int_tuple`, `bytes_tuple`, `uuid_tuple`.
+- **mypy accepts the collection fields of `forze`, `forze_http`, `forze_identity`, `forze_kits`, `forze_load` and `forze_mock` classes,** such as `DocumentSpec.materialized`, where it refused every argument. New converters in `forze.base.primitives`: `str_frozenset` and `str_tuple`.
 
 ### Security
 

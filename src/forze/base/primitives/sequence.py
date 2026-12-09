@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Iterator
 from typing import Self
-from uuid import UUID
 
 import attrs
 
@@ -32,36 +31,6 @@ def str_tuple(value: Iterable[str]) -> tuple[str, ...]:
 
     :param value: The strings to freeze.
     :returns: The strings as a tuple.
-    """
-
-    return tuple(value)
-
-
-def int_tuple(value: Iterable[int]) -> tuple[int, ...]:
-    """Freeze *value* to a tuple, keeping its order.
-
-    :param value: The integers to freeze.
-    :returns: The integers as a tuple.
-    """
-
-    return tuple(value)
-
-
-def bytes_tuple(value: Iterable[bytes]) -> tuple[bytes, ...]:
-    """Freeze *value* to a tuple, keeping its order.
-
-    :param value: The byte strings to freeze.
-    :returns: The byte strings as a tuple.
-    """
-
-    return tuple(value)
-
-
-def uuid_tuple(value: Iterable[UUID]) -> tuple[UUID, ...]:
-    """Freeze *value* to a tuple, keeping its order.
-
-    :param value: The UUIDs to freeze.
-    :returns: The UUIDs as a tuple.
     """
 
     return tuple(value)
