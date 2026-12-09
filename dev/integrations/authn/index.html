@@ -9172,13 +9172,24 @@ measure:</p>
 <td>RS512, 4096-bit key</td>
 <td>about 1,140</td>
 </tr>
+<tr>
+<td>ML-DSA-44</td>
+<td>about 3,690</td>
+</tr>
+<tr>
+<td>ML-DSA-65</td>
+<td>about 4,870</td>
+</tr>
+<tr>
+<td>ML-DSA-87</td>
+<td>about 6,630</td>
+</tr>
 </tbody>
 </table>
-<p>The default cap leaves room for a post-quantum signature: an ML-DSA-87 token with the same
-claims measures about 6,630 bytes. A deployment issuing these classical suites can lower it, for
-example to 2,048. Uvicorn admits a header of the full cap, with h11 or httptools; a proxy in front
-may not. nginx's default <code>large_client_header_buffers 4 8k</code> refuses a header line over 8 KB, so
-raise it before tokens near the cap pass through.</p>
+<p>The default cap leaves room for the largest, ML-DSA-87. A deployment issuing only classical
+suites can lower it, for example to 2,048. Uvicorn admits a header of the full cap, with h11 or
+httptools; a proxy in front may not. nginx's default <code>large_client_header_buffers 4 8k</code> refuses a
+header line over 8 KB, so raise it before tokens near the cap pass through.</p>
 <p><strong>Rotate an HS256 secret</strong> by issuing under a new <code>kid</code> while the old secret, still without one,
 verifies the tokens it issued:</p>
 <div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">forze_identity.authn</span><span class="w"> </span><span class="kn">import</span> <span class="n">AuthnKernelConfig</span>
@@ -9203,6 +9214,80 @@ verifies, so each service holding it can issue tokens too. Use <code>LocalAsymme
 held in a <abbr title="Key Management Service">KMS</abbr>, such as <a href="../vault/">Vault Transit</a>, and serve the public keys with
 <a href="../../reference/fastapi-routes/#infrastructure-routes"><code>attach_jwks_route</code></a>; <code>jwks_document</code>
 never includes an HS256 secret.</p>
+<p><strong>Sign with ML-DSA for machine clients.</strong> <code>MlDsaSigner</code> signs access tokens with ML-DSA-44, -65
+or -87, the signature <a href="../../identity-tenancy-enc/encryption/#post-quantum-primitives"><code>cryptography</code> implements</a>
+to FIPS 204, in the JOSE form of RFC 9964: the algorithm is the key's parameter set, each token
+is signed over its exact signing input with the empty context, and the <abbr title="JSON Web Key Set">JWKS</abbr> document carries the
+public key as an <code>AKP</code> JWK. Build the key from the 32-byte seed you keep sealed, and give it a
+<code>kid</code>, which is required:</p>
+<div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">forze.base.crypto.mldsa</span><span class="w"> </span><span class="kn">import</span> <span class="n">MlDsaSigningKey</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">forze_identity.authn.services</span><span class="w"> </span><span class="kn">import</span> <span class="n">MlDsaSigner</span>
+
+<span class="n">signer</span> <span class="o">=</span> <span class="n">MlDsaSigner</span><span class="p">(</span><span class="n">signing_key</span><span class="o">=</span><span class="n">MlDsaSigningKey</span><span class="o">.</span><span class="n">from_seed</span><span class="p">(</span><span class="s2">"ml-dsa-65"</span><span class="p">,</span> <span class="n">seed</span><span class="p">),</span> <span class="n">kid</span><span class="o">=</span><span class="s2">"m1"</span><span class="p">)</span>
+</code></pre></div>
+<p>A <code>cryptography</code> build that does not run ML-DSA refuses the key at boot
+(<code>core.crypto.native_unsupported</code>). Forze verifies these tokens itself, since PyJWT has no
+ML-DSA yet; the verifier the token's <code>kid</code> selects fixes the algorithm, as for every suite.
+Verifying runs on the event loop and costs about 1.4 times an ES256 verify for ML-DSA-65, and
+twice for ML-DSA-87; a token verified within <code>verify_cache_ttl</code> is not verified again. Issuing
+one costs fifteen to eighteen times an ES256 token, and varies from call to call. An ML-DSA-65
+or ML-DSA-87 token is too large for a cookie, and an ML-DSA-44 one, at about 3.6 KB, leaves
+little of the 4,096 bytes a cookie may hold. The cookie carrier refuses every ML-DSA token
+(<code>authn_cookie_suite_refused</code>): issue it on routes whose clients send <code>Authorization: Bearer</code>.
+Browsers keep a classical token until opaque server-side sessions exist.</p>
+<p><strong>One app, two suites.</strong> One <code>AuthnDepsModule</code> issues one suite. To give machine clients ML-DSA
+and browsers a classical token, wire a module per audience, each with its own route and signer.
+The two merge in one registry and share the documents:</p>
+<div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">forze.application.execution</span><span class="w"> </span><span class="kn">import</span> <span class="n">DepsRegistry</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">forze_identity.authn</span><span class="w"> </span><span class="kn">import</span> <span class="n">AuthnDepsModule</span><span class="p">,</span> <span class="n">AuthnKernelConfig</span>
+
+<span class="n">machine</span> <span class="o">=</span> <span class="n">AuthnDepsModule</span><span class="p">(</span>
+    <span class="n">kernel</span><span class="o">=</span><span class="n">AuthnKernelConfig</span><span class="p">(</span><span class="n">access_token_signer</span><span class="o">=</span><span class="n">ml_dsa_signer</span><span class="p">,</span> <span class="n">refresh_token_pepper</span><span class="o">=</span><span class="n">pepper</span><span class="p">),</span>
+    <span class="n">authn</span><span class="o">=</span><span class="p">{</span><span class="s2">"machine"</span><span class="p">:</span> <span class="nb">frozenset</span><span class="p">({</span><span class="s2">"token"</span><span class="p">,</span> <span class="s2">"password"</span><span class="p">})},</span>
+    <span class="n">token_lifecycle</span><span class="o">=</span><span class="p">{</span><span class="s2">"machine"</span><span class="p">},</span>
+<span class="p">)</span>
+<span class="n">browser</span> <span class="o">=</span> <span class="n">AuthnDepsModule</span><span class="p">(</span>
+    <span class="n">kernel</span><span class="o">=</span><span class="n">AuthnKernelConfig</span><span class="p">(</span><span class="n">access_token_signer</span><span class="o">=</span><span class="n">es256_signer</span><span class="p">,</span> <span class="n">refresh_token_pepper</span><span class="o">=</span><span class="n">pepper</span><span class="p">),</span>
+    <span class="n">authn</span><span class="o">=</span><span class="p">{</span><span class="s2">"browser"</span><span class="p">:</span> <span class="nb">frozenset</span><span class="p">({</span><span class="s2">"token"</span><span class="p">,</span> <span class="s2">"password"</span><span class="p">})},</span>
+    <span class="n">token_lifecycle</span><span class="o">=</span><span class="p">{</span><span class="s2">"browser"</span><span class="p">},</span>
+<span class="p">)</span>
+<span class="n">registry</span> <span class="o">=</span> <span class="n">DepsRegistry</span><span class="o">.</span><span class="n">from_modules</span><span class="p">(</span><span class="n">machine</span><span class="p">,</span> <span class="n">browser</span><span class="p">)</span>
+</code></pre></div>
+<p>A route verifies only its own module's signers; list the other module's signer in
+<code>access_token_verifiers</code> where a route should accept both. Serve one <abbr title="JSON Web Key Set">JWKS</abbr> document over both:
+<code>jwks_document(es256_signer, ml_dsa_signer)</code>. Give every key its own <code>kid</code>: each module checks
+only its own signers, and the document refuses two different keys under one <code>kid</code>
+(<code>configuration</code>). Only one of the two modules can set
+<code>source_limit</code>, since it registers the application's own <code>SourceLimitDepKey</code>: a second one is
+refused when the registry is frozen (<code>Conflicting plain dependencies: authn_source_limit</code>), and
+the routes of the module without it have no limit per source.</p>
+<p><strong>Move an issuer to ML-DSA</strong> in four steps. Before step 1, list every relying party that reads
+your <abbr title="JSON Web Key Set">JWKS</abbr>, and check that each loads a mixed set.</p>
+<ol>
+<li><strong>Publish.</strong> Add the <code>MlDsaSigner</code> to <code>access_token_verifiers</code> on every process, and to the
+   <abbr title="JSON Web Key Set">JWKS</abbr> document beside the classical keys, while the classical signer still issues. PyJWT skips
+   an <code>AKP</code> key it cannot read and keeps verifying the classical ones, but refuses a document of
+   <code>AKP</code> keys alone, so the document keeps a classical key while such relying parties remain. A
+   relying party that refuses a mixed set is upgraded first, or reads a classical-only document
+   that a second <code>attach_jwks_route</code> serves at a path of its own.</li>
+<li><strong>Upgrade every verifier.</strong> Inside forze, an authn route's one <code>AccessTokenService</code> serves
+   HTTP, WebSocket and Socket.IO alike, and <abbr title="Model Context Protocol">MCP</abbr> takes API keys. Each relying party outside must
+   verify RFC 9964 before step 3.</li>
+<li>
+<p><strong>Issue.</strong> Make the <code>MlDsaSigner</code> the <code>access_token_signer</code>, and keep the classical signer in
+   <code>access_token_verifiers</code>:</p>
+<div class="highlight"><pre><span></span><code><span class="n">kernel</span> <span class="o">=</span> <span class="n">AuthnKernelConfig</span><span class="p">(</span>
+    <span class="n">access_token_signer</span><span class="o">=</span><span class="n">ml_dsa_signer</span><span class="p">,</span>
+    <span class="n">access_token_verifiers</span><span class="o">=</span><span class="p">(</span><span class="n">classical_signer</span><span class="p">,),</span>
+<span class="p">)</span>
+</code></pre></div>
+<p>Tokens issued before the switch verify under the classical signer until they expire:
+<code>expires_in</code> plus the 10-second leeway, 15 minutes and 10 seconds by default. A classical
+signer without a <code>kid</code> keeps verifying the tokens it issued without one.
+4. <strong>Retire.</strong> Drop the classical signer from <code>access_token_verifiers</code>, then its key from the
+   <abbr title="JSON Web Key Set">JWKS</abbr> document once no relying party needs it. Its tokens are refused from then on.</p>
+</li>
+</ol>
 <h2 id="peppers">Peppers<a class="headerlink" href="#peppers" title="Permanent link">&para;</a></h2>
 <p>Six peppers key the digests stored for the credentials the kernel mints:
 <code>refresh_token_pepper</code>, <code>invite_token_pepper</code>, <code>reset_token_pepper</code>, <code>api_key_pepper</code>,

@@ -7378,6 +7378,11 @@ field registers each port.</p>
 <a href="../../integrations/authn/">authentication</a>. The
 <a href="../../recipes/external-idp-oidc/">external IdP recipe</a> wires a third-party identity
 provider end to end.</p>
+<p>Browsers and machine clients can sit on different routes. A first-party access token signed with
+ML-DSA is several kilobytes, more than a cookie holds, so it goes to machine clients, which send
+it in an <code>Authorization</code> header. Browsers stay on classical tokens until opaque server-side
+sessions exist. Until then, a browser route and a machine route are
+<a href="../../integrations/authn/#signing-keys">two authn modules</a> in one app, each with its own signer.</p>
 <h2 id="authorization-may-they">Authorization: may they?<a class="headerlink" href="#authorization-may-they" title="Permanent link">&para;</a></h2>
 <p>Once a request carries an <code>AuthnIdentity</code>, authorization decides what it may do.
 Two questions, two ports:</p>

@@ -12216,6 +12216,9 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 <li>
 <p><strong><code>CryptoDepsModule(security_floor=N)</code> refuses a rollback to an older crypto policy.</strong> Building the module raises <code>configuration</code> (<code>core.crypto.policy_below_floor</code>) when <code>required_crypto</code>'s <code>epoch</code> is below the floor, no policy counting as <code>0</code>, in every environment; no <code>Exempt</code> lifts it. Set the floor from configuration a rollback does not revert. The default <code>0</code> refuses nothing.</p>
 </li>
+<li>
+<p><strong><code>MlDsaSigner</code> signs machine clients' access tokens with ML-DSA</strong> (implements FIPS 204) in RFC 9964's JOSE form, from an <code>MlDsaSigningKey</code> and a required <code>kid</code>. <code>jwks_document</code> publishes its <code>AKP</code> key beside classical ones, lists a key given twice once, and refuses two different keys under one <code>kid</code> (<strong>behaviour change</strong>). Browsers keep classical tokens: the cookie carrier refuses ML-DSA.</p>
+</li>
 </ul>
 <h3 id="changed">Changed<a class="headerlink" href="#changed" title="Permanent link">&para;</a></h3>
 <ul>
@@ -12223,7 +12226,7 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 <p><strong>A production posture refuses crypto test doubles as <code>crypto:synthetic:&lt;component&gt;</code>, and custom or seeded entropy at boot.</strong> <strong>Breaking:</strong> exempt <code>crypto:synthetic:crypto.kms.mock</code> and <code>crypto:synthetic:crypto.deterministic</code> in place of <code>key_management:mock</code> and <code>deterministic_cipher:mock</code>.</p>
 </li>
 <li>
-<p><strong>Every access token is parsed strictly before its signature is checked.</strong> A token that is not ASCII is refused, as is one over <code>AccessTokenConfig.max_token_bytes</code> (8,192), with a padded segment, a repeated JSON member or a header member besides <code>alg</code>, <code>typ</code> and <code>kid</code>. <strong>Breaking</strong> for such tokens minted outside forze.</p>
+<p><strong>Every access token is parsed strictly before its signature is checked.</strong> A token that is not ASCII is refused, as is one over <code>AccessTokenConfig.max_token_bytes</code> (8,192), with a padded segment, a repeated JSON member or a header member besides <code>alg</code>, <code>typ</code> and <code>kid</code>. <strong>Breaking</strong> for such tokens minted outside forze. Forze's own issuer refuses, as a configuration error, to issue a token over the cap.</p>
 </li>
 <li>
 <p><strong>An access token with an unknown <code>kid</code> gets the message every invalid token gets,</strong> "Invalid access token" rather than "Unknown signing key", and counts as a failed verify in <code>SigningStats</code>. The code stays <code>invalid_access_token</code>.</p>

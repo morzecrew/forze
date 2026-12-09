@@ -7129,6 +7129,10 @@ to <code>issue_tokens</code>. The raw JWT string is <code>issued.access.token.to
 <a href="../authn-authz-tenancy-fastapi/"><code>SecurityContextMiddleware</code></a> — fast, local
 verification with no IdP round-trip. The first-party token also carries the
 tenant, so <a href="../authn-authz-tenancy-fastapi/">tenancy and authz</a> work unchanged.</p>
+<p>Other services verify the Forze JWT from your <abbr title="JSON Web Key Set">JWKS</abbr> document once the <code>api</code> route signs with an
+asymmetric key. If it signs with ML-DSA, the document carries an <code>AKP</code> key, which a verifier
+must support to check those tokens; keep the classical keys published until every verifier
+does. The <a href="../../integrations/authn/#signing-keys">migration steps</a> give the order.</p>
 <div class="admonition note">
 <p class="admonition-title">Logout is local only</p>
 <p>Revoking a Forze refresh token ends the Forze session; it does <strong>not</strong> revoke
