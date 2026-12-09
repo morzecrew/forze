@@ -535,7 +535,9 @@ class ConfigurableSourceLimit:
 
     A deps module builds one when it is constructed and hands that one to every route's
     factory and to the dep key, so the budget is shared by every route and the application's
-    own checks, and the in-process store survives ports that are not cached.
+    own checks, and the in-process store survives ports that are not cached. Build one
+    yourself and pass it to several authn modules as their ``source_limit`` to share its
+    budget across them.
     """
 
     config: SourceLimitConfig

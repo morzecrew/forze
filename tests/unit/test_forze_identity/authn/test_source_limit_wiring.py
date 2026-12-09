@@ -39,6 +39,7 @@ from forze.application.execution import Deps, ExecutionContext
 from forze.application.execution.context import InvocationMetadata, InvocationSurface
 from forze.application.integrations.authn import (
     LOCKOUT_COUNTER_ROUTE,
+    ConfigurableSourceLimit,
     LockoutConfig,
     LoginLockoutGuard,
     SourceLimitConfig,
@@ -213,6 +214,16 @@ def test_a_route_without_a_config_is_refused(module: Any) -> None:
         module(source_limit_counter_route="authn_source_limit")
 
     assert refused.value.code == "source_limit_route_without_config"
+
+
+def test_a_route_beside_a_shared_limiter_is_refused() -> None:
+    with pytest.raises(CoreException) as refused:
+        AuthnDepsModule(
+            source_limit=ConfigurableSourceLimit(config=SourceLimitConfig()),
+            source_limit_counter_route="authn_source_limit",
+        )
+
+    assert refused.value.code == "source_limit_route_with_limiter"
 
 
 async def test_a_check_on_http_without_an_address_warns_once(

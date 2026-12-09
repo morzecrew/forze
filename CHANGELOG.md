@@ -85,6 +85,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **`CryptoDepsModule(plaintext=PlaintextAcceptance(...))` decides what every encrypting decoder does with a value that is not ciphertext.** `"tolerate"` (the default) passes and counts it; `"reject"` raises `core.crypto.plaintext_rejected` unless a dated `LegacyPlaintext` allowance names the source, such as `outbox:orders`. Caches and snapshots treat a refusal as a miss, consumers as poison; a lapsed allowance is a startup finding. Adds `forze.crypto.legacy_reads` and `forze.crypto.plaintext_rejected`, labelled by plane, and `plaintext:*` evidence. Temporal payloads and Inngest events are not governed yet.
 
+- **Two authn modules can share one source limit.** Pass the same `ConfigurableSourceLimit` as `source_limit` to each `AuthnDepsModule`: both modules' routes and the application's own checks then count one budget per source. Two modules that each build their own from a `SourceLimitConfig` still conflict.
+
 ### Changed
 
 - **Under `reject_plaintext`, a searchable value shaped like ciphertext that fails to authenticate raises `core.crypto.deterministic_auth_failed`, as it does without strict mode, and is not counted as refused plaintext.** **Breaking** for code matching `core.crypto.plaintext_rejected` on such a value.
@@ -123,6 +125,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - this release: read while `accept_v1` is on, the default;
   - the next minor: `accept_v1` defaults to `False`;
   - the release after: no longer read.
+
+- **Merging deps counts one object registered twice under a plain key once.** Two modules that register the same object no longer conflict; two distinct objects still do, however equal.
 
 ### Deprecated
 

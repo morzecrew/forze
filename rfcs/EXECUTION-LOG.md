@@ -22915,3 +22915,48 @@ Rows 8, 18 and 19 stay `OPEN`; P2 answers none of them.
 
 **Drift count: 0.** Ten entries, D-1500 to D-1509: two `discovery` (D-1503, D-1506) and eight
 `spec-gap`.
+
+---
+
+# Unit 91 · RFC 0109 row 14 — two authn modules share one source limit
+
+Branch `fix/authn-source-limit-per-module`, from `main` at `301ecd273`. Settles D-1451: two
+`AuthnDepsModule`s could not both set `source_limit`.
+
+- `AuthnDepsModule(source_limit=...)` takes a `ConfigurableSourceLimit` as well as a
+  `SourceLimitConfig`; modules given the same one share its budget;
+- merging deps keeps one object registered twice under one plain key, in one tier, as one
+  registration.
+
+## D-1600 — Two authn modules share a source limit by sharing one limiter
+
+- **Touches:** D-1450's proposed row for RFC 0109 row 14 (`OPEN`): "Only one of the modules
+  may set `source_limit` (D-1451)". D-1451's "Belongs": a limit "registered once by the
+  application for every route". The deps store's rule that two registrations of one plain key
+  with the same provenance conflict (`store.py::_has_tier_conflict`), which no RFC row states.
+- **Found:** D-1451. A source limit promises one budget per source across every route and the
+  application's own checks. A budget per module, with a flag naming the module that registers
+  `SourceLimitDepKey`, was the smaller change and was not chosen: in-process it gives a source
+  one budget per audience.
+- **Built:**
+  - `AuthnDepsModule.source_limit` takes a `ConfigurableSourceLimit` too. The module hands it to
+    its routes and registers it under `SourceLimitDepKey`, as it does one it builds from a
+    `SourceLimitConfig`. `source_limit_counter_route` beside one is refused (`configuration`,
+    `source_limit_route_with_limiter`): the limiter names its own counter route.
+  - Merging provider stores skips a plain registration of the object a store already
+    registered under that key, in the same tier, so two modules registering one limiter do not
+    conflict. Two different objects still do, equal or not. Routed registrations are
+    unchanged, so RFC 0081's "a later registration on the same key and route conflicts" holds.
+- **Evidence:** `test_one_app_two_suites.py::test_two_modules_share_one_source_limit` fails with
+  "Conflicting plain dependencies: authn_source_limit" without the store change;
+  `test_provider_store_fallback.py`: one object registered by two stores merges, two equal
+  objects conflict; `test_source_limit_wiring.py`: a limiter with a counter route is refused.
+- **Class:** `discovery` (D-1451's: only two modules side by side showed it).
+- **Action:** decided (row 14 is `OPEN`, and D-1450's row is not yet accepted).
+- **Proposed row:** amend D-1450's proposed row's last sentence: "Two modules share one source
+  limit when given the same `ConfigurableSourceLimit`; each building its own from a
+  `SourceLimitConfig` conflicts when the registry is built."
+
+## Close-out: drift total
+
+**Drift count: 0.** One entry, D-1600, `discovery`.

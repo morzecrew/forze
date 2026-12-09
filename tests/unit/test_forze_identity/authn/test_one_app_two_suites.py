@@ -11,12 +11,18 @@ from __future__ import annotations
 
 import base64
 import json
+from ipaddress import ip_address
 from typing import Any
 
 import pytest
 from cryptography.hazmat.primitives.asymmetric import ec
 
-from forze.application.contracts.authn import AccessTokenCredentials, AuthnSpec, PasswordCredentials
+from forze.application.contracts.authn import (
+    AccessTokenCredentials,
+    AuthnSpec,
+    PasswordCredentials,
+    SourceLimitDepKey,
+)
 from forze.application.contracts.authz import PrincipalRegistryDepKey
 from forze.application.contracts.counter import CounterDepKey
 from forze.application.contracts.crypto import KeyringDepKey
@@ -24,7 +30,11 @@ from forze.application.contracts.document import DocumentCommandDepKey, Document
 from forze.application.contracts.transaction import TransactionManagerDepKey
 from forze.application.execution import Deps, DepsRegistry, ExecutionContext
 from forze.application.execution.operations import run_operation
-from forze.application.integrations.authn import LockoutConfig, SourceLimitConfig
+from forze.application.integrations.authn import (
+    ConfigurableSourceLimit,
+    LockoutConfig,
+    SourceLimitConfig,
+)
 from forze.base.crypto.mldsa import MlDsaSigningKey
 from forze.base.exceptions import CoreException
 from forze_identity.authn import (
@@ -255,7 +265,7 @@ async def test_two_modules_merge_with_the_same_route_features(extra: dict[str, A
     assert _alg(await _login(ctx, BROWSER, "alice")) == "ES256"
 
 
-def test_only_one_module_sets_a_source_limit() -> None:
+def test_two_modules_with_limiters_of_their_own_conflict() -> None:
     limit = SourceLimitConfig()
 
     _registry(_module(MACHINE, ML_DSA), _module(BROWSER, ES256, source_limit=limit)).freeze()
@@ -265,3 +275,24 @@ def test_only_one_module_sets_a_source_limit() -> None:
             _module(MACHINE, ML_DSA, source_limit=limit),
             _module(BROWSER, ES256, source_limit=limit),
         ).freeze()
+
+
+async def test_two_modules_share_one_source_limit() -> None:
+    limit = ConfigurableSourceLimit(config=SourceLimitConfig(threshold=2))
+    ctx = _context(
+        _module(MACHINE, ML_DSA, source_limit=limit), _module(BROWSER, ES256, source_limit=limit)
+    )
+    wrong = PasswordCredentials(login="nobody", password="wrong")
+    codes: list[str] = []
+
+    with ctx.inv_ctx.bind_client_address(ip_address("203.0.113.7")):
+        for spec in (MACHINE, BROWSER, MACHINE):
+            try:
+                await ctx.authn.authn(spec).authenticate_with_password(wrong)
+
+            except CoreException as error:
+                codes.append(error.code)
+
+    # One budget for the source across both audiences: the third failure is over it.
+    assert codes == ["invalid_credentials", "invalid_credentials", "source_limited"]
+    assert ctx.deps.provide(SourceLimitDepKey) is limit

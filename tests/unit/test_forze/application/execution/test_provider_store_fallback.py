@@ -16,6 +16,7 @@ from forze.base.exceptions import CoreException
 _A = DepKey[str]("a")
 _B = DepKey[str]("b")
 _R = DepKey[str]("r")
+_O = DepKey[object]("o")
 
 # ....................... #
 
@@ -73,6 +74,17 @@ class TestPlainOverPlain:
     def test_two_real_plain_still_conflict(self) -> None:
         with pytest.raises(CoreException, match="Conflicting plain dependencies: a"):
             Deps.merge(_real_plain("one"), _real_plain("two"))
+
+    def test_one_object_registered_by_two_stores_is_one_registration(self) -> None:
+        shared = object()
+
+        for store in _merged_both_ways(Deps.plain({_O: shared}), Deps.plain({_O: shared})):
+            assert store.get_provider(_O) is shared
+            assert store.fallback_report().empty
+
+    def test_two_equal_objects_still_conflict(self) -> None:
+        with pytest.raises(CoreException, match="Conflicting plain dependencies: o"):
+            Deps.merge(Deps.plain({_O: ["same"]}), Deps.plain({_O: ["same"]}))
 
     def test_two_fallback_plain_still_conflict(self) -> None:
         # Two fallback environments in one context is a wiring bug, not a resolution question.

@@ -510,7 +510,9 @@ class ProviderStore:
         always has — production wiring keeps its fail-loud guarantee, and two fallback
         environments in one context is still a bug. Overlap between a fallback and a real
         registration resolves in favor of the real one (see :attr:`fallback_plain`), which
-        is what lets one context combine a mock with real backend modules.
+        is what lets one context combine a mock with real backend modules. One object that two
+        stores register under one plain key, in one tier, is one registration and no overlap;
+        two objects conflict however equal they are.
 
         Provenance, not argument position, decides: merging the same stores in any order
         yields the same result, and the same errors.
@@ -544,9 +546,13 @@ class ProviderStore:
             shadowed.update(dict.fromkeys(store.shadowed_fallbacks))
 
             for key, dep in store.plain_deps.items():
-                plain_entries.setdefault(key, []).append(
-                    _Entry(dep=dep, fallback=key in store.fallback_plain, origin=origin)
-                )
+                fallback = key in store.fallback_plain
+                entries = plain_entries.setdefault(key, [])
+
+                # One object registered twice in one tier is one registration: either resolves
+                # alike, so it is no conflict (two modules handed one shared limiter, say).
+                if not any(held.dep is dep and held.fallback == fallback for held in entries):
+                    entries.append(_Entry(dep=dep, fallback=fallback, origin=origin))
 
             for key, routes in store.routed_deps.items():
                 marked = store.fallback_routes.get(key) or frozenset()

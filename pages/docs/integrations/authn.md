@@ -1449,10 +1449,21 @@ A route verifies only its own module's signers; list the other module's signer i
 `access_token_verifiers` where a route should accept both. Serve one JWKS document over both:
 `jwks_document(es256_signer, ml_dsa_signer)`. Give every key its own `kid`: each module checks
 only its own signers, and the document refuses two different keys under one `kid`
-(`configuration`). Only one of the two modules can set
-`source_limit`, since it registers the application's own `SourceLimitDepKey`: a second one is
-refused when the registry is frozen (`Conflicting plain dependencies: authn_source_limit`), and
-the routes of the module without it have no limit per source.
+(`configuration`). To limit failed checks per source on both, build one limiter and give it
+to each module, so a source has one budget across both audiences and the application's own
+checks:
+
+```python
+from forze.application.integrations.authn import ConfigurableSourceLimit, SourceLimitConfig
+
+limit = ConfigurableSourceLimit(config=SourceLimitConfig(), counter_route="authn_source_limit")
+machine = AuthnDepsModule(..., source_limit=limit)
+browser = AuthnDepsModule(..., source_limit=limit)
+```
+
+Each module registers it as the application's `SourceLimitDepKey`, and the registry keeps it
+once. Two modules given a `SourceLimitConfig` each build their own limiter and are refused when
+the registry is frozen (`Conflicting plain dependencies: authn_source_limit`).
 
 **Move an issuer to ML-DSA** in four steps. Before step 1, list every relying party that reads
 your JWKS, and check that each loads a mixed set.
