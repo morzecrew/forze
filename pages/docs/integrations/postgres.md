@@ -154,8 +154,10 @@ go unchecked and each bound route is a finding (see the rules below). Passing on
 bound route the inventory leaves out, such as a counter or an idempotency route. To check the
 tables without adopting the inventory, give the registry to `PostgresLifecycleModule` only. It
 must catalogue every document route the deps module binds: `forze_identity.spec_contributions()`
-catalogues the identity ones, and your own specs merge in. The module opens the pool too, so it
-replaces a `postgres_lifecycle_step` of your own:
+catalogues the identity ones, and your own specs merge in. If you bind second-factor or passkey
+routes, pass `second_factors=True` or `webauthn=True` too: without them it leaves those routes
+out, and startup is refused with `postgres_schema_spec_uncatalogued`. The module opens the pool
+too, so it replaces a `postgres_lifecycle_step` of your own:
 
 ```python
 import forze_identity

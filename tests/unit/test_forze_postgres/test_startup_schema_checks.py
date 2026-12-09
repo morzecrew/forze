@@ -24,7 +24,13 @@ from forze.application.execution import runtime as runtime_module
 from forze.application.execution.lifecycle import FrozenLifecyclePlan, LifecyclePlan
 from forze.base.exceptions import CoreException, exc
 from forze_identity import spec_contributions
-from forze_identity.authn.application.specs import api_key_account_spec
+from forze_identity.authn.application.specs import (
+    api_key_account_spec,
+    challenge_spec,
+    recovery_code_set_spec,
+    totp_credential_spec,
+    webauthn_credential_spec,
+)
 from forze_identity.authz.application.specs import principal_role_binding_spec
 from forze_kits.integrations.audit.record import AuditRecord, audit_record_spec
 from forze_postgres.execution.deps import PostgresDepsModule
@@ -114,7 +120,8 @@ _UNVALIDATED = "not validated at startup; wire PostgresLifecycleModule(documents
 _NO_REGISTRY = (
     "not validated at startup: the runtime has no spec registry; wire "
     "PostgresLifecycleModule(documents=, specs=), which reconciles no inventory, with specs "
-    "cataloguing every bound route (forze_identity.spec_contributions() for the identity routes)"
+    "cataloguing every bound route (forze_identity.spec_contributions() for the identity routes, "
+    "with second_factors=True or webauthn=True if you bind second-factor or passkey routes)"
 )
 _PARTITIONED = (
     "not validated at startup: the introspector is partitioned, so only an Exempt accepts it"
@@ -295,10 +302,16 @@ class TestAClientOpenedOutsideThePlan:
         } in findings
 
 
-def _identity_deps() -> PostgresDepsModule:
-    route = str(principal_role_binding_spec.name)
+def _identity_deps(*specs: Any) -> PostgresDepsModule:
+    routes = [str(spec.name) for spec in specs or (principal_role_binding_spec,)]
 
-    return PostgresDepsModule(client=MagicMock(), rw_documents={route: _config(route)})
+    return PostgresDepsModule(
+        client=MagicMock(), rw_documents={route: _config(route) for route in routes}
+    )
+
+
+# The identity routes spec_contributions() catalogues only behind a flag.
+_OPT_IN = (challenge_spec, totp_credential_spec, recovery_code_set_spec, webauthn_credential_spec)
 
 
 class TestAnIdentityRouteWithoutASpecRegistry:
@@ -318,9 +331,38 @@ class TestAnIdentityRouteWithoutASpecRegistry:
         assert warned == f"  - postgres_document:authz_principal_role_bindings: {_NO_REGISTRY}"
         assert "PostgresLifecycleModule(documents=, specs=)" in warned
         assert "forze_identity.spec_contributions()" in warned
+        assert "second_factors=True" in warned
+        assert "webauthn=True" in warned
 
-    def test_the_fix_it_names_checks_it_without_an_inventory(self) -> None:
-        deps = _identity_deps()
+    def test_the_fix_without_the_opt_in_flags_is_refused_over_their_routes(self) -> None:
+        deps = _identity_deps(principal_role_binding_spec, *_OPT_IN)
+
+        with pytest.raises(CoreException) as caught:
+            build_runtime(
+                deps,
+                lifecycle_modules=PostgresLifecycleModule(
+                    client=deps.client,
+                    dsn="postgresql://x",
+                    documents=deps,
+                    specs=spec_contributions(),
+                ),
+            )
+
+        assert caught.value.code == "postgres_schema_spec_uncatalogued"
+        assert caught.value.details["routes"] == sorted(str(s.name) for s in _OPT_IN)  # type: ignore[index]
+
+    @pytest.mark.parametrize(
+        ("specs", "flags"),
+        [
+            ((principal_role_binding_spec,), {}),
+            ((principal_role_binding_spec, *_OPT_IN), {"second_factors": True, "webauthn": True}),
+        ],
+        ids=["default", "opt-in"],
+    )
+    def test_the_fix_it_names_checks_it_without_an_inventory(
+        self, specs: tuple[Any, ...], flags: dict[str, bool]
+    ) -> None:
+        deps = _identity_deps(*specs)
 
         runtime = build_runtime(
             deps,
@@ -328,14 +370,14 @@ class TestAnIdentityRouteWithoutASpecRegistry:
                 client=deps.client,
                 dsn="postgresql://x",
                 documents=deps,
-                specs=spec_contributions(),
+                specs=spec_contributions(**flags),
             ),
             posture=_production(),
         )
 
         assert runtime.spec_registry is None
         assert runtime.lifecycle.graph.steps["postgres_document_schema_validate"].covers == {
-            "postgres_document:authz_principal_role_bindings"
+            f"postgres_document:{spec.name}" for spec in specs
         }
 
 

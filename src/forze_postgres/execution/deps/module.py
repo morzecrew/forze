@@ -193,7 +193,8 @@ _UNVALIDATED = "not validated at startup; wire PostgresLifecycleModule(documents
 _UNVALIDATED_NO_REGISTRY = (
     "not validated at startup: the runtime has no spec registry; wire "
     "PostgresLifecycleModule(documents=, specs=), which reconciles no inventory, with specs "
-    "cataloguing every bound route (forze_identity.spec_contributions() for the identity routes)"
+    "cataloguing every bound route (forze_identity.spec_contributions() for the identity routes, "
+    "with second_factors=True or webauthn=True if you bind second-factor or passkey routes)"
 )
 _UNVALIDATED_PARTITIONED = (
     "not validated at startup: the introspector is partitioned, so only an Exempt accepts it"
