@@ -12,6 +12,7 @@ Two rules, read from the code rather than from a list a new decoder could miss:
 from __future__ import annotations
 
 import ast
+from collections.abc import Mapping
 from functools import cache
 from pathlib import Path
 from typing import Final
@@ -57,30 +58,47 @@ def _modules() -> tuple[tuple[str, ast.Module], ...]:
     )
 
 
-def _called(node: ast.Call) -> str | None:
+@cache
+def _aliases(tree: ast.Module) -> dict[str, str]:
+    """Each name *tree* binds with ``import ... as`` or ``from ... import ... as``, to the name it
+    imports: ``decrypt(...)`` after ``from m import decrypt_payload as decrypt`` calls a decoder."""
+
+    return {
+        alias.asname: alias.name.rpartition(".")[2]
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Import | ast.ImportFrom)
+        for alias in node.names
+        if alias.asname is not None
+    }
+
+
+def _called(node: ast.Call, aliases: Mapping[str, str]) -> str | None:
     func = node.func
 
     if isinstance(func, ast.Subscript):  # DocumentCache[R](...)
         func = func.value
 
     if isinstance(func, ast.Name):
-        return func.id
+        return aliases.get(func.id, func.id)
 
     return func.attr if isinstance(func, ast.Attribute) else None
 
 
 @cache
-def _takes_a_gate() -> frozenset[str]:
+def _takes_a_gate(modules: tuple[tuple[str, ast.Module], ...] | None = None) -> frozenset[str]:
     """Names of the classes with an ``accept: PlaintextGate`` field, their subclasses, and the
-    functions with an ``accept`` parameter of that type."""
+    functions with an ``accept`` parameter of that type, in *modules* (default: ``src/``)."""
 
     takers: set[str] = set()
     bases: dict[str, set[str]] = {}
 
-    for _, tree in _modules():
+    for _, tree in _modules() if modules is None else modules:
+        aliases = _aliases(tree)
+
         for node in ast.walk(tree):
             if isinstance(node, ast.ClassDef):
-                bases[node.name] = {ast.unparse(b).split("[")[0] for b in node.bases}
+                named = (ast.unparse(b).split("[")[0] for b in node.bases)
+                bases[node.name] = {aliases.get(name, name) for name in named}
 
                 if any(
                     isinstance(item, ast.AnnAssign)
@@ -120,6 +138,19 @@ def _passes_its_gate(call: ast.Call) -> bool:
     return any(k.arg == "accept" for k in call.keywords)
 
 
+def _ungated_calls(
+    modules: tuple[tuple[str, ast.Module], ...], takers: frozenset[str]
+) -> list[str]:
+    return [
+        f"{path}:{node.lineno} {name}"
+        for path, tree in modules
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and (name := _called(node, _aliases(tree))) in takers
+        and not _passes_its_gate(node)
+    ]
+
+
 # ....................... #
 
 
@@ -131,6 +162,31 @@ def test_a_double_star_expansion_does_not_count_as_passing_the_gate() -> None:
 
     assert isinstance(named, ast.Call) and _passes_its_gate(named)
     assert isinstance(spread, ast.Call) and not _passes_its_gate(spread)
+
+
+def test_an_aliased_import_is_read_as_the_name_it_imports() -> None:
+    modules = tuple(
+        (path, ast.parse(source))
+        for path, source in (
+            ("cache.py", "class Cache:\n    accept: PlaintextGate\n"),
+            ("payload.py", "def decrypt_payload(raw, *, accept: PlaintextGate): ...\n"),
+            (
+                "use.py",
+                (
+                    "from cache import Cache as Base\n"
+                    "from payload import decrypt_payload as decrypt\n"
+                    "class Mine(Base): ...\n"
+                    "Mine()\n"
+                    "decrypt(raw)\n"
+                ),
+            ),
+        )
+    )
+
+    assert _ungated_calls(modules, _takes_a_gate(modules)) == [
+        "use.py:4 Mine",
+        "use.py:5 decrypt_payload",
+    ]
 
 
 def test_the_census_reads_the_decoders_it_is_about() -> None:
@@ -154,17 +210,7 @@ def test_the_census_reads_the_decoders_it_is_about() -> None:
 
 
 def test_every_call_to_a_decoder_passes_its_gate() -> None:
-    takers = _takes_a_gate()
-    missing = [
-        f"{path}:{node.lineno} {name}"
-        for path, tree in _modules()
-        for node in ast.walk(tree)
-        if isinstance(node, ast.Call)
-        and (name := _called(node)) in takers
-        and not _passes_its_gate(node)
-    ]
-
-    assert missing == []
+    assert _ungated_calls(_modules(), _takes_a_gate()) == []
 
 
 def test_every_module_that_recognizes_ciphertext_consults_a_gate() -> None:
@@ -177,7 +223,8 @@ def test_every_module_that_recognizes_ciphertext_consults_a_gate() -> None:
             if isinstance(n, ast.Name | ast.Attribute)
         }
         recognizes = any(
-            isinstance(n, ast.Call) and _called(n) in _RECOGNIZERS for n in ast.walk(tree)
+            isinstance(n, ast.Call) and _called(n, _aliases(tree)) in _RECOGNIZERS
+            for n in ast.walk(tree)
         )
 
         if recognizes and not names & _GATE_USES and path not in _NOT_A_DECODER:
@@ -190,7 +237,10 @@ def test_the_list_of_modules_that_are_not_decoders_holds_no_stale_entry() -> Non
     recognizing = {
         path
         for path, tree in _modules()
-        if any(isinstance(n, ast.Call) and _called(n) in _RECOGNIZERS for n in ast.walk(tree))
+        if any(
+            isinstance(n, ast.Call) and _called(n, _aliases(tree)) in _RECOGNIZERS
+            for n in ast.walk(tree)
+        )
     }
 
     assert set(_NOT_A_DECODER) <= recognizing
