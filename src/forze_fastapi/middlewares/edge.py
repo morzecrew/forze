@@ -19,9 +19,9 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from forze.base.exceptions import CoreException, ExceptionKind, exc
 from forze.base.logging import Logger
+from forze.base.primitives import str_frozenset, str_tuple
 from forze.base.validators import require_bool_flags
 
-from .._converters import str_frozenset, str_tuple
 from ..exceptions import build_core_exception_response
 from ..security.value_objects import (
     _DEFAULT_PORTS,  # pyright: ignore[reportPrivateUsage]
