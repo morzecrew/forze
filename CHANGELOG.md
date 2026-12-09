@@ -126,6 +126,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **A provider registered in built `Deps` adds its startup steps and checks.** `build_runtime(deps=...)` collects each registered provider that implements `LifecycleContributor`, as it collects deps modules, where built `Deps` used to add none. An object that is both a module and its own provider counts once.
 
+- **A Postgres document route left unchecked for want of a spec registry names the fix in its startup finding:** wire `PostgresLifecycleModule(documents=, specs=)`, which reconciles no inventory, with `forze_identity.spec_contributions()` cataloguing the identity routes.
+
 ### Deprecated
 
 - **An `Aead` outside the suite catalogue is deprecated.** A keyring or `EnvelopeCipher` built over one keeps opening only its own values and logs a warning; a later release refuses it at wiring. Wire `AesGcmAead` or `ChaCha20Poly1305Aead`.

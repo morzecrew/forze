@@ -514,5 +514,8 @@ over your own registry, `local_identity_deps`'s config gate where no authz store
 that reads `authz_policy_principals`, and authn binds an authz document the selection does not
 catalogue, which the inventory check will tell you about.
 
+On Postgres, the same contributions check the identity tables at startup without an
+inventory: see [Schema checks at startup](../integrations/postgres.md#schema-checks-at-startup).
+
 Identity settles *who* the caller is; scoping *which data* they may reach is
 [Multi-tenancy](multi-tenancy.md).

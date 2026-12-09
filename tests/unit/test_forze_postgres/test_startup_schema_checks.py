@@ -20,8 +20,10 @@ from forze.application.execution import (
     ProductionPosture,
     build_runtime,
 )
+from forze.application.execution import runtime as runtime_module
 from forze.application.execution.lifecycle import FrozenLifecyclePlan, LifecyclePlan
 from forze.base.exceptions import CoreException, exc
+from forze_identity import spec_contributions
 from forze_identity.authn.application.specs import api_key_account_spec
 from forze_identity.authz.application.specs import principal_role_binding_spec
 from forze_kits.integrations.audit.record import AuditRecord, audit_record_spec
@@ -36,6 +38,7 @@ from forze_postgres.execution.lifecycle import (
     PostgresDocumentSchemaValidationHook,
     PostgresLifecycleModule,
     postgres_document_schema_specs,
+    postgres_lifecycle_step,
 )
 from forze_postgres.execution.lifecycle.document_schema import FRAMEWORK_DOCUMENT_SCHEMA_STEP
 from forze_postgres.kernel.catalog.introspect import PostgresIntrospector, PostgresType
@@ -108,7 +111,11 @@ def _plan(*steps: LifecycleStep) -> FrozenLifecyclePlan:
 
 # The rules the integration page tabulates, one per cause.
 _UNVALIDATED = "not validated at startup; wire PostgresLifecycleModule(documents=, specs=)"
-_NO_REGISTRY = "not validated at startup: the runtime has no spec registry"
+_NO_REGISTRY = (
+    "not validated at startup: the runtime has no spec registry; wire "
+    "PostgresLifecycleModule(documents=, specs=), which reconciles no inventory, with specs "
+    "cataloguing every bound route (forze_identity.spec_contributions() for the identity routes)"
+)
 _PARTITIONED = (
     "not validated at startup: the introspector is partitioned, so only an Exempt accepts it"
 )
@@ -286,6 +293,50 @@ class TestAClientOpenedOutsideThePlan:
             "target": "postgres_document:grants",
             "rule": _NO_CLIENT,
         } in findings
+
+
+def _identity_deps() -> PostgresDepsModule:
+    route = str(principal_role_binding_spec.name)
+
+    return PostgresDepsModule(client=MagicMock(), rw_documents={route: _config(route)})
+
+
+class TestAnIdentityRouteWithoutASpecRegistry:
+    def test_it_goes_unchecked_and_the_warning_names_the_fix(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        spy = MagicMock()
+        monkeypatch.setattr(runtime_module, "logger", spy)
+
+        runtime = build_runtime(
+            _identity_deps(), lifecycle_steps=postgres_lifecycle_step(dsn="postgresql://x")
+        )
+
+        assert FRAMEWORK_DOCUMENT_SCHEMA_STEP not in runtime.lifecycle.graph.steps
+        spy.warning.assert_called_once()
+        warned = spy.warning.call_args.args[2]
+        assert warned == f"  - postgres_document:authz_principal_role_bindings: {_NO_REGISTRY}"
+        assert "PostgresLifecycleModule(documents=, specs=)" in warned
+        assert "forze_identity.spec_contributions()" in warned
+
+    def test_the_fix_it_names_checks_it_without_an_inventory(self) -> None:
+        deps = _identity_deps()
+
+        runtime = build_runtime(
+            deps,
+            lifecycle_modules=PostgresLifecycleModule(
+                client=deps.client,
+                dsn="postgresql://x",
+                documents=deps,
+                specs=spec_contributions(),
+            ),
+            posture=_production(),
+        )
+
+        assert runtime.spec_registry is None
+        assert runtime.lifecycle.graph.steps["postgres_document_schema_validate"].covers == {
+            "postgres_document:authz_principal_role_bindings"
+        }
 
 
 class TestOneCheckAfterTheMigrations:
