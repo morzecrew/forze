@@ -160,6 +160,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Analytics ingest of a row of another model is sealed under `reject_plaintext`,** instead of refused as plaintext before it is sealed.
 
+- **A failed tick of a `periodic_lifecycle_step` loop is logged at ERROR, not CRITICAL;** the loop runs the next tick as before.
+
 ### Security
 
 - **`LocalAsymmetricSigner` refuses an RSA key under 2048 bits,** raising `configuration` when it is built.

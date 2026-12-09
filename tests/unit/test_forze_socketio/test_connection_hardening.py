@@ -7,6 +7,7 @@ import io
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any, cast
+from unittest.mock import MagicMock, patch
 from uuid import UUID
 
 from engineio.async_socket import AsyncSocket
@@ -145,15 +146,21 @@ async def test_periodic_startup_ticks_and_survives_errors() -> None:
         SimpleNamespace(drainables=SimpleNamespace(register=registered.append)),
     )
 
-    await startup(ctx)
-    for _ in range(200):
-        await asyncio.sleep(0.005)
-        if calls["n"] >= 3:
-            break
+    logger_mock = MagicMock()
 
-    await _PeriodicShutdown(startup=startup)(ctx)
+    with patch("forze.application.execution.background.periodic.logger", logger_mock):
+        await startup(ctx)
+        for _ in range(200):
+            await asyncio.sleep(0.005)
+            if calls["n"] >= 3:
+                break
+
+        await _PeriodicShutdown(startup=startup)(ctx)
 
     assert calls["n"] >= 3  # survived the first failing tick and kept going
+    # The loop recovers from a bad tick — ERROR, not the CRITICAL reserved for a stopped loop.
+    logger_mock.error.assert_called_once()
+    logger_mock.critical.assert_not_called()
     # Drain-registered and stopped between ticks — cleanly, not cancelled mid-work.
     assert registered == [startup]
     task = startup.task

@@ -100,7 +100,7 @@ class _PeriodicStartup(LifecycleHook):
                 raise
 
             except Exception:
-                logger.critical("Periodic loop %s tick failed", self.name, exc_info=True)
+                logger.error("Periodic loop %s tick failed", self.name, exc_info=True)
 
             if await self.control.sleep_or_stop(delay):
                 return
