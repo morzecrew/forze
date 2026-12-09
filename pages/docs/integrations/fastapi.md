@@ -1137,6 +1137,7 @@ runs them. The surface, at a glance:
 | `InvocationMetadataMiddleware` / `SecurityContextMiddleware` | bind per-request context, identity, and tenant |
 | `EdgeGuardMiddleware` / `SecureHeaders` | refuse a request for a host the app does not serve, an unsafe one from an origin it does not accept, and a body over its route's cap; security headers on every response |
 | `CustomHeadersMiddleware` / `LoggingMiddleware` | inject response headers; sampled, probe-excluded access logs |
+| `FASTAPI_LOGGER_NAMES` | the package's `fastapi.*` logger names, for [`bootstrap_logging`](../running-in-prod/observability.md#configure-logging-in-one-call) |
 | `register_exception_handlers` / `ErrorRendering` | map a `CoreException` to an HTTP response by kind; optionally as RFC 9457 problem documents, with a status per error code |
 | `attach_readiness_route` | a drain-aware `GET /readyz` probe, optionally sweeping dependency `health()` |
 | `attach_metrics_route` / `MetricsSnapshots` / `worker_metrics_reader` | a Prometheus `GET /metrics` pull endpoint; with snapshots, one scrape for every worker of a pre-fork group |
