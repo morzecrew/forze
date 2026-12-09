@@ -21647,9 +21647,11 @@ refusal, and two declaration checks. Each now has a test.
   - `test_plaintext_acceptance_census.py` reads `src/` rather than a list: every call to a
     callable with an `accept: PlaintextGate` (subclasses included) passes `accept=`; every
     module calling `is_envelope`, `is_chunked_envelope`, `is_encrypted_payload` or
-    `looks_encrypted_body` consults a gate or is listed with its reason (the recognizers' own
-    module, the census, sealed series, and three transport codecs that pass a wrapper through to
-    the consumer).
+    `looks_encrypted_body` names a gate (`accept`, `plaintext_gate` or `PlaintextGate`) or is
+    listed with its reason (the recognizers' own module, the census, sealed series, and three
+    transport codecs that pass a wrapper through to the consumer). It reads names, not values:
+    a call passing `accept=TOLERATE` satisfies it. It catches a decoder added without a gate,
+    and does not show that a decoder applies its source's gate.
   - RFC 0105's hooks count beside the decoders; the gate sits on their plaintext branch. Both
     read the same recognizers, which is the classification shared; `classify()` itself was not
     reused, since it labels a read for counting, not a branch. Its counts are unchanged.

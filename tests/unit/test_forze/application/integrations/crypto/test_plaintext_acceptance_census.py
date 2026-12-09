@@ -1,12 +1,15 @@
-"""Census: every encrypting decoder in ``src/`` is handed its source's gate.
+"""Census: every encrypting decoder in ``src/`` is handed a gate.
 
 Two rules, read from the code rather than from a list a new decoder could miss:
 
 - every call to a callable that takes a ``PlaintextGate`` (``accept``) passes ``accept=``, so
   no decoder in the repository falls back to the inert default;
 - every module that tells ciphertext from plaintext (``is_envelope``, ``is_chunked_envelope``,
-  ``is_encrypted_payload``, ``looks_encrypted_body``) either consults a gate or is listed in
+  ``is_encrypted_payload``, ``looks_encrypted_body``) either names a gate or is listed in
   :data:`_NOT_A_DECODER` with the reason it needs no gate, or is not gated yet.
+
+Both read names, not values: ``accept=TOLERATE`` satisfies them. They catch a decoder added
+without a gate, not one handed the wrong gate.
 """
 
 from __future__ import annotations
