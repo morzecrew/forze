@@ -581,6 +581,7 @@ URL from a `RedisSettings.dsn`; this package cannot import `forze_redis` itself.
 
 ## Notes
 
+- **Transport floor.** The Redis backplane is judged from its URL each time it connects; [Socket.IO backplane](../running-in-prod/transport-security.md#socketio-backplane) lists what passes.
 - The registry must be **frozen** (`OperationRegistry(...).freeze()`), same as
   any transport.
 - `operation_resolver` is the registry's own `resolve` — its signature is

@@ -21147,6 +21147,274 @@ names, as §5 says.
 The maintainer accepted every row proposed by Unit 83 on 2026-12-08. They are RFC 0115 rows 10
 to 12, for D-1200, D-1201 and D-1203; row 12 amends row 4. D-1202 proposed no row.
 
+---
+
+# Unit 84 · RFC 0100 P2 — the strict presets (#1143)
+
+Branch `feature/rfc0100-p2`, from `main` at `902889855`. This is §12's P2, one PR:
+
+- `PQ_STANDARD`, `PQ_HIGH` and `PQ_DIVERSE` (`assurance.py`), each the column of §5.5's table, in
+  `enforce` mode, under `pq-standard/1`, `pq-high/1` and `pq-diverse/1`;
+- `CryptoPolicy.reporting()`, the same policy in `report` mode;
+- row 57's choice, `CryptoRequirement.required_parameters`, and the strict `mac` requirement built
+  on it (D-1250);
+- a snapshot per preset, and the preset behaviours through `assess`, `check_wiring` and
+  `build_runtime`;
+- the adoption docs: the posture page's path `COMPATIBLE` → `PQ_STANDARD.reporting()` →
+  `PQ_STANDARD` and the preset table, which D-846 left for this phase; a paragraph each on the
+  authn and KMS pages; the glossary's preset entry; one CHANGELOG `Added` line.
+
+No default changes: `required_crypto` stays `None` and `COMPATIBLE` is unchanged, so this is not a
+breaking change. `REPORTED_PURPOSES` stays `{kem}` (row 36, D-935). The `OPEN` rows 30, 34 and 35
+are not settled: no preset is a default, none requires `transport.auth`, and `secp256r1mlkem768`
+is in no preset. Nothing of RFC 0108 is imported or anticipated (D-1252). `ensure_evidence`
+gains no caller and its counter stays unbuilt (row 59).
+
+`assess` runs once per freeze, and `ensure_evidence`, the other caller of `_judge`, has no caller
+yet, so no request path changes. The new check is one loop over an empty mapping for every
+requirement but a strict `mac`. Measured anyway against `main` (`902889855`) on Python 3.14.8:
+`assess(COMPATIBLE, …)` over the two keyring records and a local key backend's (nine judgements),
+median of 15 rounds of 2,000 calls after 3 warm-up rounds, branch and `main` alternating, one
+process each, on a machine other builds were using:
+
+| Run | branch | `main` |
+|---|---|---|
+| 1 | 10.73 µs | 10.03 µs |
+| 2 | 10.28 µs | 10.12 µs |
+| 3 | 10.74 µs | 10.66 µs |
+| 4 | 11.30 µs | 10.26 µs |
+
+The branch is up to about 1 µs slower per freeze; the spread between runs of one tree is of the
+same size.
+
+Fourteen deliberate breaks were each applied to the committed source, checked to have applied, run
+against the three test modules, and restored with `git checkout --`: the parameter loop removed;
+an unreported parameter read as a mismatch; a number and its text compared as equal; the `kid`
+value drifting; `shared_with` dropped from `mac`; `reporting()` returning the policy unchanged;
+`reporting()` renaming the policy; the standard and the high `transport.kex` each accepting
+configured evidence; `aead_storage.plaintext` dropped from `PQ_STANDARD`; `PQ_HIGH`'s `key_wrap`
+accepting software custody; `signature.root` losing its scope; `PQ_HIGH` permitting
+`secp256r1mlkem768`; `PQ_STANDARD` in report mode. Each failed a test. Run again with the four
+snapshot tests deselected, thirteen still failed a behaviour test. The fourteenth, `signature.root`
+without its scope, survived: every signature record in the tests was a root's. A signer on another
+class of path now reads `no_reporter` under the root clause
+(`TestStrictPresets::test_only_the_diverse_preset_asks_a_root_for_two_families`), and the break
+fails it. The two `mac` breaks also fail the authn module's tests, which bind the preset's
+parameter names to the reporter's.
+
+**Drift count: 0.** Seven entries, D-1250 to D-1256: six `spec-gap` and one `discovery`. No
+`LOCKED` row is departed from.
+
+## D-1250 — Row 57: a requirement on parameters, not a property per fact
+
+- **Touches:** row 57 (`ASSUMED`): a strict preset judges a reported fact that is not a property,
+  "either through a property per fact … or through a requirement on parameters"; §5.4's step 7;
+  row 47 (`ASSUMED`): every mapping field is a private read-only copy; RFC 0110 row 2 (`ASSUMED`),
+  §5.8 and rows 26, 28 and 30; D-934.
+- **Built:**
+  - `CryptoRequirement.required_parameters: Mapping[str, int | str]`, empty by default and copied
+    with `MappingConverter.frozen`. Step 7 checks it after each judged descriptor's parameters: a
+    record that reports a named parameter with another value fails `parameter_mismatch`. A record
+    that does not report it is not judged on it, as a descriptor's parameter judges only a record
+    that reports the same key. Values compare exactly: `2` and `"2"` differ.
+  - The strict `mac` requirement asks `active_pepper: named`, `shared_with: none` and `kid: set`
+    beside `key_256`. One requirement covers the pepper rings and the HMAC token signers, which
+    report different facts: a pepper has no `kid` and a signer no pepper. Their component names
+    share no prefix that would split them into two requirements.
+  - The field is left out of the generated hash and kept in equality, so a requirement and a
+    policy stay hashable, as they were before the field.
+  - A property per fact was not chosen. These are facts about one deployment's keys, not about a
+    construction, which is what a `CryptoProperty` names; they would add members to a closed
+    enum in `forze.base`; and the identity plane would have to report each again as a property.
+    It reports them as parameters already (RFC 0110 rows 26, 28 and 30). A mismatch is a `fail`,
+    which RFC 0110 §5.8 asks for ("Secrets shared across purposes become a strict-preset fail").
+- **Evidence:** `test_assurance.py::TestAssessment::test_a_required_parameter_judges_only_the_records_that_report_it`,
+  `::TestStrictPresets::test_a_mac_fact_that_is_not_a_property_fails` (three cases),
+  `::test_a_named_single_purpose_mac_passes`, `::TestLimitations::test_a_limitation_never_lifts_a_fail`
+  (the `kid` case), `::TestConstruction::test_requirements_and_presets_stay_hashable`;
+  `test_crypto_evidence.py::test_the_strict_presets_fail_each_fact_reported_as_a_parameter` (an
+  unnamed pepper, a secret in two rings, a kid-less HS256 issuer, each over a kernel that
+  otherwise passes) and `::test_the_strict_presets_pass_named_single_purpose_secrets`.
+- **Class:** `spec-gap`: row 57 left the shape to this phase.
+- **Proposed row:** 57 amendment `ASSUMED`: "A strict preset judges such facts through
+  `CryptoRequirement.required_parameters`, a mapping of parameter to the value a record must
+  report. A record that reports a named parameter with another value fails `parameter_mismatch`,
+  checked after the judged suites' parameters; a record that does not report it is not judged on
+  it; values compare exactly. The field stays out of the hash. The strict `mac` requirement asks
+  `active_pepper: named`, `shared_with: none` and `kid: set`. Amends §5.4's `CryptoRequirement`
+  and step 7."
+
+## D-1251 — An enforcing strict preset refuses a purpose nothing reports, `transport.kex` included
+
+- **Touches:** row 36 (`ASSUMED`) and row 40: a requirement nothing matches is `unknown`/`no_reporter`
+  outside `REPORTED_PURPOSES`; §5.5 ("until every framework component of that purpose reports, a
+  requirement on it reads `unknown`/`no_reporter`"); §5.6 (enforce mode escalates each `fail` and
+  `unknown`, `no_reporter` as `crypto:{requirement}`); §9 ("Honest, and an `Exempt` per target
+  until the reporter ships"); RFC 0098 row 8 ("strict presets refuse `unknown`"); row 59; D-844,
+  which left whether a strict preset refuses a deployment with no deterministic root to this
+  phase.
+- **Built:** no change to matching or escalation. Each strict preset carries every row of its
+  §5.5 column, and `REPORTED_PURPOSES` stays `{kem}`. Under an enforcing strict preset a
+  requirement no record matches reads `unknown`/`no_reporter` and is refused as
+  `crypto:<requirement>` unless an `Exempt` names it; `kem` alone reads `not_applicable`. A keyring
+  over local keys sees eight such targets under `PQ_STANDARD`: `aead_storage.plaintext`,
+  `bearer_secret`, `commitment`, `deterministic` (no root), `mac`, `password_hash`, `signature`
+  and `transport.kex`. `reporting()` logs them before enforcing, and the posture page lists them.
+  - `signature` and `commitment` have no reporter in this release, and no component is named
+    `plaintext:`.
+  - **Found while building:** `transport.kex` cannot be met at boot in this release. A leg records
+    its negotiated group into the ledger once it connects, after the registry froze, and the
+    freeze polls only `crypto_evidence()`. `ensure_evidence`, which would judge the ledger's
+    record at the point of use, has no caller until RFC 0112 P2 (row 59). An enforcing strict
+    preset therefore needs `Exempt(target="crypto:transport.kex")` until then.
+  - Not built: a strict preset that lets a purpose nothing reports pass, by escalating
+    `no_reporter` only in report mode or by leaving such requirements out. The first lets a
+    deployment that signs tokens classically pass `PQ_STANDARD`'s `signature` requirement, which
+    row 36 was written to prevent. The second changes a preset when its reporter ships, which
+    row 18 forbids.
+- **Evidence:** `test_crypto_assurance_wiring.py::TestStrictPresets::test_the_canary_boots_and_logs_what_enforcing_refuses`
+  (the eight targets, logged by `reporting()` and refused by `PQ_STANDARD` through
+  `check_wiring`), `::test_enforcing_refuses_in_production_until_each_gap_is_exempted`;
+  `test_assurance.py::TestStrictPresets::test_a_purpose_nothing_reports_reads_unknown_except_kem`;
+  `contracts/transport/evidence.py` (the leg records into the ledger), `registry.py::_crypto_evidence`.
+- **Class:** `discovery` for `transport.kex` at boot; the rest is §9 as written.
+- **Proposed row:** new `ASSUMED`: "An enforcing strict preset refuses each requirement no record
+  matches as `crypto:<requirement>` (`unknown`/`no_reporter`) unless an `Exempt` names it, for
+  every purpose outside `REPORTED_PURPOSES`; `kem` alone reads `not_applicable`. At boot
+  `transport.kex` has no record, since a leg records its group once it connects, so until RFC
+  0112 P2 judges legs at the point of use an enforcing strict preset needs an `Exempt` for
+  `crypto:transport.kex`. Answers D-844."
+
+## D-1252 — No strict preset requires a security floor in this release
+
+- **Touches:** RFC 0108 row 14 (`OPEN`): "Whether RFC 0100's strict presets require a configured
+  floor with a persisted witness. Settled by RFC 0100"; RFC 0108 §5.6 (the floor module reports
+  its floor as `CryptoEvidence`); RFC 0100 row 18 (`ASSUMED`): a shipped preset never changes.
+- **Built:** no preset reads a floor, and nothing of RFC 0108 is imported. RFC 0108 P1, a declared
+  floor, is built beside this phase; its persisted record is its P2, which does not exist, and no
+  record shape for a floor (purpose, component, what passes) is defined yet. A requirement on a
+  record nothing writes would read `unknown`/`no_reporter` in every deployment and refuse every
+  enforcing one, whether or not it binds a store that can hold the record, which is the question
+  RFC 0108 row 14 says decides it. Under row 18, a preset that requires a floor later is a new
+  constant with a new name, such as `pq-standard/2`, not a change to these.
+- **Evidence:** `test_assurance.py::TestStrictPresets::test_snapshot` (no floor requirement in any
+  preset); `grep -n security_floor src/forze/application/contracts/crypto/assurance.py` finds
+  nothing, the floor living in the crypto module alone (`execution/crypto/module.py`).
+- **Class:** `spec-gap`: the row waits on a record that does not exist yet.
+- **Proposed row:** settles RFC 0108 row 14 for now, `ASSUMED`: "`pq-standard/1`, `pq-high/1` and
+  `pq-diverse/1` require no security floor and no persisted witness. RFC 0108's persisted record
+  and the evidence a floor reports do not exist when they ship. A preset that requires a floor is
+  a new constant with a new name (RFC 0100 row 18), proposed once RFC 0108 P2 ships the record
+  and its evidence."
+
+## D-1253 — Every preset carries `epoch=0`
+
+- **Touches:** §5.5 (`epoch`: "the policy's own epoch, written in code; owned here, compared by
+  0108"); RFC 0108 §5.1 ("A preset carries the epoch of its last tightening"); row 1 (`LOCKED`): no
+  ordering of presets; row 18.
+- **Built:** the three strict presets carry `epoch=0`, as `COMPATIBLE` does. None has been
+  tightened, and none will be: a shipped preset never changes (row 18), so a tightening is a new
+  constant. Distinct epochs across the presets would put them in an order, which row 1 forbids;
+  an epoch compares one policy with its own earlier versions.
+- **Evidence:** `test_assurance.py::TestStrictPresets::test_snapshot` pins `epoch=0` for each.
+- **Class:** `spec-gap`.
+- **Proposed row:** new `ASSUMED`: "Every shipped preset carries `epoch=0`. A preset is never
+  tightened in place (row 18), and epochs across presets would order them (row 1). The epoch a
+  successor preset carries is RFC 0108's to settle with it. Amends §5.5."
+
+## D-1254 — `PQ_HIGH`'s `transport.kex` also takes only negotiated or verified evidence
+
+- **Touches:** §5.5's table: `PQ_STANDARD`'s cell says "permits `x25519mlkem768`; negotiated or
+  verified", `PQ_HIGH`'s says only what it permits; row 19 (`ASSUMED`); §9 ("the strict
+  requirements that matter accept only `verified` or `negotiated`"); RFC 0112 row 8.
+- **Built:** `PQ_HIGH`'s and `PQ_DIVERSE`'s `transport.kex` accept `negotiated` and `verified`
+  evidence, as `PQ_STANDARD`'s does. Accepting `configured` there would let a leg's configuration
+  stand in for what it negotiated, which the package's invariant 8 rules out and `PQ_STANDARD`
+  already refuses. The presets differ in what they ask for, not in how they read evidence.
+- **Evidence:** `test_assurance.py::TestStrictPresets::test_a_leg_passes_only_on_a_permitted_group_observed_live`
+  (a configured `x25519mlkem768` reads `unknown`/`level_insufficient` under each preset).
+- **Class:** `spec-gap`.
+- **Proposed row:** new `ASSUMED`: "`PQ_HIGH` and `PQ_DIVERSE` accept the evidence levels
+  `PQ_STANDARD` accepts for `transport.kex`, negotiated or verified. Amends §5.5's table."
+
+## D-1255 — Password hashing: `memory_hard`, and no cost thresholds
+
+- **Touches:** RFC 0110 §5.8 (`authn.password`: "the preset's own thresholds"); D-934 ("The
+  password record's thresholds … move with it"); §5.5's table (`password_hash`: `memory_hard`).
+- **Built:** each strict preset's `password_hash` requirement asks `memory_hard`, which the
+  identity plane's Argon2id record carries, and nothing of the costs. §5.5's table names no
+  threshold, and `required_parameters` compares values exactly, so a minimum would need a field
+  that compares, with numbers nobody has chosen. `PasswordConfig` already refuses costs below
+  its construction checks (RFC 0110 row 11).
+- **Evidence:** `test_crypto_evidence.py::test_the_strict_presets_pass_named_single_purpose_secrets`
+  (the default `PasswordConfig` passes); the snapshots.
+- **Class:** `spec-gap`.
+- **Proposed row:** new `ASSUMED`: "The strict presets judge password hashing by `memory_hard`
+  alone. A minimum per cost needs a requirement field that compares, the numbers, and a new
+  preset name. Amends RFC 0110 §5.8's 'the preset's own thresholds'."
+
+## D-1256 — What the presets carry beyond the table
+
+- **Touches:** §5.5 (`CryptoPolicy`, `reporting()`: "the same policy in report mode: the canary
+  step"; "A requirement's id is its purpose, dotted when one purpose has two"); §5.4's matching;
+  §5.6's log line.
+- **Built:**
+  - Requirements follow the table's row order, with the ids it gives. `suites` is `None`, so every
+    catalogued suite outside `REVIEW_REQUIRED` may issue, read and verify, as under `COMPATIBLE`;
+    `evidence_ttl` is the default 15 minutes.
+  - `reporting()` is `attrs.evolve(self, mode="report")`: the name stays, so the canary's log
+    lines name the policy that will enforce, with the mode beside it. On a policy already in
+    report mode it returns an equal policy.
+  - A requirement with no scope or prefix also judges scoped and prefixed records, as §5.4 matches.
+    Under `PQ_HIGH`, `signature` judges a signing root's records too (category 5, remote,
+    verified), and `aead_storage` judges a `plaintext:` decoder, which names the keyring's suite.
+- **Evidence:** `test_assurance.py::TestStrictPresets::test_snapshot`,
+  `::test_reporting_is_the_same_policy_in_report_mode`,
+  `::test_only_the_diverse_preset_asks_a_root_for_two_families`.
+- **Class:** `spec-gap`.
+- **Proposed row:** new `ASSUMED`: "`reporting()` changes only `mode`; the name stays. The strict
+  presets set no `suites` table and the default `evidence_ttl`. Amends §5.5."
+
+## Close-out: `LOCKED` rows
+
+- **Row 1, honored.** The presets are independent bundles and nothing orders them: no score,
+  level or comparison exists, every preset has epoch 0 (D-1253), and `satisfied` stays the
+  conjunction. The docs and docstrings say the names are not an order.
+- **Row 2, honored.** `assess` is unchanged but for step 7's added loop, which only adds a `fail`.
+  A synthetic key backend fails `key_wrap` under each preset
+  (`TestStrictPresets::test_software_custody_wraps_under_the_standard_preset_only`), and a purpose
+  nothing reports reads `unknown`, never `pass` (D-1251).
+- **Row 3, honored.** No suite is added; every suite a preset names is catalogued and outside
+  `REVIEW_REQUIRED` (`::test_they_permit_no_suite_awaiting_review_and_no_p256_hybrid`).
+- **Row 4, honored.** No descriptor changes; lifecycle lives in the policies.
+- **Row 5, honored.** Preset findings ride the freeze step P1 built: `check_wiring`,
+  `build_runtime`, `production_posture_refused` and `Exempt`
+  (`test_crypto_assurance_wiring.py::TestStrictPresets`).
+- **Row 6, honored.** The presets are passed as `required_crypto`; `required_reach` and
+  `required_encryption` are untouched.
+- **Row 7, honored.** No code is allocated or changed.
+- **Row 37, honored.** `Limitation` is unchanged. A parameter mismatch is a `fail` decided before
+  limitations, so a limitation never lifts it (`TestLimitations::test_a_limitation_never_lifts_a_fail`,
+  the `kid` case), and a limitation still caps a would-be pass, as for an unenforced hybrid leg
+  under each preset (`TestStrictPresets::test_a_leg_passes_only_on_a_permitted_group_observed_live`).
+
+**`OPEN` rows, not settled here:**
+
+- row 30: no preset is a default; `required_crypto` defaults to `None`;
+- row 31: no per-scope suite table;
+- row 32: the names are §5.5's, `PQ_STANDARD`, `PQ_HIGH` and `PQ_DIVERSE`, unchanged;
+- row 33: no startup describe call;
+- row 34: no preset requires `transport.auth` (`::test_none_requires_post_quantum_peer_authentication`);
+- row 35: `secp256r1mlkem768` is in no preset (`::test_they_permit_no_suite_awaiting_review_and_no_p256_hybrid`).
+
+RFC 0108 row 14, which says RFC 0100 settles it, gets a proposed row in D-1252.
+
+## Close-out: drift total
+
+**Drift count: 0.** Seven entries, D-1250 to D-1256: six `spec-gap` and one `discovery`.
+
+---
+
 # Unit 85 · RFC 0103 P1 — one plaintext declaration, a gate at every decoder but Temporal's and Inngest's (#1147)
 
 Branch `feature/rfc0103-p1`, from `main` at `902889855`. This is §12's P1, one PR:
@@ -21473,3 +21741,1171 @@ tested with a source name), 17. Row 6 is followed for `plaintext_rejected` and d
 **Drift count: 0.** Eleven entries, D-1300 to D-1310: six `spec-gap` (D-1300, D-1301, D-1302,
 D-1303, D-1306, D-1309), four `discovery` (D-1304, D-1307, D-1308, D-1310) and one `irreducible`
 (D-1305).
+
+---
+
+# Unit 86 · RFC 0107 P1 — signing ports, static keysets, the local signer and FZKF v2 (#1145)
+
+Branch `feature/rfc0107-p1`, from `main` at `902889855`, after RFC 0101 P1's ML-DSA wrappers and
+RFC 0100 P1's catalogue. This is §12's P1, one PR:
+
+- the framing and the length table in base: `signed_message`, `local_key_id` and
+  `public_key_from_spki` (`forze/base/crypto/signatures.py`), and the three `fzsig1/` suites in
+  RFC 0100's catalogue (D-1350);
+- the contracts of §5.2 to §5.5 (`forze/application/contracts/crypto/signing.py`): `Signature`,
+  `VerificationKey`, `ExternalMu`, `mu_for`, `MuHasher`, `KeysetEntry`, `SignatureRequirement`,
+  `SignaturePolicy`, a static `Keyset`, and the three ports;
+- `SignatureVerifier`, `sign_payload` and `PyCaVerifier` for ML-DSA-65, ML-DSA-87 and Ed25519
+  (`forze/application/integrations/crypto/signing.py`);
+- `LocalSigner` (`forze_kms/local/adapters/signer.py`) and the FZKF version 2 key file,
+  `PrivateKeyFile` (`forze_kms/local/key_file.py`), on row 11's settlement (D-1354);
+- the error codes (D-1358); the unit, policy, framing, tenant, downgrade, time, load and custody
+  tests of §6; the perf benchmark; the signing page, the error rows, a KMS pointer and the
+  CHANGELOG.
+
+Nothing from P2, P3 or P4 is built: no signed keyset record, `TrustRoot`, `keyset_rollback`,
+`keyset_expired`, floor store or pinned older keyset; no cloud signer; no SLH-DSA, signed message
+or cross-language form; no synthetic signer. No dep key (row 18). Nothing in the identity plane
+changes: `SignerPort`, the JWS signers and `authn.md` are untouched, and no JOSE signer is built.
+
+The RFC 0101 wrappers are used as they ship: `MlDsaSigningKey.from_seed`, `sign`, `sign_mu`,
+`verifying_key`, `MlDsaVerifyingKey.from_public_bytes`, `verify` and `mu_hasher`. Their API is
+unchanged and nothing is added to it; `src/forze/base/crypto/mldsa.py` has no diff.
+
+Signing and verification are new paths, so there is no `main` to compare against; this is the
+baseline §5.7 sets `max_concurrent` from. Measured in process on an Intel i7-11700KF, Python 3.14.8,
+`cryptography` 50.0.2 on OpenSSL 4.0.3, no executor bound (`run_cpu` runs inline), a framed 1 KiB
+payload, 3,000 calls each after 50 warm-up calls:
+
+| Suite | Operation | p50 | p95 | p99 |
+|---|---|---|---|---|
+| ML-DSA-65 | native `sign` | 592.7 µs | 1,743.9 µs | 2,657.9 µs |
+| ML-DSA-65 | `LocalSigner.sign` | 584.7 µs | 1,803.4 µs | 2,663.9 µs |
+| ML-DSA-65 | native `verify`, key loaded | 135.7 µs | 144.7 µs | 157.3 µs |
+| ML-DSA-65 | `PyCaVerifier.verify` | 146.9 µs | 164.6 µs | 177.6 µs |
+| ML-DSA-65 | `SignatureVerifier.verify`, one signature | 157.4 µs | 178.9 µs | 195.1 µs |
+| ML-DSA-87 | native `sign` | 681.5 µs | 1,815.3 µs | 2,694.7 µs |
+| ML-DSA-87 | `LocalSigner.sign` | 696.1 µs | 1,864.8 µs | 2,776.3 µs |
+| ML-DSA-87 | native `verify`, key loaded | 218.9 µs | 240.1 µs | 255.9 µs |
+| ML-DSA-87 | `PyCaVerifier.verify` | 237.0 µs | 260.6 µs | 277.4 µs |
+| ML-DSA-87 | `SignatureVerifier.verify`, one signature | 234.9 µs | 259.2 µs | 278.0 µs |
+| Ed25519 | native `sign` | 26.2 µs | 28.4 µs | 36.0 µs |
+| Ed25519 | `LocalSigner.sign` | 30.5 µs | 35.4 µs | 44.1 µs |
+| Ed25519 | native `verify`, key loaded | 78.9 µs | 85.4 µs | 93.8 µs |
+| Ed25519 | `PyCaVerifier.verify` | 81.9 µs | 90.5 µs | 97.6 µs |
+| Ed25519 | `SignatureVerifier.verify`, one signature | 86.9 µs | 97.2 µs | 107.4 µs |
+
+`PyCaVerifier.verify` loads the public key from raw bytes on every call; the load costs 7.2 µs
+(ML-DSA-65), 9.1 µs (ML-DSA-87) and 0.9 µs (Ed25519) at p50, 4 to 8 % of a verification, so no
+key cache is built. The framing, resolution and policy add under 10 µs. ML-DSA signing's tail is
+the rejection loop inside the primitive: the native call shows it as much as `LocalSigner` does.
+`tests/perf/test_forze_signing_perf.py` (`just perf`) holds the three benchmarks per suite; its
+means on the same machine agree (verify 0.20, 0.29 and 0.13 ms; sign 0.80, 0.96 and 0.07 ms,
+pytest-benchmark's overhead included).
+
+Twenty-nine deliberate breaks were each applied and reverted, and the signing, key-file and
+framing tests run against each: each claim check off; the count bound off; a requirement met at
+least once instead of exactly once; the policy counting the signatures' own suites; distinct
+custody off; the suite check off; the length check off; a revoked entry verifying; the verifier
+skipping the framing; the verifier's semaphore off; an empty set passing; a suite no verifier
+supports passing resolution; one key twice passing; a verifier's other errors read as bad
+signatures; `sign_payload` signing with an inactive key, skipping the fresh check, and never using
+mu; the framing without its length byte; the key id without its separator; a policy allowing one
+family twice; `issues_at` ignoring the status; `lock()` keeping the seed; `LocalSigner.sign`
+without its semaphore, and reading the key before taking it; `unlocked` keeping a seed on
+failure; one version twice merged; the purpose check off; v2 written under version byte 1.
+
+The first pass caught twenty-four of twenty-eight. Two needed a test, and one a change:
+
+- the count bound was backed only by the distinct-key check, so nothing tried an extra signature
+  from a listed key of a family the policy does not require
+  (`::test_an_extra_signature_from_a_listed_key_of_another_family_is_refused`);
+- the suite check was backed by `PyCaVerifier`'s own. With a verifier that checks nothing, an
+  Ed25519 signature relabelled as ML-DSA met an `ml-dsa` requirement, since the policy counted
+  the signature's suite. The policy now counts the entries' suites, and
+  `::test_a_relabelled_suite_never_reaches_a_verifier` sends a relabelled signature, across
+  families and within one, to a verifier that accepts everything.
+
+Three breaks survive as equivalent mutants. "At least once" equals "exactly once" when the set is
+no larger than the policy; one key twice already meets a family twice, since a key has one suite;
+and the signatures' suites equal the entries' once the suite check has passed. The new modules
+are at 99.6 % line coverage under their tests. The one uncovered line,
+`signing_key_from_seed`'s refusal of a signature suite with no local signer, is unreachable while
+the catalogue's three signature suites are all handled; it guards the SLH-DSA entries of P4.
+
+**Drift count: 0.** Twelve entries, D-1350 to D-1361: ten `spec-gap` and two `discovery`. No
+`LOCKED` row is departed from.
+
+## D-1350 — Three signature suites join the catalogue
+
+- **Touches:** §5.2; row 7 (`ASSUMED`); RFC 0100's catalogue, which is append-only; D-802's
+  proposed row.
+- **Built:**
+  - **The entries.** `fzsig1/ml-dsa-65` (code 13), `fzsig1/ml-dsa-87` (14) and `fzsig1/ed25519`
+    (15), purpose `signature`, `encoding="fzsig1"`, `framing="detached"`,
+    `transcript="domain+payload"`, `key_role="signing_keypair"`, `reader_generation=1`.
+  - **Parameters.** `public_key` and `signature` are §5.2's lengths, the length table the verifier
+    and `VerificationKey` check against; `seed` is 32, what the key file stores; `context` is 0,
+    row 2's empty context.
+  - **Properties.** All three are `publicly_verifiable`; the ML-DSA pair is `pq_signature`, and
+    ML-DSA-87 also `nist_category_5`. Ed25519 carries no PQ property, so it never satisfies a
+    requirement asking for one. None is in `REVIEW_REQUIRED`.
+  - **No SLH-DSA entry.** §5.2's two SLH-DSA suites have no implementation until P4 (row 21). A
+    catalogued suite nothing can sign or verify would pass a `SignatureRequirement` and fail only
+    at verification, so they are left out; `SignatureFamily` keeps `slh-dsa` so a requirement
+    can name the family once a suite exists.
+  - **D-802's row.** `test_signatures.py::test_the_catalogue_sizes_equal_the_ml_dsa_table`
+    compares the ML-DSA entries' lengths with `mldsa._SIZES`, as D-802's proposed row asks.
+- **Evidence:** `src/forze/base/crypto/suites.py` (`_fzsig1`); the appended snapshot in
+  `tests/unit/test_forze/base/crypto/test_suites.py`.
+- **Class:** `spec-gap` (§5.2 names the suites and lengths, not the descriptor fields).
+- **Proposed row:** "The `fzsig1/` suites are codes 13 to 15, purpose `signature`, framing
+  `detached`, transcript `domain+payload`, key role `signing_keypair`, with `public_key`,
+  `signature`, `seed` and `context` parameters. SLH-DSA suites are catalogued with their
+  implementation in P4. Amends §5.2 and row 7."
+
+## D-1351 — Codes 13 to 15 may meet another branch's suites
+
+- **Touches:** RFC 0100's append-only code rule; the parallel release-B phases.
+- **Built:** The next free codes on `main` at `902889855`. Another release-B phase that adds a
+  suite takes the same codes from the same `main`. `test_codes_are_unique_and_zero_is_reserved`
+  and the snapshot test fail on the merged tree when that happens, so the collision cannot ship
+  silently. Until a release cuts, no code is pinned by a released snapshot.
+- **Evidence:** `tests/unit/test_forze/base/crypto/test_suites.py`.
+- **Class:** `discovery` (parallel branches, invisible from the RFC).
+- **Proposed row:** none. The branch that merges second renumbers its entries.
+
+## D-1352 — The drafted names ship, from their modules, without §1's shortcuts
+
+- **Touches:** row 25 (`OPEN`); §1's example; §5.3's `ExternalMu` sketch; §5.5's `Keyset` sketch;
+  D-810.
+- **Built:**
+  - **The names.** `DigitalSigningPort`, `ExternalMuSigningPort`, `DigitalVerificationPort`,
+    `Signature`, `VerificationKey`, `ExternalMu`, `mu_for`, `MuHasher`, `KeysetEntry`,
+    `SignatureRequirement`, `SignaturePolicy`, `Keyset`, `SignatureVerifier`, `sign_payload`,
+    `PyCaVerifier`, `LocalSigner` and the `fzsig1/` prefix keep the RFC's names. None clashes with
+    an existing name.
+  - **Alongside them.** `SignatureFamily`, `KeyStatus` and `signature_suite` (contracts);
+    `signed_message`, `local_key_id`, `public_key_from_spki`, `SIGNED_MESSAGE_MAGIC` and
+    `MAX_DOMAIN_SIZE` (base); `PrivateKeyFile`, `PrivateKeyEntry` and `signing_key_from_seed`
+    (`forze_kms.local`).
+  - **No re-export.** As D-810 did for the wrappers, nothing is re-exported from
+    `forze.base.crypto`, `forze.application.contracts.crypto` or
+    `forze.application.integrations.crypto`; callers import from the `signing` and `signatures`
+    modules. `forze_kms.local` exports `LocalSigner`, `PrivateKeyFile` and `PrivateKeyEntry`,
+    as it exports `PassphraseKeyFile`.
+  - **§1's shortcuts are not built.** `Keyset.static`, `SignaturePolicy.one` and
+    `KeysetEntry.from_spki` appear only in §1's example. A keyset is built with `Keyset(...)`
+    (`epoch` defaults to 0, the static value), a policy from its requirements, and an SPKI
+    through `VerificationKey.from_spki` (D-1353). `LocalSigner.unlocked` takes `version=`, not
+    `key_id=`: the key id is the content address, the version the name an operator gives the
+    entry (D-1355).
+  - **`ExternalMu`.** As §5.3 sketches it, `@attrs.define(frozen=True, slots=True, init=False)`,
+    plus an `__init__` that raises `TypeError`: with `init=False` alone, `ExternalMu()` builds an
+    instance with no value. The builders call `__new__` and `__attrs_init__`.
+- **Evidence:** `src/forze/application/contracts/crypto/__init__.py`, `.../integrations/crypto/__init__.py`
+  and `src/forze/base/crypto/__init__.py` are unchanged;
+  `test_signing_contracts.py::TestExternalMu::test_it_has_no_public_constructor`.
+- **Class:** `spec-gap` (an `OPEN` row decided for P1).
+- **Proposed row:** none. Row 25 stays `OPEN` for P1 review.
+
+## D-1353 — `VerificationKey` takes the raw key; SPKI goes through `from_spki`
+
+- **Touches:** §5.5, "raw encoding as the suite defines; SPKI accepted at construction".
+- **Built:**
+  - The constructor takes the raw public key and refuses a length other than the suite's with
+    `validation`/`core.crypto.key_invalid`.
+  - `VerificationKey.from_spki(spki, *, key, suite)` reads an SPKI with
+    `public_key_from_spki`: input capped at the raw size plus 64 bytes, parsed by pyca, and refused
+    unless the key's type is the suite's.
+  - Accepting both forms in the constructor needs the field to read the suite: an attrs converter
+    with `takes_self`, which mypy's attrs plugin refuses ("Unsupported converter"), or rewriting
+    the frozen field in `__attrs_post_init__` through `object.__setattr__`, which the
+    `no-frozen-setattr-bypass` hook refuses in `src/`.
+- **Evidence:** `test_signing_contracts.py::TestVerificationKey`;
+  `test_signatures.py` (the SPKI cases).
+- **Class:** `discovery` (the tooling limits showed only when the field was written).
+- **Proposed row:** "`VerificationKey` takes the raw public key; `VerificationKey.from_spki`
+  takes an SPKI. Amends §5.5."
+
+## D-1354 — Row 11 is settled: the local signing-key file is FZKF version 2
+
+- **Touches:** row 11 (`OPEN`); §5.8; RFC 0101 row 7.
+- **Built:**
+  - **The settlement.** The maintainer settled row 11 on 2026-12-08 for FZKF version 2. Encrypted
+    PKCS#8 is not built.
+  - **One implementation.** `PrivateKeyFile` sits beside `PassphraseKeyFile` in
+    `forze_kms/local/key_file.py` and shares its code: `_open` (size cap, fixed header fields,
+    the Argon2id floor and ceiling through `_check_params`, AES-256-GCM with the header as AAD),
+    `_seal` (fresh salt and nonce, the plaintext overwritten after sealing, the size cap), `_read`
+    (the unsafe-file refusal) and `_land` (atomic `0600` replacement, never overwriting on
+    create). The KEK is `PassphraseKeyFile._kek`, so both versions derive alike.
+  - **v1 unchanged.** `PassphraseKeyFile` keeps its API, its errors and its bytes; its `unlock`
+    and `_write` now call `_open` and `_seal`. A v1 reader refuses a v2 file by its version byte
+    (`unlock_failed`), and a v2 reader a v1 file.
+  - **The census follows the code.** The `PassphraseKeyFile._write` and `PassphraseKeyFile.unlock`
+    rows of `crypto_census.toml` move to `_open` and `_seal`.
+- **Evidence:** `test_key_file.py` passes unchanged; `test_signer.py::TestPrivateKeyFile`.
+- **Class:** `spec-gap` (an `OPEN` row, settled by the maintainer).
+- **Proposed row:** "Settled by the maintainer on 2026-12-08: FZKF v2. The local signing-key file
+  is `magic "FZKF" | version 2 | purpose | kdf | params | salt | nonce | AES-256-GCM(entries)`,
+  with v1's Argon2id floor, the header as AAD and seeds only, separate from the master-key file.
+  The purpose byte is a closed `CryptoPurpose` value admitting `signature` and `kem`, and a reader
+  refuses a file whose purpose differs from the port it is loaded into. It is `PrivateKeyFile` in
+  `forze_kms.local`, on `PassphraseKeyFile`'s code. Closes row 11."
+
+## D-1355 — What a v2 entry holds, and what its version names
+
+- **Touches:** §5.8's layout ("each entry `suite | key id | version | private key`"); rows 6, 8
+  and 12.
+- **Built:**
+  - **Header.** `">4sBBBIII16s12s"`: magic, version 2, purpose, KDF 1 (Argon2id), `t`, `p`,
+    `m`, salt, nonce. Purpose codes are `1` for `signature` and `2` for `kem`, a closed map; any
+    other byte fails the open as `unlock_failed`.
+  - **Entries.** Each is four `u8 length | bytes` fields: suite, key id, version, seed. The seed is
+    the suite's `seed` parameter, 32 bytes for all three suites.
+    A field running past the plaintext, a count of fields that is not a multiple of four, a
+    field that is not UTF-8 or one version twice fails the open as `unlock_failed`.
+  - **Key id.** Row 6's content address, `local_key_id(suite, public_key)`, stored so the file can
+    be listed without deriving keys. `LocalSigner` recomputes it from the seed and refuses a
+    mismatch with `core.crypto.key_invalid`.
+  - **Version.** The operator's label for the entry, 1 to 255 UTF-8 bytes and unique in a file:
+    the immutable key version of row 8, which `LocalSigner.unlocked(..., version=...)` pins. The
+    signer's identity is `("local", key id, version)`.
+  - **Purpose before the KDF.** `unlock` reads the purpose byte before deriving: a known other
+    purpose raises `configuration`/`core.crypto.key_file_purpose_mismatch` at once, and a
+    `LocalSigner.unlocked` on a non-`signature` file raises it without reading. Swapping the byte
+    on disk fails the open, since the header is AAD.
+  - **No KEM entry is written.** The format admits `kem` files and opens them, but
+    `signing_key_from_seed` knows only the signature suites, so `PrivateKeyFile(purpose=kem)`
+    cannot add a key in P1. RFC 0106 adds its 64-byte ML-KEM seeds.
+  - **Removing the last key is allowed.** `PassphraseKeyFile.remove_key` refuses it
+    (`master_key_last`) because envelopes become unreadable. A signing-key file with no key loses
+    nothing that verification needs: the public keys live in keysets.
+- **Evidence:** `test_signer.py::TestPrivateKeyFile::test_a_file_of_another_purpose_is_refused`,
+  `::test_the_purpose_cannot_be_swapped_without_failing_the_open`,
+  `::test_versions_are_unique_and_removable`, `::test_one_version_twice_fails_the_open`,
+  `::test_a_malformed_entry_list_fails_the_open`.
+- **Class:** `spec-gap`.
+- **Proposed row:** "A v2 entry is `u8 len | suite`, `u8 len | key id`, `u8 len | version`,
+  `u8 len | seed`; the key id is row 6's content address and the version an operator label
+  unique in the file, which a signer pins. Purpose codes: 1 `signature`, 2 `kem`. A signing-key
+  file may be emptied. Amends §5.8."
+
+## D-1356 — The error codes P1 adds, and those it does not raise
+
+- **Touches:** §5.12; row 23 (`ASSUMED`); §5.3 ("refused with `configuration`").
+- **Built:**
+  - **`core.crypto.signature_invalid`** (`authentication`), every verification failure,
+    under one summary and no details; the reason is logged at `info` on `forze.crypto.signing`.
+  - **New codes** where §5.12 names a kind or nothing:
+    - `core.crypto.signature_domain_invalid` (`configuration`): an empty, over-255 or non-ASCII
+      domain;
+    - `core.crypto.signer_refused` (`configuration`): §5.3's refused signer, and every other
+      `sign_payload` refusal (no signers, a key not `active` now, a fresh signature that does not
+      verify); `LocalSigner.sign_mu` for Ed25519;
+    - `core.crypto.key_file_purpose_mismatch` (`configuration`), `core.crypto.private_key_exists`
+      (`conflict`) and `core.crypto.private_key_unknown` (`not_found`) for the key file.
+  - **Declarations.** A malformed `VerificationKey`, `KeysetEntry`, `SignatureRequirement`,
+    `SignaturePolicy` or `Keyset` raises RFC 0100's `core.crypto.policy_declaration`
+    (`configuration`); a public key of the wrong length `core.crypto.key_invalid`.
+  - **Not raised.** `unknown_suite`: an uncatalogued suite in a declaration is a malformed
+    declaration, and in a signature it resolves to no entry, `signature_invalid`.
+    `policy_denied`: P1 consults no `CryptoPolicy`, since no dep key carries signers or verifiers
+    to one (row 18). `keyset_rollback` and `keyset_expired`: P2's records.
+- **Evidence:** `pages/docs/reference/errors.md`; `test_signature_verifier.py::_refused` pins
+  the uniform answer.
+- **Class:** `spec-gap`.
+- **Proposed row:** "P1's codes: `signature_invalid` for every verification failure;
+  `signature_domain_invalid`, `signer_refused` and `key_file_purpose_mismatch` (`configuration`),
+  `private_key_exists` (`conflict`), `private_key_unknown` (`not_found`); declarations raise
+  `policy_declaration`. `unknown_suite` and `policy_denied` arrive with a policy check, and the
+  keyset codes with P2. Amends row 23 and §5.12."
+
+## D-1357 — The verifier checks the policy before any native call
+
+- **Touches:** §5.5's steps (1 bounds, 2 resolve, 3 verify, 4 policy); §5.7; rows 5 and 10.
+- **Built:** `SignatureVerifier.verify` checks, in order: the claims; the count against the
+  requirements; each signature's resolution, suite, length, status and verifier support; distinct
+  keys; distinct custody; each requirement met exactly once, counted by the entries' suites. Only then does it frame the message
+  and run the native verifications, one at a time under the semaphore. Every failure is the same
+  `signature_invalid`, so the order is invisible to a caller, and a set the policy fails costs no
+  native call. §5.5 marks only step 1 as first; read as conditions, steps 2 to 4 all hold.
+- **Evidence:** `test_signature_verifier.py::TestBounds::test_a_wrong_length_never_reaches_a_verifier`;
+  `TestLoad`.
+- **Class:** `spec-gap`.
+- **Proposed row:** "The verifier checks claims, bounds, resolution and the policy before any
+  native verification. Amends §5.5."
+
+## D-1358 — No encoded-length check: P1 has no encoded form
+
+- **Touches:** §5.2 ("unpadded base64url in JSON"); §5.7 and row 10 ("checked before base64
+  decoding, using the encoded length"); §6 "Parsing/fuzz".
+- **Built:** `Signature.value` is `bytes`, and P1 has no JSON or base64 codec for a signature or
+  a set. Lengths are checked on the bytes before any native call, and a set's size against the
+  policy first. Keyset records, with duplicate members and unknown fields, are P2's. The
+  encoded-length check and the fuzz cases land with the first codec, which a consumer (RFC 0113)
+  brings.
+- **Evidence:** `src/forze/application/integrations/crypto/signing.py::_entry_for`.
+- **Class:** `spec-gap`.
+- **Proposed row:** none. §5.7 applies as written when a codec exists.
+
+## D-1359 — `sign_payload` checks each signature, not the set's policy
+
+- **Touches:** row 9 (`ASSUMED`); §5.3, "Sign then verify".
+- **Built:**
+  - Before signing, a signer's key must be in the keyset, of the signer's suite, and `active`
+    inside its window by `utcnow()`, read once per call.
+  - After signing, the returned signature must name the signer's provider, key id, version and
+    suite, and verify through the verifier's own resolution (`_entry_for`) and `PyCaVerifier`.
+    The name check is a second line: a signature naming another key would fail to verify anyway.
+  - It does not check that the signer list meets the keyset's policy. Row 9 asks for each fresh
+    signature to verify; whether the set as a whole passes is the verifier's answer, and a caller
+    that wants it before storing calls `SignatureVerifier.verify` on the result.
+- **Evidence:** `test_signature_verifier.py::TestSignPayload`.
+- **Class:** `spec-gap`.
+- **Proposed row:** none.
+
+## D-1360 — The local signer's lock fence is the dropped key, not a generation counter
+
+- **Touches:** §5.8 ("`lock()` bumps the signer's generation"); RFC 0102 §5.4; row 12.
+- **Built:**
+  - `lock()` is synchronous: it drops the native key and overwrites the seed `bytearray`. A sign
+    takes the key under the semaphore, then hands it to `run_cpu`; a sign that takes the
+    semaphore after `lock()` finds none and raises `core.crypto.locked`. A sign already holding the
+    key completes for its caller.
+  - A `LocalSigner` is never unlocked again: `LocalSigner.unlocked` builds a new one. With no
+    re-unlock, a generation adds nothing to the dropped reference, so none is kept.
+  - One class implements both ports. Ed25519 has no external mu, so `sign_mu` on an Ed25519
+    signer raises `signer_refused`; `max_message_bytes` is `None` for every suite, so
+    `sign_payload` never calls it.
+  - `unlocked` overwrites the seeds of every entry it does not keep, and the kept seed when the
+    signer cannot be built.
+- **Evidence:** `test_signer.py::TestLocalSigner::test_a_sign_started_after_lock_never_sees_the_key`,
+  `::test_a_locked_signer_raises_locked_and_drops_its_seed`,
+  `::test_lock_plugs_into_the_master_key_lock`, `::test_unlocked_overwrites_every_seed_it_does_not_keep`,
+  `::test_at_most_max_concurrent_signs_run_at_once`.
+- **Class:** `spec-gap`.
+- **Proposed row:** "A `LocalSigner` is never unlocked again: `lock()` drops its key for good and
+  unlocking builds a new signer, so the fence is the dropped reference. Amends §5.8."
+
+## D-1361 — The local signer reports evidence; nothing collects it, and no keyset reports any
+
+- **Touches:** §5.5 "Custody in evidence"; row 12 (`custody="software"`); row 18; RFC 0100 row 56.
+- **Built:**
+  - `LocalSigner.crypto_evidence()` returns one record: component `signer.local`, purpose
+    `signature`, implementation `forze_kms.local`, the configured suite, custody `software`.
+  - Nothing collects it. The freeze polls deps modules and registered providers, and a signer is
+    passed as an argument, with no dep key (row 18).
+  - No keyset evidence: §5.5's combined record for a keyset needs a component that holds one in
+    the registry, which arrives with the dep key.
+- **Evidence:** `test_signer.py::TestLocalSigner::test_it_reports_software_custody`.
+- **Class:** `spec-gap`.
+- **Proposed row:** none. The dep key that row 18 defers brings collection and keyset evidence.
+
+## Close-out: `LOCKED` rows
+
+- **Row 1, held.** The three ports are protocols in `forze.application.contracts.crypto.signing`,
+  which imports base, `attrs` and its own package's `KeyIdentity` only, never identity, JOSE or a cloud SDK; `KeyManagementPort`
+  is unchanged. The import-linter contracts pass.
+- **Row 2, held.** No port, function or class takes a context. Every native call is pure mode
+  with the empty context: `MlDsaSigningKey.sign` and `MlDsaVerifyingKey.verify` with their
+  default context, `mu_for` over the empty context
+  (`test_signing_contracts.py::test_mu_for_is_the_fips_204_computation_with_the_empty_context`).
+  `signed_message` writes `"FZSG" | 0x01 | u8 len | domain | payload`, and both `sign_payload` and
+  `SignatureVerifier.verify` build it themselves (`test_signatures.py`, `TestFraming`).
+- **Row 4, held.** The verifier takes keys and policy only from its keyset. The signature's
+  provider, key id and version select an entry and nothing else; its suite must equal the entry's.
+  A claimed trust domain other than the keyset's, or a claimed epoch above its epoch, is refused;
+  any other claim is ignored, so a lower claimed epoch selects nothing and a revoked key stays
+  refused (`TestTenantAndClaims`). No older keyset is consulted: P1 has none.
+- **Row 5, held.** A policy is an AND of requirements with distinct families; each requirement
+  is met by exactly one signature; keys are distinct; a set with more signatures than
+  requirements, or any unresolved signature, fails. No any-of across families can be built
+  (`TestPolicy` in both test files).
+- **Row 15, not reached.** P1 has no records, and the keyset is deployment configuration.
+
+**`OPEN` rows:** row 11 is settled (D-1354) and row 25 decided for P1 review (D-1352). Rows 20,
+21 and 26 belong to later phases or to deployments, and P1 builds nothing that answers them: no
+cross-language form, no SLH-DSA provider, no root keyset.
+
+## Close-out: drift total
+
+**Drift count: 0.** Twelve entries, D-1350 to D-1361: ten `spec-gap` and two `discovery`. No
+`LOCKED` row is departed from.
+
+---
+
+# Unit 87 · RFC 0108 P1 — a declared security floor, checked when the crypto module is built (#1142)
+
+Branch `feature/rfc0108-p1`, PR #1142, from `main` at `902889855`. This is §12's P1, one PR:
+
+- `CryptoDepsModule(security_floor=N)`, an `int` defaulting to `0`;
+- the check: building the module raises `configuration` `core.crypto.policy_below_floor` when the
+  `epoch` of `required_crypto` is below a floor above `0` (D-1400, D-1401);
+- the unit tests for it, in `test_crypto_module.py`;
+- the first section of `pages/docs/running-in-prod/security-floor.md`, the code's row in
+  `errors.md`, the docs nav and a CHANGELOG `Added` line (D-1403).
+
+The names are the ones RFC 0100 P1 shipped: `CryptoPolicy.epoch` (Unit 67), `CryptoDepsModule`
+and `required_crypto` (Unit 73). `CryptoDepsModule` exists under that name
+(`src/forze/application/execution/crypto/module.py`), and the floor is a field on it, as §5.2
+writes it.
+
+Nothing from P2 or P3 is built: no `security_floor_spec()`, startup step, `startup_expectations`,
+`forze crypto epoch` command, grant, withdrawal, refresh, `keyset:` or `migration:` record, floor
+evidence (§5.6) or rollback drill. Row 14 (`OPEN`, whether a strict preset requires a floor) is
+RFC 0100's and is not touched; nothing here names a preset. Row 15 (`OPEN`, the grant ceiling) is
+P2's.
+
+The check runs once per module instance, when it is constructed, and does no I/O: one type check
+and one integer comparison. No hot path is touched, so nothing was benchmarked.
+
+Eight deliberate breaks were each applied and reverted, and `test_crypto_module.py` run against
+each: `<` made `<=`; the floor compared at `0` too; a missing policy read as the floor; the `bool`
+guard removed; the negative guard removed; the refusal raised under `policy_declaration`; the
+comparison removed; the message echoing the key directory. Each failed at least one test.
+
+**Drift count: 0.** There are four entries, D-1400 to D-1403, all `spec-gap`. No `LOCKED` row is
+departed from.
+
+## D-1400 — The floor refuses by raising when the module is constructed, never as a finding
+
+- **Touches:** row 1 (`LOCKED`): "refuses to start in every environment, and no `Exempt` waives
+  it"; §5.1 step 1: "a direct refusal, not a posture finding"; §5.2 W1: "compared at wiring with
+  no I/O"; §5.6: "Two checks never mix"; RFC 0100 row 27 (`WiringFinding.exemptable`).
+- **Built:** `CryptoDepsModule.__attrs_post_init__` raises `configuration`
+  (`core.crypto.policy_below_floor`), with the summary "Crypto policy epoch E is below the security
+  floor F": both epochs, no key, no policy name, no details.
+  - It is not a `WiringFinding`, with `exemptable=False` or otherwise. A finding is refused only
+    under a production posture and logged as a warning without one (`LifecycleContributor` and
+    `ProductionPosture` in `posture.py`), and row 1 refuses in every environment. Whether the
+    refusal is exemptable does not arise: no posture ever sees it.
+  - §5.2 says "at wiring" and no moment. The check runs at construction, the earliest point both
+    values exist, before any freeze, posture or `check_wiring`; `attrs.evolve` re-runs it. The
+    other place was `__call__`, where the module's budget conflict is refused when the registry
+    freezes (`test_a_budget_and_an_alias_together_are_refused_when_the_deps_are_built`).
+    Construction refuses even a composition that is imported and never frozen.
+- **Evidence:** `test_crypto_module.py::test_a_policy_below_the_floor_is_refused_when_the_module_is_built`
+  (no posture, no runtime: the constructor raises), `::test_a_policy_at_or_above_the_floor_builds`.
+- **Class:** `spec-gap`: the RFC settles raise-not-finding, not the moment.
+- **Proposed row:** "The declared floor (W1) is compared when `CryptoDepsModule` is constructed. A
+  policy epoch below it raises `configuration` `core.crypto.policy_below_floor`, naming both
+  epochs, and is never reported as a `WiringFinding`, so no posture or `Exempt` is consulted.
+  Amends §5.2 W1's 'at wiring'."
+
+## D-1401 — No policy counts as epoch 0, and a floor of 0 compares nothing
+
+- **Touches:** §5.1's check (`policy.epoch < floor.epoch`), silent on a deployment with no policy;
+  §5.2 ("0 when none"); the RFC header's "No existing contract changes"; RFC 0100 row 42
+  (`CryptoPolicyDepKey` ships with `required_crypto`, its one registrant).
+- **Built:**
+  - `required_crypto=None` reads as epoch `0`, so a floor above `0` refuses a deployment that sets
+    no policy. A release with no policy judges nothing, so it is not "at least as strict as" any
+    tightened one. Refusing fails closed.
+  - A floor of `0`, the default, compares nothing. `CryptoPolicy.epoch` has no validator (RFC
+    0100's field), so a negative epoch builds today; comparing at `0` would refuse it, a change to
+    a contract the RFC says it leaves alone.
+  - The check reads `required_crypto`, not whatever the store holds under `CryptoPolicyDepKey`,
+    because row 42 makes `required_crypto` that key's one registrant.
+- **Evidence:** `test_crypto_module.py::test_a_policy_below_the_floor_is_refused_when_the_module_is_built[3-None]`
+  and `[1-None]`; `::test_a_policy_at_or_above_the_floor_builds[0--1]`;
+  `::test_the_floor_defaults_to_none_declared`.
+- **Class:** `spec-gap`.
+- **Proposed row:** "With no `required_crypto`, the floor check reads policy epoch 0, so a floor
+  above 0 refuses a deployment with no policy. A floor of 0, the default, compares nothing. The
+  check reads `required_crypto` only, `CryptoPolicyDepKey`'s one registrant (RFC 0100 row 42)."
+
+## D-1402 — A malformed floor is `policy_declaration`
+
+- **Touches:** §5.2 W1 (`security_floor=N`, "set from deployment settings"); §5.7, which lists no
+  code for a malformed floor.
+- **Built:** a `security_floor` that is a `bool`, not an `int` (a string read from an environment
+  variable and never parsed, a `float`, `None`), or below `0` raises `configuration`
+  (`core.crypto.policy_declaration`), RFC 0100's code for a malformed crypto declaration. The
+  message does not echo the value. A `bool` is refused because `True` would compare as floor 1.
+- **Evidence:** `test_crypto_module.py::test_a_malformed_floor_is_refused` (`True`, `"3"`, `-1`,
+  `2.0`, `None`).
+- **Class:** `spec-gap`.
+- **Proposed row:** "`security_floor` is an `int` of at least 0. A `bool`, another type or a
+  negative raises `configuration` `core.crypto.policy_declaration`, without echoing the value."
+
+## D-1403 — The docs page's first section states one witness
+
+- **Touches:** §7 (the new page "covers what the epoch is, and the two-witness rule for W1
+  placement"; `errors.md` "gains the six codes"); §12 P1 ("the docs page's first section").
+- **Built:** `pages/docs/running-in-prod/security-floor.md`, one section, "The epoch and the
+  floor": what the epoch claims, `security_floor`, the check and its code, that no `Exempt` lifts
+  it, the rule that the floor must come from configuration an image rollback does not revert, and
+  that a rollback reverting that configuration leaves no protection. It also says a bug-fix
+  rollback at the same epoch is not refused and an older release never reads the floor (§5.8, §9).
+  The persisted witness is not described, because it is not built; the section names the W1 rule
+  without promising W2. `errors.md` gains the one code P1 raises, and its `policy_declaration` row
+  names the malformed floor (D-1402). The page joins the nav after the transport security page.
+- **Evidence:** `just docs-check`, `just docs-snippets`, `just build-docs`, all clean.
+- **Class:** `spec-gap`: §7's first item pairs the epoch with a two-witness rule P1 has one
+  witness for.
+- **Proposed row:** none. P2 adds the persisted witness to the section with the code that makes it.
+
+## Close-out: `LOCKED` rows
+
+- **Row 1, honored.** A policy epoch below the floor raises at construction in every environment,
+  with no posture read and no finding reported, so no `Exempt` can reach it (D-1400). The epoch is
+  `CryptoPolicy.epoch`, independent of the application version; the docs say a bug-fix rollback at
+  the same epoch is not refused.
+- **Row 2, honored.** Nothing writes a floor. `security_floor` is a declared, frozen field the
+  module only reads.
+- **Row 4, honored.** Nothing raises the floor. The module never derives a floor from its own
+  policy's epoch; the floor is whatever the deployment declares, `0` by default.
+
+**Rows followed as written:** row 3 (`ASSUMED`): with one witness built, the effective floor is the
+declared value; row 16 (`ASSUMED`): one floor per module, deployment-wide, with no tenant input.
+
+## Close-out: drift total
+
+**Drift count: 0.** Four entries, D-1400 to D-1403, all `spec-gap`.
+
+---
+
+# Unit 88 · RFC 0109 P2 — the ML-DSA signer, its verify path and the migration runbook (#1144)
+
+Branch `feature/rfc0109-p2`, from `main` at `902889855`. This is §12's P2, one PR:
+
+- §5.2: `MlDsaSigner` (`signing.py`) over RFC 0101's `MlDsaSigningKey`, whose API is unchanged,
+  and `_verify_ml_dsa` (`access_token.py`), which `_decode` takes when the selected verifier's
+  algorithm is an ML-DSA one;
+- §5.3's P2 half: `_IMMUTABLE_KEY` gains `MLDSA44PublicKey`, `MLDSA65PublicKey` and
+  `MLDSA87PublicKey`;
+- §5.5's runbook, in `authn.md`, and the rest of §7's P2 docs;
+- §6's interop, JWKS, cache, gateway and old-token-expiry tests, and the perf baseline;
+- row 14, settled by building the answer (D-1450).
+
+Nothing from P3 or P4 is built, nor any demand-gated item: no floor revision in the cache inputs,
+no miss-path policy check, no §5.6 evidence or policy, no strict-preset requirement or OIDC
+classification (D-870), no KMS signer, no ML-DSA passkey default, no external RFC 9964 IdP
+tokens, no AKP thumbprint `kid`s, no off-loaded verification. RFC 0107's types are not used.
+`MlDsaSigner` reports no crypto evidence: `AuthnDepsModule`'s signer records cover HMAC signers
+only (`configs.py::signer_record`), as for `LocalAsymmetricSigner`, until row 17's P3 records.
+
+Unit 74's deferrals that P2 closes: D-872's uvicorn test now sends a signed ML-DSA-87 token, which
+the app verifies (`test_a_signed_ml_dsa_87_token_reaches_the_app_and_verifies`, h11 and
+httptools); D-873's docs are written; D-874's measurement now has `tests/perf` benchmarks. D-871
+was closed by RFC 0111 P1 (Unit 76), whose transport floor admits each JWKS leg.
+
+Row 11 holds on a measurement. Each path was timed by driving `AccessTokenService`'s coroutines
+directly (no event loop), median of 15 per-round medians, cache off for a miss, on Python 3.14.8
+and `cryptography` 50.0.2. Four interleaved runs, `main` (`902889855`) then the branch, one
+process each; ranges are over the four runs, p95 and p99 from the first branch run:
+
+| Path | `main` | branch | branch p95 | branch p99 |
+|---|---|---|---|---|
+| verify, miss, HS256 | 63.97–65.26 µs | 63.89–65.58 µs | 75.4 µs | 87.5 µs |
+| verify, miss, ES256 | 125.28–127.14 µs | 124.49–128.16 µs | 142.7 µs | 161.9 µs |
+| verify, miss, EdDSA | 137.13–139.06 µs | 135.21–148.32 µs | 146.6 µs | 160.2 µs |
+| verify, hit, HS256 | 5.04–5.14 µs | 4.94–5.08 µs | 5.2 µs | 6.0 µs |
+| verify, hit, ES256 | 7.70–7.88 µs | 7.87–8.45 µs | 9.9 µs | 17.2 µs |
+| issue, HS256 | 11.38–11.62 µs | 11.40–11.73 µs | 12.4 µs | 17.2 µs |
+| issue, ES256 | 39.00–39.94 µs | 39.14–40.07 µs | 43.9 µs | 53.6 µs |
+| verify, miss, ML-DSA-65 | — | 171.06–177.85 µs | 186.8 µs | 201.1 µs |
+| verify, miss, ML-DSA-87 | — | 250.43–260.01 µs | 275.3 µs | 293.4 µs |
+| verify, hit, ML-DSA-65 | — | 7.26–7.66 µs | 7.6 µs | 9.2 µs |
+| verify, hit, ML-DSA-87 | — | 8.25–9.16 µs | 8.5 µs | 10.0 µs |
+| issue, ML-DSA-65 | — | 596.18–619.23 µs | 1,792 µs | 2,830 µs |
+| issue, ML-DSA-87 | — | 704.16–718.34 µs | 1,970 µs | 2,731 µs |
+
+The classical paths show no change beyond the spread between runs of one tree. An ML-DSA-65
+verify costs about 1.4 times an ES256 one and an ML-DSA-87 verify about twice; both stay on the
+event loop. Of a 171 µs ML-DSA-65 miss, pyca's verify is 137 µs (ES256's 53 µs), and building
+RFC 0101's `MlDsaVerifyingKey` per call 0.85 µs (D-1452). Issuing is dominated by the hedged
+signature (pyca: 588 µs for ML-DSA-65, 687 µs for ML-DSA-87), whose rejection loop gives the long
+tail. Through the `tests/perf` benchmark, whose async fixture adds about 50 µs a call (an HS256
+verify there is 117 µs against 64 µs driven directly), a flood of invalid ML-DSA-65 signatures
+costs 229 µs a token (p99 316 µs) against 176 µs (p99 263 µs) for ES256
+(`test_invalid_signature_benchmark`); nothing about a refusal is cached.
+
+Twenty deliberate breaks were each applied and reverted, and the ML-DSA, cache, strict-parse,
+signer, JWKS, cookie and two-suite tests run against each: the alg check removed; verifying under
+a context; reading the payload before the signature; `iat` not required; `iss`, the `aud` shape,
+its members, its containment, `sub` and `jti` each unchecked; the ML-DSA keys dropped from
+`_IMMUTABLE_KEY`; the signing input cut to the header; the signature taken from the payload
+segment; the signer signing under a context; the JWK's `pub` truncated; its `alg` dropped; the
+`kid` and the signing key each unchecked; the algorithm lowercased; dispatch on the header's `alg`.
+Nineteen fail a test. Dispatch on the header's `alg` passes them all, and is equivalent: the
+header's `alg` has already been checked equal to the verifier's. It stays on the verifier's, as
+row 3 has it.
+
+**Drift count: 0.** There are eight entries, D-1450 to D-1457: seven `spec-gap` and one
+`discovery`. No `LOCKED` row is departed from.
+
+## D-1450 — Row 14: one authn module per audience
+
+- **Touches:** row 14 (`OPEN`): "one authn module per audience, or a per-route signer on one
+  module. Settled in P2 by whether two authn modules with distinct routes merge in one registry";
+  §5.4 "One module issues one suite".
+- **Found:** they merge. Two `AuthnDepsModule`s, one for a `machine` route signing with
+  ML-DSA-65 and one for a `browser` route signing with ES256, each with its own kernel, join one
+  `DepsRegistry` beside the documents, counter, transaction manager and keyring they share:
+  - each route logs in through `build_authn_registry` and gets its own suite's token, and refuses
+    the other route's token;
+  - a route accepts both once its module lists the other signer in `access_token_verifiers`;
+  - one `jwks_document(es256, ml_dsa)` serves both, `EC` and `AKP`;
+  - they merge with the same route features on both: lockout, events, allow-all, second factors,
+    passkeys.
+
+  The one exception is D-1451.
+- **Built:** no source change; the answer is the composition the modules already allow. A
+  per-route signer would change every consumer of `shared.access_svc`, so it is not built. The
+  docs give the two-module shape under "One app, two suites" in `authn.md`, and `identity.md`
+  points to it.
+- **Evidence:** `tests/unit/test_forze_identity/authn/test_one_app_two_suites.py`, nine cases.
+- **Class:** `spec-gap`: settled by the build the RFC scheduled.
+- **Proposed row (settles row 14):** `ASSUMED` — "One app issues ML-DSA to machine clients and a
+  classical suite to browsers with one authn module per audience, each with its own route and
+  signer, merged in one registry. A route verifies only its module's signers unless its module
+  lists the other's in `access_token_verifiers`; one JWKS document serves both. No per-route
+  signer. Only one of the modules may set `source_limit` (D-1451)."
+
+## D-1451 — Two authn modules cannot both set `source_limit`
+
+- **Touches:** row 14; D-1450.
+- **Found:** `AuthnDepsModule` registers the application's `SourceLimitDepKey` as a plain
+  dependency when `source_limit` is set, and two plain registrations of one key always conflict
+  (`store.py::_reject_plain_conflicts`). Two modules that both set it fail when the registry is
+  built: "Conflicting plain dependencies: authn_source_limit". With one setting it, they merge,
+  and the other module's routes have no limit per source; lockout still applies.
+- **Built:** nothing in `src/`. The test pins both outcomes, and the "One app, two suites" docs
+  say only one module can set it.
+- **Evidence:** `test_one_app_two_suites.py::test_only_one_module_sets_a_source_limit`.
+- **Belongs:** a source limit keyed per route, or registered once by the application for every
+  route. Either changes `AuthnDepsModule`, outside this RFC.
+- **Class:** `discovery`: only wiring two modules side by side showed it.
+- **Proposed row:** none beyond D-1450's, which states the limit.
+
+## D-1452 — `_verify_ml_dsa` verifies through RFC 0101's `MlDsaVerifyingKey`
+
+- **Touches:** §5.2's verifier, steps 1 to 3 ("refuses a key whose class does not match
+  `algorithm`"; "refuses a signature whose length is not the suite's fixed length"; "verifies
+  over the exact signing-input bytes with no context"), its sketch
+  (`verifier.algorithm in ML_DSA_ALGORITHMS`, `_verify_ml_dsa(parsed, …, algorithm=…)`); row 6
+  ("length checks and the refusal are 0101's for every consumer").
+- **Built:**
+  - `_parse` keeps the decoded signature segment (`_Parsed.signature`).
+  - `_verify_ml_dsa(token, parsed, *, key, parameter_set, issuer, audience)` wraps the
+    verifier's pyca key in `MlDsaVerifyingKey(parameter_set, key=key)` and calls `verify`. The
+    wrapper's constructor checks the key's class (step 1), and `verify` checks the length
+    before the backend sees it (step 2) and uses the empty context (step 3). Any
+    `CoreException` from either becomes `jwt.InvalidSignatureError`, so the two public codes
+    stay. The signing input is the token up to its last `.`, as ASCII bytes.
+  - The dispatch table is `ML_DSA_PARAMETER_SETS` (`signing.py`), from JWS name to parameter
+    set, which both the dispatch and `MlDsaSigner.algorithm` read; it plays the sketch's
+    `ML_DSA_ALGORITHMS`.
+  - The signer's `verification_key()` is the pyca key §5.2 names, rebuilt once at construction
+    through an attrs factory, so the cache compares it by value.
+- **Evidence:** `test_mldsa_jws.py::TestTheVerifyPath` (`::test_a_signature_of_the_wrong_length_is_refused`,
+  `::test_a_verifier_holding_a_key_of_another_parameter_set_refuses`,
+  `::test_a_signature_made_with_a_context_is_refused`); the perf header (0.85 µs for the wrapper).
+- **Class:** `spec-gap`: §5.2 describes the checks as `_verify_ml_dsa`'s own, while row 6 puts
+  them in RFC 0101.
+- **Proposed row:** "`_verify_ml_dsa` verifies through RFC 0101's `MlDsaVerifyingKey`, built per
+  verification over the verifier's pyca key, so the class and length checks and the empty
+  context are 0101's; a `CoreException` from it becomes `jwt.InvalidSignatureError`. Amends §5.2
+  steps 1 to 3."
+
+## D-1453 — The ML-DSA claim checks are PyJWT's, as PyJWT applies them
+
+- **Touches:** §5.2 step 4 ("checks the claims PyJWT checks today, with the same options: `exp`,
+  `iat`, `sub`, `iss` and `aud` required, `iss` equal to the issuer, `aud` equal to or containing
+  the audience").
+- **Found:** with those options, PyJWT 2.15 checks more than the list: a required claim that is
+  `null` is missing; `sub` and any `jti` must be strings; `aud` must be a string or a list of
+  strings.
+- **Built:** `_verify_ml_dsa` reads the payload only after the signature verifies, strictly
+  (`_json_object`), then: a required claim absent or `null` raises
+  `jwt.MissingRequiredClaimError`; an `iss` other than the issuer, an `aud` that is not the
+  audience or a list of strings holding it, a `sub` that is not a string, or a `jti` that is not
+  a string raises `jwt.InvalidTokenError`. The times stay with `_check_times`, shared by both
+  paths. `_REQUIRED_CLAIMS` holds the five names for both, `jwt.decode`'s `require` included.
+- **Evidence:** `test_mldsa_jws.py::TestTheVerifyPath::test_the_claims_are_judged_as_jwt_decode_judges_them`,
+  34 claim sets, each judged the same as an HS256 token through `jwt.decode`;
+  `::test_the_payload_is_read_only_once_the_signature_holds`.
+- **Class:** `spec-gap`.
+- **Proposed row:** "The ML-DSA path judges claims as `jwt.decode` does under the classical
+  options, pinned by a parity test: a `null` required claim is missing, `sub` and `jti` are
+  strings, `aud` is the audience or a list of strings holding it, and the payload is read only
+  once the signature holds. Amends §5.2 step 4."
+
+## D-1454 — The PyCryptodome leg runs in the crypto-interop workflow
+
+- **Touches:** §6 ML-DSA interop ("PyCryptodome ≥4.1, as a test-only dependency", in
+  `test_mldsa_jws.py`).
+- **Built:**
+  - `tests/unit/test_forze_authn/test_mldsa_jws_interop.py`, apart from `test_mldsa_jws.py`, skips
+    unless `Crypto.PublicKey.MLDSA` imports, as RFC 0101's module does (D-809). For ML-DSA-44,
+    65 and 87: a forze token verifies in PyCryptodome from the JWK's `pub`, and fails there under
+    a context; the JWK's `pub` is PyCryptodome's public key from the same seed; a PyCryptodome
+    token verifies in forze; a PyCryptodome signature made with a context is refused.
+  - `.github/workflows/crypto-interop.yml` runs it beside RFC 0101's module, with
+    `pycryptodome>=4.7` installed over the locked environment.
+  - No test-only dependency: the lock's PyCryptodome is 3.23.0 through minio, which has no
+    ML-DSA, and D-809 kept it out of the lock.
+  - PyJWT 2.15.1, the latest release (the lock has 2.15.0), has no ML-DSA, so there is no third
+    leg and row 2's in-house path stays.
+- **Evidence:** 12 passed with PyCryptodome 4.7.0 installed (30 with RFC 0101's module); a skip
+  with the locked 3.23.0.
+- **Class:** `spec-gap`: the lock's PyCryptodome was knowable.
+- **Proposed row:** "The PyCryptodome interop leg is a module that skips unless PyCryptodome's
+  ML-DSA imports, run weekly and on demand by the crypto-interop workflow with
+  `pycryptodome>=4.7`; it is not a test-only dependency. Amends §6 ML-DSA interop."
+
+## D-1455 — The tests and the benchmark sit where the house puts them
+
+- **Touches:** §6 Downgrade ("same file and `test_signers.py`"), Old-token expiry, Load
+  (`tests/perf/test_forze_identity/test_access_token_perf.py`).
+- **Built:**
+  - The ML-DSA downgrade cases (header `alg` swapped to each other name, ML-DSA tokens to a
+    classical service and back, wrong lengths, stripped signatures) are in `test_mldsa_jws.py`
+    with the rest of the ML-DSA path.
+  - Old-token expiry is `test_mldsa_jws.py::TestTheMigration`, run for an HS256 issuer without a
+    `kid` and an ES256 issuer with one, through `build_authn_shared_services`: the old token
+    verifies through publish and overlap, is refused once its verifier is dropped, and expires
+    at `expires_in` plus the leeway even inside the overlap.
+  - The benchmark is `tests/perf/test_forze_access_token_perf.py`: `tests/perf` keeps in-process
+    benchmarks flat and gives a directory only to container-backed suites. It times issue (HS256,
+    ES256, ML-DSA-65, ML-DSA-87), a cache-off verify and a cache hit (both `perf_gate`), and a
+    flood of invalid ES256 and ML-DSA-65 signatures, each with p50, p95 and p99 in `extra_info`.
+    The gate compares against the merge base from the next PR on; this one is head-only.
+- **Evidence:** the files named.
+- **Class:** `spec-gap`.
+- **Proposed row:** none.
+
+## D-1456 — A classical issuer without a `kid` moves without gaining one
+
+- **Touches:** row 12 ("issue, only once RFC 0110 P1 has shipped and the classical issuer
+  carries a `kid`"); §5.5 step 3 ("Precondition: RFC 0110 P1, and a classical issuer that carries
+  a `kid`").
+- **Found:** RFC 0110 P1 is enough. A token without a `kid` verifies under the one signer
+  without a `kid`, issuing or verifying (Unit 70's rule). `MlDsaSigner` always has a `kid`, so
+  during the overlap the old kid-less signer in `access_token_verifiers` is that one signer, and
+  serves every token it issued.
+- **Built:** the runbook says a classical signer without a `kid` keeps verifying the tokens it
+  issued without one, and does not ask for a `kid` first. `TestTheMigration`'s HS256 case runs
+  the whole migration with a kid-less issuer.
+- **Evidence:** `test_mldsa_jws.py::TestTheMigration::test_a_token_issued_before_the_switch_verifies_until_its_verifier_is_dropped[hs256-without-kid]`.
+- **Class:** `spec-gap`: §5.5 already names RFC 0110's kid-less verifier, and the ML-DSA
+  signer's required `kid` makes the old issuer that verifier.
+- **Proposed row:** "Issue once RFC 0110 P1 has shipped. The ML-DSA signer always carries a
+  `kid`, so a classical issuer without one stays the one kid-less verifier through the overlap
+  and need not gain a `kid` first. Amends row 12 and §5.5 step 3."
+
+## D-1457 — The issuer refuses a token over `max_token_bytes`
+
+- **Touches:** §9 "`max_token_bytes` too small for a custom deployment" ("The refusal is
+  `invalid_access_token`"); row 5 (the cap).
+- **Found:** in review. Under `max_token_bytes=2048`, `MlDsaSigner` issues ML-DSA-44 tokens of
+  about 3,690 bytes, and verify refuses every one as `invalid_access_token`. An ML-DSA signature
+  alone outgrows a small cap, so the misconfiguration shows only as every request failing.
+- **Built:** `issue_token` raises `configuration` ("The issued access token is longer than
+  max_token_bytes …") for a token over the cap, as the cookie carrier refuses an oversized token
+  at issue. Verify is unchanged. The check covers every signer; it is one length comparison.
+- **Evidence:** `test_mldsa_jws.py::TestTheSigner::test_a_token_over_the_size_cap_is_refused_when_issued`,
+  red before the check.
+- **Class:** `spec-gap`: §9 sized the refusal for tokens minted outside forze; forze's own
+  issuer can refuse first.
+- **Proposed row:** "Forze's issuer refuses to issue a token over `max_token_bytes`, as a
+  `configuration` error, so a cap too small for the signature suite fails at the first login.
+  Verify still refuses such a token as `invalid_access_token`. Amends §9."
+
+## Close-out: `LOCKED` rows
+
+- **Row 1, honored.** No `jwt.register_algorithm`, no `PyJWS` instance and no private PyJWT
+  attribute: `git diff origin/main -- src | grep -E "register_algorithm|_jws|PyJWS"` prints
+  nothing. The classical path still calls the module-level `jwt.decode`.
+- **Row 3, honored.** `_decode` dispatches on `ML_DSA_PARAMETER_SETS.get(verifier.algorithm)`,
+  after the check that the header's `alg` equals the verifier's.
+  `test_mldsa_jws.py::TestTheVerifyPath::test_a_header_alg_other_than_the_verifiers_is_refused`
+  swaps it to ML-DSA-44, ML-DSA-87, ES256, HS256, EdDSA and `none`;
+  `::test_an_ml_dsa_token_is_refused_by_a_classical_service_and_the_reverse`.
+- **Row 4, honored.** Empty context on both sides, the exact ASCII signing input, no prehash or
+  mu, an `AKP` JWK of `kty`, `alg`, `pub` (the raw public key), `use` and `kid`, never `priv`:
+  `TestTheSigner::test_the_signature_is_over_the_signing_input_with_the_empty_context`,
+  `::test_the_jwk_is_akp_with_the_raw_public_key_and_no_private_part`, and the PyCryptodome
+  module (D-1454).
+- **Row 8, honored.** `test_cookie_carrier_guards.py::test_a_token_ml_dsa_signer_issued_is_refused`
+  sends ML-DSA-44 and ML-DSA-65 tokens from the real signer through the carrier:
+  `authn_cookie_suite_refused`. The docs scope `MlDsaSigner` to clients sending
+  `Authorization: Bearer`, and say browsers keep classical tokens until opaque sessions exist.
+
+**Rows followed as written:**
+
+- row 2: the in-house path, PyJWT having no ML-DSA (D-1454);
+- row 6: `MlDsaSigner(signing_key, kid)`, the algorithm from the parameter set, `kid` required, a
+  backend without ML-DSA refused when the key is built (`::test_a_backend_without_ml_dsa_builds_no_key_to_sign_with`);
+- row 7's P2 half: the ML-DSA classes are cacheable, a hit still expires, and a changed key under
+  one `kid` misses (`test_access_token_verify_cache.py::test_an_ml_dsa_hit_still_expires`,
+  `::test_a_changed_ml_dsa_key_under_the_same_kid_misses_and_refuses`). `dsa.DSAPublicKey` was
+  already gone before this unit;
+- row 11: on the event loop, on the measurement above;
+- row 12: the order, with D-1456's precondition.
+
+## Self-audit findings (2026-12-08)
+
+A pass over the whole branch after the entries above. It found seven defects, all fixed on the
+branch.
+
+- **The signer set its public key through `object.__setattr__`,** which the frozen-bypass gate
+  bans in `src/`. It is an attrs factory now (`_ml_dsa_public_key`), which also does the
+  signing-key check; the break that drops that check still fails
+  `::test_anything_but_a_typed_signing_key_is_refused`.
+- **The public-key table had no type,** so mypy refused `from_public_bytes` on it.
+- **The uvicorn test called `httpx.get` inside a coroutine,** blocking the loop it ran on. It
+  uses `httpx.AsyncClient`.
+- **§6 asked that time claims still run on a hit, and no ML-DSA test showed it.**
+  `test_an_ml_dsa_hit_still_expires` does.
+- **The docs said ML-DSA signing costs fifteen times an ES256 signature.** The measurement is of
+  issuing a token: fifteen times for ML-DSA-65, eighteen for ML-DSA-87. The page now says so.
+- **The docs said a second `source_limit` is refused when the registry is built.** It is refused
+  when the registry is frozen.
+- **Two docs sentences read two ways:** the second JWKS path in `fastapi-routes.md`, and "then" in
+  `identity.md`'s browser paragraph.
+
+Patch coverage of the new source lines is 59 of 59 (`access_token.py` 28, `signing.py` 31) over
+the authn, JWKS, cookie and two-suite tests. The unit suite gives 29,767 passed and 43 skipped;
+the uvicorn integration module, 6 passed; `just quality`, green; the docs build, no issues.
+
+Still open:
+
+- **A custom signer with an ML-DSA algorithm and a key that is not pyca's refuses every token**
+  as `invalid_access_token`, not at boot. A classical custom signer with a wrong key fails the
+  same way.
+- **The two paths read the payload in different orders.** The classical path reads it strictly
+  before `jwt.decode` checks the signature, as P1 built it; the ML-DSA path reads it after.
+
+## Close-out: drift total
+
+**Drift count: 0.** Eight entries, D-1450 to D-1457: seven `spec-gap` and one `discovery`.
+
+---
+
+# Unit 89 · RFC 0111 P2 — brokers, storage, the Socket.IO backplane and SageMaker meet the transport floor (#1146)
+
+Branch `feature/rfc0111-p2`, from `main` at `902889855`. This is §12's P2, one PR:
+
+- **brokers:** `forze_rabbitmq` (aiormq), `forze_kafka` (aiokafka, each consumer a client
+  creates included) and `forze_sqs` (aiobotocore);
+- **storage:** `forze_s3`, meaning the client, the tenant client, a storage's own client, and each
+  client a `DeferredS3Client` builds for a credential set; and `forze_gcs` (gcloud-aio over
+  aiohttp);
+- **also:** the Socket.IO Redis backplane (`FanoutRedisManager`) and SageMaker
+  (`forze_inference.sagemaker`).
+
+Each package gains a reader in `kernel/transport.py` (`_redis_transport.py` for the backplane).
+Each client admits its leg before any I/O and judges an open client again under a later guard.
+Each lifecycle step passes `<package>:<step id>`. Each routed client gains `transport_leg`, so none
+of these packages reports `transport not judged` any more. Every leg sets `accepts_context` and
+`port` (RFC 0112 row 25). Each leg runs against the TLS peer harness:
+
+- a good peer under the policy's CA, or the client's own;
+- a wrong hostname, an untrusted chain, and a TLS 1.2 peer under a TLS 1.3 floor, each failing
+  before a byte is sent;
+- a plaintext peer, refused before it accepts.
+
+`transport-security.md` and seven integration pages say what each leg reads. Report mode stays the
+default. P3, P4 and row 8 are not built.
+
+**No check runs per message.** Kafka judges a consumer only when the client creates one; a pooled
+consumer returns before the check. The backplane is judged when python-socketio connects or
+reconnects. A `DeferredS3Client` judges a client only when a new credential set builds one. Nothing
+on a publish, read or request path changed, so nothing was measured against `main`.
+
+**Drift count: 0.** Ten entries, D-1500 to D-1509: two `discovery` and eight `spec-gap`.
+
+## D-1500 — The TLS peer harness records the first bytes of a protocol other than HTTP
+
+- **Touches:** §6, "the TLS peer harness"; §12 P2, "each with its leg in the TLS peer harness".
+- **Built:**
+  - `TlsPeer(raw=True)` (`tests/support/tls_peer.py`) records what a client sends after the
+    handshake, then closes. AMQP, Kafka and RESP clients wait for a greeting that the HTTP peer
+    never sends.
+  - The canaries are:
+    - aiormq's protocol header, `AMQP\x00\x00\t\x01`;
+    - aiokafka's ApiVersions request, which names `aiokafka`;
+    - redis-py's `HELLO`;
+    - the AWS access key id and the GCS bearer token, carried in `Authorization` in HTTP mode.
+- **Evidence:** `TestRealPeers` in `test_rabbitmq_transport_floor.py`,
+  `test_kafka_transport_floor.py`, `test_aws_transport_floor.py`, `test_gcs_transport_floor.py`
+  and `test_backplane_transport_floor.py`. Every negative mode records zero bytes.
+- **Class:** `spec-gap`.
+- **Proposed row:** none; test support only.
+
+## D-1501 — A Kafka leg is a network leg named by its first bootstrap server
+
+- **Touches:** §5.4's aiokafka row, "`security_protocol`; the bootstrap and every discovered
+  broker share the one context"; row 10 (`ASSUMED`).
+- **Built:**
+  - `SSL` and `SASL_SSL` are TLS, chain and hostname verified. `PLAINTEXT` and `SASL_PLAINTEXT`
+    are plaintext. Any other protocol is undetermined.
+  - The first bootstrap server is the leg's host and port.
+  - The channel is always `tcp`. The client goes on to every broker the cluster advertises,
+    wherever it is, so a loopback bootstrap is not a local leg and a `LocalLeg` does not cover it.
+    P1's MongoDB seed has the same shape (D-953).
+  - The private `_tls_context` moves into `transport.context(config, policy)`. It trusts
+    `ssl_cafile`, else the policy's `ca_file`, else the system's store. It takes the policy's
+    TLS 1.3 floor where the policy asks for one. A CA file that cannot be loaded still raises
+    `configuration`, naming whose file it was.
+- **Evidence:** `test_kafka_transport_floor.py::TestTheLeg`,
+  `::TestTheLeg::test_a_loopback_bootstrap_is_still_a_network_leg`, `::TestTheContext`.
+- **Class:** `spec-gap`.
+- **Proposed row:** "A Kafka leg is always a network leg, its host the first bootstrap server: the
+  client reaches every broker the cluster advertises, so a loopback bootstrap is not local and no
+  `LocalLeg` covers it. Amends §5.4's aiokafka row."
+
+## D-1502 — Each Kafka consumer is judged under its client's target, by the latest guard
+
+- **Touches:** §12 P2, "Kafka (its consumers included)"; row 28 (`ASSUMED`), "each other connect
+  site has a fixed name under its package".
+- **Built:**
+  - `get_consumer` and `new_transient_consumer` admit the client's leg before a new consumer
+    connects. A consumer shares its client's bootstrap servers and context, so its leg is the
+    client's.
+  - It is judged under the client's target, `forze_kafka:<step id>` or `forze_kafka:KafkaClient`,
+    not a fixed name of its own. An exemption for the client covers its consumers, as P1 judges an
+    HTTP request that leaves its base URL under the client's own target.
+  - The guard is the latest one an `initialize` brought, so a step's guard judges the consumers of
+    a client opened before it.
+  - A consumer the client already pools connects nothing new and is not judged again.
+- **Evidence:** `test_kafka_transport_floor.py::TestWhereItIsAdmitted::test_each_new_consumer_is_admitted_first`,
+  `::test_a_refused_consumer_is_never_built`,
+  `::test_a_later_guard_judges_the_consumers_from_then_on`.
+- **Class:** `spec-gap`.
+- **Proposed row:** "Each consumer a Kafka client creates is judged before it connects, under the
+  client's target, by the latest guard the client was given; a pooled consumer is not judged
+  again. Extends row 28."
+
+## D-1503 — aiormq ignores a URL's TLS options once it is handed a context
+
+- **Touches:** §5.4's aio-pika row, "`amqps`; `no_verify_ssl`, `cafile` | yes: `ssl_context=`";
+  row 14 (`ASSUMED`), "an adapter fills in only what the leg leaves unset".
+- **Built:**
+  - aiormq reads `cafile`, `capath`, `cadata`, `certfile`, `keyfile` and `no_verify_ssl` only
+    when it builds its own context. Handed one, it uses that context and drops all of them.
+  - A policy context therefore reaches the connection only where an `amqps` URL sets none of
+    them, `no_verify_ssl=0` aside: it asks for the verification the policy's context gives too.
+    A URL that sets any other keeps aiormq's own context, so under a TLS 1.3 policy floor it is
+    `TLS floor below policy`. Filling the floor alone would drop the URL's own CA or client
+    certificate.
+  - `no_verify_ssl` set to anything but `0` turns off the chain and the hostname check, as aiormq
+    reads it.
+  - The port comes from yarl's `explicit_port`, since `.port` reads 80 for an `amqp` URL with
+    none.
+- **Evidence:** aiormq 7.2.5 `connection.py:276` returns `self._ssl_context` before
+  `:289`–`:407` read the URL's options.
+  `test_rabbitmq_transport_floor.py::TestTheLeg::test_a_url_with_its_own_tls_options_keeps_the_driver_s_context`,
+  `::TestTheContext::test_none_off_tls_or_where_the_url_sets_tls_options`,
+  `::TestRealPeers::test_a_ca_file_the_url_names_verifies_a_good_peer`.
+- **Class:** `discovery`.
+- **Proposed row:** "A RabbitMQ leg takes the policy's context only where its `amqps` URL sets no
+  TLS option but `no_verify_ssl=0`. aiormq ignores them all once handed a context, so a URL that
+  sets another keeps its own, and a TLS 1.3 policy floor is a finding there. Amends §5.4's
+  aio-pika row and row 14."
+
+## D-1504 — The S3, SQS and SageMaker legs read verification from botocore's `verify`
+
+- **Touches:** §5.4's aiobotocore row, "as the AWS KMS row | yes"; row 31 (`ASSUMED`), "the P2
+  aiobotocore packages inherit the question".
+- **Built:**
+  - Row 31 holds: `policy_context=False` and `accepts_context=False`. A TLS 1.3 policy floor is
+    `TLS floor below policy`, and the policy's `ca_file` is not used (`AWS_CA_BUNDLE` is).
+  - Since #1121, forze's HTTP session verifies the chain and the hostname of every AWS endpoint,
+    directly and through a proxy alike. Both facts are therefore `True`, except where botocore
+    resolves `verify` to off.
+  - botocore takes `ca_bundle` (`AWS_CA_BUNDLE`, or the profile's), else `REQUESTS_CA_BUNDLE`,
+    else `True`, and reads a set but empty value as `verify=False`. A shared config file that
+    cannot be read leaves both facts undetermined.
+  - A client given `proxies` is proxied by what that mapping names for the scheme, `{}` naming
+    none; the environment's proxy is read only for a client given no `proxies`.
+    The SageMaker endpoint comes from the argument, else botocore's configured endpoint, else the
+    regional `https` default, as for AWS KMS.
+- **Observation, not changed:** P1's AWS KMS leg still says `verifies_hostname=None` and leaves its
+  chain undetermined behind a proxy, which predates #1121's session. Out of this unit's scope.
+- **Evidence:** `test_aws_transport_floor.py::TestTheEndpointReaders::test_an_empty_ca_bundle_turns_verification_off`,
+  `::test_a_config_file_that_cannot_be_read_leaves_verification_undetermined`,
+  `::TestRealPeers::test_verification_turned_off_is_refused_before_the_peer_accepts`,
+  `::TestRealPeers::test_a_tls13_floor_is_refused_before_the_peer_accepts`.
+- **Class:** `spec-gap`.
+- **Proposed row:** "The S3, SQS and SageMaker legs take no policy context (row 31). Their chain
+  and hostname are verified unless botocore's `ca_bundle`, or else `REQUESTS_CA_BUNDLE`, is set but
+  empty; a shared config file that cannot be read leaves both undetermined."
+
+## D-1505 — A SageMaker session class of the caller's own leaves verification undetermined
+
+- **Touches:** §5.4's aiobotocore row; row 12 (`ASSUMED`).
+- **Built:** a SageMaker `config` that is an `AioConfig` naming its own `http_session_cls` keeps
+  it, as #1121 left it. forze cannot read what that class verifies, so the leg's chain and
+  hostname are undetermined. S3 and SQS take no caller's config of that kind.
+- **Evidence:** `test_aws_transport_floor.py::TestSageMaker::test_a_session_class_of_the_caller_s_own_leaves_verification_undetermined`.
+- **Class:** `spec-gap`.
+- **Proposed row:** "A SageMaker `AioConfig` naming its own `http_session_cls` leaves the leg's
+  chain and hostname undetermined."
+
+## D-1506 — gcloud-aio takes forze's context through a session forze builds and closes
+
+- **Touches:** §5.4's gcloud-aio row, "through a forze-built session, to be confirmed"; §10,
+  "Context reachability for hvac and gcloud-aio … settled per driver in its phase by a real
+  handshake"; §9, "gcloud-aio and google-auth fetch OAuth tokens … forze neither opens these
+  connections nor holds their settings"; row 16 (`ASSUMED`).
+- **Built:**
+  - Where the policy asks for a CA file or a TLS 1.3 floor, `GCSClient` builds an
+    `aiohttp.ClientSession` on the policy's context and passes it to `Storage` as `session`. The
+    session reads no proxy from the environment, as gcloud-aio's own does not.
+  - gcloud-aio treats a session it is given as shared and never closes it, so the client closes it
+    on `close`.
+  - The `Token` that `Storage` builds shares that session. The token requests therefore run on the
+    policy's context too. They are still not judged as a leg, so §9's sentence no longer holds for
+    GCS where a context is asked for.
+  - An emulator, reached without verification, takes no session. Over `http` on loopback it is a
+    local leg.
+  - The API root reads as the client reads it: `https://www.googleapis.com` unless
+    `STORAGE_EMULATOR_HOST` replaces it.
+  - A tenant's leg is read before its client is built. A plaintext emulator off loopback that
+    `allow_insecure_emulator` does not name therefore raises before the tenant's key file is
+    written.
+  - `accepts_context` is `True` off an emulator: aiohttp's default context is
+    `ssl.create_default_context()`, which is what the probe starts from.
+- **Evidence:** a real handshake. Storage on forze's session sends the bearer canary to a peer that
+  only the policy's CA verifies:
+  `test_gcs_transport_floor.py::TestRealPeers::test_the_policy_ca_reaches_the_storage_client`.
+  Without that session, gcloud-aio's own fails verification and sends nothing:
+  `::test_without_the_policy_session_the_library_keeps_its_own_anchors`.
+  gcloud-aio-storage 9.6.5 `storage.py:168`–`171` hands the session to the `Token`.
+  `test_routed_gcs_client.py::test_routed_gcs_refuses_a_cleartext_emulator_before_writing_the_key_file`.
+- **Class:** `discovery`.
+- **Proposed row:** "gcloud-aio takes forze's context through an `aiohttp` session forze builds,
+  passes as `session` and closes; its token requests share it, still unjudged. An emulator leg
+  takes none. Settles §10's gcloud-aio context reachability and §5.4's 'to be confirmed'."
+
+## D-1507 — The Socket.IO backplane is judged on each connect, through a copy of the Redis reader
+
+- **Touches:** §12 P2, "the Socket.IO backplane, through the Redis adapter"; §5.4's redis-py row
+  (`forze_redis`, Socket.IO backplane); row 2 (`LOCKED`); row 5 (`ASSUMED`); row 28 (`ASSUMED`).
+- **Built:**
+  - **The reader is a copy.** The import contract "Protect integration subpackages"
+    (`pyproject.toml`) lets only `forze_cli` import `forze_redis`. `forze_socketio` therefore
+    keeps a byte-identical copy of `forze_redis/kernel/transport.py` as `_redis_transport.py`, and
+    a test fails when the two differ. The adapter still lives in the leg's own package, as row 2
+    asks.
+  - **Each connect is judged.** python-socketio connects lazily: its synchronous `_redis_connect`
+    runs on first use and inside its reconnect loops, outside any lifecycle step.
+    `FanoutRedisManager` overrides it to admit the leg first, under the fixed
+    `forze_socketio:FanoutRedisManager`.
+  - **The runtime's guard is bound at startup.** `realtime_gateway_lifecycle_step` binds it with
+    `adopt_transport_guard`, which judges the leg at once, so a refused backplane stops the boot.
+    A backplane whose server runs without that step reports and never refuses.
+  - **A guard passed to the constructor judges the leg there.** python-socketio catches a failed
+    connect, logs it and retries, so a refusal raised only on connect would never stop anything.
+  - **Fills follow the Redis rules.** The policy's CA file and TLS 1.3 floor fill the Redis
+    options only where neither the URL nor `redis_options` sets them.
+  - **What stays undetermined:** a Valkey or Sentinel URL, which python-socketio also takes, and
+    any URL when redis-py is not installed. The `socketio` extra does not bring redis-py.
+  - **Not judged:** a `client_manager` the app passes in place of `redis_url`, since forze does
+    not build it.
+  - `FanoutRedisManager` takes python-socketio's positional arguments as before.
+- **Evidence:** `test_backplane_transport_floor.py::test_the_reader_is_the_redis_package_s_own`,
+  `::TestWhereItIsAdmitted::test_each_connect_is_admitted`,
+  `::TestWhereItIsAdmitted::test_the_gateway_step_binds_the_runtime_s_guard`,
+  `::TestWhereItIsAdmitted::test_a_guard_it_is_built_with_refuses_at_once`,
+  `::TestRealPeers` (redis-py sends `HELLO` only to a verified peer). The Redis realtime
+  integration suites (fan-out, multinode, broker restart, module) pass.
+- **Class:** `spec-gap`.
+- **Proposed row:** "The Socket.IO backplane is judged on each connect, under
+  `forze_socketio:FanoutRedisManager`, by a copy of the Redis reader kept identical to it (the
+  import contracts keep `forze_socketio` from `forze_redis`). `realtime_gateway_lifecycle_step`
+  binds the runtime's guard and judges the leg at startup; without it the backplane reports only.
+  Valkey and Sentinel URLs are undetermined."
+
+## D-1508 — `accepts_context` is `False` where a probe's context would not be the driver's
+
+- **Touches:** RFC 0112 row 25 (`ASSUMED`; D-1152), "whether the driver's handshake can run on a
+  context forze builds"; RFC 0112 row 34 (`ASSUMED`), "a probe's context starts from the leg
+  driver's own default context, unless the policy names a CA file".
+- **Built:**
+  - A probe's context trusts the policy's CA file alone where it names one. A leg whose client
+    trusts another anchor beside it would be probed on a handshake the client never makes.
+  - `accepts_context` is therefore `False` for:
+    - a RabbitMQ URL with verification off;
+    - a RabbitMQ URL that names `cafile`, `capath` or `cadata` beside a policy `ca_file`;
+    - Kafka's `ssl_cafile` beside a policy `ca_file`;
+    - a GCS emulator;
+    - every aiobotocore leg (row 31);
+    - the backplane, since redis-py takes no context.
+  - Where it is `True`, `driver_default` rebuilds the context the driver builds itself:
+    - aiormq's `ssl.create_default_context(Purpose.SERVER_AUTH, cafile=…, capath=…, cadata=…)`,
+      with the URL's client certificate;
+    - aiokafka's context from `ssl_cafile`;
+    - aiohttp's default context.
+- **Evidence:** `test_rabbitmq_transport_floor.py::TestTheLeg::test_the_driver_default_is_the_context_aiormq_builds`,
+  `test_kafka_transport_floor.py::TestTheLeg::test_a_probe_cannot_trust_the_config_s_own_ca_beside_the_policy_s`,
+  the `accepts_context` column of each `TestTheLeg` table.
+- **Class:** `spec-gap`.
+- **Proposed row:** RFC 0112, extending row 25: "A leg says `accepts_context=False` where a probe's
+  context would not be the client's: verification off, an anchor of the client's own beside the
+  policy's `ca_file`, or an emulator."
+
+## D-1509 — Each client a `DeferredS3Client` builds is judged under a fixed name
+
+- **Touches:** §12 P2, "S3 (its per-credential rebuild included)"; row 15 (`ASSUMED`); row 28
+  (`ASSUMED`).
+- **Built:**
+  - A new credential set builds a new inner `S3Client` inside the scope of the call that asked
+    for it, outside any lifecycle step. It is admitted then, under `forze_s3:DeferredS3Client`,
+    by the guard of that call's scope (`transport_guard_of(ctx.deps)`), as P1 hands each scope
+    its own guard (D-983).
+  - A refused set builds no session, and the call raises.
+  - A tenant client of `RoutedS3Client` is judged per build, as every routed client is.
+- **Evidence:** `test_deferred_client.py::TestTransport::test_each_rebuild_is_judged_by_the_scope_s_guard`,
+  `test_aws_transport_floor.py::TestWhereItIsAdmitted::test_a_tenant_endpoint_is_its_own_leg`.
+- **Class:** `spec-gap`.
+- **Proposed row:** "Each client a `DeferredS3Client` builds for a credential set is judged when it
+  is built, under `forze_s3:DeferredS3Client`, by the guard of the scope whose call asked for it.
+  Extends row 28."
+
+## Close-out: `LOCKED` rows
+
+- **RFC 0111 row 1, honored.** In production under enforce, each P2 leg is refused unless it is
+  TLS with chain and hostname verified at the floor, its target is exempt, or it is a declared
+  local leg. Each suite has `TestWhereItIsAdmitted`, `TestAnOpenClient` or
+  `test_a_later_guard_judges_an_open_client_s_leg`, and `TestRealPeers`, where a plaintext peer
+  is refused before it accepts.
+  - A Kafka bootstrap on loopback is never local (D-1501), so no `LocalLeg` admits a cluster's
+    remote brokers.
+  - Two legs join P1's list of legs reported and never refused by design:
+    - a backplane whose server runs without `realtime_gateway_lifecycle_step` (D-1507);
+    - a `client_manager` the app builds itself, which forze does not open.
+- **RFC 0111 row 2, honored.** Each leg is derived by an adapter in its own package from the
+  effective settings, never by a scheme rule in the posture:
+  - the URL and its options for aiormq;
+  - `security_protocol` and `ssl_cafile` for aiokafka;
+  - botocore's endpoint, `verify` and proxies for aiobotocore;
+  - `STORAGE_EMULATOR_HOST` and `allow_insecure_emulator` for gcloud-aio;
+  - the Redis URL and `redis_options` for the backplane, whose reader is a copy kept identical
+    to `forze_redis`'s (D-1507).
+
+  `RequireHttps` is untouched.
+- **RFC 0112 rows 1 and 2, honored.** No evidence code changed. The new legs set only the facts
+  the probe reads (`accepts_context`, `port`, `driver_default`), and the probe and the record's
+  statuses are P1's.
+
+**Rows followed as written:**
+
+- rows 6 and 9: nothing connects before `admit`, and a refusal names the target and rules only;
+- row 7: report mode is the default;
+- row 13: each policy context is built new per leg from `client_context`;
+- row 14: fills only where unset, with D-1503's aiormq exception;
+- row 28: `<package>:<ClassName>` outside a step and `<package>:<step id>` in one;
+- row 31: no context to aiobotocore.
+
+Rows 8, 18 and 19 stay `OPEN`; P2 answers none of them.
+
+## Close-out: drift total
+
+**Drift count: 0.** Ten entries, D-1500 to D-1509: two `discovery` (D-1503, D-1506) and eight
+`spec-gap`.

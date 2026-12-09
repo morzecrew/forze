@@ -73,6 +73,7 @@ lifecycle = LifecyclePlan.from_steps(
 
 ## Notes
 
+- **Transport floor.** Each client and tenant client is judged from its URL's scheme and TLS options before it connects; [RabbitMQ](../running-in-prod/transport-security.md#rabbitmq) lists what passes.
 - **At-least-once** — the broker can redeliver, so make consumers idempotent and
   ack only after success. Defaults favour durability: durable queues, persistent
   messages, publisher confirms; `prefetch_count` is the consumer backpressure

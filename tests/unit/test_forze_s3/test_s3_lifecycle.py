@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from pydantic import SecretStr
 
+from forze.application.contracts.transport import DEFAULT_TRANSPORT_GUARD
 from forze.application.execution import Deps, LifecyclePlan
 from forze.application.execution.lifecycle.builtin import routed_client_lifecycle_step
 from forze.base.exceptions import CoreException, ExceptionKind
@@ -44,6 +45,8 @@ async def test_s3_startup_hook_initializes_client() -> None:
         SecretStr("minio123"),
         config=config,
         session_token=SecretStr("token-1"),
+        transport_guard=DEFAULT_TRANSPORT_GUARD,
+        transport_target="forze_s3:s3_lifecycle",
     )
 
 

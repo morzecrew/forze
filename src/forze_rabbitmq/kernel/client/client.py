@@ -23,9 +23,15 @@ from aio_pika.abc import (
 from yarl import URL
 
 from forze.application.contracts.queue import resolve_delivery_delay
+from forze.application.contracts.transport import (
+    DEFAULT_TRANSPORT_GUARD,
+    TransportGuard,
+    TransportLeg,
+)
 from forze.base.exceptions import exc
 from forze.base.primitives import ContextScopedResource, GuardedLifecycle, uuid4
 
+from .. import transport
 from .._logger import logger
 from .errors import exc_interceptor
 from .port import RabbitMQClientPort
@@ -141,6 +147,10 @@ class RabbitMQClient(RabbitMQClientPort):
     __poison_drop_warned_queues: set[str] = attrs.field(factory=set, init=False)
     """Queues already warned about the destructive default poison posture (once per run)."""
     __lifecycle: GuardedLifecycle = attrs.field(factory=GuardedLifecycle, init=False)
+    __leg: TransportLeg | None = attrs.field(default=None, init=False)
+    __ca_file: str | None = attrs.field(default=None, init=False)
+    """The policy CA file the open connection's context was built with, if any."""
+    """The leg admitted when the client opened; a guard a later call brings judges it again."""
 
     # ....................... #
     # Lifecycle
@@ -150,14 +160,41 @@ class RabbitMQClient(RabbitMQClientPort):
         dsn: str | SecretStr,
         *,
         config: RabbitMQConfig = RabbitMQConfig(),
+        transport_guard: TransportGuard | None = None,
+        transport_target: str = "forze_rabbitmq:RabbitMQClient",
     ) -> None:
+        """Open the robust connection, once; later calls open nothing.
+
+        The leg is admitted before anything connects. Where the policy asks for a CA file or a
+        TLS 1.3 floor and an ``amqps`` URL sets no TLS option, the connection runs on the
+        policy's context.
+
+        :param dsn: An ``amqp://`` or ``amqps://`` URL.
+        :param config: Connection configuration.
+        :param transport_guard: The guard the leg is admitted with; ``None`` reports and never
+            refuses. On an open client it judges the leg the client opened, and the call raises
+            where it refuses that leg.
+        :param transport_target: The target the leg is judged under.
+        :raises CoreException: ``configuration``, code ``core.transport.refused``, when the
+            guard refuses the leg; or when *dsn* does not parse, without its text.
+        """
+
+        opened = False
+
         async def setup() -> None:
+            nonlocal opened
             resolved_dsn = dsn.get_secret_value() if isinstance(dsn, SecretStr) else dsn
+            guard = transport_guard or DEFAULT_TRANSPORT_GUARD
+            leg = transport.leg(resolved_dsn, target=transport_target, policy=guard.policy)
+            guard.admit(leg)
+            self.__leg, self.__ca_file = leg, guard.policy.ca_file
+            opened = True
 
             self.__config = config
             self.__connection = await connect_robust(
                 _with_heartbeat(resolved_dsn, config.heartbeat),
                 timeout=config.connect_timeout.total_seconds(),
+                ssl_context=transport.context(resolved_dsn, guard.policy),
             )
             logger.trace("RabbitMQ connection opened")
 
@@ -165,6 +202,19 @@ class RabbitMQClient(RabbitMQClientPort):
             setup,
             ready=lambda: self.__connection is not None and not self.__connection.is_closed,
         )
+
+        # Opened by an earlier call: a guard this one brings judges the open leg too.
+        if not opened and transport_guard is not None and self.__leg is not None:
+            # A probe under this guard trusts its policy's CA file, not the one the open client's
+            # context was built with, so it measures that client only where the two agree.
+            anchored = transport_guard.policy.ca_file == self.__ca_file
+            transport_guard.admit(
+                attrs.evolve(
+                    self.__leg,
+                    target=transport_target,
+                    accepts_context=self.__leg.accepts_context and anchored,
+                )
+            )
 
     # ....................... #
 

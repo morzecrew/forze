@@ -112,6 +112,37 @@ _RELEASED: tuple[tuple[dict[str, Any], ...], ...] = (
     ),
 )
 
+
+def _fzsig1(
+    code: int, primitive: str, public_key: int, signature: int, *extra: str
+) -> dict[str, Any]:
+    return {
+        "code": code,
+        "id": f"fzsig1/{primitive}",
+        "purpose": "signature",
+        "primitive": primitive,
+        "encoding": "fzsig1",
+        "framing": "detached",
+        "transcript": "domain+payload",
+        "key_role": "signing_keypair",
+        "reader_generation": 1,
+        "parameters": {"public_key": public_key, "signature": signature, "seed": 32, "context": 0},
+        "limits": {},
+        "properties": {"publicly_verifiable", *extra},
+        "leakage": set(),
+    }
+
+
+_RELEASED = (
+    *_RELEASED,
+    (
+        *_RELEASED[-1],
+        _fzsig1(13, "ml-dsa-65", 1952, 3309, "pq_signature"),
+        _fzsig1(14, "ml-dsa-87", 2592, 4627, "pq_signature", "nist_category_5"),
+        _fzsig1(15, "ed25519", 32, 64),
+    ),
+)
+
 _SUITE_ID = re.compile(r"[a-z0-9][a-z0-9.-]*(/[a-z0-9][a-z0-9.-]*)?")
 
 

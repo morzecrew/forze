@@ -26,6 +26,7 @@ import attrs
 
 from forze.application.contracts.execution import LifecycleHook, LifecycleStep
 from forze.application.contracts.tenancy import require_tenant_global
+from forze.application.contracts.transport import transport_guard_of
 from forze.application.execution import ExecutionContext
 from forze.application.execution.background import (
     DEFAULT_STOP_GRACE_SECONDS,
@@ -38,6 +39,7 @@ from forze.base.logging import Logger
 from forze.base.primitives import StrKey
 
 from .gateway import RealtimeGateway
+from .manager import FanoutRedisManager
 
 # ----------------------- #
 
@@ -109,6 +111,10 @@ class _RealtimeGatewayStartup(LifecycleHook):
             return
 
         require_source_tenancy(self.gateway.source, ctx, what="Realtime gateway")
+
+        # The backplane connects on its first use; the runtime's guard judges its leg now.
+        if isinstance(manager := getattr(self.gateway.sio, "manager", None), FanoutRedisManager):
+            manager.adopt_transport_guard(transport_guard_of(ctx.deps))
 
         if self.gateway.presence is not None and self.gateway.mailbox_factory is not None:
             # Rooms carry their tenant, and the live path counts them unbound, for a

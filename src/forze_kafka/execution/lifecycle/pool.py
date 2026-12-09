@@ -6,6 +6,7 @@ import attrs
 
 from forze.application.contracts.deps import DepKey
 from forze.application.contracts.execution import LifecycleHook, LifecycleStep
+from forze.application.contracts.transport import transport_guard_of
 from forze.application.execution.context import ExecutionContext
 from forze.application.execution.lifecycle.builtin import (
     ClientShutdownHook,
@@ -25,11 +26,19 @@ class KafkaStartupHook(LifecycleHook):
     bootstrap_servers: str = attrs.field()
     config: KafkaConfig = attrs.field(factory=KafkaConfig, repr=False)
 
+    step_id: str = "kafka_lifecycle"
+    """The step's id; the leg is judged under ``forze_kafka:<step_id>``."""
+
     # ....................... #
 
     async def __call__(self, ctx: ExecutionContext) -> None:
         client = cast(KafkaClient, ctx.deps.provide(KafkaClientDepKey))
-        await client.initialize(self.bootstrap_servers, config=self.config)
+        await client.initialize(
+            self.bootstrap_servers,
+            config=self.config,
+            transport_guard=transport_guard_of(ctx.deps),
+            transport_target=f"forze_kafka:{self.step_id}",
+        )
 
 
 # ....................... #
@@ -54,7 +63,9 @@ def kafka_lifecycle_step(
 ) -> LifecycleStep:
     """Build a lifecycle step for Kafka client init and shutdown."""
 
-    startup_hook = KafkaStartupHook(bootstrap_servers=bootstrap_servers, config=config)
+    startup_hook = KafkaStartupHook(
+        bootstrap_servers=bootstrap_servers, config=config, step_id=name
+    )
     shutdown_hook = KafkaShutdownHook()
 
     return LifecycleStep(id=name, startup=startup_hook, shutdown=shutdown_hook)

@@ -9,6 +9,7 @@ from pydantic import SecretStr
 from forze.application.contracts.deps import DepKey
 from forze.application.contracts.execution import LifecycleHook, LifecycleStep
 from forze.application.contracts.tenancy import require_tenant_global
+from forze.application.contracts.transport import transport_guard_of
 from forze.application.execution.context import ExecutionContext
 from forze.application.execution.lifecycle.builtin import (
     ClientShutdownHook,
@@ -66,6 +67,9 @@ class S3StartupHook(LifecycleHook):
     """The instance to initialize, such as a storage's own client; ``None`` resolves
     :data:`S3ClientDepKey`."""
 
+    step_id: str = "s3_lifecycle"
+    """The step's id; the leg is judged under ``forze_s3:<step_id>``."""
+
     # ....................... #
 
     async def __call__(self, ctx: ExecutionContext) -> None:
@@ -80,6 +84,8 @@ class S3StartupHook(LifecycleHook):
             self.secret_access_key,
             config=self.config,
             session_token=self.session_token,
+            transport_guard=transport_guard_of(ctx.deps),
+            transport_target=f"forze_s3:{self.step_id}",
         )
 
 
@@ -148,6 +154,7 @@ def s3_lifecycle_step(
         session_token=session_token,
         config=config,
         client=client,
+        step_id=name,
     )
     shutdown_hook = S3ShutdownHook(client=client)
     return LifecycleStep(

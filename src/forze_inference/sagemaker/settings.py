@@ -16,7 +16,7 @@ class SageMakerSettings(BaseModel):
     """Region and credentials for one SageMaker runtime client."""
 
     region_name: str | None = None
-    """``None`` lets botocore's own chain resolve it (``AWS_REGION``, profile, IMDS)."""
+    """``None`` lets botocore resolve it: ``AWS_DEFAULT_REGION``, else the active profile's ``region``."""
 
     endpoint_url: str | None = None
     """Override the service endpoint — a VPC endpoint or a local stub. Unset is the normal

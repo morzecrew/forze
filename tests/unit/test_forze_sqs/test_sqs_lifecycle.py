@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from pydantic import SecretStr
 
+from forze.application.contracts.transport import DEFAULT_TRANSPORT_GUARD
 from forze.application.execution import Deps
 from forze_sqs.execution.deps import SQSClientDepKey
 from forze_sqs.execution.lifecycle import (
@@ -39,6 +40,8 @@ async def test_sqs_startup_hook_initializes_client() -> None:
         access_key_id="test",
         secret_access_key=SecretStr("test"),
         config=config,
+        transport_guard=DEFAULT_TRANSPORT_GUARD,
+        transport_target="forze_sqs:sqs_lifecycle",
     )
 
 

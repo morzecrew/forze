@@ -145,9 +145,10 @@ primitives:
 | `core.crypto.policy_denied` | `validation` | `CryptoPolicy.require`, when the policy does not let the operation use the suite; `ensure_evidence()` in enforce mode, when the component's current evidence fails a requirement |
 | `core.crypto.key_purpose_mismatch` | `validation` | `CryptoPolicy.require(..., key=...)`, when the key's purpose, or its algorithm where known, does not match the suite |
 | `core.crypto.evidence_unknown` | `unavailable` | `ensure_evidence()` in enforce mode, when the component's current evidence is absent, expired or `unknown` under a requirement |
-| `core.crypto.policy_declaration` | `configuration` | building a `CryptoRequirement`, `CryptoPolicy` or `CryptoEvidence` that is malformed (an uncatalogued suite, repeated requirement ids, a legacy allowance without a date and an owner, a suite both permitted and legacy, a naive `legacy_allowed_until`, `observed_at` or `expires_at`, an unknown mode or limitation), calling `assess()` with a naive `now`, or freezing deps that register something other than a `CryptoPolicy` under `CryptoPolicyDepKey` |
+| `core.crypto.policy_declaration` | `configuration` | building a `CryptoRequirement`, `CryptoPolicy` or `CryptoEvidence` that is malformed (an uncatalogued suite, repeated requirement ids, a legacy allowance without a date and an owner, a suite both permitted and legacy, a naive `legacy_allowed_until`, `observed_at` or `expires_at`, an unknown mode or limitation), calling `assess()` with a naive `now`, freezing deps that register something other than a `CryptoPolicy` under `CryptoPolicyDepKey`, or a `CryptoDepsModule(security_floor=...)` that is not an `int` of at least `0` |
+| `core.crypto.policy_below_floor` | `configuration` | building a `CryptoDepsModule` whose `required_crypto` epoch is below its `security_floor`, a missing policy counting as epoch `0`; no `Exempt` lifts it ([Security floor](../running-in-prod/security-floor.md)) |
 | `core.crypto.native_unsupported` | `configuration` | a key is built for a primitive the installed `cryptography` build did not pass the self-test for |
-| `core.crypto.signature_invalid` | `authentication` | an ML-DSA signature does not verify, a signature, context or mu of the wrong length included |
+| `core.crypto.signature_invalid` | `authentication` | an ML-DSA signature does not verify, a signature, context or mu of the wrong length included; a signature set is refused (below) |
 | `core.crypto.key_invalid` | `validation` | a public key or seed has the wrong length, the backend refuses it, the parameter set is unknown, or a key is wrapped under another parameter set |
 | `core.crypto.pq_argument_invalid` | `validation` | a context over 255 bytes is passed for signing or to `mu_hasher()`, or a mu that is not 64 bytes is passed for signing |
 
@@ -158,3 +159,20 @@ carry a fixed summary and no details, and never repeat the suite id, code or key
 The [typed ML-DSA keys](../identity-tenancy-enc/encryption.md#post-quantum-primitives) and the
 native self-test raise the last four. A length refusal names the expected size; no message carries
 key or signature bytes. `core.crypto.key_invalid` is not the AEAD's `core.crypto.aead_key_invalid`.
+
+The [digital signatures](../identity-tenancy-enc/signing.md) raise these, and reuse
+`core.crypto.signature_invalid` for every verification failure, a key the keyset does not list,
+a suite mismatch, a revoked entry and an unmet policy included, under one summary and no details:
+
+| Code | Kind | Raised by |
+|------|------|-----------|
+| `core.crypto.signature_domain_invalid` | `configuration` | `signed_message()` and `sign_payload()` for a signing domain that is empty, over 255 characters or not ASCII |
+| `core.crypto.signer_refused` | `configuration` | `sign_payload()` for no signers, a signer whose key the keyset does not list as `active` at this time, a message too long for a signer that signs no external mu, or a fresh signature that does not verify; `LocalSigner.sign_mu()` for an Ed25519 key |
+| `core.crypto.key_file_purpose_mismatch` | `configuration` | `PrivateKeyFile.unlock()` and `LocalSigner.unlocked()` for a key file of another purpose |
+| `core.crypto.private_key_exists` | `conflict` | `PrivateKeyFile.add_key()` for a version the file already holds |
+| `core.crypto.private_key_unknown` | `not_found` | `PrivateKeyFile.remove_key()` and `LocalSigner.unlocked()` for a version the file does not hold |
+
+A locked `LocalSigner` raises the existing `core.crypto.locked` (`unavailable`). Building a
+`VerificationKey`, `SignatureRequirement`, `SignaturePolicy`, `KeysetEntry` or `Keyset` that is
+malformed raises `core.crypto.policy_declaration`, and a public key of the wrong length
+`core.crypto.key_invalid`.

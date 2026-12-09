@@ -2,6 +2,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from forze.application.contracts.transport import DEFAULT_TRANSPORT_GUARD
 from forze.application.execution import Deps
 from forze_rabbitmq.execution.deps import RabbitMQClientDepKey
 from forze_rabbitmq.execution.lifecycle import (
@@ -30,6 +31,8 @@ async def test_rabbitmq_startup_hook_initializes_client() -> None:
     client.initialize.assert_awaited_once_with(
         SecretStr("amqp://guest:guest@localhost/"),
         config=config,
+        transport_guard=DEFAULT_TRANSPORT_GUARD,
+        transport_target="forze_rabbitmq:rabbitmq_lifecycle",
     )
 
 

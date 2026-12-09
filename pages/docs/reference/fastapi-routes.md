@@ -822,7 +822,10 @@ writes a route without a response model. Either way an infinite or NaN float is 
 - `attach_jwks_route(router, jwks_provider, *, path="/.well-known/jwks.json",
   cache_max_age=300)` — the JWKS document for token verification, such as `jwks_document`
   builds from the asymmetric signers (`LocalAsymmetricSigner` signs `RS*`, `ES*` or `EdDSA`, an
-  Ed25519 key published as an `OKP` JWK); excluded from the OpenAPI schema.
+  Ed25519 key published as an `OKP` JWK; `MlDsaSigner` signs `ML-DSA-44`, `-65` or `-87`, its
+  key published as an `AKP` JWK beside the others); excluded from the OpenAPI schema. Attach it
+  twice, at two paths, when a relying party refuses an `AKP` key: one path serves it a document
+  without one.
 - `attach_readiness_route(router, runtime, *, path="/readyz", probes=None,
   probe_timeout=timedelta(seconds=2))` — 200 while the runtime is active and not
   draining, 503 otherwise; excluded from the schema. `runtime` may also be a

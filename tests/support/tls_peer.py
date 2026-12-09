@@ -176,6 +176,9 @@ class TlsPeer:
     mode: PeerMode
     pki: Pki
     body: bytes = b"{}"
+    raw: bool = False
+    """Record the first bytes a client sends and close, for a protocol other than HTTP (AMQP,
+    Kafka, RESP), whose client would otherwise wait for a greeting the peer never sends."""
     groups: str | None = None
     """The key-exchange groups the peer accepts, as ``set_groups`` takes them (Python 3.15);
     ``None`` keeps OpenSSL's default list."""
@@ -261,6 +264,10 @@ class TlsPeer:
 
                 if callable(group) and (name := group()):
                     self.negotiated.append(name)
+
+            if self.raw:
+                self.received.extend(stream.recv(65536))
+                return
 
             data = b""
 

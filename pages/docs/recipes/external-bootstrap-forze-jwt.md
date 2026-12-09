@@ -91,6 +91,11 @@ Every other route is protected by the **`api`** `AuthnSpec` through the
 verification with no IdP round-trip. The first-party token also carries the
 tenant, so [tenancy and authz](authn-authz-tenancy-fastapi.md) work unchanged.
 
+Other services verify the Forze JWT from your JWKS document once the `api` route signs with an
+asymmetric key. If it signs with ML-DSA, the document carries an `AKP` key, which a verifier
+must support to check those tokens; keep the classical keys published until every verifier
+does. The [migration steps](../integrations/authn.md#signing-keys) give the order.
+
 !!! note "Logout is local only"
 
     Revoking a Forze refresh token ends the Forze session; it does **not** revoke

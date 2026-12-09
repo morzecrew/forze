@@ -61,6 +61,7 @@ serves by default.
 
 ## Notes
 
+- **Transport floor.** Each client and tenant client is judged from its API root before it connects; [Google Cloud Storage](../running-in-prod/transport-security.md#google-cloud-storage) lists what passes.
 - **You provision buckets, IAM, and lifecycle rules.** Forze only does
   query/command (with content-type detection).
 - Credentials default to Application Default Credentials; pass `service_file` for

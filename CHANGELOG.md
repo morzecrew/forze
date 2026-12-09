@@ -13,6 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **`CryptoDepsModule(required_crypto=...)` judges crypto evidence at boot.** Key backends, keyrings, `EnvelopeCipher` and a registered `ArchiveSealer` report evidence, kept as `crypto_assessment`; `key_backend_evidence()` passes on a held backend's. In `enforce` mode a failing or unknown finding is a posture finding.
 
+- **Strict crypto presets: `PQ_STANDARD`, `PQ_HIGH` and `PQ_DIVERSE`.** Opt-in `required_crypto` bundles that enforce; `CryptoPolicy.reporting()` runs any policy in report mode first. `CryptoRequirement(required_parameters=...)` judges reported facts, such as authn's `active_pepper`, `shared_with` and `kid`. No default changes.
+
 - **A ledger for crypto evidence observed at runtime.** With a policy, `CryptoDepsModule` registers `InMemoryCryptoEvidenceLedger` under `CryptoEvidenceDepKey`, expiring records after `evidence_ttl`; in enforce mode `ensure_evidence()` refuses an operation whose record is absent, expired, unknown or failing.
 
 - **`WiringFinding(exemptable=False)` marks a finding no `Exempt` lifts.** A production posture refuses it even when an exemption names it, and logs that the exemption had no effect. Existing findings stay exemptable.
@@ -57,6 +59,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **KMS and Vault legs meet the transport floor.** AWS, GCP and Yandex Cloud KMS clients and Vault's are judged before they connect, from the endpoint, the emulator setting or `verify`. A plaintext emulator off loopback is a finding. Vault takes a policy CA file where `verify` is `True`; none takes a TLS 1.3 floor.
 
+- **RabbitMQ and Kafka legs meet the transport floor.** Clients, tenant clients and each new Kafka consumer are judged before they connect, from the `amqps` URL and `no_verify_ssl`, or from `security_protocol`. A policy `ca_file` or TLS 1.3 floor builds the context they run on, unless an AMQP URL sets its own TLS options.
+
+- **S3, SQS and SageMaker legs meet the transport floor.** Clients, tenant clients, a storage's own client and each client a `DeferredS3Client` builds are judged from the endpoint, its proxy and botocore's `verify`; an empty `AWS_CA_BUNDLE` turns verification off. No policy context reaches aiobotocore, so a TLS 1.3 floor is a finding.
+
+- **GCS and the Socket.IO Redis backplane meet the transport floor.** A GCS client runs on an HTTP session built on the policy's context where the policy asks for one. The backplane is judged each time it connects; the realtime gateway step binds the runtime's guard, so a refused backplane stops the boot.
+
 - **Each transport leg reports its key-exchange group, in report mode.** With a posture and `CryptoDepsModule(required_crypto=...)`, the runtime records one `transport` record per leg target in the evidence ledger and renews it. On Python 3.15 with OpenSSL 3.5, an HTTP, identity provider or served-model leg is probed with one handshake held to hybrid groups, writing nothing, and each new `HttpClient` connection reports its group. Other legs read `unknown`. Nothing is refused.
 
 - **`TransportPolicy.client_context(groups=...)` holds a context to hybrid groups** from a closed table (`HYBRID_GROUPS`), with a TLS 1.3 floor; it raises `configuration` on a runtime that cannot (`kex_capable()`). `InMemoryCryptoEvidenceLedger.crypto_evidence()` returns its live records, which the inventory exports.
@@ -69,6 +77,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **`verify_documents` and `verify_objects` check that a surface is entirely under the named suites and key.** The `VerifyReport` fails on an item that does not open, a plaintext value, an envelope under another suite or key, or an item never read. `observe_envelopes()` counts what reads open in an `EnvelopeCensus`.
 
+- **`CryptoDepsModule(security_floor=N)` refuses a rollback to an older crypto policy.** Building the module raises `configuration` (`core.crypto.policy_below_floor`) when `required_crypto`'s `epoch` is below the floor, no policy counting as `0`, in every environment; no `Exempt` lifts it. Set the floor from configuration a rollback does not revert. The default `0` refuses nothing.
+
+- **`MlDsaSigner` signs machine clients' access tokens with ML-DSA** (implements FIPS 204) in RFC 9964's JOSE form, from an `MlDsaSigningKey` and a required `kid`. `jwks_document` publishes its `AKP` key beside classical ones, lists a key given twice once, and refuses two different keys under one `kid` (**behaviour change**). Browsers keep classical tokens: the cookie carrier refuses ML-DSA.
+
+- **Digital signatures checked against a keyset and an AND policy.** `sign_payload` and `SignatureVerifier` sign and verify a domain-framed payload with `fzsig1/ml-dsa-65`, `fzsig1/ml-dsa-87` or `fzsig1/ed25519`; a policy needs one signature per family, from distinct keys. The keyset, policy and port types live in `forze.application.contracts.crypto.signing`. `forze_kms.local` adds `PrivateKeyFile`, a passphrase-sealed signing-key file, and `LocalSigner`. New codes: `signature_domain_invalid`, `signer_refused`, `key_file_purpose_mismatch`, `private_key_exists`, `private_key_unknown`.
+
 - **`CryptoDepsModule(plaintext=PlaintextAcceptance(...))` decides what every encrypting decoder does with a value that is not ciphertext.** `"tolerate"` (the default) passes and counts it; `"reject"` raises `core.crypto.plaintext_rejected` unless a dated `LegacyPlaintext` allowance names the source, such as `outbox:orders`. Caches and snapshots treat a refusal as a miss, consumers as poison; a lapsed allowance is a startup finding. Adds `forze.crypto.legacy_reads` and `forze.crypto.plaintext_rejected`, labelled by plane, and `plaintext:*` evidence. Temporal payloads and Inngest events are not governed yet.
 
 ### Changed
@@ -76,7 +90,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Under `reject_plaintext`, a searchable value shaped like ciphertext that fails to authenticate raises `core.crypto.deterministic_auth_failed`, as it does without strict mode, and is not counted as refused plaintext.** **Breaking** for code matching `core.crypto.plaintext_rejected` on such a value.
 - **A production posture refuses crypto test doubles as `crypto:synthetic:<component>`, and custom or seeded entropy at boot.** **Breaking:** exempt `crypto:synthetic:crypto.kms.mock` and `crypto:synthetic:crypto.deterministic` in place of `key_management:mock` and `deterministic_cipher:mock`.
 
-- **Every access token is parsed strictly before its signature is checked.** A token that is not ASCII is refused, as is one over `AccessTokenConfig.max_token_bytes` (8,192), with a padded segment, a repeated JSON member or a header member besides `alg`, `typ` and `kid`. **Breaking** for such tokens minted outside forze.
+- **Every access token is parsed strictly before its signature is checked.** A token that is not ASCII is refused, as is one over `AccessTokenConfig.max_token_bytes` (8,192), with a padded segment, a repeated JSON member or a header member besides `alg`, `typ` and `kid`. **Breaking** for such tokens minted outside forze. Forze's own issuer refuses, as a configuration error, to issue a token over the cap.
 
 - **An access token with an unknown `kid` gets the message every invalid token gets,** "Invalid access token" rather than "Unknown signing key", and counts as a failed verify in `SigningStats`. The code stays `invalid_access_token`.
 
@@ -136,6 +150,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The mock document adapter's update of an unchanged sealed field moves the revision** when its codecs name the field and the spec declares no encryption, as the gateways' does.
 
 - **A cursor token with a non-ASCII character is refused as an invalid cursor token,** a 422, where a signed one used to fail with a 500.
+
+- **A `GCSClient.initialize` that fails takes no `service_file_owned` key file over;** the file stays the caller's, so a later call cannot leave it behind.
 
 - **A cached document of a spec with `reject_plaintext` reads from the cache,** where every cache hit used to raise `core.crypto.plaintext_rejected`: a cache body's fields are no longer judged as stored rows.
 

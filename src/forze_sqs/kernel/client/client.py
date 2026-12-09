@@ -35,9 +35,15 @@ if TYPE_CHECKING:
 
 from forze.application.contracts.envelope import HEADER_EVENT_ID
 from forze.application.contracts.queue import SQS_MAX_DELAY, resolve_delivery_delay
+from forze.application.contracts.transport import (
+    DEFAULT_TRANSPORT_GUARD,
+    TransportGuard,
+    TransportLeg,
+)
 from forze.base.exceptions import CoreException, exc
 from forze.base.primitives import clamp, uuid4
 
+from .. import transport
 from .._logger import logger
 from .constants import SQS_DEFAULT_MAX_BATCH_PAYLOAD_BYTES
 from .errors import exc_interceptor
@@ -306,6 +312,8 @@ class SQSClient(SQSClientPort):
     """Max concurrent ``send_message_batch`` calls for :meth:`enqueue_many`."""
 
     __init_lock: asyncio.Lock = attrs.field(factory=asyncio.Lock, init=False)
+    __leg: TransportLeg | None = attrs.field(default=None, init=False)
+    """The leg admitted when the client opened; a guard a later call brings judges it again."""
 
     # ....................... #
     # Lifecycle
@@ -318,6 +326,8 @@ class SQSClient(SQSClientPort):
         *,
         region_name: str | None = None,
         config: SQSConfig | None = None,
+        transport_guard: TransportGuard | None = None,
+        transport_target: str = "forze_sqs:SQSClient",
     ) -> None:
         """Initialize the SQS session and open a long-lived client.
 
@@ -347,12 +357,25 @@ class SQSClient(SQSClientPort):
         :param region_name: AWS region name, or ``None`` to defer to the
             chain-resolved region.
         :param config: Optional botocore configuration overrides.
+        :param transport_guard: The guard the leg is admitted with before anything connects;
+            ``None`` reports and never refuses. On an open client it judges the leg the client
+            opened, and the call raises where it refuses that leg.
+        :param transport_target: The target the leg is judged under.
+        :raises CoreException: ``configuration``, code ``core.transport.refused``, when the
+            guard refuses the leg.
         """
         async with self.__init_lock:
             if self.__session is not None:
+                # Opened by an earlier call: a guard this one brings judges the open leg too.
+                if transport_guard is not None and self.__leg is not None:
+                    transport_guard.admit(attrs.evolve(self.__leg, target=transport_target))
+
                 return
 
             cfg = config if config is not None else SQSConfig()
+            leg = transport.leg(endpoint, target=transport_target, proxies=cfg.proxies)
+            (transport_guard or DEFAULT_TRANSPORT_GUARD).admit(leg)
+            self.__leg = leg
             aio_config = cfg.to_aio_config()
             pool_cap = _DEFAULT_HTTP_POOL_SIZE
 

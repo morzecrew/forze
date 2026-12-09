@@ -15,14 +15,20 @@ from aiokafka import AIOKafkaConsumer, AIOKafkaProducer, ConsumerRebalanceListen
 from aiokafka.admin import AIOKafkaAdminClient
 from aiokafka.structs import RecordMetadata
 
+from forze.application.contracts.transport import (
+    DEFAULT_TRANSPORT_GUARD,
+    TransportGuard,
+    TransportLeg,
+)
 from forze.base.exceptions import exc
 from forze.base.primitives import GuardedLifecycle
 
+from .. import transport
 from .._logger import logger
 from ..rebalance import KafkaCommitRebalanceListener
 from .errors import exc_interceptor
 from .port import KafkaClientPort
-from .value_objects import TLS_PROTOCOLS, KafkaConfig
+from .value_objects import KafkaConfig
 
 # ----------------------- #
 
@@ -31,30 +37,6 @@ _ConsumerKey = tuple[str, str, tuple[str, ...]]
 
 
 # ....................... #
-
-
-def _tls_context(config: KafkaConfig) -> ssl.SSLContext | None:
-    """Build the client TLS context for ``SSL`` / ``SASL_SSL``; ``None`` for the plaintext protocols.
-
-    The context verifies the broker's certificate chain and hostname, against ``ssl_cafile``
-    when it is set and the system trust store otherwise.
-
-    :param config: The client configuration.
-    :returns: A verifying context, or ``None`` when the protocol does not use TLS.
-    :raises CoreException: ``configuration`` when ``ssl_cafile`` cannot be loaded.
-    """
-
-    if config.security_protocol not in TLS_PROTOCOLS:
-        return None
-
-    try:
-        return ssl.create_default_context(cafile=config.ssl_cafile)
-
-    except OSError as error:  # ssl.SSLError included
-        raise exc.configuration(
-            "Kafka ssl_cafile cannot be loaded as a PEM CA certificate file",
-            details={"ssl_cafile": config.ssl_cafile, "error": str(error)},
-        ) from error
 
 
 # ....................... #
@@ -81,6 +63,14 @@ class KafkaClient(KafkaClientPort):
     __consumers: dict[_ConsumerKey, AIOKafkaConsumer] = attrs.field(factory=dict, init=False)
     __consumer_lock: asyncio.Lock = attrs.field(factory=asyncio.Lock, init=False)
     __lifecycle: GuardedLifecycle = attrs.field(factory=GuardedLifecycle, init=False)
+    __opened: TransportLeg | None = attrs.field(default=None, init=False)
+    """The leg admitted when the client opened; each later guard's leg derives from it."""
+    __ca_file: str | None = attrs.field(default=None, init=False)
+    """The CA file of the policy the open client's context was built with."""
+    __leg: TransportLeg | None = attrs.field(default=None, init=False)
+    """The leg judged again, under the latest guard, before each consumer connects."""
+    __guard: TransportGuard = attrs.field(default=DEFAULT_TRANSPORT_GUARD, init=False)
+    """The latest guard :meth:`initialize` brought, which judges each consumer's leg."""
 
     # ....................... #
     # Lifecycle
@@ -90,11 +80,41 @@ class KafkaClient(KafkaClientPort):
         bootstrap_servers: str,
         *,
         config: KafkaConfig = KafkaConfig(),
+        transport_guard: TransportGuard | None = None,
+        transport_target: str = "forze_kafka:KafkaClient",
     ) -> None:
+        """Start the producer and the admin client, once; later calls start nothing.
+
+        The leg is admitted before anything connects, and again, with the latest guard, before
+        each consumer this client creates connects. Where the policy asks for a CA file or a
+        TLS 1.3 floor, ``SSL`` and ``SASL_SSL`` run on the policy's context.
+
+        :param bootstrap_servers: Comma-separated ``host:port`` bootstrap servers.
+        :param config: Client configuration.
+        :param transport_guard: The guard the leg is admitted with; ``None`` reports and never
+            refuses. On an open client it judges the leg the client opened, and the call raises
+            where it refuses that leg; either way it judges the client's consumers from then on.
+        :param transport_target: The target the leg is judged under.
+        :raises CoreException: ``configuration``, code ``core.transport.refused``, when the
+            guard refuses the leg; or when the CA file cannot be loaded.
+        """
+
+        opened = False
+
         async def setup() -> None:
+            nonlocal opened
+            guard = transport_guard or DEFAULT_TRANSPORT_GUARD
+            leg = transport.leg(
+                bootstrap_servers, config, target=transport_target, policy=guard.policy
+            )
+            guard.admit(leg)
+            self.__opened = self.__leg = leg
+            self.__guard, self.__ca_file = guard, guard.policy.ca_file
+            opened = True
+
             self.__bootstrap = bootstrap_servers
             self.__config = config
-            self.__ssl_context = _tls_context(config)
+            self.__ssl_context = transport.context(config, guard.policy)
 
             producer = AIOKafkaProducer(
                 bootstrap_servers=bootstrap_servers,
@@ -131,6 +151,28 @@ class KafkaClient(KafkaClientPort):
             setup,
             ready=lambda: self.__producer is not None,
         )
+
+        # Opened by an earlier call: a guard this one brings judges the open leg too.
+        if not opened and transport_guard is not None and self.__opened is not None:
+            # A probe under this guard trusts its policy's CA file, not the one the open client's
+            # context was built with, so it measures that client only where the two agree.
+            anchored = transport_guard.policy.ca_file == self.__ca_file
+            leg = attrs.evolve(
+                self.__opened,
+                target=transport_target,
+                accepts_context=self.__opened.accepts_context and anchored,
+            )
+            # Bound before it judges: a guard that refuses the open leg refuses each consumer too.
+            self.__leg, self.__guard = leg, transport_guard
+            transport_guard.admit(leg)
+
+    # ....................... #
+
+    def __admit_consumer(self) -> None:
+        """Judge the client's leg before a consumer connects on it, as its producer's was."""
+
+        if self.__leg is not None:
+            self.__guard.admit(self.__leg)
 
     # ....................... #
 
@@ -235,6 +277,7 @@ class KafkaClient(KafkaClientPort):
         if cached is not None:
             return cached
 
+        self.__admit_consumer()
         consumer = AIOKafkaConsumer(
             bootstrap_servers=self.__bootstrap,
             group_id=group,
@@ -301,6 +344,7 @@ class KafkaClient(KafkaClientPort):
         *,
         group: str | None = None,
     ) -> AIOKafkaConsumer:
+        self.__admit_consumer()
         consumer = AIOKafkaConsumer(
             bootstrap_servers=self.__bootstrap,
             group_id=group,

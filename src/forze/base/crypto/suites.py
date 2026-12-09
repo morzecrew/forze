@@ -226,6 +226,30 @@ def _tls_group(code: int, name: str, *, hybrid: bool) -> SuiteDescriptor:
     )
 
 
+def _fzsig1(
+    code: int,
+    primitive: str,
+    public_key: int,
+    signature: int,
+    *properties: CryptoProperty,
+) -> SuiteDescriptor:
+    # A detached signature over the FZSG framing of a domain and a payload, always under the
+    # empty context. The seed is the private key's only stored form.
+    return SuiteDescriptor(
+        id=SuiteId(f"fzsig1/{primitive}"),
+        code=code,
+        purpose=CryptoPurpose.SIGNATURE,
+        primitive=primitive,
+        encoding="fzsig1",
+        framing="detached",
+        transcript="domain+payload",
+        key_role="signing_keypair",
+        reader_generation=1,
+        parameters={"public_key": public_key, "signature": signature, "seed": 32, "context": 0},
+        properties=frozenset({CryptoProperty.PUBLICLY_VERIFIABLE, *properties}),
+    )
+
+
 # Append-only. A code is allocated in catalogue order and never reused; an entry is never
 # edited once released, because its id is a promise that it means one construction.
 _SUITES: Final[tuple[SuiteDescriptor, ...]] = (
@@ -267,6 +291,11 @@ _SUITES: Final[tuple[SuiteDescriptor, ...]] = (
     _tls_group(10, "x25519mlkem768", hybrid=True),
     _tls_group(11, "secp256r1mlkem768", hybrid=True),
     _tls_group(12, "secp384r1mlkem1024", hybrid=True),
+    _fzsig1(13, "ml-dsa-65", 1952, 3309, CryptoProperty.PQ_SIGNATURE),
+    _fzsig1(
+        14, "ml-dsa-87", 2592, 4627, CryptoProperty.PQ_SIGNATURE, CryptoProperty.NIST_CATEGORY_5
+    ),
+    _fzsig1(15, "ed25519", 32, 64),
 )
 
 SUITE_CATALOGUE: Final[Mapping[SuiteId, SuiteDescriptor]] = MappingProxyType(

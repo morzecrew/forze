@@ -7,6 +7,7 @@ from collections.abc import AsyncIterator, Coroutine, Iterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any, ClassVar
+from unittest.mock import MagicMock
 from uuid import uuid4
 
 import pytest
@@ -17,13 +18,15 @@ import forze_s3.kernel.client.deferred_client as deferred_module
 from forze.application.contracts.authn import AuthnIdentity
 from forze.application.contracts.storage import CREDENTIALS_UNAVAILABLE_CODE, PresignedUrl
 from forze.application.contracts.tenancy import TenantIdentity, require_tenant_id
+from forze.application.contracts.transport import PLAINTEXT, TransportGuard, TransportPolicy
 from forze.application.execution import Deps, ExecutionContext, InvocationMetadata
 from forze.application.integrations.storage.client import presign_expiry_seconds
 from forze.base.exceptions import CoreException, ExceptionKind, exc
 from forze.base.primitives import utcnow
 from forze.base.primitives.time_source import FrozenTimeSource, bind_time_source
 from forze.testing import context_from_deps
-from forze_s3.kernel.client import DeferredS3Client, S3ClientCredentials
+from forze_s3.kernel.client import DeferredS3Client, S3Client, S3ClientCredentials
+from forze_s3.kernel.client import client as s3_client_module
 
 # ----------------------- #
 
@@ -1034,3 +1037,23 @@ async def test_each_port_method_reaches_the_leased_client_with_its_arguments(
     ((called, args, kwargs),) = inner.recorded  # type: ignore[attr-defined]
     assert called == name
     assert signature.bind(*args, **kwargs).arguments == given
+
+
+# ....................... #
+
+
+class TestTransport:
+    async def test_each_rebuild_is_judged_by_the_scope_s_guard(
+        self, ctx: ExecutionContext, monkeypatch: pytest.MonkeyPatch
+    ):
+        enforcing = TransportGuard(policy=TransportPolicy(enforce=True), production=True)
+        session = MagicMock()
+        monkeypatch.setattr(deferred_module, "S3Client", S3Client)
+        monkeypatch.setattr(deferred_module, "transport_guard_of", lambda deps: enforcing)
+        monkeypatch.setattr(s3_client_module.aioboto3, "Session", session)
+
+        with pytest.raises(CoreException) as info:
+            await _client(_Provider(_A)).bound(ctx).list_objects("b")
+
+        assert info.value.details == {"target": "forze_s3:DeferredS3Client", "rules": [PLAINTEXT]}
+        session.assert_not_called()
