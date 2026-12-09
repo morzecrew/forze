@@ -1542,6 +1542,14 @@ compared with each other, nor are the access token's own signers, and neither is
 `webauthn_handle_key`, which a challenge-pepper rotation sets to the challenge secret. Recording
 a shared secret refuses nothing by default.
 
+**Under a strict preset** (`PQ_STANDARD`, `PQ_HIGH` or `PQ_DIVERSE`), `bearer_secret` asks for
+`key_256` as above, `password_hash` for `memory_hard`, and `mac` for `key_256` and three
+reported facts: the active pepper of each ring is named, `shared_with` is `none`, and each HMAC
+access-token signer has a `kid`. A record that reports otherwise fails with
+`parameter_mismatch`, and enforcing refuses it as `crypto:mac:<component>`, such as
+`crypto:mac:authn.refresh_token` for an unnamed refresh pepper. See
+[the strict presets](../running-in-prod/production-posture.md#crypto-assurance).
+
 **Not reported:** pepper ids and secret values, and an asymmetric signer's signatures. Recovery
 codes are not bearer secrets here: each holds 50 bits and is typed by a person. They are
 single-use, the lockout and the per-source limits bound online guesses, and guessing offline

@@ -138,7 +138,7 @@ Skim it, or search for a single word.
 :   The outcome of judging one evidence record against one requirement: `pass`, `fail`, `unknown` or `not_applicable`, with a reason. A policy is met only when every finding passes or does not apply. There is no score.
 
 **Preset**
-:   A named bundle of crypto requirements, such as `COMPATIBLE`. Presets are bundles, not a ranking, and a shipped preset never changes: a change is a new preset with a new name.
+:   A named bundle of crypto requirements: `COMPATIBLE`, which only reports, and the strict `PQ_STANDARD`, `PQ_HIGH` and `PQ_DIVERSE`, which enforce. Presets are bundles, not a ranking, and a shipped preset never changes: a change is a new preset with a new name. `reporting()` gives any policy in report mode, the step before enforcing it.
 
 ---
 
