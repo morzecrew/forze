@@ -22918,7 +22918,7 @@ Rows 8, 18 and 19 stay `OPEN`; P2 answers none of them.
 
 ---
 
-# Unit 90 · RFC 0091 row 14 — built `Deps` carry their providers' startup checks
+# Unit 90 · RFC 0091 row 14 — built `Deps` carry their providers' startup checks (#1148)
 
 Branch `feature/provider-lifecycle-contributors`, from `main` at `68883baf6`. A follow-up to Unit
 85: wiring passed to `build_runtime(deps=...)` skipped the plaintext declaration's allowance
