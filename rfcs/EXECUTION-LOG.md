@@ -22957,3 +22957,42 @@ checks, because only a deps module could contribute startup checks.
   deps registry freezes, as posture findings are: the modules that implement
   `LifecycleContributor`, then each registered provider that does, an object counted once. Built
   `Deps` carry their providers' contributions and no module's."
+
+## D-1551 — The registered plaintext declaration checks its own allowances
+
+- **Touches:** RFC 0103 §5.1 "Validation": "At the wiring pass, the crypto module implements
+  `LifecycleContributor`, whose `startup_expectations` receives the spec registry." Rows 5 and 17
+  (`ASSUMED`) name the findings it reports. D-1309's last sentence, that the two source findings
+  "stay the module's startup expectations, which built `Deps` do not carry", is superseded here.
+- **Found:** with D-1550 a registered provider can contribute startup checks, so the module is no
+  longer the only carrier. Left on the module, the checks still skip wiring passed as built
+  `Deps`.
+- **Built:** the declaration `CryptoDepsModule` registers under `PlaintextAcceptanceDepKey`
+  keeps the allowances as declared, lapsed ones included, and implements `LifecycleContributor`
+  with the module's former checks: "names a reject-only source", "names no encrypting source"
+  and the lapse. `CryptoDepsModule` no longer implements it. Wiring built by the module and
+  passed as a module or as built `Deps` reports the same findings, once each. The posture
+  finding for a lapse stays, read when the registry freezes.
+- **Evidence:** `test_plaintext_acceptance_wiring.py`: the source findings from built `Deps`
+  fail with the checks left on the module.
+- **Class:** `discovery`.
+- **Action:** departed (rows 5 and 17 are `ASSUMED`; which object carries them is §5.1 prose).
+- **Proposed row:** amend RFC 0103 row 5's carrier in §5.1: "At the wiring pass, the
+  declaration the crypto module registers implements `LifecycleContributor`, so wiring passed as
+  built `Deps` reports the same findings."
+
+## Close-out: rows honored
+
+- RFC 0103 row 5: a lapsed allowance is still refused at boot under a production posture and
+  kept by a running process; the posture finding read at the freeze stays beside the startup one,
+  and the two list once (`test_a_lapsed_allowance_is_refused_once_through_the_module`,
+  `test_production_refuses_a_lapsed_allowance_passed_as_built_deps`);
+- RFC 0103 row 17: an allowance naming series or SQLite is a finding, now through built `Deps`
+  as well (`test_production_refuses_an_allowance_that_cannot_stand_however_wired`).
+
+Postgres's framework-table check and HTTP's TLS-leg check and tenant client start and stop stay
+module-only; each moves in its own change.
+
+## Close-out: drift total
+
+**Drift count: 0.** Two entries, D-1550 and D-1551, both `discovery`.
