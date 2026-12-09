@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 
+import attrs
 import pytest
 from pydantic import BaseModel
 
@@ -28,6 +29,7 @@ from forze.application.integrations.crypto import (
 )
 from forze.base.crypto import is_envelope
 from forze.base.exceptions import CoreException, ExceptionKind
+from forze.base.serialization import PydanticModelCodec
 from forze.domain.models import ReadDocument
 from forze_mock import MockKeyManagement
 
@@ -217,6 +219,25 @@ async def test_a_row_of_another_model_is_sealed_under_reject_plaintext() -> None
     )
 
     assert is_envelope(base64.b64decode(sealed[0]["email"]))
+
+
+@attrs.define(slots=True, frozen=True)
+class _CodecWithInner(PydanticModelCodec[_Row]):
+    inner: object = None
+    """Nothing to do with field encryption: a codec of its own may name an attribute so."""
+
+
+async def test_a_plain_codec_normalizes_a_row_of_another_model_itself() -> None:
+    class _Other(BaseModel):
+        id: str
+        region: str
+        email: str
+
+    encoded = await encode_ingest_payloads(
+        _CodecWithInner(_Row), [_Other(id="1", region="eu", email="a@b.co")]
+    )
+
+    assert encoded == [{"id": "1", "region": "eu", "email": "a@b.co"}]
 
 
 # ....................... #

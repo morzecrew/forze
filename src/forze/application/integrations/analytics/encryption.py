@@ -142,7 +142,9 @@ async def encode_ingest_payloads(
 
     # Another model's row is fresh input, not stored data: it is normalized without the field
     # decryption (and its plaintext gate) that the encrypting codec's decode applies.
-    normalize: ModelCodec[Any, Any] = getattr(ingest_codec, "inner", ingest_codec)
+    normalize: ModelCodec[Any, Any] = (
+        ingest_codec.inner if isinstance(ingest_codec, EncryptingModelCodec) else ingest_codec
+    )
     out: list[JsonDict] = []
     for row in rows:
         if isinstance(row, ingest_codec.model_type):

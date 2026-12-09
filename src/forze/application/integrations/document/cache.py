@@ -38,7 +38,12 @@ from forze.base.serialization import CACHE_DUMP_EXCLUDE_OPTS, ModelCodec
 from forze.domain.constants import ID_FIELD, REV_FIELD
 
 from ..._logger import logger
-from ..crypto import decrypt_payload, encrypt_payload, is_encrypted_payload
+from ..crypto import (
+    EncryptingModelCodec,
+    decrypt_payload,
+    encrypt_payload,
+    is_encrypted_payload,
+)
 from .l1 import L1Store, LruTtlStore, register_l1_store
 
 # ----------------------- #
@@ -354,7 +359,9 @@ class DocumentCache[R: BaseModel]:
         in clear (the body is sealed whole), so decoding one never meets the gate for stored rows.
         """
 
-        return getattr(self.read_codec, "inner", self.read_codec)
+        codec = self.read_codec
+
+        return codec.inner if isinstance(codec, EncryptingModelCodec) else codec
 
     # ....................... #
 

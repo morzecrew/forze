@@ -487,6 +487,22 @@ async def test_a_cache_body_never_meets_the_field_gate(beta: float | None) -> No
     assert plaintext_reads() == before
 
 
+@attrs.define(slots=True, frozen=True)
+class _CodecWithInner(PydanticModelCodec[_Doc]):
+    inner: object = None
+    """Nothing to do with field encryption: a codec of its own may name an attribute so."""
+
+
+async def test_a_cache_body_decodes_with_its_own_codec_whatever_its_attributes() -> None:
+    cache = attrs.evolve(_document_cache(keyring(), TOLERATE), read_codec=_CodecWithInner(_Doc))
+    stored = await cache._encode_cache_value(_DOC, pk=_DOC.id)
+
+    decoded = await cache._decode_cached_or_miss(stored, pk=_DOC.id)
+
+    assert decoded is not None
+    assert decoded[0] == _DOC
+
+
 # ....................... #
 
 
