@@ -1,8 +1,8 @@
 # RFC 0117 — Framework-owned document tables validated at startup without an app spec registry
 
-- **Status:** 📝 Draft — the design is proposed, and six questions (§10) must be settled
-  before it locks. PR #1154, which makes the startup finding name the manual fix, is the
-  stopgap until this ships.
+- **Status:** 📝 Draft — not started. Its open questions were settled on 2026-12-10 (§11),
+  except which preset provider carries the specs, which is settled in P3 (§10). PR #1154,
+  which makes the startup finding name the manual fix, is the stopgap until this ships.
 - **Scope:** A core protocol through which a deps module names the framework-owned specs
   it resolves. The deps registry collects them when it freezes, into a **validation-only
   catalogue** that the runtime hands to lifecycle contributors beside the application's own
@@ -13,11 +13,11 @@
   - **Touched:** `forze.application.execution` (the new protocol, `DepsRegistry.freeze`,
     `FrozenDepsRegistry`, `ExecutionRuntime`, `LifecycleContributor`); `forze_postgres`
     (its deps module's startup step and findings); `forze_identity` (`AuthnDepsModule`,
-    `AuthzDepsModule`, `TenancyDepsModule`); `forze_kits` (`AuditDepsModule`, and the
-    progress, realtime and stored-file producers per §10 Q4).
-  - **Contract changes:** a new public protocol, and a change to `LifecycleContributor`.
-    The change is either a new parameter or a new meaning for `specs`, per §10 Q1. Both
-    break existing implementers.
+    `AuthzDepsModule`, `TenancyDepsModule`); `forze_kits` (`AuditDepsModule`, and one new
+    deps module each for the progress, realtime and stored-file producers).
+  - **Contract changes:** a new public protocol; a new `framework` parameter on both
+    `LifecycleContributor` methods, which breaks existing implementers; and new deps modules
+    in `forze_kits`.
   - **Behaviour change:** a boot that passes today over a drifted framework table refuses.
 
   Not covered: inventory reconciliation, which never sees the catalogue (§5.4). Also not
@@ -51,14 +51,15 @@
 
 ## 1. Summary
 
-A deps module that resolves documents through a spec forze ships implements a new core
-protocol, `FrameworkSpecSource`, and returns those specs as the package's contribution
-helper already catalogues them. `DepsRegistry.freeze` merges them into one frozen,
-validation-only catalogue on `FrozenDepsRegistry`. The runtime passes that catalogue to every
-`LifecycleContributor`. `PostgresDepsModule` validates each bound route the catalogue covers
-once a step provides `postgres.client`, so the identity and audit tables are checked at
-startup without `build_runtime(specs=...)` and without inventory reconciliation. The
-catalogue never reaches reconciliation or the inventory route guard.
+A deps module, or a provider one registers, that resolves documents through a spec forze
+ships implements a new core protocol, `FrameworkSpecSource`. It returns those specs as the
+package's contribution helper already catalogues them. `DepsRegistry.freeze` merges them into
+one frozen, validation-only catalogue on `FrozenDepsRegistry`. The runtime passes that
+catalogue to every `LifecycleContributor` in a new `framework` parameter. `PostgresDepsModule`
+validates each bound route the catalogue covers once a step provides `postgres.client`. The
+identity, audit, progress, realtime and stored-file tables are then checked at startup
+without `build_runtime(specs=...)` and without inventory reconciliation. The catalogue never
+reaches reconciliation or the inventory route guard.
 
 The "runtime has no spec registry" finding then reaches only the application's own routes.
 Two things break: a boot over a drifted framework table now refuses, and every
@@ -228,16 +229,18 @@ class FrameworkSpecSource(Protocol):
 It lives in `forze.application.execution` beside `LifecycleContributor` and is exported
 with it. It returns a `SpecRegistry`, not bare specs. Each implementer can then return what
 its package's helper already builds, so the `identity` flag and disposition match the
-application's own `spec_contributions()` registration by construction. A later merge with
-the application's registry (§10 Q2) cannot then trip `register_entry`'s
-conflicting-metadata refusal.
+application's own `spec_contributions()` registration by construction. The merge with the
+application's registry (§5.5) cannot then trip `register_entry`'s conflicting-metadata
+refusal.
 
 ### 5.2 Collected when the registry freezes
 
 `DepsRegistry.freeze` gains `_framework_specs(modules, store)`, next to `_contributors`. It
-merges the registry of each module that implements the protocol into one `SpecRegistry` and
-freezes it. Whether registered providers count too is §10 Q3. `register_entry`'s rules
-apply:
+merges the registries of the modules that implement the protocol, then of the registered
+providers that do, into one `SpecRegistry`, and freezes it. A provider counts as
+`_contributors` counts one: through `_declares`, when the method is bound to it. So built
+`Deps` carry framework specs too. Which provider of each identity preset implements the
+protocol is settled in P3 (§10). `register_entry`'s rules apply:
 
 - equal specs from two modules fold together, for example `authz_policy_principals` from
   both an authn eligibility gate and `AuthzDepsModule`;
@@ -250,10 +253,10 @@ nothing contributes.
 ### 5.3 Handed to lifecycle contributors
 
 The runtime passes the catalogue to each contributor in `_contributed_plan` and
-`_unmet_expectations`. How depends on §10 Q1:
+`_unmet_expectations`, as a new third parameter. `specs` keeps its meaning: the
+application's inventory, or `None`.
 
 ```python
-# B (recommended): a third parameter; `specs` keeps meaning "the application's inventory"
 def lifecycle_steps(
     self, specs: FrozenSpecRegistry | None, plan: FrozenLifecyclePlan,
     framework: FrozenSpecRegistry,
@@ -263,19 +266,14 @@ def startup_expectations(
     self, specs: FrozenSpecRegistry | None, plan: FrozenLifecyclePlan,
     framework: FrozenSpecRegistry,
 ) -> Iterable[WiringFinding]: ...
-
-# A: same signature; `specs` becomes "the application's registry, or the framework
-# catalogue when it has none" (or the two merged, per Q2)
 ```
 
-A is the smaller change on paper, but it breaks the crypto contributor. Without an
-application registry, `_names_a_source` would read the framework catalogue as the inventory and report
-every plaintext allowance on an application document as `legacy plaintext allowance names no
-encrypting source` (`crypto/module.py:89-94`). Every contributor would have to tell the two
-kinds of registry apart by inspecting entry sources. B breaks every implementer's signature
-instead. That break is loud: a `TypeError` when the runtime is built, and a mypy error on a
-typed implementer. It leaves `specs` with one meaning. In `src/` both options touch the same
-three implementers.
+This breaks every implementer's signature, and the break is loud: a `TypeError` when the
+runtime is built, and a mypy error on a typed implementer. In `src/` it touches three
+implementers. Keeping the signature and changing what `specs` means was rejected. Without an
+application registry, `_names_a_source` would then read the framework catalogue as the
+inventory and report every plaintext allowance on an application document as `legacy
+plaintext allowance names no encrypting source` (`crypto/module.py:89-94`).
 
 ### 5.4 Never reconciled
 
@@ -287,10 +285,16 @@ issue #1099 asks to avoid.
 
 ### 5.5 Postgres reads it
 
-`lifecycle_steps` builds `framework_document_schema_step` from the registry chosen by §10
-Q2. That registry is the catalogue when the application gives none. The step and its
-`covers` are built as today. The early return keeps two of its causes, a partitioned
-introspector and no client step, and loses `specs is None`.
+`lifecycle_steps` builds `framework_document_schema_step` from the application's registry
+merged with the catalogue, or from the catalogue alone when the application gives none. The
+merge follows `register_entry`:
+- an equal spec folds together and stays `FRAMEWORK`;
+- a different spec under a framework spec's name refuses with `configuration`.
+
+So a framework route that the application's registry omits is still checked. The merge is
+local to `PostgresDepsModule`: every other contributor gets `specs` and `framework` as the
+runtime holds them. The step and its `covers` are built as today. The early return keeps two
+of its causes, a partitioned introspector and no client step, and loses `specs is None`.
 
 `startup_expectations` checks in this order:
 
@@ -323,9 +327,21 @@ not validated at startup: the runtime has no spec registry; wire PostgresLifecyc
 The "Startup leaves N check(s) unwired" warning then lists only application routes. For the
 issue's wiring it lists nothing.
 
-`PostgresLifecycleModule(documents=, specs=)` still validates *every* bound route in one
-step, framework routes included. Its registry must therefore still catalogue them, unless
-§10 Q6 changes that. The docs keep that sentence.
+`PostgresLifecycleModule(documents=, specs=)` still validates, in one step, every bound route
+its registry catalogues. A bound route its registry omits is left out of that step instead of
+refused:
+1. The lifecycle module cannot see the catalogue, since it builds its steps before the
+   runtime exists. So it passes those routes to `postgres_document_schema_specs` as
+   `exclude=`, and its hook records them (`PostgresDocumentSchemaValidationHook.uncatalogued`).
+2. `PostgresDepsModule.lifecycle_steps` sees both the plan and the catalogue. It covers the
+   recorded framework routes with the default framework step.
+3. It refuses any other recorded route with `postgres_schema_spec_uncatalogued` when the
+   runtime is built, whatever the introspector. So an application route the registry omits
+   is refused, as today.
+
+That registry therefore no longer needs `spec_contributions()` or its flags. Without the
+record, an omitted application route would become an `_UNVALIDATED` finding, only a warning
+outside production.
 
 ### 5.7 Implementers
 
@@ -335,10 +351,14 @@ step, framework routes included. Its registry must therefore still catalogue the
 | `AuthzDepsModule` | `forze_identity.authz` | `spec_contributions(planes=["authz"])` |
 | `TenancyDepsModule` | `forze_identity.tenancy` | `spec_contributions(planes=["tenancy"])` |
 | `AuditDepsModule` | `forze_kits.integrations.audit` | `audit_spec_contributions(self.spec)` |
-| progress (`job_record_spec`, `progress_outbox_spec`) | `forze_kits.integrations.progress` | no module holds the spec today (§10 Q4) |
-| realtime mailbox and cursor | `forze_kits.integrations.realtime` | no module holds the spec today (§10 Q4) |
-| stored files (`StoredFileKitSpec.document`) | `forze_kits.domain.stored_file`, `forze_kits.aggregates.stored_file` | no module holds the spec today (§10 Q4) |
-| identity presets returning built `Deps` (`local_identity_deps`, the OIDC presets) | `forze_identity.builtin` | per §10 Q3 |
+| a new progress deps module | `forze_kits.integrations.progress` | `progress_spec_contributions(spec=…, outbox_spec=…)` over the specs it holds |
+| a new realtime documents deps module | `forze_kits.integrations.realtime` | `realtime_document_contributions(mailbox=…, cursor=…)` over the specs it holds |
+| a new stored-file deps module | `forze_kits.aggregates.stored_file` | `kit.document_contributions()` for the `StoredFileKitSpec` it holds |
+| the provider of each identity preset that returns built `Deps` (`local_identity_deps`, the OIDC presets) | `forze_identity.builtin` | chosen in P3 (§10) |
+
+The three new kit modules have the shape of `AuditDepsModule`: they hold the spec the
+application wires, and they implement the protocol. Their names, and whether they register a
+port as well, are left to implementation.
 
 Over-contribution is harmless for validation: Postgres checks only the routes it binds
 (`framework_document_routes` intersects the catalogue with them), and §5.4 keeps the
@@ -347,11 +367,14 @@ catalogue out of reconciliation.
 ### 5.8 What breaks, and how it ships
 
 - **Boots refuse.** A deployment whose framework table lacks a column its release needs
-  stops at startup instead of at the first query. That is the purpose of this RFC. Whether
-  an application can turn it off is §10 Q5.
-- **`LifecycleContributor` changes.** Every implementer outside `src/` must change too,
-  whichever option §10 Q1 picks.
-- **Additive:** `FrameworkSpecSource`, and `FrozenDepsRegistry.framework_specs`.
+  stops at startup instead of at the first query. That is the purpose of this RFC. No
+  switch turns it off. The only escape is a step of the application's whose `covers` names
+  the route's target, `postgres_document:<route>`. The default step leaves covered targets
+  out, as it does today, and a covered target is no finding, so it needs no `Exempt`.
+- **`LifecycleContributor` changes.** Both methods take a third parameter, `framework`, so
+  every implementer outside `src/` must change too.
+- **Additive:** `FrameworkSpecSource`, `FrozenDepsRegistry.framework_specs`, and three kit
+  deps modules.
 
 The beta allows breaking changes without a deprecation cycle, so no shim ships. The commit
 that builds this is a `💥` subject with `!` (`💥 feat(core)!: …`), carrying a
@@ -378,15 +401,25 @@ and tells operators to run `forze schema diff --specs` before upgrading.
   unchecked.
 - **A validation-only flag on `build_runtime(specs=…)`.** It is smaller. But the application
   still has to know to pass the framework contributions, which is the gap #1099 describes.
-- **Changing the meaning of `specs` (option A in §5.3).** It keeps the signature. It
-  silently breaks the crypto contributor, and it makes every contributor tell an inventory from
-  a catalogue by inspecting entry sources.
+- **Changing the meaning of `specs` instead of adding `framework` (§5.3).** It keeps the
+  signature. But it silently breaks the crypto contributor, and it makes every contributor
+  tell an inventory from a catalogue by inspecting entry sources.
+- **An opt-out switch on `PostgresDepsModule`.** It would make a test suite against an
+  unmigrated database easy to keep green. It would also make the check easy to switch off
+  in production, which is the gap this RFC closes. A covering step stays possible, and it is
+  deliberately awkward.
+- **Kit producers registering an existing object as a provider,** or staying on the
+  application-registry path. The first needs no new module, but the objects involved are
+  built per call or bound into operations, not registered. The second leaves those tables
+  unchecked by default.
 
 ## 6. Tests
 
 - **Registry:** a module implementing `FrameworkSpecSource` lands in
-  `FrozenDepsRegistry.framework_specs`. Two modules naming equal specs fold together.
-  Different specs under one name refuse the freeze. A non-`FRAMEWORK` entry refuses it.
+  `FrozenDepsRegistry.framework_specs`, and so does a provider implementing it that is
+  registered in built `Deps`. A class registered as a factory does not. Two sources naming
+  equal specs fold together. Different specs under one name refuse the freeze, and so does a
+  non-`FRAMEWORK` entry.
 - **Runtime:**
   - each contributor receives the catalogue;
   - a catalogued spec nothing binds is not refused, with or without an application
@@ -400,8 +433,16 @@ and tells operators to run `forze schema diff --specs` before upgrading.
   - a drifted `authz_principal_role_bindings` refuses with the `scope_tenant_id` message,
     using the mocked-introspector pattern `test_startup_schema_checks.py` already uses;
   - application routes stay findings under the narrowed rule;
+  - a framework route that the application's registry omits is still checked;
   - a framework route with no client step is reported as no-client;
-  - partitioned and per-request routes behave as today.
+  - partitioned and per-request routes behave as today;
+  - a step of the application's that covers a framework route keeps the default step off
+    it;
+  - `PostgresLifecycleModule(documents=, specs=)` with a registry that omits a framework
+    route leaves it to the default step. One that omits an application route is refused
+    with `postgres_schema_spec_uncatalogued` when the runtime is built.
+- **Kit modules:** each of the three new modules contributes its helper's registry for the
+  specs it holds, and a boot with it wired checks that table.
 - **Identity:** each module's `framework_specs()` matches the documents its dependency
   factories resolve. This extends the existing tests that pin each spec group to its
   consumer.
@@ -413,7 +454,10 @@ and tells operators to run `forze schema diff --specs` before upgrading.
 
 - `pages/docs/integrations/postgres.md`, "Schema checks at startup": the opening changes
   from "When the runtime has a spec registry" to "by default", and the rules table row
-  narrows (§5.6). The `PostgresLifecycleModule(documents=, specs=)` paragraph stays.
+  narrows (§5.6). The `PostgresLifecycleModule(documents=, specs=)` paragraph says its
+  registry need not catalogue framework routes, and it drops the `spec_contributions()`
+  flags advice.
+- The progress, realtime and stored-file pages show their new deps module wired (P2).
 - `pages/docs/running-in-prod/upgrading-forze-tables.md`: run `forze schema diff --specs`
   before upgrading, because startup now refuses a drifted framework table.
 - `pages/docs/identity-tenancy-enc/identity.md`: drop the pointer that says the identity
@@ -430,8 +474,8 @@ and tells operators to run `forze schema diff --specs` before upgrading.
 - **Store tables.** The owned-table check (`owned_schema`) is a separate mechanism and is
   unaffected.
 - **How built `Deps` carry Postgres startup checks.** That is a separate planned change.
-  This RFC only asks how built `Deps` carry the catalogue (§10 Q3) and should land with or
-  after it.
+  Here, built `Deps` carry the catalogue through their registered providers (§5.2). Which
+  preset provider carries the specs is settled in P3, together with that change (§10).
 
 ## 9. Risks
 
@@ -440,45 +484,27 @@ and tells operators to run `forze schema diff --specs` before upgrading.
   to run `forze schema diff --specs` first.
 - **Application test suites.** A suite that builds a runtime with `PostgresDepsModule`, the
   identity modules and a pool step, then enters a scope against an unmigrated database,
-  fails at startup. §10 Q5 decides whether it can opt out.
+  fails at startup. No switch turns the check off, so such a suite either migrates its
+  database or covers the targets with a step of its own (§5.8).
 - **Name collisions.** Without an application registry, an application document bound under
   a framework spec's name would be checked against forze's model and refused. Identity names
   are prefixed. The kit defaults (`jobs`, `audit_events`) are not, but a kit contributes only
   when its module is wired. With an application registry, `register_entry` refuses a
   different spec under a taken name.
-- **Third-party contributors break.** Under option B they break loudly at construction;
-  under option A they break silently.
+- **Third-party contributors break.** They break loudly, with a `TypeError` on the missing
+  `framework` parameter when the runtime is built.
 - **Two sources of truth.** A module's `framework_specs()` and its package's helper could
   drift. They are built from the same group constants, and the tests in §6 pin each module
   to what it resolves.
 
 ## 10. Unresolved questions
 
-These must be settled before the design locks. Each is also an `OPEN` row in §11.
+- **Which provider of each built-`Deps` identity preset implements the protocol**
+  (`local_identity_deps`, the OIDC presets). This is settled in P3, together with the
+  planned change to how built `Deps` carry Postgres startup checks. It is decision row 16.
 
-- **Q1. The protocol shape:** a new `framework` parameter on both `LifecycleContributor`
-  methods (B, recommended), or a new meaning for `specs` (A). This is decided by §5.3's
-  evidence and by how many contributors outside `src/` the maintainer expects.
-- **Q2. An application registry that omits a framework spec.** Should contributors read the
-  application's registry merged with the catalogue, so that every framework route is
-  checked? Or the application's registry alone, so those routes stay `_UNVALIDATED`
-  findings? This only arises with `allow_unregistered=True` or through a routeless provider,
-  since reconciliation otherwise refuses the omission. Merging follows `register_entry`.
-- **Q3. Built `Deps`.** Should registered providers implementing the protocol be collected,
-  as `_contributors` collects lifecycle contributors? And which provider of each preset
-  would carry it? This is coordinated with the planned change to how built `Deps` carry
-  Postgres startup checks.
-- **Q4. Kit producers without a module** (progress, realtime mailbox and cursor, stored
-  files). Should each get a small deps module that implements the protocol, should an object
-  the application already builds implement it and be registered, or should they stay on the
-  application-registry path?
-- **Q5. An opt-out.** Should there be a switch on `PostgresDepsModule` that turns off the
-  default framework check? Or is the only escape an `Exempt` plus a step that covers the
-  target? That second route is awkward on purpose.
-- **Q6. `PostgresLifecycleModule(documents=, specs=)`** with a registry that omits framework
-  routes. Should it keep refusing with `postgres_schema_spec_uncatalogued`, or leave those
-  routes to the default step, for example through an `exclude=` it passes on to
-  `postgres_document_schema_specs`?
+The other six questions this RFC raised were settled on 2026-12-10. Their answers are
+decision rows 5, 6, 10, 11, 12 and 13.
 
 ## 11. Decisions
 
@@ -488,25 +514,36 @@ These must be settled before the design locks. Each is also an `OPEN` row in §1
 | 2 | `LOCKED` | `forze_postgres` learns framework specs only through the core protocol, never by importing `forze_identity` or `forze_kits`. The import-linter contracts forbid the imports, and keeping them out keeps one backend from depending on every framework plane. |
 | 3 | `ASSUMED` | `FrameworkSpecSource.framework_specs() -> SpecRegistry` lives in `forze.application.execution` beside `LifecycleContributor`. Implementers return what their package's contribution helper builds, so metadata matches an application's own registration by construction. |
 | 4 | `ASSUMED` | `DepsRegistry.freeze` merges the implementers' registries into `FrozenDepsRegistry.framework_specs` (frozen, empty by default) under `register_entry`'s rules. It refuses a non-`FRAMEWORK` entry and a different spec under a taken name. |
-| 5 | `OPEN` | The protocol shape (§10 Q1): a `framework` parameter (B, recommended), or a new meaning for `specs` (A). Settle before execution. A silently breaks the crypto contributor (§5.3). |
-| 6 | `OPEN` | An application registry that omits a framework spec (§10 Q2): merge it with the catalogue, or prefer the application's alone. |
+| 5 | `LOCKED` | Both `LifecycleContributor` methods take a third parameter, `framework: FrozenSpecRegistry`. `specs` keeps its meaning, the application's inventory or `None`. Changing what `specs` means was rejected: it silently breaks the crypto contributor (§5.3). Settled 2026-12-10. |
+| 6 | `LOCKED` | An application registry that omits a framework spec is merged with the catalogue where Postgres reads it, so every framework route is checked. The merge follows `register_entry`, and a different spec under a framework spec's name refuses (§5.5). Settled 2026-12-10. |
 | 7 | `ASSUMED` | `PostgresDepsModule` adds the framework step whenever the catalogue covers a bound route and a step provides `postgres.client`. The no-client rule is checked before the no-registry rule. `_UNVALIDATED_NO_REGISTRY` reaches only application routes and drops its identity clause (§5.6). |
 | 8 | `ASSUMED` | Identity modules contribute per plane, plus the second-factor and passkey groups when they wire those routes, plus `policy_principal_spec` from an authn gate that reads it. Over-contribution is harmless, because Postgres checks only bound routes and decision 1 keeps the catalogue out of reconciliation. |
 | 9 | `ASSUMED` | `AuditDepsModule` contributes `audit_spec_contributions(self.spec)`, which carries the application's chosen name. |
-| 10 | `OPEN` | Kit producers without a deps module, progress, realtime mailbox and cursor, and stored files (§10 Q4): a new small module each, an existing object registered as a provider, or the application-registry path. |
-| 11 | `OPEN` | Built `Deps` (§10 Q3): whether registered providers count as sources, as they do for `_contributors`, and which preset provider carries the specs. Land with or after the planned change to how built `Deps` carry Postgres startup checks. |
-| 12 | `OPEN` | An opt-out from the default framework check (§10 Q5): a module switch, or only a covering step plus `Exempt`. |
-| 13 | `OPEN` | `PostgresLifecycleModule(documents=, specs=)` with a registry that omits framework routes (§10 Q6): keep refusing, or leave them to the default step. |
+| 10 | `LOCKED` | Each kit producer without a deps module gets one small deps module that implements the protocol, in the shape of `AuditDepsModule`: progress, the realtime mailbox and cursor, and stored files (§5.7). Their names, and whether they also register a port, are left to implementation. Settled 2026-12-10. |
+| 11 | `LOCKED` | Registered providers that implement the protocol are collected too, as `_contributors` collects lifecycle contributors (through `_declares`), so built `Deps` carry framework specs (§5.2). Settled 2026-12-10. Which preset provider carries them is row 16. |
+| 12 | `LOCKED` | No switch turns the default framework check off. The only escape is a step of the application's whose `covers` names the route's target; the default step leaves it out, and a covered target is no finding (§5.8). Settled 2026-12-10. |
+| 13 | `LOCKED` | `PostgresLifecycleModule(documents=, specs=)` leaves a framework route its registry omits to the default framework step, instead of refusing it. Settled 2026-12-10. The mechanism is row 17. |
 | 14 | `ASSUMED` | It ships as one breaking change with no shim: `💥 feat(core)!: …` with a `BREAKING CHANGE:` footer naming the boot refusal and the `LifecycleContributor` change, and a **Breaking** CHANGELOG entry. |
 | 15 | `ASSUMED` | Postgres is the only reader for now. Other backends and `forze schema` keep their current paths (§8). |
+| 16 | `OPEN` | Which provider of each built-`Deps` identity preset (`local_identity_deps`, the OIDC presets) implements the protocol. Settled in P3, together with the planned change to how built `Deps` carry Postgres startup checks (§10). |
+| 17 | `ASSUMED` | Row 13's mechanism (§5.6). The lifecycle module passes the routes its registry does not catalogue to `postgres_document_schema_specs` as `exclude=`, and records them on its hook. `PostgresDepsModule.lifecycle_steps` covers the recorded framework routes with the default step. It refuses the rest with `postgres_schema_spec_uncatalogued` when the runtime is built, so an application route the registry omits is still refused. |
 
 ## 12. Phasing
 
 - **Before:** PR #1154, the stopgap: the finding names the manual fix.
-- **P1, one PR:** the protocol, the collection at freeze, the runtime and the contributor
-  change (Q1 settled), Postgres reading the catalogue with the narrowed rule, the three
-  identity modules, `AuditDepsModule`, docs and changelog. P1 alone closes #1099 for the
-  identity and audit tables.
-- **P2:** the kit producers, per Q4.
-- **P3:** built `Deps`, per Q3, with or after the planned change to how built `Deps` carry
+- **P1, one PR, which closes #1099 for the identity and audit tables:**
+  - the protocol;
+  - the collection at freeze, from modules and registered providers;
+  - the `framework` parameter on both `LifecycleContributor` methods;
+  - Postgres reading the catalogue merged with the application's registry, with the
+    narrowed rule;
+  - the lifecycle module leaving omitted framework routes to the default step;
+  - the three identity modules and `AuditDepsModule`;
+  - docs and changelog.
+- **P2, one PR:** three new `forze_kits` deps modules, one each for progress, the realtime
+  mailbox and cursor, and stored files. Each implements the protocol in the shape of
+  `AuditDepsModule`, and its page shows it wired. This is additive, so it carries no
+  breaking marker of its own.
+- **P3:** the identity presets that return built `Deps`. The provider that carries their
+  specs is chosen here (row 16), with or after the planned change to how built `Deps` carry
   Postgres startup checks.
