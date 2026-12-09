@@ -406,6 +406,12 @@ async def _narrowing(*indexes: UniqueIndexInfo, **kwargs: Any) -> list[str]:
     intro.get_column_types = AsyncMock(return_value=columns)
     intro.unique_indexes = AsyncMock(return_value=indexes)
     intro.exclusion_constraints = AsyncMock(return_value=())
+
+    # A conflict target needs a full unique index over exactly its columns, as the catalog has.
+    async def _constraint_exists(*, schema: str, relation: str, columns: tuple[str, ...]) -> bool:
+        return any(i.predicate is None and i.columns == frozenset(columns) for i in indexes)
+
+    intro.constraint_exists_for_columns = AsyncMock(side_effect=_constraint_exists)
     kwargs.setdefault("warn_undeclared", False)
     kwargs.setdefault("required_indexes", (_BINDING_KEY,))
     spec = PostgresDocumentSchemaSpec(
@@ -484,6 +490,7 @@ async def test_a_key_narrows_by_a_guarantee_or_a_conflict_target_as_by_a_require
         guarantees=guarantee,
     )
     by_target = await _narrowing(
+        _unique("principal_id", "role_id", "label", name="target"),
         _unique("principal_id", "role_id"),
         required_indexes=(),
         conflict_target=("principal_id", "role_id", "label"),
@@ -492,6 +499,7 @@ async def test_a_key_narrows_by_a_guarantee_or_a_conflict_target_as_by_a_require
     assert len(by_guarantee) == 1
     assert "unique index lone on" in by_guarantee[0]
     assert len(by_target) == 1
+    assert "unique index pair on" in by_target[0]
 
 
 @pytest.mark.asyncio
