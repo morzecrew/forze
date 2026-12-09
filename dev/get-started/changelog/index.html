@@ -12319,7 +12319,12 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 </li>
 <li>this release: read while <code>accept_v1</code> is on, the default;</li>
 <li>the next minor: <code>accept_v1</code> defaults to <code>False</code>;</li>
-<li>the release after: no longer read.</li>
+<li>
+<p>the release after: no longer read.</p>
+</li>
+<li>
+<p><strong>A provider registered in built <code>Deps</code> adds its startup steps and checks.</strong> <code>build_runtime(deps=...)</code> collects each registered provider that implements <code>LifecycleContributor</code>, as it collects deps modules, where built <code>Deps</code> used to add none. An object that is both a module and its own provider counts once.</p>
+</li>
 </ul>
 <h3 id="deprecated">Deprecated<a class="headerlink" href="#deprecated" title="Permanent link">&para;</a></h3>
 <ul>

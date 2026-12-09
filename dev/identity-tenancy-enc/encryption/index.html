@@ -8230,9 +8230,8 @@ allowance lapsed</code>: a <a href="../../running-in-prod/production-posture/">p
 boot on it, and no <code>Exempt</code> accepts it, so the allowance is where the date moves. Outside
 production it is a warning. <code>Deps</code> built before the date and booted after it report it too, and
 keep the allowance. A running process keeps the allowances it booted with. An allowance
-that names no encrypting source, or names series or SQLite, is a finding too when
-<code>CryptoDepsModule</code> is passed to <code>build_runtime</code> as a module. Built <code>Deps</code> carry no module's
-startup checks, so they report the lapse alone.</p>
+that names no encrypting source, or names series or SQLite, is a finding too, whether
+<code>CryptoDepsModule</code> is passed to <code>build_runtime</code> as a module or as the <code>Deps</code> it builds.</p>
 <p>A stored value never proves its own age: a timestamp beside it is as writable as the value. So
 the allowance is configuration the deployment owns, and a source whose legacy data cannot be
 told apart from new data stays allowed until that data is gone.</p>
