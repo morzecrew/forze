@@ -90,6 +90,17 @@ class TestTheLeg:
                 ("s1.example", 26379, "tcp", None, None),
                 (UNDETERMINED,),
             ),
+            # The data connection goes to the master the Sentinel names, wherever it is.
+            (
+                "redis+sentinel://127.0.0.1:26379/primary",
+                ("127.0.0.1", 26379, "tcp", None, None),
+                (UNDETERMINED,),
+            ),
+            (
+                "valkey+sentinel://localhost:26379/primary",
+                ("localhost", 26379, "tcp", None, None),
+                (UNDETERMINED,),
+            ),
             ("valkeys://[broken", (None, None, "tcp", None, None), (UNDETERMINED,)),
         ],
     )

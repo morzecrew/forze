@@ -218,7 +218,8 @@ runs in. Either one refusing halts the run.
 ## Socket.IO backplane
 
 - **Read from:** the Redis URL and the backplane's `redis_options`, as for [Redis](#redis). A
-  Valkey or Sentinel URL is undetermined.
+  Valkey or Sentinel URL is undetermined. A Sentinel URL is never a local leg, even on loopback:
+  the backplane connects to the master the Sentinel names.
 - **When:** each time the backplane connects, which python-socketio does on first use and after a
   lost connection. `realtime_gateway_lifecycle_step` binds the runtime's guard and judges the leg
   at startup, so a refused backplane stops the boot. Without that step the backplane reports and

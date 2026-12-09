@@ -249,11 +249,15 @@ def _backplane_leg(
         except ValueError:
             host, port = None, None
 
+        # A Sentinel's master is wherever the Sentinel names it, so the Sentinel's host is not
+        # the data connection's channel.
+        discovered = scheme.endswith("+sentinel")
+
         return dict(options), TransportLeg(
             target=target,
             kind="realtime",
             host=host,
-            channel=channel_of(host) if host else "tcp",
+            channel=channel_of(host) if host and not discovered else "tcp",
             encrypted=None,
             verifies_chain=None,
             verifies_hostname=None,
