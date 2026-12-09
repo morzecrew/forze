@@ -20,6 +20,7 @@ from botocore.exceptions import ClientError
 from pydantic import SecretStr
 
 from forze.application.contracts.storage import CREDENTIALS_UNAVAILABLE_CODE, PresignedUrl
+from forze.application.contracts.transport import transport_guard_of
 from forze.application.integrations.storage.client import (
     ObjectBody,
     ObjectStorageHead,
@@ -733,12 +734,15 @@ class DeferredS3Client(_ForwardingS3Client):
             return previous
 
         client = S3Client()
+        # Each rebuild is a connect site of its own, judged by the guard of the call's scope.
         await client.initialize(
             self.endpoint,
             creds.access_key_id,
             creds.secret_access_key,
             config=self.config,
             session_token=creds.session_token,
+            transport_guard=transport_guard_of(ctx.deps),
+            transport_target="forze_s3:DeferredS3Client",
         )
 
         if self._closed:  # closed while resolving: nothing would ever close this client

@@ -59,6 +59,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **KMS and Vault legs meet the transport floor.** AWS, GCP and Yandex Cloud KMS clients and Vault's are judged before they connect, from the endpoint, the emulator setting or `verify`. A plaintext emulator off loopback is a finding. Vault takes a policy CA file where `verify` is `True`; none takes a TLS 1.3 floor.
 
+- **RabbitMQ and Kafka legs meet the transport floor.** Clients, tenant clients and each new Kafka consumer are judged before they connect, from the `amqps` URL and `no_verify_ssl`, or from `security_protocol`. A policy `ca_file` or TLS 1.3 floor builds the context they run on, unless an AMQP URL sets its own TLS options.
+
+- **S3, SQS and SageMaker legs meet the transport floor.** Clients, tenant clients, a storage's own client and each client a `DeferredS3Client` builds are judged from the endpoint, its proxy and botocore's `verify`; an empty `AWS_CA_BUNDLE` turns verification off. No policy context reaches aiobotocore, so a TLS 1.3 floor is a finding.
+
+- **GCS and the Socket.IO Redis backplane meet the transport floor.** A GCS client runs on an HTTP session built on the policy's context where the policy asks for one. The backplane is judged each time it connects; the realtime gateway step binds the runtime's guard, so a refused backplane stops the boot.
+
 - **Each transport leg reports its key-exchange group, in report mode.** With a posture and `CryptoDepsModule(required_crypto=...)`, the runtime records one `transport` record per leg target in the evidence ledger and renews it. On Python 3.15 with OpenSSL 3.5, an HTTP, identity provider or served-model leg is probed with one handshake held to hybrid groups, writing nothing, and each new `HttpClient` connection reports its group. Other legs read `unknown`. Nothing is refused.
 
 - **`TransportPolicy.client_context(groups=...)` holds a context to hybrid groups** from a closed table (`HYBRID_GROUPS`), with a TLS 1.3 floor; it raises `configuration` on a runtime that cannot (`kex_capable()`). `InMemoryCryptoEvidenceLedger.crypto_evidence()` returns its live records, which the inventory exports.
@@ -141,6 +147,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The mock document adapter's update of an unchanged sealed field moves the revision** when its codecs name the field and the spec declares no encryption, as the gateways' does.
 
 - **A cursor token with a non-ASCII character is refused as an invalid cursor token,** a 422, where a signed one used to fail with a 500.
+
+- **A `GCSClient.initialize` that fails takes no `service_file_owned` key file over;** the file stays the caller's, so a later call cannot leave it behind.
 
 ### Security
 

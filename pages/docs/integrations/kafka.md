@@ -227,6 +227,7 @@ other integration.
 
 ## Notes
 
+- **Transport floor.** Each client, tenant client and consumer is judged from `security_protocol` before it connects; [Kafka](../running-in-prod/transport-security.md#kafka) lists what passes.
 - **Ordering is per partition.** Same key, same partition, in order; across
   keys and partitions there is no global order — design consumers accordingly.
 - **Provision topics deliberately.** `ensure_topic` is available (and

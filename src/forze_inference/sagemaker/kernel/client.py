@@ -17,10 +17,16 @@ from botocore.config import Config as AioConfig
 from botocore.exceptions import BotoCoreError, ClientError
 from pydantic import SecretStr
 
+from forze.application.contracts.transport import (
+    DEFAULT_TRANSPORT_GUARD,
+    TransportGuard,
+    TransportLeg,
+)
 from forze.base.exceptions import exc
 from forze.base.logging import get_logger
 from forze.base.primitives import GuardedLifecycle
 
+from . import transport
 from .http_session import PinnedSessionAioConfig, http_session_cls
 from .port import SageMakerRuntimeClientPort
 
@@ -119,6 +125,8 @@ class SageMakerRuntimeClient(SageMakerRuntimeClientPort):
     __client_cm: Any = attrs.field(default=None, init=False)
     __client: Any = attrs.field(default=None, init=False)
     __lifecycle: GuardedLifecycle = attrs.field(factory=GuardedLifecycle, init=False)
+    __leg: TransportLeg | None = attrs.field(default=None, init=False)
+    """The leg admitted when the client opened; a guard a later call brings judges it again."""
 
     # ....................... #
 
@@ -130,8 +138,11 @@ class SageMakerRuntimeClient(SageMakerRuntimeClientPort):
         access_key_id: str | None = None,
         secret_access_key: SecretStr | None = None,
         config: AioConfig | None = None,
+        transport_guard: TransportGuard | None = None,
+        transport_target: str = "forze_inference:SageMakerRuntimeClient",
     ) -> None:
-        """Open the runtime client.
+        """Open the runtime client, once; later calls open nothing. The leg is admitted before
+        anything connects.
 
         :param config: Optional botocore configuration. Whatever is passed, botocore
             retries stay pinned to a single attempt unless the config sets ``retries``
@@ -139,9 +150,23 @@ class SageMakerRuntimeClient(SageMakerRuntimeClientPort):
             and non-idempotent, so silent transport-level retries are opt-in only). The
             client connects through :func:`http_session_cls` unless the config is an
             ``aiobotocore`` ``AioConfig`` naming its own ``http_session_cls``.
+        :param transport_guard: The guard the leg is admitted with; ``None`` reports and never
+            refuses. On an open client it judges the leg the client opened, and the call raises
+            where it refuses that leg.
+        :param transport_target: The target the leg is judged under.
+        :raises CoreException: ``configuration``, code ``core.transport.refused``, when the
+            guard refuses the leg.
         """
 
+        opened = False
+
         async def setup() -> None:
+            nonlocal opened
+            leg = transport.leg(endpoint_url, region_name, target=transport_target, config=config)
+            (transport_guard or DEFAULT_TRANSPORT_GUARD).admit(leg)
+            self.__leg = leg
+            opened = True
+
             session = aioboto3.Session()
 
             # The caller's own session class, else the verifying one; merges keep it.
@@ -187,6 +212,10 @@ class SageMakerRuntimeClient(SageMakerRuntimeClientPort):
             setup,
             ready=lambda: self.__client is not None,
         )
+
+        # Opened by an earlier call: a guard this one brings judges the open leg too.
+        if not opened and transport_guard is not None and self.__leg is not None:
+            transport_guard.admit(attrs.evolve(self.__leg, target=transport_target))
 
     # ....................... #
 

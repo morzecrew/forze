@@ -15,9 +15,11 @@ if TYPE_CHECKING:
     from types_aiobotocore_s3.client import S3Client as AsyncS3Client
 
 from forze.application.contracts.secrets import SecretRef, SecretsPort
+from forze.application.contracts.transport import TransportLeg
 from forze.application.integrations.storage import RoutedObjectStorageClientBase
 from forze.base.primitives.fingerprint import build_routing_fingerprint
 
+from .. import transport
 from .client import S3Client
 from .port import S3ClientPort
 from .routing_credentials import S3RoutingCredentials
@@ -65,6 +67,15 @@ class RoutedS3Client(RoutedObjectStorageClientBase[S3Client], S3ClientPort):
 
     # ....................... #
 
+    def transport_leg(self, creds: BaseModel) -> TransportLeg:
+        config = self.botocore_config
+
+        return transport.leg(
+            cast(S3RoutingCredentials, creds).endpoint,
+            target=self.leg_target,
+            proxies=config.proxies if config is not None else None,
+        )
+
     async def initialize_client(
         self,
         tenant_id: UUID,
@@ -77,6 +88,8 @@ class RoutedS3Client(RoutedObjectStorageClientBase[S3Client], S3ClientPort):
             creds.secret_access_key,
             config=self.botocore_config,
             session_token=creds.session_token,
+            transport_guard=self.transport_guard,
+            transport_target=self.leg_target,
         )
 
         return client

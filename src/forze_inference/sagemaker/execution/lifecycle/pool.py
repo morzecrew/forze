@@ -8,6 +8,7 @@ from pydantic import SecretStr
 
 from forze.application.contracts.deps import DepKey
 from forze.application.contracts.execution import LifecycleHook, LifecycleStep
+from forze.application.contracts.transport import transport_guard_of
 from forze.application.execution.lifecycle.builtin import (
     ClientShutdownHook,
 )
@@ -49,6 +50,9 @@ class SageMakerInferenceStartupHook(LifecycleHook):
     attempt unless ``retries`` is set here explicitly — ``invoke_endpoint`` is metered
     and non-idempotent, so silent transport-level retries are opt-in only."""
 
+    step_id: str = "sagemaker_inference_client"
+    """The step's id; the leg is judged under ``forze_inference:<step_id>``."""
+
     # ....................... #
 
     async def __call__(self, ctx: "ExecutionContext") -> None:
@@ -63,6 +67,8 @@ class SageMakerInferenceStartupHook(LifecycleHook):
             access_key_id=self.access_key_id,
             secret_access_key=self.secret_access_key,
             config=self.config,
+            transport_guard=transport_guard_of(ctx.deps),
+            transport_target=f"forze_inference:{self.step_id}",
         )
 
 
@@ -106,6 +112,7 @@ def sagemaker_inference_lifecycle_step(
             access_key_id=access_key_id,
             secret_access_key=secret_access_key,  # type: ignore[arg-type]
             config=config,
+            step_id=name,
         ),
         shutdown=SageMakerInferenceShutdownHook(),
     )

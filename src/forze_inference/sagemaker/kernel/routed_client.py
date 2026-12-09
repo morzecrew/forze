@@ -12,7 +12,9 @@ from forze.application.contracts.secrets import SecretRef, SecretsPort
 from forze.application.contracts.tenancy.routed_client_base import (
     StructuredSecretRoutedTenantClientBase,
 )
+from forze.application.contracts.transport import TransportLeg
 
+from . import transport
 from .client import SageMakerRuntimeClient
 from .port import SageMakerRuntimeClientPort
 from .routing_credentials import SageMakerRoutingCredentials, routing_fingerprint
@@ -60,6 +62,13 @@ class RoutedSageMakerRuntimeClient(
 
     # ....................... #
 
+    def transport_leg(self, creds: BaseModel) -> TransportLeg:
+        c = cast(SageMakerRoutingCredentials, creds)
+
+        return transport.leg(
+            c.endpoint_url, c.region_name, target=self.leg_target, config=self.config
+        )
+
     async def initialize_client(
         self,
         tenant_id: UUID,
@@ -73,6 +82,8 @@ class RoutedSageMakerRuntimeClient(
             access_key_id=creds.access_key_id,
             secret_access_key=creds.secret_access_key,
             config=self.config,
+            transport_guard=self.transport_guard,
+            transport_target=self.leg_target,
         )
 
         return client

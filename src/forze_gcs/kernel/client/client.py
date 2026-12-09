@@ -19,6 +19,11 @@ import attrs
 from gcloud.aio.storage import Blob, Storage
 
 from forze.application.contracts.storage import PresignedUrl
+from forze.application.contracts.transport import (
+    DEFAULT_TRANSPORT_GUARD,
+    TransportGuard,
+    TransportLeg,
+)
 from forze.application.execution import WiringFinding
 from forze.application.integrations.storage.client import (
     PRESIGN_MAX_EXPIRY,
@@ -47,6 +52,7 @@ from forze.base.primitives import (
 from forze.base.primitives.owned_temp_path import OwnedTempPath
 from forze.base.validators import require_bool_flags
 
+from .. import transport
 from .._logger import logger
 from .errors import exc_interceptor
 from .port import GCSClientPort
@@ -83,7 +89,7 @@ are supported within the standard 32-per-call limit."""
 # ....................... #
 
 
-def _emulator_is_dev(api_root: str, *, allow_insecure: bool) -> bool:
+def _emulator_is_dev(api_root: str, *, allow_insecure: bool, warn: bool = True) -> bool:
     """Whether the emulator at *api_root* is reached without TLS verification or credentials.
 
     A loopback host always is, and another host only when *allow_insecure* names it an
@@ -118,6 +124,9 @@ def _emulator_is_dev(api_root: str, *, allow_insecure: bool) -> bool:
         return True
 
     if allow_insecure:
+        if not warn:
+            return True
+
         logger.warning(
             "gcs.insecure_emulator",
             api_root=shown,
@@ -139,6 +148,23 @@ def _emulator_is_dev(api_root: str, *, allow_insecure: bool) -> bool:
         code="gcs_emulator_cleartext",
         details={"api_root": shown},
     )
+
+
+def emulator_root(*, allow_insecure: bool, warn: bool = True) -> tuple[str | None, bool]:
+    """The API root ``STORAGE_EMULATOR_HOST`` names, and whether it is reached as an emulator;
+    ``(None, False)`` where it is not set.
+
+    :param warn: Whether a non-loopback emulator reached through *allow_insecure* is logged.
+    :raises CoreException: ``configuration`` for a plaintext host that is not loopback and not
+        named by *allow_insecure*, or one that does not parse.
+    """
+
+    if not (host := os.environ.get("STORAGE_EMULATOR_HOST")):
+        return None, False
+
+    api_root = host.rstrip("/")
+
+    return api_root, _emulator_is_dev(api_root, allow_insecure=allow_insecure, warn=warn)
 
 
 INSECURE_EMULATOR_FINDING: Final = WiringFinding(
@@ -173,6 +199,12 @@ class GCSClient(GCSClientPort):
     compose service."""
 
     __storage: Storage | None = attrs.field(default=None, init=False)
+    __session: aiohttp.ClientSession | None = attrs.field(default=None, init=False)
+    """The session on the policy's context, where the leg takes it; closed with the client."""
+    __leg: TransportLeg | None = attrs.field(default=None, init=False)
+    """The leg admitted when the client opened; a guard a later call brings judges it again."""
+    __ca_file: str | None = attrs.field(default=None, init=False)
+    """The policy CA file the open session's context was built with, if any."""
     __project_id: str | None = attrs.field(default=None, init=False)
     __config: GCSConfig | None = attrs.field(default=None, init=False)
     __credential_path: OwnedTempPath = attrs.field(
@@ -201,6 +233,8 @@ class GCSClient(GCSClientPort):
         service_file: str | None = None,
         service_file_owned: bool = False,
         config: GCSConfig | None = None,
+        transport_guard: TransportGuard | None = None,
+        transport_target: str = "forze_gcs:GCSClient",
     ) -> None:
         """Configure the client with project id and shared storage client.
 
@@ -209,47 +243,87 @@ class GCSClient(GCSClientPort):
         only with :attr:`allow_insecure_emulator`. Otherwise an ``https`` host
         keeps both, and a plaintext one is refused.
 
+        The leg is admitted before anything connects. Where the policy asks for a CA file or a
+        TLS 1.3 floor, a verifying leg runs on the policy's context.
+
         :param project_id: GCP project id used for bucket operations.
         :param service_file: Optional path to a service account JSON key file.
+        :param service_file_owned: Whether the client removes *service_file* when it closes. A
+            call that fails takes no file over: it stays the caller's.
         :param config: Optional client configuration overrides.
+        :param transport_guard: The guard the leg is admitted with; ``None`` reports and never
+            refuses. On an open client it judges the leg the client opened, and the call raises
+            where it refuses that leg.
+        :param transport_target: The target the leg is judged under.
         :raises CoreException: ``configuration`` for a plaintext emulator host that is
-            not loopback and not named by :attr:`allow_insecure_emulator`.
+            not loopback and not named by :attr:`allow_insecure_emulator`; or, code
+            ``core.transport.refused``, when the guard refuses the leg.
         """
 
+        opened = False
+
         async def setup() -> None:
+            nonlocal opened
             self.__project_id = project_id
             self.__config = config
 
-            api_root: str | None = None
-            api_is_dev = False
+            api_root, api_is_dev = emulator_root(allow_insecure=self.allow_insecure_emulator)
 
-            if host := os.environ.get("STORAGE_EMULATOR_HOST"):
-                api_root = host.rstrip("/")
-                api_is_dev = _emulator_is_dev(
-                    api_root,
-                    allow_insecure=self.allow_insecure_emulator,
-                )
+            guard = transport_guard or DEFAULT_TRANSPORT_GUARD
+            leg = transport.leg(
+                api_root, api_is_dev=api_is_dev, target=transport_target, policy=guard.policy
+            )
+            guard.admit(leg)
+            self.__leg, self.__ca_file = leg, guard.policy.ca_file
+            opened = True
 
             key_file = service_file
 
             if key_file is None and config is not None:
                 key_file = config.service_file
 
-            self.__credential_path = OwnedTempPath(path=key_file, owned=service_file_owned)
+            self.__session = transport.session(leg, guard.policy)
 
-            # `api_is_dev` is always explicit: left out, the library treats any api_root
-            # as an emulator.
-            self.__storage = Storage(
-                service_file=key_file,
-                api_root=api_root,
-                api_is_dev=api_is_dev,
-            )
+            try:
+                # `api_is_dev` is always explicit: left out, the library treats any api_root
+                # as an emulator.
+                self.__storage = Storage(
+                    service_file=key_file,
+                    # The library types its session as requests' where it is built for REST.
+                    session=cast(Any, self.__session),
+                    api_root=api_root,
+                    api_is_dev=api_is_dev,
+                )
+
+            except BaseException:
+                # A key file that does not load leaves no session open behind it.
+                if self.__session is not None:
+                    await self.__session.close()
+                    self.__session = None
+
+                raise
+
+            # Taken over only once the client is built, so a failed call leaves it to the caller.
+            self.__credential_path = OwnedTempPath(path=key_file, owned=service_file_owned)
             logger.trace("GCS client connected", project_id=project_id)
 
         await self.__lifecycle.initialize(
             setup,
             ready=lambda: self.__storage is not None,
         )
+
+        # Opened by an earlier call: a guard this one brings judges the open leg too.
+        if not opened and transport_guard is not None and self.__leg is not None:
+            # A probe under this guard trusts its policy's CA file, not the one the open client's
+            # context was built with, so it measures that client only where the two agree.
+            anchored = transport_guard.policy.ca_file == self.__ca_file
+            transport_guard.admit(
+                attrs.evolve(
+                    self.__leg,
+                    target=transport_target,
+                    accepts_context=self.__leg.accepts_context and anchored,
+                )
+            )
 
     # ....................... #
 
@@ -272,19 +346,33 @@ class GCSClient(GCSClientPort):
     # ....................... #
 
     async def __teardown(self) -> None:
-        storage = self.__storage
+        storage, session = self.__storage, self.__session
         close_error: Exception | None = None
         cred_error: Exception | None = None
 
-        if storage is not None:
-            try:
-                await storage.close()
+        try:
+            if storage is not None:
+                try:
+                    await storage.close()
 
-            except Exception as e:
-                close_error = e
+                except Exception as e:
+                    close_error = e
 
-            finally:
-                self.__storage = None
+                finally:
+                    self.__storage = None
+
+        finally:
+            # The storage client leaves a session it was handed open, even when its close is
+            # cancelled.
+            if session is not None:
+                try:
+                    await session.close()
+
+                except Exception as e:
+                    close_error = close_error or e
+
+                finally:
+                    self.__session = None
 
         try:
             self.__credential_path.release()

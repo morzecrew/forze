@@ -10,7 +10,7 @@ from uuid import UUID
 import pytest
 
 from forze.application.contracts.secrets import SecretRef
-from forze.base.exceptions import CoreException
+from forze.base.exceptions import CoreException, exc
 from forze_gcs.kernel.client import GCSClient, RoutedGCSClient
 from forze_gcs.kernel.client.routing_credentials import (
     credential_file_for_init as _credential_file_for_init,
@@ -187,14 +187,43 @@ async def test_routed_gcs_removes_the_inline_key_file_when_a_tenant_client_is_re
             "forze_gcs.kernel.client.routed_client.credential_file_for_init",
             side_effect=_track_credential_file,
         ),
+        patch(
+            "forze_gcs.kernel.client.client.Storage",
+            side_effect=exc.configuration("storage refused", code="storage_refused"),
+        ),
+        pytest.raises(CoreException) as caught,
+    ):
+        await routed.health()
+
+    assert caught.value.code == "storage_refused"
+    assert temp_paths
+    assert not Path(temp_paths[0]).exists()
+
+    await routed.close()
+
+
+@pytest.mark.asyncio
+async def test_routed_gcs_refuses_a_cleartext_emulator_before_writing_the_key_file() -> None:
+    secrets = _MemSecrets({_T1: {"project_id": "p1", "service_account_json": _SA_JSON}})
+    written = MagicMock(side_effect=_credential_file_for_init)
+    routed = RoutedGCSClient(
+        secrets=secrets,
+        secret_ref_for_tenant=_ref,
+        tenant_provider=lambda: _T1,
+        max_cached_tenants=1,
+    )
+    await routed.startup()
+
+    with (
+        patch("forze_gcs.kernel.client.routed_client.credential_file_for_init", written),
         patch.dict(os.environ, {"STORAGE_EMULATOR_HOST": "http://fake-gcs:4443"}),
     ):
         with pytest.raises(CoreException) as caught:
             await routed.health()
 
+    # The tenant's leg is read before its client is built, and the emulator check refuses it.
     assert caught.value.code == "gcs_emulator_cleartext"
-    assert temp_paths
-    assert not Path(temp_paths[0]).exists()
+    written.assert_not_called()
 
     await routed.close()
 

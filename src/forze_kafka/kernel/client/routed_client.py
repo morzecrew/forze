@@ -13,7 +13,9 @@ from forze.application.contracts.secrets import SecretRef, SecretsPort
 from forze.application.contracts.tenancy.routed_client_base import (
     DsnRoutedTenantClientBase,
 )
+from forze.application.contracts.transport import DEFAULT_TRANSPORT_GUARD, TransportLeg
 
+from .. import transport
 from .client import KafkaClient
 from .port import KafkaClientPort
 from .value_objects import KafkaConfig
@@ -51,9 +53,19 @@ class RoutedKafkaClient(DsnRoutedTenantClientBase[KafkaClient], KafkaClientPort)
         init=False,
     )
 
+    def transport_leg(self, creds: str) -> TransportLeg:
+        policy = (self.transport_guard or DEFAULT_TRANSPORT_GUARD).policy
+
+        return transport.leg(creds, self.connection_config, target=self.leg_target, policy=policy)
+
     async def initialize_client(self, tenant_id: UUID, creds: str) -> KafkaClient:
         client = KafkaClient()
-        await client.initialize(creds, config=self.connection_config)
+        await client.initialize(
+            creds,
+            config=self.connection_config,
+            transport_guard=self.transport_guard,
+            transport_target=self.leg_target,
+        )
 
         return client
 
