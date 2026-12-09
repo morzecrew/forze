@@ -3,7 +3,7 @@
 import asyncio
 import gc
 import socket
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from datetime import timedelta
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -616,9 +616,14 @@ class _StubConn:
         self.fail_autocommit_restore = False
         # ("begin"|"commit"|"rollback", savepoint_name|None) in order.
         self.tx_events: list[tuple[str, str | None]] = []
+        # Statements run on the connection itself rather than through a cursor, in order.
+        self.statements: list[tuple] = []
 
     def cursor(self, *args, **kwargs) -> _StubCursor:
         return self.cursor_obj
+
+    async def execute(self, query, params=None) -> None:
+        self.statements.append((query, params))
 
     def transaction(self, *, savepoint_name: str | None = None) -> _StubTxn:
         return _StubTxn(self, savepoint_name)
@@ -1068,6 +1073,164 @@ class TestLazyTransaction:
         # Materialized once, committed on a clean exit — no token reset error.
         assert pool.checkouts == 1
         assert conn.tx_events == [("begin", None), ("commit", None)]
+
+
+def _set_configs(conn: _StubConn) -> list[Any]:
+    """The parameters of each ``set_config`` statement run on *conn*, in order."""
+
+    return [params for query, params in conn.statements if "set_config" in query.as_string()]
+
+
+@pytest.fixture(params=["eager", "lazy"])
+def stub_client(request: pytest.FixtureRequest) -> tuple[PostgresClient, _StubConn, _StubPool]:
+    return _lazy_client_with_stub_pool() if request.param == "lazy" else _client_with_stub_pool()
+
+
+class TestCarryLocalSettings:
+    """``carry_local_settings`` sets a value once in a transaction scope, never across one.
+
+    The stub pool hands out one connection, so every transaction here reuses it, as a
+    pooled connection would be reused.
+    """
+
+    @pytest.mark.asyncio
+    async def test_a_value_carried_in_the_transaction_is_not_set_again(
+        self, stub_client: tuple[PostgresClient, _StubConn, _StubPool]
+    ) -> None:
+        client, conn, _ = stub_client
+
+        async with client.transaction():
+            await client.carry_local_settings({"app.x": "a"})
+            await client.execute("SELECT 1")
+            await client.carry_local_settings({"app.x": "a"})
+            await client.carry_local_settings({"APP.X": "a"})
+
+        assert _set_configs(conn) == [["app.x", "a"]]
+
+    @pytest.mark.asyncio
+    async def test_a_new_name_is_set_with_the_rest(
+        self, stub_client: tuple[PostgresClient, _StubConn, _StubPool]
+    ) -> None:
+        client, conn, _ = stub_client
+
+        async with client.transaction():
+            await client.execute("SELECT 1")
+            await client.carry_local_settings({"app.x": "a"})
+            await client.carry_local_settings({"app.x": "a", "app.y": "b"})
+            await client.carry_local_settings({"app.y": "b"})
+
+        assert _set_configs(conn) == [["app.x", "a"], ["app.x", "a", "app.y", "b"]]
+
+    @pytest.mark.asyncio
+    async def test_a_different_value_is_still_refused(
+        self, stub_client: tuple[PostgresClient, _StubConn, _StubPool]
+    ) -> None:
+        client, conn, _ = stub_client
+
+        async with client.transaction():
+            await client.carry_local_settings({"app.x": "a"})
+            await client.execute("SELECT 1")
+
+            with pytest.raises(CoreException) as refused:
+                await client.carry_local_settings({"app.x": "b"})
+
+        assert refused.value.code == "postgres_session_settings_changed"
+
+        # The next transaction is another identity's to choose.
+        async with client.transaction():
+            await client.carry_local_settings({"app.x": "b"})
+            await client.execute("SELECT 1")
+
+        assert _set_configs(conn) == [["app.x", "a"], ["app.x", "b"]]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("rolled_back", [True, False])
+    async def test_leaving_a_savepoint_forgets_what_was_set_inside_it(
+        self, stub_client: tuple[PostgresClient, _StubConn, _StubPool], rolled_back: bool
+    ) -> None:
+        client, conn, _ = stub_client
+
+        async with client.transaction():
+            # ROLLBACK TO SAVEPOINT reverts the set_config, so the root must set it again.
+            with pytest.raises(RuntimeError) if rolled_back else nullcontext():
+                async with client.transaction():
+                    await client.carry_local_settings({"app.x": "a"})
+
+                    if rolled_back:
+                        raise RuntimeError
+
+            await client.carry_local_settings({"app.x": "a"})
+
+        assert _set_configs(conn) == [["app.x", "a"], ["app.x", "a"]]
+
+    @pytest.mark.asyncio
+    async def test_a_value_set_before_a_savepoint_holds_inside_it_and_after_its_rollback(
+        self, stub_client: tuple[PostgresClient, _StubConn, _StubPool]
+    ) -> None:
+        client, conn, _ = stub_client
+
+        async with client.transaction():
+            await client.carry_local_settings({"app.x": "a"})
+
+            with pytest.raises(RuntimeError):
+                async with client.transaction():
+                    await client.carry_local_settings({"app.x": "a"})
+                    raise RuntimeError
+
+            await client.carry_local_settings({"app.x": "a"})
+
+        assert _set_configs(conn) == [["app.x", "a"]]
+
+    @pytest.mark.asyncio
+    async def test_each_transaction_on_a_reused_connection_sets_them_again(
+        self, stub_client: tuple[PostgresClient, _StubConn, _StubPool]
+    ) -> None:
+        client, conn, pool = stub_client
+
+        for _ in range(2):
+            async with client.transaction():
+                await client.carry_local_settings({"app.x": "a"})
+                await client.execute("SELECT 1")
+
+        assert pool.checkouts == 2
+        assert _set_configs(conn) == [["app.x", "a"], ["app.x", "a"]]
+
+    @pytest.mark.asyncio
+    async def test_a_detached_root_sets_its_own(
+        self, stub_client: tuple[PostgresClient, _StubConn, _StubPool]
+    ) -> None:
+        client, conn, _ = stub_client
+
+        async with client.transaction():
+            await client.carry_local_settings({"app.x": "a"})
+            await client.execute("SELECT 1")
+
+            async with client.detached(), client.transaction():
+                await client.carry_local_settings({"app.x": "a"})
+                await client.execute("SELECT 1")
+
+            async with client.detached(), client.bound_connection():
+                await client.carry_local_settings({"app.x": "a"})
+
+            await client.carry_local_settings({"app.x": "a"})
+
+        assert _set_configs(conn) == [["app.x", "a"]] * 3
+
+    @pytest.mark.asyncio
+    async def test_a_bound_connection_outside_a_transaction_sets_them_every_time(self) -> None:
+        # Nothing scopes them there: whoever holds the connection may commit it.
+        client, conn, _ = _client_with_stub_pool()
+
+        async with client.bound_connection():
+            await client.carry_local_settings({"app.x": "a"})
+            await client.carry_local_settings({"app.x": "a"})
+
+            for _ in range(2):
+                async with client.transaction():
+                    await client.carry_local_settings({"app.x": "a"})
+                    await client.carry_local_settings({"app.x": "a"})
+
+        assert _set_configs(conn) == [["app.x", "a"]] * 4
 
 
 class TestAcquireTranslatesOnlyItsOwnWait:

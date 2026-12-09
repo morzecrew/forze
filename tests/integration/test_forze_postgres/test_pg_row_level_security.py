@@ -474,6 +474,39 @@ class TestClientScope:
 
         assert caught.value.code == "before_refused"
 
+    @pytest.mark.parametrize("lazy", [True, False])
+    async def test_a_carried_value_outlives_only_the_savepoints_opened_after_it(
+        self, postgres_container: Any, lazy: bool
+    ) -> None:
+        client = PostgresClient()
+        await client.initialize(
+            dsn=_dsn(postgres_container), config=PostgresConfig(lazy_transaction=lazy)
+        )
+        setting = "SELECT current_setting('app.x', true)"
+
+        try:
+            async with client.transaction():
+                with pytest.raises(RuntimeError):
+                    async with client.transaction():
+                        await client.carry_local_settings({"app.x": "a"})
+                        raise RuntimeError
+
+                # The rollback took the value with it, so carrying it again sets it again.
+                await client.carry_local_settings({"app.x": "a"})
+                assert await client.fetch_value(setting) == "a"
+
+                with pytest.raises(RuntimeError):
+                    async with client.transaction():
+                        await client.carry_local_settings({"app.x": "a"})
+                        raise RuntimeError
+
+                # Set before that savepoint, the value outlived its rollback.
+                await client.carry_local_settings({"app.x": "a"})
+                assert await client.fetch_value(setting) == "a"
+
+        finally:
+            await client.close()
+
     async def test_a_name_in_another_case_is_the_same_setting(
         self, pg_client: PostgresClient
     ) -> None:
