@@ -973,6 +973,50 @@ def test_a_store_table_reports_an_index_over_part_of_its_keys(
     assert ("narrowing_unique" in findings) is reported
 
 
+@pytest.mark.parametrize(
+    ("inside", "nulls_not_distinct", "reported"),
+    [
+        # Unfiltered, over a NOT NULL column: it refuses whatever the found index refuses.
+        (OwnedIndex(keys=("a",), unique=True, comment="c"), True, False),
+        # Filtered: it holds among the rows its predicate selects only.
+        (OwnedIndex(keys=("a",), unique=True, where="c IS NOT NULL", comment="c"), False, True),
+        # Over a nullable column, nulls distinct: it lets through the pairs without a `b` that
+        # an index counting nulls refuses, and the wider key allows.
+        (OwnedIndex(keys=("b",), unique=True, comment="c"), True, True),
+        (OwnedIndex(keys=("b",), unique=True, comment="c"), False, False),
+        (OwnedIndex(keys=("b",), unique=True, nulls_not_distinct=True, comment="c"), True, False),
+    ],
+)
+def test_only_a_key_refusing_every_pair_the_index_does_hides_it(
+    inside: OwnedIndex, nulls_not_distinct: bool, reported: bool
+) -> None:
+    shape = OwnedRelationShape(
+        owner="Store",
+        since="0.25.0",
+        columns=(
+            OwnedColumn(name="id", type="text", nullable=False),
+            OwnedColumn(name="a", type="text", nullable=False),
+            OwnedColumn(name="b", type="text", nullable=True),
+            OwnedColumn(name="c", type="text", nullable=False),
+        ),
+        primary_key=("id",),
+        indexes=(inside, OwnedIndex(keys=("a", "b", "c"), unique=True, comment="c")),
+    )
+    relation = BoundOwnedRelation(route="x", schema="app", name="x", shape=shape)
+    catalog = CatalogRelation(
+        kind="table",
+        columns=_catalog(shape),
+        primary_key=("id",),
+        indexes=(
+            _index(("id",), name="pkey", primary=True),
+            _index(("a", "b"), name="found", nulls_not_distinct=nulls_not_distinct),
+        ),
+    )
+    findings = [block.finding for block in diff_relation(relation, catalog).blocks]
+
+    assert ("narrowing_unique" in findings) is reported
+
+
 @pytest.mark.parametrize("tenant_aware", [False, True])
 @pytest.mark.parametrize("spec", _SPECS, ids=_IDS)
 def test_every_framework_table_created_from_its_render_diffs_clean(

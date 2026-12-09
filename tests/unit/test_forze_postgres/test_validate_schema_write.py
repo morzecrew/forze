@@ -502,6 +502,44 @@ async def test_another_declared_key_inside_the_index_leaves_nothing_narrowed() -
 
 
 @pytest.mark.asyncio
+async def test_a_filtered_key_inside_the_index_leaves_it_narrowed() -> None:
+    # The filtered key refuses duplicates among the rows it selects only, so the pair index
+    # still refuses, outside them, rows that the wider key allows.
+    filtered = UniqueTogether(fields=("principal_id",), where={"$values": {"label": "x"}})
+    reported = await _narrowing(
+        _unique("principal_id", predicate="(label = 'x'::text)", name="filtered"),
+        _unique("principal_id", "role_id"),
+        guarantees=(filtered,),
+    )
+
+    assert len(reported) == 1
+    assert "unique index pair on" in reported[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("skip_null", "nulls_not_distinct", "reported"),
+    [
+        # Two rows without a scope and with one role: the scope key exempts them, the wider
+        # key allows them when their principals differ, and an index counting nulls refuses them.
+        (True, True, True),
+        (True, False, False),
+        (False, True, False),
+    ],
+)
+async def test_a_key_inside_the_index_that_exempts_nulls_hides_only_an_index_that_does_too(
+    skip_null: bool, nulls_not_distinct: bool, reported: bool
+) -> None:
+    keys = (
+        _BINDING_KEY,
+        DocumentIndex(fields=("scope_tenant_id",), unique=True, skip_null=skip_null),
+    )
+    found = _unique("role_id", "scope_tenant_id", nulls_not_distinct=nulls_not_distinct)
+
+    assert bool(await _narrowing(found, required_indexes=keys)) is reported
+
+
+@pytest.mark.asyncio
 async def test_a_tenant_aware_key_is_kept_per_tenant() -> None:
     # Over the tenant column and part of the key: one row per tenant where the key allows more.
     reported = await _narrowing(

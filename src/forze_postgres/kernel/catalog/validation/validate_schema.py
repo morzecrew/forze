@@ -1403,52 +1403,89 @@ async def _require_reference_mechanisms(
 # ....................... #
 
 
-def _unique_keys(spec: PostgresDocumentSchemaSpec) -> list[tuple[str, ...]]:
+@attrs.define(slots=True, frozen=True, kw_only=True)
+class _UniqueKey:
+    """One unique key a spec declares, in the terms the narrowing check reads it."""
+
+    columns: tuple[str, ...]
+    """Its columns, led by the tenant column where the spec keeps it per tenant."""
+
+    filtered: bool = False
+    """Whether it holds only among the rows a ``where`` selects."""
+
+    skips_nulls: bool = True
+    """Whether two rows holding a null in its columns never collide on it."""
+
+
+def _unique_keys(spec: PostgresDocumentSchemaSpec) -> list[_UniqueKey]:
     """The unique keys *spec* declares, each over the columns of the index that keeps it, as
     the schema diff derives them: every uniqueness guarantee and unique required index, led by
-    the tenant column on a tenant-aware spec, and the configured conflict target."""
+    the tenant column on a tenant-aware spec, and the configured conflict target as written."""
 
-    fields = [g.fields for g in spec.guarantees if isinstance(g, UniqueTogether)]
-    fields += [index.fields for index in spec.required_indexes if index.unique]
+    declared = [
+        (g.fields, g.where is not None, g.skip_null)
+        for g in spec.guarantees
+        if isinstance(g, UniqueTogether)
+    ]
+    declared += [
+        (index.fields, False, index.skip_null) for index in spec.required_indexes if index.unique
+    ]
     keys = [
-        (TENANT_ID_FIELD, *key) if spec.tenant_aware and TENANT_ID_FIELD not in key else key
-        for key in fields
+        _UniqueKey(
+            columns=(TENANT_ID_FIELD, *fields)
+            if spec.tenant_aware and TENANT_ID_FIELD not in fields
+            else fields,
+            filtered=filtered,
+            skips_nulls=skips_nulls,
+        )
+        for fields, filtered, skips_nulls in declared
     ]
 
     if spec.conflict_target is not None:
-        keys.append(spec.conflict_target)
+        keys.append(_UniqueKey(columns=spec.conflict_target))
 
     return keys
 
 
 def _narrowed_key(
     index: UniqueIndexInfo,
-    keys: Sequence[tuple[str, ...]],
+    keys: Sequence[_UniqueKey],
+    *,
+    nullable: frozenset[str],
 ) -> tuple[str, ...] | None:
-    """The declared key *index* covers only part of, or ``None``.
+    """The columns of the declared key *index* covers only part of, or ``None``.
 
     Such an index refuses two rows that differ only in the columns it leaves out, which the key
-    allows. Not when another declared key sits inside the index, which then refuses nothing that
-    key does not; nor when its predicate names a column it leaves out, since that predicate may
-    hold the column to one value, and whether it does is the database's to decide. How either
-    side compares nulls does not matter: two rows that hold the same values in the index's
-    columns and different ones in the rest are refused all the same. Expression indexes never
-    get here, as :meth:`PostgresIntrospector.unique_indexes` skips them.
+    allows. How either side compares nulls does not change that: two rows that hold the same
+    values in the index's columns and different ones in the rest are refused all the same.
+
+    Not reported when its predicate names a column it leaves out, since that predicate may hold
+    the column to one value, and whether it does is the database's to decide; nor when another
+    declared key sits inside the index and refuses every pair the index refuses. A filtered key
+    never does, as it holds among the rows it selects only. Nor does one that lets two rows
+    holding a null in its *nullable* columns through, beside an index that counts nulls as one
+    value. Expression indexes never get here, as :meth:`PostgresIntrospector.unique_indexes`
+    skips them.
     """
 
-    if any(frozenset(key) <= index.columns for key in keys):
+    if any(
+        not key.filtered
+        and frozenset(key.columns) <= index.columns
+        and not (index.nulls_not_distinct and key.skips_nulls and nullable & set(key.columns))
+        for key in keys
+    ):
         return None
 
     for key in keys:
-        if not index.columns < frozenset(key):
+        if not index.columns < frozenset(key.columns):
             continue
 
         if index.predicate is None or not any(
             _predicate_names(index.predicate, column)
-            for column in key
+            for column in key.columns
             if column not in index.columns
         ):
-            return key
+            return key.columns
 
     return None
 
@@ -1492,12 +1529,13 @@ async def _warn_undeclared_mechanisms(
     identity = frozenset(
         await introspector.get_primary_key_columns(schema=schema, relation=table) or conflict_target
     )
+    nullable = frozenset(name for name, found in write_column_types.items() if not found.not_null)
 
     for index in await introspector.unique_indexes(schema=schema, relation=table):
         if index.primary or (identity and identity <= index.columns) or index.name in declared:
             continue
 
-        if (narrowed := _narrowed_key(index, keys)) is not None:
+        if (narrowed := _narrowed_key(index, keys, nullable=nullable)) is not None:
             logger.warning(
                 "Postgres schema validation for document %r: unique index %s on %s.%s is over "
                 "(%s), part of the unique key (%s) the spec declares, so it refuses rows that "

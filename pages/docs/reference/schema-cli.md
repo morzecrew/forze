@@ -168,9 +168,11 @@ rows that differ only in the others, which forze writes. It is most likely what 
 narrower key left behind, so the diff refuses it on every table, a framework document table
 included, and leaves it in place, as it may be yours. Its columns are compared as a set, so
 `(role_id, principal_id)` is part of `(principal_id, role_id, scope_tenant_id)`, and how either
-index compares nulls makes no difference. It is not reported when another declared key's
-columns are all in it, since that key already refuses whatever it refuses, nor when its
-predicate names a column it leaves out, since the predicate may hold that column to one value.
+index compares nulls makes no difference. It is not reported when its predicate names a
+column it leaves out, since the predicate may hold that column to one value, nor when another
+declared key's columns are all in it and that key refuses whatever it refuses. A partial key
+does not, and neither does a key that lets two rows holding a null through, beside an index
+that is `NULLS NOT DISTINCT`.
 An expression key is not a declared column, so an index with one is never reported.
 
 Keys and predicates are compared after normalizing: casts on literals and whitespace dropped,
