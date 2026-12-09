@@ -570,7 +570,8 @@ The date is checked when the process boots. An allowance whose `until` has passe
 honored and is reported as the startup finding `crypto:plaintext:<source>: legacy plaintext
 allowance lapsed`: a [production posture](../running-in-prod/production-posture.md) refuses to
 boot on it, and no `Exempt` accepts it, so the allowance is where the date moves. Outside
-production it is a warning. A running process keeps the allowances it booted with. An allowance
+production it is a warning. `Deps` built before the date and booted after it report it too, and
+keep the allowance. A running process keeps the allowances it booted with. An allowance
 that names no encrypting source, or names series or SQLite, is a finding too.
 
 A stored value never proves its own age: a timestamp beside it is as writable as the value. So

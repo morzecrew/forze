@@ -111,7 +111,7 @@ def _lapsed(source: str) -> WiringFinding:
 @attrs.define(slots=True, frozen=True, kw_only=True)
 class _ReportedPlaintextAcceptance(PlaintextAcceptance):
     """The declaration as registered: in force at boot, reporting how the decoders apply it, so
-    the module and the deps it builds report alike."""
+    the module and the deps it builds report the same evidence and lapses."""
 
     evidence: tuple[CryptoEvidence, ...] = attrs.field(default=(), eq=False, repr=False)
 
@@ -125,9 +125,17 @@ class _ReportedPlaintextAcceptance(PlaintextAcceptance):
 
     def posture_findings(self) -> tuple[WiringFinding, ...]:
         """A lapsed allowance, for wiring passed as built ``Deps``, which carries no module to
-        the freeze; the module reports it too, and the posture lists it once."""
+        the freeze; the module reports it too, and the posture lists it once.
 
-        return tuple(_lapsed(source) for source in self.lapsed)
+        Read when the registry freezes, so an allowance that lapsed after registration is
+        reported too; the gate keeps it, as a running process keeps the allowances it booted
+        with. The module's other allowance findings are startup expectations, which built
+        ``Deps`` do not carry."""
+
+        now = utcnow()
+        since = tuple(a.source for a in self.allow if a.until <= now)
+
+        return tuple(_lapsed(source) for source in (*self.lapsed, *since))
 
 
 # ....................... #

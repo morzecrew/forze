@@ -21679,7 +21679,9 @@ refusal, and two declaration checks. Each now has a test.
     `legacy plaintext allowance lapsed`, with `exemptable=False`, so no `Exempt` lifts it and the
     allowance is where its date moves. The registered declaration reports the lapse as a posture
     finding as well, so wiring passed as built `Deps`, which carries no module to the freeze, is
-    refused alike; the posture lists the two copies once.
+    refused alike; the posture lists the two copies once. It reads the date when the registry
+    freezes, so an allowance that lapsed after the `Deps` were built is refused too; the gate
+    keeps it, as a running process does.
   - The counters report every plane of the closed set, zeros included: an instrument that
     observes nothing would escape the label-vocabulary test. Tallies are kept by source and
     summed by plane when read.

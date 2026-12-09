@@ -33,6 +33,7 @@ from forze.application.execution import (
     build_runtime,
 )
 from forze.application.execution import runtime as runtime_module
+from forze.application.execution.crypto import module as crypto_module
 from forze.application.execution.observability import (
     CRYPTO_LEGACY_READS_COUNTER,
     CRYPTO_PLAINTEXT_REJECTED_COUNTER,
@@ -238,6 +239,22 @@ class TestStartupFindings:
             build_runtime(deps=_module(declared)(), posture=_posture())
 
         assert refused.value.code == POSTURE_REFUSED
+        assert (
+            refused.value.summary.count(
+                "crypto:plaintext:outbox:orders: legacy plaintext allowance lapsed"
+            )
+            == 1
+        )
+
+    def test_production_refuses_an_allowance_that_lapsed_after_its_deps_were_built(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        deps = _module(PlaintextAcceptance(allow=(_allow("outbox:orders"),)))()
+        monkeypatch.setattr(crypto_module, "utcnow", lambda: _LATER + timedelta(days=1))
+
+        with pytest.raises(CoreException) as refused:
+            build_runtime(deps=deps, posture=_posture())
+
         assert (
             refused.value.summary.count(
                 "crypto:plaintext:outbox:orders: legacy plaintext allowance lapsed"
