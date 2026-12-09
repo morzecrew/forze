@@ -82,6 +82,16 @@ class TestPlainOverPlain:
             assert store.get_provider(_O) is shared
             assert store.fallback_report().empty
 
+    def test_one_object_beside_a_route_of_it_conflicts_in_either_order(self) -> None:
+        # The shared object counts once against its own tier, never against its origins.
+        shared = object()
+        both = ProviderStore(plain_deps={_O: shared}, routed_deps={_O: {"main": shared}})
+        plain = ProviderStore(plain_deps={_O: shared})
+
+        for order in ((both, plain), (plain, both)):
+            with pytest.raises(CoreException, match="registered both as plain and routed: o"):
+                ProviderStore.merge(*order)
+
     def test_two_equal_objects_still_conflict(self) -> None:
         with pytest.raises(CoreException, match="Conflicting plain dependencies: o"):
             Deps.merge(Deps.plain({_O: ["same"]}), Deps.plain({_O: ["same"]}))

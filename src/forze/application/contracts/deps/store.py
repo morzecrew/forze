@@ -110,6 +110,23 @@ def _has_tier_conflict(entries: Sequence[_Entry]) -> bool:
 # ....................... #
 
 
+def _one_per_object(entries: Sequence[_Entry]) -> list[_Entry]:
+    """*entries* with one per object and tier: one object two stores register under a plain key
+    resolves alike from either, so it is one registration (two modules handed one shared
+    limiter, say). Every entry still counts toward the plain/routed check, by its origin."""
+
+    kept: list[_Entry] = []
+
+    for entry in entries:
+        if not any(held.dep is entry.dep and held.fallback == entry.fallback for held in kept):
+            kept.append(entry)
+
+    return kept
+
+
+# ....................... #
+
+
 def _winner(entries: Sequence[_Entry]) -> _Entry:
     """Pick the surviving registration: a non-fallback one outranks fallbacks."""
 
@@ -127,7 +144,9 @@ def _reject_plain_conflicts(plain_entries: Mapping[DepKey[Any], Sequence[_Entry]
     """Raise when two same-provenance registrations claim one plain key."""
 
     conflicting = sorted(
-        key.name for key, entries in plain_entries.items() if _has_tier_conflict(entries)
+        key.name
+        for key, entries in plain_entries.items()
+        if _has_tier_conflict(_one_per_object(entries))
     )
 
     if conflicting:
@@ -546,13 +565,9 @@ class ProviderStore:
             shadowed.update(dict.fromkeys(store.shadowed_fallbacks))
 
             for key, dep in store.plain_deps.items():
-                fallback = key in store.fallback_plain
-                entries = plain_entries.setdefault(key, [])
-
-                # One object registered twice in one tier is one registration: either resolves
-                # alike, so it is no conflict (two modules handed one shared limiter, say).
-                if not any(held.dep is dep and held.fallback == fallback for held in entries):
-                    entries.append(_Entry(dep=dep, fallback=fallback, origin=origin))
+                plain_entries.setdefault(key, []).append(
+                    _Entry(dep=dep, fallback=key in store.fallback_plain, origin=origin)
+                )
 
             for key, routes in store.routed_deps.items():
                 marked = store.fallback_routes.get(key) or frozenset()
@@ -577,7 +592,7 @@ class ProviderStore:
             if winner.fallback:
                 fallback_plain.add(key)
 
-            elif len(entries) > 1:
+            elif any(entry.fallback for entry in entries):
                 shadowed[ShadowedFallback(key=key)] = None
 
         routed_acc: dict[DepKey[Any], dict[StrKey, Any]] = {}

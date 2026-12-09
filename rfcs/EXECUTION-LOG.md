@@ -23041,3 +23041,21 @@ Branch `fix/authn-source-limit-per-module`, from `main` at `301ecd273`. Settles 
 ## Close-out: drift total
 
 **Drift count: 0.** One entry, D-1600, `discovery`.
+
+## D-1601 — The shared object keeps its origin for the plain/routed check
+
+- **Touches:** D-1600's store change; `ProviderStore.merge`'s docstring: "merging the same stores
+  in any order yields the same result, and the same errors".
+- **Found:** in review of #1150. D-1600 skipped the entry of an object a store had already
+  registered under the key, which dropped that entry's origin. A store holding one object both
+  plain and routed, merged with a store holding it plain, merged in one order and was refused
+  in the other.
+- **Built:** every registration keeps its entry. Only the plain same-tier check counts one per
+  object (`_one_per_object`); the plain/routed check sees every origin, so both orders refuse.
+  A plain winner records a shadowed fallback only when a fallback entry was there.
+- **Evidence:** `test_provider_store_fallback.py::TestPlainOverPlain::
+  test_one_object_beside_a_route_of_it_conflicts_in_either_order` fails on D-1600's code.
+- **Class:** `drift`: the docstring states order independence, and D-1600 was built against it.
+- **Action:** decided (corrects D-1600's build; D-1600's proposed row stands).
+
+**Drift count: 1.** Two entries, D-1600 (`discovery`) and D-1601 (`drift`).
