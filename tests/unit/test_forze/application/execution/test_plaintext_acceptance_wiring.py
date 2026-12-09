@@ -191,6 +191,12 @@ class TestStartupFindings:
             )
         ]
 
+    def test_an_allowance_names_a_spec_whose_name_is_padded(self) -> None:
+        # The gate covers such a spec's source, so the allowance names an encrypting source.
+        specs = SpecRegistry().register(StorageSpec(name="avatars "))
+
+        assert self._findings(PlaintextAcceptance(allow=(_allow("storage:avatars"),)), specs) == []
+
     def test_without_a_catalogue_a_spec_name_is_not_judged(self) -> None:
         assert self._findings(PlaintextAcceptance(allow=(_allow("storage:unknown"),))) == []
 

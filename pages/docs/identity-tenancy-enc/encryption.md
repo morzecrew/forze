@@ -562,7 +562,9 @@ never loosens it.
 
 An allowance keeps one source tolerant under `reject` until its `until`, which must be
 timezone-aware. It needs an `owner` and a `reason`. A source that does not read
-`<plane>:<name>`, a naive `until` or a source named twice refuses at construction.
+`<plane>:<name>`, a name with surrounding whitespace, a naive `until` or a source named twice
+refuses at construction. A spec whose name carries such whitespace is still matched by the
+allowance for its name without it.
 
 The date is checked when the process boots. An allowance whose `until` has passed is not
 honored and is reported as the startup finding `crypto:plaintext:<source>: legacy plaintext

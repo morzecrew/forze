@@ -568,6 +568,15 @@ class TestTheGateResolves:
         assert not plaintext_gate(deps, "outbox:orders").rejects
         assert plaintext_gate(deps, "outbox:refunds").rejects
 
+    def test_an_allowance_covers_a_source_whose_spec_name_is_padded(self) -> None:
+        # A spec name may carry surrounding whitespace, an allowance's name may not.
+        declared = acceptance("allowed", "outbox:orders")  # under reject
+        deps = _Deps({PlaintextAcceptanceDepKey: declared})
+
+        gate = plaintext_gate(deps, "outbox:orders ")
+
+        assert gate == PlaintextGate(source="outbox:orders ", rejects=False)
+
 
 class _Deps:
     def __init__(self, values: dict[Any, Any]) -> None:

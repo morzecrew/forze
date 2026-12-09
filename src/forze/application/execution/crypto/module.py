@@ -87,7 +87,10 @@ def _names_a_source(source: str, specs: FrozenSpecRegistry | None) -> bool:
     if plane not in _SPEC_PLANES or specs is None:
         return True  # fields, a Temporal namespace, or no catalogue to check a name against
 
-    return any(specs.find(spec_plane, name) is not None for spec_plane in _SPEC_PLANES[plane])
+    # As the gate matches it: a spec name may carry surrounding whitespace, an allowance's may not.
+    return any(
+        entry.plane in _SPEC_PLANES[plane] and entry.name.strip() == name for entry in specs.entries
+    )
 
 
 def _lapsed(source: str) -> WiringFinding:

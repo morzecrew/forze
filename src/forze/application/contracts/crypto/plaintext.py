@@ -174,9 +174,15 @@ class PlaintextAcceptance:
         return attrs.evolve(self, allow=tuple(a for a in self.allow if a.until > now))
 
     def gate(self, source: str) -> "PlaintextGate":
-        """The gate for *source*: refusing under ``reject`` unless an allowance names it."""
+        """The gate for *source*: refusing under ``reject`` unless an allowance names it.
 
-        rejects = self.default == "reject" and all(a.source != source for a in self.allow)
+        *source*'s name is matched without surrounding whitespace, which a spec name may carry
+        and an allowance's may not; the gate keeps *source* as given, for its counts and logs.
+        """
+
+        plane, _, name = source.partition(":")
+        named = f"{plane}:{name.strip()}"
+        rejects = self.default == "reject" and all(a.source != named for a in self.allow)
 
         return PlaintextGate(source=source, rejects=rejects)
 
