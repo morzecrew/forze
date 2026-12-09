@@ -196,16 +196,18 @@ def _reject_cross_conflicts(
                     if routed.origin != plain.origin and routed.fallback == plain.fallback:
                         conflicting.add(key.name)
 
-        plain_winner = _winner(entries)
-
-        if plain_winner.fallback:
+        if _winner(entries).fallback:
             # A fallback catch-all never displaces: it serves only what no route covers.
             continue
+
+        # Every store holding the real plain object, which is one object by now: a store that
+        # pairs it with a fallback route keeps that route, whichever store merged first.
+        real_origins = {entry.origin for entry in entries if not entry.fallback}
 
         for route, route_entries in per_route.items():
             routed_winner = _winner(route_entries)
 
-            if routed_winner.origin != plain_winner.origin and routed_winner.fallback:
+            if routed_winner.fallback and routed_winner.origin not in real_origins:
                 displaced.setdefault(key, set()).add(route)
 
     if conflicting:

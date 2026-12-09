@@ -23059,3 +23059,20 @@ Branch `fix/authn-source-limit-per-module`, from `main` at `301ecd273`. Settles 
 - **Action:** decided (corrects D-1600's build; D-1600's proposed row stands).
 
 **Drift count: 1.** Two entries, D-1600 (`discovery`) and D-1601 (`drift`).
+
+## D-1602 — Displacement weighs every store holding the shared plain object
+
+- **Touches:** D-1600's store change; `ProviderStore.merge`'s order-independence docstring.
+- **Found:** in review of #1150. With one object registered real and plain by two stores,
+  `_reject_cross_conflicts` judged fallback-route displacement against the first store's
+  origin only. A store pairing the object with its own fallback route kept that route in one
+  merge order and lost it in the other. Before D-1600 both orders refused.
+- **Built:** a fallback route is displaced only when no store holding the real plain object
+  is its own; by then the plain check has refused two distinct real objects.
+- **Evidence:** `test_provider_store_fallback.py::TestPlainOverPlain::
+  test_a_shared_object_keeps_the_fallback_route_its_own_store_pairs_it_with` fails on
+  f86235a0b.
+- **Class:** `drift`, as D-1601.
+- **Action:** decided (corrects D-1600's build; D-1600's proposed row stands).
+
+**Drift count: 2.** Three entries, D-1600 (`discovery`), D-1601 and D-1602 (`drift`).

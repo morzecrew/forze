@@ -92,6 +92,22 @@ class TestPlainOverPlain:
             with pytest.raises(CoreException, match="registered both as plain and routed: o"):
                 ProviderStore.merge(*order)
 
+    def test_a_shared_object_keeps_the_fallback_route_its_own_store_pairs_it_with(self) -> None:
+        # Displacement weighs every store holding the plain object, not the first one merged.
+        shared = object()
+        paired = ProviderStore(
+            plain_deps={_O: shared},
+            routed_deps={_O: {"main": "spare"}},
+            fallback_routes={_O: frozenset({"main"})},
+        )
+        plain = ProviderStore(plain_deps={_O: shared})
+
+        for order in ((paired, plain), (plain, paired)):
+            merged = ProviderStore.merge(*order)
+
+            assert merged.get_provider(_O, route="main") == "spare"
+            assert merged.get_provider(_O, route="other") is shared
+
     def test_two_equal_objects_still_conflict(self) -> None:
         with pytest.raises(CoreException, match="Conflicting plain dependencies: o"):
             Deps.merge(Deps.plain({_O: ["same"]}), Deps.plain({_O: ["same"]}))
