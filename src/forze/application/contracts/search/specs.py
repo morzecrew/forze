@@ -6,6 +6,7 @@ import attrs
 from pydantic import BaseModel
 
 from forze.base.exceptions import exc
+from forze.base.primitives import str_frozenset
 from forze.base.serialization import (
     ModelCodec,
     model_codec_for,
@@ -338,7 +339,7 @@ class SearchSpec[M: BaseModel](BaseSpec):
     ``exact``, ``approximate`` or ``none``. ``None`` keeps ``exact``. The request option still
     wins. Postgres honours it; the other backends report totals their own way."""
 
-    materialized: frozenset[str] = attrs.field(factory=frozenset, converter=frozenset)
+    materialized: frozenset[str] = attrs.field(factory=frozenset, converter=str_frozenset)
     """``@computed_field`` names on the read model that are persisted as real columns on
     the search relation, so search results can be **filtered and sorted by the derived
     value** at the database instead of only recomputing it after decode.
@@ -360,7 +361,7 @@ class SearchSpec[M: BaseModel](BaseSpec):
 
     lenient_read_fields: frozenset[str] = attrs.field(
         factory=frozenset,
-        converter=frozenset,
+        converter=str_frozenset,
     )
     """Read-model field names permitted to be **absent** from the search relation.
 
@@ -373,7 +374,7 @@ class SearchSpec[M: BaseModel](BaseSpec):
 
     facetable_fields: frozenset[str] = attrs.field(
         factory=frozenset,
-        converter=frozenset,
+        converter=str_frozenset,
     )
     """Read-model field names that may be **faceted** (value-distribution aggregated) when
     a caller passes :attr:`~.types.SearchOptions.facets`. Each must be a real
@@ -613,7 +614,7 @@ class HubSearchSpec[M: BaseModel](BaseSpec):
     wins, and members' own :attr:`SearchSpec.default_search_count` do not apply to the hub's
     count. Postgres honours it; the in-memory hub reports an exact total."""
 
-    materialized: frozenset[str] = attrs.field(factory=frozenset, converter=frozenset)
+    materialized: frozenset[str] = attrs.field(factory=frozenset, converter=str_frozenset)
     """``@computed_field`` names on the hub-row model persisted as real hub columns, so
     hub results can be filtered/sorted by the derived value. Mirror of
     :attr:`SearchSpec.materialized`; relational in-place only, not startup-validated."""
@@ -626,7 +627,7 @@ class HubSearchSpec[M: BaseModel](BaseSpec):
 
     lenient_read_fields: frozenset[str] = attrs.field(
         factory=frozenset,
-        converter=frozenset,
+        converter=str_frozenset,
     )
     """Hub-row fields permitted to be **absent** from the hub relation: dropped from the
     result projection and hydrated from their default. Mirror of
@@ -652,7 +653,7 @@ class HubSearchSpec[M: BaseModel](BaseSpec):
 
     facetable_fields: frozenset[str] = attrs.field(
         factory=frozenset,
-        converter=frozenset,
+        converter=str_frozenset,
     )
     """Hub-row field names that may be **faceted** when a caller passes
     :attr:`~.types.SearchOptions.facets`. A hub facet distribution is computed
@@ -667,7 +668,7 @@ class HubSearchSpec[M: BaseModel](BaseSpec):
 
     extra_aggregatable_fields: frozenset[str] = attrs.field(
         factory=frozenset,
-        converter=frozenset,
+        converter=str_frozenset,
     )
     """Hub-relation columns outside :attr:`model_type` that a search aggregate may also group
     by, measure or name in a per-metric filter (see :attr:`aggregatable_fields`), such as a

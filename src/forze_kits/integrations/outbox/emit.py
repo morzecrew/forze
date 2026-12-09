@@ -15,7 +15,7 @@ not the app-layer wiring, and keeps the hexagonal layer split intact.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from datetime import timedelta
 from typing import Any, final
 from uuid import UUID
@@ -209,6 +209,14 @@ class RelayBinding:
 # ....................... #
 
 
+def _emit_mapping_tuple(
+    value: Iterable[EmitMapping[Any, Any]],
+) -> tuple[EmitMapping[Any, Any], ...]:
+    """Typed, unlike a bare ``tuple``, so mypy reads the field's ``__init__`` parameter."""
+
+    return tuple(value)
+
+
 @final
 @attrs.frozen(kw_only=True)
 class OutboxEmit:
@@ -222,7 +230,7 @@ class OutboxEmit:
     spec: OutboxSpec[Any]
     """The outbox route staged events land on."""
 
-    emits: tuple[EmitMapping[Any, Any], ...] = attrs.field(converter=tuple)
+    emits: tuple[EmitMapping[Any, Any], ...] = attrs.field(converter=_emit_mapping_tuple)
     """The domain-event -> integration-event staging rules (at least one)."""
 
     relay: RelayBinding | None = None

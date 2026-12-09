@@ -1,5 +1,6 @@
 """Kernel configuration and shared services for authz dependency wiring."""
 
+from collections.abc import Iterable
 from datetime import timedelta
 from typing import final
 
@@ -25,6 +26,14 @@ from ...services.policy import (
 # ----------------------- #
 
 
+def _permission_provider_tuple(
+    value: Iterable[PermissionProvider],
+) -> tuple[PermissionProvider, ...]:
+    """Typed, unlike a bare ``tuple``, so mypy reads the field's ``__init__`` parameter."""
+
+    return tuple(value)
+
+
 @final
 @attrs.define(slots=True, frozen=True, kw_only=True)
 class AuthzKernelConfig:
@@ -46,7 +55,7 @@ class AuthzKernelConfig:
     """
 
     permission_providers: tuple[PermissionProvider, ...] = attrs.field(
-        factory=tuple, converter=tuple
+        factory=tuple, converter=_permission_provider_tuple
     )
     """Providers deriving permissions per decision from documents or configuration, run in
     declaration order after the catalog grants. Their keys are checked against the catalog once

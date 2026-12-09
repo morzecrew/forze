@@ -32,7 +32,7 @@ from __future__ import annotations
 
 import asyncio
 import os
-from collections.abc import AsyncIterator, Collection
+from collections.abc import AsyncIterator, Collection, Iterable
 from datetime import timedelta
 from pathlib import Path
 from typing import final
@@ -70,6 +70,12 @@ except ImportError:  # pragma: no cover - exercised via the fail-closed test
 # ----------------------- #
 
 
+def _secret_ref_tuple(value: Iterable[SecretRef]) -> tuple[SecretRef, ...]:
+    """Typed, unlike a bare ``tuple``, so mypy reads the field's ``__init__`` parameter."""
+
+    return tuple(value)
+
+
 @final
 @attrs.define(slots=True, kw_only=True)
 class DirectorySecretsChangeSource(SecretsChangeSource):
@@ -84,7 +90,7 @@ class DirectorySecretsChangeSource(SecretsChangeSource):
     root: Path
     """Root directory (typically the Secret mount point)."""
 
-    refs: tuple[SecretRef, ...] = attrs.field(converter=tuple)
+    refs: tuple[SecretRef, ...] = attrs.field(converter=_secret_ref_tuple)
     """Relative file paths under :attr:`root` to watch (no ``..`` traversal)."""
 
     # ....................... #

@@ -20,7 +20,7 @@ connections), which is why reissue-then-drain always precedes revoke.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from contextlib import suppress
 from datetime import timedelta
 from typing import final
@@ -61,6 +61,12 @@ async def _wait_or_stop(stop: asyncio.Event, delay: float) -> bool:
     return stop.is_set()
 
 
+def _secret_ref_tuple(value: Iterable[SecretRef]) -> tuple[SecretRef, ...]:
+    """Typed, unlike a bare ``tuple``, so mypy reads the field's ``__init__`` parameter."""
+
+    return tuple(value)
+
+
 # ....................... #
 
 
@@ -73,7 +79,7 @@ class SecretsLeaseManager:
     """Lease-issuing backend. Fails closed at construction when the backend
     refuses dynamic credentials."""
 
-    roles: tuple[SecretRef, ...] = attrs.field(converter=tuple)
+    roles: tuple[SecretRef, ...] = attrs.field(converter=_secret_ref_tuple)
     """Role refs to hold leases for."""
 
     on_credential: Callable[[SecretRef, LeasedSecret], Awaitable[None]]

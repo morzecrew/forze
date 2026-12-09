@@ -94,7 +94,14 @@ from .projection import (
 from .quantile import P2Quantile, WindowedP2Quantile
 from .runtime import RuntimeVar
 from .selector import StrKeySelector, str_key_selector
-from .sequence import AbstractSequence
+from .sequence import (
+    AbstractSequence,
+    bytes_tuple,
+    int_tuple,
+    str_frozenset,
+    str_tuple,
+    uuid_tuple,
+)
 from .sketch import DDSketch, WindowedDDSketch
 from .string import normalize_string
 from .striped_locks import LOCK_STRIPES, AsyncLockTable, PerOwnerAsyncLocks, StripedAsyncLocks
@@ -200,6 +207,11 @@ __all__ = [
     "StrKeySelector",
     "str_key_selector",
     "AbstractSequence",
+    "bytes_tuple",
+    "int_tuple",
+    "str_frozenset",
+    "str_tuple",
+    "uuid_tuple",
     "HlcTimestamp",
     "HybridLogicalClock",
     "P2Quantile",

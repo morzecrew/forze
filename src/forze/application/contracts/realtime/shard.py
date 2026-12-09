@@ -16,6 +16,7 @@ from uuid import UUID
 import attrs
 
 from forze.application.contracts.stream import StreamSpec
+from forze.base.primitives import uuid_tuple
 
 from .constants import DEFAULT_REALTIME_GROUP
 from .signal import RealtimeSignal
@@ -38,7 +39,7 @@ class RealtimeShard:
     stream_spec: StreamSpec[RealtimeSignal]
     """The per-tenant realtime stream (wired ``tenant_aware``) that all three components share."""
 
-    tenants: tuple[UUID, ...] = attrs.field(converter=tuple)
+    tenants: tuple[UUID, ...] = attrs.field(converter=uuid_tuple)
     """This instance's assigned tenant shard — a **fixed snapshot**, resolved once where the
     shard is built (e.g. ``tenants=load_assigned_shard()``), not a provider each component
     re-reads. Storing the resolved assignment is what keeps the three components from drifting:

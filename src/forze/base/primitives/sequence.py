@@ -1,13 +1,73 @@
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from typing import Self
+from uuid import UUID
 
 import attrs
 
 from forze.base.descriptors import hybridmethod
 
 # ----------------------- #
+# Typed attrs converters
+#
+# The mypy attrs plugin types an ``__init__`` parameter from its converter's signature, and
+# never solves a type variable there: a bare ``converter=frozenset`` or ``converter=tuple``,
+# or a generic converter, leaves ``Iterable[T]`` that refuses every argument. A converter
+# with a concrete element type is the one form it reads.
+
+
+def str_frozenset(value: Iterable[str]) -> frozenset[str]:
+    """Freeze *value* to a frozenset.
+
+    :param value: The strings to freeze.
+    :returns: The strings as a frozenset.
+    """
+
+    return frozenset(value)
+
+
+def str_tuple(value: Iterable[str]) -> tuple[str, ...]:
+    """Freeze *value* to a tuple, keeping its order.
+
+    :param value: The strings to freeze.
+    :returns: The strings as a tuple.
+    """
+
+    return tuple(value)
+
+
+def int_tuple(value: Iterable[int]) -> tuple[int, ...]:
+    """Freeze *value* to a tuple, keeping its order.
+
+    :param value: The integers to freeze.
+    :returns: The integers as a tuple.
+    """
+
+    return tuple(value)
+
+
+def bytes_tuple(value: Iterable[bytes]) -> tuple[bytes, ...]:
+    """Freeze *value* to a tuple, keeping its order.
+
+    :param value: The byte strings to freeze.
+    :returns: The byte strings as a tuple.
+    """
+
+    return tuple(value)
+
+
+def uuid_tuple(value: Iterable[UUID]) -> tuple[UUID, ...]:
+    """Freeze *value* to a tuple, keeping its order.
+
+    :param value: The UUIDs to freeze.
+    :returns: The UUIDs as a tuple.
+    """
+
+    return tuple(value)
+
+
+# ....................... #
 
 
 @attrs.define(slots=True, kw_only=True, frozen=True)

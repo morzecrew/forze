@@ -1,5 +1,6 @@
 """HTTP client configuration."""
 
+from collections.abc import Iterable
 from datetime import timedelta
 from typing import Literal, final
 
@@ -30,6 +31,12 @@ class RetryAfterHeader:
 # ....................... #
 
 
+def _retry_after_header_tuple(value: Iterable[RetryAfterHeader]) -> tuple[RetryAfterHeader, ...]:
+    """Typed, unlike a bare ``tuple``, so mypy reads the field's ``__init__`` parameter."""
+
+    return tuple(value)
+
+
 @final
 @attrs.define(slots=True, frozen=True, kw_only=True)
 class HttpConfig:
@@ -56,7 +63,9 @@ class HttpConfig:
     to it: an accepted one is never buffered. ``send`` — what a service transport uses —
     holds every body to it, accepted or not."""
 
-    retry_after_headers: tuple[RetryAfterHeader, ...] = attrs.field(default=(), converter=tuple)
+    retry_after_headers: tuple[RetryAfterHeader, ...] = attrs.field(
+        default=(), converter=_retry_after_header_tuple
+    )
     """Upstream-specific headers carrying the wait a ``429`` asks for, read in order before
     ``Retry-After``; the first that parses wins. The wait is carried as ``retry_after`` on the
     ``throttled`` error, capped like ``Retry-After``. Empty (default) reads ``Retry-After``
