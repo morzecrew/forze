@@ -7457,9 +7457,126 @@ named by its class, as in <code>crypto.kms.MyKms</code>.</p>
 <p><code>COMPATIBLE</code> is a report-mode preset that asks only what forze's own constructions already give.
 What it logs is what cannot be seen or what disagrees: a key backend that reports nothing, a
 purpose no component fully reports yet, a data-key size other than its suite's, a test double.
-A preset is a bundle of requirements, not a ranking. To move to enforcement, read what
-<code>COMPATIBLE</code> logs, write the requirements you need into a <code>CryptoPolicy</code> of your own in
-<code>report</code> mode, fix or exempt what it finds, then set <code>mode="enforce"</code>:</p>
+A preset is a bundle of requirements, not a ranking.</p>
+<p><strong>The strict presets</strong> enforce: <code>PQ_STANDARD</code>, <code>PQ_HIGH</code> and <code>PQ_DIVERSE</code>. Their names are not an
+order: each asks for its own set of things, and none is a level above another. A shipped preset
+never changes; a change is a new preset with a new name.</p>
+<table>
+<thead>
+<tr>
+<th>Requirement</th>
+<th><code>PQ_STANDARD</code></th>
+<th><code>PQ_HIGH</code></th>
+<th><code>PQ_DIVERSE</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>aead_storage</code></td>
+<td><code>key_256</code></td>
+<td><code>key_256</code>, <code>header_authenticated</code></td>
+<td>as <code>PQ_HIGH</code></td>
+</tr>
+<tr>
+<td><code>aead_storage.plaintext</code>, components named <code>plaintext:</code></td>
+<td><code>plaintext_refused</code></td>
+<td><code>plaintext_refused</code></td>
+<td><code>plaintext_refused</code></td>
+</tr>
+<tr>
+<td><code>deterministic</code></td>
+<td><code>key_256</code>, <code>nonce_misuse_resistant</code></td>
+<td>the same</td>
+<td>the same</td>
+</tr>
+<tr>
+<td><code>key_wrap</code></td>
+<td>custody at least <code>software</code></td>
+<td>custody at least <code>remote</code></td>
+<td>as <code>PQ_HIGH</code></td>
+</tr>
+<tr>
+<td><code>kem</code></td>
+<td><code>pq_kem</code></td>
+<td><code>pq_kem</code>, custody at least <code>remote</code></td>
+<td>as <code>PQ_HIGH</code></td>
+</tr>
+<tr>
+<td><code>signature</code></td>
+<td><code>pq_signature</code></td>
+<td><code>pq_signature</code>, <code>nist_category_5</code>, custody at least <code>remote</code>, <code>verified</code> evidence</td>
+<td>as <code>PQ_HIGH</code></td>
+</tr>
+<tr>
+<td><code>signature.root</code>, scope <code>signing_root</code></td>
+<td>—</td>
+<td>—</td>
+<td><code>pq_signature</code>, <code>hash_based_signature</code>, custody at least <code>remote</code></td>
+</tr>
+<tr>
+<td><code>transport.kex</code></td>
+<td>permits <code>x25519mlkem768</code>, negotiated or verified</td>
+<td>permits <code>x25519mlkem768</code> and <code>secp384r1mlkem1024</code>, negotiated or verified</td>
+<td>as <code>PQ_HIGH</code></td>
+</tr>
+<tr>
+<td><code>mac</code></td>
+<td><code>key_256</code>; parameters <code>active_pepper: named</code>, <code>shared_with: none</code>, <code>kid: set</code></td>
+<td>the same</td>
+<td>the same</td>
+</tr>
+<tr>
+<td><code>bearer_secret</code></td>
+<td><code>key_256</code></td>
+<td>the same</td>
+<td>the same</td>
+</tr>
+<tr>
+<td><code>commitment</code></td>
+<td><code>hash_384</code></td>
+<td>the same</td>
+<td>the same</td>
+</tr>
+<tr>
+<td><code>password_hash</code></td>
+<td><code>memory_hard</code></td>
+<td>the same</td>
+<td>the same</td>
+</tr>
+</tbody>
+</table>
+<p>The <code>mac</code> parameters are facts a property cannot carry: the active pepper of a ring is named, a
+secret serves one purpose only, and an HMAC token issuer names its key
+(<a href="../../integrations/authn/#crypto-evidence">authn</a>). A record that reports one of them with
+another value fails with <code>parameter_mismatch</code>; a record that does not report it, such as a MAC
+with no pepper, is not judged on it. <code>CryptoRequirement(required_parameters=...)</code> asks for any
+reported parameter the same way.</p>
+<p><strong>Adopt one in report mode first.</strong> <code>PQ_STANDARD.reporting()</code> is the same policy in <code>report</code>
+mode, under the same name. It logs every finding that enforcing would refuse and refuses
+nothing:</p>
+<div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">forze.application.contracts.crypto</span><span class="w"> </span><span class="kn">import</span> <span class="n">PQ_STANDARD</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">forze.application.execution</span><span class="w"> </span><span class="kn">import</span> <span class="n">CryptoDepsModule</span>
+
+<span class="n">crypto</span> <span class="o">=</span> <span class="n">CryptoDepsModule</span><span class="p">(</span>
+    <span class="n">kms</span><span class="o">=</span><span class="n">kms</span><span class="p">,</span>
+    <span class="n">directory</span><span class="o">=</span><span class="n">directory</span><span class="p">,</span>
+    <span class="n">required_crypto</span><span class="o">=</span><span class="n">PQ_STANDARD</span><span class="o">.</span><span class="n">reporting</span><span class="p">(),</span>  <span class="c1"># PQ_STANDARD once the log is clean</span>
+<span class="p">)</span>
+</code></pre></div>
+<p>Fix what it names, exempt what you accept with the reason, then pass <code>PQ_STANDARD</code> itself. The
+path is <code>COMPATIBLE</code>, then <code>PQ_STANDARD.reporting()</code>, then <code>PQ_STANDARD</code>.</p>
+<p>A purpose that no component reports reads <code>unknown</code> under a strict preset, and enforcing
+refuses it as <code>crypto:&lt;requirement&gt;</code> until the component reports or an <code>Exempt</code> names the
+target. In this release only <code>kem</code> reads <code>not_applicable</code> when nothing reports it, since no
+forze component uses it. A deployment over a keyring and local keys sees eight such targets
+under <code>PQ_STANDARD</code>: <code>aead_storage.plaintext</code>, <code>bearer_secret</code>, <code>commitment</code>, <code>deterministic</code>
+(with no deterministic root), <code>mac</code>, <code>password_hash</code>, <code>signature</code> and <code>transport.kex</code>. A
+component that reports a purpose turns its target into one finding per record:
+<code>AuthnDepsModule</code> reports <code>bearer_secret</code>, <code>mac</code> and <code>password_hash</code>. A TLS leg records the
+group it negotiated only once it connects, after the registry froze, so <code>transport.kex</code> reads
+<code>unknown</code> at boot.</p>
+<p>A policy of your own works the same way. Write the requirements you need into a <code>CryptoPolicy</code>
+in <code>report</code> mode, fix or exempt what it finds, then set <code>mode="enforce"</code>:</p>
 <div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">forze.application.contracts.crypto</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
     <span class="n">CryptoPolicy</span><span class="p">,</span>
     <span class="n">CryptoPurpose</span><span class="p">,</span>

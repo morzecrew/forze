@@ -12127,6 +12127,9 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 <p><strong><code>CryptoDepsModule(required_crypto=...)</code> judges crypto evidence at boot.</strong> Key backends, keyrings, <code>EnvelopeCipher</code> and a registered <code>ArchiveSealer</code> report evidence, kept as <code>crypto_assessment</code>; <code>key_backend_evidence()</code> passes on a held backend's. In <code>enforce</code> mode a failing or unknown finding is a posture finding.</p>
 </li>
 <li>
+<p><strong>Strict crypto presets: <code>PQ_STANDARD</code>, <code>PQ_HIGH</code> and <code>PQ_DIVERSE</code>.</strong> Opt-in <code>required_crypto</code> bundles that enforce; <code>CryptoPolicy.reporting()</code> runs any policy in report mode first. <code>CryptoRequirement(required_parameters=...)</code> judges reported facts, such as authn's <code>active_pepper</code>, <code>shared_with</code> and <code>kid</code>. No default changes.</p>
+</li>
+<li>
 <p><strong>A ledger for crypto evidence observed at runtime.</strong> With a policy, <code>CryptoDepsModule</code> registers <code>InMemoryCryptoEvidenceLedger</code> under <code>CryptoEvidenceDepKey</code>, expiring records after <code>evidence_ttl</code>; in enforce mode <code>ensure_evidence()</code> refuses an operation whose record is absent, expired, unknown or failing.</p>
 </li>
 <li>

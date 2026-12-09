@@ -7172,7 +7172,7 @@ Skim it, or search for a single word.</p>
 <p><strong>Finding</strong>
 :   The outcome of judging one evidence record against one requirement: <code>pass</code>, <code>fail</code>, <code>unknown</code> or <code>not_applicable</code>, with a reason. A policy is met only when every finding passes or does not apply. There is no score.</p>
 <p><strong>Preset</strong>
-:   A named bundle of crypto requirements, such as <code>COMPATIBLE</code>. Presets are bundles, not a ranking, and a shipped preset never changes: a change is a new preset with a new name.</p>
+:   A named bundle of crypto requirements: <code>COMPATIBLE</code>, which only reports, and the strict <code>PQ_STANDARD</code>, <code>PQ_HIGH</code> and <code>PQ_DIVERSE</code>, which enforce. Presets are bundles, not a ranking, and a shipped preset never changes: a change is a new preset with a new name. <code>reporting()</code> gives any policy in report mode, the step before enforcing it.</p>
 <hr />
 <h2 id="patterns">Patterns<a class="headerlink" href="#patterns" title="Permanent link">&para;</a></h2>
 <p><strong><abbr title="Command Query Responsibility Segregation">CQRS</abbr></strong>

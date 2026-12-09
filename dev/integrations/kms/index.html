@@ -7563,6 +7563,9 @@ read from its configuration alone, with no call to the provider. Every record is
 </tr>
 </tbody>
 </table>
+<p><code>PQ_STANDARD</code> asks for <code>software</code> custody at least, and <code>PQ_HIGH</code> and <code>PQ_DIVERSE</code> for
+<code>remote</code>, so a local backend fails their <code>key_wrap</code> requirement
+(<a href="../../running-in-prod/production-posture/#crypto-assurance">strict presets</a>).</p>
 <p>A backend of your own reports nothing, so the keyring holding it reports it as present and
 unobservable, which reads <code>unknown</code> under every requirement it matches. A backend whose report
 holds no <code>key_wrap</code> record is reported present the same way, beside what it does report. The keyring's records
