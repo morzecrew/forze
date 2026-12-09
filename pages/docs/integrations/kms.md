@@ -386,12 +386,21 @@ the process. And it seals only the master keys: a `deterministic_root` for
 searchable fields is a separate secret that you still load at boot, and that
 keeps working while the KMS is locked.
 
+### Signing keys
+
+`forze_kms.local` also holds private signing keys, in a file of their own: `PrivateKeyFile`
+uses this format's version 2, with the same floor and checks, and seeds ML-DSA and Ed25519
+keys under a version label. `LocalSigner` signs with one of them, and its `lock()` plugs into
+`kms.on_lock`. [Digital signatures](../identity-tenancy-enc/signing.md#the-local-key-file) covers
+both.
+
 ## What it provides
 
 | Contract | Implementation | Dep key |
 |----------|---------------|---------|
 | Key management (envelope encryption) | `AwsKmsKeyManagement` · `GcpKmsKeyManagement` · `YcKmsKeyManagement` · `LocalKeyManagement` · `LockableKeyManagement` | `KeyManagementDepKey` (registered by `CryptoDepsModule`) |
 | Passphrase-sealed master keys (self-hosted) | `PassphraseKeyFile` | — (returns the key map for `LockableKeyManagement.unlock`) |
+| Passphrase-sealed signing keys (self-hosted) | `PrivateKeyFile` · `LocalSigner` | — (signers are passed to `sign_payload`) |
 | Per-tenant KEK provisioning | `AwsKmsTenantProvisioner` · `GcpKmsTenantProvisioner` · `YcKmsTenantProvisioner` | via `TenantProvisionerPort` |
 | Key directory (Yandex Cloud only) | `YcKmsKeyDirectory` | passed to `CryptoDepsModule(directory=…)` |
 | Raw client | `AwsKmsClient` · `GcpKmsClient` · `YcKmsClient` | `AwsKmsClientDepKey` · `GcpKmsClientDepKey` · `YcKmsClientDepKey` |
@@ -405,7 +414,12 @@ read from its configuration alone, with no call to the provider. Every record is
 | AWS, Google Cloud, Yandex Cloud KMS | `remote` | none: the KEK's algorithm is the provider's | `dek_bytes` |
 | Vault Transit | `remote` | none | not reported; Transit fixes it |
 | `LocalKeyManagement`, `LockableKeyManagement` | `software` | `kms/local-v2` | 32 bytes |
+| `LocalSigner` (signing, not key wrap) | `software` | its `fzsig1/` suite | not applicable |
 | `MockKeyManagement` | `none`, reported as a test double | none | not reported |
+
+`PQ_STANDARD` asks for `software` custody at least, and `PQ_HIGH` and `PQ_DIVERSE` for
+`remote`, so a local backend fails their `key_wrap` requirement
+([strict presets](../running-in-prod/production-posture.md#crypto-assurance)).
 
 A backend of your own reports nothing, so the keyring holding it reports it as present and
 unobservable, which reads `unknown` under every requirement it matches. A backend whose report

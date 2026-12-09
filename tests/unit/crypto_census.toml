@@ -479,6 +479,17 @@ protocol_fixed = false
 owner = "forze"
 
 [[site]]
+path = "src/forze/application/integrations/crypto/signing.py"
+function = "_verify_natively"
+primitives = ["cryptography.exceptions.InvalidSignature", "cryptography.hazmat.primitives.asymmetric.ed25519.Ed25519PublicKey.from_public_bytes"]
+purpose = "signature"
+algorithm = "Ed25519 verification of a detached fzsig1 signature over the FZSG-framed message; ML-DSA-65 and 87 go through the typed ML-DSA keys"
+strength = "the suite's key; signature and key lengths checked before the call"
+protocol_fixed = false
+owner = "RFC 0107"
+note = "Every failure is core.crypto.signature_invalid."
+
+[[site]]
 path = "src/forze/application/integrations/search/snapshot.py"
 function = "_sha256_fingerprint_payload"
 primitives = ["stable_payload_fingerprint"]
@@ -686,6 +697,37 @@ algorithm = "reads the installed cryptography and OpenSSL versions for the repor
 strength = "n/a"
 protocol_fixed = false
 owner = "RFC 0101"
+
+[[site]]
+path = "src/forze/base/crypto/signatures.py"
+function = "<module>"
+primitives = ["cryptography.hazmat.primitives.asymmetric.ed25519.Ed25519PublicKey", "cryptography.hazmat.primitives.asymmetric.mldsa.MLDSA65PublicKey", "cryptography.hazmat.primitives.asymmetric.mldsa.MLDSA87PublicKey"]
+purpose = "signature"
+algorithm = "the public key class each fzsig1 suite's SPKI must hold (ML-DSA-65, ML-DSA-87, Ed25519)"
+strength = "NIST categories 3 and 5; Ed25519"
+protocol_fixed = false
+owner = "RFC 0107"
+
+[[site]]
+path = "src/forze/base/crypto/signatures.py"
+function = "local_key_id"
+primitives = ["hashlib.sha256"]
+purpose = "identifier"
+algorithm = "full lowercase hex SHA-256 of suite | 0x00 | raw public key"
+strength = "n/a"
+protocol_fixed = false
+owner = "RFC 0107"
+note = "The id of a key forze holds; a lookup hint only, since the keyset's public key is what verifies."
+
+[[site]]
+path = "src/forze/base/crypto/signatures.py"
+function = "public_key_from_spki"
+primitives = ["cryptography.exceptions.UnsupportedAlgorithm", "cryptography.hazmat.primitives.serialization.load_der_public_key"]
+purpose = "signature"
+algorithm = "DER SubjectPublicKeyInfo to the raw public key of a fzsig1 suite, type-checked against the suite"
+strength = "the suite's key; input capped at the raw size plus 64 bytes before parsing"
+protocol_fixed = false
+owner = "RFC 0107"
 
 [[site]]
 path = "src/forze/base/primitives/entropy_source.py"
@@ -1078,9 +1120,9 @@ note = "The one comparison behind verify_token, verify_key and the recovery-code
 [[site]]
 path = "src/forze_identity/authn/services/access_token.py"
 function = "<module>"
-primitives = ["cryptography.hazmat.primitives.asymmetric.ec.EllipticCurvePublicKey", "cryptography.hazmat.primitives.asymmetric.ed25519.Ed25519PublicKey", "cryptography.hazmat.primitives.asymmetric.ed448.Ed448PublicKey", "cryptography.hazmat.primitives.asymmetric.rsa.RSAPublicKey"]
+primitives = ["cryptography.hazmat.primitives.asymmetric.ec.EllipticCurvePublicKey", "cryptography.hazmat.primitives.asymmetric.ed25519.Ed25519PublicKey", "cryptography.hazmat.primitives.asymmetric.ed448.Ed448PublicKey", "cryptography.hazmat.primitives.asymmetric.mldsa.MLDSA44PublicKey", "cryptography.hazmat.primitives.asymmetric.mldsa.MLDSA65PublicKey", "cryptography.hazmat.primitives.asymmetric.mldsa.MLDSA87PublicKey", "cryptography.hazmat.primitives.asymmetric.rsa.RSAPublicKey"]
 purpose = "signature"
-algorithm = "immutable verification-key types a cached verification may be compared against (RSA, EC, Ed25519, Ed448 public keys, str, bytes)"
+algorithm = "immutable verification-key types a cached verification may be compared against (RSA, EC, Ed25519, Ed448, ML-DSA-44/65/87 public keys, str, bytes)"
 strength = "the configured verifier's key"
 protocol_fixed = false
 owner = "forze_identity"
@@ -1090,7 +1132,7 @@ path = "src/forze_identity/authn/services/access_token.py"
 function = "AccessTokenService._decode"
 primitives = ["hashlib.sha256", "jwt.InvalidAlgorithmError", "jwt.decode"]
 purpose = "commitment"
-algorithm = "SHA-256(token) keys the verify cache; on a miss, the strict parse, the header alg checked equal to the verifier's, then jwt.decode with the verifier's one algorithm"
+algorithm = "SHA-256(token) keys the verify cache; on a miss, the strict parse, the header alg checked equal to the verifier's, then _verify_ml_dsa for an ML-DSA verifier or jwt.decode with the verifier's one algorithm"
 strength = "SHA-256, 256-bit digest"
 protocol_fixed = false
 findings = ["verification-substitute"]
@@ -1138,6 +1180,18 @@ algorithm = "max_token_bytes cap and ASCII-only check, before the token is hashe
 strength = "a size check; no key involved"
 protocol_fixed = false
 owner = "RFC 0109"
+
+[[site]]
+path = "src/forze_identity/authn/services/access_token.py"
+function = "_verify_ml_dsa"
+primitives = ["jwt.InvalidSignatureError", "jwt.InvalidTokenError", "jwt.MissingRequiredClaimError"]
+purpose = "signature"
+algorithm = "ML-DSA compact JWS verify through MlDsaVerifyingKey over the exact signing input with the empty context, then the payload read strictly and the claims jwt.decode checks (exp, iat, sub, iss, aud present; iss and aud matched; sub and jti strings)"
+strength = "the configured verifier's ML-DSA key; signature length checked first"
+protocol_fixed = true
+protocol = "RFC 9964; RFC 7519"
+owner = "RFC 0109"
+note = "Reached only when the verifier the kid selects is configured with an ML-DSA algorithm, never by the header; every failure is the invalid-token error."
 
 [[site]]
 path = "src/forze_identity/authn/services/access_token.py"
@@ -1291,13 +1345,26 @@ owner = "RFC 0110"
 [[site]]
 path = "src/forze_identity/authn/services/signing.py"
 function = "<module>"
-primitives = ["cryptography.hazmat.primitives.asymmetric.ec.SECP256R1", "cryptography.hazmat.primitives.asymmetric.ec.SECP384R1", "cryptography.hazmat.primitives.asymmetric.ec.SECP521R1"]
+primitives = ["cryptography.hazmat.primitives.asymmetric.ec.SECP256R1", "cryptography.hazmat.primitives.asymmetric.ec.SECP384R1", "cryptography.hazmat.primitives.asymmetric.ec.SECP521R1", "cryptography.hazmat.primitives.asymmetric.mldsa.MLDSA44PublicKey", "cryptography.hazmat.primitives.asymmetric.mldsa.MLDSA65PublicKey", "cryptography.hazmat.primitives.asymmetric.mldsa.MLDSA87PublicKey"]
 purpose = "signature"
-algorithm = "ES256/ES384/ES512 curve map (P-256, P-384, P-521)"
-strength = "the curve each ES algorithm names"
+algorithm = "ES256/ES384/ES512 curve map (P-256, P-384, P-521); the ML-DSA-44/65/87 public-key classes MlDsaSigner rebuilds its verification key with, from the raw public key"
+strength = "the curve each ES algorithm names; the ML-DSA key's parameter set"
 protocol_fixed = true
-protocol = "RFC 7518"
+protocol = "RFC 7518; RFC 9964"
 owner = "forze_identity"
+note = "The rebuilt key compares by value, so the verify cache can hold it."
+
+[[site]]
+path = "src/forze_identity/authn/services/signing.py"
+function = "MlDsaSigner"
+primitives = ["provider:SignerPort"]
+purpose = "signature"
+algorithm = "ML-DSA-44, ML-DSA-65 or ML-DSA-87 JWS over the exact signing input with the empty context, under an in-process MlDsaSigningKey; AKP JWK (provider shape)"
+strength = "NIST categories 2, 3 and 5; the key's parameter set"
+protocol_fixed = true
+protocol = "RFC 9964; FIPS 204"
+owner = "RFC 0109"
+note = "Signs through MlDsaSigningKey.sign, which is hedged; the JWK carries pub only, never the seed."
 
 [[site]]
 path = "src/forze_identity/authn/services/signing.py"
@@ -1858,16 +1925,6 @@ note = "Derives the key-file KEK from the passphrase."
 
 [[site]]
 path = "src/forze_kms/local/key_file.py"
-function = "PassphraseKeyFile._write"
-primitives = ["cryptography.hazmat.primitives.ciphers.aead.AESGCM", "secure_random_bytes"]
-purpose = "key_wrap"
-algorithm = "AES-256-GCM over the key file, header as AAD; fresh 16-byte salt and 12-byte nonce per write"
-strength = "32-byte KEK"
-protocol_fixed = false
-owner = "forze_kms"
-
-[[site]]
-path = "src/forze_kms/local/key_file.py"
 function = "PassphraseKeyFile.add_key"
 primitives = ["secure_random_bytes"]
 purpose = "key_wrap"
@@ -1888,13 +1945,53 @@ owner = "forze_kms"
 
 [[site]]
 path = "src/forze_kms/local/key_file.py"
-function = "PassphraseKeyFile.unlock"
+function = "<module>"
+primitives = ["cryptography.hazmat.primitives.asymmetric.ed25519.Ed25519PrivateKey"]
+purpose = "signature"
+algorithm = "the private key types a local signer holds: the typed ML-DSA key or a pyca Ed25519 key"
+strength = "NIST categories 3 and 5; Ed25519"
+protocol_fixed = false
+owner = "RFC 0107"
+
+[[site]]
+path = "src/forze_kms/local/key_file.py"
+function = "PrivateKeyFile._new_entry"
+primitives = ["secure_random_bytes"]
+purpose = "signature"
+algorithm = "a CSPRNG seed of the suite's size for a new signing key; its key id is the SHA-256 of the suite and the public key"
+strength = "32-byte seed"
+protocol_fixed = false
+owner = "RFC 0107"
+
+[[site]]
+path = "src/forze_kms/local/key_file.py"
+function = "_open"
 primitives = ["cryptography.exceptions.InvalidTag", "cryptography.hazmat.primitives.ciphers.aead.AESGCM"]
 purpose = "key_wrap"
-algorithm = "AES-256-GCM decrypt of the key file under the Argon2id KEK"
+algorithm = "AES-256-GCM decrypt of a key file (version 1 or 2) under the Argon2id KEK, header as AAD"
 strength = "32-byte KEK"
 protocol_fixed = false
 owner = "forze_kms"
+
+[[site]]
+path = "src/forze_kms/local/key_file.py"
+function = "_seal"
+primitives = ["cryptography.hazmat.primitives.ciphers.aead.AESGCM", "secure_random_bytes"]
+purpose = "key_wrap"
+algorithm = "AES-256-GCM over a key file (version 1 or 2), header as AAD; fresh 16-byte salt and 12-byte nonce per write"
+strength = "32-byte KEK"
+protocol_fixed = false
+owner = "forze_kms"
+
+[[site]]
+path = "src/forze_kms/local/key_file.py"
+function = "signing_key_from_seed"
+primitives = ["cryptography.hazmat.primitives.asymmetric.ed25519.Ed25519PrivateKey.from_private_bytes"]
+purpose = "signature"
+algorithm = "an Ed25519 private key from its 32-byte seed; ML-DSA-65 and 87 go through the typed ML-DSA keys"
+strength = "Ed25519; 32-byte seed checked first"
+protocol_fixed = false
+owner = "RFC 0107"
 
 [[site]]
 path = "src/forze_kms/yc/adapters/key_management.py"

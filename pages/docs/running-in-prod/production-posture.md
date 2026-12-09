@@ -289,9 +289,65 @@ named by its class, as in `crypto.kms.MyKms`.
 `COMPATIBLE` is a report-mode preset that asks only what forze's own constructions already give.
 What it logs is what cannot be seen or what disagrees: a key backend that reports nothing, a
 purpose no component fully reports yet, a data-key size other than its suite's, a test double.
-A preset is a bundle of requirements, not a ranking. To move to enforcement, read what
-`COMPATIBLE` logs, write the requirements you need into a `CryptoPolicy` of your own in
-`report` mode, fix or exempt what it finds, then set `mode="enforce"`:
+A preset is a bundle of requirements, not a ranking.
+
+**The strict presets** enforce: `PQ_STANDARD`, `PQ_HIGH` and `PQ_DIVERSE`. Their names are not an
+order: each asks for its own set of things, and none is a level above another. A shipped preset
+never changes; a change is a new preset with a new name.
+
+| Requirement | `PQ_STANDARD` | `PQ_HIGH` | `PQ_DIVERSE` |
+|-------------|---------------|-----------|--------------|
+| `aead_storage` | `key_256` | `key_256`, `header_authenticated` | as `PQ_HIGH` |
+| `aead_storage.plaintext`, components named `plaintext:` | `plaintext_refused` | `plaintext_refused` | `plaintext_refused` |
+| `deterministic` | `key_256`, `nonce_misuse_resistant` | the same | the same |
+| `key_wrap` | custody at least `software` | custody at least `remote` | as `PQ_HIGH` |
+| `kem` | `pq_kem` | `pq_kem`, custody at least `remote` | as `PQ_HIGH` |
+| `signature` | `pq_signature` | `pq_signature`, `nist_category_5`, custody at least `remote`, `verified` evidence | as `PQ_HIGH` |
+| `signature.root`, scope `signing_root` | — | — | `pq_signature`, `hash_based_signature`, custody at least `remote` |
+| `transport.kex` | permits `x25519mlkem768`, negotiated or verified | permits `x25519mlkem768` and `secp384r1mlkem1024`, negotiated or verified | as `PQ_HIGH` |
+| `mac` | `key_256`; parameters `active_pepper: named`, `shared_with: none`, `kid: set` | the same | the same |
+| `bearer_secret` | `key_256` | the same | the same |
+| `commitment` | `hash_384` | the same | the same |
+| `password_hash` | `memory_hard` | the same | the same |
+
+The `mac` parameters are facts a property cannot carry: the active pepper of a ring is named, a
+secret serves one purpose only, and an HMAC token issuer names its key
+([authn](../integrations/authn.md#crypto-evidence)). A record that reports one of them with
+another value fails with `parameter_mismatch`; a record that does not report it, such as a MAC
+with no pepper, is not judged on it. `CryptoRequirement(required_parameters=...)` asks for any
+reported parameter the same way.
+
+**Adopt one in report mode first.** `PQ_STANDARD.reporting()` is the same policy in `report`
+mode, under the same name. It logs every finding that enforcing would refuse and refuses
+nothing:
+
+```python
+from forze.application.contracts.crypto import PQ_STANDARD
+from forze.application.execution import CryptoDepsModule
+
+crypto = CryptoDepsModule(
+    kms=kms,
+    directory=directory,
+    required_crypto=PQ_STANDARD.reporting(),  # PQ_STANDARD once the log is clean
+)
+```
+
+Fix what it names, exempt what you accept with the reason, then pass `PQ_STANDARD` itself. The
+path is `COMPATIBLE`, then `PQ_STANDARD.reporting()`, then `PQ_STANDARD`.
+
+A purpose that no component reports reads `unknown` under a strict preset, and enforcing
+refuses it as `crypto:<requirement>` until the component reports or an `Exempt` names the
+target. In this release only `kem` reads `not_applicable` when nothing reports it, since no
+forze component uses it. A deployment over a keyring and local keys sees eight such targets
+under `PQ_STANDARD`: `aead_storage.plaintext`, `bearer_secret`, `commitment`, `deterministic`
+(with no deterministic root), `mac`, `password_hash`, `signature` and `transport.kex`. A
+component that reports a purpose turns its target into one finding per record:
+`AuthnDepsModule` reports `bearer_secret`, `mac` and `password_hash`. A TLS leg records the
+group it negotiated only once it connects, after the registry froze, so `transport.kex` reads
+`unknown` at boot.
+
+A policy of your own works the same way. Write the requirements you need into a `CryptoPolicy`
+in `report` mode, fix or exempt what it finds, then set `mode="enforce"`:
 
 ```python
 from forze.application.contracts.crypto import (

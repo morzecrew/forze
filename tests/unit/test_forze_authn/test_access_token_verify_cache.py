@@ -18,6 +18,7 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric import ec
 
 from forze.application.contracts.authn import AccessTokenCredentials
+from forze.base.crypto.mldsa import MlDsaSigningKey
 from forze.base.exceptions import CoreException
 from forze.base.primitives import bind_time_source
 from forze_identity.authn import ForzeJwtTokenVerifier
@@ -26,7 +27,9 @@ from forze_identity.authn.services import (
     AccessTokenService,
     Hs256Signer,
     LocalAsymmetricSigner,
+    MlDsaSigner,
 )
+from forze_identity.authn.services import access_token as access_token_module
 
 pytestmark = pytest.mark.unit
 
@@ -252,6 +255,77 @@ async def test_a_changed_key_misses_and_refuses(clock: _Clock, decodes: list[str
 
     await _expect("invalid_access_token", svc, token)
     assert len(decodes) == 2
+
+
+@pytest.fixture
+def ml_dsa_verifies(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Every token the ML-DSA path checks — one per signature verification."""
+
+    calls: list[str] = []
+    real = access_token_module._verify_ml_dsa  # pyright: ignore[reportPrivateUsage]
+
+    def counting(token: str, *args: Any, **kwargs: Any) -> Any:
+        calls.append(token)
+        return real(token, *args, **kwargs)
+
+    monkeypatch.setattr(access_token_module, "_verify_ml_dsa", counting)
+    return calls
+
+
+def _ml_dsa(seed: bytes) -> MlDsaSigner:
+    return MlDsaSigner(signing_key=MlDsaSigningKey.from_seed("ml-dsa-65", seed), kid="m1")
+
+
+async def test_an_ml_dsa_token_is_verified_once(clock: _Clock, ml_dsa_verifies: list[str]) -> None:
+    svc = _svc(_ml_dsa(bytes(32)))
+    token = await svc.issue_token(principal_id=uuid4())
+
+    assert await svc.verify_token(token) == await svc.verify_token(token)
+    assert ml_dsa_verifies == [token]
+
+
+async def test_an_ml_dsa_hit_still_expires(clock: _Clock, ml_dsa_verifies: list[str]) -> None:
+    svc = _svc(
+        _ml_dsa(bytes(32)), expires_in=timedelta(seconds=60), verify_cache_ttl=timedelta(minutes=5)
+    )
+    token = await svc.issue_token(principal_id=uuid4())
+    await svc.verify_token(token)
+
+    clock.advance(69)
+    await svc.verify_token(token)
+    clock.advance(1)
+    await _expect("access_token_expired", svc, token)
+
+    assert ml_dsa_verifies == [token], "every verdict after the first came from the cache"
+
+
+async def test_a_changed_ml_dsa_key_under_the_same_kid_misses_and_refuses(
+    clock: _Clock, ml_dsa_verifies: list[str]
+) -> None:
+    @attrs.define(slots=True)
+    class _Rotating:
+        current: MlDsaSigner
+        kid: str = "m1"
+        algorithm: str = "ML-DSA-65"
+
+        async def sign(self, signing_input: bytes) -> bytes:
+            return await self.current.sign(signing_input)
+
+        async def verification_key(self) -> Any:
+            return await self.current.verification_key()
+
+        async def public_jwk(self) -> dict[str, Any] | None:
+            return None
+
+    signer = _Rotating(current=_ml_dsa(bytes(32)))
+    svc = _svc(signer)
+    token = await svc.issue_token(principal_id=uuid4())
+    await svc.verify_token(token)
+
+    signer.current = _ml_dsa(bytes(range(32)))
+
+    await _expect("invalid_access_token", svc, token)
+    assert ml_dsa_verifies == [token, token]
 
 
 async def test_a_changed_algorithm_misses(clock: _Clock, decodes: list[str]) -> None:
