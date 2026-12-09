@@ -163,6 +163,26 @@ def _refuse_unbound_requirements(store: ProviderStore) -> None:
 # ....................... #
 
 
+def _contributors(
+    modules: Iterable[DepsModule], store: ProviderStore
+) -> tuple[LifecycleContributor, ...]:
+    """The modules that contribute startup steps and checks, then each registered provider that
+    does, for wiring passed as built ``Deps``, which no module carries to the freeze. An object
+    that is both, or is registered more than once, counts once."""
+
+    found: list[LifecycleContributor] = [
+        module for module in modules if isinstance(module, LifecycleContributor)
+    ]
+
+    for _, _, provider in store.providers():
+        if _declares(provider, LifecycleContributor, "startup_expectations") and all(
+            provider is not held for held in found
+        ):
+            found.append(cast(LifecycleContributor, provider))
+
+    return tuple(found)
+
+
 def _provider_findings(store: ProviderStore) -> Iterator[WiringFinding]:
     """The posture findings registered providers report, for wiring passed as built ``Deps``,
     which no module carries to the freeze."""
@@ -526,10 +546,6 @@ class DepsRegistry:
             if isinstance(module, PostureAware)
             for finding in module.posture_findings()
         )
-        contributors = tuple(
-            module for module in self.modules if isinstance(module, LifecycleContributor)
-        )
-
         for i, module in enumerate(self.modules, 1):
             module_deps = module()
             _logger.trace(
@@ -553,6 +569,7 @@ class DepsRegistry:
             store = ProviderStore.merge(*(d.store for d in built))
 
         _refuse_unbound_requirements(store)
+        contributors = _contributors(self.modules, store)
         crypto_assessment, crypto_findings = _assess_crypto(self.modules, store)
         # A module and the providers it registered may report one finding; keep the first,
         # unexemptable if any copy is, so an exemptable copy reported earlier cannot lift it.

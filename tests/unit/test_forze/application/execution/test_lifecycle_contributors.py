@@ -14,6 +14,7 @@ import attrs
 import pytest
 from pydantic import BaseModel
 
+from forze.application.contracts.deps import DepKey
 from forze.application.contracts.execution import LifecycleStep
 from forze.application.contracts.inventory import FrozenSpecRegistry, SpecRegistry
 from forze.application.execution import (
@@ -76,6 +77,17 @@ class _Contributor:
         )
 
 
+@attrs.define(slots=True, frozen=True, kw_only=True)
+class _RegistersItself(_Contributor):
+    """A deps module that registers itself as a provider too."""
+
+    def __call__(self) -> Deps:
+        return Deps.plain({_CHECKS: self})
+
+
+_CHECKS = DepKey[object]("test.checks")
+
+
 def _step(step_id: str, **kwargs: Any) -> LifecycleStep:
     return LifecycleStep(id=step_id, **kwargs)
 
@@ -91,8 +103,22 @@ class TestContributedSteps:
 
         assert frozen.lifecycle_contributors == (contributor,)
 
-    def test_built_deps_carry_none(self) -> None:
-        frozen = DepsRegistry().with_deps(_Contributor()()).freeze()
+    def test_built_deps_carry_the_providers_that_contribute(self) -> None:
+        provider = _Contributor()
+
+        frozen = DepsRegistry().with_deps(Deps.plain({_CHECKS: provider})).freeze()
+
+        assert frozen.lifecycle_contributors == (provider,)
+
+    def test_a_module_that_registers_itself_contributes_once(self) -> None:
+        module = _RegistersItself()
+
+        frozen = DepsRegistry.from_modules(module).freeze()
+
+        assert frozen.lifecycle_contributors == (module,)
+
+    def test_a_contributor_class_registered_as_a_factory_contributes_nothing(self) -> None:
+        frozen = DepsRegistry().with_deps(Deps.plain({_CHECKS: _Contributor})).freeze()
 
         assert frozen.lifecycle_contributors == ()
 
@@ -137,6 +163,13 @@ class TestExpectationsNoStepCovers:
         assert "check:b: not checked" in caught.value.summary
         # The refusal says how to accept one, not only how to fix the settings.
         assert "exempt it by its target with Exempt(target=..., reason=...)" in caught.value.summary
+
+    def test_production_refuses_what_a_provider_in_built_deps_expects(self) -> None:
+        with pytest.raises(CoreException) as caught:
+            build_runtime(deps=Deps.plain({_CHECKS: _Contributor()}), posture=_posture())
+
+        assert caught.value.code == POSTURE_REFUSED
+        assert "check:a: not checked" in caught.value.summary
 
     def test_a_covering_step_meets_its_target_and_only_that_one(self) -> None:
         covering = _step("check", covers=frozenset({"check:a"}))
