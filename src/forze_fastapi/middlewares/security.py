@@ -19,6 +19,7 @@ from forze.application.execution.context import (
 from forze.base.exceptions import CoreException, ExceptionKind, exc
 from forze.base.validators import require_bool_flags
 
+from .._converters import str_frozenset
 from ..exceptions import build_core_exception_response
 from ..security import AuthnRequirement, resolve_authn_ingress, resolve_tenant_identity
 from ..security.resolvers import COOKIE_CSRF_SCOPE_KEY, cookie_csrf_gates
@@ -71,7 +72,7 @@ class SecurityContextMiddleware:
     """
 
     anonymous_paths: frozenset[str] = attrs.field(
-        default=frozenset(), kw_only=True, converter=frozenset
+        default=frozenset(), kw_only=True, converter=str_frozenset
     )
     """Exact request paths where a missing or failing credential binds no identity instead of
     401ing.
@@ -102,7 +103,7 @@ class SecurityContextMiddleware:
     middleware on the parent application sees no mount: list full paths there."""
 
     allowed_websocket_paths: frozenset[str] = attrs.field(
-        default=frozenset(), kw_only=True, converter=frozenset
+        default=frozenset(), kw_only=True, converter=str_frozenset
     )
     """Exact paths whose websocket scopes pass through (governed routes only).
 
@@ -115,7 +116,7 @@ class SecurityContextMiddleware:
     """
 
     bypass_paths: frozenset[str] = attrs.field(
-        default=frozenset(), kw_only=True, converter=frozenset
+        default=frozenset(), kw_only=True, converter=str_frozenset
     )
     """Exact HTTP paths this middleware does not run for.
 
