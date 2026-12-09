@@ -22,10 +22,11 @@ pytest.importorskip("fastapi")
 from cryptography.hazmat.primitives.asymmetric import ec
 from fastapi import Response
 
+from forze.base.crypto.mldsa import MlDsaSigningKey
 from forze.base.exceptions import CoreException, ExceptionKind
 from forze_fastapi.security import AuthnCookieCarrier
 from forze_fastapi.security.cookies import MAX_COOKIE_BYTES
-from forze_identity.authn.services import AccessTokenService, LocalAsymmetricSigner
+from forze_identity.authn.services import AccessTokenService, LocalAsymmetricSigner, MlDsaSigner
 from forze_kits.aggregates.authn import AuthnTokenResponseDTO
 
 pytestmark = pytest.mark.unit
@@ -153,6 +154,15 @@ class TestAccessCookieSuite:
     def test_an_ml_dsa_44_token_fits_the_size_limit_and_is_still_refused(self) -> None:
         token = _ml_dsa("ML-DSA-44")
         assert len("forze_access") + len(token) <= MAX_COOKIE_BYTES
+
+        error = _refusal(AuthnCookieCarrier(secure=False), AuthnTokenResponseDTO(access_token=token))
+
+        assert error.code == "authn_cookie_suite_refused"
+
+    @pytest.mark.parametrize("parameter_set", ["ml-dsa-44", "ml-dsa-65"])
+    async def test_a_token_ml_dsa_signer_issued_is_refused(self, parameter_set: Any) -> None:
+        signer = MlDsaSigner(signing_key=MlDsaSigningKey.generate(parameter_set), kid="m1")
+        token = await AccessTokenService(signer=signer).issue_token(principal_id=uuid4())
 
         error = _refusal(AuthnCookieCarrier(secure=False), AuthnTokenResponseDTO(access_token=token))
 

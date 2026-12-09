@@ -73,11 +73,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **`CryptoDepsModule(security_floor=N)` refuses a rollback to an older crypto policy.** Building the module raises `configuration` (`core.crypto.policy_below_floor`) when `required_crypto`'s `epoch` is below the floor, no policy counting as `0`, in every environment; no `Exempt` lifts it. Set the floor from configuration a rollback does not revert. The default `0` refuses nothing.
 
+- **`MlDsaSigner` signs machine clients' access tokens with ML-DSA** (implements FIPS 204) in RFC 9964's JOSE form, from an `MlDsaSigningKey` and a required `kid`. `jwks_document` publishes its `AKP` key beside classical ones, lists a key given twice once, and refuses two different keys under one `kid` (**behaviour change**). Browsers keep classical tokens: the cookie carrier refuses ML-DSA.
+
 ### Changed
 
 - **A production posture refuses crypto test doubles as `crypto:synthetic:<component>`, and custom or seeded entropy at boot.** **Breaking:** exempt `crypto:synthetic:crypto.kms.mock` and `crypto:synthetic:crypto.deterministic` in place of `key_management:mock` and `deterministic_cipher:mock`.
 
-- **Every access token is parsed strictly before its signature is checked.** A token that is not ASCII is refused, as is one over `AccessTokenConfig.max_token_bytes` (8,192), with a padded segment, a repeated JSON member or a header member besides `alg`, `typ` and `kid`. **Breaking** for such tokens minted outside forze.
+- **Every access token is parsed strictly before its signature is checked.** A token that is not ASCII is refused, as is one over `AccessTokenConfig.max_token_bytes` (8,192), with a padded segment, a repeated JSON member or a header member besides `alg`, `typ` and `kid`. **Breaking** for such tokens minted outside forze. Forze's own issuer refuses, as a configuration error, to issue a token over the cap.
 
 - **An access token with an unknown `kid` gets the message every invalid token gets,** "Invalid access token" rather than "Unknown signing key", and counts as a failed verify in `SigningStats`. The code stays `invalid_access_token`.
 
