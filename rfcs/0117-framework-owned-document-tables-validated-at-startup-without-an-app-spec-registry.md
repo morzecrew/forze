@@ -6,8 +6,10 @@
 - **Scope:** A core protocol through which a deps module names the framework-owned specs
   it resolves. The deps registry collects them when it freezes, into a **validation-only
   catalogue** that the runtime hands to lifecycle contributors beside the application's own
-  spec registry. `PostgresDepsModule` then validates every bound framework document route at
-  startup, whether or not the application declares an inventory.
+  spec registry. `PostgresDepsModule` then validates every bound framework document route
+  that startup can check, whether or not the application declares an inventory. A route
+  behind a partitioned introspector, or whose relation is resolved per request, stays a
+  finding as today (§5.5).
   - **Touched:** `forze.application.execution` (the new protocol, `DepsRegistry.freeze`,
     `FrozenDepsRegistry`, `ExecutionRuntime`, `LifecycleContributor`); `forze_postgres`
     (its deps module's startup step and findings); `forze_identity` (`AuthnDepsModule`,
@@ -191,8 +193,9 @@ Verified against `main`.
 
 **Goals**
 
-- Validate every bound framework document route on Postgres at startup by default, with no
-  application spec registry and no inventory reconciliation.
+- Validate every bound framework document route on Postgres that startup can check, by
+  default, with no application spec registry and no inventory reconciliation. Partitioned
+  and per-request routes stay findings, as today.
 - Keep the knowledge of which specs are framework-owned in the package that ships them,
   reached through a core contract, never through an import from the backend.
 - Narrow the "no spec registry" finding to the routes that still need the application's
