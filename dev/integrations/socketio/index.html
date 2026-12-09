@@ -7961,6 +7961,7 @@ URL from a <code>RedisSettings.dsn</code>; this package cannot import <code>forz
 </table>
 <h2 id="notes">Notes<a class="headerlink" href="#notes" title="Permanent link">&para;</a></h2>
 <ul>
+<li><strong>Transport floor.</strong> The Redis backplane is judged from its URL each time it connects; <a href="../../running-in-prod/transport-security/#socketio-backplane">Socket.IO backplane</a> lists what passes.</li>
 <li>The registry must be <strong>frozen</strong> (<code>OperationRegistry(...).freeze()</code>), same as
   any transport.</li>
 <li><code>operation_resolver</code> is the registry's own <code>resolve</code> — its signature is

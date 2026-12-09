@@ -7351,7 +7351,7 @@ traffic must leave through an egress proxy, name it in the factory.</p>
 <p>The factory runs when the client opens, once. A client that cannot be built, as
 for a base URL with no valid port, closes the transport it was given. So does an
 <code>initialize</code> on a client already open, which keeps the transport it holds.</p>
-<p>Each endpoint leg meets the <a href="../../running-in-prod/transport-security/#http-identity-providers-and-served-models">transport floor</a>
+<p>Each endpoint leg is judged by the <a href="../../running-in-prod/transport-security/#http-identity-providers-and-served-models">transport floor</a>
 before the client opens. An <code>https</code> endpoint over a factory's transport is undetermined there,
 since forze did not build that transport.</p>
 <p><code>model_name</code> accepts a static name or a <code>(tenant_id) -&gt; name</code> resolver for
@@ -7753,7 +7753,9 @@ TF-Serving / sklearn container convention. Credentials default to the botocore
 chain; <code>endpoint_name</code> is per-tenant capable like <code>model_name</code> above.</p>
 <p>The endpoint's certificate must name its host and chain to botocore's CA bundle, or to
 the file <code>AWS_CA_BUNDLE</code> names, directly and through an <code>HTTPS_PROXY</code> alike. A
-<code>config</code> that is an <code>aiobotocore</code> <code>AioConfig</code> naming its own <code>http_session_cls</code> keeps it.</p>
+<code>config</code> that is an <code>aiobotocore</code> <code>AioConfig</code> naming its own <code>http_session_cls</code> keeps it.
+Each client and tenant client is judged by the
+<a href="../../running-in-prod/transport-security/#s3-sqs-and-sagemaker">transport floor</a> before it opens.</p>
 <h2 id="settings">Settings<a class="headerlink" href="#settings" title="Permanent link">&para;</a></h2>
 <p><code>InferenceHttpSettings</code> holds the model endpoint, default headers and a bearer token
 (merged into <code>Authorization</code> unless the headers already carry one); <code>SageMakerSettings</code>

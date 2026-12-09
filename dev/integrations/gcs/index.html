@@ -7198,6 +7198,7 @@ ranged downloads are what the generated
 serves by default.</p>
 <h2 id="notes">Notes<a class="headerlink" href="#notes" title="Permanent link">&para;</a></h2>
 <ul>
+<li><strong>Transport floor.</strong> Each client and tenant client is judged from its API root before it connects; <a href="../../running-in-prod/transport-security/#google-cloud-storage">Google Cloud Storage</a> lists what passes.</li>
 <li><strong>You provision buckets, IAM, and lifecycle rules.</strong> Forze only does
   query/command (with content-type detection).</li>
 <li>Credentials default to Application Default Credentials; pass <code>service_file</code> for

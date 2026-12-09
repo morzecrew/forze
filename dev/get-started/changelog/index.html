@@ -12225,6 +12225,15 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 <p><strong><abbr title="Key Management Service">KMS</abbr> and Vault legs meet the transport floor.</strong> AWS, GCP and Yandex Cloud <abbr title="Key Management Service">KMS</abbr> clients and Vault's are judged before they connect, from the endpoint, the emulator setting or <code>verify</code>. A plaintext emulator off loopback is a finding. Vault takes a policy CA file where <code>verify</code> is <code>True</code>; none takes a TLS 1.3 floor.</p>
 </li>
 <li>
+<p><strong>RabbitMQ and Kafka legs meet the transport floor.</strong> Clients, tenant clients and each new Kafka consumer are judged before they connect, from the <code>amqps</code> URL and <code>no_verify_ssl</code>, or from <code>security_protocol</code>. A policy <code>ca_file</code> or TLS 1.3 floor builds the context they run on, unless an AMQP URL sets its own TLS options.</p>
+</li>
+<li>
+<p><strong>S3, SQS and SageMaker legs meet the transport floor.</strong> Clients, tenant clients, a storage's own client and each client a <code>DeferredS3Client</code> builds are judged from the endpoint, its proxy and botocore's <code>verify</code>; an empty <code>AWS_CA_BUNDLE</code> turns verification off. No policy context reaches aiobotocore, so a TLS 1.3 floor is a finding.</p>
+</li>
+<li>
+<p><strong>GCS and the Socket.IO Redis backplane meet the transport floor.</strong> A GCS client runs on an HTTP session built on the policy's context where the policy asks for one. The backplane is judged each time it connects; the realtime gateway step binds the runtime's guard, so a refused backplane stops the boot.</p>
+</li>
+<li>
 <p><strong>Each transport leg reports its key-exchange group, in report mode.</strong> With a posture and <code>CryptoDepsModule(required_crypto=...)</code>, the runtime records one <code>transport</code> record per leg target in the evidence ledger and renews it. On Python 3.15 with OpenSSL 3.5, an HTTP, identity provider or served-model leg is probed with one handshake held to hybrid groups, writing nothing, and each new <code>HttpClient</code> connection reports its group. Other legs read <code>unknown</code>. Nothing is refused.</p>
 </li>
 <li>
@@ -12343,6 +12352,9 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 </li>
 <li>
 <p><strong>A cursor token with a non-ASCII character is refused as an invalid cursor token,</strong> a 422, where a signed one used to fail with a 500.</p>
+</li>
+<li>
+<p><strong>A <code>GCSClient.initialize</code> that fails takes no <code>service_file_owned</code> key file over;</strong> the file stays the caller's, so a later call cannot leave it behind.</p>
 </li>
 </ul>
 <h3 id="security">Security<a class="headerlink" href="#security" title="Permanent link">&para;</a></h3>

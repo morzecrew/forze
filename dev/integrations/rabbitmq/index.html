@@ -7204,6 +7204,7 @@ that can switch one off is a durability bug waiting for a deploy. See
 </table>
 <h2 id="notes">Notes<a class="headerlink" href="#notes" title="Permanent link">&para;</a></h2>
 <ul>
+<li><strong>Transport floor.</strong> Each client and tenant client is judged from its URL's scheme and TLS options before it connects; <a href="../../running-in-prod/transport-security/#rabbitmq">RabbitMQ</a> lists what passes.</li>
 <li><strong>At-least-once</strong> — the broker can redeliver, so make consumers idempotent and
   ack only after success. Defaults favour durability: durable queues, persistent
   messages, publisher confirms; <code>prefetch_count</code> is the consumer backpressure

@@ -7477,6 +7477,7 @@ refuses any route below it, fail-closed — the same
 other integration.</p>
 <h2 id="notes">Notes<a class="headerlink" href="#notes" title="Permanent link">&para;</a></h2>
 <ul>
+<li><strong>Transport floor.</strong> Each client, tenant client and consumer is judged from <code>security_protocol</code> before it connects; <a href="../../running-in-prod/transport-security/#kafka">Kafka</a> lists what passes.</li>
 <li><strong>Ordering is per partition.</strong> Same key, same partition, in order; across
   keys and partitions there is no global order — design consumers accordingly.</li>
 <li><strong>Provision topics deliberately.</strong> <code>ensure_topic</code> is available (and
