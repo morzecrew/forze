@@ -839,3 +839,7 @@ _._ssl  # unused attribute (src/forze_s3/kernel/client/http_session.py:53) — a
 _._ssl  # unused attribute (src/forze_sqs/kernel/client/http_session.py:53) — aiohttp reads it to open an HTTPS proxy's TLS
 _._ssl  # unused attribute (src/forze_kms/aws/kernel/client/http_session.py:53) — aiohttp reads it to open an HTTPS proxy's TLS
 _._ssl  # unused attribute (src/forze_inference/sagemaker/kernel/http_session.py:53) — aiohttp reads it to open an HTTPS proxy's TLS
+_.from_spki  # unused method (src/forze/application/contracts/crypto/signing.py:153) — public API, called by applications building a keyset from an SPKI public key
+_.unlocked  # unused method (src/forze_kms/local/adapters/signer.py:111) — public API, called by applications unlocking a signer
+sign_payload  # unused function (src/forze/application/integrations/crypto/signing.py:260) — public API, called by applications and signed formats
+SignatureVerifier  # unused class (src/forze/application/integrations/crypto/signing.py:164) — public API, built by applications and signed formats

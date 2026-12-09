@@ -75,6 +75,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **`MlDsaSigner` signs machine clients' access tokens with ML-DSA** (implements FIPS 204) in RFC 9964's JOSE form, from an `MlDsaSigningKey` and a required `kid`. `jwks_document` publishes its `AKP` key beside classical ones, lists a key given twice once, and refuses two different keys under one `kid` (**behaviour change**). Browsers keep classical tokens: the cookie carrier refuses ML-DSA.
 
+- **Digital signatures checked against a keyset and an AND policy.** `sign_payload` and `SignatureVerifier` sign and verify a domain-framed payload with `fzsig1/ml-dsa-65`, `fzsig1/ml-dsa-87` or `fzsig1/ed25519`; a policy needs one signature per family, from distinct keys. The keyset, policy and port types live in `forze.application.contracts.crypto.signing`. `forze_kms.local` adds `PrivateKeyFile`, a passphrase-sealed signing-key file, and `LocalSigner`. New codes: `signature_domain_invalid`, `signer_refused`, `key_file_purpose_mismatch`, `private_key_exists`, `private_key_unknown`.
+
 ### Changed
 
 - **A production posture refuses crypto test doubles as `crypto:synthetic:<component>`, and custom or seeded entropy at boot.** **Breaking:** exempt `crypto:synthetic:crypto.kms.mock` and `crypto:synthetic:crypto.deterministic` in place of `key_management:mock` and `deterministic_cipher:mock`.
