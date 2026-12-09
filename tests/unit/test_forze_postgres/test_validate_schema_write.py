@@ -9,6 +9,7 @@ from uuid import UUID
 import pytest
 from pydantic import BaseModel, computed_field
 
+from forze.application.contracts.document import DocumentIndex
 from forze.application.contracts.guarantees import Reference, UniqueTogether
 from forze.application.contracts.tenancy import TENANT_ID_FIELD
 from forze.base.exceptions import CoreException
@@ -57,6 +58,7 @@ async def test_validate_write_and_history_relations() -> None:
         "name": _col("name"),
         "rev": PostgresType(base="int4", is_array=False, not_null=True),
     }
+
     async def _types(*, schema: str, relation: str) -> dict[str, PostgresType]:
         if relation == "write_tbl":
             return write_cols
@@ -363,6 +365,159 @@ async def test_the_suggestion_carries_skip_null_and_holds_commit() -> None:
     assert len(reported) == 1
     assert "skip_null=True" in reported[0]
     assert 'holds="commit"' in reported[0]
+
+
+# ....................... #
+
+
+class _Binding(BaseModel):
+    id: str
+    principal_id: str
+    role_id: str
+    scope_tenant_id: str | None = None
+    label: str = ""
+
+
+_BINDING_KEY = DocumentIndex(fields=("principal_id", "role_id", "scope_tenant_id"), unique=True)
+
+
+def _unique(*columns: str, **kwargs: Any) -> UniqueIndexInfo:
+    return UniqueIndexInfo(
+        columns=frozenset(columns),
+        predicate=kwargs.pop("predicate", None),
+        nulls_not_distinct=kwargs.pop("nulls_not_distinct", False),
+        name=kwargs.pop("name", "pair"),
+        **kwargs,
+    )
+
+
+async def _narrowing(*indexes: UniqueIndexInfo, **kwargs: Any) -> list[str]:
+    """The warnings for a framework-owned spec (``warn_undeclared=False``) over a table that
+    holds *indexes*."""
+
+    intro = MagicMock(spec=PostgresIntrospector)
+    intro.get_primary_key_columns = AsyncMock(return_value=["id"])
+    columns = {name: _col(name) for name in ("id", "principal_id", "role_id", "label")}
+    columns["scope_tenant_id"] = _nullable()
+
+    if kwargs.get("tenant_aware"):
+        columns[TENANT_ID_FIELD] = PostgresType(base="uuid", is_array=False, not_null=True)
+
+    intro.get_column_types = AsyncMock(return_value=columns)
+    intro.unique_indexes = AsyncMock(return_value=indexes)
+    intro.exclusion_constraints = AsyncMock(return_value=())
+    kwargs.setdefault("warn_undeclared", False)
+    kwargs.setdefault("required_indexes", (_BINDING_KEY,))
+    spec = PostgresDocumentSchemaSpec(
+        name="bindings",
+        read_model=_Binding,
+        read_relation=("public", "t"),
+        write_domain_model=_Binding,
+        write_create_model=_Binding,
+        write_relation=("public", "t"),
+        **kwargs,
+    )
+
+    with patch("forze_postgres.kernel.catalog.validation.validate_schema.logger") as log:
+        await validate_postgres_document_schemas(intro, [spec])
+
+    return [call.args[0] % call.args[1:] for call in log.warning.call_args_list]
+
+
+@pytest.mark.asyncio
+async def test_a_unique_index_over_part_of_a_declared_key_is_reported_on_a_framework_spec() -> None:
+    # The pair index from before the scope column: one role per principal across every scope.
+    reported = await _narrowing(_unique("principal_id", "role_id"))
+
+    assert reported == [
+        "Postgres schema validation for document 'bindings': unique index pair on public.t is "
+        "over (principal_id, role_id), part of the unique key (principal_id, role_id, "
+        "scope_tenant_id) the spec declares, so it refuses rows that differ only in "
+        "(scope_tenant_id), which that key allows. Drop it once the key's own index exists."
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("index", "reported"),
+    [
+        # The column order is not a prefix question: uniqueness holds over the set.
+        (_unique("role_id", "principal_id"), True),
+        (_unique("scope_tenant_id"), True),
+        # How the narrower index compares nulls gives back none of the rows it refuses.
+        (_unique("principal_id", "role_id", nulls_not_distinct=True), True),
+        # A predicate that names no dropped column cannot hold it to one value.
+        (_unique("principal_id", "role_id", predicate="(label <> 'scope_tenant_id')"), True),
+        # One that names it may: deciding whether it does is the database's job.
+        (_unique("principal_id", "role_id", predicate="(scope_tenant_id IS NULL)"), False),
+        # The key itself, whatever its nulls, is not narrower; a wider index refuses less.
+        (_unique("principal_id", "role_id", "scope_tenant_id"), False),
+        (_unique("principal_id", "role_id", "scope_tenant_id", "label"), False),
+        # Not over part of a declared key: as undeclared as before, and as unreported.
+        (_unique("label"), False),
+        (_unique("role_id", "label"), False),
+    ],
+)
+async def test_only_a_unique_index_over_part_of_a_declared_key_is_reported(
+    index: UniqueIndexInfo, reported: bool
+) -> None:
+    assert bool(await _narrowing(index)) is reported
+
+
+@pytest.mark.asyncio
+async def test_a_one_column_key_has_no_narrower_index() -> None:
+    one_column = (DocumentIndex(fields=("label",), unique=True),)
+
+    assert (
+        await _narrowing(_unique("label", nulls_not_distinct=True), required_indexes=one_column)
+        == []
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_key_narrows_by_a_guarantee_or_a_conflict_target_as_by_a_required_index() -> None:
+    guarantee = (UniqueTogether(fields=("principal_id", "role_id", "label")),)
+    by_guarantee = await _narrowing(
+        _unique("principal_id", "role_id", "label"),
+        _unique("principal_id", name="lone"),
+        required_indexes=(),
+        guarantees=guarantee,
+    )
+    by_target = await _narrowing(
+        _unique("principal_id", "role_id"),
+        required_indexes=(),
+        conflict_target=("principal_id", "role_id", "label"),
+    )
+
+    assert len(by_guarantee) == 1
+    assert "unique index lone on" in by_guarantee[0]
+    assert len(by_target) == 1
+
+
+@pytest.mark.asyncio
+async def test_another_declared_key_inside_the_index_leaves_nothing_narrowed() -> None:
+    keys = (_BINDING_KEY, DocumentIndex(fields=("principal_id",), unique=True))
+
+    assert await _narrowing(_unique("principal_id", "role_id"), required_indexes=keys) == []
+
+
+@pytest.mark.asyncio
+async def test_a_tenant_aware_key_is_kept_per_tenant() -> None:
+    # Over the tenant column and part of the key: one row per tenant where the key allows more.
+    reported = await _narrowing(
+        _unique(TENANT_ID_FIELD, "principal_id", "role_id"), tenant_aware=True
+    )
+
+    assert len(reported) == 1
+    assert f"({TENANT_ID_FIELD}, principal_id, role_id, scope_tenant_id)" in reported[0]
+
+
+@pytest.mark.asyncio
+async def test_an_app_spec_hears_the_narrowing_rather_than_a_declaration_hint() -> None:
+    reported = await _narrowing(_unique("principal_id", "role_id"), warn_undeclared=True)
+
+    assert len(reported) == 1
+    assert "part of the unique key" in reported[0]
 
 
 # ....................... #

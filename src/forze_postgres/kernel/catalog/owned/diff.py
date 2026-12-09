@@ -538,33 +538,103 @@ def _conflicting_uniques(
             headline = (
                 f"the unique index {name} on {describe_keys(target.keys)} of {table} {reason}."
             )
-
-            # A foreign key's conindid names the index too, but the constraint lives on the
-            # referencing table: there is nothing here to drop until that key goes.
-            if found.referenced_by_foreign_key:
-                refusals.append(
-                    _refusal(
-                        headline,
-                        "It breaks the adapter's writes, and foreign keys depend on it: drop "
-                        "them first, then the index, once forze's index exists.",
-                        finding="conflict_target",
-                    )
-                )
-                continue
-
-            drop = (
-                f"ALTER TABLE {table} DROP CONSTRAINT {name};"
-                if found.owns_constraint
-                else f"DROP INDEX CONCURRENTLY {qualified(found.schema, found.name)};"
-            )
             refusals.append(
-                _refusal(
+                _unique_drop(
+                    table,
+                    found,
                     headline,
-                    "It breaks the adapter's writes; drop it once forze's index exists.",
-                    commented=(drop,),
+                    "It breaks the adapter's writes",
                     finding="conflict_target",
                 )
             )
+
+    return refusals
+
+
+def _unique_drop(
+    table: str,
+    found: IndexShapeInfo,
+    headline: str,
+    why: str,
+    *,
+    finding: str,
+) -> Block:
+    """A refusal for the unique index *found*, with the statement that drops it commented."""
+
+    # A foreign key's conindid names the index too, but the constraint lives on the
+    # referencing table: there is nothing here to drop until that key goes.
+    if found.referenced_by_foreign_key:
+        return _refusal(
+            headline,
+            f"{why}, and foreign keys depend on it: drop them first, then the index, once "
+            "forze's index exists.",
+            finding=finding,
+        )
+
+    drop = (
+        f"ALTER TABLE {table} DROP CONSTRAINT {quote_ident(found.name)};"
+        if found.owns_constraint
+        else f"DROP INDEX CONCURRENTLY {qualified(found.schema, found.name)};"
+    )
+
+    return _refusal(
+        headline, f"{why}; drop it once forze's index exists.", commented=(drop,), finding=finding
+    )
+
+
+def _narrowing_uniques(relation: BoundOwnedRelation, catalog: CatalogRelation) -> list[Block]:
+    """Refusals for every unique index over part of a declared unique key, the primary key
+    included: it refuses rows that differ only in the rest, which the key allows.
+
+    Reported on every owned table, though undeclared indexes are otherwise the application's:
+    this one breaks writes forze makes, and is most likely what an earlier, narrower key left
+    behind. Left in place all the same, as it may be the application's own. Not reported when
+    another declared key sits inside the index, which then refuses nothing that key does not,
+    nor when its predicate names a column it leaves out, since that predicate may hold the
+    column to one value. An expression is not a declared column. How either side compares nulls
+    does not matter: two rows that hold the same values in the index's keys and different ones
+    in the rest are refused all the same.
+    """
+
+    shape = relation.shape
+    table = qualified(relation.schema, relation.name)
+    targets = [index.keys for index in shape.indexes if index.unique]
+
+    if shape.primary_key:
+        targets.append(shape.primary_key)
+
+    keys = [frozenset(declared_key(key)[0] for key in target) for target in targets]
+    refusals: list[Block] = []
+
+    for found in catalog.indexes:
+        columns = frozenset(tree for tree, _, _ in catalog_keys(found))
+
+        if not found.unique or found.primary or any(key <= columns for key in keys):
+            continue
+
+        named = key_columns(found.predicate) if found.predicate is not None else frozenset()
+
+        for target, key in zip(targets, keys, strict=True):
+            dropped = [part for part in target if declared_key(part)[0] not in columns]
+
+            if not columns < key or any(named & key_columns(part) for part in dropped):
+                continue
+
+            headline = (
+                f"the unique index {quote_ident(found.name)} on {describe_keys(found.keys)} of "
+                f"{table} is narrower than the unique key {describe_keys(target)} forze "
+                f"declares, so it refuses rows that differ only in {describe_keys(dropped)}."
+            )
+            refusals.append(
+                _unique_drop(
+                    table,
+                    found,
+                    headline,
+                    "It may be the application's own, so it is left in place",
+                    finding="narrowing_unique",
+                )
+            )
+            break
 
     return refusals
 
@@ -733,6 +803,7 @@ def diff_relation(
         notes.extend(_missing_default_partition(relation, catalog))
 
     refusals.extend(_conflicting_uniques(relation, catalog))
+    refusals.extend(_narrowing_uniques(relation, catalog))
 
     if not keep_retired:
         drops, retired_refusals, retired_warnings = _retired_indexes(relation, catalog)

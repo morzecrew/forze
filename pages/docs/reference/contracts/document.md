@@ -353,8 +353,14 @@ periods and takes every other overlapping pair.
    the in-memory store accepts writes the database refuses. An index counts as declared only
    when it is the one that keeps a guarantee, so a partial index beside an unfiltered
    declaration is still reported. A spec the framework owns, such as a `forze_identity` one,
-   is not reported at all, even for an index you added yourself, because the application
-   cannot declare anything on it.
+   is otherwise not reported, even for an index you added yourself, because the application
+   cannot declare anything on it. One index is reported for every spec: a unique index over
+   only some of a declared unique key's columns, the key being a `UniqueTogether`, a unique
+   `required_indexes` entry or the `conflict_target`, led by `tenant_id` on a tenant-aware
+   route. It refuses rows that differ only in the other columns, which the key allows, so the
+   warning names the index and the key and says to drop it. It is not reported when another
+   declared key's columns are all in it, nor when its predicate names a column it leaves out,
+   which the predicate may hold to one value.
 3. **Enforcement**, at write time, by the store. A violating write raises `conflict`, from every
    backend and from the in-memory store alike — including across two concurrent transactions,
    which the in-memory store rechecks at commit because a unique index is not snapshot-scoped.

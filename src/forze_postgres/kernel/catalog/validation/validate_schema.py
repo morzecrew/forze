@@ -31,6 +31,7 @@ from forze_postgres.kernel.catalog.introspect import (
     ForeignKeyInfo,
     PostgresIntrospector,
     PostgresType,
+    UniqueIndexInfo,
 )
 from forze_postgres.kernel.gateways.types import PostgresBookkeepingStrategy
 from forze_postgres.kernel.sql.conflict_target import resolve_write_conflict_target
@@ -127,7 +128,8 @@ class PostgresDocumentSchemaSpec:
     warn_undeclared: bool = True
     """Whether a unique index, EXCLUDE constraint or cascading foreign key on the write relation
     that no guarantee declares is reported. Off for a spec the framework owns: the application
-    can declare nothing on it, so the warning would be one it cannot act on."""
+    can declare nothing on it, so the warning would be one it cannot act on. A unique index over
+    part of a declared unique key is reported either way: it refuses rows the spec allows."""
 
     bound_relations: Mapping[str, tuple[str, str]] = attrs.field(factory=dict)
     """The relation of each document the same module binds, by route name: where a declared
@@ -1401,6 +1403,56 @@ async def _require_reference_mechanisms(
 # ....................... #
 
 
+def _unique_keys(spec: PostgresDocumentSchemaSpec) -> list[tuple[str, ...]]:
+    """The unique keys *spec* declares, each over the columns of the index that keeps it, as
+    the schema diff derives them: every uniqueness guarantee and unique required index, led by
+    the tenant column on a tenant-aware spec, and the configured conflict target."""
+
+    fields = [g.fields for g in spec.guarantees if isinstance(g, UniqueTogether)]
+    fields += [index.fields for index in spec.required_indexes if index.unique]
+    keys = [
+        (TENANT_ID_FIELD, *key) if spec.tenant_aware and TENANT_ID_FIELD not in key else key
+        for key in fields
+    ]
+
+    if spec.conflict_target is not None:
+        keys.append(spec.conflict_target)
+
+    return keys
+
+
+def _narrowed_key(
+    index: UniqueIndexInfo,
+    keys: Sequence[tuple[str, ...]],
+) -> tuple[str, ...] | None:
+    """The declared key *index* covers only part of, or ``None``.
+
+    Such an index refuses two rows that differ only in the columns it leaves out, which the key
+    allows. Not when another declared key sits inside the index, which then refuses nothing that
+    key does not; nor when its predicate names a column it leaves out, since that predicate may
+    hold the column to one value, and whether it does is the database's to decide. How either
+    side compares nulls does not matter: two rows that hold the same values in the index's
+    columns and different ones in the rest are refused all the same. Expression indexes never
+    get here, as :meth:`PostgresIntrospector.unique_indexes` skips them.
+    """
+
+    if any(frozenset(key) <= index.columns for key in keys):
+        return None
+
+    for key in keys:
+        if not index.columns < frozenset(key):
+            continue
+
+        if index.predicate is None or not any(
+            _predicate_names(index.predicate, column)
+            for column in key
+            if column not in index.columns
+        ):
+            return key
+
+    return None
+
+
 async def _warn_undeclared_mechanisms(
     introspector: PostgresIntrospector,
     spec: PostgresDocumentSchemaSpec,
@@ -1424,9 +1476,16 @@ async def _warn_undeclared_mechanisms(
     *declared* names the mechanisms the passes above matched to a guarantee, so an index over
     declared columns that keeps something else — partial behind an unfiltered declaration, or
     the reverse — is still reported.
+
+    A unique index over part of a declared unique key is reported even when
+    :attr:`~PostgresDocumentSchemaSpec.warn_undeclared` is off (see :func:`_narrowed_key`): it
+    refuses rows the spec allows, whoever owns the spec, and on a framework-owned table it is
+    most likely one that an earlier, narrower key left behind.
     """
 
-    if not spec.warn_undeclared:
+    keys = _unique_keys(spec)
+
+    if not spec.warn_undeclared and not keys:
         return
 
     schema, table = write_relation
@@ -1436,6 +1495,25 @@ async def _warn_undeclared_mechanisms(
 
     for index in await introspector.unique_indexes(schema=schema, relation=table):
         if index.primary or (identity and identity <= index.columns) or index.name in declared:
+            continue
+
+        if (narrowed := _narrowed_key(index, keys)) is not None:
+            logger.warning(
+                "Postgres schema validation for document %r: unique index %s on %s.%s is over "
+                "(%s), part of the unique key (%s) the spec declares, so it refuses rows that "
+                "differ only in (%s), which that key allows. Drop it once the key's own index "
+                "exists.",
+                spec.name,
+                index.name,
+                schema,
+                table,
+                ", ".join(column for column in narrowed if column in index.columns),
+                ", ".join(narrowed),
+                ", ".join(column for column in narrowed if column not in index.columns),
+            )
+            continue
+
+        if not spec.warn_undeclared:
             continue
 
         # A tenant-aware spec cannot name the tenant column, and need not: its guarantees are
@@ -1473,6 +1551,9 @@ async def _warn_undeclared_mechanisms(
             ", ".join(parts),
             restriction,
         )
+
+    if not spec.warn_undeclared:
+        return
 
     for constraint in await introspector.exclusion_constraints(schema=schema, relation=table):
         if constraint.name in declared:
