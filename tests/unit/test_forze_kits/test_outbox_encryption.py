@@ -10,6 +10,8 @@ from typing import Any
 
 from pydantic import BaseModel
 
+from forze.application.contracts.crypto import PlaintextAcceptance, PlaintextAcceptanceDepKey
+from forze.application.contracts.deps import Deps
 from forze.application.contracts.inbox import InboxSpec
 from forze.application.contracts.outbox import (
     OutboxDestination,
@@ -263,3 +265,53 @@ async def test_a_missing_keyring_aborts_the_pass_instead_of_failing_the_backlog(
         assert state.queues.get("jobs", {}).get("jobs", []) == []
         assert [row.status for row in rows] == [OutboxStatus.PROCESSING] * 2
         assert not any(row.status is OutboxStatus.FAILED for row in rows)
+
+
+# ....................... #
+
+
+def _acceptance(declared: PlaintextAcceptance) -> Any:
+    def module() -> Deps:
+        return Deps.plain({PlaintextAcceptanceDepKey: declared})
+
+    return module
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("encryption", ["at_rest", "end_to_end"])
+async def test_under_reject_a_legacy_plaintext_row_is_poison_and_never_published(
+    encryption: OutboxEncryptionTier,
+) -> None:
+    outbox_spec, queue_spec = _specs(encryption=encryption)
+    runtime = ExecutionRuntime(
+        deps=DepsRegistry.from_modules(
+            MockDepsModule(), _acceptance(PlaintextAcceptance(default="reject"))
+        ).freeze()
+    )
+
+    async with runtime.scope():
+        ctx = runtime.get_context()
+        state = ctx.deps.provide(MockStateDepKey)
+        state.outbox_rows["events"] = [
+            MockOutboxRow(
+                id=uuid4(),
+                outbox_route="events",
+                event_id=uuid4(),
+                event_type="job.requested",
+                payload={"n": 13},  # legacy plaintext, no envelope wrapper
+                status=OutboxStatus.PENDING,
+                tenant_id=None,
+                execution_id=None,
+                correlation_id=None,
+                causation_id=None,
+                occurred_at=utcnow(),
+                created_at=utcnow(),
+                processing_at=None,
+            )
+        ]
+
+        result = await OutboxRelay(outbox_spec=outbox_spec).to_queue(ctx, queue_spec)
+
+        assert result.published == 0
+        assert state.queues.get("jobs", {}).get("jobs", []) == []
+        assert state.outbox_rows["events"][0].status is OutboxStatus.FAILED

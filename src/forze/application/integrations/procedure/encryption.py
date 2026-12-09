@@ -11,8 +11,10 @@ from typing import Any
 import attrs
 
 from forze.application.contracts.crypto import (
+    TOLERATE,
     DeterministicFieldCipherPort,
     FieldCipherPort,
+    PlaintextGate,
 )
 from forze.application.contracts.procedure import PROCEDURE_ENCRYPTION_WIRING_CODE, ProcedureSpec
 from forze.application.contracts.tenancy import TenantIdentity
@@ -32,6 +34,7 @@ def resolve_procedure_codecs_spec(
     keyring: FieldCipherPort | None,
     deterministic: DeterministicFieldCipherPort | None,
     tenant_provider: Callable[[], TenantIdentity | None],
+    accept: PlaintextGate = TOLERATE,
 ) -> ProcedureSpec[Any, Any]:
     """Return *spec* with its params codec wrapped for field encryption, or unchanged.
 
@@ -67,6 +70,7 @@ def resolve_procedure_codecs_spec(
         deterministic=deterministic,
         tenant_provider=tenant_provider,
         reject_plaintext=encryption.reject_plaintext,
+        accept=accept,
     )
 
     return attrs.evolve(spec, params_codec=params_codec)

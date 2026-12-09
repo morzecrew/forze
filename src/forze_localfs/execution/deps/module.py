@@ -4,7 +4,7 @@ from typing import final
 
 import attrs
 
-from forze.application.contracts.crypto import KeyringDepKey
+from forze.application.contracts.crypto import KeyringDepKey, plaintext_gate
 from forze.application.contracts.deps import DepKey
 from forze.application.contracts.execution import LifecycleHook, LifecycleStep
 from forze.application.contracts.resolution import (
@@ -89,6 +89,7 @@ class ConfigurableLocalFsStorage:
             tenant_aware=self.config.tenant_aware,
             tenant_provider=ctx.inv_ctx.get_tenant,
             cipher=ctx.deps.provide(KeyringDepKey) if self.config.encrypt else None,
+            accept=plaintext_gate(ctx.deps, f"storage:{spec.name}"),
         )
 
 

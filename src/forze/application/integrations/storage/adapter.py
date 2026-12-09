@@ -4,16 +4,18 @@ import asyncio
 import builtins
 import mimetypes
 import re
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
-from contextlib import suppress
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Mapping, Sequence
+from contextlib import aclosing, suppress
 from datetime import datetime, timedelta
 from uuid import UUID
 
 import attrs
 
 from forze.application.contracts.crypto import (
+    TOLERATE,
     BytesCipherPort,
     ChunkedStreamOpener,
+    PlaintextGate,
     StreamingBytesCipherPort,
 )
 from forze.application.contracts.resolution import (
@@ -230,6 +232,11 @@ class ObjectStorageAdapter(
     """Optional keyring for client-side (envelope) encryption. When set, object
     bytes are encrypted before upload and decrypted after download; presigned
     URLs are refused (they bypass this adapter)."""
+
+    accept: PlaintextGate = TOLERATE
+    """The ``storage:<spec>`` gate, consulted on every read of an object stored in neither
+    ciphertext format while :attr:`cipher` is set: such an object passes (counted) or is
+    refused, on the whole, streamed and ranged reads alike."""
 
     sse: ObjectStorageSSE | None = None
     """Optional **server-side** (backend, at-rest) encryption request, threaded
@@ -918,7 +925,7 @@ class ObjectStorageAdapter(
 
     async def _raw_ranges(
         self, bucket: str, key: str, total: int, etag: str
-    ) -> AsyncIterator[bytes]:
+    ) -> AsyncGenerator[bytes]:
         """Yield an object's raw bytes in ``stream_part_size`` ranged GETs.
 
         Every GET is pinned to *etag* (from the stream's ``head``), so an overwrite
@@ -946,7 +953,7 @@ class ObjectStorageAdapter(
 
     async def _decrypt_ranges(
         self,
-        raw: AsyncIterator[bytes],
+        raw: AsyncGenerator[bytes],
         bucket: str,
         key: str,
     ) -> AsyncIterator[bytes]:
@@ -955,65 +962,70 @@ class ObjectStorageAdapter(
         Peeks the leading magic: a chunked-AEAD object (``FZEc``) is decrypted
         chunk-by-chunk (bounded memory); a legacy whole-payload envelope (``FZEv``)
         is buffered and decrypted in one pass; anything else is legacy plaintext and
-        passes straight through (migration tolerance, like :meth:`download`).
+        passes straight through if :attr:`accept` tolerates it (like :meth:`download`).
         """
 
-        aad = self._encryption_aad(bucket, key)
-        tail = raw.__aiter__()
-        prefix = bytearray()
-        census = current_census()
+        # A refusal or a failed open ends the raw reads here, in the consuming task: their client
+        # scope binds context variables that a finalizer in another task could not reset.
+        async with aclosing(raw):
+            aad = self._encryption_aad(bucket, key)
+            tail = raw.__aiter__()
+            prefix = bytearray()
+            census = current_census()
 
-        if census is not None:
-            census.reader(bucket, self.cipher)
-
-        async for piece in tail:
-            prefix.extend(piece)
-            if len(prefix) >= 4:  # both magics are 4 bytes
-                break
-        else:
-            # Fewer than 4 bytes total: cannot be an envelope — legacy plaintext.
             if census is not None:
-                census.blob(bucket, bytes(prefix))
-            if prefix:
-                yield bytes(prefix)
-            return
+                census.reader(bucket, self.cipher)
 
-        magic = bytes(prefix[:4])
-
-        if census is not None and not is_envelope(magic):
-            # A chunked stream's header can span ranges smaller than it: read on until it is
-            # whole. A whole envelope is counted once it is buffered below.
-            while is_chunked_envelope(magic) and _header_short(prefix):
-                try:
-                    prefix.extend(await anext(tail))
-
-                except StopAsyncIteration:
-                    break
-
-            census.blob(bucket, bytes(prefix))
-
-        if is_chunked_envelope(magic):
-            async for plaintext in self._streaming_cipher().decrypt_stream(
-                _prepend(bytes(prefix), tail),
-                aad=aad,
-                tenant=self._cipher_tenant(),
-            ):
-                yield plaintext
-
-        elif is_envelope(magic):
-            whole = bytearray(prefix)
             async for piece in tail:
-                whole.extend(piece)
-            data = bytes(whole)
-            if census is not None:
-                census.blob(bucket, data)
-            yield await self.cipher.decrypt(  # type: ignore[union-attr]  # cipher set on this path
-                data, aad=aad, tenant=self._cipher_tenant()
-            )
+                prefix.extend(piece)
+                if len(prefix) >= 4:  # both magics are 4 bytes
+                    break
+            else:
+                # Fewer than 4 bytes total: cannot be an envelope — legacy plaintext.
+                if census is not None:
+                    census.blob(bucket, bytes(prefix))
+                self.accept.admit()
+                if prefix:
+                    yield bytes(prefix)
+                return
 
-        else:
-            async for piece in _prepend(bytes(prefix), tail):
-                yield piece
+            magic = bytes(prefix[:4])
+
+            if census is not None and not is_envelope(magic):
+                # A chunked stream's header can span ranges smaller than it: read on until it is
+                # whole. A whole envelope is counted once it is buffered below.
+                while is_chunked_envelope(magic) and _header_short(prefix):
+                    try:
+                        prefix.extend(await anext(tail))
+
+                    except StopAsyncIteration:
+                        break
+
+                census.blob(bucket, bytes(prefix))
+
+            if is_chunked_envelope(magic):
+                async for plaintext in self._streaming_cipher().decrypt_stream(
+                    _prepend(bytes(prefix), tail),
+                    aad=aad,
+                    tenant=self._cipher_tenant(),
+                ):
+                    yield plaintext
+
+            elif is_envelope(magic):
+                whole = bytearray(prefix)
+                async for piece in tail:
+                    whole.extend(piece)
+                data = bytes(whole)
+                if census is not None:
+                    census.blob(bucket, data)
+                yield await self.cipher.decrypt(  # type: ignore[union-attr]  # cipher set on this path
+                    data, aad=aad, tenant=self._cipher_tenant()
+                )
+
+            else:
+                self.accept.admit()
+                async for piece in _prepend(bytes(prefix), tail):
+                    yield piece
 
     # ....................... #
 
@@ -1023,7 +1035,7 @@ class ObjectStorageAdapter(
         Recognizes both stored ciphertext shapes: a whole-payload envelope (``FZEv``)
         and a chunked-AEAD object (``FZEc``, written by :meth:`upload_stream`) — the
         latter is opened chunk-by-chunk and reassembled. A value that is neither is
-        legacy plaintext, returned untouched (migration tolerance). The tenant is bound
+        legacy plaintext, returned untouched if :attr:`accept` tolerates it. The tenant is bound
         so the confused-deputy key-id guard runs, matching :meth:`download_stream` and
         the ranged path. A no-op when no cipher is wired.
         """
@@ -1050,6 +1062,8 @@ class ObjectStorageAdapter(
 
         if is_envelope(data):
             return await self.cipher.decrypt(data, aad=aad, tenant=tenant)
+
+        self.accept.admit()
 
         return data
 
@@ -1226,7 +1240,9 @@ class ObjectStorageAdapter(
                     code=RANGE_WHOLE_PAYLOAD_UNSUPPORTED_CODE,
                 )
 
-        # Plaintext (migration tolerance) — pass the ranged GET straight through.
+        # Plaintext (migration tolerance) — pass the ranged GET straight through, if tolerated.
+        self.accept.admit()
+
         return await self._raw_download_range(bucket, key, start=start, end=end, if_match=head.etag)
 
     # ....................... #

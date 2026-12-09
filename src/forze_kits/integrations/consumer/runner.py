@@ -11,7 +11,13 @@ from typing import Any, final
 
 import attrs
 
-from forze.application.contracts.crypto import BytesCipherPort, KeyringDepKey
+from forze.application.contracts.crypto import (
+    TOLERATE,
+    BytesCipherPort,
+    KeyringDepKey,
+    PlaintextGate,
+    plaintext_gate,
+)
 from forze.application.contracts.inbox import InboxSpec
 from forze.application.contracts.queue import (
     QueueMessage,
@@ -181,8 +187,10 @@ async def _decrypt_message[M](
     *,
     queue_spec: QueueSpec[M],
     cipher: BytesCipherPort | None,
+    accept: PlaintextGate = TOLERATE,
 ) -> QueueMessage[M]:
-    """Decrypt an end-to-end-encrypted message in place; pass plaintext through.
+    """Decrypt an end-to-end-encrypted message in place; pass plaintext through if *accept*
+    tolerates it.
 
     The consumer counterpart of the relay's at-rest decrypt: a message whose payload is
     a whole-envelope wrapper is decrypted (AAD rebuilt from the ``event_id``/``tenant``
@@ -195,6 +203,7 @@ async def _decrypt_message[M](
         message.payload,
         codec=queue_spec.codec,
         headers=message.headers,
+        accept=accept,
     )
 
     if model is message.payload:  # plaintext — nothing decrypted
@@ -398,6 +407,13 @@ class QueueConsumer[M]:
         # ladder. ``None`` keyring is fine for plaintext queues — an encrypted message then
         # fails loud (deployment fault) and aborts the loop.
         cipher = ctx.deps.provide(KeyringDepKey) if ctx.deps.exists(KeyringDepKey) else None
+        # A sealing route judges a message that is not ciphertext by its source's gate; a
+        # refusal is poison, like a message that does not decrypt.
+        accept = (
+            plaintext_gate(ctx.deps, f"queue:{self.queue_spec.name}")
+            if self.queue_spec.encrypts
+            else TOLERATE
+        )
 
         processed = 0
         duplicates = 0
@@ -423,7 +439,7 @@ class QueueConsumer[M]:
                 # -- Decrypt: end-to-end ciphertext → typed model before the ladder. -- #
                 try:
                     message = await _decrypt_message(
-                        message, queue_spec=self.queue_spec, cipher=cipher
+                        message, queue_spec=self.queue_spec, cipher=cipher, accept=accept
                     )
 
                 except asyncio.CancelledError:

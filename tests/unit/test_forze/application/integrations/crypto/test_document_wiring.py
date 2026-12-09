@@ -187,12 +187,12 @@ def test_spec_reject_plaintext_reaches_searchable_path() -> None:
         wrapped.read.decode_mapping({"id": "1", "email": "bob@example.com"})
     assert ei.value.code == "core.crypto.plaintext_rejected"
 
-    # Valid base64 but not our ciphertext → an auth failure must surface, not be
-    # swallowed as legacy plaintext.
+    # Ciphertext's shape that fails to authenticate → the auth failure surfaces as itself,
+    # as it does when tolerating, never refused (or counted) as plaintext.
     forged = base64.b64encode(b"not-our-ciphertext-at-all").decode()
     with pytest.raises(CoreException) as ei:
         wrapped.read.decode_mapping({"id": "1", "email": forged})
-    assert ei.value.code == "core.crypto.plaintext_rejected"
+    assert ei.value.code == "core.crypto.deterministic_auth_failed"
 
 
 def test_required_floor_refuses_unencrypted_spec() -> None:

@@ -12,7 +12,7 @@ for the AAD and lets the envelope resolve the key. Tenant isolation comes from t
 key, so the AAD binds ``(domain, tenant)`` only — no reliable per-event id exists here.
 """
 
-from forze.application.contracts.crypto import BytesCipherPort
+from forze.application.contracts.crypto import TOLERATE, BytesCipherPort
 from forze.application.contracts.tenancy import TenantIdentity
 from forze.application.integrations.crypto import decrypt_payload, encrypt_payload
 from forze.base.primitives import JsonDict
@@ -43,7 +43,9 @@ async def open_event_payload(
     *,
     tenant: TenantIdentity | None,
 ) -> JsonDict:
-    """Decrypt a sealed event payload; pass legacy plaintext through unchanged."""
+    """Decrypt a sealed event payload; pass legacy plaintext through unchanged. The plaintext
+    declaration does not govern events: a function cannot tell whether its event's spec seals,
+    so the payload gate here is the inert :data:`TOLERATE`."""
 
     return await decrypt_payload(
         cipher,
@@ -51,4 +53,5 @@ async def open_event_payload(
         domain=DURABLE_PAYLOAD_DOMAIN,
         tenant_id=None if tenant is None else tenant.tenant_id,
         record_id=None,
+        accept=TOLERATE,
     )

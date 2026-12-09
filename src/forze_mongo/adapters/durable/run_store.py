@@ -16,7 +16,7 @@ from uuid import UUID
 import attrs
 from pymongo.asynchronous.collection import AsyncCollection
 
-from forze.application.contracts.crypto import BytesCipherPort
+from forze.application.contracts.crypto import TOLERATE, BytesCipherPort, PlaintextGate
 from forze.application.contracts.durable.function import (
     PURGEABLE_STATUSES,
     DurableCoalesceDue,
@@ -190,6 +190,10 @@ class MongoDurableRunStore(
     client: MongoClientPort
     config: MongoDurableRunConfig
     cipher: BytesCipherPort | None = None
+
+    accept: PlaintextGate = TOLERATE
+    """The source's gate, consulted for a stored payload that is not sealed while
+    :attr:`cipher` is set."""
 
     step_config: MongoDurableStepConfig | None = None
     """The step journal :meth:`purge_finished` deletes a purged run's steps from.
@@ -1312,4 +1316,5 @@ class MongoDurableRunStore(
             domain=DURABLE_PAYLOAD_DOMAIN,
             tenant_id=tenant_id,
             record_id=f"{run_id}:{slot}",
+            accept=self.accept,
         )

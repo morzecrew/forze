@@ -30,7 +30,11 @@ from forze.application.contracts.counter import (
     CounterPort,
     CounterSpec,
 )
-from forze.application.contracts.crypto import DeterministicCipherDepKey, KeyringDepKey
+from forze.application.contracts.crypto import (
+    DeterministicCipherDepKey,
+    KeyringDepKey,
+    plaintext_gate,
+)
 from forze.application.contracts.deps import DepKey
 from forze.application.contracts.dlock import DistributedLockSpec
 from forze.application.contracts.document import DocumentSpec
@@ -330,6 +334,7 @@ class _MockFactoryBase:
         context: ExecutionContext,
         snapshot_spec: SearchResultSnapshotSpec | None,
         *,
+        search: str,
         encrypted: bool,
     ) -> SearchResultSnapshot | None:
         """Result-snapshot wrapper for a search route, sealed when the route encrypts.
@@ -353,6 +358,7 @@ class _MockFactoryBase:
             store=port,
             cipher=cipher,
             cipher_tenant=context.inv_ctx.get_tenant,
+            accept=plaintext_gate(context.deps, f"snapshot:{search}"),
         )
 
     def _derived_for(
@@ -492,6 +498,7 @@ class ConfigurableMockDocument(_MockFactoryBase):
             keyring=keyring,
             deterministic=deterministic,
             tenant_provider=_tenant_provider(context),
+            accept=plaintext_gate(context.deps, f"fields:{spec.name}"),
             integration="mock",
             code="mock.document.encryption_wiring",
         )
@@ -562,6 +569,7 @@ class ConfigurableMockAnalytics(_MockFactoryBase):
                 keyring=keyring,
                 deterministic=deterministic,
                 tenant_provider=_tenant_provider(context),
+                accept=plaintext_gate(context.deps, f"fields:{spec.name}"),
             ),
             tenant_aware=cfg.tenant_aware if cfg else False,
             tenant_provider=_tenant_provider(context),
@@ -645,6 +653,7 @@ class ConfigurableMockProcedure(_MockFactoryBase):
                 keyring=keyring,
                 deterministic=deterministic,
                 tenant_provider=_tenant_provider(context),
+                accept=plaintext_gate(context.deps, f"fields:{spec.name}"),
             ),
             registry=self.module.procedures or MockProcedureRegistry(),
             tenant_aware=cfg.tenant_aware if cfg else False,
@@ -692,7 +701,12 @@ class ConfigurableMockSearch(_MockFactoryBase):
     ) -> MockSearchAdapter[Any]:
         cfg = self._route(spec.name)
         keyring, deterministic = _field_ciphers(context)
-        snap = self._snapshot(context, spec.snapshot, encrypted=search_spec_encrypts(spec))
+        snap = self._snapshot(
+            context,
+            spec.snapshot,
+            search=str(spec.name),
+            encrypted=search_spec_encrypts(spec),
+        )
         return MockSearchAdapter(
             state=self._state(context),
             # Wrap the read codec for field encryption (shared, fail-closed) so declared
@@ -703,6 +717,7 @@ class ConfigurableMockSearch(_MockFactoryBase):
                 keyring=keyring,
                 deterministic=deterministic,
                 tenant_provider=_tenant_provider(context),
+                accept=plaintext_gate(context.deps, f"fields:{spec.name}"),
             ),
             tenant_aware=cfg.tenant_aware if cfg else False,
             tenant_provider=_tenant_provider(context),
@@ -730,6 +745,7 @@ class ConfigurableMockSearchCommand(_MockFactoryBase):
                 keyring=keyring,
                 deterministic=deterministic,
                 tenant_provider=_tenant_provider(context),
+                accept=plaintext_gate(context.deps, f"fields:{spec.name}"),
             ),
             tenant_aware=cfg.tenant_aware if cfg else False,
             tenant_provider=_tenant_provider(context),
@@ -754,6 +770,7 @@ class ConfigurableMockSearchManagement(_MockFactoryBase):
                 keyring=keyring,
                 deterministic=deterministic,
                 tenant_provider=_tenant_provider(context),
+                accept=plaintext_gate(context.deps, f"fields:{spec.name}"),
             ),
             tenant_aware=cfg.tenant_aware if cfg else False,
             tenant_provider=_tenant_provider(context),
@@ -792,13 +809,19 @@ class ConfigurableMockHubSearch(_MockFactoryBase):
         legs.extend((member.name, search_factory(context, member)) for member in spec.members)
 
         keyring, deterministic = _field_ciphers(context)
-        snap = self._snapshot(context, spec.snapshot, encrypted=search_spec_encrypts(spec))
+        snap = self._snapshot(
+            context,
+            spec.snapshot,
+            search=str(spec.name),
+            encrypted=search_spec_encrypts(spec),
+        )
         return MockHubSearchAdapter(
             hub_spec=resolve_search_read_codec_spec(
                 spec,
                 keyring=keyring,
                 deterministic=deterministic,
                 tenant_provider=_tenant_provider(context),
+                accept=plaintext_gate(context.deps, f"fields:{spec.name}"),
             ),
             legs=legs,
             result_snapshot=snap,
@@ -825,6 +848,7 @@ class ConfigurableMockFederatedSearch(_MockFactoryBase):
         snap = self._snapshot(
             context,
             spec.snapshot,
+            search=str(spec.name),
             encrypted=any(search_spec_encrypts(member) for member in spec.members),
         )
         return MockFederatedSearchAdapter(
@@ -971,6 +995,7 @@ class ConfigurableMockGraph(_MockFactoryBase):
             keyring=keyring,
             deterministic=deterministic,
             tenant_provider=_tenant_provider(context),
+            accept=plaintext_gate(context.deps, f"fields:{spec.name}"),
         )
         return MockGraphAdapter(
             spec=spec,

@@ -152,6 +152,14 @@ it is usually an SDK response nobody closes.
 | `forze.crypto.fenced_fills` | observable counter | 1 | `forze.keyring` | fills kept out of the cache because a purge or revocation ran while their KMS call was out |
 | `forze.crypto.unscoped_decrypts` | observable counter | 1 | `forze.keyring` | decrypts that named no scope (`decrypt_unscoped`), so no key id was authorized |
 | `forze.crypto.revocations` | observable counter | 1 | `forze.keyring` | `Keyring.revoke()` calls, a forked child's included |
+| `forze.crypto.legacy_reads` | observable counter | 1 | `forze.crypto.plane` | values that were not ciphertext and that an encrypting source tolerated; one series per plane, process-wide |
+| `forze.crypto.plaintext_rejected` | observable counter | 1 | `forze.crypto.plane` | such values a source refused; one series per plane, process-wide |
+
+The plane is a source's kind (`fields`, `storage`, `outbox`, `queue`, `stream`, `pubsub`,
+`cache`, `idempotency`, `snapshot`, `durable`, `rotating_credential`, `temporal`): a fixed set,
+never a spec name. A plane's `legacy_reads` stops rising once its legacy data is re-sealed (its
+rate sits at 0; the count keeps what was read before), which is when it can
+[stop tolerating](../identity-tenancy-enc/encryption.md#turning-tolerance-off).
 
 Hit ratio is `hits / (hits + the matching generated|unwrapped)` — composed at query time,
 never precomputed, so it aggregates correctly across processes.

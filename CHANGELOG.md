@@ -83,7 +83,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Digital signatures checked against a keyset and an AND policy.** `sign_payload` and `SignatureVerifier` sign and verify a domain-framed payload with `fzsig1/ml-dsa-65`, `fzsig1/ml-dsa-87` or `fzsig1/ed25519`; a policy needs one signature per family, from distinct keys. The keyset, policy and port types live in `forze.application.contracts.crypto.signing`. `forze_kms.local` adds `PrivateKeyFile`, a passphrase-sealed signing-key file, and `LocalSigner`. New codes: `signature_domain_invalid`, `signer_refused`, `key_file_purpose_mismatch`, `private_key_exists`, `private_key_unknown`.
 
+- **`CryptoDepsModule(plaintext=PlaintextAcceptance(...))` decides what every encrypting decoder does with a value that is not ciphertext.** `"tolerate"` (the default) passes and counts it; `"reject"` raises `core.crypto.plaintext_rejected` unless a dated `LegacyPlaintext` allowance names the source, such as `outbox:orders`. Caches and snapshots treat a refusal as a miss, consumers as poison; a lapsed allowance is a startup finding. Adds `forze.crypto.legacy_reads` and `forze.crypto.plaintext_rejected`, labelled by plane, and `plaintext:*` evidence. Temporal payloads and Inngest events are not governed yet.
+
 ### Changed
+
+- **Under `reject_plaintext`, a searchable value shaped like ciphertext that fails to authenticate raises `core.crypto.deterministic_auth_failed`, as it does without strict mode, and is not counted as refused plaintext.** **Breaking** for code matching `core.crypto.plaintext_rejected` on such a value.
 
 - **A production posture refuses crypto test doubles as `crypto:synthetic:<component>`, and custom or seeded entropy at boot.** **Breaking:** exempt `crypto:synthetic:crypto.kms.mock` and `crypto:synthetic:crypto.deterministic` in place of `key_management:mock` and `deterministic_cipher:mock`.
 
@@ -149,6 +153,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A cursor token with a non-ASCII character is refused as an invalid cursor token,** a 422, where a signed one used to fail with a 500.
 
 - **A `GCSClient.initialize` that fails takes no `service_file_owned` key file over;** the file stays the caller's, so a later call cannot leave it behind.
+
+- **A cached document of a spec with `reject_plaintext` reads from the cache,** where every cache hit used to raise `core.crypto.plaintext_rejected`: a cache body's fields are no longer judged as stored rows.
+
+- **Analytics ingest of a row of another model is sealed under `reject_plaintext`,** instead of refused as plaintext before it is sealed.
 
 ### Security
 

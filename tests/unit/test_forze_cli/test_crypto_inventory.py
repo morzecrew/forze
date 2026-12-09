@@ -30,6 +30,8 @@ from forze.application.contracts.crypto import (
     CryptoRequirement,
     DataKey,
     KeyRef,
+    LegacyPlaintext,
+    PlaintextAcceptance,
     StaticKeyDirectory,
     SuiteId,
 )
@@ -176,6 +178,8 @@ def test_a_composition_lists_each_component_and_sealed_surface() -> None:
         ("document:notes", "aead_storage", "unknown", "unknown"),
         ("document:notes", "aead_storage", "fzev1/aes-256-gcm", "configured"),
         ("document:notes", "deterministic", "fzsiv1/aes-256-siv", "configured"),
+        # How every encrypting decoder treats a value that is not ciphertext.
+        ("plaintext:*", "aead_storage", "fzev1/aes-256-gcm", "configured"),
         ("search:notes_search", "aead_storage", "fzev1/aes-256-gcm", "configured"),
         ("search:notes_search", "deterministic", "fzsiv1/aes-256-siv", "configured"),
         ("storage:attachments", "aead_storage", "unknown", "unknown"),
@@ -435,6 +439,57 @@ def test_legacy_allowances_and_crypto_posture_findings_are_listed(
     ]
     assert {"target": "crypto:tokens", "exemptable": True} in document["posture_findings"]
     assert "planted-owner-free-text" not in json.dumps(document)
+
+
+@pytest.mark.parametrize("default", ["tolerate", "reject"])
+def test_the_plaintext_default_is_listed_beside_its_allowances(
+    monkeypatch: pytest.MonkeyPatch, default: str
+) -> None:
+    allowance = LegacyPlaintext(
+        source="outbox:orders",
+        until=datetime(2099, 1, 1, tzinfo=UTC),
+        owner="planted-owner",
+        reason="planted-reason",
+    )
+    declared = PlaintextAcceptance(default=default, allow=(allowance,))  # type: ignore[arg-type]
+    document = _of(monkeypatch, DepsRegistry.from_modules(_keyring(plaintext=declared)))
+
+    # Every source runs under the default, except one an allowance names.
+    assert document["plaintext"] == {"default": default}
+    assert document["exceptions"] == [
+        {
+            "kind": "legacy_plaintext",
+            "target": "outbox:orders",
+            "expires_at": "2099-01-01T00:00:00Z",
+        }
+    ]
+    assert "planted-owner" not in json.dumps(document)
+
+
+def test_a_lapsed_allowance_is_listed_as_a_posture_finding(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    lapsed = LegacyPlaintext(
+        source="outbox:orders",
+        until=datetime(2020, 1, 1, tzinfo=UTC),
+        owner="planted-owner",
+        reason="planted-reason",
+    )
+    declared = PlaintextAcceptance(default="reject", allow=(lapsed,))
+    document = _of(monkeypatch, DepsRegistry.from_deps(_keyring(plaintext=declared)()))
+
+    assert document["exceptions"] == []
+    assert {"target": "crypto:plaintext:outbox:orders", "exemptable": False} in document[
+        "posture_findings"
+    ]
+
+
+def test_without_a_declaration_the_plaintext_default_is_null(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    document = _of(monkeypatch, _reporting())
+
+    assert document["plaintext"] is None
 
 
 # ....................... #

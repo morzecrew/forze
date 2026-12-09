@@ -41,8 +41,10 @@ import attrs
 import orjson
 
 from forze.application.contracts.crypto import (
+    TOLERATE,
     DeterministicFieldCipherPort,
     FieldCipherPort,
+    PlaintextGate,
 )
 from forze.application.contracts.document import DocumentCodecs
 from forze.application.contracts.querying import (
@@ -303,6 +305,29 @@ class EncryptingModelCodec[T](ModelCodec[T, Any]):
 
     Default ``False`` preserves the migration-tolerant behavior."""
 
+    accept: PlaintextGate = TOLERATE
+    """The ``fields:<spec>`` gate: under the deployment's ``reject`` it makes this codec as
+    strict as :attr:`reject_plaintext` does, and under ``tolerate`` it counts each tolerated
+    value. The stricter of the two wins: a gate that tolerates never loosens
+    :attr:`reject_plaintext`."""
+
+    _strict: bool = attrs.field(
+        init=False,
+        repr=False,
+        default=attrs.Factory(
+            lambda self: self.reject_plaintext or self.accept.rejects, takes_self=True
+        ),
+    )
+    """Whether a value that is not ciphertext is refused, and the id-less fallback is off."""
+
+    _counts: bool = attrs.field(
+        init=False,
+        repr=False,
+        default=attrs.Factory(lambda self: self.accept.source is not None, takes_self=True),
+    )
+    """Whether :attr:`accept` names a source, so a tolerated value is counted; the inert
+    :data:`TOLERATE` costs a tolerated read nothing."""
+
     _sync_prepass: bool = attrs.field(
         init=False,
         repr=False,
@@ -560,17 +585,20 @@ class EncryptingModelCodec[T](ModelCodec[T, Any]):
 
         return attrs.evolve(self, cipher=frozen_cipher, deterministic=frozen_det)
 
-    def _reject_plaintext(self, field: str) -> CoreException:
-        """The error for an unencrypted value in an encrypted slot under strict mode.
+    def _refusal(self, field: str) -> CoreException:
+        """Count a refusal and return the error for a non-ciphertext value in an encrypted slot.
 
-        Raised only when :attr:`reject_plaintext` is set (post-migration): a marked
-        field holding a non-ciphertext value is a fail-open plaintext leak, not a
-        legacy row to tolerate.
+        Raised only when :attr:`_strict` (post-migration, or under the deployment's ``reject``):
+        a marked field holding a non-ciphertext value is a fail-open plaintext leak, not a
+        legacy row to tolerate. Otherwise the caller passes the value, counting it when
+        :attr:`_counts`.
         """
 
+        self.accept.refuse()
+
         return exc.validation(
-            f"Encrypted field {field!r} holds a non-ciphertext value while "
-            "reject_plaintext is set (migration complete). Refusing to accept "
+            f"Encrypted field {field!r} holds a non-ciphertext value while plaintext is "
+            "refused (reject_plaintext, or the deployment's reject). Refusing to accept "
             "plaintext in an encrypted field.",
             code="core.crypto.plaintext_rejected",
         )
@@ -642,8 +670,10 @@ class EncryptingModelCodec[T](ModelCodec[T, Any]):
             if envelope is None:
                 # A marked field holding a non-envelope value: legacy plaintext to
                 # tolerate during a rollout, or a fail-open leak to reject post-migration.
-                if self.reject_plaintext:
-                    raise self._reject_plaintext(field)
+                if self._strict:
+                    raise self._refusal(field)
+                if self._counts:
+                    self.accept.admit()
                 continue
 
             if tenant is _UNSET:
@@ -664,16 +694,20 @@ class EncryptingModelCodec[T](ModelCodec[T, Any]):
                     continue
 
                 if not isinstance(value, str):
-                    if self.reject_plaintext:
-                        raise self._reject_plaintext(field)
+                    if self._strict:
+                        raise self._refusal(field)
+                    if self._counts:
+                        self.accept.admit()
                     continue
 
                 try:
                     ciphertext = base64.b64decode(value, validate=True)
 
                 except (binascii.Error, ValueError) as error:
-                    if self.reject_plaintext:
-                        raise self._reject_plaintext(field) from error
+                    if self._strict:
+                        raise self._refusal(field) from error
+                    if self._counts:
+                        self.accept.admit()
                     continue  # legacy plaintext
 
                 if tenant is _UNSET:
@@ -687,17 +721,18 @@ class EncryptingModelCodec[T](ModelCodec[T, Any]):
                     )
 
                 except CoreException as error:
-                    if self.reject_plaintext:
-                        # Valid base64 but not our authentic ciphertext: a tamper /
-                        # plaintext signal post-migration, not a legacy row.
-                        raise self._reject_plaintext(field) from error
-
                     if _looks_like_siv_ciphertext(value, ciphertext):
-                        # Ciphertext under another key, tenant or field, or altered:
-                        # surfaced, never handed back as the field's value.
+                        # Ciphertext under another key, tenant or field, or altered: surfaced as
+                        # itself in either mode, never counted or refused as plaintext.
                         raise
 
-                    continue  # valid base64 without the ciphertext's shape → legacy plaintext
+                    # Valid base64 without the ciphertext's shape: plaintext, refused when
+                    # strict and otherwise a legacy row.
+                    if self._strict:
+                        raise self._refusal(field) from error
+                    if self._counts:
+                        self.accept.admit()
+                    continue
 
                 if out is None:
                     out = dict(mapping)
@@ -739,9 +774,10 @@ class EncryptingModelCodec[T](ModelCodec[T, Any]):
         binding was enabled still reads. A transplanted id-bound ciphertext fails
         both AADs and stays rejected; any non-auth failure propagates unchanged.
 
-        When :attr:`reject_plaintext` is set (migration complete), the legacy id-less
-        fallback is disabled: a value must authenticate under the id-bound AAD, so a
-        pre-binding ciphertext is no longer accepted and the id is mandatory.
+        When the codec is strict (:attr:`reject_plaintext`, or a gate that rejects), the
+        legacy id-less fallback is disabled: a value must authenticate under the id-bound AAD,
+        so a pre-binding ciphertext is no longer accepted and the id is mandatory. The fallback
+        is never tried there, so its failure is the id-bound one.
         """
 
         if self.record_id_field is None:
@@ -754,7 +790,7 @@ class EncryptingModelCodec[T](ModelCodec[T, Any]):
                 return self._open(envelope, self._aad(field, tenant, record_id=str(rid)), tenant)
 
             except CoreException as error:
-                if error.code != _AEAD_AUTH_FAILED_CODE or self.reject_plaintext:
+                if error.code != _AEAD_AUTH_FAILED_CODE or self._strict:
                     # Strict mode: no legacy downgrade — the value must authenticate
                     # under the id-bound AAD or stay rejected.
                     raise
@@ -767,7 +803,7 @@ class EncryptingModelCodec[T](ModelCodec[T, Any]):
         # value still reads id-less. Either way, surface the missing id as a clear
         # misconfiguration rather than an opaque tamper error (e.g. a projection that
         # selected the encrypted field but not its id column).
-        if self.reject_plaintext:
+        if self._strict:
             raise self._record_id_required(field)
 
         try:
@@ -1134,6 +1170,7 @@ def encrypting_document_codecs(
     deterministic: DeterministicFieldCipherPort | None = None,
     record_id_field: str | None = None,
     reject_plaintext: bool = False,
+    accept: PlaintextGate = TOLERATE,
 ) -> DocumentCodecs[Any, Any, Any, Any]:
     """Wrap a document codec bundle so fields are encrypted on the persistence path.
 
@@ -1150,6 +1187,7 @@ def encrypting_document_codecs(
     *reject_plaintext* (post-migration) makes the read path refuse a non-ciphertext
     value in an encrypted field and disables the legacy id-less AAD fallback — closing
     the fail-open plaintext tolerance once every row is encrypted. Default ``False``.
+    *accept* is the ``fields:<spec>`` gate (see :attr:`EncryptingModelCodec.accept`).
     """
 
     def _wrap(inner: ModelCodec[Any, Any]) -> EncryptingModelCodec[Any]:
@@ -1163,6 +1201,7 @@ def encrypting_document_codecs(
             label=label,
             record_id_field=record_id_field,
             reject_plaintext=reject_plaintext,
+            accept=accept,
         )
 
     return DocumentCodecs(

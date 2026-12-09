@@ -19,8 +19,10 @@ from pydantic import BaseModel
 
 from forze.application.contracts.analytics import ANALYTICS_ENCRYPTION_WIRING_CODE, AnalyticsSpec
 from forze.application.contracts.crypto import (
+    TOLERATE,
     DeterministicFieldCipherPort,
     FieldCipherPort,
+    PlaintextGate,
 )
 from forze.application.contracts.tenancy import TenantIdentity
 from forze.application.integrations.crypto import (
@@ -43,6 +45,7 @@ def resolve_analytics_codecs_spec(
     keyring: FieldCipherPort | None,
     deterministic: DeterministicFieldCipherPort | None,
     tenant_provider: Callable[[], TenantIdentity | None],
+    accept: PlaintextGate = TOLERATE,
 ) -> AnalyticsSpec[Any, Any]:
     """Return *spec* with its read & ingest codecs wrapped for field encryption, or unchanged.
 
@@ -83,6 +86,7 @@ def resolve_analytics_codecs_spec(
             # document port binds it. Id-bound ciphertext in a row without it is refused.
             record_id_field=ID_FIELD if encryption.binds_record_id else None,
             reject_plaintext=encryption.reject_plaintext,
+            accept=accept,
         )
 
     read_codec = _wrap(spec.resolved_read_codec)
@@ -136,12 +140,17 @@ async def encode_ingest_payloads(
     if prepare_encrypt is not None:
         await prepare_encrypt()
 
+    # Another model's row is fresh input, not stored data: it is normalized without the field
+    # decryption (and its plaintext gate) that the encrypting codec's decode applies.
+    normalize: ModelCodec[Any, Any] = (
+        ingest_codec.inner if isinstance(ingest_codec, EncryptingModelCodec) else ingest_codec
+    )
     out: list[JsonDict] = []
     for row in rows:
         if isinstance(row, ingest_codec.model_type):
             model = row
         elif isinstance(row, BaseModel):
-            model = ingest_codec.decode_mapping(row.model_dump())
+            model = normalize.decode_mapping(row.model_dump())
         else:
             raise exc.internal("Analytics ingest rows must be Pydantic model instances.")
 

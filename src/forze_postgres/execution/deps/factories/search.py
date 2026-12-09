@@ -7,6 +7,7 @@ import attrs
 from forze.application.contracts.crypto import (
     DeterministicCipherDepKey,
     KeyringDepKey,
+    plaintext_gate,
 )
 from forze.application.contracts.embeddings import EmbeddingsSpec
 from forze.application.contracts.search import SearchQueryDepPort
@@ -67,7 +68,10 @@ def postgres_search_port_for_config(
     | PostgresVectorSearchAdapter[Any]
 ):
     snap = result_snapshot(
-        context, member_spec.snapshot, encrypted=search_spec_encrypts(member_spec)
+        context,
+        member_spec.snapshot,
+        search=str(member_spec.name),
+        encrypted=search_spec_encrypts(member_spec),
     )
 
     # Decrypt encrypted document fields out of in-place search results (the table was
@@ -83,6 +87,7 @@ def postgres_search_port_for_config(
             else None
         ),
         tenant_provider=context.inv_ctx.get_tenant,
+        accept=plaintext_gate(context.deps, f"fields:{member_spec.name}"),
     )
 
     common = {

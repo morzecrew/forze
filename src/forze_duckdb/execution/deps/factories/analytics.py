@@ -8,6 +8,7 @@ from forze.application.contracts.analytics import AnalyticsSpec
 from forze.application.contracts.crypto import (
     DeterministicCipherDepKey,
     KeyringDepKey,
+    plaintext_gate,
 )
 from forze.application.execution import ExecutionContext
 from forze.application.integrations.analytics import resolve_analytics_codecs_spec
@@ -48,6 +49,7 @@ class ConfigurableDuckDbAnalytics:
                 else None
             ),
             tenant_provider=ctx.inv_ctx.get_tenant,
+            accept=plaintext_gate(ctx.deps, f"fields:{spec.name}"),
         )
 
         return DuckDbAnalyticsAdapter(

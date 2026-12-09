@@ -7,7 +7,8 @@ port to seal that result on commit and open it on replay, leaving the status/has
 plaintext. The bytes are sealed directly as a packed envelope (the result is opaque bytes, not
 a JSON payload), with the AAD bound to the tenant, the operation and the key as the store holds
 it — scoped to the principal — so a result opens only for the principal whose claim it is.
-Records written before encryption was enabled still replay (envelope sniff).
+A record written before encryption was enabled (no envelope) replays while the spec's
+``idempotency:<spec>`` gate tolerates it, and is refused once it does not.
 """
 
 from collections.abc import Callable
@@ -16,7 +17,7 @@ from typing import final
 import attrs
 
 from forze.application.contracts.authn import AuthnIdentity
-from forze.application.contracts.crypto import BytesCipherPort
+from forze.application.contracts.crypto import TOLERATE, BytesCipherPort, PlaintextGate
 from forze.application.contracts.idempotency import (
     IdempotencyPort,
     IdempotencyRecord,
@@ -49,6 +50,9 @@ class EncryptingIdempotencyPort:
     Left unset, the wrapped store's own provider is used: the binding has to name whoever the
     store scopes the claim to, or a result copied from one principal's claim into another's
     opens for the second."""
+
+    accept: PlaintextGate = TOLERATE
+    """The ``idempotency:<spec>`` gate, consulted for a stored result that is not an envelope."""
 
     # ....................... #
 
@@ -113,7 +117,8 @@ class EncryptingIdempotencyPort:
 
     async def _open(self, op: str, key: str, result: bytes) -> bytes:
         if not is_envelope(result):
-            return result  # legacy plaintext record — replay as-is
+            self.accept.admit()
+            return result  # legacy plaintext record — replay as-is, when tolerated
 
         tenant = self.tenant_provider()
         return await self.cipher.decrypt(
@@ -131,6 +136,7 @@ def encrypting_idempotency_port(
     tenant_provider: Callable[[], TenantIdentity | None],
     spec_name: str,
     principal_provider: Callable[[], AuthnIdentity | None] | None = None,
+    accept: PlaintextGate = TOLERATE,
 ) -> IdempotencyPort:
     """Wrap *inner* to seal cached results, fail-closed when no keyring is wired.
 
@@ -151,4 +157,5 @@ def encrypting_idempotency_port(
         cipher=cipher,
         tenant_provider=tenant_provider,
         principal_provider=principal_provider,
+        accept=accept,
     )

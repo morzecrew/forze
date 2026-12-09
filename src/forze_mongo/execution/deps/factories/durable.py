@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, final
 
 import attrs
 
-from forze.application.contracts.crypto import KeyringDepKey, KeyringPort
+from forze.application.contracts.crypto import TOLERATE, KeyringDepKey, KeyringPort, plaintext_gate
 from forze.base.exceptions import exc
 
 from ....adapters.durable import (
@@ -64,6 +64,7 @@ class ConfigurableMongoDurableStep:
             client=ctx.deps.provide(MongoClientDepKey),
             config=self.config,
             cipher=_cipher(ctx, encrypt=self.config.encrypt, what="step"),
+            accept=(plaintext_gate(ctx.deps, "durable:step") if self.config.encrypt else TOLERATE),
             tenant_aware=self.config.tenant_aware,
             tenant_provider=ctx.inv_ctx.get_tenant,
         )
@@ -91,6 +92,7 @@ class ConfigurableMongoDurableRun:
             client=ctx.deps.provide(MongoClientDepKey),
             config=self.config,
             cipher=_cipher(ctx, encrypt=self.config.encrypt, what="run"),
+            accept=(plaintext_gate(ctx.deps, "durable:run") if self.config.encrypt else TOLERATE),
             step_config=self.step_config,
             journal=self.journal,
             tenant_aware=self.config.tenant_aware,
