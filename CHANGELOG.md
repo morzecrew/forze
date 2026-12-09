@@ -126,6 +126,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - the next minor: `accept_v1` defaults to `False`;
   - the release after: no longer read.
 
+- **A provider registered in built `Deps` adds its startup steps and checks.** `build_runtime(deps=...)` collects each registered provider that implements `LifecycleContributor`, as it collects deps modules, where built `Deps` used to add none. An object that is both a module and its own provider counts once.
+
 - **Merging deps counts one object registered twice under a plain key once.** Two modules that register the same object no longer conflict; two distinct objects still do, however equal.
 
 ### Deprecated

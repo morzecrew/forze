@@ -152,7 +152,8 @@ class TestStartupFindings:
         self, plaintext: PlaintextAcceptance, specs: SpecRegistry | None = None
     ) -> list[tuple[str, str, bool]]:
         frozen = None if specs is None else specs.freeze()
-        found = _module(plaintext).startup_expectations(frozen, MagicMock())
+        registered = _module(plaintext)().plain_deps[PlaintextAcceptanceDepKey]
+        found = registered.startup_expectations(frozen, MagicMock())
 
         return [(f.target, f.rule, f.exemptable) for f in found]
 
@@ -258,6 +259,33 @@ class TestStartupFindings:
         assert (
             refused.value.summary.count(
                 "crypto:plaintext:outbox:orders: legacy plaintext allowance lapsed"
+            )
+            == 1
+        )
+
+    @pytest.mark.parametrize("built", [False, True], ids=["module", "built-deps"])
+    @pytest.mark.parametrize(
+        ("source", "rule"),
+        [
+            ("mail:orders", "names no encrypting source"),
+            ("series:ticks", "names a reject-only source"),
+        ],
+    )
+    def test_production_refuses_an_allowance_that_cannot_stand_however_wired(
+        self, source: str, rule: str, built: bool
+    ) -> None:
+        module = _module(PlaintextAcceptance(allow=(_allow(source),)))
+
+        with pytest.raises(CoreException) as refused:
+            if built:
+                build_runtime(deps=module(), posture=_posture())
+            else:
+                build_runtime(module, posture=_posture())
+
+        assert refused.value.code == POSTURE_REFUSED
+        assert (
+            refused.value.summary.count(
+                f"crypto:plaintext:{source}: legacy plaintext allowance {rule}"
             )
             == 1
         )

@@ -109,13 +109,15 @@ class PostureAware(Protocol):
 
 @runtime_checkable
 class LifecycleContributor(Protocol):
-    """A deps module that adds startup steps of its own and names the checks it expects.
+    """A deps module, or a provider one registers, that adds startup steps of its own and names
+    the checks it expects.
 
-    The deps registry collects such modules when it freezes, and the runtime calls them when
-    it is built, with its spec registry and lifecycle plan. The steps join the plan. Each
-    finding the module reports for the plan with them is reported on the same channel as
-    :meth:`PostureAware.posture_findings`: refused under a production posture unless exempted,
-    logged as a warning otherwise.
+    The deps registry collects such modules, then such registered providers, when it freezes,
+    and the runtime calls them when it is built, with its spec registry and lifecycle plan. A
+    provider is collected from built ``Deps`` too, which carry no module. The steps join the
+    plan. Each finding a contributor reports for the plan with them is reported on the same
+    channel as :meth:`PostureAware.posture_findings`: refused under a production posture unless
+    exempted, logged as a warning otherwise.
     """
 
     def lifecycle_steps(
