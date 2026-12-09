@@ -7899,6 +7899,12 @@ formatter, and the uncaught-exception hook.</p>
 <p>Name a package root and the stdlib logger hierarchy carries the setting to every
 logger under it (<code>forze_postgres.kernel</code>, <code>forze_postgres.adapters</code>, …), so there
 is nothing per-subpackage to enumerate.</p>
+<p><code>forze_fastapi</code> logs under <code>fastapi.*</code> names, outside the <code>forze</code> hierarchy. Pass its
+<code>FASTAPI_LOGGER_NAMES</code> so the list stays current when a release adds a logger:</p>
+<div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">forze_fastapi</span><span class="w"> </span><span class="kn">import</span> <span class="n">FASTAPI_LOGGER_NAMES</span>
+
+<span class="n">bootstrap_logging</span><span class="p">(</span><span class="n">logger_names</span><span class="o">=</span><span class="p">[</span><span class="s2">"forze_postgres"</span><span class="p">,</span> <span class="o">*</span><span class="n">FASTAPI_LOGGER_NAMES</span><span class="p">])</span>
+</code></pre></div>
 <p>Naming loggers narrows capture, not redaction: a logger you did not list still reaches a
 scrubbing handler on the root at <code>warning</code> and above (or your <code>level</code>, if higher), and
 prints scrubbed on the configured stream where Python's last-resort handler printed it raw

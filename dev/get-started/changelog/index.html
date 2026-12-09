@@ -12263,6 +12263,9 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 <li>
 <p><strong><code>CryptoDepsModule(plaintext=PlaintextAcceptance(...))</code> decides what every encrypting decoder does with a value that is not ciphertext.</strong> <code>"tolerate"</code> (the default) passes and counts it; <code>"reject"</code> raises <code>core.crypto.plaintext_rejected</code> unless a dated <code>LegacyPlaintext</code> allowance names the source, such as <code>outbox:orders</code>. Caches and snapshots treat a refusal as a miss, consumers as poison; a lapsed allowance is a startup finding. Adds <code>forze.crypto.legacy_reads</code> and <code>forze.crypto.plaintext_rejected</code>, labelled by plane, and <code>plaintext:*</code> evidence. Temporal payloads and Inngest events are not governed yet.</p>
 </li>
+<li>
+<p><strong><code>FASTAPI_LOGGER_NAMES</code> lists every <code>fastapi.*</code> logger <code>forze_fastapi</code> logs under.</strong> Pass it to <code>bootstrap_logging(logger_names=...)</code> so those streams get forze's rendering and scrubbing without copying the names by hand.</p>
+</li>
 </ul>
 <h3 id="changed">Changed<a class="headerlink" href="#changed" title="Permanent link">&para;</a></h3>
 <ul>
@@ -12372,6 +12375,9 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 </li>
 <li>
 <p><strong>Analytics ingest of a row of another model is sealed under <code>reject_plaintext</code>,</strong> instead of refused as plaintext before it is sealed.</p>
+</li>
+<li>
+<p><strong>A failed tick of a <code>periodic_lifecycle_step</code> loop is logged at ERROR, not CRITICAL;</strong> the loop runs the next tick as before.</p>
 </li>
 </ul>
 <h3 id="security">Security<a class="headerlink" href="#security" title="Permanent link">&para;</a></h3>
