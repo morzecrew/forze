@@ -4,24 +4,32 @@ import ssl
 
 import httpx
 
-from forze.application.contracts.transport import TransportGuard, TransportLeg, url_leg
+from forze.application.contracts.transport import (
+    TransportGuard,
+    TransportLeg,
+    TransportPolicy,
+    url_leg,
+)
 
 # ----------------------- #
 
 
-def policy_verify(guard: TransportGuard) -> ssl.SSLContext | None:
+def policy_verify(policy: TransportPolicy) -> ssl.SSLContext | None:
     """The context a forze-built httpx client verifies with, or ``None`` to keep httpx's own.
 
-    Built only when the policy asks for one, a CA file or a TLS 1.3 floor; otherwise the default
-    handshake already meets it and is left alone. It starts from what httpx itself trusts,
-    ``SSL_CERT_FILE`` or ``SSL_CERT_DIR`` and then certifi's bundle, so adopting the policy changes
-    no anchor unless it names a CA file.
+    Built only when *policy* asks for one, a CA file, a TLS 1.3 floor or a strict leg's groups;
+    otherwise the default handshake already meets it and is left alone. It starts from what httpx
+    itself trusts, ``SSL_CERT_FILE`` or ``SSL_CERT_DIR`` and then certifi's bundle, so adopting the
+    policy changes no anchor unless it names a CA file.
+
+    :param policy: The policy the guard gives the leg's target
+        (:meth:`~forze.application.contracts.transport.TransportGuard.policy_for`).
     """
 
-    if not guard.policy.asks_for_context:
+    if not policy.asks_for_context:
         return None
 
-    return guard.policy.client_context(driver_default=httpx.create_ssl_context)
+    return policy.client_context(driver_default=httpx.create_ssl_context)
 
 
 def leg(
@@ -39,7 +47,7 @@ def leg(
         url,
         target=target,
         kind="http",
-        policy=guard.policy,
+        policy=guard.policy_for(target),
         injected=injected,
         proxied_schemes=proxied_schemes,
         driver_default=httpx.create_ssl_context,

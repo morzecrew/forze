@@ -13,7 +13,7 @@ import attrs
 from forze.base.exceptions import exc
 from forze.base.validators import require_bool_flags
 
-from .kex import openssl_groups
+from .kex import hold, openssl_groups
 
 # ----------------------- #
 
@@ -188,6 +188,11 @@ class TransportPolicy:
     local: tuple[LocalLeg, ...] = attrs.field(default=(), converter=_local_legs)
     """Plaintext legs to a sidecar on this machine that production admits."""
 
+    kex_groups: tuple[str, ...] | None = attrs.field(default=None, alias="_kex_groups")
+    """The hybrid suite ids every context this policy builds is held to, TLS 1.3 only. Set
+    only on the copy :meth:`TransportGuard.policy_for` gives a strict leg; ``None`` keeps the
+    default groups."""
+
     def __attrs_post_init__(self) -> None:
         require_bool_flags(self, "enforce")
 
@@ -216,13 +221,17 @@ class TransportPolicy:
 
     @property
     def asks_for_context(self) -> bool:
-        """Whether a leg needs a context this policy builds: a CA file, or a TLS 1.3 floor.
+        """Whether a leg needs a context this policy builds: a CA file, a TLS 1.3 floor, or
+        key-exchange groups.
 
-        Without either, a driver's default handshake already meets the policy and is left
-        alone.
+        Without any, a driver's default handshake already meets the policy and is left alone.
         """
 
-        return self.ca_file is not None or self.min_tls is TlsFloor.TLS1_3
+        return (
+            self.ca_file is not None
+            or self.min_tls is TlsFloor.TLS1_3
+            or self.kex_groups is not None
+        )
 
     def local_leg(self, target: str) -> LocalLeg | None:
         """The declaration covering *target*, if any."""
@@ -245,13 +254,18 @@ class TransportPolicy:
             default, so adopting the policy changes no anchor unless :attr:`ca_file` is set. The
             default, :func:`ssl.create_default_context`, is the system store.
         :param groups: Hybrid key-exchange suite ids, such as ``x25519mlkem768``: the context
-            then offers those groups only, and TLS 1.3 only. ``None`` keeps the default groups.
+            then offers those groups only, and TLS 1.3 only. ``None`` takes :attr:`kex_groups`,
+            and without them keeps the default groups.
         :returns: The context.
         :raises CoreException: ``configuration`` for a suite id outside the hybrid groups, or
             where this runtime cannot restrict groups (see :func:`kex_capable`).
         """
 
-        names = openssl_groups(groups) if groups is not None else None
+        groups = self.kex_groups if groups is None else groups
+
+        # Checked before anything is built: a list this runtime cannot hold raises first.
+        if groups is not None:
+            openssl_groups(groups)
 
         context = (
             ssl.create_default_context(cafile=self.ca_file)
@@ -265,9 +279,8 @@ class TransportPolicy:
         if context.minimum_version < floor:
             context.minimum_version = floor
 
-        if names is not None:
-            context.set_groups(names)  # type: ignore[attr-defined, unused-ignore]
-            context.minimum_version = ssl.TLSVersion.TLSv1_3
+        if groups is not None:
+            hold(context, groups)
 
         return context
 

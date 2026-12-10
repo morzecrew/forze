@@ -31,6 +31,16 @@ from tests.support.tls_peer import Pki, TlsPeer, make_pki
 
 # ----------------------- #
 
+
+def _mock_guard(policy: TransportPolicy) -> MagicMock:
+    """A guard double whose policy every target builds its context from."""
+
+    guard = MagicMock(policy=policy)
+    guard.policy_for.return_value = policy
+
+    return guard
+
+
 _ENFORCING = TransportGuard(policy=TransportPolicy(enforce=True), production=True)
 _PLAINTEXT = "amqp://app:pw-5c1d@broker-2207.example:5672/%2F"
 _ASKING = TransportPolicy(ca_file="/etc/ca.pem", min_tls=TlsFloor.TLS1_3)
@@ -264,7 +274,7 @@ async def test_a_later_guard_probes_only_on_the_open_client_s_anchors(
     # A probe under the later guard trusts its policy's CA file, not the open client's.
     connect = AsyncMock(return_value=MagicMock(is_closed=False))
     monkeypatch.setattr(client_module, "connect_robust", connect)
-    guard = MagicMock(policy=TransportPolicy(ca_file=ca_file))
+    guard = _mock_guard(TransportPolicy(ca_file=ca_file))
     client = RabbitMQClient()
     await client.initialize("amqps://broker.example/")
     await client.initialize("amqps://broker.example/", transport_guard=guard)

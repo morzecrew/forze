@@ -20,6 +20,7 @@ from forze.application.contracts.transport import (
     TRANSPORT_REFUSED,
     TransportGuard,
     TransportLeg,
+    building_tenant_client,
 )
 from forze.base.exceptions import CoreException, exc
 from forze.base.primitives.fingerprint import stable_fingerprint
@@ -277,6 +278,26 @@ class RoutedTenantClientBase(Generic[C]):
             else:
                 guard.admit(leg, tenant=source)
 
+            try:
+                # A strict leg is settled by the client's own admission, on its own context.
+                with building_tenant_client(source):
+                    client = await self.initialize_client(tenant_id, creds)
+
+            except BaseException:
+                guard.forget(source)
+                raise
+
+            if leg is not None and guard.strict_groups(leg.target) is not None:
+                try:
+                    # Admitted again: a strict leg the client's own admission never settled
+                    # is refused here.
+                    guard.admit(leg, tenant=source)
+
+                except BaseException:
+                    guard.forget(source)
+                    await self._dispose_client(client)
+                    raise
+
         except CoreException as error:
             # Not cached: the pool keeps nothing for a refused build, so the next call
             # re-resolves the tenant's secret, and a corrected one recovers without a restart.
@@ -287,13 +308,6 @@ class RoutedTenantClientBase(Generic[C]):
                     target=self.leg_target,
                 )
 
-            raise
-
-        try:
-            client = await self.initialize_client(tenant_id, creds)
-
-        except BaseException:
-            guard.forget(source)
             raise
 
         if leg is not None:
