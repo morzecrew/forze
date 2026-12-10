@@ -23079,7 +23079,7 @@ Branch `fix/authn-source-limit-per-module`, from `main` at `301ecd273`. Settles 
 
 ---
 
-# Unit 93 · RFC 0108 P2 — persist a security floor a rollback cannot lower (#PR)
+# Unit 93 · RFC 0108 P2 — persist a security floor a rollback cannot lower (#1166)
 
 Branch `feature/rfc0108-p2`, from `main` at `8a4ba0b2c`. This is §12's P2, one PR:
 
