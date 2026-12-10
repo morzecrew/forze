@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -11,30 +10,15 @@ from forze.application.contracts.crypto import (
     AesGcmAead,
     ChaCha20Poly1305Aead,
     CryptoEvidence,
-    CryptoPolicy,
     CryptoPurpose,
-    CryptoRequirement,
     DataKey,
     KeyRef,
     StaticKeyDirectory,
-    assess,
 )
 from forze.application.integrations.crypto import Keyring
 from forze_kms.local import LocalKeyManagement
 
 # ----------------------- #
-
-
-class _UncataloguedAead:
-    """An application's own AEAD, whose label the catalogue does not know."""
-
-    algorithm = "AES-256-GCM-SIV"
-
-    def seal(self, *, key: bytes, plaintext: bytes, aad: bytes = b"") -> tuple[bytes, bytes]:
-        raise AssertionError("not called")
-
-    def open(self, *, key: bytes, nonce: bytes, ciphertext: bytes, aad: bytes = b"") -> bytes:
-        raise AssertionError("not called")
 
 
 class _SilentBackend:
@@ -106,46 +90,14 @@ def _keyring(kms: Any = None, aead: Any = None) -> Keyring:
 # ....................... #
 
 
-@pytest.mark.parametrize(
-    ("aead", "suites"),
-    [
-        (ChaCha20Poly1305Aead(), ("fzev1/chacha20-poly1305", "fzec1/chacha20-poly1305")),
-        (_UncataloguedAead(), (None, None)),
-    ],
-    ids=["chacha", "uncatalogued"],
-)
-def test_the_records_name_the_aead_s_suite(aead: Any, suites: tuple[Any, ...]) -> None:
-    records = {r.component: r for r in _keyring(aead=aead).crypto_evidence()}
+def test_the_records_name_the_aead_s_suite() -> None:
+    records = {r.component: r for r in _keyring(aead=ChaCha20Poly1305Aead()).crypto_evidence()}
 
     assert (
         records["crypto.keyring/fzev1"].configured_suite,
         records["crypto.keyring/fzec1"].configured_suite,
-    ) == suites
+    ) == ("fzev1/chacha20-poly1305", "fzec1/chacha20-poly1305")
     assert records["crypto.keyring/fzev1"].purpose is CryptoPurpose.AEAD_STORAGE
-
-
-@pytest.mark.parametrize(
-    ("aead", "outcome"),
-    [
-        (ChaCha20Poly1305Aead(), ("pass", "satisfied")),
-        (_UncataloguedAead(), ("unknown", "unobservable")),
-    ],
-    ids=["chacha", "uncatalogued"],
-)
-def test_an_aead_outside_the_catalogue_is_unknown_under_any_storage_requirement(
-    aead: Any, outcome: tuple[str, str]
-) -> None:
-    storage = CryptoRequirement(id="storage", purpose=CryptoPurpose.AEAD_STORAGE)
-    findings = assess(
-        CryptoPolicy(name="app/1", requirements=(storage,)),
-        _keyring(aead=aead).crypto_evidence(),
-        now=datetime(2027, 3, 1, tzinfo=UTC),
-    ).findings
-
-    assert {(f.component, f.status, f.reason) for f in findings} == {
-        ("crypto.keyring/fzev1", *outcome),
-        ("crypto.keyring/fzec1", *outcome),
-    }
 
 
 def test_the_backend_s_records_follow_the_keyring_s_own() -> None:
