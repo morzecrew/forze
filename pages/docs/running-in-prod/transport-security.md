@@ -254,10 +254,11 @@ runs in. Either one refusing halts the run.
 
 ## ClickHouse
 
-- **Read from:** `ClickHouseConfig.secure`, or a tenant's `secure`. `True` is HTTPS, `False` is
-  plaintext HTTP.
-- **Passes with:** `secure=True`. clickhouse-connect verifies the chain and the hostname, and
-  forze turns neither off.
+- **Read from:** `ClickHouseConfig.secure` and `port`, or a tenant's. `secure=True` is HTTPS, and
+  so is port 443 or 8443 with `secure=False`, as clickhouse-connect infers it. Any other port
+  with `secure=False` is plaintext HTTP.
+- **Passes with:** HTTPS. clickhouse-connect verifies the chain and the hostname, and forze turns
+  neither off.
 - **Proxied:** `https_proxy` or `http_proxy` for the scheme, unless `NO_PROXY` names the host, as
   clickhouse-connect reads them.
 - **Trust roots:** the system's store.

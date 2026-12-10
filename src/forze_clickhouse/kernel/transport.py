@@ -16,23 +16,29 @@ from .client.value_objects import ClickHouseConfig
 # ----------------------- #
 
 
-def ca_cert(config: ClickHouseConfig, policy: TransportPolicy) -> str | None:
-    """The policy's CA file for a ``secure`` client, which clickhouse-connect adds to the
-    system's anchors; ``None`` off TLS or without one."""
+def _tls(config: ClickHouseConfig) -> bool:
+    # As clickhouse-connect infers it when no interface is named: ``secure``, or port 443 or 8443.
+    return config.secure or str(config.port) in ("443", "8443")
 
-    return policy.ca_file if config.secure else None
+
+def ca_cert(config: ClickHouseConfig, policy: TransportPolicy) -> str | None:
+    """The policy's CA file for a client on TLS, which clickhouse-connect adds to the system's
+    anchors; ``None`` off TLS or without one."""
+
+    return policy.ca_file if _tls(config) else None
 
 
 def leg(config: ClickHouseConfig, *, target: str) -> TransportLeg:
     """The leg to the server *config* names.
 
-    ``secure`` is HTTPS on the context clickhouse-connect builds itself, Python's default
-    (TLS 1.2), which verifies the chain and the hostname; it takes no context forze builds, so a
-    TLS 1.3 policy floor is below the leg's. Otherwise plaintext HTTP. A proxy the environment
-    names for the scheme, which the driver reads with ``NO_PROXY``, carries the leg.
+    ``secure``, or port 443 or 8443, which clickhouse-connect reads as HTTPS with ``secure`` off,
+    is HTTPS on the context the driver builds itself, Python's default (TLS 1.2), which verifies
+    the chain and the hostname; it takes no context forze builds, so a TLS 1.3 policy floor is
+    below the leg's. Otherwise plaintext HTTP. A proxy the environment names for the scheme,
+    which the driver reads with ``NO_PROXY``, carries the leg.
     """
 
-    secure = config.secure
+    secure = _tls(config)
     proxied = check_env_proxy("https" if secure else "http", config.host, config.port) is not None
 
     return TransportLeg(

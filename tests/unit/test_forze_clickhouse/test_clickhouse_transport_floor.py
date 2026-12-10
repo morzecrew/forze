@@ -75,7 +75,19 @@ class TestTheLeg:
                 ("loopback", False, None, None, None, False, 8123, False),
                 (),
             ),
+            # clickhouse-connect infers HTTPS from these ports when `secure` is off.
+            (
+                ClickHouseConfig(host="olap.example", port=8443),
+                ("tcp", True, True, True, TlsFloor.TLS1_2, False, 8443, False),
+                (),
+            ),
+            (
+                ClickHouseConfig(host="olap.example", port=443),
+                ("tcp", True, True, True, TlsFloor.TLS1_2, False, 443, False),
+                (),
+            ),
         ],
+        ids=["plaintext", "secure", "loopback", "port-8443", "port-443"],
     )
     def test_facts_and_findings(
         self, config: ClickHouseConfig, facts: tuple[Any, ...], rules: tuple[str, ...]
@@ -118,6 +130,11 @@ class TestTheCaFill:
         policy = TransportPolicy(ca_file="/etc/ca.pem")
 
         assert transport.ca_cert(ClickHouseConfig(secure=True), policy) == "/etc/ca.pem"
+
+    def test_the_policy_s_ca_file_on_a_port_the_driver_reads_as_tls(self) -> None:
+        policy = TransportPolicy(ca_file="/etc/ca.pem")
+
+        assert transport.ca_cert(ClickHouseConfig(port=8443), policy) == "/etc/ca.pem"
 
     def test_none_off_tls_or_without_one(self) -> None:
         assert transport.ca_cert(ClickHouseConfig(), TransportPolicy(ca_file="/etc/ca.pem")) is None
