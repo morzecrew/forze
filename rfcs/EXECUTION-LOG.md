@@ -23374,3 +23374,20 @@ OIDC algorithm reported as `signature`. Each fails at least one test. Patch cove
 
 **Drift count: 0.** Ten entries, D-1750 to D-1759: eight `spec-gap` (D-1750, D-1751, D-1753 to
 D-1757, D-1759) and two `discovery` (D-1752, D-1758).
+
+## D-1760 — The maintainer settles D-1758: row 8's clause is amended
+
+- **Touches:** row 8 (`LOCKED`), its clause "recorded legacy under strict presets"; D-1758.
+- **Decided:** on 2026-12-10 the maintainer chose to amend row 8's clause rather than add a
+  preset whose `signature` requirement lists suites with a dated legacy allowance. Shipped
+  presets never change (RFC 0100 row 18), and the strict presets ask for `pq_signature`.
+- **Built:** nothing beyond D-1758. The records are judged as RFC 0100 judges them, and
+  `authn.md` already shows the requirement that does read a classical suite as legacy.
+- **Class:** `discovery`, as D-1758.
+- **Proposed row:** amends row 8's last clause: "until it ships, browsers keep a classical
+  token. A strict preset's `signature` requirement fails it (`property_missing`); only a
+  requirement that lists the suite in `permitted_suites` reads it as legacy, and report mode
+  shows the gap." The rest of row 8 stands.
+
+**Drift count: 0.** Eleven entries, D-1750 to D-1760: eight `spec-gap` and three `discovery`
+(D-1752, D-1758, D-1760).
