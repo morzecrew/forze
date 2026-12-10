@@ -23079,7 +23079,7 @@ Branch `fix/authn-source-limit-per-module`, from `main` at `301ecd273`. Settles 
 
 ---
 
-# Unit 92 · RFC 0117 P1 — framework document tables checked at startup without an app registry (#PR)
+# Unit 92 · RFC 0117 P1 — framework document tables checked at startup without an app registry (#1162)
 
 Branch `feature/rfc0117-p1`, from `main` at `8a4ba0b2c`. This is §12's P1, one PR, closing #1099
 for the identity and audit tables:
