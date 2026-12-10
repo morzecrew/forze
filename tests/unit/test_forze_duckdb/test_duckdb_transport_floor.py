@@ -111,6 +111,17 @@ class TestHttpfs:
             (None, ("SET GLOBAL Enable_Server_Cert_Verification=false",), (None, False)),
             ({"http_proxy": "proxy.example:3128"}, (), (True, True)),
             (None, ("SET http_proxy='proxy.example:3128'",), (True, True)),
+            # DuckDB reads setting names in any case.
+            ({"HTTPFS_CLIENT_IMPLEMENTATION": "httplib"}, (), (False, False)),
+            (
+                {
+                    "Httpfs_Client_Implementation": "httplib",
+                    "ENABLE_SERVER_CERT_VERIFICATION": True,
+                },
+                (),
+                (True, False),
+            ),
+            ({"HTTP_PROXY": "proxy.example:3128"}, (), (True, True)),
         ],
         ids=[
             "default",
@@ -122,6 +133,9 @@ class TestHttpfs:
             "sql-verification",
             "proxy-setting",
             "sql-proxy",
+            "upper-httplib",
+            "mixed-httplib-verifying",
+            "upper-proxy-setting",
         ],
     )
     def test_the_settings_read(self, config: Any, statements: Any, expected: Any) -> None:
@@ -154,6 +168,14 @@ class TestTheLeg:
         assert leg.host == "mirror.example"
         assert leg.port == 443
         assert _PRODUCTION.findings(leg) == rules
+
+    def test_the_repository_setting_is_read_in_any_case(self) -> None:
+        config = {"CUSTOM_EXTENSION_REPOSITORY": "https://mirror.example/duckdb"}
+        leg = transport.extension_leg(config, target=_TARGET, settings=_HTTPFS)
+
+        assert leg is not None
+        assert leg.host == "mirror.example"
+        assert _PRODUCTION.findings(leg) == ()
 
     def test_a_local_repository_opens_no_leg(self) -> None:
         config = {"custom_extension_repository": "/opt/duckdb/extensions"}

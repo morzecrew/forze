@@ -69,6 +69,11 @@ class Httpfs:
     """Whether a ``http_proxy`` setting may carry the legs, as the environment's proxy does."""
 
 
+def _settings(connect_config: Mapping[str, Any] | None) -> dict[str, Any]:
+    # DuckDB reads a setting's name in any case.
+    return {str(name).lower(): value for name, value in (connect_config or {}).items()}
+
+
 def httpfs(connect_config: Mapping[str, Any] | None, statements: Iterable[str] = ()) -> Httpfs:
     """Read :class:`Httpfs` from *connect_config* and the raw *statements* the instance runs.
 
@@ -76,7 +81,7 @@ def httpfs(connect_config: Mapping[str, Any] | None, statements: Iterable[str] =
     :param statements: SQL forze does not compile: a setting one of them names is not read.
     """
 
-    config = dict(connect_config or {})
+    config = _settings(connect_config)
     sql = "\n".join(statements).lower()
     verification = config.get(_VERIFICATION, False)
     verifies: bool | None = True
@@ -135,7 +140,7 @@ def extension_leg(
     """The leg ``INSTALL`` opens to the extension repository, ``None`` for a local directory."""
 
     repository = str(
-        (connect_config or {}).get("custom_extension_repository") or DEFAULT_EXTENSION_REPOSITORY
+        _settings(connect_config).get("custom_extension_repository") or DEFAULT_EXTENSION_REPOSITORY
     )
 
     if "://" not in repository:
