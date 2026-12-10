@@ -146,6 +146,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A deps module passed to the registry twice adds its startup steps and expected checks once.** Before, its steps were refused as not unique.
+
 - **Logs keep a crypto finding's target whole.** Text in the lowercase shape `crypto:<requirement>:<component>[:<route>]` is no longer masked where a requirement, component or route follows a word such as `token` or `api_key`; the text around it is scrubbed as before.
 
 - **A keyring's remembered key lookups follow the directory.** It reads the current key again before refusing an envelope's key id, and a slow lookup never replaces one that started later, so a cached or late answer does not undo a rotation or repoint.

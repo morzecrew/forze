@@ -117,6 +117,13 @@ class TestContributedSteps:
 
         assert frozen.lifecycle_contributors == (module,)
 
+    def test_a_module_passed_twice_contributes_once(self) -> None:
+        module = _Contributor()
+
+        frozen = DepsRegistry.from_modules(module, module).freeze()
+
+        assert frozen.lifecycle_contributors == (module,)
+
     def test_a_contributor_class_registered_as_a_factory_contributes_nothing(self) -> None:
         frozen = DepsRegistry().with_deps(Deps.plain({_CHECKS: _Contributor})).freeze()
 
