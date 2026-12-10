@@ -204,10 +204,11 @@ def metadata_leg(host: str, port: int, *, target: str) -> TransportLeg:
     """The leg the ``postgres`` extension's libpq opens to a DuckLake's metadata database.
 
     The extension sets no ``sslmode``: libpq reads ``PGSSLMODE``, else ``prefer``, and its floor
-    from ``PGSSLMINPROTOCOLVERSION``, else TLS 1.2.
+    from ``PGSSLMINPROTOCOLVERSION``, else TLS 1.2. It sets no ``hostaddr`` either, so libpq
+    connects to ``PGHOSTADDR`` where it is set, over TCP, whatever *host* names.
     """
 
-    channel = channel_of(host)
+    channel = channel_of(os.environ.get("PGHOSTADDR") or host)
     encrypted, chain, hostname = _PG_MODES.get(
         os.environ.get("PGSSLMODE") or "prefer", (None, None, None)
     )

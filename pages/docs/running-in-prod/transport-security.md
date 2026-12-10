@@ -291,8 +291,9 @@ runs in. Either one refusing halts the run.
     catalog vends credentials for. That store's endpoint arrives with a table, so its leg is
     undetermined, and an Iceberg tenant passes in production only with its target exempt.
   - DuckLake: the metadata database, reached through the `postgres` extension's libpq, which
-    reads `PGSSLMODE` and `PGSSLMINPROTOCOLVERSION`. The default, `prefer`, verifies nothing and
-    may fall back to plaintext; `verify-full` passes. An `s3://` data path adds its store's leg.
+    reads `PGSSLMODE` and `PGSSLMINPROTOCOLVERSION`, and connects to `PGHOSTADDR` where it is
+    set. The default, `prefer`, verifies nothing and may fall back to plaintext; `verify-full`
+    passes. An `s3://` data path adds its store's leg.
 - **Not judged:** a destination only a statement names: a URL in a query, a raw scan
   expression, a raw `CREATE SECRET`, a bootstrap statement. The same holds for the store an
   `s3://` or `gs://` path reaches through a raw secret. A `DeltaSource` over `http(s)` is read by

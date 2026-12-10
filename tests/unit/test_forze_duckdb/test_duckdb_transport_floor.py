@@ -60,7 +60,7 @@ _PROXIES = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy
 
 @pytest.fixture(autouse=True)
 def _no_ambient_settings(monkeypatch: pytest.MonkeyPatch) -> None:
-    for name in (*_PROXIES, "PGSSLMODE", "PGSSLMINPROTOCOLVERSION"):
+    for name in (*_PROXIES, "PGSSLMODE", "PGSSLMINPROTOCOLVERSION", "PGHOSTADDR"):
         monkeypatch.delenv(name, raising=False)
 
 
@@ -291,8 +291,29 @@ class TestTheLeg:
                 ("/var/run/postgresql", "unix", *_CLEAR, None),
                 (LOCAL_UNDECLARED,),
             ),
+            # libpq connects to PGHOSTADDR where it is set, whatever the host names.
+            (
+                {"PGSSLMODE": "disable", "PGHOSTADDR": "203.0.113.7"},
+                "localhost",
+                ("localhost", "tcp", *_CLEAR, 5432),
+                (PLAINTEXT,),
+            ),
+            (
+                {"PGSSLMODE": "disable", "PGHOSTADDR": "127.0.0.1"},
+                "meta.example",
+                ("meta.example", "loopback", *_CLEAR, 5432),
+                (LOCAL_UNDECLARED,),
+            ),
         ],
-        ids=["prefer", "verify-full", "floor", "disable", "socket"],
+        ids=[
+            "prefer",
+            "verify-full",
+            "floor",
+            "disable",
+            "socket",
+            "remote-hostaddr",
+            "loopback-hostaddr",
+        ],
     )
     def test_a_ducklake_metadata_database(
         self, monkeypatch: pytest.MonkeyPatch, env: Any, host: str, facts: Any, rules: Any
