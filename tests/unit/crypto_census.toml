@@ -2243,14 +2243,34 @@ note = "Normalizes an untrusted key into a fixed-size Redis key."
 
 [[site]]
 path = "src/forze_sandbox/container/kernel/client.py"
-function = "ContainerEngine._hijack"
-primitives = ["ssl.create_default_context"]
+function = "_TlsSession.__init__"
+primitives = ["ssl.MemoryBIO"]
 purpose = "transport"
-algorithm = "ssl.create_default_context() with server_hostname"
+algorithm = "httpx.create_ssl_context(), as the API calls build theirs, wrapped over memory BIOs with server_hostname"
 strength = "Python's default context: TLS 1.2 minimum, certificate and hostname verification"
 protocol_fixed = false
 owner = "forze_sandbox"
-note = "Used for an https:// engine endpoint."
+note = "The hijacked attach call to an https:// engine endpoint, driven by hand so its input can end with a close_notify."
+
+[[site]]
+path = "src/forze_sandbox/container/kernel/client.py"
+function = "_TlsSession._pumped"
+primitives = ["ssl.SSLWantReadError"]
+purpose = "transport"
+algorithm = "feeds the daemon's bytes to a handshake or read step for as long as it asks for more"
+strength = "n/a: moves bytes for the session above"
+protocol_fixed = false
+owner = "forze_sandbox"
+
+[[site]]
+path = "src/forze_sandbox/container/kernel/client.py"
+function = "_TlsSession.write_eof"
+primitives = ["ssl.SSLWantReadError"]
+purpose = "transport"
+algorithm = "SSLObject.unwrap() sends close_notify, then the TCP half-close; the daemon's close_notify is not awaited"
+strength = "n/a: ends the session above"
+protocol_fixed = false
+owner = "forze_sandbox"
 
 [[site]]
 path = "src/forze_socketio/connection.py"

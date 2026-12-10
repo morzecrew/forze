@@ -182,6 +182,15 @@ class TlsPeer:
     groups: str | None = None
     """The key-exchange groups the peer accepts, as ``set_groups`` takes them (Python 3.15);
     ``None`` keeps OpenSSL's default list."""
+    upgrade: bool = False
+    """Answer ``101 UPGRADED`` and keep reading, as a container daemon answers ``/attach``.
+    What follows lands in :attr:`upgraded` only once a TLS ``close_notify`` ends it; a bare
+    TCP close raises instead."""
+
+    upgraded: bytes | None = attrs.field(default=None, init=False)
+    """What an upgraded client sent after the upgrade, set when its ``close_notify`` arrived."""
+    handled: threading.Event = attrs.field(factory=threading.Event, init=False)
+    """Set when a connection's handler is done, so a test can read what it recorded."""
 
     negotiated: list[str] = attrs.field(factory=list, init=False)
     """The group each completed handshake negotiated, where the runtime can read it."""
@@ -259,7 +268,9 @@ class TlsPeer:
             stream: socket.socket = conn
 
             if self._context is not None:
-                stream = self._context.wrap_socket(conn, server_side=True)
+                stream = self._context.wrap_socket(
+                    conn, server_side=True, suppress_ragged_eofs=not self.upgrade
+                )
                 group = getattr(stream, "group", None)
 
                 if callable(group) and (name := group()):
@@ -301,6 +312,19 @@ class TlsPeer:
                 data += chunk
 
             self.received.extend(data)
+
+            if self.upgrade:
+                stream.sendall(
+                    b"HTTP/1.1 101 UPGRADED\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n"
+                )
+                after = bytearray()
+
+                while chunk := stream.recv(65536):
+                    after += chunk
+
+                self.upgraded = bytes(after)
+                return
+
             response = (
                 b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
                 b"Content-Length: " + str(len(self.body)).encode() + b"\r\n"
@@ -313,3 +337,4 @@ class TlsPeer:
 
         finally:
             conn.close()
+            self.handled.set()
