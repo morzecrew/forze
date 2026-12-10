@@ -144,6 +144,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Both `LifecycleContributor` methods take a third parameter, `framework`:** the framework specs the deps registry collected. **Breaking:** add it to every implementer.
 
+- **`PostgresDepsModule` passed as the `Deps` it builds runs the same startup checks as the module:** the framework-table check, the unchecked-route findings and the `postgres_schema_spec_uncatalogued` refusal. **Breaking:** under a production posture such a boot refuses each document route no step validates.
+
 ### Deprecated
 
 - **An `Aead` outside the suite catalogue is deprecated.** A keyring or `EnvelopeCipher` built over one keeps opening only its own values and logs a warning; a later release refuses it at wiring. Wire `AesGcmAead` or `ChaCha20Poly1305Aead`.

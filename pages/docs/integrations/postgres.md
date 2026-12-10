@@ -116,7 +116,9 @@ a missing column refuses the boot. A spec counts as forze's when the deps module
 it says so (`AuthnDepsModule`, `AuthzDepsModule`, `TenancyDepsModule` and `AuditDepsModule`
 do), or when the runtime's spec registry catalogues it as framework-owned, as each contribution
 helper does (the progress, realtime and stored-file documents among them). No spec registry is
-needed for the first. A column that a later release added names that release, whose
+needed for the first, but the modules say so only when the runtime is given them as modules: the
+`Deps` they build, as the identity presets return them, name nothing, so those routes need a
+spec registry. A column that a later release added names that release, whose
 upgrade notes say how to add it. The check refuses what a spec requires of its table, which is the
 columns, their types and nullability, and the index behind each declared guarantee; the other
 indexes a spec relies on are `forze schema diff`'s to report. No setting turns the check off: a
@@ -145,10 +147,9 @@ Each route in `ro_documents` and `rw_documents` is paired with the `DocumentSpec
 name, so a document added later is validated too. A framework-owned route the registry
 catalogues is checked in the same step, which then stands in for the check above. A bound route
 the registry leaves out is left to the check above when forze owns its spec, and is refused with
-`postgres_schema_spec_uncatalogued` when the runtime is built otherwise. Both are the deps
-module's, so they need it among the runtime's deps modules; wiring passed as built `Deps` gets
-neither. A route on a per-tenant relation resolver is skipped
-with a warning, because its relation names are known only per request. A catalogued document
+`postgres_schema_spec_uncatalogued` when the runtime is built otherwise. Both hold whether the
+runtime is given `PostgresDepsModule` as a module or as the `Deps` it builds. A route on a
+per-tenant relation resolver is skipped with a warning, because its relation names are known only per request. A catalogued document
 that nothing binds is refused by the inventory reconciliation when the runtime is built with the
 registry. To check a list you build yourself, pass `schema_specs=` instead, built with
 `postgres_document_schema_specs(spec_registry, pg_deps, exclude=...)`; it cannot be combined

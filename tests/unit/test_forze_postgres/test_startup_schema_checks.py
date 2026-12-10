@@ -16,6 +16,7 @@ from forze.application.contracts.inventory import FrozenSpecRegistry, SpecRegist
 from forze.application.execution import (
     POSTURE_REFUSED,
     Deps,
+    DepsRegistry,
     ExecutionRuntime,
     ProductionPosture,
     build_runtime,
@@ -352,6 +353,19 @@ def _names_grants() -> _Names:
     return _Names(SpecRegistry().register(_GRANTS, source=SpecSource.FRAMEWORK))
 
 
+_WIRINGS = ("module", "built deps")
+
+
+def _build(wiring: str, deps: PostgresDepsModule, **kwargs: Any) -> ExecutionRuntime:
+    """A runtime with *deps* passed as a deps module, or as the `Deps` it builds, beside a
+    module naming `grants` as forze's."""
+
+    if wiring == "module":
+        return build_runtime((deps, _names_grants()), **kwargs)
+
+    return build_runtime(_names_grants(), deps=deps(), **kwargs)
+
+
 def _application_registry() -> SpecRegistry:
     """`_registry()` without the framework route: what an application catalogues of its own."""
 
@@ -575,14 +589,18 @@ class TestTheLifecycleModulesRegistryOmitsARoute:
             f"postgres_document:{spec.name}" for spec in _OPT_IN
         }
 
+    @pytest.mark.parametrize("wiring", _WIRINGS)
     @pytest.mark.parametrize("deps", [_deps, _partitioned], ids=["static", "partitioned"])
-    def test_an_application_route_is_refused_when_the_runtime_is_built(self, deps: Any) -> None:
+    def test_an_application_route_is_refused_when_the_runtime_is_built(
+        self, deps: Any, wiring: str
+    ) -> None:
         module = deps()
         specs = SpecRegistry().register(DocumentSpec(name="catalog", read=_Read))
 
         with pytest.raises(CoreException) as caught:
-            build_runtime(
-                (module, _names_grants()),
+            _build(
+                wiring,
+                module,
                 lifecycle_modules=PostgresLifecycleModule(
                     client=module.client, dsn="postgresql://x", documents=module, specs=specs
                 ),
@@ -606,6 +624,143 @@ class TestTheLifecycleModulesRegistryOmitsARoute:
         assert schema.startup.specs == ()
         assert schema.startup.uncatalogued == ("grants",)
         assert schema.covers == frozenset()
+
+
+def _same_both_ways(deps: PostgresDepsModule, **kwargs: Any) -> ExecutionRuntime:
+    """The runtime built with *deps* as a module, once the one built from its `Deps` has the
+    same steps and the same findings."""
+
+    runtimes = [_build(wiring, deps, **kwargs) for wiring in _WIRINGS]
+    module_wired, built = (
+        (dict(runtime.lifecycle.graph.steps), set(runtime.scope_deps.posture_findings))
+        for runtime in runtimes
+    )
+
+    assert built == module_wired
+    return runtimes[0]
+
+
+def _refused_both_ways(deps: PostgresDepsModule, **kwargs: Any) -> CoreException:
+    """The refusal of the build with *deps* as a module, once the build from its `Deps` is
+    refused alike."""
+
+    refusals: list[CoreException] = []
+
+    for wiring in _WIRINGS:
+        with pytest.raises(CoreException) as caught:
+            _build(wiring, deps, **kwargs)
+
+        refusals.append(caught.value)
+
+    module_wired, built = ((e.code, e.summary, e.details) for e in refusals)
+
+    assert built == module_wired
+    return refusals[0]
+
+
+class TestTheSameChecksWiredAsAModuleOrAsBuiltDeps:
+    """Each wiring built twice, the Postgres deps module passed once as a module and once as the
+    `Deps` it builds: the same steps, the same findings and the same refusals."""
+
+    def test_the_module_carries_its_checks_and_counts_once(self) -> None:
+        deps = _deps()
+
+        assert DepsRegistry.from_modules(deps).freeze().lifecycle_contributors == (deps,)
+        assert DepsRegistry().with_deps(deps()).freeze().lifecycle_contributors == (deps,)
+
+    def test_the_default_step_and_the_application_routes_findings(self) -> None:
+        runtime = _same_both_ways(_deps(), lifecycle_steps=_pool())
+
+        assert runtime.lifecycle.graph.steps[FRAMEWORK_DOCUMENT_SCHEMA_STEP].covers == {
+            "postgres_document:grants"
+        }
+        assert {f.target: f.rule for f in runtime.scope_deps.posture_findings} == {
+            "postgres_document:catalog": _NO_REGISTRY,
+            "postgres_document:orders": _NO_REGISTRY,
+        }
+
+    def test_with_the_runtimes_spec_registry(self) -> None:
+        runtime = _same_both_ways(_deps(), lifecycle_steps=_pool(), specs=_registry())
+
+        assert runtime.lifecycle.graph.steps[FRAMEWORK_DOCUMENT_SCHEMA_STEP].covers == {
+            "postgres_document:grants"
+        }
+        assert {f.target: f.rule for f in runtime.scope_deps.posture_findings} == {
+            "postgres_document:catalog": _UNVALIDATED,
+            "postgres_document:orders": _UNVALIDATED,
+        }
+
+    def test_with_no_step_providing_the_client(self) -> None:
+        runtime = _same_both_ways(_deps())
+
+        assert FRAMEWORK_DOCUMENT_SCHEMA_STEP not in runtime.lifecycle.graph.steps
+        assert {f.target: f.rule for f in runtime.scope_deps.posture_findings} == {
+            "postgres_document:catalog": _NO_REGISTRY,
+            "postgres_document:grants": _NO_CLIENT,
+            "postgres_document:orders": _NO_REGISTRY,
+        }
+
+    def test_behind_a_partitioned_introspector(self) -> None:
+        runtime = _same_both_ways(_partitioned(), lifecycle_steps=_pool())
+
+        assert FRAMEWORK_DOCUMENT_SCHEMA_STEP not in runtime.lifecycle.graph.steps
+        assert {f.rule for f in runtime.scope_deps.posture_findings} == {_PARTITIONED}
+
+    def test_with_a_step_of_the_applications_covering_a_framework_route(self) -> None:
+        mine = LifecycleStep(id="mine", covers=frozenset({"postgres_document:grants"}))
+
+        runtime = _same_both_ways(_deps(), lifecycle_steps=(_pool(), mine))
+
+        assert FRAMEWORK_DOCUMENT_SCHEMA_STEP not in runtime.lifecycle.graph.steps
+        assert "postgres_document:grants" not in {
+            f.target for f in runtime.scope_deps.posture_findings
+        }
+
+    def test_with_a_lifecycle_registry_omitting_a_framework_route(self) -> None:
+        deps = _deps()
+
+        runtime = _same_both_ways(
+            deps,
+            lifecycle_modules=PostgresLifecycleModule(
+                client=deps.client,
+                dsn="postgresql://x",
+                documents=deps,
+                specs=_application_registry(),
+            ),
+        )
+
+        steps = runtime.lifecycle.graph.steps
+        assert steps["postgres_document_schema_validate"].covers == {
+            "postgres_document:catalog",
+            "postgres_document:orders",
+        }
+        assert steps[FRAMEWORK_DOCUMENT_SCHEMA_STEP].covers == {"postgres_document:grants"}
+        assert runtime.scope_deps.posture_findings == ()
+
+    def test_with_a_lifecycle_registry_omitting_an_application_route(self) -> None:
+        deps = _deps()
+
+        refused = _refused_both_ways(
+            deps,
+            lifecycle_modules=PostgresLifecycleModule(
+                client=deps.client,
+                dsn="postgresql://x",
+                documents=deps,
+                specs=SpecRegistry().register(DocumentSpec(name="catalog", read=_Read)),
+            ),
+        )
+
+        assert refused.code == "postgres_schema_spec_uncatalogued"
+        assert refused.details["routes"] == ["orders"]  # type: ignore[index]
+
+    def test_production_refuses_the_routes_left_unchecked(self) -> None:
+        refused = _refused_both_ways(_deps(), lifecycle_steps=_pool(), posture=_production())
+
+        assert refused.code == POSTURE_REFUSED
+        assert [f["target"] for f in refused.details["findings"]] == [  # type: ignore[index]
+            "postgres_document:catalog",
+            "postgres_document:orders",
+        ]
 
 
 class TestOneCheckAfterTheMigrations:
