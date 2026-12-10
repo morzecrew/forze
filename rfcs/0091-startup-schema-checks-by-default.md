@@ -266,7 +266,8 @@ open by §11, row 8.
 | 11 | `ASSUMED` | Without a spec registry every document route is a finding whose rule names the missing registry; non-production environments log it. forze cannot check a table it has no model for, and refusing every registry-less boot outside production would break apps that never adopted an inventory. |
 | 12 | `ASSUMED` | A module with a partitioned introspector contributes no step and its routes are findings; the existing step's skip on `introspection_partition_required` logs a warning naming the unchecked routes instead of a trace. |
 | 13 | `ASSUMED` | One finding per route, target `postgres_document:<route>`, so an `Exempt` accepts one route. |
-| 14 | `ASSUMED` | Contributors and expectations are collected when the deps registry freezes, as posture findings are, and carried on `FrozenDepsRegistry`; built `Deps` carry none. |
+| 14 | `ASSUMED` | Contributors and expectations are collected when the deps registry freezes, as posture findings are, and carried on `FrozenDepsRegistry`; built `Deps` carry none. **Amended by row 15.** |
+| 15 | `ASSUMED` | **Contributors and expectations are collected when the deps registry freezes, as posture findings are: the modules that implement `LifecycleContributor`, then each registered provider that does, an object counted once.** Built `Deps` carry their providers' contributions and no module's. Amends row 14. Accepted by the maintainer on 2026-12-10; see EXECUTION-LOG.md D-1550 (Unit 90). |
 
 ## 12. Phasing
 
