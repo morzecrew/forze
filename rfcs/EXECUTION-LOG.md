@@ -23624,3 +23624,109 @@ D-1860, D-1862, D-1863, D-1868).
   adapter's view, and are listed rather than judged (§8)." The rest of row 1 stands.
 
 **Drift count: 0.** Twenty entries, D-1850 to D-1869: ten `discovery` and ten `spec-gap`.
+
+## D-1870 — ClickHouse reads TLS from the port too, as the driver infers it
+
+- **Touches:** D-1851; the leg's reading of `secure`; row 16 (`ASSUMED`), read what the library
+  reads.
+- **Found:** with no interface named, clickhouse-connect connects over HTTPS when `secure` is on
+  or the port is 443 or 8443. The leg read `secure` alone, so `port=8443` with `secure=False`
+  was reported as plaintext and refused under enforce, and the CA fill skipped it.
+- **Built:** the leg and `ca_cert` read TLS the way the driver infers it (`96a8a2493`).
+- **Evidence:** clickhouse-connect 1.12.0 `driver/__init__.py:100`;
+  `test_clickhouse_transport_floor.py::TestTheLeg::test_facts_and_findings[port-8443]` and
+  `[port-443]`, `::TestTheCaFill::test_the_policy_s_ca_file_on_a_port_the_driver_reads_as_tls`,
+  each red before the change.
+- **Class:** `discovery`.
+- **Proposed row:** "A ClickHouse leg is HTTPS where `secure` is on or the port is 443 or 8443,
+  as clickhouse-connect infers it; the policy's `ca_file` is filled as `ca_cert` on any HTTPS
+  leg."
+
+## D-1871 — DuckDB settings in any case, and the DuckLake connection at `PGHOSTADDR`
+
+- **Touches:** D-1864; D-1866; row 16 (`ASSUMED`).
+- **Found:**
+  - DuckDB 2.0.0 accepts a setting's name in any case, so `HTTPFS_CLIENT_IMPLEMENTATION=httplib`
+    selects httplib. The reader looked names up in lower case and reported the leg verifying.
+  - The `postgres` extension sets no `hostaddr`, so libpq connects to `PGHOSTADDR` where it is
+    set. An `ATTACH` naming `localhost` with `PGHOSTADDR=127.0.0.2` dialled 127.0.0.2. The leg
+    took its channel from the catalog's host.
+  - Not read: `PGGSSENCMODE`. The extension's libpq (postgres `c0f5a3c0c4`) is built without
+    GSSAPI, so GSSAPI encryption never carries the connection: `PGGSSENCMODE=require` fails with
+    `gssencmode value "require" invalid when GSSAPI support is not compiled in`.
+- **Built:** connect-time setting names are lowered before they are read, for `httpfs` and the
+  extension repository (`842a5fec6`). The metadata leg's channel comes from `PGHOSTADDR` where
+  it is set (`467e486a6`).
+- **Evidence:** `test_duckdb_transport_floor.py::TestHttpfs::test_the_settings_read[upper-httplib]`
+  and `[upper-proxy-setting]`, `::TestTheLeg::test_the_repository_setting_is_read_in_any_case`,
+  `::test_a_ducklake_metadata_database[remote-hostaddr]` and `[loopback-hostaddr]`, each red
+  before its change; the `ATTACH` probes above.
+- **Class:** `discovery`.
+- **Proposed row:** amends D-1866's: "DuckLake's metadata leg is read from `PGSSLMODE` and
+  `PGSSLMINPROTOCOLVERSION`, and reaches `PGHOSTADDR` where it is set, as the `postgres`
+  extension's libpq reads them."
+
+## D-1872 — A routed Inngest client's tenants: both legs, under the step's guard
+
+- **Touches:** D-1859, "A tenant's leg is its Event API"; D-1862; row 5 (`ASSUMED`).
+- **Found:**
+  - A tenant was judged on its Event API alone before its client was built. Its client then
+    admitted the REST API with no tenant, which the evidence drops for a routed target, so that
+    leg had no evidence.
+  - `inngest_lifecycle_step` initialized a plain `InngestClient` only. A `RoutedInngestClient`
+    behind it kept no guard, and its tenants were judged under the default guard, which never
+    refuses.
+- **Built (`bb2877db1`):**
+  - `RoutedInngestClient.transport_legs` returns both legs, admitted under the tenant.
+  - The step hands a routed client the runtime's guard and its target through
+    `adopt_transport`, without starting its pool.
+- **Evidence:** `test_inngest_transport_floor.py::TestWhereTheyAreAdmitted::test_a_tenant_s_legs_are_both_its_apis`
+  and `::test_the_step_hands_a_routed_client_the_runtime_s_guard`, each red before the change;
+  `evidence.py`, `TransportEvidence.admitted`, the `tenant is None and target.routed` return.
+- **Class:** `discovery`.
+- **Proposed row:** amends D-1859's: "A tenant's legs are its SDK's Event API and REST API
+  origins, both admitted under the tenant before its client is built; the startup step hands a
+  routed client the runtime's guard."
+
+## D-1873 — Meilisearch's SDK sends over httpx2, which trusts the system's store
+
+- **Touches:** this unit's opening list, "`forze_meilisearch` (httpx)"; row 13 (`ASSUMED`); row
+  29 (`ASSUMED`).
+- **Found:** meilisearch-python-sdk depends on httpx2 from 7.2.1, the extra's floor, and sends
+  over it. httpx2's default context is truststore's, the system's store, or `SSL_CERT_FILE` /
+  `SSL_CERT_DIR`. The reader imported httpx, which the `meilisearch` extra does not install, and
+  built a floor-only policy context from httpx's certifi bundle, dropping an OS-installed CA.
+- **Built (`e492f8e48`):** the reader builds from `httpx2.create_ssl_context` and imports
+  nothing the extra does not bring. `httpx2` is listed as a used transitive dependency, as
+  `grpc` is for `forze_kms.gcp`.
+- **Evidence:** PyPI metadata for meilisearch-python-sdk 7.2.1 (`httpx2[http2]>=2.0.0`);
+  httpx2 2.12.0 `_config.py:23-40`;
+  `test_meilisearch_transport_floor.py::TestTheVerify::test_a_floor_alone_keeps_the_sdk_s_anchors`
+  and `::test_the_reader_needs_no_package_the_extra_does_not_install`, each red before the
+  change.
+- **Limitation:** truststore 0.10.4's context does not pass `set_groups` to the context it
+  handshakes on, so a key-exchange probe built from it without a `ca_file` offers the default
+  groups. Groups are restricted only on Python 3.15 and later, which this runtime is not.
+- **Class:** `discovery`.
+- **Proposed row:** none; row 29 stands with "httpx2" for the SDK's client.
+
+## D-1874 — An empty OTLP certificate variable leaves verification undetermined
+
+- **Touches:** D-1850, the exporters' leg; row 12 (`ASSUMED`); row 16 (`ASSUMED`).
+- **Found:** opentelemetry-exporter-otlp-proto-http 1.39.0, the extra's floor, reads
+  `OTEL_EXPORTER_OTLP_TRACES_CERTIFICATE`, else `OTEL_EXPORTER_OTLP_CERTIFICATE`, keeps an empty
+  value, and hands it to requests as `verify`, which then verifies nothing. 1.45.2 falls through
+  an empty value to the default. The leg said the chain and hostname were verified either way.
+- **Built (`44a77da97`):** the bootstrap records each exporter's certificate setting beside its
+  endpoint; `otlp_endpoints()` now maps each signal to an `OtlpEndpoint`. An empty setting on an
+  `https` leg leaves the chain and hostname checks undetermined.
+- **Evidence:** 1.39.0 `trace_exporter/__init__.py:89-91` and `:160`; requests `cert_verify`;
+  1.45.2 `_common/__init__.py:191-196`;
+  `test_otlp_transport_floor.py::TestWhereItIsAdmitted::test_an_empty_certificate_variable_leaves_verification_undetermined`,
+  both cases red before the change.
+- **Class:** `discovery`.
+- **Proposed row:** amends D-1850's: "… judged when the runtime binds its guard … An empty
+  certificate variable leaves the exporter's verification undetermined."
+
+**Drift count: 0.** Twenty-five entries, D-1850 to D-1874: fifteen `discovery` and ten
+`spec-gap`.
