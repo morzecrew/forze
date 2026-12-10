@@ -120,18 +120,25 @@ def _admit_otlp_legs(guard: TransportGuard) -> None:
     """Judge the leg of each OTLP exporter the telemetry bootstrap installed.
 
     The exporter sends over ``requests``, which verifies the chain and the hostname, negotiates
-    TLS 1.2 and up, and takes no context forze builds. It was built before any posture, so the
-    policy fills nothing, and it may have exported before the runtime judged it.
+    TLS 1.2 and up, and takes no context forze builds. An empty certificate variable leaves that
+    undetermined: some exporter versions pass it to requests, which then verifies nothing. The
+    exporter was built before any posture, so the policy fills nothing, and it may have exported
+    before the runtime judged it.
     """
 
     for signal, endpoint in otlp_endpoints().items():
         leg = url_leg(
-            endpoint,
+            endpoint.url,
             target=_OTLP_TARGETS[signal],
             kind="telemetry",
             policy=TransportPolicy(),
         )
-        guard.admit(attrs.evolve(leg, accepts_context=False))
+        leg = attrs.evolve(leg, accepts_context=False)
+
+        if leg.encrypted and endpoint.certificate == "":
+            leg = attrs.evolve(leg, verifies_chain=None, verifies_hostname=None)
+
+        guard.admit(leg)
 
 
 # ....................... #

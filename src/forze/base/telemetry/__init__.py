@@ -1,6 +1,7 @@
 from .bootstrap import (
     FORZE_VERSION_ATTRIBUTE,
     ExporterChoice,
+    OtlpEndpoint,
     bootstrap_telemetry,
     millisecond_histogram_views,
     otlp_endpoints,
@@ -19,6 +20,7 @@ __all__ = [
     "bootstrap_telemetry",
     "millisecond_histogram_views",
     "otlp_endpoints",
+    "OtlpEndpoint",
     "ExporterChoice",
     "FORZE_METER_NAME",
     "FORZE_VERSION_ATTRIBUTE",

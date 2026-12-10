@@ -20,6 +20,7 @@ from forze.application.contracts.transport import (
     LOCAL_UNDECLARED,
     PLAINTEXT,
     TRANSPORT_REFUSED,
+    UNDETERMINED,
     LocalLeg,
     TlsFloor,
     TransportGuard,
@@ -31,7 +32,7 @@ from forze.application.execution import Exempt, ProductionPosture, build_runtime
 from forze.application.execution import runtime as runtime_module
 from forze.base.exceptions import CoreException
 from forze.base.telemetry import bootstrap as bootstrap_module
-from forze.base.telemetry import bootstrap_telemetry, otlp_endpoints
+from forze.base.telemetry import OtlpEndpoint, bootstrap_telemetry, otlp_endpoints
 from tests.support.tls_peer import Pki, TlsPeer, make_pki
 
 # ----------------------- #
@@ -42,6 +43,7 @@ _ENV = (
     "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT",
     "OTEL_EXPORTER_OTLP_CERTIFICATE",
     "OTEL_EXPORTER_OTLP_TRACES_CERTIFICATE",
+    "OTEL_EXPORTER_OTLP_METRICS_CERTIFICATE",
     "OTEL_EXPORTER_OTLP_HEADERS",
 )
 
@@ -86,7 +88,10 @@ def _posture(**kwargs: Any) -> ProductionPosture:
 
 
 def _legs(endpoints: dict[str, str], monkeypatch: pytest.MonkeyPatch) -> list[TransportLeg]:
-    monkeypatch.setattr(runtime_module, "otlp_endpoints", lambda: endpoints)
+    recorded = {
+        signal: OtlpEndpoint(url=url, certificate=None) for signal, url in endpoints.items()
+    }
+    monkeypatch.setattr(runtime_module, "otlp_endpoints", lambda: recorded)
     guard = MagicMock()
     runtime_module._admit_otlp_legs(guard)
 
@@ -102,8 +107,8 @@ class TestTheRecord:
 
         try:
             assert otlp_endpoints() == {
-                "traces": "http://localhost:4318",
-                "metrics": "http://localhost:4318",
+                "traces": OtlpEndpoint(url="http://localhost:4318", certificate=None),
+                "metrics": OtlpEndpoint(url="http://localhost:4318", certificate=None),
             }
 
         finally:
@@ -114,9 +119,13 @@ class TestTheRecord:
     ) -> None:
         monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "https://otel-shared.example:4318")
         monkeypatch.setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "https://otel-traces.example")
+        monkeypatch.setenv("OTEL_EXPORTER_OTLP_CERTIFICATE", "/etc/otel/shared.pem")
+        monkeypatch.setenv("OTEL_EXPORTER_OTLP_TRACES_CERTIFICATE", "")
         bootstrap_telemetry(service_name="orders-api", metrics=False)
 
-        assert otlp_endpoints() == {"traces": "https://otel-traces.example"}
+        assert otlp_endpoints() == {
+            "traces": OtlpEndpoint(url="https://otel-traces.example", certificate="")
+        }
 
     @pytest.mark.parametrize("exporter", ["console", "none"])
     def test_no_otlp_exporter_records_nothing(self, exporter: Any) -> None:
@@ -263,6 +272,32 @@ class TestWhereItIsAdmitted:
         logger.warning.assert_called_once()
         assert logger.warning.call_args.kwargs["target"] == "forze:OTLPSpanExporter"
         assert logger.warning.call_args.kwargs["rule"] == PLAINTEXT
+
+    @pytest.mark.parametrize(
+        "variable", ["OTEL_EXPORTER_OTLP_TRACES_CERTIFICATE", "OTEL_EXPORTER_OTLP_CERTIFICATE"]
+    )
+    def test_an_empty_certificate_variable_leaves_verification_undetermined(
+        self, monkeypatch: pytest.MonkeyPatch, variable: str
+    ) -> None:
+        # An exporter that hands it to requests as `verify` verifies nothing.
+        monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "https://otel-2207.example:4318")
+        monkeypatch.setenv(variable, "")
+        bootstrap_telemetry(service_name="orders-api", metrics=False)
+
+        with pytest.raises(CoreException) as caught:
+            build_runtime(posture=_posture(transport=TransportPolicy(enforce=True)))
+
+        assert caught.value.details == {
+            "target": "forze:OTLPSpanExporter",
+            "rules": [UNDETERMINED],
+        }
+
+    def test_a_certificate_file_keeps_it_verified(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "https://otel-2207.example:4318")
+        monkeypatch.setenv("OTEL_EXPORTER_OTLP_CERTIFICATE", "/etc/otel/ca.pem")
+        bootstrap_telemetry(service_name="orders-api", metrics=False)
+
+        build_runtime(posture=_posture(transport=TransportPolicy(enforce=True)))
 
     def test_without_an_otlp_exporter_nothing_is_judged(
         self, monkeypatch: pytest.MonkeyPatch

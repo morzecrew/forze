@@ -15,7 +15,9 @@ from __future__ import annotations
 import os
 from collections.abc import Mapping, Sequence
 from contextlib import suppress
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Literal, final
+
+import attrs
 
 from forze.base._logger import logger
 from forze.base.exceptions import exc
@@ -46,9 +48,26 @@ FORZE_VERSION_ATTRIBUTE = "forze.version"
 _OTLP_DEFAULT_ENDPOINT = "http://localhost:4318"
 """Where the OTLP http/protobuf exporter sends when no variable names an endpoint."""
 
-_OTLP_EXPORTS: dict[str, tuple[object, str]] = {}
-"""Per signal, the provider a bootstrap published with an OTLP exporter on it, and the endpoint
-that exporter read when it was built."""
+
+@final
+@attrs.frozen(kw_only=True)
+class OtlpEndpoint:
+    """Where one OTLP exporter :func:`bootstrap_telemetry` installed sends, and the CA file it
+    verifies with, as it read its variables when it was built."""
+
+    url: str
+    """``OTEL_EXPORTER_OTLP_<SIGNAL>_ENDPOINT``, else ``OTEL_EXPORTER_OTLP_ENDPOINT``, else
+    ``http://localhost:4318``. Only its scheme, host and port say where the exports go."""
+
+    certificate: str | None
+    """``OTEL_EXPORTER_OTLP_<SIGNAL>_CERTIFICATE`` where it is set, else
+    ``OTEL_EXPORTER_OTLP_CERTIFICATE``; ``None`` where neither is. Some exporter versions hand an
+    empty value to requests as ``verify``, which then verifies nothing."""
+
+
+_OTLP_EXPORTS: dict[str, tuple[object, OtlpEndpoint]] = {}
+"""Per signal, the provider a bootstrap published with an OTLP exporter on it, and where that
+exporter sends."""
 
 _OBSERVABILITY_EXTRA_HINT = (
     "install the 'observability' extra (pip install 'forze[observability]') or pass "
@@ -380,13 +399,12 @@ def _publish_meter_provider(provider: MeterProvider) -> None:
 # ....................... #
 
 
-def otlp_endpoints() -> dict[str, str]:
-    """Where each OTLP exporter :func:`bootstrap_telemetry` installed sends, by signal.
+def otlp_endpoints() -> dict[str, OtlpEndpoint]:
+    """Where each OTLP exporter :func:`bootstrap_telemetry` installed sends, by signal, as the
+    exporter read its variables when it was built.
 
     A signal is present while the provider the bootstrap published for it is still the
-    process's. Its endpoint is what the exporter read when it was built:
-    ``OTEL_EXPORTER_OTLP_<SIGNAL>_ENDPOINT``, else ``OTEL_EXPORTER_OTLP_ENDPOINT``, else
-    ``http://localhost:4318``. Only its scheme, host and port say where the exports go.
+    process's.
 
     :returns: ``traces`` and ``metrics`` mapped to their endpoints.
     """
@@ -405,12 +423,17 @@ def otlp_endpoints() -> dict[str, str]:
     }
 
 
-def _otlp_endpoint(signal: str) -> str:
-    # As the http/protobuf exporter resolves it; the path it appends is not read.
-    return (
-        os.environ.get(f"OTEL_EXPORTER_OTLP_{signal.upper()}_ENDPOINT")
+def _otlp_endpoint(signal: str) -> OtlpEndpoint:
+    # As the http/protobuf exporter resolves them; the path it appends is not read. A signal's
+    # certificate variable set empty is kept, as the exporters that pass it on read it.
+    return OtlpEndpoint(
+        url=os.environ.get(f"OTEL_EXPORTER_OTLP_{signal.upper()}_ENDPOINT")
         or os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT")
-        or _OTLP_DEFAULT_ENDPOINT
+        or _OTLP_DEFAULT_ENDPOINT,
+        certificate=os.environ.get(
+            f"OTEL_EXPORTER_OTLP_{signal.upper()}_CERTIFICATE",
+            os.environ.get("OTEL_EXPORTER_OTLP_CERTIFICATE"),
+        ),
     )
 
 

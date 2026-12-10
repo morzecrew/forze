@@ -387,6 +387,8 @@ runs in. Either one refusing halts the run.
 - **Trust roots:** the file `OTEL_EXPORTER_OTLP_TRACES_CERTIFICATE` or
   `OTEL_EXPORTER_OTLP_METRICS_CERTIFICATE` names, else `OTEL_EXPORTER_OTLP_CERTIFICATE`'s. With
   none set, requests' bundle: `REQUESTS_CA_BUNDLE` or `CURL_CA_BUNDLE`, else certifi's.
+- **Undetermined:** a certificate variable set to an empty value. Some exporter versions hand it
+  to requests as `verify`, which then checks neither the chain nor the hostname.
 - **TLS floor:** TLS 1.2. No policy context reaches the exporter, so the policy's `ca_file` is
   not used (set `OTEL_EXPORTER_OTLP_CERTIFICATE`), and a TLS 1.3 policy floor is a
   `TLS floor below policy` finding.
