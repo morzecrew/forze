@@ -23079,7 +23079,7 @@ Branch `fix/authn-source-limit-per-module`, from `main` at `301ecd273`. Settles 
 
 ---
 
-# Unit 97 · RFC 0111 P4 — `InboundTransportGuard`: where TLS ends for inbound requests (#PR)
+# Unit 97 · RFC 0111 P4 — `InboundTransportGuard`: where TLS ends for inbound requests (#1163)
 
 Branch `feature/rfc0111-p4`, from `main` at `8a4ba0b2c`. This is §12's P4, one PR: §5.7's
 `InboundTransportGuard`, with `Direct` and `Gateway`, in `forze_fastapi/middlewares/transport.py`,
